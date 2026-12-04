@@ -315,3 +315,101 @@ fn the_wake_names_the_card_and_its_seal_among_the_rows_its_run_binds() {
     assert_eq!(crate::body::wake_frame(&wake(Some(seal.clone()))).binds, vec![card.clone(), seal]);
     assert_eq!(crate::body::wake_frame(&wake(None)).binds, vec![card.clone()]);
 }
+
+// The style numbers (the continuity plan's need N8).
+
+use crate::forms::StyleNumber;
+use crate::style::{self, StyledTurn};
+
+/// A reply of exactly `len` characters, with Markdown bold and a list when asked.
+fn reply(len: usize, bold: bool, list: bool) -> String {
+    let mut text = String::new();
+    if bold {
+        text.push_str("**Verdict** ");
+    }
+    if list {
+        text.push_str("\n- one\n");
+    }
+    let pad = len.checked_sub(text.chars().count()).expect("long enough for its marks");
+    text.push_str(&"a".repeat(pad));
+    text
+}
+
+/// `n` replies: `lengths` gives each one's length; the first `bold` of them have bold, the last `lists` a list.
+fn replies(lengths: impl Fn(usize) -> usize, n: usize, bold: usize, lists: usize) -> Vec<String> {
+    (0..n).map(|i| reply(lengths(i), i < bold, i >= n - lists)).collect()
+}
+
+fn hedges() -> Vec<String> {
+    declaration::STYLE_HEDGES.iter().map(|h| (*h).to_string()).collect()
+}
+
+/// The study's own case, 2 Dec: 933 replies before the switch (median 1,165 characters, bold in 613, lists in 735)
+/// and 360 after it (the two middle replies 732 and 733 characters, bold in 53, lists in 206). The numbers read back
+/// "1,165 to 733", bold 66 % to 15 % and lists 79 % to 57 %, and the default drift names those three.
+#[test]
+fn the_replies_of_the_study_reproduce_1165_to_733_characters_and_the_three_numbers_that_moved() {
+    let before = replies(|i| match i.cmp(&466) { std::cmp::Ordering::Less => 900, std::cmp::Ordering::Equal => 1_165, _ => 1_500 }, 933, 613, 735);
+    let after = replies(|i| if i < 179 { 500 } else if i == 179 { 732 } else if i == 180 { 733 } else { 1_000 }, 360, 53, 206);
+    let a = style::numbers(before.iter().map(String::as_str), &hedges());
+    let b = style::numbers(after.iter().map(String::as_str), &hedges());
+    assert_eq!((a.turns, a.median_chars, a.bold_per_mille, a.lists_per_mille), (933, 1_165, 657, 787));
+    assert_eq!((b.turns, b.median_chars, b.bold_per_mille, b.lists_per_mille), (360, 733, 147, 572));
+    let moved = style::moved(&a, &b, declaration::STYLE_DRIFT_PER_MILLE);
+    let named: Vec<(StyleNumber, i64, i64)> = moved.iter().map(|m| (m.number, m.before, m.after)).collect();
+    assert_eq!(named, [(StyleNumber::MedianChars, 1_165, 733), (StyleNumber::BoldShare, 657, 147), (StyleNumber::ListShare, 787, 572)]);
+}
+
+/// One model in two windows: its numbers move as far as a switch's, and no drift is found.
+#[test]
+fn one_model_in_two_windows_makes_no_drift_however_far_its_numbers_move() {
+    let (long, short) = (reply(1_200, true, true), reply(300, false, false));
+    let agent = id(1);
+    let turns: Vec<StyledTurn> = (0..400)
+        .map(|i| StyledTurn { agent, model: "stand-in-model-a", at_s: if i < 200 { i } else { 86_400 + i }, text: if i < 200 { &long } else { &short } })
+        .collect();
+    let rows = style::windows(&turns, 86_400, &hedges());
+    assert_eq!(rows.len(), 2, "one row per window");
+    assert!(!style::moved(&rows[0].numbers, &rows[1].numbers, 200).is_empty(), "the numbers moved");
+    assert!(style::drifts(&rows, 200).is_empty(), "rows of one model make no drift");
+}
+
+/// The hedges are counted by whole words in any case, a phrase as its words in a row, per 10,000 words.
+#[test]
+fn hedges_count_by_whole_words_and_phrases_per_ten_thousand_words() {
+    let n = style::numbers(["I think it might rain, Probably.", "mighty thinking"], &hedges());
+    assert_eq!(n.hedges_per_10k_words, 3 * 10_000 / 8);
+    assert!(style::has_bold("a **b** c") && !style::has_bold("a ** ** c") && !style::has_bold("x**y"));
+    assert!(style::has_list("text\n  1. first") && style::has_list("* one") && !style::has_list("2026 was"));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// The function gives the same rows for the turns in any order.
+    #[test]
+    fn the_style_rows_are_the_same_for_the_turns_in_any_order(
+        (turns, shuffled) in proptest::collection::vec((0u8..3, 0u8..2, 0i64..300_000, 1usize..400, any::<bool>(), any::<bool>()), 0..60)
+            .prop_flat_map(|v| (Just(v.clone()), Just(v).prop_shuffle()))
+    ) {
+        let texts = |v: &[(u8, u8, i64, usize, bool, bool)]| v.iter().map(|&(_, _, _, len, bold, list)| reply(len.max(20), bold, list)).collect::<Vec<_>>();
+        let models = ["stand-in-model-a", "stand-in-model-b"];
+        let styled = |v: &[(u8, u8, i64, usize, bool, bool)], texts: &[String]| -> Vec<style::Window> {
+            let turns: Vec<StyledTurn> = v.iter().zip(texts).map(|(&(agent, model, at_s, ..), text)| StyledTurn { agent: id(u64::from(agent)), model: models[model as usize], at_s, text }).collect();
+            style::windows(&turns, 86_400, &hedges())
+        };
+        let (a, b) = (texts(&turns), texts(&shuffled));
+        let rows = styled(&turns, &a);
+        prop_assert_eq!(&rows, &styled(&shuffled, &b));
+        prop_assert_eq!(style::drifts(&rows, 200), style::drifts(&styled(&shuffled, &b), 200));
+    }
+}
+
+/// The undo `health.style` declares undoes: none is named, since a settle takes no style row and a run that finds no
+/// drift writes rows and no card (the second reading of w1).
+#[test]
+fn health_style_declares_no_undo_that_would_undo_nothing() {
+    let verbs = crate::declaration().verbs;
+    let style = verbs.iter().find(|v| v.name == crate::verbs::STYLE).expect("declared");
+    assert!(matches!(style.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", style.access);
+}

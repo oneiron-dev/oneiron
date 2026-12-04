@@ -13,6 +13,7 @@ pub mod cards;
 mod declaration;
 pub mod forms;
 pub mod signs;
+pub mod style;
 
 #[cfg(test)]
 mod tests;
@@ -39,6 +40,10 @@ pub mod kinds {
     /// at the draw that asked it, then the completions.
     pub const CHECK: Name = Name::new("health.check");
     pub const TABLE_CHECK: Name = Name::new("health.check");
+    /// The style numbers of one agent under one model in one window: numbers only. Keyed under the agent
+    /// (`<agent>/style/<window start>/<model>`); it goes with the agent's erase.
+    pub const STYLE: Name = Name::new("health.style");
+    pub const TABLE_STYLE: Name = Name::new("health.style");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -55,6 +60,9 @@ pub mod verbs {
     /// The draw. Also the job's name.
     pub const SEAL_DRAW: Name = Name::new("health.seal.draw");
     pub const CHECK_COMPLETE: Name = Name::new("health.check.complete");
+    /// The style numbers of an agent's turns, one row per (agent, model, window), and a card on a drift. Also the
+    /// job's name.
+    pub const STYLE: Name = Name::new("health.style");
 }
 
 /// Its Setting keys. Every one is NORMAL (the brief's ruling (a)).
@@ -85,6 +93,11 @@ pub mod keys {
     pub const CARDS_READ_LIMIT: Name = Name::new("health.cards.read_limit");
     /// The random part of sealed tries that is checked, per mille.
     pub const AUDIT_RATE: Name = Name::new("health.audit.rate");
+    /// How far a style number may move between the rows of two models before a card, per mille (the length and the
+    /// hedges: of the older value; a share: in points).
+    pub const STYLE_DRIFT: Name = Name::new("health.style.drift_per_mille");
+    /// The hedge words and phrases the style numbers count (a list of texts, matched by whole words, any case).
+    pub const STYLE_HEDGES: Name = Name::new("health.style.hedges");
 }
 
 /// Nested verbs of other packs this pack calls, spelt as their briefs or names files give them.
@@ -95,6 +108,8 @@ pub mod others {
     /// `tasks.ask` and `tasks.get`, as the pack `tasks` publishes them.
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
     pub const TASKS_GET: Name = Name::new("tasks.get");
+    /// `import.read`, as the pack `source-import` publishes it (its run source-import-w1: a turn's model).
+    pub const IMPORT_READ: Name = Name::new("import.read");
     /// `dispatch.wake`, as the pack `agent-dispatch` publishes it.
     pub const DISPATCH_WAKE: Name = Name::new("dispatch.wake");
     /// `agentdef.list` and `agentdef.made_from` (both under the power `agentdef.get`), as the pack
@@ -141,6 +156,11 @@ pub mod words {
     pub const NO_DRAFTER: Name = Name::new("health.no_drafter");
     /// A nested call of another pack's verb was refused: that pack is not installed or refused the call.
     pub const NESTED_CALL_REFUSED: Name = Name::new("health.nested_call_refused");
+    /// A stored style row a drift compares names a history this act is not shown: the drift's card could not name
+    /// every history its numbers came from.
+    pub const SOURCES_NOT_SHOWN: Name = Name::new("health.sources_not_shown");
+    /// A history named to `health.style` was not imported by the agent named: its turns are not proved the agent's.
+    pub const HISTORY_NOT_PROVED: Name = Name::new("health.history_not_proved");
     /// The body was called by a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("health.no_such_entry");
     pub const ALL: &[Name] = &[
@@ -158,6 +178,8 @@ pub mod words {
         RATE_OUT_OF_RANGE,
         NO_DRAFTER,
         NESTED_CALL_REFUSED,
+        SOURCES_NOT_SHOWN,
+        HISTORY_NOT_PROVED,
         NO_SUCH_ENTRY,
     ];
 }
@@ -169,7 +191,8 @@ pub mod receipts {
     pub const SEALED: Name = Name::new("health.sealed");
     pub const DRAWN: Name = Name::new("health.drawn");
     pub const CHECKED: Name = Name::new("health.checked");
-    pub const ALL: &[Name] = &[CARD_OPENED, SEALED, DRAWN, CHECKED];
+    pub const STYLED: Name = Name::new("health.styled");
+    pub const ALL: &[Name] = &[CARD_OPENED, SEALED, DRAWN, CHECKED, STYLED];
 }
 
 /// The compiled body a host adds beside [`declaration`].

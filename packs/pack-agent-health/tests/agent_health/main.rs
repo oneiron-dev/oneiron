@@ -2,6 +2,7 @@
 //! can pass on the core as it is (named as the sentence), and the four every pack owes. ONE test binary.
 
 mod sentences;
+mod style;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;

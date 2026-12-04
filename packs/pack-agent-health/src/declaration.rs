@@ -32,6 +32,11 @@ pub const DUPLICATE_MIN_COST: i64 = 2_000;
 pub const READ_LIMIT: i64 = 500;
 /// The audit rate, 5 in 100 (the owner's ruling of 1 Oct 2026); its range is 1 to 1000 per mille (G207).
 pub const AUDIT_RATE_PER_MILLE: i64 = 50;
+/// A style number moved past a fifth (of the older value, or 200 points of a share) makes a card. The 2 Dec switch
+/// moved the length by 371, bold by 510 and lists by 215.
+pub const STYLE_DRIFT_PER_MILLE: i64 = 200;
+/// The hedges counted by default, the study's own examples first.
+pub const STYLE_HEDGES: &[&str] = &["i think", "probably", "might", "perhaps", "maybe", "it seems", "i guess", "likely"];
 /// The default drafter: the Coach.
 pub const COACH: Name = Name::new("coach");
 
@@ -46,7 +51,8 @@ pub fn declaration() -> Declaration {
     let every = When::Setting(keys::REVIEW_EVERY);
     d.jobs = vec![
         JobDecl::new(verbs::REVIEW, every.clone()).on_the_home_machine().may_be_taken_again(),
-        JobDecl::new(verbs::SEAL_DRAW, every).on_the_home_machine().may_be_taken_again(),
+        JobDecl::new(verbs::SEAL_DRAW, every.clone()).on_the_home_machine().may_be_taken_again(),
+        JobDecl::new(verbs::STYLE, every).on_the_home_machine().may_be_taken_again(),
     ];
     d.words = Words {
         purposes: vec![Name::parse(crate::audit::SAMPLE.as_str()).expect("a purpose under the pack's name")],
@@ -59,7 +65,7 @@ pub fn declaration() -> Declaration {
     // `health.seal.confess` (the try's doer), `agentdef.list` and `agentdef.made_from` (power `agentdef.get`) and
     // `dispatch.wake` from `health.card.ask`.
     d.grant_asked = GrantAsked {
-        powers: [verbs::REVIEW, verbs::SEAL_DRAW, core_pack_api::decls::grant::powers::READ, others::HEAL_OBSERVE, others::TASKS_ASK, others::TASKS_GET, others::DISPATCH_WAKE, others::AGENTDEF_GET]
+        powers: [verbs::REVIEW, verbs::SEAL_DRAW, verbs::STYLE, others::IMPORT_READ, core_pack_api::decls::grant::powers::READ, others::HEAL_OBSERVE, others::TASKS_ASK, others::TASKS_GET, others::DISPATCH_WAKE, others::AGENTDEF_GET]
             .into_iter()
             .collect(),
     };
@@ -77,7 +83,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     let mut seal = KindDecl::new(kinds::SEAL, TABLE_RECORD, Shape::Record);
     seal.erased_with = vec![kinds::CHECK, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let check = KindDecl::new(kinds::CHECK, kinds::TABLE_CHECK, Shape::Table);
-    vec![card, seal, check]
+    // A style row holds numbers and a model's name, keyed under the agent: it goes with the agent's erase.
+    let style = KindDecl::new(kinds::STYLE, kinds::TABLE_STYLE, Shape::Table).goes_with(&[Name::new("people.person")]);
+    vec![card, seal, check, style]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -97,6 +105,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::SEAL_DRAW, form::DRAW_ARGS, form::DRAWN, REVERSIBLE_WORK, Undo::OneWay, &fx),
         // A later completion by another checker stands beside this one.
         VerbDecl::write(verbs::CHECK_COMPLETE, form::COMPLETE_ARGS, form::CHECKED, REVERSIBLE_WORK, Undo::Unstated, &fx),
+        // No verb undoes it: a row of numbers is written again by the next run over the same turns, and a settle
+        // dismisses a drift's card but takes no row (a run that finds no drift writes rows and no card).
+        VerbDecl::write(verbs::STYLE, form::STYLE_ARGS, form::STYLED, REVERSIBLE_WORK, Undo::Unstated, &fx),
     ]
 }
 
@@ -125,7 +136,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::CARD_DRAFTER, Value::Name(COACH), Value::Name(COACH), CompareRule::NotComparable).at(&vault),
         int(keys::CARDS_READ_LIMIT, READ_LIMIT, CompareRule::SmallerIsStricter),
         int(keys::AUDIT_RATE, AUDIT_RATE_PER_MILLE, CompareRule::NotComparable),
+        int(keys::STYLE_DRIFT, STYLE_DRIFT_PER_MILLE, CompareRule::NotComparable),
+        KeyDecl::new(keys::STYLE_HEDGES, hedges(), hedges(), CompareRule::NotComparable).at(&vault),
     ]
+}
+
+/// The default hedge list as a Setting's value.
+pub fn hedges() -> Value {
+    Value::List(STYLE_HEDGES.iter().map(|h| Value::Text((*h).into())).collect())
 }
 
 /// The Owner holds every verb. A member or a delegate (an agent in the place) seals its own try and reads cards; an
@@ -141,7 +159,7 @@ fn role_presets() -> Vec<RolePreset> {
         RolePreset { role: ADMIN, powers: reads.iter().cloned().chain([verbs::CARD_SETTLE]).collect() },
         RolePreset {
             role: STEWARD,
-            powers: reads.iter().cloned().chain([verbs::REVIEW, verbs::SEAL_DRAW, verbs::CHECK_COMPLETE, verbs::CARD_ASK]).collect(),
+            powers: reads.iter().cloned().chain([verbs::REVIEW, verbs::SEAL_DRAW, verbs::CHECK_COMPLETE, verbs::CARD_ASK, verbs::STYLE]).collect(),
         },
     ]
 }
