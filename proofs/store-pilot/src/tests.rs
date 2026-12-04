@@ -1,5 +1,5 @@
-//! The runs. `PROPTEST_CASES` sets the number of cases of the main run (16 when unset, so the
-//! workspace's tests stay quick); each case is 1 to 60 calls. `STORE_PILOT_TMPDIR` puts the stores
+//! The runs. The main run is `CASES_BEFORE_MERGE` cases, a constant here (no variable or feature
+//! changes it); each case is 1 to 60 calls. `STORE_PILOT_TMPDIR` puts the stores
 //! on another disk; `STORE_PILOT_ENGINE=lmdb` (with `--features lmdb`) runs every call through
 //! the Store's LMDB engine.
 
@@ -11,8 +11,12 @@ use std::time::Instant;
 
 const LENGTH: std::ops::RangeInclusive<usize> = 1..=60;
 
-fn config(default_cases: u32) -> Config {
-    let cases = std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default_cases);
+/// The cases of the main run in the tests a change runs before its merge (`tools/test_change.py`):
+/// few, so that the edit to green stays quick (4.8 s of the pilot's 26.7 s measured per test on the
+/// builders' host). A longer run is a change of this line, as the runs under `runs/` were.
+const CASES_BEFORE_MERGE: u32 = 16;
+
+fn config(cases: u32) -> Config {
     Config { cases, failure_persistence: None, ..Config::default() }
 }
 
@@ -74,7 +78,7 @@ fn run(calls: &[Call]) -> Result<(), String> {
 
 #[test]
 fn the_store_holds_what_the_reference_model_says() {
-    let config = config(16);
+    let config = config(CASES_BEFORE_MERGE);
     let started = Instant::now();
     take_tally();
     let mut runner = TestRunner::new(config.clone());
