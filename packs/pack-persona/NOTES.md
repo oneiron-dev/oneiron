@@ -134,8 +134,9 @@ run. An agent's write is held for a person's confirm; the tests drive it to its 
 - CASE-INDEX-STRIKE: the kind `persona.case` is NOT indexed, so recall finds no case by its words yet. Tried in this
   run with `indexed.words` declared: `recall.ask` with `kinds: [persona.case]` served no case that waited and served
   the accepted one, and then the strike of that live case was refused `gate.not_memorys_move` at a key of
-  `memory.index.words.posting`, though the body answers with Memory's withdraw batch alone. Why the Gate reads a step
-  of that batch as one beside the move was not found in this run. When it is mended: one field of the kind.
+  `memory.index.words.posting`, though the body answers with Memory's withdraw batch alone. The cause, read from the
+  batch: at the word document's key and at each posting key the withdraw holds a delete AND a put, and the Gate's
+  check takes the move's own second step at a key for a step beside the move. When it is mended: one field of the kind.
 - C1, A1, R1, W1 are answered and built on; P1 is answered for a row a pack keys itself.
 
 ## The rules a reader should know
