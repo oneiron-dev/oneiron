@@ -11,11 +11,19 @@
 //! them has no name there, so neither its contents nor its metadata are read); write, make, rename or remove any file,
 //! or change a file's mode, owner, times or extended attributes (Landlock refuses the writes, no call that changes
 //! metadata is allowed, and `ioctl` is refused the requests that change a file's flags); reach a network (a network
-//! namespace of its own, with only a loopback that is down); signal a process outside its own Landlock domain; gain a
-//! privilege; hold more address space in one process, or more processes, than its budget names.
+//! namespace of its own, with only a loopback that is down); name a process outside its own tree (it is the first
+//! process of a process-id namespace of its own, so no other process has a number there, and the calls that read or
+//! change another process's limits, processors, priority, group or session answer only for 0, itself); signal a
+//! process outside its own Landlock domain; gain a privilege; hold more address space in one process, or more
+//! processes, than its budget names (in all, at most their product); run an instruction of its program before its
+//! first request (it waits at its gate, before its exec).
 //! What it does NOT stop: it reads every file beneath the readable folders (a named pipe or a socket there included:
 //! a named pipe beneath them is a path of communication) and takes a lock on one; within a step it spends processor
-//! time up to the step's deadline on as many processors as it has processes.
+//! time up to the step's deadline on as many processors as it has processes; it signals the processes of its own
+//! tree by number. Its user is the host's own, mapped to itself: an unprivileged host is given no other user, so the
+//! kernel's checks of one user against another see the host's user (the namespace, the filter and Landlock's scopes
+//! hold the doors instead). Its memory is bounded per process, not by a control group: the host's own control group
+//! holds the host, so it cannot give a child group of its own a memory bound without moving the host.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -44,8 +52,16 @@ mod numbers {
     pub const PIVOT_ROOT: usize = 155;
     pub const PRLIMIT: usize = 302;
     pub const EXECVEAT: usize = 322;
+    pub const CLONE: usize = 56;
+    pub const WAIT4: usize = 61;
+    pub const READ: usize = 0;
+    pub const EXIT_GROUP: usize = 231;
+    pub const PIPE2: usize = 293;
     pub const IOCTL: u32 = 16;
     pub const AUDIT_ARCH: u32 = 0xC000_003E;
+    /// The calls of the list that name a process, with the argument that names it: prlimit64, sched_getaffinity,
+    /// getpriority (its `who`), getpgid, getsid. Each is let through only for 0, the caller itself.
+    pub const OWN_ONLY: [(u32, u32); 5] = [(302, 0), (204, 0), (140, 1), (121, 0), (124, 0)];
     /// The calls a guest is let make, and no other: read write open close stat fstat lstat poll lseek mmap mprotect
     /// munmap brk rt_sigaction rt_sigprocmask rt_sigreturn ioctl pread64 readv writev access pipe select sched_yield
     /// mremap madvise dup dup2 pause nanosleep getitimer alarm setitimer getpid clone fork vfork execve exit wait4 kill
@@ -81,8 +97,15 @@ mod numbers {
     pub const PIVOT_ROOT: usize = 41;
     pub const PRLIMIT: usize = 261;
     pub const EXECVEAT: usize = 281;
+    pub const CLONE: usize = 220;
+    pub const WAIT4: usize = 260;
+    pub const READ: usize = 63;
+    pub const EXIT_GROUP: usize = 94;
+    pub const PIPE2: usize = 59;
     pub const IOCTL: u32 = 29;
     pub const AUDIT_ARCH: u32 = 0xC000_00B7;
+    /// As on x86_64, in this table's numbers.
+    pub const OWN_ONLY: [(u32, u32); 5] = [(261, 0), (123, 0), (141, 1), (155, 0), (156, 0)];
     /// As on x86_64, in this table's numbers (the calls this table lacks, open, stat, fork and the like, are absent).
     pub const ALLOWED_CALLS: &[u32] = &[
         17, 20, 21, 22, 23, 24, 25, 29, 32, 48, 49, 50, 56, 57, 59, 61, 62, 63, 64, 65, 66, 67, 72, 73, 78, 79, 80, 93, 94, 95, 96, 98,
@@ -92,13 +115,18 @@ mod numbers {
     ];
 }
 use numbers::{
-    ALLOWED_CALLS, AUDIT_ARCH, CHDIR, CLOSE, EXECVEAT, FCNTL, IOCTL, KILL_PROCESS, MEMFD_CREATE, MKDIRAT, MOUNT, OPENAT, PIVOT_ROOT, PRCTL, PRLIMIT,
-    SYMLINKAT, UMOUNT, UNSHARE, WAITID, WRITE,
+    ALLOWED_CALLS, AUDIT_ARCH, CHDIR, CLONE, CLOSE, EXECVEAT, EXIT_GROUP, FCNTL, IOCTL, KILL_PROCESS, MEMFD_CREATE, MKDIRAT, MOUNT, OPENAT, OWN_ONLY,
+    PIPE2, PIVOT_ROOT, PRCTL, PRLIMIT, READ, SYMLINKAT, UMOUNT, UNSHARE, WAIT4, WAITID, WRITE,
 };
 /// The `ioctl` requests that change a file's flags or attributes: FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR,
 /// FS_IOC_SETVERSION, and the 32-bit forms of the first and the last.
 const REFUSED_IOCTLS: [u32; 5] = [0x4008_6602, 0x4004_6602, 0x401C_5820, 0x4008_7602, 0x4004_7602];
 const CLOSE_RANGE: usize = 436;
+const PIDFD_OPEN: usize = 434;
+#[cfg(target_arch = "x86_64")]
+const PPOLL: usize = 271;
+#[cfg(target_arch = "aarch64")]
+const PPOLL: usize = 73;
 const CREATE_RULESET: usize = 444;
 const ADD_RULE: usize = 445;
 const RESTRICT_SELF: usize = 446;
@@ -106,8 +134,11 @@ const RESTRICT_SELF: usize = 446;
 const CREATE_RULESET_VERSION: usize = 1;
 const RULE_PATH_BENEATH: usize = 1;
 const PR_SET_NO_NEW_PRIVS: usize = 38;
-const NEW_NAMESPACES: usize =
-    0x1000_0000 /* user */ | 0x4000_0000 /* network */ | 0x0800_0000 /* IPC */ | 0x0400_0000 /* host name */ | 0x0002_0000 /* mounts */;
+const NEW_NAMESPACES: usize = 0x1000_0000 /* user */ | 0x4000_0000 /* network */ | 0x0800_0000 /* IPC */ | 0x0400_0000 /* host name */
+    | 0x0002_0000 /* mounts */ | 0x2000_0000 /* process ids, for the children */;
+const SIGCHLD: usize = 17;
+const EINTR: i32 = 4;
+const O_CLOEXEC: usize = 0o2_000_000;
 const AT_FDCWD: usize = -100isize as usize;
 const AT_EMPTY_PATH: usize = 0x1000;
 const O_WRONLY_CLOEXEC: usize = 1 | 0o2_000_000;
@@ -152,6 +183,8 @@ const KILL: u32 = 0x8000_0000;
 const NOT_HERE: u32 = 0x0005_0000 | 38;
 /// A refused `ioctl` request answers EACCES (13).
 const REFUSE: u32 = 0x0005_0000 | 13;
+/// A call of [`OWN_ONLY`] that names another process answers EPERM (1).
+const NOT_OWN: u32 = 0x0005_0000 | 1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -166,16 +199,21 @@ const fn op(code: u16, jt: u8, jf: u8, k: u32) -> Filter {
     Filter { code, jt, jf, k }
 }
 
-const LIST_AT: usize = 9 + REFUSED_IOCTLS.len();
+const OWN_AT: usize = 9 + REFUSED_IOCTLS.len();
+/// Each call of [`OWN_ONLY`] takes five entries: its number, the two halves of its argument, a jump on each.
+const OWN_LEN: usize = 5;
+const LIST_AT: usize = OWN_AT + OWN_LEN * OWN_ONLY.len();
 const NOT_HERE_AT: usize = LIST_AT + ALLOWED_CALLS.len();
 const ALLOW_AT: usize = NOT_HERE_AT + 1;
 const REFUSE_AT: usize = NOT_HERE_AT + 2;
-const FILTER_LEN: usize = NOT_HERE_AT + 3;
+const NOT_OWN_AT: usize = NOT_HERE_AT + 3;
+const FILTER_LEN: usize = NOT_HERE_AT + 4;
 
 /// The system-call filter, an allow-list: another processor's or table's call ends the child; `ioctl` is let through
-/// but for a request of [`REFUSED_IOCTLS`]; a call of [`ALLOWED_CALLS`] is let through; every other call answers
-/// ENOSYS. It reads `struct seccomp_data`: the call's number at 0, the processor at 4, the second argument at 24 (its
-/// low half, the whole of an ioctl's request). A jump skips the number of entries it names.
+/// but for a request of [`REFUSED_IOCTLS`]; a call of [`OWN_ONLY`] is let through only when the argument that names a
+/// process is 0 (the caller), and answers EPERM for any other; a call of [`ALLOWED_CALLS`] is let through; every other
+/// call answers ENOSYS. It reads `struct seccomp_data`: the call's number at 0, the processor at 4, argument `i` at
+/// 16 + 8i (its low half; the high half 4 later). A jump skips the number of entries it names.
 static FILTER: [Filter; FILTER_LEN] = filter();
 
 const fn filter() -> [Filter; FILTER_LEN] {
@@ -189,7 +227,7 @@ const fn filter() -> [Filter; FILTER_LEN] {
     f[3] = op(LOAD, 0, 0, 0);
     f[4] = op(JUMP_IF_AT_LEAST, 0, 1, OTHER_TABLE);
     f[5] = op(RETURN, 0, 0, KILL);
-    f[6] = op(JUMP_IF_EQUAL, 0, to(6, LIST_AT), IOCTL);
+    f[6] = op(JUMP_IF_EQUAL, 0, to(6, OWN_AT), IOCTL);
     f[7] = op(LOAD, 0, 0, 24);
     let mut j = 0;
     while j < REFUSED_IOCTLS.len() {
@@ -197,6 +235,18 @@ const fn filter() -> [Filter; FILTER_LEN] {
         j += 1;
     }
     f[8 + REFUSED_IOCTLS.len()] = op(RETURN, 0, 0, ALLOW);
+    let mut c = 0;
+    while c < OWN_ONLY.len() {
+        let (number, argument) = OWN_ONLY[c];
+        let at = OWN_AT + OWN_LEN * c;
+        // Not this call: on to the next, with the call's number still loaded.
+        f[at] = op(JUMP_IF_EQUAL, 0, (OWN_LEN - 1) as u8, number);
+        f[at + 1] = op(LOAD, 0, 0, 16 + 8 * argument);
+        f[at + 2] = op(JUMP_IF_EQUAL, 0, to(at + 2, NOT_OWN_AT), 0);
+        f[at + 3] = op(LOAD, 0, 0, 20 + 8 * argument);
+        f[at + 4] = op(JUMP_IF_EQUAL, to(at + 4, ALLOW_AT), to(at + 4, NOT_OWN_AT), 0);
+        c += 1;
+    }
     let mut i = 0;
     while i < ALLOWED_CALLS.len() {
         f[LIST_AT + i] = op(JUMP_IF_EQUAL, to(LIST_AT + i, ALLOW_AT), 0, ALLOWED_CALLS[i]);
@@ -205,6 +255,7 @@ const fn filter() -> [Filter; FILTER_LEN] {
     f[NOT_HERE_AT] = op(RETURN, 0, 0, NOT_HERE);
     f[ALLOW_AT] = op(RETURN, 0, 0, ALLOW);
     f[REFUSE_AT] = op(RETURN, 0, 0, REFUSE);
+    f[NOT_OWN_AT] = op(RETURN, 0, 0, NOT_OWN);
     f
 }
 
@@ -277,10 +328,12 @@ fn add(ruleset: &OwnedFd, beneath: &File, allowed_access: u64) -> io::Result<()>
 
 /// What a child behind the Landlock fence needs between its fork and its exec, made before the fork, so that no step
 /// of the child allocates: the ruleset, its own user's mapping in its user namespace, the private root (the folders
-/// to make, the readable folders bound into it, the links of `/` that lead into them), its limits, and the exec of
-/// its sealed program with its arguments and no environment.
+/// to make, the readable folders bound into it, the links of `/` that lead into them), its limits, the read end of
+/// its gate (the guest's program is run only when the host writes one byte into it), and the exec of its sealed
+/// program with its arguments and no environment.
 pub(super) struct Confinement {
     ruleset: OwnedFd,
+    gate: OwnedFd,
     maps: [(CString, Vec<u8>); 3],
     folders: Vec<CString>,
     binds: Vec<(CString, CString)>,
@@ -303,8 +356,9 @@ fn under(base: &str, path: &Path) -> io::Result<CString> {
 impl Confinement {
     /// The confinement of a start of the sealed program `program` (a descriptor the host holds until the start
     /// returns) with `args` (the first is its name), beneath `readable`, with at most `memory_bytes` of address space
-    /// in each process and `processes` at once.
-    pub(super) fn new(readable: &[PathBuf], program: RawFd, args: Vec<CString>, memory_bytes: u64, processes: u32) -> io::Result<Confinement> {
+    /// in each process and `processes` at once; and the write end of its gate, which the host keeps: one byte written
+    /// into it runs the guest's program, and the gate closed without one ends the guest before its program runs.
+    pub(super) fn new(readable: &[PathBuf], program: RawFd, args: Vec<CString>, memory_bytes: u64, processes: u32) -> io::Result<(Confinement, File)> {
         let mut roots: Vec<PathBuf> = readable.iter().map(std::fs::canonicalize).collect::<io::Result<_>>()?;
         roots.sort();
         let mut folders = Vec::new();
@@ -329,13 +383,23 @@ impl Confinement {
             (c_text(b"/proc/self/gid_map")?, format!("{gid} {gid} 1").into_bytes()),
         ];
         let argv = args.iter().map(|a| a.as_ptr() as usize).chain([0]).collect();
-        let limits = [(RLIMIT_AS, memory_bytes), (RLIMIT_NPROC, u64::from(processes))];
-        Ok(Confinement { ruleset: ruleset(readable)?, maps, folders, binds, links, limits, program, _args: args, argv })
+        // The process that waits on the guest is counted in the guest's user namespace too: one more than the budget.
+        let limits = [(RLIMIT_AS, memory_bytes), (RLIMIT_NPROC, u64::from(processes) + 1)];
+        let mut ends = [0i32; 2];
+        call(PIPE2, [ends.as_mut_ptr() as usize, O_CLOEXEC, 0, 0, 0])?;
+        #[allow(unsafe_code)] // the two descriptors the kernel just made, owned here alone
+        // SAFETY: both are new descriptors that nothing else holds.
+        let (gate, opener) = unsafe { (OwnedFd::from_raw_fd(ends[0]), File::from(OwnedFd::from_raw_fd(ends[1]))) };
+        let confinement = Confinement { ruleset: ruleset(readable)?, gate, maps, folders, binds, links, limits, program, _args: args, argv };
+        Ok((confinement, opener))
     }
 
     /// The steps in the child, in order: no new privileges; namespaces of its own (user, mounts, network, IPC, host
-    /// name), its own user mapped; the private root; the ruleset; the limits; the filter; the exec. It returns only
-    /// when a step failed.
+    /// name, and process ids for its children), its own user mapped; then it forks the guest, the first process of
+    /// its own process-id namespace, and waits on it ([`wait_on`]). The guest takes the private root, the ruleset,
+    /// the limits and the filter, closes every descriptor but its pipe, its program and its gate (the host's start
+    /// returns then), and runs its program only when the host opens its gate (at its first request). It returns
+    /// only when a step before the descriptors were closed failed; a later failure ends the guest.
     fn enter(&self) -> io::Result<()> {
         let text = |c: &CString| c.as_ptr() as usize;
         call(PRCTL, [PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0])?;
@@ -345,6 +409,10 @@ impl Confinement {
             let written = call(WRITE, [fd, bytes.as_ptr() as usize, bytes.len(), 0, 0]);
             call(CLOSE, [fd, 0, 0, 0, 0])?;
             written?;
+        }
+        let guest = call(CLONE, [SIGCHLD, 0, 0, 0, 0])?;
+        if guest != 0 {
+            wait_on(guest);
         }
         let (tmpfs, tmp, new, old) = (c"tmpfs".as_ptr() as usize, c"/tmp".as_ptr() as usize, c"/tmp/new".as_ptr() as usize, c"/tmp/old".as_ptr() as usize);
         call(MOUNT, [0, c"/".as_ptr() as usize, 0, MS_REC_PRIVATE, 0])?;
@@ -380,9 +448,53 @@ impl Confinement {
         }
         let program = FilterProgram { len: FILTER.len() as u16, filter: FILTER.as_ptr() };
         call(PRCTL, [PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &raw const program as usize, 0, 0])?;
+        // Every descriptor above the pipe but the program and the gate is closed now, the one that reports the start
+        // to the host among them: the host's start returns while the guest waits at its gate, its program not run.
+        let gate = self.gate.as_raw_fd();
+        let mut from = 3;
+        for keep in [self.program.min(gate), self.program.max(gate), RawFd::MAX] {
+            if keep > from {
+                ended_on_failure(call(CLOSE_RANGE, [from as usize, keep as usize - 1, 0, 0, 0]));
+            }
+            from = keep.saturating_add(1);
+        }
+        let mut opened = 0u8;
+        if ended_on_failure(call(READ, [gate as usize, &raw mut opened as usize, 1, 0, 0])) != 1 {
+            ended_on_failure(Err(io::ErrorKind::UnexpectedEof.into()));
+        }
         let no_environment = [0usize];
-        call(EXECVEAT, [self.program as usize, c"".as_ptr() as usize, self.argv.as_ptr() as usize, no_environment.as_ptr() as usize, AT_EMPTY_PATH])
-            .map(drop)
+        let exec = [self.program as usize, c"".as_ptr() as usize, self.argv.as_ptr() as usize, no_environment.as_ptr() as usize, AT_EMPTY_PATH];
+        ended_on_failure(call(EXECVEAT, exec));
+        Ok(())
+    }
+}
+
+/// The result of a step after the host's start returned: a failure ends the process at once (nothing reports it to
+/// the host but the end of the guest).
+fn ended_on_failure(result: io::Result<usize>) -> usize {
+    match result {
+        Ok(value) => value,
+        Err(_) => loop {
+            let _ = call(EXIT_GROUP, [127, 0, 0, 0, 0]);
+        },
+    }
+}
+
+/// The process the host started, once it forked the guest: it closes every descriptor (the guest's pipe and the
+/// report of the start are the guest's alone), waits on the guest and ends with the guest's exit code (128 and the
+/// signal's number when a signal ended it). The guest is the first process of its process-id namespace: when it
+/// ends, every process of that namespace is ended by the kernel.
+fn wait_on(guest: usize) -> ! {
+    let _ = call(CLOSE_RANGE, [0, u32::MAX as usize, 0, 0, 0]);
+    let mut status = 0i32;
+    while let Err(e) = call(WAIT4, [guest, &raw mut status as usize, 0, 0, 0]) {
+        if e.raw_os_error() != Some(EINTR) {
+            break;
+        }
+    }
+    let code = if status & 0x7f == 0 { (status >> 8) & 0xff } else { 128 + (status & 0x7f) };
+    loop {
+        let _ = call(EXIT_GROUP, [code as usize, 0, 0, 0, 0]);
     }
 }
 
@@ -426,6 +538,21 @@ pub(super) fn read_sealed(copy: &mut File) -> io::Result<Vec<u8>> {
     copy.rewind()?;
     copy.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// A handle on the process `pid` that stays its own whatever becomes of its number; `None` where it is gone.
+pub(super) fn process_handle(pid: u32) -> Option<OwnedFd> {
+    let fd = call(PIDFD_OPEN, [pid as usize, 0, 0, 0, 0]).ok()?;
+    #[allow(unsafe_code)] // the descriptor the kernel just made, owned here alone
+    // SAFETY: `fd` is a new descriptor that nothing else holds.
+    Some(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+}
+
+/// Waits until the process of `handle` has ended (it runs no more; whoever is its parent reaps it).
+pub(super) fn wait_ended(handle: &OwnedFd) {
+    const POLLIN: i16 = 1;
+    let mut watched = (handle.as_raw_fd(), POLLIN, 0i16);
+    while call(PPOLL, [&raw mut watched as usize, 1, 0, 0, 0]).is_err() {}
 }
 
 /// Whether the child `pid` has ended, without reaping it: its number (and its group's) stays its own until it is.

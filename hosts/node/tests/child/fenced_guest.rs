@@ -5,7 +5,7 @@
 
 use super::hostile::{REQUEST, python};
 use super::landlock::{not_proved_here, proved};
-use super::{gone, organ};
+use super::{ended, organ};
 use host_node::child::{ChildBudget, ChildPolicy, ChildSpec, Fence, LANDLOCK_FENCE, PROCESS_FENCE, PinnedBuild, Supervisor};
 use std::time::Duration;
 
@@ -99,7 +99,7 @@ fn a_guest_behind_the_landlock_fence_spends_no_processor_time_between_its_steps(
     let supervisor = Supervisor::new(vec![spins.clone()], vec![fence]);
     let spec = ChildSpec { policy: ChildPolicy::Guest, fence: LANDLOCK_FENCE, ..organ(&spins, "a", 10_000, 1 << 20) };
     let mut lease = supervisor.start(&spec).expect("the pinned build starts");
-    let pid = lease.process_id();
+    let pid = lease.guest_id().expect("the guest waits at its gate");
     std::thread::sleep(Duration::from_millis(500));
     let before_first = ticks(pid);
     assert!(before_first <= 5, "before its first step the guest spent {before_first} ticks");
@@ -110,5 +110,46 @@ fn a_guest_behind_the_landlock_fence_spends_no_processor_time_between_its_steps(
     assert!(spent <= 5, "between its steps the guest spent {spent} ticks");
     assert_eq!(lease.step(REQUEST).expect("the second answer"), b"two");
     lease.cancel();
-    assert!(gone(pid));
+    assert!(ended(pid), "the guest ended with its lease");
+}
+
+/// The door of the time before the first request: a guest behind the Landlock fence whose program would spin from
+/// its first instruction runs no instruction of it before its first request. Until then it waits at its gate, still
+/// the host's own program (its exec not made), and spends no processor time; at its first request its program runs.
+#[test]
+fn a_guest_behind_the_landlock_fence_runs_no_instruction_before_its_first_request() {
+    let Some(fence) = proved() else { return not_proved_here() };
+    let spins = python("import select\nwhile not select.select([0], [], [], 0)[0]:\n    pass\ntag = ask(); answer(tag, b'ran')\n");
+    let supervisor = Supervisor::new(vec![spins.clone()], vec![fence]);
+    let spec = ChildSpec { policy: ChildPolicy::Guest, fence: LANDLOCK_FENCE, ..organ(&spins, "a", 10_000, 1 << 20) };
+    let mut lease = supervisor.start(&spec).expect("the pinned build starts");
+    let guest = lease.guest_id().expect("the guest waits at its gate");
+    let program = || std::fs::read_link(format!("/proc/{guest}/exe")).unwrap_or_else(|e| panic!("the guest's program: {e}; {:?}", std::fs::read_to_string(format!("/proc/{guest}/status"))));
+    let waiting = ticks(guest);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(ticks(guest), waiting, "the guest spent processor time before its first request");
+    assert_eq!(program(), std::fs::read_link("/proc/self/exe").expect("the host's program"), "the guest's program was run before its first request");
+    assert_eq!(lease.step(REQUEST).expect("the first answer"), b"ran");
+    assert!(program().to_string_lossy().contains("host-node-build"), "at its first request the guest runs its sealed program: {:?}", program());
+}
+
+/// The door of the calls that name a process: behind the Landlock fence a guest is the first process of its own
+/// process-id namespace (its id is 1, its parent's 0), and prlimit64, sched_getaffinity, getpriority, getpgid and
+/// getsid answer it only for 0, itself: neither the host's id nor its own id by number is let through, so it can
+/// neither read nor lower the host's limits. Behind the process fence the same script reaches all ten.
+#[test]
+fn a_guest_behind_the_landlock_fence_names_no_process_but_itself() {
+    let Some(fence) = proved() else { return not_proved_here() };
+    let tries = python(&format!(
+        "import resource\ntag = ask(); r = b''\nfor p in ({host}, os.getpid()):\n\
+         \x20   for call in (lambda: resource.prlimit(p, resource.RLIMIT_NOFILE), lambda: os.sched_getaffinity(p), \
+         lambda: os.getpriority(os.PRIO_PROCESS, p), lambda: os.getpgid(p), lambda: os.getsid(p)):\n\
+         \x20       try:\n            call(); r += b'Y'\n        except OSError:\n            r += b'N'\n\
+         r += b' Y' if resource.prlimit(0, resource.RLIMIT_NOFILE) else b' N'\n\
+         answer(tag, r + f' {{os.getpid()}} {{os.getppid()}}'.encode())\n",
+        host = std::process::id(),
+    ));
+    let [organ, guest] = behind_both(fence, &tries, |b| b);
+    assert!(organ.starts_with("YYYYYYYYYY Y "), "behind the process fence the script names the host and itself: {organ}");
+    assert_eq!(guest, "NNNNNNNNNN Y 1 0", "behind the Landlock fence it names no process but itself, by 0");
 }

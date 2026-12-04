@@ -38,6 +38,11 @@ fn gone(pid: u32) -> bool {
     !Path::new(&format!("/proc/{pid}")).exists()
 }
 
+/// Whether the process has ended: gone, or ended and not yet reaped by whoever is its parent now.
+fn ended(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')))
+}
+
 /// The promise of the pipe: a message reaches the child in frames and its one answer comes back whole, an empty one
 /// and one of many frames alike; a child that ends on its own when its input closes is reaped with its status.
 #[test]

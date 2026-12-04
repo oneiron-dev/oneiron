@@ -25,8 +25,10 @@
 //! start are one after the other, so no child of it slips past the revoke.
 //!
 //! A child behind a fence that confines it is bounded for its whole life, not only within a step: its memory and its
-//! processes from before its program runs (the budget's `memory_bytes` and `processes`), and its processor time by
-//! being held stopped from its start and between its steps (it runs only while a request waits).
+//! processes from before its program runs (the budget's `memory_bytes` of address space in each process and
+//! `processes` at once: at most their product in all), and its processor time by not running its program before its
+//! first request (the guest waits at a gate, before its exec, until the host opens it) and by being held stopped
+//! between its steps (it runs only while a request waits).
 //!
 //! What the process fence does NOT do (it is not a sandbox, and a guest is never started behind it): it does not stop
 //! the child from opening a file the host's user can open or a network connection, and a process the child started
@@ -77,7 +79,7 @@ const SIGSTOP: usize = 19;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod linux;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-use linux::{Confinement, ended_unreaped, enter, landlock_version, read_sealed, sealed_copy, signal_group};
+use linux::{Confinement, ended_unreaped, enter, landlock_version, process_handle, read_sealed, sealed_copy, signal_group, wait_ended};
 
 /// Elsewhere nothing starts: there is no sealed copy, no close at the exec and no group kill. Off Unix the launch
 /// itself is not compiled ([`command`]), and what calls it here is unused.
@@ -96,7 +98,7 @@ mod elsewhere {
     }
     pub(super) struct Confinement;
     impl Confinement {
-        pub(super) fn new(_: &[PathBuf], _: i32, _: Vec<CString>, _: u64, _: u32) -> io::Result<Confinement> {
+        pub(super) fn new(_: &[PathBuf], _: i32, _: Vec<CString>, _: u64, _: u32) -> io::Result<(Confinement, File)> {
             unsupported()
         }
     }
@@ -110,9 +112,13 @@ mod elsewhere {
     pub(super) fn landlock_version() -> Option<u32> {
         None
     }
+    pub(super) fn process_handle(_: u32) -> Option<std::os::fd::OwnedFd> {
+        None
+    }
+    pub(super) fn wait_ended(_: &std::os::fd::OwnedFd) {}
 }
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-use elsewhere::{Confinement, ended_unreaped, enter, landlock_version, read_sealed, sealed_copy, signal_group};
+use elsewhere::{Confinement, ended_unreaped, enter, landlock_version, process_handle, read_sealed, sealed_copy, signal_group, wait_ended};
 
 /// One build this host may start: the program's path on this machine, pinned by the plain hash of its bytes (an
 /// organ's `OrganBuild::hash`), and the host's own arguments for it. Declared when the supervisor is made; a call
@@ -144,14 +150,17 @@ impl Fence {
 
     /// The Landlock fence of Linux, when it is proved on this machine: the process fence, and the child sees, reads
     /// and runs only what lies beneath `readable` (its root is a private one that holds only those folders) and its
-    /// own sealed program, makes only the system calls of an allow-list (no socket of any family among them), writes
-    /// no file, changes no file's metadata, reaches no network, signals no process outside its own domain, leaves not
-    /// its process group, gains no privilege, holds no more memory and processes than its budget names, and runs only
-    /// while a request waits (`child/linux.rs` says what it does not stop).
+    /// own sealed program, makes only the system calls of an allow-list (no socket of any family among them, and no
+    /// call that names a process outside its own process-id namespace, where it is the first process), writes no
+    /// file, changes no file's metadata, reaches no network, signals no process outside its own domain, leaves not
+    /// its process group, gains no privilege, holds no more address space in one process and no more processes than
+    /// its budget names, runs no instruction of its program before its first request, and runs only while a request
+    /// waits (`child/linux.rs` says what it does not stop). Its user is the host's own user, mapped to itself in a
+    /// user namespace of its own: this kernel gives an unprivileged process no other user to map.
     /// Proved by starting `probe` (a build of the host's that waits on its input) behind it: every step of the fence
-    /// must succeed, and the probe must run in a network and a mount namespace of its own, with no new privileges and
-    /// under the system-call filter. `None` where any of it fails: Landlock older than version 6 or absent, no user namespace,
-    /// another system or processor.
+    /// must succeed, and the probe must wait in a network, a mount and a process-id namespace of its own, with no new
+    /// privileges and under the system-call filter. `None` where any of it fails: Landlock older than version 6 or
+    /// absent, no user namespace, another system or processor.
     pub fn landlock(probe: &PinnedBuild, readable: Vec<PathBuf>) -> Option<Fence> {
         let fence = Fence { name: LANDLOCK_FENCE, readable: Some(readable) };
         let supervisor = Supervisor::new(vec![probe.clone()], vec![fence.clone()]);
@@ -160,11 +169,11 @@ impl Fence {
         let spec = ChildSpec { policy: ChildPolicy::Guest, build: probe.hash, fence: LANDLOCK_FENCE, grant, budget };
         let lease = supervisor.start(&spec).ok()?;
         let read = |pid: &str, what: &str| std::fs::read_link(format!("/proc/{pid}/ns/{what}")).ok();
-        let pid = lease.process_id().to_string();
+        let pid = lease.guest_id()?.to_string();
         let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
         let holds = |field: [&str; 2]| status.lines().any(|line| line.split_whitespace().eq(field));
         let own = |what: &str| read(&pid, what).is_some_and(|ns| Some(ns) != read("self", what));
-        (holds(["NoNewPrivs:", "1"]) && holds(["Seccomp:", "2"]) && own("net") && own("mnt")).then_some(fence)
+        (holds(["NoNewPrivs:", "1"]) && holds(["Seccomp:", "2"]) && own("net") && own("mnt") && own("pid")).then_some(fence)
     }
 
     /// The version of Landlock this machine's kernel gives (`None`: none). Where it is 6 or later and user namespaces
@@ -187,9 +196,10 @@ impl Fence {
 /// The command that starts `build` from its sealed copy `copy` behind `fence`: no environment, the folder `/`, the
 /// pipe, error output to nowhere, a process group of its own, and the fence's steps between its fork and its exec
 /// (behind every fence the close of the host's descriptors at the exec; behind one that confines, the steps of its
-/// confinement, which run the sealed copy with the build's arguments themselves).
+/// confinement, which run the sealed copy with the build's arguments themselves); behind one that confines, also the
+/// gate of its guest, which the host opens at the first request.
 #[cfg(unix)]
-fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &ChildBudget) -> std::io::Result<Command> {
+fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &ChildBudget) -> std::io::Result<(Command, Option<std::fs::File>)> {
     use std::os::fd::AsRawFd;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::CommandExt;
@@ -197,13 +207,14 @@ fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &Ch
     command.args(&build.args).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
     let name = build.program.file_name().unwrap_or(build.program.as_os_str());
     command.arg0(name);
-    let confinement = match &fence.readable {
+    let (confinement, gate) = match &fence.readable {
         Some(readable) => {
             let args = std::iter::once(name.as_bytes()).chain(build.args.iter().map(|a| a.as_bytes()));
             let args = args.map(|a| std::ffi::CString::new(a).map_err(std::io::Error::other)).collect::<std::io::Result<_>>()?;
-            Some(Confinement::new(readable, copy.as_raw_fd(), args, budget.memory_bytes, budget.processes)?)
+            let (confinement, gate) = Confinement::new(readable, copy.as_raw_fd(), args, budget.memory_bytes, budget.processes)?;
+            (Some(confinement), Some(gate))
         }
-        None => None,
+        None => (None, None),
     };
     #[allow(unsafe_code)] // the steps run in the child between its fork and its exec
     // SAFETY: `enter` makes system calls only, on what was made before the fork: it allocates nothing and takes no
@@ -211,12 +222,12 @@ fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &Ch
     unsafe {
         command.pre_exec(move || enter(confinement.as_ref()));
     }
-    Ok(command)
+    Ok((command, gate))
 }
 
 /// Off Unix no process is started (a start is refused before it reaches here: there is no sealed copy).
 #[cfg(not(unix))]
-fn command(_: &PinnedBuild, _: &std::fs::File, _: &Fence, _: &ChildBudget) -> std::io::Result<Command> {
+fn command(_: &PinnedBuild, _: &std::fs::File, _: &Fence, _: &ChildBudget) -> std::io::Result<(Command, Option<std::fs::File>)> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
@@ -267,6 +278,10 @@ struct Running {
     grant: Id,
     /// Whether it is held stopped while no request waits (behind a fence that confines it).
     held: bool,
+    /// The gate of a held child's guest, until it is opened: its program runs only once one byte is written here.
+    gate: Mutex<Option<std::fs::File>>,
+    /// A held child's guest (the child forked it and waits on it): its process id and a handle on it.
+    guest: Option<(u32, std::os::fd::OwnedFd)>,
     revoked: AtomicBool,
     /// Whether the child was reaped: from then on its number is not its own, and its group is killed no more.
     reaped: AtomicBool,
@@ -285,6 +300,10 @@ impl Running {
             signal_group(child.id(), SIGKILL);
             let _ = child.kill();
             let _ = child.wait();
+            // The guest died with its group; it is ended (and its namespace with it) before this returns.
+            if let Some((_, guest)) = &self.guest {
+                wait_ended(guest);
+            }
         }
     }
 
@@ -305,6 +324,13 @@ impl Running {
 }
 
 impl Running {
+    /// Opens the gate of a held child's guest, once: its program runs from then on, as its steps let it.
+    fn open_gate(&self) {
+        if let Some(mut gate) = self.gate.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            let _ = gate.write_all(&[1]);
+        }
+    }
+
     /// Lets the processes of a held child run (`true`) or stops them all (`false`), while it is not reaped. A child
     /// that is not held runs on.
     fn hold(&self, run: bool) {
@@ -373,7 +399,7 @@ impl Supervisor {
         if ContentHash::of(&read_sealed(&mut copy).map_err(not_started)?) != build.hash {
             return Err(Refusal::new(CHILD_BUILD_NOT_PINNED, format!("the program of the build {} is not the pinned bytes", build.hash.short())));
         }
-        let mut command = command(build, &copy, fence, &spec.budget).map_err(not_started)?;
+        let (mut command, gate) = command(build, &copy, fence, &spec.budget).map_err(not_started)?;
         let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
         if children.revoked.contains(&spec.grant) {
             return Err(revoked());
@@ -382,9 +408,17 @@ impl Supervisor {
         drop((copy, command));
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         let held = fence.confines();
-        let running = Arc::new(Running { child: Mutex::new(child), grant: spec.grant, held, revoked: AtomicBool::new(false), reaped: AtomicBool::new(false) });
-        // A held child is stopped from its start: it runs only while a request waits.
-        running.hold(false);
+        // A held child's guest waits at its gate, its program not run, until its first request: it is alive, so the
+        // number the child's record gives is its own.
+        let gate = Mutex::new(gate);
+        let pid = child.id();
+        let record = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).unwrap_or_default();
+        let guest = record.split_whitespace().next().and_then(|g| g.parse().ok()).and_then(|g| Some((g, process_handle(g)?))).filter(|_| held);
+        let found = guest.is_some() || !held;
+        let running = Arc::new(Running { child: Mutex::new(child), grant: spec.grant, held, gate, guest, revoked: AtomicBool::new(false), reaped: AtomicBool::new(false) });
+        if !found {
+            return Err(Refusal::new(CHILD_NOT_STARTED, "the guest behind the fence was not found waiting at its gate"));
+        }
         children.running.retain(|r| r.strong_count() > 0);
         children.running.push(Arc::downgrade(&running));
         drop(children);
@@ -530,6 +564,7 @@ impl ChildLease {
         let mut tag = [0u8; TAG];
         getrandom::getrandom(&mut tag).map_err(|why| Refusal::new(CHILD_ENDED, format!("no random tag for the request: {why}")))?;
         let request = frames(&[&tag[..], message].concat(), self.budget.frame_bytes);
+        self.running.open_gate();
         self.running.hold(true);
         let sent = self.pipe.as_ref().is_some_and(|pipe| pipe.awaited.send(tag).is_ok() && pipe.requests.send(request).is_ok());
         let answer = match &self.pipe {
@@ -553,9 +588,16 @@ impl ChildLease {
         }
     }
 
-    /// The child's process id, for the host's own records.
+    /// The child's process id, for the host's own records: the leader of its process group. Behind a fence that
+    /// confines it, that is the host's process that waits on the guest ([`ChildLease::guest_id`]).
     pub fn process_id(&self) -> u32 {
         self.running.child().id()
+    }
+
+    /// Behind a fence that confines it, the process id of the guest (the first process of its own process-id
+    /// namespace), as this host numbers it; `None` behind one that does not.
+    pub fn guest_id(&self) -> Option<u32> {
+        self.running.guest.as_ref().map(|(pid, _)| *pid)
     }
 
     /// Ends the child now: killed and reaped before this returns.
@@ -565,6 +607,8 @@ impl ChildLease {
     /// killed. Reaped before this returns, with its exit status; [`CHILD_OUT_OF_BUDGET`] when it had to be killed.
     pub fn reap(mut self) -> Result<ExitStatus, Refusal> {
         self.pipe = None;
+        // A guest whose gate was never opened ends at its gate, its program not run.
+        drop(self.running.gate.lock().unwrap_or_else(PoisonError::into_inner).take());
         self.running.hold(true);
         let until = Instant::now() + self.budget.step;
         loop {
