@@ -297,7 +297,8 @@ impl ClaimWrite<'_> {
     pub fn seat_run(&self, kind: &KindDecl, request: RunRequest) -> Result<Answer, Refusal> {
         let person = self.person_of(&request.thing)?;
         let version = self.versions(&person).into_iter().find(|version| version.hash == request.version);
-        let version = version.ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT_VERSION, "the version named is no version of this person's seat"))?;
+        // The incumbent is run too: a seat admitted with no version proposed (under the risky Setting) names no offer.
+        let version = version.ok_or_else(|| Refusal::new(words::NO_SUCH_SEAT_VERSION, "the version named is no version of this person's seat: persona.seat.propose writes one for a model and the offer it is asked at, the seat in use too"))?;
         let probe = self.memory.read_row(self.view, &request.case).filter(|row| row.kind == kinds::PROBE && request.case.table == TABLE_RECORD).and_then(|row| row.read::<RecordBody>());
         let probe = probe.filter(|body| body.fields.get(PERSON) == Some(&subject_field(&person)) && self.is_an_owner(&body.writer.id)).ok_or_else(|| not_asked("the case is no probe of this person shown to the run"))?;
         let (must, must_not): (Vec<String>, Vec<String>) = (dec(&probe.fields, "must").unwrap_or_default(), dec(&probe.fields, "must_not").unwrap_or_default());
