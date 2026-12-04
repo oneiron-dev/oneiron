@@ -210,7 +210,16 @@ impl<'v> MarkChain<'v> {
     pub(crate) fn take(&mut self, mark_key: &RowKey, row: &Row) -> Result<(), Refusal> {
         let Some(marked) = crate::unit::marked_by(mark_key) else { return Ok(()) };
         let batch = if mark_key.table == TABLE_MARK {
-            let Some(a) = memory_mark_arrived(&self.pending, self.kinds, mark_key, row)? else { return Ok(()) };
+            // A row's erase takes Replica's delete mark of the row with it, as at the door and on an arriving unit.
+            let gone = match delete_mark_an_erase_takes(mark_key, &row.body).and_then(|k| self.pending.get(&k).map(|held| (k, held))) {
+                Some((gone, held)) => Batch::new().expect(gone.clone(), Expected::Version(held.version())).delete(gone),
+                None => Batch::new(),
+            };
+            let Some(a) = memory_mark_arrived(&self.pending, self.kinds, mark_key, row)? else {
+                let gone = self.pending.take(gone);
+                self.batch = std::mem::take(&mut self.batch).and(gone);
+                return Ok(());
+            };
             let erase = matches!(row.read::<Mark>(), Some(Mark::Erased { .. }));
             for r in &a.reach {
                 self.reached.insert(r.key.clone());
@@ -220,7 +229,10 @@ impl<'v> MarkChain<'v> {
             }
             self.reached.extend(a.sealed.iter().cloned());
             self.retire.extend(a.retire);
-            a.batch
+            a.batch.and(gone)
+        } else if matches!(mark_of(&self.pending, &marked), Some(Mark::Erased { .. })) {
+            // Replica's delete mark of a row whose erase stands orders nothing: it is not landed beside the erase.
+            return Ok(());
         } else if self.lands.contains(&marked) || self.pending.get(&marked).is_some_and(|held| !delete_mark_of(row).keeps_out(&held.stamp)) {
             // The row at the key was written again after the mark: the mark lands, the row stands.
             Batch::new()
@@ -332,7 +344,8 @@ impl<'v> Removal<'v> {
 /// The key of Replica's delete mark that goes with an erase: `mark_key` and `body` are a mark of Memory's that reads
 /// as the erase of a row, and the answer is the key of Replica's delete mark of that same row. An erase keeps the row's key out for good, so a delete mark beside it orders
 /// nothing any more and would only keep the row's key where no erase reaches it. Asked at the commit door
-/// (`deletes_that_travel`) and where an erase mark arrives (`receive::take_mark`).
+/// (`deletes_that_travel`), where an erase mark arrives (`receive::take_mark`) and by every bulk way in
+/// ([`MarkChain::take`]).
 pub(crate) fn delete_mark_an_erase_takes(mark_key: &RowKey, body: &[u8]) -> Option<RowKey> {
     let erase = mark_key.table == TABLE_MARK && matches!(postcard::from_bytes::<Mark>(body), Ok(Mark::Erased { .. }));
     erase.then(|| core_memory::row_of_mark_key(mark_key)).flatten().map(|marked| mark_key_in(TABLE_DELETE_MARK, &marked))

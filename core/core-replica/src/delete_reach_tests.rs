@@ -5,6 +5,9 @@
 
 use crate::DeleteMark;
 use crate::delete_order_tests::{act, delete, exchange, mark, mark_unit, put, text};
+use crate::behind::{move_copy, take_replacement, units_for_peer};
+use crate::holding::Carriage;
+use crate::life::{BehindMove, BehindState};
 use crate::tests::{Copy, Vault, mid, note_key, note_unit, world};
 use core_memory::{Lineage, SourceMark, lineage_key, mark_key_of};
 use core_rows::memory::KIND_LINEAGE;
@@ -139,4 +142,38 @@ fn a_rows_erase_takes_its_delete_mark_with_it_on_the_writer_and_on_a_peer() {
 
     let _ = b.take(&v, mid("a"), &mark_unit("a", 20, true));
     assert_eq!(mark(&b), None, "a late delete mark does not land beside the erase");
+}
+
+/// The same by a bulk way in: a machine behind an erase that holds a row written again after a delete, with its
+/// delete mark, takes a fresh state that holds the row's erase; the erase takes the delete mark with it, and a delete
+/// mark of the fresh state is not landed beside the erase.
+#[test]
+fn a_fresh_state_that_holds_a_rows_erase_takes_its_delete_mark_with_it() {
+    let v = Vault::of(&["a", "c"]);
+    let history = |c: &mut Copy| {
+        act(c, 10, put("a note"));
+        let gone = delete(c, &note_key("n1"));
+        act(c, 20, gone);
+        act(c, 30, put("written again"));
+    };
+    let (mut a, mut c) = (Copy::new("a", true, false), Copy::new("c", true, false));
+    history(&mut a);
+    history(&mut c);
+    let note = note_key("n1");
+    let (_, first) = core_memory::erase_begin(&a.view(), &a.cx(40), &note).expect("the erase begins");
+    act(&mut a, 40, first);
+    let purge = core_memory::purge(&a.view(), &a.cx(41), &note).expect("the purge");
+    act(&mut a, 41, purge);
+    let mut fresh = units_for_peer(&a.view(), &v.machines, &v.full(c.me), None);
+    fresh.push(mark_unit("a", 20, true));
+    assert!(mark(&c).is_some(), "c holds the delete mark beside the row written again");
+    for (at, by, to) in [(42, BehindMove::Fill, BehindState::Behind), (43, BehindMove::FallBehindErase, BehindState::BehindErase)] {
+        let moved = move_copy(&c.view(), mid("a"), by, to, None).expect("the copy falls behind an erase");
+        c.write(at, moved);
+    }
+    let taken = take_replacement(&c.view(), mid("a"), &Carriage::whole_vault(), &fresh, &std::collections::BTreeSet::new()).expect("a fresh state");
+    let stamp = c.stamp(50);
+    c.handle.apply(taken.into_change(&stamp)).expect("the fresh state lands");
+    assert!(text(&c).is_none() && matches!(core_memory::mark_of(&c.view(), &note), Some(core_memory::Mark::Erased { .. })), "the erase landed");
+    assert_eq!(mark(&c), None, "and took the delete mark with it; the fresh state's delete mark did not land beside it");
 }

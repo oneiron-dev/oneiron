@@ -493,6 +493,10 @@ fn replacement_taken(
     }
     let (reached, erased) = (chain.reached.clone(), chain.erased.clone());
     let erased_here = |k: &RowKey| erased.contains(k) || matches!(mark_of(snapshot, k), Some(Mark::Erased { .. }));
+    // Replica's delete mark of a row an erase reaches orders nothing: the erase takes the one held here with it
+    // (`MarkChain::take`), and the fresh state's does not land.
+    let taken: BTreeSet<RowKey> = fresh.iter().filter_map(|(k, r)| crate::reach::delete_mark_an_erase_takes(k, &r.body)).collect();
+    let taken_by_an_erase = |k: &RowKey| taken.contains(k) || (k.table == TABLE_DELETE_MARK && crate::unit::marked_by(k).is_some_and(|m| erased_here(&m)));
     let marked_here = |k: &RowKey, row: &Row| marked.keeps_out(k, &row.stamp) || reached.contains(k) || kept_out_here(snapshot, k, &row.stamp, WayIn::Arrival).is_err();
     let owes = |row: &Row, key: &RowKey| owes_index(snapshot.kind(&row.kind), &key.table);
     let (mut unindexed, mut removed) = (Vec::new(), Vec::new());
@@ -551,6 +555,12 @@ fn replacement_taken(
     // The fresh state's marks against the marks held here: the stronger stands (RP-3).
     for (key, new) in fresh.iter().filter(|(k, _)| is_mark_table(k)) {
         if let Some(held) = snapshot.get(key)
+            && taken_by_an_erase(key)
+        {
+            // The fresh state gives this mark itself, so the chain's removal of it is not kept: it goes here.
+            batch = batch.expect(key.clone(), Expected::Version(held.version())).delete(key.clone());
+        } else if let Some(held) = snapshot.get(key)
+            && !taken_by_an_erase(key)
             && let Merged::Take(row) = merge_rows(MergeRule::StrongerMark, key, &held, new)?
         {
             batch = batch.expect(key.clone(), Expected::Version(held.version()));
@@ -559,7 +569,7 @@ fn replacement_taken(
     }
     // What the fresh state has that the old copy lacks; a row a mark here keeps out stays out.
     for (key, row) in &fresh {
-        if snapshot.get(key).is_none() && (is_mark_table(key) || !marked_here(key, row)) {
+        if snapshot.get(key).is_none() && !taken_by_an_erase(key) && (is_mark_table(key) || !marked_here(key, row)) {
             batch = batch.expect(key.clone(), Expected::Absent);
             carried.push(Op::Put { key: key.clone(), row: row.clone() });
             if owes(row, key) {
