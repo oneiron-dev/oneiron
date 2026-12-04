@@ -1,7 +1,8 @@
 //! The **ads** pack: what a creative is, and how its measured results and a person's edits decide the next one.
 //! `// CHOICE[ADS-1]` it has no body first: words, skills, the four rules of measuring and three kinds of Memory's.
 //! It writes nothing, runs nothing, publishes nothing and spends nothing. Its rows are written by others: a creative
-//! by an agent or a person, a result by a platform's connector, a reference by a person (NOTES.md, "Writers").
+//! by an agent or a person, a result by a platform's connector (not guarded yet: ADS-RESULT-WRITER), a reference by
+//! a person (NOTES.md, "Writers").
 //!
 //! A host adds it with [`declaration`] alone: a pack with no body brings no code.
 
@@ -24,7 +25,7 @@ pub mod kinds {
     /// A claim on an artifact of `artifacts`: the brief it came from, the hook, the platform, its state.
     pub const CREATIVE: Name = Name::new("ads.creative");
     /// A record of one creative's measured numbers on one platform for one date, with the definitions they were
-    /// counted under. Written by a platform's connector.
+    /// counted under. Meant to be written by a platform's connector; nothing guards that yet (ADS-RESULT-WRITER).
     pub const RESULT: Name = Name::new("ads.result");
     /// A record of a public ad kept as an example: its address and a kept picture, and no number.
     pub const REFERENCE: Name = Name::new("ads.reference");

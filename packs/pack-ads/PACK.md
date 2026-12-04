@@ -23,7 +23,9 @@ publish verb at Check-in, which the owner can change.
 - `ads.creative`: a claim on an artifact of the `artifacts` pack: its state, the platform it is for, the brief it
   came from and its hook. A move of state is a newer claim; the first is never changed.
 - `ads.result`: a record of one creative's numbers on one platform for one day, with the five definitions they were
-  counted under. A platform's connector writes it.
+  counted under. A platform's connector is meant to write it, but nothing guards that today: anyone who may write
+  Memory at the place can put one. Count a result only when its stored writer is the connector, never a person or an
+  agent.
 - `ads.reference`: a record of a public ad kept as an example: its address and a kept picture, and no number.
 
 ## What an agent that uses the skills needs
