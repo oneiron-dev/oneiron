@@ -170,7 +170,7 @@ impl Act<'_> {
         let stands = self.pointer(args.repository, &args.pointer);
         let from = stands.as_ref().map(|(_, seen)| seen.to);
         if from != args.expected {
-            return Err(Refusal::new(words::POINTER_MOVED, format!("the pointer {} does not name the expected commit", args.pointer)));
+            return Err(Refusal::new(words::POINTER_MOVED, "the pointer does not name the expected commit"));
         }
         let seen = PointerSeen { to: args.to, from, moves: stands.as_ref().map_or(0, |(_, seen)| seen.moves) + 1 };
         // One writer: the move lands only on the row it read.

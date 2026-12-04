@@ -5,7 +5,7 @@
 use super::*;
 use core_pack_api::rows::memory::{RecordId, TABLE_ENTITY, record_key};
 use core_pack_api::rows::store::RowKey;
-use pack_code_history::{PACK, kinds};
+use pack_code_history::{PACK, kinds, leaned};
 
 fn rows_of_the_pack(vault: &mut Vault) -> Vec<String> {
     let rows = vault.stored_rows().into_iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK));
@@ -51,4 +51,39 @@ fn an_erase_of_the_repository_takes_its_commits_trees_pointers_changes_conflicts
     }
     let bytes = vault.large_bytes_holding(b"marker_dunlin");
     assert!(bytes.is_empty(), "large bytes that still hold a file's words: {bytes:?}");
+}
+
+/// The port `artifacts.kind`, one call: the pack `artifacts` asks this pack, the filler the Owner named for the
+/// kind `code.repository`, for a repository's versions, and is answered its commits under head, oldest first.
+#[test]
+fn the_pack_artifacts_is_answered_a_repositorys_commits_under_head_as_its_versions_in_the_ports_published_forms() {
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::store::BlobHash;
+    use pack_artifacts::forms as published;
+    use pack_code_history::body::reads as mine;
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(pack_artifacts::declaration(), pack_artifacts::body()));
+    vault.install(&declaration());
+    vault.install(&pack_artifacts::declaration());
+    // The Owner names the filler of the kind: one entry more in the map of the artifacts pack's risky key.
+    let fillers = Value::Map([(pack_artifacts::kinds::FILE, pack_artifacts::PACK), (kinds::REPOSITORY, PACK)].into_iter().map(|(kind, pack)| (kind.as_str().to_owned(), Value::Name(pack))).collect());
+    proofs_host::done(vault.set(None, pack_artifacts::keys::KIND_FILLERS, fillers), &Name::new("setting.set"));
+
+    let repository = repository(&mut vault);
+    let first = commit(&mut vault, repository, None, "first", &[("a.txt", "one")]);
+    let second = commit(&mut vault, repository, Some(first), "second", &[("a.txt", "two"), ("b.txt", "new")]);
+    advance(&mut vault, repository, POINTER_HEAD, None, second);
+    let trees = [first, second].map(|commit| tree_at(&mut vault, repository, At::Commit(commit)).0);
+
+    let artifact = RowKey::by_id(TABLE_ENTITY, repository);
+    let versions: Vec<published::VersionSeen> = vault.owner(pack_artifacts::verbs::VERSIONS, &published::ArtifactAsked { artifact: artifact.clone() }, home());
+    let seen: Vec<_> = versions.iter().map(|version| (version.number, version.hash, version.bytes, version.before, version.name.as_str(), version.media_type.as_str(), version.archived)).collect();
+    assert_eq!(seen, [(1, BlobHash(trees[0].tree_hash), 3, None, "engine", mine::TREE_MEDIA_TYPE, false), (2, BlobHash(trees[1].tree_hash), 6, Some(1), "engine", mine::TREE_MEDIA_TYPE, false)]);
+    assert_eq!(versions.iter().map(|version| (version.writer, version.written)).collect::<Vec<_>>(), trees.iter().map(|commit| (commit.writer, commit.written)).collect::<Vec<_>>());
+
+    // This crate spells the port's forms a second time (it cannot name that crate): one request and one answer,
+    // byte for byte.
+    assert_eq!(postcard::to_allocvec(&mine::ArtifactAsked { artifact: artifact.clone() }).unwrap(), postcard::to_allocvec(&published::ArtifactAsked { artifact }).unwrap());
+    let spelt: Vec<mine::VersionSeen> = versions.iter().map(|v| mine::VersionSeen { number: v.number, hash: v.hash, bytes: v.bytes, before: v.before, made_from: None, name: v.name.clone(), media_type: v.media_type.clone(), archived: v.archived, writer: v.writer, written: v.written }).collect();
+    assert_eq!(postcard::to_allocvec(&spelt).unwrap(), postcard::to_allocvec(&versions).unwrap());
+    assert_eq!((leaned::ARTIFACTS_KIND, leaned::ARTIFACTS_KIND_VERSIONS), (pack_artifacts::port::KIND, pack_artifacts::port::VERSIONS));
 }
