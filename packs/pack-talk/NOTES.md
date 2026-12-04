@@ -1,4 +1,62 @@
-# pack-talk: notes of the first build and of its mend run (a build ahead of the core's keeper)
+# pack-talk: notes of the first build and of its mend runs (a build ahead of the core's keeper)
+
+## The third mend run (after the third reading)
+A reader read the second mend; this run mended its five lines and the lead's rulings on them. What changed:
+- A STREAM'S ROW NAMES ONE TURN FROM ITS BEGIN ON (`StreamRow::turn`): the turn the stream goes on with
+  (`placing.continues`), else the turn its first hand-over writes, whose id is made from the STREAM's id
+  (`stream_text::turn_of_stream`), never from the act of a flush or an end. Every flush and the end write into
+  that turn (`StreamRead::turn`; `plan_post` writes a stream's turn under it). Before, a stream begun with
+  `continues` recorded a turn that was never written, and the rest of its text could not be posted. Proved over a
+  begin with and without `continues`, any number of flushes and each way to end:
+  `every_byte_of_a_stream_lands_once_in_order_in_the_one_turn_its_row_names_from_the_begin_on`.
+- EVERY VERB THAT CAN HAND A STREAM'S TEXT TO THE ROOM IS DECLARED AS A POST IS. `talk.stream.append`, `finish`
+  and `cancel` are judged at the room's place their frame names (`PlaceFrom::Input`) and shown to the people of
+  the room (`ShownTo::Input`); `talk.stream.end_idle` is shown to them too and is fired at its subject, the
+  stream's row, which sits at the room's place. What today's Gate does with it, at the door, in a room with a
+  second member: it binds the room's roster and takes a named member, the writer's append is done, both ends find
+  the stream, and a frame that names no place is refused `pack.input_frame`
+  (`the_gate_judges_an_append_and_both_ends_at_the_room_their_frame_names_and_binds_the_rooms_audience`).
+- `talk.session.close` and `talk.head.move` are judged at the ROOM's place their frame names, as a post is
+  (`a_rooms_session_is_closed_and_its_head_moved_only_by_an_act_judged_at_the_rooms_own_place`). A changed call
+  form: published as a NAMES line.
+- WHAT BECOMES OF A SAVED TEXT WHOSE WRITER LEFT THE ROOM (`turn_plan::plan_hand_over`; see "Data with no copy"):
+  a cancel deletes the stream's rows and posts nothing; the idle firing arms the same deadline again; a finish
+  and a flush are refused. The writer's leaving is read before every other check of the plan.
+- A flush happens only when its cut is over 0 (`stream_text::flush_cut` answers `None` for a text that is one
+  piece): with a split of 0 to 3 and a text one character longer, the part is saved as before, and no empty text
+  is handed over.
+- On a hand-over that goes on with a turn, the people addressed at the begin are not resolved again: such a post
+  writes no turn's row, so it addresses nobody, and a person who left since refuses nothing.
+- `talk.read.turn_models`: the core now writes the model on the receipt of an act, and a row names its act, but
+  the contract hands a body no read of a receipt. Filed as TALK-N4; the marked place stays (`body/kept.rs`).
+Each new test was seen failing with its mend taken out (four runs; the failing cases are kept in
+`proptest-regressions/`).
+
+Twins this run found and left, each for the lead:
+- A stream whose post is refused for another reason than its writer's leaving keeps its text with no way to drop
+  it: `once_for` answered by another person since the begin (`talk.already_answered`), the turn it goes on with
+  completed or deleted since, a person addressed at the begin who left before the FIRST hand-over. A cancel is
+  refused like a finish there, and a refused idle firing arms nothing. The ruling of this run covers the writer's
+  leaving alone; no drop and no later look was added for the others.
+- The six reads are judged at the caller's place; there Scope narrows the view (TALK-I4). The keeper's run proves
+  it at the door.
+
+## Data with no copy
+A stream's saved text exists in ONE place: the `talk.stream.part` rows on the machine that took it, until its
+turn is written. Two rules guard it when its writer is no longer on the room's roster:
+- The writer may `talk.stream.cancel`: the batch deletes the stream's row and every part and posts nothing. This
+  is the writer's own word to drop their own text; nobody else finds the row (its key begins with the writer's
+  id), and the batch expects the stream's row as the cancel read it.
+- The idle firing that finds its writer off the roster posts nothing and drops nothing: it arms the SAME deadline
+  again at `talk.stream.idle_after` (no new key, no expiry). So the text is posted, incomplete, at the first
+  firing after the writer is of the room again; until then it stays saved under its writer, and it goes with the
+  writer's erase.
+A `talk.stream.finish` and a flush by a writer who left are refused `talk.not_in_room` and change nothing.
+The plan's side is proved on values
+(`a_streams_saved_text_is_posted_only_while_its_writer_is_of_the_room_on_every_path_that_hands_it_over`,
+`a_stream_ended_with_no_turn_deletes_every_row_of_it_expects_its_row_as_read_and_posts_nothing`). The batch of
+the firing that waits is built in `body/stream.rs` (`waiting_on`) and is proved at the door by the keeper's run:
+the roster is read only there (ROSTER), behind `talk.keeper_missing` today.
 
 ## The second mend run (after the reading of the first mend)
 A second reader read the mend below; this run mended its eight lines. What changed:
@@ -7,12 +65,7 @@ A second reader read the mend below; this run mended its eight lines. What chang
   `talk.stream.finish` and `cancel` (judged at the caller's place, which may be wider than the room), by the idle
   firing (the pack's own act: no writer is judged at all) and by a flush. On these the plan reads the roster as a
   value (`// NEED[ROSTER]` in `turn_plan::plan_post`) and refuses `talk.not_in_room`.
-  WHAT BECOMES OF THE TEXT THEN: nothing is dropped. A refusal answers no batch, so the stream's row and its parts
-  stay as they were, on the machine that took them, under their writer. The writer ends the stream from inside the
-  room once they are of it again, and the turn is written then; else the rows go with the erase of that person.
-  The stream's deadline has fired by then, and a refused firing is not armed again (as today's firing that meets
-  the missing keeper: it fires once). So such a text can wait with no deadline: it is never lost and never posted
-  by itself. The keeper's run decides, with the lead, whether the firing arms a later look.
+  WHAT BECOMES OF THE TEXT THEN was ruled in the third mend run: see "Data with no copy" above.
 - An end and a flush write at the stream ROW's own place (`kept::StreamRows::place`), where `talk.stream.begin`
   was judged, never at a caller's wider place. A caller whose act's place does not hold the row was already
   answered as if there were no stream (`open_stream`); the door now proves it for `finish` and `cancel` too.
@@ -41,13 +94,8 @@ A second reader read the mend below; this run mended its eight lines. What chang
 - The mark on `talk.turn.ask_again` is its own need, TALK-N3. The agent's door asserts the one answer today's core
   gives: `CallAnswer::Held`, then the yes.
 
-Twins this run found and left, each for the lead (they change a published form or wait for the keeper):
-- `talk.session.close` and `talk.head.move` name a room in their input and are judged at the CALLER's place
-  (`PlaceFrom::Call`), as `finish` was. `session.close` under the power of a post at a wider place ends a room's
-  session by someone the room's roster does not list. The root mend is to judge both at the room's place
-  (`PlaceFrom::Input`, as `talk.turn.post`), which changes how they are called: a ruling, then a `NAMES` line.
-- The six reads are judged at the caller's place too; there Scope narrows the view (TALK-I4), so no row of a room
-  the reader is not of is shown. Named here so that the keeper's run proves it at the door.
+The twin this run found and left (`talk.session.close` and `talk.head.move` judged at the caller's place) was
+mended in the third mend run, by the lead's ruling.
 
 ## The mend run after the second reading
 A second reader read the first build; this run mended its lines. What changed, in one place:
@@ -58,7 +106,8 @@ A second reader read the first build; this run mended its lines. What changed, i
   kept value and `talk.turn.ask_again` pays nothing itself. The guard of "a secret leaving" on a post is the core's
   write-time scan at the put (sentence 7; proved on a stream's part today). The mark the brief's losses would need
   is filed as TALK-N2 and marked `// NEED[TALK-N2]` at the four verbs.
-- `talk.turn.post`, `talk.stream.begin` and `talk.room.link_origin` declare `ShownTo::Input { people, contacts }`.
+- `talk.turn.post`, `talk.stream.begin` and `talk.room.link_origin` declare `ShownTo::Input { people, contacts }`
+  (the third mend run added the four other stream verbs).
   The Gate fills the audience itself, from the roster of the room (or private thread) whose place is the act's
   place; people a caller's frame names are added to it. The pack reads no roster for it.
 - The plan judges no permission for a post by hand: its refusal of a writer the roster does not list is gone
@@ -121,7 +170,8 @@ Twins of the reading's lines that this run found and left, each for the keeper's
   (`tools/test_change.py pack-talk`), three runs: 61.1 s (the first, which built the test programs again), 7.1 s, 5.5 s.
   After the mend run: the check 0.5 s, the tests 6.9 s. 65 tests: 51 in the crate (properties and the
   declaration), 14 through the base host in ONE binary. After the second mend run: 70 tests, 54 in the crate and
-  16 through the base host; that run added 162 lines of code (208 in, 46 out) and 144 of tests.
+  16 through the base host; that run added 162 lines of code (208 in, 46 out) and 144 of tests. After the third
+  mend run: 73 tests, 56 in the crate and 17 through the base host; the check 0.6 s, the tests 4.1 s.
   `tools/crate_seconds.sh` was not run: it checks the whole workspace, on a machine seven builders share.
 - Files opened outside the crate: about 75 (see the hand-in).
 
@@ -133,12 +183,12 @@ plan, not a door: it does not pass the sentence.
 |---|---|---|---|
 | 1 | a member posts and reads back; two posts on one head both show, in time order, the head moved once | NOT PASSED | G50. Held on values: `two_posts_on_the_same_head_both_stand_in_time_order_and_the_head_moves_once` |
 | 2 | `once_for`: a second answer is refused with `talk.already_answered`, naming the first; scope all too | NOT PASSED | G50. Held on values: `once_for_refuses_a_second_answer_and_names_the_first` |
-| 3 | a stream, three parts, a stop; after the reopen and a tick the turn is written, incomplete; `continues` adds messages | NOT PASSED | G50 (the turn's write), ROSTER (the writer is still of the room when the text is posted). Held on values: `a_streams_saved_text_is_posted_only_while_its_writer_is_of_the_room_on_every_path_that_hands_it_over`, `of_two_posts_that_go_on_with_one_turn_from_one_reading_the_stores_rule_lets_one_land`. Through the base host today: `after_a_close_and_a_reopen_the_three_saved_parts_stand_and_the_streams_deadline_still_fires`. Held on values: `a_post_that_continues_an_incomplete_turn_adds_messages_to_that_turn_and_writes_no_turn` |
+| 3 | a stream, three parts, a stop; after the reopen and a tick the turn is written, incomplete; `continues` adds messages | NOT PASSED | G50 (the turn's write), ROSTER (the writer is still of the room when the text is posted). Held on values: `every_byte_of_a_stream_lands_once_in_order_in_the_one_turn_its_row_names_from_the_begin_on`, `a_streams_saved_text_is_posted_only_while_its_writer_is_of_the_room_on_every_path_that_hands_it_over`, `of_two_posts_that_go_on_with_one_turn_from_one_reading_the_stores_rule_lets_one_land`. Through the base host today: `after_a_close_and_a_reopen_the_three_saved_parts_stand_and_the_streams_deadline_still_fires`. Held on values: `a_post_that_continues_an_incomplete_turn_adds_messages_to_that_turn_and_writes_no_turn` |
 | 4 | a turn that `regenerates` leaves the old one readable; `talk.read.replies` gives both | NOT PASSED | G50. Held on values: `a_turn_that_regenerates_another_is_a_new_turn_and_the_old_one_stays` |
 | 5 | a member who joined later does not read the older quoted message; a reader off the roster reads no turn | NOT PASSED | G50, ROSTER (the reader's side, and typed handles). Held on values (the people addressed only): `the_plan_judges_no_writer_and_the_people_addressed_are_resolved_under_the_roster` |
 | 6 | erasing a turn erases its messages, its rows in `talk.line` and its place in the strips | NOT PASSED | G50 |
 | 7 | a turn with a planted secret meets the scan before it is stored; a stream's saved text is in no change that travels | NOT PASSED | G50 for a turn's text. The second clause PASSES: `the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at_the_same_place_travels`. The scan meets a stream's part today: `a_part_whose_text_holds_a_planted_secret_meets_the_cores_scan_before_it_is_stored` |
-| 8 | a stream's saved text exists on one machine until the turn is written; the job writes it at the latest `talk.stream.idle_after` after the last part | NOT PASSED | G50 (the job's write), ROSTER (the job posts for no writer who left the room; the text then stays saved, it is not dropped). The first clause as in 7. No stream holds more than one message's bound: `a_stream_flushed_along_the_way_posts_every_byte_once_in_order_as_the_pieces_of_its_whole_text` (values), `an_append_that_brings_the_saved_text_past_the_split_plans_a_flush_and_until_the_keeper_changes_nothing` (the door, today's refusal). The deadline itself: `an_open_streams_one_deadline_is_armed_at_the_begin_moved_by_each_append_and_fires_idle_after_the_last_part` |
+| 8 | a stream's saved text exists on one machine until the turn is written; the job writes it at the latest `talk.stream.idle_after` after the last part | NOT PASSED | G50 (the job's write), ROSTER (the job posts for no writer who left the room; the text then stays saved and the same deadline is armed again). The first clause as in 7. No stream holds more than one message's bound: `a_stream_flushed_along_the_way_posts_every_byte_once_in_order_as_the_pieces_of_its_whole_text` (values), `an_append_that_brings_the_saved_text_past_the_split_plans_a_flush_and_until_the_keeper_changes_nothing` (the door, today's refusal). The deadline itself: `an_open_streams_one_deadline_is_armed_at_the_begin_moved_by_each_append_and_fires_idle_after_the_last_part` |
 | 9 | `talk.turn.ask_again` takes no hold and makes no paid call; no verb touches a Grant, a key or a roster | NOT PASSED | G50. Held on the declaration (no verb names money, a port, a loss or a guarded effect, and none is a Grant's, a key's or a roster's): `no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_is_refused_keeper_missing_before_any_row`. Through the Gate the act is refused before any row, which proves no "no hold"; the keeper's run proves it after a request turn that is written, in a vault with an open line. Held on values: `ask_again_plans_a_turn_with_no_text_that_addresses_the_author_and_names_the_old_turn` |
 
 The four every pack owes, for the rows this build writes (a stream's):
@@ -222,6 +272,8 @@ Rules of the old stream code, case by case:
   an erase of that person; they are dropped when the stream ends. They stay on one machine.
 - A stream's row holds the typed handles of the people its turn addresses (`TurnPlacing::addressed`) until the
   stream ends. It goes with its WRITER's erase, not with an erase of a person so addressed.
+- A stream whose writer left the room stays saved until that writer cancels it, is of the room again at a firing,
+  or is erased ("Data with no copy").
 - The Gate keeps a write's answer: `StreamSeen`, `StreamEnded` and `Posted` hold ids, counts, moments and states,
   no word of text. A refusal's text names rules and ids.
 
@@ -245,15 +297,20 @@ Rules of the old stream code, case by case:
   because other packs read receipts by these names.
 - The board's section holds no row: its rows are turns (G50).
 - One act that stays open while parts pass (G42): not built in the core.
-- A refused idle end is not tried again: the deadline fires once. The stream's rows stay until its writer ends it.
+- An idle end refused for another reason than its writer's leaving is not tried again: that deadline fires once,
+  and the stream's rows stay until its writer ends it (a twin named under the third mend run).
 - `PACK.md` (text for models): not written; the brief lists no file.
 - `CHOICE` marks carried: `CHOICE[S1-Q1]` A, `CHOICE[TALK-Q1]` A, `CHOICE[TALK-split]`, `CHOICE[TALK-session-age]`.
 
 - The reads' pages: the rules are ported (`room_pages`, `quote_strips`, `conversation_shape`, `turn_preview`); the
   code that turns stored turns into a page is NOT STARTED. Which ported rule binds which of the six reads is read
   from `workspace_roster/rooms/history/pages.rs` with turns to read; it is the keeper's run's.
-- `talk.read.turn_models` answers no model's name (`// NEED[MADE-WITH]`): the core is gaining the mark of the
-  model that made a row; this pack reads no row of another pack for it.
+- `talk.read.turn_models` answers no model's name (`// NEED[MADE-WITH]`). It names the model of a TURN, so it
+  waits for the turn (G50). The core writes the model on the receipt of the act that wrote a row, and the row
+  names that act (its stamp's basis), but the contract hands a body no read of a receipt: TALK-N4. The keeper's
+  run answers, for each turn of the page, what that read says of the act that wrote the turn's first message. A
+  stream's part is no turn and has no model of its own (a person's or an agent's own act saves it), so no door
+  was built on it. This pack reads no row of another pack for it.
 - The refusal of `talk.stream.begin` for a machine's or a pack's own act is NOT proved through the base host: the
   set-up's calling pack names no place in its inner call, so it cannot reach a verb whose place is read from the
   input. The agent's door is proved:
@@ -282,8 +339,12 @@ Rules of the old stream code, case by case:
 
 ## The names other packs lean on
 - The power of a post: `talk.turn.post`. The power of a read: `talk.read.room`.
-- A frame of `talk.turn.post`, `talk.stream.begin` and `talk.room.link_origin` may name an audience of people and
-  contacts (`ActInput::audience`); every other verb refuses one (`pack.input_frame`).
+- A frame of `talk.turn.post`, `talk.room.link_origin` and the stream's `begin`, `append`, `finish` and `cancel`
+  may name an audience of people and contacts (`ActInput::audience`); every other verb refuses one
+  (`pack.input_frame`).
+- Every write that names a room, and the stream's `append`, `finish` and `cancel`, name the ROOM's place in their
+  frame (`ActInput::place`) and are judged there; a frame of theirs that names no place is refused
+  `pack.input_frame`. The six reads act at the call's place.
 - The four ceilings: `talk.turn.addressed_max`, `talk.turn.parts_max`, `talk.stream.parts_max`,
   `talk.read.room_page_max`; `talk.too_many` names the key. A post that `regenerates` names the old turn's parent
   as its `head` (in a thread: the old turn) or is refused `talk.link_refused`.
