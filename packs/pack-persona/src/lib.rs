@@ -115,6 +115,8 @@ pub mod keys {
     /// another's proposal; an AGENT's accept of one is not built (`persona.agent_accept_not_built`). Any other
     /// value reads as `owner`.
     pub const CASE_ACCEPT_BY: Name = Name::new("persona.case.accept_by");
+    /// The most tokens a kit takes, whatever room its caller names: the kit is cut to the smaller of the two.
+    pub const KIT_ROOM: Name = Name::new("persona.kit.room");
     /// The most cases a kit serves: the nearest to the situation.
     pub const KIT_CASES: Name = Name::new("persona.kit.cases");
     /// The most exchanges a kit serves: the approved ones first, then the nearest to the situation.

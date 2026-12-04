@@ -382,7 +382,8 @@ pub enum LeavesTo {
 }
 
 /// `persona.kit.compile`: the kit of `person` at the place of the call for one `situation` (the words of what is
-/// asked now), cut to `room_tokens`. `reader`: the model the kit is handed to, as the model pack names it
+/// asked now), cut to the smaller of `room_tokens` and the Setting `persona.kit.room` (a caller that knows no window
+/// of its reader names `u32::MAX`). `reader`: the model the kit is handed to, as the model pack names it
 /// (`family/name@revision`); it changes no byte of the text. `leaves_to`: where that reader runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KitCompileArgs {

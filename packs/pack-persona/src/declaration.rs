@@ -21,6 +21,9 @@ pub const SNAPSHOT_PER_RELATION: i64 = 4;
 /// Thirty days, in seconds: a card older than this carries a hint (old `persona_snapshot/copy.rs`).
 pub const SNAPSHOT_STALE_AFTER: i64 = 2_592_000;
 
+/// The tokens a kit takes at most: a caller that knows no window of its reader (a seat that sends one request) names
+/// none, and this bounds the kit.
+pub const KIT_ROOM: i64 = 8_000;
 /// How many cases and exchanges a kit chooses before the room cuts.
 pub const KIT_CASES: i64 = 8;
 pub const KIT_EXCHANGES: i64 = 20;
@@ -118,6 +121,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::CASE_ACCEPT_BY, Value::Text(ACCEPT_BY_OWNER.into()), Value::Text(ACCEPT_BY_OWNER.into()), CompareRule::NotComparable),
         // CHOICE[persona-kit-counts]: the study's kit held 20 to 40 exchanges and a casebook of worked cases; the room
         // cuts first, these two say how many of the nearest are chosen.
+        int(keys::KIT_ROOM, KIT_ROOM),
         int(keys::KIT_CASES, KIT_CASES),
         int(keys::KIT_EXCHANGES, KIT_EXCHANGES),
     ]

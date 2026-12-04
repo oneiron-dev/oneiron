@@ -37,7 +37,8 @@ impl ClaimWrite<'_> {
     /// own word first, as the standing block ranks them); the rulings that stand (not replaced) and are about
     /// nothing in particular or about a subject the situation names; the live cases nearest the situation; the
     /// exchanges whose words the reader is shown, the approved ones first and then the nearest, a corrected one
-    /// never (it is a case to be, not an example). A case that waits is not served. Then the room cuts.
+    /// never (it is a case to be, not an example). A case that waits is not served. Then the room cuts: the smaller of
+    /// the caller's `room_tokens` and the Setting `persona.kit.room`.
     ///
     /// `reader` and `leaves_to` change no byte today: no row carries a mark of where it may go until the plan's N7.
     pub fn kit_compile(&self, args: KitCompileArgs) -> Result<Answer, Refusal> {
@@ -93,7 +94,8 @@ impl ClaimWrite<'_> {
             put(KitSection::Exchange, row, text);
         }
 
-        let (text, taken) = kit::lay_out(&chosen, args.room_tokens);
+        let room = args.room_tokens.min(u32::try_from(self.most(&keys::KIT_ROOM, declaration::KIT_ROOM)).unwrap_or(u32::MAX));
+        let (text, taken) = kit::lay_out(&chosen, room);
         let (mut parts, mut cut) = (Vec::new(), Vec::new());
         for (row, taken) in chosen.into_iter().zip(taken) {
             let (section, (row, version)) = (row.section, row.row);
