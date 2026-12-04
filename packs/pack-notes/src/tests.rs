@@ -45,9 +45,9 @@ fn the_declaration_pins_the_same_twice_and_every_undo_and_every_job_names_a_decl
     // `notes.create` calls no model and no other pack: it declares no port its body may call, and the Gate lets a
     // body call no port its verb does not declare. The pack declares none at all, and offers none.
     assert!(d.verbs.iter().all(|verb| verb.ports.is_empty()), "no verb of the pack calls a port");
-    // The two reads the Gate records are the diary's and the archive's, into the pack's own table.
+    // The three reads the Gate records are the diary's, the archive's and the review's, into the pack's own table.
     let logged: Vec<&Name> = d.verbs.iter().filter(|verb| verb.logged_in.is_some()).map(|verb| &verb.name).collect();
-    assert_eq!(logged, vec![&crate::verbs::ARCHIVED_VIEW, &crate::verbs::DIARY_READ]);
+    assert_eq!(logged, vec![&crate::verbs::ARCHIVED_VIEW, &crate::verbs::DIARY_READ, &crate::verbs::REVIEW_NEXT]);
     assert!(d.verbs.iter().all(|verb| verb.logged_in.as_ref().is_none_or(|kind| kind == &kinds::READ_RECORD)));
     // No job deletes: the pack asks for no power to delete or erase a row of Memory's.
     assert!(d.grant_asked.powers.iter().all(|power| !matches!(power.as_str(), "memory.delete" | "memory.delete_own" | "memory.erase")), "{:?}", d.grant_asked.powers);

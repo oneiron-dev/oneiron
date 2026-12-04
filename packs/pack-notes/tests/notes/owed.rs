@@ -48,6 +48,7 @@ fn with_the_body_switched_off_an_erase_of_a_note_takes_its_words_its_seal_and_it
     let created: Created = done_as(&mut vault, &bea, verbs::CREATE, &a_note("reflection", TITLE, WORDS), home());
     let note = created.note;
     let _: NoteState = done_as(&mut vault, &bea, verbs::SEAL, &NoteNamed { note }, home());
+    // The Owner's review hands him her sealed reflection's text: a RECORDED read (the lead's ruling), not a silent one.
     let owed: Vec<pack_notes::forms::NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &pack_notes::forms::ReviewNextArgs::default(), home());
     let text_read = owed.iter().find(|review| review.note == note).expect("the sealed reflection is owed a review").text_read;
     let _: NoteNamed = vault.owner(verbs::REVIEW_RECORD, &ReviewArgs { note, text_read, verdict: Verdict::Skip, importance: 1, topic: None }, home());
@@ -61,7 +62,8 @@ fn with_the_body_switched_off_an_erase_of_a_note_takes_its_words_its_seal_and_it
     let words_in = holding(&mut vault, WORDS.as_bytes());
     assert!(!words_in.is_empty() && words_in.iter().all(|table| table.starts_with("memory.")), "the words sit in Memory's rows alone, in no row of the pack's or the Gate's: {words_in:?}");
     assert_eq!(holding(&mut vault, TITLE.as_bytes()), vec![NOTE_TABLE.to_string()], "the title sits in the note's row");
-    assert_eq!((rows_in(&mut vault, &kinds::SEAL), rows_in(&mut vault, &kinds::REVIEW), rows_in(&mut vault, &kinds::READ_RECORD)), (1, 1, 1));
+    // Two recorded reads: the Owner's review of her sealed reflection (a writer-only note handed to another) and Cal's read.
+    assert_eq!((rows_in(&mut vault, &kinds::SEAL), rows_in(&mut vault, &kinds::REVIEW), rows_in(&mut vault, &kinds::READ_RECORD)), (1, 1, 2));
 
     switch_notes_off(&mut vault);
     vault.erase(&note_key(note), home());

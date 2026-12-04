@@ -93,7 +93,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A read that is recorded: the Gate leaves one row per answered call, with the reason asked.
         VerbDecl::read(verbs::DIARY_READ, form::DIARY_READ_ARGS, form::DIARY_READ).logged_in(kinds::READ_RECORD),
         VerbDecl::read(verbs::DIARY_READS, form::NOTE_NAMED, form::READ_RECORDS),
-        VerbDecl::read(verbs::REVIEW_NEXT, form::REVIEW_NEXT_ARGS, form::NOTES_FOR_REVIEW),
+        VerbDecl::read(verbs::REVIEW_NEXT, form::REVIEW_NEXT_ARGS, form::NOTES_FOR_REVIEW).logged_in(kinds::READ_RECORD),
         // A newer review replaces the one before it.
         work(verbs::REVIEW_RECORD, form::REVIEW_ARGS, form::NOTE_NAMED, by(verbs::REVIEW_RECORD)),
         work(verbs::PAD_OPEN, form::PAD_OPEN_ARGS, form::PAD_STATE, by(verbs::ARCHIVE)),

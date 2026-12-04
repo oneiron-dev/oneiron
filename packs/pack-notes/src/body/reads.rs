@@ -10,7 +10,7 @@ use crate::brief_citation::{CitedClaimNow, citation_shown, lowest_sureness};
 use crate::diary_read_reason::diary_read_reason;
 use crate::dreamer_note_text::{DreamerReadMode, dreamer_note_text, note_parts};
 use crate::forms::{BriefView, CitationView, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, NoteForReview, NoteFound, NoteNamed, NoteSeen, ReadMode, ReadRecord, ReviewNextArgs, Status};
-use crate::note_kinds::Level;
+use crate::note_kinds::{Extraction, Level};
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
@@ -99,6 +99,11 @@ pub(crate) struct RecordedReads {
 impl RecordedReads {
     /// One row of `notes.read_record` more.
     pub(crate) fn count(&mut self, row: &Row) {
+        // A review (`notes.review.next`) is logged for every call and names no note, but Memory's plain read gives it
+        // live notes alone: its row is a read of no archived note, never one of every note.
+        if ReadLogged::read(row).is_some_and(|logged| logged.verb == verbs::REVIEW_NEXT) {
+            return;
+        }
         match recorded_read(row) {
             Some((note, _, logged)) => {
                 let at = self.latest.entry(note).or_insert(logged.at);
@@ -246,7 +251,16 @@ pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     }
     // COST: one scan of every recorded read of the vault per call. The Gate keys a logged row by the act, so no
     // prefix names the note: need NOTE-N5 asks for the row keyed under the note it is a read of.
+    // A review's row names no note: it counts as a read of a writer-only note by another from the note's seal on,
+    // the first moment `notes.review.next` hands its text to anyone but its writer, and never of a note whose
+    // extraction keeps every review out (a diary).
+    let reviewed = act.writer_only(&note) && matches!(act.defaults_of(&note).extraction, Extraction::Allowed | Extraction::AfterSeal);
+    let sealed_at = act.view.get(&hangs_on(kinds::SEAL, note.id, "/seal")).filter(|_| reviewed).map(|seal| seal.stamp.when);
     let mut records: Vec<ReadRecord> = act.view.scan(&kinds::READ_RECORD, b"").into_iter().filter_map(|(_, row)| {
+        if let Some(review) = ReadLogged::read(&row).filter(|logged| logged.verb == verbs::REVIEW_NEXT) {
+            let handed = sealed_at.is_some_and(|at| review.at >= at) && review.actor.id != note.row.stamp.who;
+            return handed.then(|| ReadRecord { note: note.id, reader: review.actor.id, at: review.at, reason: verbs::REVIEW_NEXT.as_str().to_owned() });
+        }
         let (read_note, reason, logged) = recorded_read(&row).filter(|(read_note, ..)| *read_note == note.id)?;
         Some(ReadRecord { note: read_note, reader: logged.actor.id, at: logged.at, reason: reason?.trim().to_owned() })
     }).collect();
@@ -256,6 +270,8 @@ pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
 
 /// `notes.review.next`: for the Dreamer. A note whose extraction in force keeps the Dreamer out is not read; a
 /// scratch line of a sealed pad is blank and a keep line is always named; a note reviewed at its text is not given again.
+/// A writer-only note is handed to anyone but its writer only after its seal, and every call is a recorded read: its
+/// writer finds it with `notes.diary.reads`. No body can tell today whether the caller is the Dreamer (NOTE-N6).
 pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
     let filter = Filter { kinds: vec![kinds::NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
     let cap = act.setting_int(&keys::NOTE_MAX_BYTES).and_then(|cap| usize::try_from(cap).ok());
@@ -265,6 +281,9 @@ pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
     for note in notes {
         if args.count.is_some_and(|count| next.len() >= count as usize) {
             break;
+        }
+        if act.writer_only(&note) && note.row.stamp.who != act.cx.actor.id && !act.sealed(note.id) {
+            continue;
         }
         let Ok(text) = act.text_of(note.id) else { continue };
         let Some(read) = dreamer_note_text(&text, act.defaults_of(&note).extraction, act.sealed(note.id), note.is_pad()) else { continue };

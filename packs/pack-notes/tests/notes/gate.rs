@@ -262,6 +262,51 @@ fn a_diary_is_given_to_nobody_but_its_writer_and_with_the_grant_notes_diary_read
     assert_eq!(records.iter().map(|r| (r.reader, r.reason.as_str())).collect::<Vec<_>>(), vec![(cal.person.0, "checking on her mood"), (owner.0, "the owner looks")], "the author reads the Owner's read too");
 }
 
+/// The lead's ruling on the third reading's MED: the Owner is not the Dreamer, and no body can tell whether a Grant
+/// names `notes.review.next` (NOTE-N6). So a writer-only note is handed by the review to nobody but its writer before
+/// its seal ("after seal"), and every call of the review is a recorded read: its writer finds it in her reads.
+#[test]
+fn notes_review_next_hands_another_members_unsealed_reflection_to_nobody_and_after_its_seal_the_owners_review_leaves_a_record_she_reads_with_notes_diary_reads() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let bea = vault.let_in("Bea", Some(home()));
+    let created: Created = done_as(&mut vault, &bea, verbs::CREATE, &a_note("reflection", "Doubts", "i doubt the orchard plan"), home());
+    let diary: Created = done_as(&mut vault, &bea, verbs::CREATE, &a_note("diary", "Tuesday", "a quiet tuesday"), home());
+    let _: NoteState = done_as(&mut vault, &bea, verbs::SEAL, &NoteNamed { note: diary.note }, home());
+    let owed: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
+    assert!(owed.iter().all(|review| review.note != created.note), "her unsealed reflection is handed to nobody but her");
+    vault.tick_after(1_000);
+    let _: NoteState = done_as(&mut vault, &bea, verbs::SEAL, &NoteNamed { note: created.note }, home());
+    let records: Vec<ReadRecord> = done_as(&mut vault, &bea, verbs::DIARY_READS, &NoteNamed { note: created.note }, home());
+    assert!(records.is_empty(), "the reviews before the seal handed nothing and count as no read of it: {records:?}");
+    let owed: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
+    assert_eq!(owed.iter().find(|review| review.note == created.note).map(|review| review.parts.concat()), Some("i doubt the orchard plan".to_string()));
+    let owner = vault.owner_person();
+    let records: Vec<ReadRecord> = done_as(&mut vault, &bea, verbs::DIARY_READS, &NoteNamed { note: created.note }, home());
+    assert_eq!(records.iter().map(|r| (r.note, r.reader, r.reason.as_str())).collect::<Vec<_>>(), vec![(created.note, owner.0, verbs::REVIEW_NEXT.as_str())], "the Owner's review is a recorded read of her note");
+    // Her sealed diary is kept from every review: no review is a read of it.
+    assert!(owed.iter().all(|review| review.note != diary.note));
+    let of_the_diary: Vec<ReadRecord> = done_as(&mut vault, &bea, verbs::DIARY_READS, &NoteNamed { note: diary.note }, home());
+    assert!(of_the_diary.is_empty(), "{of_the_diary:?}");
+}
+
+/// FIX 2419 with the review recorded: a review's row names no note and reads live notes alone, so a review made
+/// after an archive does not keep the archived note from its proposal (a row the pack cannot read still does).
+#[test]
+fn fix_2419_a_review_with_notes_review_next_after_an_archive_is_no_read_of_the_archived_note_and_it_is_still_proposed() {
+    let mut vault = vault();
+    let forgotten = create(&mut vault, "handoff", "Hose", "the hose leaks at the second joint", home());
+    vault.tick_after(61 * DAY_MS);
+    vault.ticks(2);
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::AGED), 1, "archived by its kind's time");
+    let _: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::READ_RECORD), 1, "the review is recorded");
+    vault.tick_after(125 * DAY_MS);
+    vault.ticks(2);
+    let proposed: Vec<pack_notes::forms::Proposed> = vault.owner(verbs::TOMBSTONE_PROPOSED, &Nothing {}, home());
+    assert_eq!(proposed.iter().map(|p| p.note).collect::<Vec<_>>(), vec![forgotten], "the review read no archived note");
+}
+
 /// The kinds registry: `notes.kind.register`, `.archive`, and the three keys by kind at the kind's row.
 #[test]
 fn a_person_registers_a_kind_once_and_its_three_keys_are_set_at_its_row_and_an_agent_registers_none_and_an_archived_kind_takes_no_new_note() {
