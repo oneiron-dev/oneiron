@@ -1,3 +1,25 @@
+# pack-source-import: notes after the run that mends the undo of a grow (core wave, run w3)
+
+## Run w3: the two MED lines of the reading of run w2
+1. THE GROW IS A FACT OF THE ROW. The undo told "this batch grew the document" from the row's shape (`before` naming
+   the row's own document), and an undone retraction makes that shape too: land, retract, a run that brings the same
+   words back, retract, undo that retraction; the undo of the run that brought it back then CUT the document to an
+   earlier version (with a grow before it) or left it standing while marked undone. `ItemRow::grew` now says it,
+   written by the batch that grows; `Earlier::grew` carries it through a retraction, a supersede and their undos, so
+   a row given back to a batch that grew is again that batch's grow. Both absent when false (stored rows read as
+   before). Test: undoing_a_batch_that_brought_a_grown_document_back_archives_it_and_cuts_nothing (seen red first:
+   the undo answered `archived: 0` and cut the document).
+2. THE UNDO OF A GROW NEVER OVERWRITES A PERSON'S LATER EDIT. `shrink` cuts a document only when it stands with the
+   words it landed with (`as_landed`, the same test `grows` makes, now one helper for both); a document a person
+   edited, archived or deleted since is left as he left it, its item stays the batch's, and the answer names it:
+   `Undone::kept_edited: Vec<Id>` (at the END of `Undone`, always written: answers are positional). A refusal of the
+   put now refuses the undo; nothing is passed over silently. Test:
+   undoing_a_grow_leaves_a_document_a_person_edited_since_and_says_so (seen red first: the edit was replaced).
+3. LEFT for a next run (the reading's LOW lines, unchanged): the found-call rows past the cut stay after an undo of a
+   grow; the undo of a grow cuts and archives nothing of the grown turns (gate sentence 7: a grow batch is CUT, not
+   archived; the cut turns come back by importing the source again); `typed_command` in read.rs still judges every
+   owner turn's text and shares its name with the Claude Code decoder's parser.
+
 # pack-source-import: notes after the run that keeps a growing history one document (core wave, run w2)
 
 ## The run that keeps a growing history one document (TURN-AFTER-SUPERSEDE), and the mends of the reading of R2
@@ -239,6 +261,8 @@ What changed, by the rule each mend carries:
 - UNDO: an item's row keeps the chain of what its batches put away (`older`), so batches undone in order walk back
   one version at a time; a retraction remembers the batch that had landed the row; an undo leaves an item alone
   whose version an erase took (its fence) and brings back no version an erase took.
+  The row says whether its batch grew the document (`grew`): only then does the undo cut it, and never a document
+  a person changed since (`Undone::kept_edited`).
 - A SOURCE THAT RETURNS to earlier words: the still-stored version comes back from the archive, no new document.
 - KNOWN means everything the source gave is the same: the title and the original bytes with the text
   (`import.landed` keeps that digest beside the text's hash, which stays the baseline of a person's edit).
