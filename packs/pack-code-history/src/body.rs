@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordBody, RecordId, TABLE_ENTITY, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, Row, RowKey, View};
@@ -20,10 +21,7 @@ use serde::de::DeserializeOwned;
 use crate::code_refusal::CodeRefusal;
 use crate::forms::{PointerSeen, TreeMap};
 use crate::rows::{CommitStored, read_manifest};
-use crate::{declaration, kinds, verbs, words};
-
-/// A ceiling in code on the commits one walk of a chain reads: it keeps the process alive, it is no policy.
-const CHAIN_CEILING: usize = 4_000_000;
+use crate::{declaration, keys, kinds, verbs, words};
 
 pub fn body() -> CodeBody {
     CodeBody(declaration())
@@ -110,6 +108,27 @@ struct Act<'a> {
 impl Act<'_> {
     fn kind(&self, name: &Name) -> &KindDecl {
         self.decl.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+    }
+
+    /// The whole number a key of the pack holds for this act.
+    fn int(&self, key: &Name, default: i64) -> u64 {
+        self.cx.settings.get(key).and_then(Value::as_int).unwrap_or(default).max(0) as u64
+    }
+
+    /// The most commits one walk of a chain reads in this act (the key `code.chain.commits`).
+    fn chain_ceiling(&self) -> usize {
+        self.int(&keys::CHAIN_COMMITS, keys::CHAIN_COMMITS_DEFAULT) as usize
+    }
+
+    /// The answer of a walk that met more commits than its ceiling: a word of its own, never the word of a chain
+    /// that does not fold, and it names the Setting that would let the walk through.
+    fn chain_too_long(&self) -> Refusal {
+        Refusal::new(words::CHAIN_TOO_LONG, format!("the chain holds more commits than one walk reads; the Setting {} would let it through", keys::CHAIN_COMMITS))
+    }
+
+    /// The most bytes of one file read as text in this act (the key `code.file.document_bytes`; 0 is no ceiling).
+    fn text_ceiling(&self) -> u64 {
+        self.int(&keys::FILE_DOCUMENT_BYTES, keys::FILE_DOCUMENT_BYTES_DEFAULT)
     }
 
     /// Who writes in this act, as the Gate proved it.

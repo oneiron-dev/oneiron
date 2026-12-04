@@ -37,6 +37,36 @@ fn no_verb_moves_money_calls_a_port_or_sends_and_no_key_is_risky() {
     assert!(decl.keys.iter().all(|key| key.set_by != core_pack_api::decls::setting::SetBy::Risky));
 }
 
+/// No byte of a file past the ceiling is read: the stretch read as text is the whole file or nothing, decided by
+/// the two lengths alone (the one the tree names and the one the bytes' own row holds).
+#[test]
+fn the_stretch_read_as_text_is_the_whole_file_or_nothing_by_the_lengths_alone() {
+    use crate::body::reads::text_stretch;
+    let ceiling = keys::FILE_DOCUMENT_BYTES_DEFAULT as u64;
+    assert_eq!(text_stretch(ceiling, 10, 10), Some(10));
+    assert_eq!(text_stretch(ceiling, ceiling, ceiling), Some(ceiling));
+    assert_eq!(text_stretch(ceiling, ceiling + 1, ceiling + 1), None, "past the ceiling");
+    assert_eq!(text_stretch(ceiling, 1 << 40, 10), None, "a tree that names a huge length");
+    assert_eq!(text_stretch(ceiling, 10, 1 << 40), None, "a row that holds a huge length");
+    assert_eq!(text_stretch(ceiling, 9, 10), None, "a tree that names another length names other bytes");
+    assert_eq!(text_stretch(0, 1 << 40, 1 << 40), Some(1 << 40), "0 is no ceiling");
+}
+
+/// The keys are today's numbers, and the ceiling of a chain's walk has a word of its own.
+#[test]
+fn the_keys_hold_todays_numbers_and_the_file_kinds_declare_no_reader_rule() {
+    use core_pack_api::decls::setting::Value;
+    let decl = declaration();
+    let default = |name: &Name| decl.keys.iter().find(|key| &key.name == name).map(|key| key.default.clone());
+    assert_eq!(default(&keys::FILE_DOCUMENT_BYTES), Some(Value::Int(64 << 20)));
+    assert_eq!(default(&keys::CHAIN_COMMITS), Some(Value::Int(4_000_000)));
+    assert_eq!(default(&keys::INDEX_AT), Some(Value::Name(Name::new("tested"))));
+    assert!(words::ERROR_WORDS.contains(&words::CHAIN_TOO_LONG));
+    // A reader rule on a kind hands its rows to any pack that hears it: only the pointer, the kind others hear, has one.
+    let with_a_rule: Vec<&Name> = decl.kinds.iter().filter(|kind| !kind.readers.is_undeclared()).map(|kind| &kind.name).collect();
+    assert_eq!(with_a_rule, [&kinds::POINTER]);
+}
+
 mod properties {
     use crate::commit_chain::CommitKind;
     use crate::forms::{TreeMap, TreePath};

@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{ClaimBody, ClaimId, EdgeBody, EntityBody, EntityId, Filter, NewClaim, NewEdge, NewEntity, NewRecord, RecordId, Source, Stake, TABLE_EDGE, TABLE_ENTITY, claim_key, edge_key, record_key};
-use core_pack_api::rows::scope::{Window, level};
+use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityBody, EntityId, Filter, NewClaim, NewEdge, NewEntity, NewRecord, RecordId, Source, Stake, TABLE_EDGE, TABLE_ENTITY, claim_key, edge_key, record_key};
+use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, RowKey};
 use core_pack_api::{Answer, HeardChanges};
 
-use super::{Act, CHAIN_CEILING, Commit, done, invalid, not_there};
+use super::{Act, Commit, done, invalid, not_there};
 use crate::commit_chain::{CommitKind, commit_fold};
 use crate::conflict_claim::{ConflictResolution, OpenConflict, check_branch_label};
 use crate::file_mode::validate_code_file_mode;
@@ -27,8 +27,8 @@ const NAME_MAX_BYTES: usize = 1_024;
 const PLACE_TEXT_MAX_BYTES: usize = 4_096;
 /// The weight of a lexical relation of a CommonJS file (a call, a reference, an import): a fact of the source.
 const LEXICAL_EDGE_WEIGHT: f32 = 1.0;
-/// A ceiling in code on the bytes of one file the ingest parses (the old `MAX_FILE_BYTES`).
-pub(super) const PARSED_FILE_CEILING: u64 = 64 << 20;
+/// The symbols a place holds, by the text of the repository's id each names: its row's key and its id.
+type SymbolsStood = BTreeMap<String, Vec<(RowKey, Id)>>;
 
 impl Act<'_> {
     pub(super) fn register(&self, args: RegisterArgs) -> Result<Answer, Refusal> {
@@ -59,6 +59,9 @@ impl Act<'_> {
             self.repository(named.repository)?;
             done(&named, self.core.memory().archive(self.view, &self.writer(), &key)?, words::ARCHIVED)
         } else {
+            // The archived row is checked as the archive checks the live one: a repository inside the act's place.
+            let archived = self.core.memory().read_archived_row(self.view, &key).filter(|row| row.kind == kinds::REPOSITORY && row.place.is_inside(&self.place));
+            archived.ok_or_else(|| not_there("the archived repository"))?;
             done(&named, self.core.memory().restore(self.view, &self.writer(), &key)?, words::RESTORED)
         }
     }
@@ -133,10 +136,14 @@ impl Act<'_> {
         let parent = at.commit(args.repository, args.parent)?;
         let to = at.commit(args.repository, args.to)?;
         // The old rule: a revert names its parent or an ancestor of it.
-        let (mut walk, mut steps) = (Some(parent.id), 0);
+        let (mut walk, mut steps, ceiling) = (Some(parent.id), 0, at.chain_ceiling());
         while let Some(commit) = walk.filter(|commit| *commit != to.id) {
             steps += 1;
-            walk = if steps > CHAIN_CEILING { None } else { at.commit_of_any(commit).and_then(|commit| commit.stored.parent) };
+            // A walk cut short does not say "no ancestor": the word is the ceiling's own.
+            if steps > ceiling {
+                return Err(at.chain_too_long());
+            }
+            walk = at.commit_of_any(commit).and_then(|commit| commit.stored.parent);
         }
         if walk.is_none() {
             return Err(Refusal::new(words::INVALID, "a revert names its parent or an ancestor of it"));
@@ -151,14 +158,33 @@ impl Act<'_> {
     }
 
     /// One link of the chain computed again: the commit's tree hash from its snapshot, its fold from its parent's.
-    pub(super) fn link_folds(&self, commit: &Commit) -> Result<(), Refusal> {
+    fn link_folds(&self, commit: &Commit) -> Result<(), Refusal> {
         let differs = |what: &str| Refusal::new(words::FOLD_DIFFERS, format!("{what} of the commit {} differs from the stored one", commit.id.short()));
         if tree_hash(&commit.message, &self.tree(&commit.stored)?) != commit.stored.tree_hash {
             return Err(differs("the tree's hash"));
         }
-        let fold_of = |link: Option<Id>| link.map(|id| self.commit(commit.stored.repository, id).map(|commit| commit.stored.fold)).transpose();
+        // A link whose other end is not there (or is another repository's) does not fold.
+        let fold_of = |link: Option<Id>| link.map(|id| self.commit(commit.stored.repository, id).map(|commit| commit.stored.fold).map_err(|_| differs("a link"))).transpose();
         let fold = commit_fold(commit.stored.kind, &commit.stored.tree_hash, Some(commit.stored.receipt), fold_of(commit.stored.parent)?, fold_of(commit.stored.reverted_to)?);
         if fold != commit.stored.fold { Err(differs("the fold")) } else { Ok(()) }
+    }
+
+    /// The old rule: only a commit whose chain folds is advanced to. Every link from `to` back to the commit the
+    /// pointer stands on now is computed again (that commit was advanced to under this same rule); a first
+    /// advance, or one to a commit that is no descendant of it, folds back to the root. What it does not see: a
+    /// row changed below the commit the pointer stands on (`code.verify` folds the whole chain and finds it).
+    fn chain_folds(&self, to: Commit, stands: Option<Id>) -> Result<(), Refusal> {
+        let (ceiling, repository, mut links, mut next) = (self.chain_ceiling(), to.stored.repository, 0, Some(to));
+        while let Some(commit) = next.filter(|commit| Some(commit.id) != stands) {
+            if links >= ceiling {
+                return Err(self.chain_too_long());
+            }
+            links += 1;
+            self.link_folds(&commit)?;
+            // The parent was read by the link's fold: a parent that is not there has refused above.
+            next = commit.stored.parent.map(|parent| self.commit(repository, parent)).transpose()?;
+        }
+        Ok(())
     }
 
     pub(super) fn pointer_advance(&self, args: PointerAdvanceArgs) -> Result<Answer, Refusal> {
@@ -166,11 +192,12 @@ impl Act<'_> {
         if args.pointer != POINTER_HEAD && args.pointer != POINTER_GREEN {
             check_branch_label(&args.pointer).map_err(invalid)?;
         }
-        // Only a commit whose link folds is advanced to.
-        at.link_folds(&at.commit(args.repository, args.to)?)?;
+        let to = at.commit(args.repository, args.to)?;
         let key = Self::pointer_key(args.repository, &args.pointer);
         let stands = at.pointer(args.repository, &args.pointer);
         let from = stands.as_ref().map(|(_, seen)| seen.to);
+        // Only a commit whose chain folds is advanced to.
+        at.chain_folds(to, from)?;
         if from != args.expected {
             return Err(Refusal::new(words::POINTER_MOVED, "the pointer does not name the expected commit"));
         }
@@ -246,6 +273,8 @@ impl Act<'_> {
     pub(super) fn ingest(&self, input: &[u8]) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let (mut batch, mut seen, mut ran) = (Batch::new(), BTreeSet::new(), 0u64);
+        // The symbols of each place the stretch reaches, read ONCE for the stretch however many repositories moved.
+        let mut stood: Vec<(Place, SymbolsStood)> = Vec::new();
         // A pointer's key is the repository's stored id (33 bytes), `/`, and its name: a branch `x/green` is not green.
         for change in heard.changes.iter().filter(|change| change.kind == kinds::POINTER && change.key.key.get(33..) == Some(b"/green".as_slice())) {
             let Some(repository) = change.key.key.get(..33).and_then(Id::from_stored).filter(|_| seen.insert(change.key.clone())) else { continue };
@@ -267,7 +296,12 @@ impl Act<'_> {
                 Some(before) if !changed.iter().any(|path| is_rust_source_path(path) || is_cjs_source_path(path)) => before.symbols,
                 _ => {
                     // One refusal would stop the whole stretch for every repository: this one is left as it was.
-                    let Ok((symbols, with)) = at.symbols(repository, &tree) else { continue };
+                    let place = stood.iter().position(|(place, _)| *place == row.place).unwrap_or_else(|| {
+                        stood.push((row.place, at.symbols_stood()));
+                        stood.len() - 1
+                    });
+                    let of_repository = stood[place].1.get(&id_text(repository)).map_or(&[][..], Vec::as_slice);
+                    let Ok((symbols, with)) = at.symbols(repository, &tree, of_repository) else { continue };
                     batch = batch.and(with);
                     symbols
                 }
@@ -284,7 +318,7 @@ impl Act<'_> {
     /// The symbols of a tree and their edges, made again in ONE batch: an Entity for each Rust definition and each
     /// CommonJS declaration of the files the vault holds, an edge of Memory's graph for each relation between
     /// two of them, and the delete of every symbol and edge of the repository that the tree no longer gives.
-    fn symbols(&self, repository: Id, tree: &TreeMap) -> Result<(u64, Batch), Refusal> {
+    fn symbols(&self, repository: Id, tree: &TreeMap, stood: &[(RowKey, Id)]) -> Result<(u64, Batch), Refusal> {
         let mut batch = Batch::new();
         let (memory, writer, source) = (self.core.memory(), self.writer(), Self::repository_key(repository));
         // Every unit in the global order (files by path, each in the order of its walk): where it stands, its
@@ -341,21 +375,36 @@ impl Act<'_> {
             batch = batch.and(with);
         }
         // What the tree no longer gives: the symbols of this repository that were not put again, and every edge
-        // from a symbol of this repository that was not put again.
+        // that leaves a symbol of this repository and was not put again. An edge's key starts with the symbol it
+        // leaves: the edges are read by that prefix, this repository's and no other's.
         let kept: BTreeSet<Id> = ids.iter().map(|id| id.0).collect();
-        let mut of_repository = kept.clone();
-        let stands = |kind: Name, table: Name| memory.read_rows(self.view, &table, &Filter { kinds: vec![kind], inside: Some(self.place), ..Filter::default() }, 0);
-        for seen in stands(kinds::SYMBOL, TABLE_ENTITY) {
-            let Some(id) = Id::from_stored(&seen.key.key).filter(|_| seen.row.read::<EntityBody>().is_some_and(|body| body.fields.get("repository") == Some(&id_text(repository)))) else { continue };
-            if of_repository.insert(id) {
-                batch = batch.and(memory.delete_own_kind(self.view, &writer, &seen.key)?);
+        let edges_of_my_kind = Filter { kinds: vec![kinds::EDGE], inside: Some(self.place), ..Filter::default() };
+        let gone: Vec<&(RowKey, Id)> = stood.iter().filter(|(_, id)| !kept.contains(id)).collect();
+        for from in kept.iter().chain(gone.iter().map(|(_, id)| id)) {
+            for seen in memory.read_rows_after(self.view, &TABLE_EDGE, &edges_of_my_kind, &from.to_stored(), None, 0) {
+                if !edges.contains_key(&seen.key) {
+                    batch = batch.and(memory.delete_own_kind(self.view, &writer, &seen.key)?);
+                }
             }
         }
-        for seen in stands(kinds::EDGE, TABLE_EDGE) {
-            if !edges.contains_key(&seen.key) && seen.row.read::<EdgeBody>().is_some_and(|edge| of_repository.contains(&edge.from.0)) {
-                batch = batch.and(memory.delete_own_kind(self.view, &writer, &seen.key)?);
-            }
+        for (key, _) in gone {
+            batch = batch.and(memory.delete_own_kind(self.view, &writer, key)?);
         }
         Ok((ids.len() as u64, batch))
+    }
+
+    /// The symbols the act is shown at its place, by the repository each names.
+    // NEED[CODEH-N1]: Memory's read filters by kind, place and window; with a filter on a field (or entity keys
+    // under a prefix of the pack's choosing) this would read one repository's symbols and not the project's.
+    fn symbols_stood(&self) -> SymbolsStood {
+        let of_my_kind = Filter { kinds: vec![kinds::SYMBOL], inside: Some(self.place), ..Filter::default() };
+        let mut stood = SymbolsStood::new();
+        for seen in self.core.memory().read_rows(self.view, &TABLE_ENTITY, &of_my_kind, 0) {
+            let named = seen.row.read::<EntityBody>().and_then(|mut body| body.fields.remove("repository"));
+            if let Some((id, repository)) = Id::from_stored(&seen.key.key).zip(named) {
+                stood.entry(repository).or_default().push((seen.key, id));
+            }
+        }
+        stood
     }
 }

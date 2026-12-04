@@ -22,6 +22,7 @@ pub mod rows;
 pub mod rust_symbols;
 pub mod semantic_diff;
 pub mod tree_partition;
+pub mod unit_blame;
 
 #[cfg(test)]
 mod tests;
@@ -51,6 +52,7 @@ pub mod kinds {
     pub const CONFLICT: Name = Name::new("code.conflict");
     /// The bytes of one file content of a repository: a row of the table `code.blob`, keyed
     /// `<the repository's stored id>/<the 32 bytes of the hash>`; its body is the length, and it uses the bytes.
+    /// It declares no reader rule: its rows are given to this pack's body alone, never to a pack that hears.
     pub const BLOB: Name = Name::new("code.blob");
     /// A unit of code (a Rust definition) of the tree green names: an Entity whose label is its name. Made again
     /// by the ingest at each move of green.
@@ -92,6 +94,20 @@ pub mod keys {
     pub const SNAPSHOT_FILES: Name = Name::new("code.snapshot.files");
     /// Today's value (old `CODEBASE_SNAPSHOT_MAX_FILES`).
     pub const SNAPSHOT_FILES_DEFAULT: i64 = 100_000;
+    /// The most bytes of one file that the ingest, the diff and the blame read as text; a longer file stays bytes
+    /// (one unit, no symbol) and no byte of it is read. 0: no ceiling. Refuses nothing.
+    pub const FILE_DOCUMENT_BYTES: Name = Name::new("code.file.document_bytes");
+    /// Today's value (old `MAX_FILE_BYTES`): 64 MiB.
+    pub const FILE_DOCUMENT_BYTES_DEFAULT: i64 = 64 << 20;
+    /// Which version of a file the index reads: `tested` (the tree green names) or `each_edit`.
+    // NEED[G37]: `each_edit` reads a file's document; until then the ingest reads the tested tree whatever stands here.
+    pub const INDEX_AT: Name = Name::new("code.index.at");
+    pub const INDEX_AT_DEFAULT: Name = Name::new("tested");
+    /// The most commits one walk of a chain reads (a verify, an advance's fold, a blame, a revert's ancestor
+    /// rule, the versions of a repository); a longer walk answers `code.chain_too_long` and names this key.
+    pub const CHAIN_COMMITS: Name = Name::new("code.chain.commits");
+    /// Today's value (the ceiling the walks had in code).
+    pub const CHAIN_COMMITS_DEFAULT: i64 = 4_000_000;
 }
 
 pub mod words {
@@ -106,7 +122,9 @@ pub mod words {
     pub const NOT_THERE: Name = Name::new("code.not_there");
     /// An input that breaks a rule of its form; the text names the rule.
     pub const INVALID: Name = Name::new("code.invalid");
-    pub const ERROR_WORDS: &[Name] = &[POINTER_MOVED, VERSION_MISSING, FOLD_DIFFERS, NOT_THERE, INVALID];
+    /// A walk of a chain met more commits than the Setting `code.chain.commits` lets it read; the chain itself may fold.
+    pub const CHAIN_TOO_LONG: Name = Name::new("code.chain_too_long");
+    pub const ERROR_WORDS: &[Name] = &[POINTER_MOVED, VERSION_MISSING, FOLD_DIFFERS, NOT_THERE, INVALID, CHAIN_TOO_LONG];
 
     pub const REGISTERED: Name = Name::new("code.registered");
     pub const CAPTURED: Name = Name::new("code.captured");

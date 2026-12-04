@@ -21,6 +21,8 @@ pub const REPOSITORY_REFERENCE_MAX_BYTES: usize = 1024;
 pub const BRANCH_LABEL_MAX_BYTES: usize = 256;
 /// The length of a Git object id (a tree) in hex.
 pub const GIT_OBJECT_HASH_HEX_LEN: usize = 40;
+/// The length of a vault tree's hash (32 bytes) in hex.
+pub const VAULT_TREE_HASH_HEX_LEN: usize = 64;
 
 /// An open conflict on a branch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,10 +257,11 @@ pub fn check_branch_label(label: &str) -> Result<(), CodeRefusal> {
     Ok(())
 }
 
-/// A Git object id: 40 hex characters, either case, as the old rule read it.
+/// A tree by its hash: a Git object id (40 hex characters, either case, as the old rule read it) or a vault
+/// tree's hash (32 bytes: 64 hex characters), each by its exact length. Anything else is refused.
 fn check_git_object_hash(hash: &str) -> Result<(), CodeRefusal> {
-    if hash.len() != GIT_OBJECT_HASH_HEX_LEN || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(CodeRefusal::InvalidConflict("repo conflict tree hash must be a 40-hex object id"));
+    if ![GIT_OBJECT_HASH_HEX_LEN, VAULT_TREE_HASH_HEX_LEN].contains(&hash.len()) || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(CodeRefusal::InvalidConflict("repo conflict tree hash must be a 40-hex object id or a vault tree's 64-hex hash"));
     }
     Ok(())
 }
@@ -277,6 +280,21 @@ mod tests {
     }
     fn id(n: u8) -> Id {
         Id::of(PROPOSAL, &[&[n]])
+    }
+
+    /// The lead's ruling on L3: a tree is named by Git's 40-hex id or by a vault tree's hash (64 hex), each by
+    /// its exact length; any other length is refused as before.
+    #[test]
+    fn a_conflict_names_a_tree_by_gits_40_hex_id_or_by_a_vault_trees_64_hex_hash_and_by_no_other_length() {
+        let with = |tree: String| OpenConflict::new("repo-one", "main", [tree, super::tests::tree('b'), super::tests::tree('c')], vec!["a.rs".into()], Vec::new());
+        let vault_tree = with("ab".repeat(32)).expect("a vault tree's hash is a tree");
+        assert_eq!(OpenConflict::from_bytes(&vault_tree.to_bytes()).unwrap(), vault_tree);
+        assert!(with("A".repeat(40)).is_ok(), "the old rule stays for the Git form: either case");
+        for other in [39, 41, 63, 65, 0] {
+            assert!(with("a".repeat(other)).is_err(), "{other} characters name no tree");
+        }
+        assert!(with("g".repeat(64)).is_err(), "64 characters that are no hex name no tree");
+        assert!(ConflictResolution::new("repo-one", "main", id(1), "cd".repeat(32), vec!["a.rs".into()]).is_ok());
     }
 
     #[test]

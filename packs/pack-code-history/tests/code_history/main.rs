@@ -2,6 +2,8 @@
 //! gate, each one test named as the sentence, and what every pack owes. ONE test binary.
 
 mod gate;
+mod hearer;
+mod mends;
 mod owed;
 
 use core_gate::types::CallAnswer;

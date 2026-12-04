@@ -14,6 +14,8 @@ use crate::code_refusal::CodeRefusal;
 
 /// The length of a commit hash in lowercase hex.
 pub const COMMIT_HASH_HEX_LEN: usize = 40;
+/// The length of a vault tree's hash (32 bytes) in lowercase hex: a locator may name a vault's tree by it.
+pub const VAULT_TREE_HASH_HEX_LEN: usize = 64;
 /// The longest path a locator names, in bytes (a locator's text bound, shorter than a tree's path bound).
 pub const LOCATOR_PATH_MAX_BYTES: usize = 1024;
 /// The text a reader whose sight is refused a sealed file reads in its place: it holds no offset of the file.
@@ -34,7 +36,7 @@ impl CodeLocator {
     /// `char_end`.
     ///
     /// # Errors
-    /// A commit that is not 40 lowercase hex characters, a path empty or longer than
+    /// A commit that is not 40 lowercase hex characters (Git's) nor 64 (a vault tree's hash), a path empty or longer than
     /// [`LOCATOR_PATH_MAX_BYTES`], an inverted span.
     pub fn new(
         commit: impl Into<String>,
@@ -44,8 +46,9 @@ impl CodeLocator {
         char_end: u64,
     ) -> Result<CodeLocator, CodeRefusal> {
         let (commit, path) = (commit.into(), path.into());
-        if !core_pack_api::base::hex::is_lower_hex(&commit, Some(COMMIT_HASH_HEX_LEN)) {
-            return Err(CodeRefusal::InvalidLocator("code locator commit is not 40 lowercase hex characters"));
+        let is = |len: usize| core_pack_api::base::hex::is_lower_hex(&commit, Some(len));
+        if !is(COMMIT_HASH_HEX_LEN) && !is(VAULT_TREE_HASH_HEX_LEN) {
+            return Err(CodeRefusal::InvalidLocator("code locator commit is not 40 lowercase hex characters, nor a vault tree's 64"));
         }
         if path.is_empty() || path.len() > LOCATOR_PATH_MAX_BYTES {
             return Err(CodeRefusal::InvalidLocator("code locator path is empty or too long"));
@@ -285,6 +288,18 @@ mod tests {
         assert!(CodeLocator::new(COMMIT, "a".repeat(LOCATOR_PATH_MAX_BYTES), hash, 0, 0).is_ok());
         assert!(CodeLocator::new(COMMIT, "a", hash, 3, 2).is_err());
         assert!(CodeLocator::with_hex_hash(COMMIT, "a", &"AB".repeat(32), 0, 0).is_err());
+    }
+
+    /// The lead's ruling on L3: a locator names a Git commit (40 lowercase hex) or a vault tree's hash (64).
+    #[test]
+    fn a_locator_names_a_vault_trees_hash_by_its_64_lowercase_hex_characters_and_no_other_length() {
+        let vault_tree = "0123456789abcdef".repeat(4);
+        let locator = CodeLocator::new(vault_tree.as_str(), "src/a.rs", [7u8; 32], 2, 5).expect("a vault tree's hash");
+        assert_eq!(CodeLocator::with_hex_hash(vault_tree.as_str(), "src/a.rs", &locator.file_hash_hex(), 2, 5).unwrap(), locator);
+        assert!(CodeLocator::new(vault_tree.to_uppercase(), "a", [7u8; 32], 0, 0).is_err());
+        for other in [39, 41, 63, 65] {
+            assert!(CodeLocator::new("a".repeat(other), "a", [7u8; 32], 0, 0).is_err(), "{other} characters");
+        }
     }
 
     #[test]

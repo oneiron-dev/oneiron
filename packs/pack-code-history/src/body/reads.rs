@@ -1,7 +1,7 @@
 //! The reads: a tree and a file at a commit, the conflicts, a diff, a blame, the fold of a chain, a pointer, and
 //! the entry that tells the pack `artifacts` the versions of a repository.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -11,14 +11,14 @@ use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey};
 use core_pack_api::Answer;
 use serde::{Deserialize, Serialize};
 
-use super::writes::PARSED_FILE_CEILING;
-use super::{Act, CHAIN_CEILING, Commit, answer, not_there, read};
+use super::{Act, Commit, answer, not_there, read};
 use crate::code_locator::decoded_text;
 use crate::commit_chain::{CommitLink, fold_chain};
 use crate::conflict_claim::{ConflictResolution, OpenConflict};
 use crate::forms::*;
 use crate::rows::{id_text, tree_hash, unhex};
 use crate::semantic_diff::{code_text_diff, semantic_code_diff};
+use crate::unit_blame::{Units, blame_units};
 use crate::{kinds, words};
 
 impl Act<'_> {
@@ -104,11 +104,14 @@ impl Act<'_> {
         seen
     }
 
-    /// The text of one file content, where the vault holds it, it is not past the ceiling and it decodes.
+    /// The text of one file content, where the vault holds it, it is not past the ceiling and it decodes. The
+    /// lengths are compared first (the one the tree names and the one the bytes' own row holds): no byte of a file
+    /// past the ceiling is read, in the ingest, the diff and the blame.
     pub(super) fn text(&self, repository: Id, entry: Option<&TreePath>) -> Option<String> {
         let TreePath::Bytes { hash, bytes, .. } = entry?;
-        let held = self.file_bytes(repository, hash, 0, *bytes).ok().filter(|_| *bytes <= PARSED_FILE_CEILING)?;
-        decoded_text(&held).map(str::to_owned)
+        let stored: u64 = self.row(&Self::blob_key(repository, hash), &kinds::BLOB)?.read()?;
+        let whole = text_stretch(self.text_ceiling(), *bytes, stored)?;
+        decoded_text(&self.file_bytes(repository, hash, 0, whole).ok()?).map(str::to_owned)
     }
 
     /// By unit of code between two recorded trees.
@@ -136,7 +139,7 @@ impl Act<'_> {
 
     /// The units of one file content, each with the hash of its text: the definitions the semantic change list
     /// names; a file that is no text, is not parsed or is not in the vault is one unit, named by its bytes' hash.
-    fn units(&self, repository: Id, path: &str, entry: &TreePath) -> BTreeMap<String, [u8; 32]> {
+    fn units(&self, repository: Id, path: &str, entry: &TreePath) -> Units {
         let TreePath::Bytes { hash, .. } = entry;
         let parsed = self.text(repository, Some(entry)).and_then(|text| semantic_code_diff(path, "", &text).ok());
         let units: BTreeMap<String, [u8; 32]> = parsed.into_iter().flatten().filter_map(|change| Some((change.symbol, change.after?.content_hash))).collect();
@@ -151,33 +154,30 @@ impl Act<'_> {
         let (at, _) = self.in_repository(args.repository)?;
         let tip = at.commit(args.repository, args.at)?;
         let tree = at.tree(&tip.stored)?;
-        // Each unit that is still followed, with the hash of its text at `at`, and the last commit that holds it so.
-        let mut open: BTreeMap<(&String, String), [u8; 32]> = BTreeMap::new();
-        for (path, entry) in tree.iter().filter(|(path, _)| args.path.as_ref().is_none_or(|only| only == *path)) {
-            open.extend(at.units(args.repository, path, entry).into_iter().map(|(unit, hash)| ((path, unit), hash)));
+        let (ceiling, mut seen, mut next, mut too_long) = (at.chain_ceiling(), HashSet::from([tip.id]), tip.stored.parent, false);
+        // The next older commit with its tree. A parent that is not there, one walked before or one whose tree is
+        // gone ends the walk: what is known so far is answered. A walk past its ceiling is refused, below.
+        let older = || {
+            let id = next?;
+            too_long = seen.len() >= ceiling;
+            let commit = at.commit(args.repository, id).ok().filter(|_| !too_long && seen.insert(id))?;
+            next = commit.stored.parent;
+            Some((id, at.tree(&commit.stored).ok()?))
+        };
+        let followed = tree.iter().filter(|(path, _)| args.path.as_ref().is_none_or(|only| only == *path));
+        let blamed = blame_units(tip.id, followed, older, |path, entry| at.units(args.repository, path, entry));
+        if too_long {
+            return Err(at.chain_too_long());
         }
-        let mut last: BTreeMap<(&String, String), Id> = open.keys().map(|unit| (unit.clone(), tip.id)).collect();
-        let mut commits: HashMap<Id, Commit> = HashMap::new();
-        let mut next = tip.stored.parent;
-        commits.insert(tip.id, tip);
-        while let Some(commit) = next.filter(|_| !open.is_empty() && commits.len() < CHAIN_CEILING).and_then(|id| at.commit(args.repository, id).ok()) {
-            // An ancestor whose tree is gone ends the walk: what is known so far is answered.
-            let Ok(older) = at.tree(&commit.stored) else { break };
-            let paths: BTreeSet<&String> = open.keys().map(|(path, _)| *path).collect();
-            for path in paths {
-                // The same bytes hold the same units; other bytes are read for the units they hold; no file, none.
-                let held = match older.get(path) {
-                    Some(entry) if Some(entry) == tree.get(path) => continue,
-                    Some(entry) => at.units(args.repository, path, entry),
-                    None => BTreeMap::new(),
-                };
-                open.retain(|(of, unit), hash| *of != path || held.get(unit) == Some(hash));
+        let mut commits: HashMap<Id, Commit> = HashMap::from([(tip.id, tip)]);
+        let mut blames = Vec::new();
+        for (path, unit, id) in blamed {
+            if !commits.contains_key(&id) {
+                commits.insert(id, at.commit(args.repository, id)?);
             }
-            last.extend(open.keys().map(|unit| (unit.clone(), commit.id)));
-            next = commit.stored.parent.filter(|parent| !commits.contains_key(parent));
-            commits.insert(commit.id, commit);
+            let commit = &commits[&id];
+            blames.push(UnitBlame { path, unit, commit: id, writer: commit.row.stamp.who, written: commit.row.stamp.when, message: commit.message.clone() });
         }
-        let blames: Vec<UnitBlame> = last.into_iter().map(|((path, unit), id)| (path, unit, &commits[&id])).map(|(path, unit, commit)| UnitBlame { path: path.clone(), unit, commit: commit.id, writer: commit.row.stamp.who, written: commit.row.stamp.when, message: commit.message.clone() }).collect();
         answer(&blames)
     }
 
@@ -186,11 +186,15 @@ impl Act<'_> {
         let (at, _) = self.in_repository(args.repository)?;
         at.commit(args.repository, args.head)?;
         let differs = |what: String| Refusal::new(words::FOLD_DIFFERS, what);
-        let (mut links, mut stored, mut stack) = (HashMap::new(), HashMap::new(), vec![args.head]);
+        let (mut links, mut stored, mut stack, ceiling) = (HashMap::new(), HashMap::new(), vec![args.head], at.chain_ceiling());
         // An explicit stack, so that a long chain completes.
         while let Some(id) = stack.pop() {
-            if links.contains_key(&id) || links.len() >= CHAIN_CEILING {
+            if links.contains_key(&id) {
                 continue;
+            }
+            // A chain past the ceiling is not said to differ: it may fold. The word is the ceiling's own.
+            if links.len() >= ceiling {
+                return Err(at.chain_too_long());
             }
             // A commit that is gone is left out: the fold of the chain then says which link misses it.
             let Some(commit) = at.commit_of_any(id) else { continue };
@@ -222,7 +226,12 @@ impl Act<'_> {
         let name = at.row(&artifact, &kinds::REPOSITORY).and_then(|row| row.read::<EntityBody>()).ok_or_else(|| not_there("the repository"))?.label;
         let mut chain = Vec::new();
         let mut next = at.pointer(repository, POINTER_HEAD).map(|(_, seen)| seen.to);
-        while let Some(commit) = next.filter(|_| chain.len() < CHAIN_CEILING).and_then(|id| at.commit(repository, id).ok()) {
+        let ceiling = at.chain_ceiling();
+        while let Some(commit) = next.and_then(|id| at.commit(repository, id).ok()) {
+            // Versions are numbered from the oldest: a walk cut short would number them wrongly.
+            if chain.len() >= ceiling {
+                return Err(at.chain_too_long());
+            }
             next = commit.stored.parent;
             chain.push(commit);
         }
@@ -233,6 +242,13 @@ impl Act<'_> {
         }
         answer(&versions)
     }
+}
+
+/// The stretch of a file that is read as text: the whole of it, or `None`, and then no byte of it is read. `None`
+/// where the length its tree names or the length its own row holds is past the ceiling (0: no ceiling), or where
+/// the two differ (a tree that names another length names other bytes).
+pub fn text_stretch(ceiling: u64, named: u64, stored: u64) -> Option<u64> {
+    (named == stored && (ceiling == 0 || stored <= ceiling)).then_some(stored)
 }
 
 /// The one unit of a file the grammar does not read (the semantic change list's name for it).

@@ -33,8 +33,11 @@ pub fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::SYMBOL, TABLE_ENTITY, Shape::Entity { document: None }),
         KindDecl::new(kinds::EDGE, TABLE_EDGE, Shape::Table),
         KindDecl::new(kinds::POINTER, kinds::POINTER, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
-        KindDecl::new(kinds::INGEST, kinds::INGEST, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
-        KindDecl::new(kinds::BLOB, kinds::BLOB, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
+        // No reader rule on the two below: a rule would hand a file's length and bytes, or what the ingest made, to
+        // any pack that lists the kind in `hears`. They are given to this pack's body alone; a verb's read of a
+        // file is cut to its caller by the repository's row, the commit and the snapshot, which Memory judges.
+        KindDecl::new(kinds::INGEST, kinds::INGEST, Shape::Table),
+        KindDecl::new(kinds::BLOB, kinds::BLOB, Shape::Table),
     ]
 }
 
@@ -74,8 +77,15 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
-    // Ruling (a) of the brief: the key is NORMAL; it stands before none of the four losses. It refuses nothing.
-    d.keys = vec![KeyDecl::new(keys::SNAPSHOT_FILES, Value::Int(keys::SNAPSHOT_FILES_DEFAULT), Value::Int(1), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project])];
+    // Ruling (a) of the brief: every key is NORMAL; none stands before one of the four losses. Only the chain's
+    // ceiling refuses, with a word of its own that names it.
+    let key = |name: Name, default: Value, strictest: Value| KeyDecl::new(name, default, strictest, CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]);
+    d.keys = vec![
+        key(keys::SNAPSHOT_FILES, Value::Int(keys::SNAPSHOT_FILES_DEFAULT), Value::Int(1)),
+        key(keys::FILE_DOCUMENT_BYTES, Value::Int(keys::FILE_DOCUMENT_BYTES_DEFAULT), Value::Int(keys::FILE_DOCUMENT_BYTES_DEFAULT)),
+        key(keys::INDEX_AT, Value::Name(keys::INDEX_AT_DEFAULT), Value::Name(keys::INDEX_AT_DEFAULT)),
+        key(keys::CHAIN_COMMITS, Value::Int(keys::CHAIN_COMMITS_DEFAULT), Value::Int(keys::CHAIN_COMMITS_DEFAULT)),
+    ];
     d.hears = vec![kinds::POINTER];
     d.jobs = vec![JobDecl::hearing(verbs::SYMBOLS_INGEST).under_power(verbs::SYMBOLS_INGEST)];
     d.ports_filled = vec![leaned::ARTIFACTS_KIND];

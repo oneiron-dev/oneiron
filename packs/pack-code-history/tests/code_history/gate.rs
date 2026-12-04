@@ -5,7 +5,7 @@ use super::*;
 use core_gate::types::{CallId, Receipt, ReceiptEnd};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{EntityBody, RecordBody, RecordId, record_key};
-use core_pack_api::rows::store::{Batch, Change, Draft, View};
+use core_pack_api::rows::store::{Batch, Change, Draft, RowKey, View};
 use pack_code_history::conflict_claim::OpenConflict;
 use pack_code_history::{kinds, words};
 
@@ -33,6 +33,12 @@ fn of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_an
     let (landed, receipt) = done(told(&mut vault, b"the advance that lands", &lands), &verbs::POINTER_ADVANCE);
     assert_eq!(decode::<PointerAdvanced>(&landed), PointerAdvanced { to: second, from: Some(first) }, "the answer names both commits");
     assert_eq!((receipt.end, receipt.word.clone()), (ReceiptEnd::Applied, Some(words::ADVANCED)), "its receipt ends in the pack's word for a move");
+    // The receipt ROW holds no answer: it names the pointer's row that changed and the word, and no commit. The
+    // two commits are named by the answer (and by the pointer's row, read below).
+    let pointers_row = RowKey::new(kinds::POINTER, [&repository.to_stored()[..], b"/head"].concat());
+    assert!(receipt.changed.contains(&pointers_row), "the receipt names the pointer's row: {:?}", receipt.changed);
+    let names = |commit: Id| receipt.changed.iter().any(|key| key.key.windows(33).any(|window| window == commit.to_stored()));
+    assert!(!names(first) && !names(second), "the receipt holds the word, not the commits");
     assert_eq!(word(asked(&mut vault, verbs::POINTER_ADVANCE, &advance_args(repository, POINTER_HEAD, Some(first), third))), words::POINTER_MOVED);
 
     // The one that gave way lost nothing: its commit is read whole, and the pointer stands where the first put it.
@@ -43,6 +49,24 @@ fn of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_an
     let (again, _) = done(told(&mut vault, b"the advance that lands", &lands), &verbs::POINTER_ADVANCE);
     assert_eq!(again, landed);
     assert_eq!(pointer(&mut vault, repository, POINTER_HEAD).map(|seen| seen.moves), Some(2));
+}
+
+/// One commit row changed below the Gate: its message, with every stored hash left as it was.
+pub fn change_a_commits_message_below_the_gate(vault: &mut Vault, commit: Id) {
+    vault.close();
+    {
+        // The Store's folder opened with the machine's own keystore, as the host opens it: no verb is in the way.
+        let mut keystore = core_secret::Keystore::open(&vault.machine.keys()).expect("the keystore opens again");
+        let (_, file_key) = keystore.file_key_for_folder(&vault.machine.data()).expect("the Store's file key");
+        let (store, mut write) = core_store::Store::open(&vault.machine.data(), file_key, core_gate::open::FORMAT_STAMP).expect("the Store opens again");
+        let key = record_key(RecordId(commit));
+        let row = store.snapshot().get(&key).expect("the commit's row is stored");
+        let mut changed: RecordBody = row.read().expect("a record");
+        changed.text.push_str(", rewritten");
+        let draft = Draft::new(key, row.kind.clone(), row.place, postcard::to_allocvec(&changed).expect("plain data"));
+        write.apply(Change::from_batch(Batch::new().put(draft), &row.stamp)).expect("the row is written below the Gate");
+    }
+    vault.reopen();
 }
 
 /// Sentence 3.
@@ -73,20 +97,7 @@ fn after_a_revert_the_heads_tree_is_the_old_tree_every_commit_is_still_there_ver
     assert_eq!((verified.commits, verified.fold), (3, head.fold), "the chain folds again to the stored fold");
 
     // One commit row changed below the Gate: its message, with every stored hash left as it was.
-    vault.close();
-    {
-        // The Store's folder opened with the machine's own keystore, as the host opens it: no verb is in the way.
-        let mut keystore = core_secret::Keystore::open(&vault.machine.keys()).expect("the keystore opens again");
-        let (_, file_key) = keystore.file_key_for_folder(&vault.machine.data()).expect("the Store's file key");
-        let (store, mut write) = core_store::Store::open(&vault.machine.data(), file_key, core_gate::open::FORMAT_STAMP).expect("the Store opens again");
-        let key = record_key(RecordId(second));
-        let row = store.snapshot().get(&key).expect("the commit's row is stored");
-        let mut changed: RecordBody = row.read().expect("a record");
-        changed.text = "second, rewritten".into();
-        let draft = Draft::new(key, row.kind.clone(), row.place, postcard::to_allocvec(&changed).expect("plain data"));
-        write.apply(Change::from_batch(Batch::new().put(draft), &row.stamp)).expect("the row is written below the Gate");
-    }
-    vault.reopen();
+    change_a_commits_message_below_the_gate(&mut vault, second);
     assert_eq!(word(asked(&mut vault, verbs::VERIFY, &verify)), words::FOLD_DIFFERS);
     // A pointer is not advanced to a commit whose link does not fold.
     assert_eq!(word(asked(&mut vault, verbs::POINTER_ADVANCE, &advance_args(repository, "kept", None, second))), words::FOLD_DIFFERS);
@@ -97,7 +108,7 @@ fn ingests(receipts: &[Receipt]) -> usize {
     receipts.iter().filter(|receipt| receipt.verb == verbs::SYMBOLS_INGEST && receipt.end == ReceiptEnd::Applied && receipt.actor.kind == HolderKind::Pack).count()
 }
 
-fn ingested(vault: &mut Vault) -> Option<Ingested> {
+pub fn ingested(vault: &mut Vault) -> Option<Ingested> {
     let rows = vault.stored_rows();
     vault.reopen();
     rows.into_iter().find(|(_, row)| row.kind == kinds::INGEST).map(|(_, row)| row.read_in_form().expect("the ingest's row reads"))
