@@ -621,6 +621,23 @@ fn j3_a_moves_own_delete_and_put_at_one_key_are_not_beside_it_and_a_step_by_hand
     assert!(memory.touched_beside(&by_hand).is_some(), "a step by hand at a key the move wrote");
 }
 
+/// Need DOCED-KIND: a step of a move the door admitted for another pack's row is taken only where the batch holds that
+/// move in its order: the move's own delete of an index entry moved after its put at that key (which would take out
+/// the entry the move wrote) is no admitted step, nor is a step of a move the batch does not hold whole.
+#[test]
+fn j3_an_admitted_moves_steps_are_taken_only_in_the_moves_own_order() {
+    let place = home();
+    let op = Draft::of(core_memory::text_ops::op_key(page("p"), OpId::of(&[b"an edit"])), core_memory::text_ops::KIND_DOCUMENT_OP, place, &"an operation");
+    let posting = RowKey::new(Name::new("memory.index.words.posting"), b"a word".to_vec());
+    let again = Draft::of(posting.clone(), Name::new("memory.index_entry"), place, &"the entry again");
+    let made = Batch::new().put(op.clone()).delete(posting.clone()).put(again.clone());
+    let memory = core_gate_read::view::MadeByMemory { admitted: vec![made.clone()], ..Default::default() };
+    assert!(memory.admitted_step(&Want::Put(again.clone()), &made), "the move as it made it");
+    let reordered = Batch::new().put(op.clone()).put(again.clone()).delete(posting);
+    assert!(!memory.admitted_step(&Want::Put(again), &reordered), "its delete moved after its put");
+    assert!(!memory.admitted_step(&Want::Put(op.clone()), &Batch::new().put(op)), "the move not held whole");
+}
+
 /// Need G45: one act edits two pages and both edits land in ONE commit, each page indexed with its new words.
 #[test]
 fn j3_one_act_edits_two_pages_and_both_land_in_one_commit() {

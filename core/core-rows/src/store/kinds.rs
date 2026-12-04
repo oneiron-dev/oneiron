@@ -188,7 +188,7 @@ pub struct KindDecl {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub goes_with: Vec<Name>,
     /// Need DOCED-KIND (run J3, need G45): the acts of ANOTHER pack that write rows of this kind through Memory's
-    /// doors: an entity's text document (`MemoryCalls::edit`, `fork_at`, `import`) and a record
+    /// doors: an entity's text document (`MemoryCalls::edit`, `fork_at`, `fork_at_and_edit`, `import`) and a record
     /// (`MemoryCalls::put_record`). Each entry is a power (`documents.edit`), or a pack's name for every power under
     /// it (`documents`); the act must have been judged on such a power of the calling pack. Empty (the default):
     /// only the declaring pack writes. It gives nobody a read, and no other move (an entity's facts, a claim, an

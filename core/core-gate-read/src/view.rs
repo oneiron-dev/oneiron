@@ -169,10 +169,19 @@ impl MadeByMemory {
     }
 
     /// Need DOCED-KIND: true when `step` is a step of a move kept in [`MadeByMemory::admitted`] and `batch` holds that
-    /// move whole (each step and each expectation). An archive mark, a seal, a level change or a delete of another
+    /// move whole and in its order: each step and each expectation, and at each key the move writes, the batch's last
+    /// step there is the move's last step there (the Store applies steps in order; a move's own delete moved after its
+    /// put at one key would take out what it wrote). An archive mark, a seal, a level change or a delete of another
     /// pack's row is no such move's step.
     pub fn admitted_step(&self, step: &Want, batch: &Batch) -> bool {
-        self.admitted.iter().any(|made| made.wants.contains(step) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+        let key_of = |want: &Want| match want {
+            Want::Put(draft) => Some(draft.key.clone()),
+            Want::Delete(key) => Some(key.clone()),
+            Want::Owe { .. } => None,
+        };
+        let last_at = |of: &Batch, key: &RowKey| of.wants.iter().rev().find(|want| key_of(want).as_ref() == Some(key)).cloned();
+        let in_order = |made: &Batch| made.wants.iter().all(|want| batch.wants.contains(want) && key_of(want).is_none_or(|key| last_at(batch, &key) == last_at(made, &key)));
+        self.admitted.iter().any(|made| made.wants.contains(step) && in_order(made) && made.expects.iter().all(|e| batch.expects.contains(e)))
     }
 
     /// True when `batch` holds every batch handed to a move that read its sources from it, as that move read it:
