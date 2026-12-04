@@ -77,6 +77,27 @@ fn a_read_skips_wholly_hidden_operations_and_reads_the_same() {
     assert!(whole.order.len() > 30 * 10, "the write's fold keeps every place: {}", whole.order.len());
 }
 
+/// PROMISE: a write leaves out the wholly hidden operations, but never one its cursors name: a cursor on a character
+/// of a save that a later save deleted whole still stands where it stood.
+#[test]
+fn a_cursor_on_a_wholly_deleted_operation_still_stands_in_a_write() {
+    let mut v = Vault::new();
+    let doc = a_page(&mut v, "act-1/page", "the first page");
+    let r = read(&v, doc, None);
+    edit(&mut v, 40, doc, &r.version, vec![replace(&r, 0, r.text.chars().count(), "old words")]);
+    let old = read(&v, doc, None);
+    let cursor = old.cursor(3);
+    for n in 0..5 {
+        let r = read(&v, doc, None);
+        edit(&mut v, 50 + n, doc, &r.version, vec![replace(&r, 0, r.text.chars().count(), &format!("save {n}"))]);
+    }
+    let head = read(&v, doc, None);
+    let change = core_rows::document::TextChange { from: cursor, to: cursor, insert: "[x]".into() };
+    edit(&mut v, 90, doc, &head.version, vec![change]);
+    // Each save hangs at the start, and a deeper run goes first: the old save's place stands after every later one.
+    assert_eq!(read(&v, doc, None).text, "save 4[x]", "the cursor stands where its character stood, and the write is not refused");
+}
+
 /// A measurement, not a promise: a read of the head and one more edit of a document of many edits, by the old door
 /// and by an operation, in milliseconds on this build.
 #[test]

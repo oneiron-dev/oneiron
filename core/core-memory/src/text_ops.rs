@@ -259,14 +259,14 @@ fn depths(ops: &BTreeMap<OpId, &DocumentOp>) -> Option<BTreeMap<OpId, u64>> {
 /// [`Folded::skipped`]: one arrived row never ends the read. A read walks the characters that exist, never a stored
 /// span. `None` only when the set is not closed.
 pub fn fold(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>) -> Option<Folded> {
-    fold_places(base, ops, set, true)
+    fold_places(base, ops, set, None)
 }
 
-/// [`fold`]; with `every_place` false (a read, which needs no cursor's place), an operation every character of which
-/// is hidden (emptied, or each one deleted) and on which no operation of the set anchors is left out of `order`
-/// and of the walk: it adds no character and no run hangs on it, so the text and `places` are the same, and a read
-/// costs the characters that can still show, not every one the document held.
-fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, every_place: bool) -> Option<Folded> {
+/// [`fold`]; with `kept` (`None`: every place), an operation every character of which is hidden (emptied, or each one
+/// deleted), on which no operation of the set anchors and that is not in `kept` (the operations a write's cursors
+/// name) is left out of `order` and of the walk: it adds no character and no run hangs on it, so the text, `places`
+/// and every kept cursor's place are the same, and a read or a write costs the characters that can still show.
+fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
     let chosen: BTreeMap<OpId, &DocumentOp> = set.iter().map(|id| ops.get(id).map(|op| (*id, op))).collect::<Option<_>>()?;
     let depth = depths(&chosen)?;
     // Each character: its anchor's place, its own (depth, op) priority, and its char when shown.
@@ -313,7 +313,7 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
     let hangs: BTreeSet<OpId> = chosen.values().filter_map(|op| op.after.map(|a| a.op)).collect();
     for (d, id, op, len) in placed {
         let gone = op.emptied > 0 || hidden.get(&id).is_some_and(|h| *h >= len);
-        if !every_place && gone && !hangs.contains(&id) {
+        if gone && !hangs.contains(&id) && kept.is_some_and(|kept| !kept.contains(&id)) {
             continue;
         }
         let mut anchor = op.after;
@@ -362,7 +362,7 @@ pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> O
         None => line_now_waiting(view, &loaded.ops, document)?,
     };
     let set = closure(&loaded.ops, &version)?;
-    let folded = loaded.fold(&loaded.ops, &set, false)?;
+    let folded = loaded.fold(&loaded.ops, &set, Some(&BTreeSet::new()))?;
     Some(DocumentRead { text: folded.text, version, places: folded.places, skipped: folded.skipped, waiting })
 }
 
@@ -411,13 +411,13 @@ impl Loaded {
     }
 
     /// The fold of `set` of `ops` on the base of the old door's edits `set` holds (each a link, the first ones);
-    /// `every_place` for a write, whose cursors need the place of every hidden character (see [`fold_places`]).
-    fn fold(&self, ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, every_place: bool) -> Option<Folded> {
+    /// `kept`: see [`fold_places`].
+    fn fold(&self, ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
         let held = self.edits.iter().filter(|(id, _)| set.contains(id)).count();
         if held == self.edits.len() {
-            return fold_places(&self.base, ops, set, every_place);
+            return fold_places(&self.base, ops, set, kept);
         }
-        fold_places(&base_of(&self.edits[..held], &anchors(&self.ops)), ops, set, every_place)
+        fold_places(&base_of(&self.edits[..held], &anchors(&self.ops)), ops, set, kept)
     }
 
     /// The number of places of the old door's base: its live characters and the hidden ones an operation names.
@@ -439,7 +439,7 @@ impl Loaded {
     /// The head's text once `made` is written beside the operations the view gives.
     pub fn head_text_with(&self, view: &dyn View, entity: EntityId, made: &[(OpId, OpRow)]) -> String {
         let ops = self.with(made);
-        let folded = line_now(view, &ops, DocumentId::head(entity)).and_then(|at| self.fold(&ops, &closure(&ops, &at)?, false));
+        let folded = line_now(view, &ops, DocumentId::head(entity)).and_then(|at| self.fold(&ops, &closure(&ops, &at)?, Some(&BTreeSet::new())));
         folded.map(|f| f.text).unwrap_or_default()
     }
 
@@ -452,13 +452,24 @@ impl Loaded {
     /// line (every operation of it reached from the line as it stands: an edit of the head at a fork's version would
     /// join the fork without an import's check) or is not here whole.
     pub fn folded_at(&self, view: &dyn View, document: DocumentId, at: &Version) -> Result<Folded, Refusal> {
+        self.folded(view, document, at, None)
+    }
+
+    /// [`Loaded::folded_at`] for a write of `changes`: an operation hidden whole that no run hangs on and no cursor of
+    /// the changes names is left out (see [`fold_places`]), so the write costs what can still show.
+    pub fn folded_for(&self, view: &dyn View, document: DocumentId, at: &Version, changes: &[TextChange]) -> Result<Folded, Refusal> {
+        let named: BTreeSet<OpId> = changes.iter().flat_map(|c| [c.from.after, c.to.after]).flatten().map(|place| place.op).collect();
+        self.folded(view, document, at, Some(&named))
+    }
+
+    fn folded(&self, view: &dyn View, document: DocumentId, at: &Version, kept: Option<&BTreeSet<OpId>>) -> Result<Folded, Refusal> {
         let ops = &self.ops;
         let line = closure(ops, &line_now(view, ops, document).ok_or_else(missing)?).ok_or_else(missing)?;
         if !at.heads.iter().all(|head| line.contains(head)) {
             return Err(missing());
         }
         let set = closure(ops, at).ok_or_else(missing)?;
-        self.fold(ops, &set, true).ok_or_else(missing)
+        self.fold(ops, &set, kept).ok_or_else(missing)
     }
 
     /// The operation that brings `at` of the line `from` into the line `into`: refused where `from` is another
@@ -484,7 +495,7 @@ impl Loaded {
     pub fn ops_for_splice(&self, view: &dyn View, edit: &DocumentEdit, cx: &WriteContext) -> Result<Vec<(OpId, OpRow)>, Refusal> {
         let head = DocumentId::head(edit.entity);
         let at = self.line_now(view, head).ok_or_else(no_such_row)?;
-        let folded = self.folded_at(view, head, &at)?;
+        let folded = self.folded(view, head, &at, Some(&BTreeSet::new()))?;
         let read = DocumentRead { text: folded.text.clone(), version: at.clone(), places: folded.places.clone(), skipped: folded.skipped.clone(), waiting: Vec::new() };
         let change = TextChange { from: read.cursor(edit.offset), to: read.cursor(edit.offset.saturating_add(edit.remove)), insert: edit.insert.clone() };
         ops_for(head, &at, &folded, &[change], cx, edit.source)

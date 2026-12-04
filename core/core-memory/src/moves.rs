@@ -402,7 +402,7 @@ pub fn edit_text(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: 
     let (row, body) = document_entity(view, kind, document.entity)?;
     let doc = crate::text_ops::Loaded::of(view, document.entity);
     doc.line_now(view, document).ok_or_else(no_such_row)?;
-    let folded = doc.folded_at(view, document, at)?;
+    let folded = doc.folded_for(view, document, at, &changes)?;
     let made = crate::text_ops::ops_for(document, at, &folded, &changes, cx, source)?;
     let lineage = lineage_for(view, written_from)?;
     write_ops(view, kind, cx, document, (&row, &body, &doc), &made, &lineage)
