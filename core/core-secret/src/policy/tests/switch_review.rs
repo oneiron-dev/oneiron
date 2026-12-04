@@ -91,3 +91,41 @@ fn under_a_conflict_a_point_opens_only_where_every_head_covers_it() {
     let with_heads = PolicyRead { heads, ..common };
     assert_eq!(opens(&with_heads), Some(false), "revision 3 closed it: it does not open while the fork stands");
 }
+
+/// The MED on a fork at an older line (crypto_policy.rs:65-103 with policy.rs:645-659): an act is judged by the line
+/// of the heads among its OWN ancestors, so an Owner-grade signer could fork the policy at an older, lower line by
+/// naming older parents, and a Conflict stopped every seal. The review's sequence, in Setting's fold with the line
+/// each act meets and asks as the Gate hands them: the Owner's raise to format 2 (a dual record, line 2) and, beside
+/// it, another Owner-grade act on revision 1 that meets line 1. The act beside the raise reads as not there while the
+/// two stand apart, in both orders: the raise is in force, Settled. Once the Owner's act is written after both, the
+/// fork is judged as before (that act stands on both, at the higher line).
+#[test]
+fn an_act_beside_a_raise_that_meets_a_lower_line_reads_as_not_there_while_they_stand_apart() {
+    let keys = KeyTable::build_with([(KEY_OWNER, key())], supplied_rules_by_verdict()).expect("the policy's key with the rule judged by verdict");
+    let (none_before, no_rows) = (BTreeSet::new(), BTreeMap::new());
+    let proofs = ActProofs { decider: Some(Actor::Person(id("owner"))), power_live: true, doubt: Doubt::None, kin: Kin::default() };
+    let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &no_rows, rootings_batch: false };
+    let revision_1 = Policy::default_of_the_build();
+    let raise = Policy { signed_as: 2, ..next(&revision_1) };
+    let raised = act("the raise", &raise.to_value(), &[], true);
+    let beside = act("beside, at line 1", &next(&revision_1).to_value(), &[], true);
+    let fold = |order: [&Act; 2]| {
+        let mut part = SettingPart::new();
+        for act in order {
+            let (line, asks) = if act.name == "the raise" { (2, 2) } else { (1, 1) };
+            SettingFold.fold_act_at_lines(&mut part, &act.parts, &handed, line, asks).expect("the fold holds the act");
+        }
+        part
+    };
+    let read = |part: &SettingPart| part.read(&slot(), &keys, &SlotRead::Value(revision_1.to_value())).expect("a key of the table");
+    for order in [[&raised, &beside], [&beside, &raised]] {
+        assert_eq!(read(&fold(order)), (SlotRead::Value(raise.to_value()), SlotStanding::Settled), "the act beside the raise is not there");
+    }
+    let mut part = fold([&raised, &beside]);
+    let ends = act("the Owner's act after both", &next(&raise).to_value(), &["the raise", "beside, at line 1"], true);
+    let mut handed_after = handed;
+    let after_both: BTreeSet<Id> = [id("the raise"), id("beside, at line 1")].into();
+    handed_after.ancestors = &after_both;
+    SettingFold.fold_act_at_lines(&mut part, &ends.parts, &handed_after, 2, 2).expect("the fold holds the act");
+    assert_eq!(read(&part), (SlotRead::Value(next(&raise).to_value()), SlotStanding::Settled), "the Owner's act after both ends it at the higher line");
+}

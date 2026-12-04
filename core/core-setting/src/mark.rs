@@ -286,7 +286,7 @@ impl FoldRule for SettingFold {
         ACT_KINDS
     }
     fn fold_act(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>) -> Result<(), Refusal> {
-        self.fold_with_line(part, act, h, None)
+        self.fold_with_line(part, act, h, None, None)
     }
 }
 
@@ -297,10 +297,17 @@ impl SettingFold {
     /// every order of arrival. It can NOT widen what an act counts for: a key whose rule supplies no `check_signed`
     /// is judged by its `check` as before.
     pub fn fold_act_at_line(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: u8) -> Result<(), Refusal> {
-        self.fold_with_line(part, act, h, Some(line))
+        self.fold_with_line(part, act, h, Some(line), None)
     }
 
-    fn fold_with_line(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: Option<u8>) -> Result<(), Refusal> {
+    /// [`Self::fold_act_at_line`] with `asks`, the line the act's value asks of the next act on such a key (Secret's
+    /// `policy::line_asked`), kept beside `line`: an act of the slot that meets a lower line and stands apart from
+    /// this one reads as not there while they stand apart. It can NOT widen what an act counts for.
+    pub fn fold_act_at_lines(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: u8, asks: u8) -> Result<(), Refusal> {
+        self.fold_with_line(part, act, h, Some(line), Some(asks))
+    }
+
+    fn fold_with_line(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: Option<u8>, asks: Option<u8>) -> Result<(), Refusal> {
         if act.kind == ACT_MOVE_MARK {
             return fold_mark_act(part, act.id, &act.payload, h.signer_is_owner, h.ancestors);
         }
@@ -328,7 +335,7 @@ impl SettingFold {
             }
         };
         let signer = if h.signer_is_owner { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
-        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload, line }, h.keys, &by_key, h.proofs, signer, h.ancestors, h.rootings_batch)
+        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload, line, asks }, h.keys, &by_key, h.proofs, signer, h.ancestors, h.rootings_batch)
     }
 }
 

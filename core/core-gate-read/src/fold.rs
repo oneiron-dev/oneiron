@@ -1231,7 +1231,16 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     // The line the act's own signature meets, kept by Setting for a key whose notion supplies a check of it and judged
     // again at every fold (the root of the second readings' HIGH): judged only for an act that writes such a key.
     match payload.iter().flat_map(|p| &p.writes).any(|w| cx.tables.keys.supplied(&w.key).is_some_and(|rule| rule.check_signed.is_some())) {
-        true => SettingFold.fold_act_at_line(&mut setting, &parts, &handed, core_secret::policy::line_met(f.vault.verdict_among(act, ancestry)))?,
+        true => {
+            let line = core_secret::policy::line_met(f.vault.verdict_among(act, ancestry));
+            // The line the act asks of the next act on the policy (Secret's reading of its value): an act beside it that
+            // meets a lower line reads as not there while the two stand apart (the switch review's fork MED).
+            let asks = crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload).iter().filter_map(core_secret::policy::line_asked).max();
+            match asks {
+                Some(asks) => SettingFold.fold_act_at_lines(&mut setting, &parts, &handed, line, asks)?,
+                None => SettingFold.fold_act_at_line(&mut setting, &parts, &handed, line)?,
+            }
+        }
         false => SettingFold.fold_act(&mut setting, &parts, &handed)?,
     }
     // Card T23, the owner's addition: once Setting's rule counts the act, a write of a key that was RISKY as the act
