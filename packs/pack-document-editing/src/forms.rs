@@ -130,11 +130,12 @@ pub enum WholeWritten {
     RewriteFork(Forked),
 }
 
-/// `documents.fork`: a fork of `document` (the head, or a fork) at `at` (`None`: as it stands). It joins the
-/// proposal `proposal`, or starts one (`None`) with `reason`.
+/// `documents.fork`: a fork of `entity`'s document that starts at the version `at` of its head (`None`: the head
+/// as it stands). It joins the proposal `proposal` (one its opener opened, still open), or starts one (`None`)
+/// with `reason`. A fork is always of the head: an accept brings it back into the head.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkArgs {
-    pub document: DocumentId,
+    pub entity: EntityId,
     pub at: Option<Version>,
     pub proposal: Option<Id>,
     pub reason: Option<String>,
@@ -241,7 +242,7 @@ pub struct Settled {
 pub enum ReadArgs {
     /// The text of a line (the head or a fork) at `at` (`None`: as it stands).
     Text { document: DocumentId, at: Option<Version> },
-    /// A fork against the head: the fork's text, the head's text and the text at the fork's base.
+    /// A fork against the head: the fork's text, the head's text and the head's text at the fork's base.
     ForkAgainstHead { fork: DocumentId },
     /// The version tree of an entity: the head's version, its forks (`archived`: also the rejected and the
     /// withdrawn), its proposals and its head moves.
@@ -265,8 +266,7 @@ pub struct TextSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkSeen {
     pub fork: DocumentId,
-    /// The line it was forked from, and the version it started at.
-    pub from: DocumentId,
+    /// The version of the head it started at.
     pub base: Version,
     pub proposal: Id,
     pub opener: Holder,
@@ -343,7 +343,7 @@ pub enum AnchorSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkRow {
     pub fork: DocumentId,
-    pub from: DocumentId,
+    /// The version of the head it started at.
     pub base: Version,
     pub proposal: Id,
     pub opener: Holder,
@@ -354,7 +354,7 @@ pub struct ForkRow {
 
 impl ForkRow {
     pub fn seen(&self) -> ForkSeen {
-        ForkSeen { fork: self.fork, from: self.from, base: self.base.clone(), proposal: self.proposal, opener: self.opener, rewrite: self.rewrite, state: self.state, opened_at: self.opened_at }
+        ForkSeen { fork: self.fork, base: self.base.clone(), proposal: self.proposal, opener: self.opener, rewrite: self.rewrite, state: self.state, opened_at: self.opened_at }
     }
 }
 

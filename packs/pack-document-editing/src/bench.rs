@@ -146,7 +146,7 @@ impl Bench {
     }
 
     fn fork(&mut self, who: &str, document: DocumentId, proposal: Option<Id>) -> Forked {
-        self.call(who, verbs::FORK, &ForkArgs { document, at: None, proposal, reason: Some("a reason given".into()) }).expect("the fork opens")
+        self.call(who, verbs::FORK, &ForkArgs { entity: document.entity, at: None, proposal, reason: Some("a reason given".into()) }).expect("the fork opens")
     }
 
     fn tree(&mut self, document: DocumentId, archived: bool) -> (Version, Vec<ForkSeen>, Vec<ProposalSeen>, Vec<HeadMoveSeen>) {
@@ -298,7 +298,6 @@ fn on_the_bench_reject_and_withdraw_archive_the_fork_and_reopen_brings_its_text_
         assert!(b.tree(head, false).1.is_empty(), "an archived fork is out of the open forks");
         assert_eq!(b.tree(head, true).1[0].state, state, "and is listed with the archived");
         assert_eq!(word(b.call::<_, DocumentSeen>("alder", verbs::READ, &ReadArgs::Text { document: forked.fork, at: None })), words::FORK_NOT_OPEN);
-        assert_eq!(word(b.call::<_, Forked>("alder", verbs::FORK, &ForkArgs { document: forked.fork, at: None, proposal: None, reason: None })), words::FORK_NOT_OPEN, "nor read by a fork of it");
         assert_eq!(word(b.call::<_, Settled>(who, verb, &ForkRef { fork: forked.fork })), words::FORK_NOT_OPEN);
         assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge })), words::FORK_NOT_OPEN);
         let reopened: Settled = b.call("alder", verbs::REOPEN, &ForkRef { fork: forked.fork }).expect("the fork is open again");
@@ -317,10 +316,10 @@ fn on_the_bench_the_forks_of_one_proposal_settle_together_and_each_fork_asks_a_v
     let head = b.page("page/heron", HERON);
     let first = b.fork("birch", head, None);
     // A fork joins a proposal of its own opener's only (old `forks.rs` line 617).
-    assert_eq!(word(b.call::<_, Forked>("cedar", verbs::FORK, &ForkArgs { document: head, at: None, proposal: Some(first.proposal), reason: None })), words::NO_SUCH_PROPOSAL);
+    assert_eq!(word(b.call::<_, Forked>("cedar", verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: Some(first.proposal), reason: None })), words::NO_SUCH_PROPOSAL);
     let second = b.fork("birch", head, Some(first.proposal));
     assert_eq!(second.proposal, first.proposal, "the second fork joined the proposal");
-    assert_eq!(word(b.call::<_, Forked>("cedar", verbs::FORK, &ForkArgs { document: head, at: None, proposal: Some(id("no such proposal")), reason: None })), words::NO_SUCH_PROPOSAL);
+    assert_eq!(word(b.call::<_, Forked>("cedar", verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: Some(id("no such proposal")), reason: None })), words::NO_SUCH_PROPOSAL);
     let (a, c) = (b.anchor("birch", first.fork, "dawn"), b.anchor("birch", second.fork, "heron"));
     b.edit("birch", first.fork, Placement::ReplaceQuotedSpan, &a, "dusk").unwrap();
     b.edit("birch", second.fork, Placement::ReplaceQuotedSpan, &c, "egret").unwrap();
@@ -336,7 +335,7 @@ fn on_the_bench_the_forks_of_one_proposal_settle_together_and_each_fork_asks_a_v
     assert_eq!(b.text(head).text, "the heron stood in the shallows at dusk", "the accepted fork landed, the rejected one did not");
     assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &proposal(Vec::new()))), words::NO_SUCH_PROPOSAL, "a settled proposal has no open fork");
     // A settled proposal is closed: no fork joins it again (old `forks.rs` line 617).
-    assert_eq!(word(b.call::<_, Forked>("birch", verbs::FORK, &ForkArgs { document: head, at: None, proposal: Some(first.proposal), reason: None })), words::NO_SUCH_PROPOSAL);
+    assert_eq!(word(b.call::<_, Forked>("birch", verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: Some(first.proposal), reason: None })), words::NO_SUCH_PROPOSAL);
 }
 
 /// Sentence 6 of the gate, on the bench, for the texts: a reader the core does not show the entity gets nothing
@@ -356,7 +355,7 @@ fn on_the_bench_a_reader_the_core_does_not_show_the_entity_gets_no_text_no_tree_
     assert_eq!(hidden(&mut b, ReadArgs::Tree { entity: head.entity, archived: true }), words::NOT_SHOWN);
     assert_eq!(word(b.call_seeing::<_, AnchorSeen>("a stranger", false, verbs::ANCHOR, &AnchorArgs::Make { document: head, at: None, start: 0, end: 3 })), words::NOT_SHOWN);
     assert_eq!(word(b.call_seeing::<_, AnchorSeen>("a stranger", false, verbs::ANCHOR, &AnchorArgs::Resolve { anchor, document: head, at: None })), words::NOT_SHOWN);
-    assert_eq!(word(b.call_seeing::<_, Forked>("a stranger", false, verbs::FORK, &ForkArgs { document: head, at: None, proposal: None, reason: None })), words::NOT_SHOWN);
+    assert_eq!(word(b.call_seeing::<_, Forked>("a stranger", false, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None })), words::NOT_SHOWN);
     assert_eq!(b.tree(head, true).1.len(), 1, "no fork was opened by the one who is not shown");
 }
 
@@ -401,6 +400,13 @@ fn on_the_bench_the_edits_of_one_call_land_as_one_or_not_at_all_and_name_their_s
     let set = EditArgs { document: head, edits: vec![edit(Placement::ReplaceQuotedSpan, &shallows, "reeds"), edit(Placement::ReplaceQuotedSpan, &stale, "egret")], sources: Vec::new() };
     assert_eq!(word(b.call::<_, Edited>("alder", verbs::EDIT, &set)), words::ANCHOR_DETACHED);
     assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk", "a refused later edit rolls back the set");
+
+    // Two replaces of one call whose spans overlap: the second's span is changed by the first, as the old verb
+    // found it when it applied them one after another. Nothing lands.
+    let (stood_in, in_the) = (b.anchor("alder", head, "stood in"), b.anchor("alder", head, "in the"));
+    let overlap = EditArgs { document: head, edits: vec![edit(Placement::ReplaceQuotedSpan, &stood_in, "waded through"), edit(Placement::ReplaceQuotedSpan, &in_the, "by the")], sources: Vec::new() };
+    assert_eq!(word(b.call::<_, Edited>("alder", verbs::EDIT, &overlap)), words::ANCHOR_DETACHED);
+    assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk");
 
     // A source that is no row the writer is shown refuses the call with the core's own word, and nothing lands.
     let unseen = RowKey::new(TABLE_ENTITY, id("no such row").to_stored().to_vec());

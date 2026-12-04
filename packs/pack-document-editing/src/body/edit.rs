@@ -75,6 +75,10 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     open_line(act, args.document)?;
     let live = act.text(args.document, None)?;
     let (mut changes, mut taken_out, mut said_new) = (Vec::new(), Vec::new(), Vec::new());
+    // The spans the earlier edits of this call take out. The old verb applied the edits of a call one after
+    // another: a later edit whose span, or whose cursor's character, an earlier one took out found its anchor
+    // changed and the whole set was rolled back. All are planned on one read here, so that is checked by hand.
+    let mut taken: Vec<(usize, usize)> = Vec::new();
     for AnchoredEdit { placement, anchor, text } in &args.edits {
         let quote = sealed(anchor)?;
         // The old order: the anchor's document first, then its span, then (for a replace) its quote.
@@ -84,6 +88,10 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         // A cursor that is no character of the live text gives no span: the anchor is detached.
         let detached = || refusal_of(AnchorRefusal::QuotedSpanChanged);
         let span = (live.offset(&anchor.from).ok_or_else(detached)?, live.offset(&anchor.to).ok_or_else(detached)?);
+        let gone = |at: usize| taken.iter().any(|(from, to)| *from <= at && at < *to);
+        if taken.iter().any(|(from, to)| span.0 < *to && *from < span.1) || span.0.checked_sub(1).is_some_and(gone) || span.1.checked_sub(1).is_some_and(gone) {
+            return Err(detached());
+        }
         let placement = match placement {
             Placement::ReplaceQuotedSpan => EditPlacement::ReplaceQuotedSpan,
             Placement::InsertAfterAnchor => EditPlacement::InsertAfterAnchor,
@@ -95,6 +103,9 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         said_new.push(plan.landed_at.is_some());
         // A replace by the very text it replaced says nothing new: no change is made for it.
         if plan.landed_at.is_some() {
+            if plan.delete.0 < plan.delete.1 {
+                taken.push(plan.delete);
+            }
             changes.push(TextChange { from: live.cursor(plan.delete.0), to: live.cursor(plan.delete.1), insert: text.clone() });
         }
     }
@@ -132,7 +143,7 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
             done(&WholeWritten::MergedIntoHead { after }, batch, Some(receipts::EDITED))
         }
         WholeTextRoute::ProposedFork | WholeTextRoute::RewriteFork => {
-            let (forked, batch) = open_fork(act, (&place, &kind), head, &base, None, args.reason, Some((&args.text, &args.sources)))?;
+            let (forked, batch) = open_fork(act, (&place, &kind), args.entity, &base, None, args.reason, Some((&args.text, &args.sources)))?;
             done(&WholeWritten::RewriteFork(forked), batch, Some(receipts::REWRITE_FORKED))
         }
     }

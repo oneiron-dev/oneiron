@@ -18,6 +18,7 @@ use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::document::{DocumentId, DocumentRead, Version};
+use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey};
 
@@ -28,15 +29,15 @@ fn refusal_of(why: SettleRefusal) -> Refusal {
     }
 }
 
-/// Opens a fork of `document` at the version `base` was read at: the core's fork, the fork's row, and its proposal
-/// (joined by id, or started). A declared rewrite also writes its whole text on the fork, in the same batch.
-pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), document: DocumentId, base: &DocumentRead, proposal: Option<Id>, reason: Option<String>, rewrite: Option<(&str, &[RowKey])>) -> Result<(Forked, Batch), Refusal> {
+/// Opens a fork of `entity`'s head at the version `base` was read at: the core's fork, the fork's row, and its
+/// proposal (joined by id, or started). A declared rewrite also writes its whole text on the fork, in the same
+/// batch.
+pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), entity: EntityId, base: &DocumentRead, proposal: Option<Id>, reason: Option<String>, rewrite: Option<(&str, &[RowKey])>) -> Result<(Forked, Batch), Refusal> {
     if reason.as_ref().is_some_and(|r| r.len() > REASON_BYTES) {
         return Err(over_bound("the proposal's reason"));
     }
-    let entity = document.entity;
     let writer = act.writer();
-    let (fork, mut batch) = act.memory.fork_at(act.view, kind, &writer, document, &base.version)?;
+    let (fork, mut batch) = act.memory.fork_at(act.view, kind, &writer, DocumentId::head(entity), &base.version)?;
     let proposal = match proposal {
         // A fork joins a proposal of its own opener's that is not closed (old lines 615 to 619): one this act is
         // shown, opened by this act's caller, with a fork of it still open. One answer for every other.
@@ -63,16 +64,15 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), document:
         let (_, written) = act.memory.edit(act.view, kind, &writer, fork, &opened, vec![change_to(base, text)], act.source(), sources)?;
         batch = batch.and(written);
     }
-    let row = ForkRow { fork, from: document, base: base.version.clone(), proposal, opener: act.cx.actor, rewrite: rewrite.is_some(), state: ForkState::Open, opened_at: act.cx.at };
+    let row = ForkRow { fork, base: base.version.clone(), proposal, opener: act.cx.actor, rewrite: rewrite.is_some(), state: ForkState::Open, opened_at: act.cx.at };
     batch = batch.and(act.put_fork(place, &row)?);
     Ok((Forked { fork, base: row.base, proposal }, batch))
 }
 
 pub(super) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
-    let (place, kind) = act.entity(args.document.entity)?;
-    act.line_is_read(args.document)?;
-    let base = act.text(args.document, args.at.as_ref())?;
-    let (forked, batch) = open_fork(act, (&place, &kind), args.document, &base, args.proposal, args.reason, None)?;
+    let (place, kind) = act.entity(args.entity)?;
+    let base = act.text(DocumentId::head(args.entity), args.at.as_ref())?;
+    let (forked, batch) = open_fork(act, (&place, &kind), args.entity, &base, args.proposal, args.reason, None)?;
     done(&forked, batch, Some(receipts::FORKED))
 }
 
@@ -86,7 +86,7 @@ pub(super) fn rewrite(act: &Act, args: RewriteArgs) -> Result<Answer, Refusal> {
     let head = DocumentId::head(args.entity);
     let (place, kind) = act.entity(args.entity)?;
     let base = act.text(head, args.at.as_ref())?;
-    let (forked, batch) = open_fork(act, (&place, &kind), head, &base, args.proposal, args.reason, Some((&args.text, &args.sources)))?;
+    let (forked, batch) = open_fork(act, (&place, &kind), args.entity, &base, args.proposal, args.reason, Some((&args.text, &args.sources)))?;
     done(&forked, batch, Some(receipts::REWRITE_FORKED))
 }
 
@@ -99,7 +99,7 @@ fn settle(act: &Act, (place, kind): (&Place, &KindDecl), head: &DocumentRead, mu
         Verdict::Accept(AcceptHow::Switch) => Settlement::Switch,
         Verdict::Reject => Settlement::Reject,
     };
-    let change = plan_fork_settlement(settlement, row.state == ForkState::Open, HeadAt { document: &row.from, version: &row.base }, HeadAt { document: &head_line, version: &head.version }).map_err(refusal_of)?;
+    let change = plan_fork_settlement(settlement, row.state == ForkState::Open, HeadAt { document: &head_line, version: &row.base }, HeadAt { document: &head_line, version: &head.version }).map_err(refusal_of)?;
     let (how, state) = match change {
         // CHOICE[DOCED-4]: a reject archives the fork; the head stays and nothing is deleted.
         HeadChange::Kept => {
@@ -218,7 +218,8 @@ pub(super) enum Archive {
 pub(super) fn archive(act: &Act, args: ForkRef, how: Archive) -> Result<Answer, Refusal> {
     let mut row = act.fork_row(args.fork)?;
     let (place, _) = act.entity(args.fork.entity)?;
-    plan_fork_settlement::<DocumentId, Version>(Settlement::Reject, row.state == ForkState::Open, HeadAt { document: &row.from, version: &row.base }, HeadAt { document: &row.from, version: &row.base }).map_err(refusal_of)?;
+    let base = HeadAt { document: &row.fork, version: &row.base };
+    plan_fork_settlement(Settlement::Reject, row.state == ForkState::Open, base, base).map_err(refusal_of)?;
     if how == Archive::Withdraw && row.opener != act.cx.actor {
         return Err(Refusal::new(words::NOT_THE_OPENER, "only the fork's opener withdraws it; a holder of documents.reject rejects it"));
     }

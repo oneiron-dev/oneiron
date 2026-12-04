@@ -36,7 +36,7 @@ pub(super) fn read(act: &Act, args: ReadArgs) -> Result<Answer, Refusal> {
             act.entity(fork.entity)?;
             let row = act.line_is_read(fork)?.ok_or_else(|| Refusal::new(words::NOT_A_FORK, "the document named is the head, not a fork"))?;
             let head = DocumentId::head(fork.entity);
-            answer(&DocumentSeen::ForkAgainstHead { fork: text(act, fork, None)?, head: text(act, head, None)?, base: text(act, row.from, Some(&row.base))?, state: row.state })
+            answer(&DocumentSeen::ForkAgainstHead { fork: text(act, fork, None)?, head: text(act, head, None)?, base: text(act, head, Some(&row.base))?, state: row.state })
         }
         ReadArgs::Tree { entity, archived } => {
             act.entity(entity)?;
