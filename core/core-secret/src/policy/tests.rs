@@ -1057,3 +1057,28 @@ fn drill_10_iii_an_act_signed_below_the_line_of_the_revision_before_is_refused()
     let refusal = signed_at_least(&before, classical).unwrap_err();
     assert!(refusal.why.contains("legacy classical-only"), "{}", refusal.why);
 }
+
+/// The door the format closed: an act on the policy that asks format 2 of the next act counts when the act itself is
+/// a dual record of the policy's rule ([`check_signed`]), where [`check`], which knows no act's format, still refuses
+/// it; the next act is then held to format 2 by its own verdict, and a format the caller names that its verdict does
+/// not carry counts as none. A line above what this build makes is refused.
+#[test]
+fn an_act_signed_format_2_may_ask_format_2_of_the_next_and_the_next_is_held_to_it() {
+    use core_decls::setting::ChangeSigner::Owner;
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+    let keys = ks.signer_keys(&key).expect("kept here");
+    let verdict = |signature: Option<crate::Signature>| crate::verify_verdict(&keys, Purpose::new("test.policy.act"), b"an act", &signature.expect("kept here"));
+    let classical = verdict(ks.sign(&key, Purpose::new("test.policy.act"), b"an act"));
+    let hash = verdict(ks.sign_for_use(&key, crate::SignatureUse::PolicyAct, Purpose::new("test.policy.act"), b"an act"));
+    let asks = Policy { signed_as: 2, ..next(&Policy::default_of_the_build()) };
+    assert_eq!(check(&[], Some(&asks.to_value()), Owner).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
+    assert_eq!(check_signed(&[], Some(&asks.to_value()), Owner.signed_in(2), hash), Ok(()));
+    let then = Policy { signed_as: 2, ..next(&asks) };
+    let before = [asks.to_value()];
+    assert_eq!(check_signed(&before, Some(&then.to_value()), Owner.signed_in(1), classical).unwrap_err().word, words::POLICY_SIGNED_BELOW);
+    assert_eq!(check_signed(&before, Some(&then.to_value()), Owner.signed_in(2), classical).unwrap_err().word, words::POLICY_SIGNED_BELOW, "a named format is the verdict's or none");
+    assert_eq!(check_signed(&before, Some(&then.to_value()), Owner.signed_in(2), hash), Ok(()));
+    let asks_3 = Policy { signed_as: 3, ..next(&asks) };
+    assert_eq!(check_signed(&before, Some(&asks_3.to_value()), Owner.signed_in(2), hash).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
+}

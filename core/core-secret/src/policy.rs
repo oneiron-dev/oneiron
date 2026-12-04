@@ -15,7 +15,7 @@
 use crate::rule::{self, AlgorithmFacts, AlgorithmId, PartKind, Rule, Unreadable, entries, shape};
 use crate::words;
 use core_base::register::{Name, Refusal};
-use core_decls::setting::{AbsentEnd, ChangeHook, ChangeSigner, CompareRule, KeyDecl, SuppliedRule, Value, ValueType};
+use core_decls::setting::{AbsentEnd, ChangeHook, ChangeSignature, ChangeSigner, CompareRule, KeyDecl, SuppliedRule, Value, ValueType};
 use leaf_crypto::{SuiteId, SuiteKind};
 use std::collections::BTreeMap;
 
@@ -524,7 +524,7 @@ impl Policy {
 /// build does not make is refused, whoever signed it, because this build could sign no act after it (the second
 /// format arrives with the switch's piece 11). The refusal says which format this build makes.
 pub fn check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
-    conditions(before, after, signer)?;
+    conditions(before, after, signer, crate::SIGNATURE_FORMAT)?;
     // Read from the fields every grammar keeps, so the line of a later build's value is held to as well.
     match after.and_then(kept_fields) {
         Some((_, signed_as)) if signed_as > crate::SIGNATURE_FORMAT => {
@@ -535,8 +535,25 @@ pub fn check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> R
     }
 }
 
-/// The eight conditions of part 8 ([`check`]).
-fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
+/// [`check`] for an act whose own signature the caller judged (the Gate's setting body, which signs an act on this key
+/// under [`crate::SignatureUse::PolicyAct`] and verifies it against the signer's pins): condition 2 is judged by that
+/// verdict ([`signed_at_least`]), and the line an act asks of the NEXT act may be any format this build makes, 1 or 2.
+/// What it can NOT reach: the act, a key or a row; it trusts the verdict it is handed, as [`check`] trusts the signer.
+pub fn check_signed(before: &[Value], after: Option<&Value>, signed: ChangeSignature, verdict: crate::SignatureVerdict) -> Result<(), Refusal> {
+    let carried = verdict.format().filter(|format| *format == signed.format).unwrap_or(0);
+    conditions(before, after, signed.signer, carried)?;
+    signed_at_least(before, verdict)?;
+    match after.and_then(kept_fields) {
+        Some((_, asked)) if asked > crate::SIGNATURE_FORMAT_DUAL => {
+            let why = format!("the act asks the next act for signature format {asked}; this build makes formats 1 and 2 and could sign no act after it");
+            Err(refused(words::POLICY_SIGNATURE_FORMAT_NOT_MADE, why))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The eight conditions of part 8 ([`check`]); `carried` is the signature format of the act judged.
+fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner, carried: u8) -> Result<(), Refusal> {
     let catalogue = &rule::catalogue_facts();
     let by_owner = signer == ChangeSigner::Owner;
     let Some(after) = after else {
@@ -546,7 +563,7 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
         Ok(new) => new,
         // A later build's value: only a grammar version above this build's makes it one. Every other value this
         // build cannot read is malformed, in the grammar it reads or in none, and counts for no signer.
-        Err(Unreadable::GrammarVersion(version)) if version > rule::GRAMMAR_V1 => return across_grammars(before, after, by_owner, catalogue),
+        Err(Unreadable::GrammarVersion(version)) if version > rule::GRAMMAR_V1 => return across_grammars(before, after, by_owner, carried, catalogue),
         Err(unreadable) => return Err(refused(words::POLICY_UNREADABLE, unreadable.to_string())),
     };
     new.stands_alone(catalogue)?;
@@ -558,7 +575,7 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
         // The first act on the place follows revision 1, the declared default, the Owner's as every other.
         Ok(_) => vec![default],
         // A head this build cannot read: only the Owner's act follows it, stating the whole policy at the next revision.
-        Err(_) => return across_grammars(before, after, by_owner, catalogue),
+        Err(_) => return across_grammars(before, after, by_owner, carried, catalogue),
     };
     // 1. One revision higher than the act in force; a fork is ended only by the Owner, one higher than the higher.
     let highest = heads.iter().map(|head| head.revision).max().unwrap_or(REVISION_1);
@@ -566,7 +583,7 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
         let why = format!("an act on the policy is one revision higher than the one in force ({highest}), and only an act of the Owner's ends a fork; this one states revision {}", new.revision);
         return Err(refused(words::POLICY_NOT_NEXT, why));
     }
-    signed_as_asked(heads.iter().map(|head| head.signed_as))?;
+    signed_as_asked(heads.iter().map(|head| head.signed_as), carried)?;
     // 5 to 8, against the head the act keeps: the first refusal is told when it keeps none.
     let mut first = None;
     for kept in &heads {
@@ -578,11 +595,10 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
     Err(first.expect("the act saw at least one head"))
 }
 
-/// Condition 2. Signed as the revision BEFORE it asks: no act lowers the bar for itself. Every act this build proves
-/// carries the core's signature format.
-fn signed_as_asked(asked: impl Iterator<Item = u8>) -> Result<(), Refusal> {
-    match asked.max().filter(|asked| *asked > crate::SIGNATURE_FORMAT) {
-        Some(asked) => Err(refused(words::POLICY_SIGNED_BELOW, format!("the revision before asks for signature format {asked} on the next act; this act carries format {}", crate::SIGNATURE_FORMAT))),
+/// Condition 2. Signed as the revision BEFORE it asks: no act lowers the bar for itself. `carried` is the act's format.
+fn signed_as_asked(asked: impl Iterator<Item = u8>, carried: u8) -> Result<(), Refusal> {
+    match asked.max().filter(|asked| *asked > carried) {
+        Some(asked) => Err(refused(words::POLICY_SIGNED_BELOW, format!("the revision before asks for signature format {asked} on the next act; this act carries format {carried}"))),
         None => Ok(()),
     }
 }
@@ -622,7 +638,7 @@ fn kept_fields(value: &Value) -> Option<(u64, u8)> {
 /// revision 1 where there is none), signed as every head asks, a fork ended only by the Owner; and only the Owner's
 /// act follows a head this build cannot read. Such an act loosens nothing here: where the value in force is one
 /// this build cannot read, it seals to no public key and opens no capsule.
-fn across_grammars(before: &[Value], after: &Value, by_owner: bool, catalogue: &[AlgorithmFacts]) -> Result<(), Refusal> {
+fn across_grammars(before: &[Value], after: &Value, by_owner: bool, carried: u8, catalogue: &[AlgorithmFacts]) -> Result<(), Refusal> {
     let (revision, _) = kept_fields(after).ok_or_else(|| refused(words::POLICY_UNREADABLE, "the value states no revision and signature line as every grammar keeps them"))?;
     let run_a_build = || refused(words::POLICY_NOT_NEXT, "the policy in force states no revision this build can read: run a build that reads it, then state the policy");
     let heads = before.iter().map(kept_fields).collect::<Option<Vec<(u64, u8)>>>().ok_or_else(run_a_build)?;
@@ -632,7 +648,7 @@ fn across_grammars(before: &[Value], after: &Value, by_owner: bool, catalogue: &
         let why = format!("an act on the policy is one revision higher than the one in force ({highest}), and only an act of the Owner's ends a fork or follows a policy this build cannot read; this one states revision {revision}");
         return Err(refused(words::POLICY_NOT_NEXT, why));
     }
-    signed_as_asked(heads.iter().map(|head| head.1))
+    signed_as_asked(heads.iter().map(|head| head.1), carried)
 }
 
 /// The order of two values of the key (Setting's seam 1): true when `a` is at least as strict as `b`. A value that
