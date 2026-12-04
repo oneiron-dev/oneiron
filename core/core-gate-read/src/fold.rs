@@ -1211,6 +1211,16 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     let proofs = ActProofs { decider, power_live, doubt: Doubt::None, kin: Kin::default() };
     // Vault's frame verified the signature and made the parts: they are not made or checked again here.
     let parts = parts.ok_or_else(|| Refusal::new(core_setting::words::ACT_UNREADABLE, "the act's signature is not its signer's"))?;
+    // The switch's piece 11: an act on the crypto policy meets the signature line the policy in force asks, by the
+    // verdict of its OWN signature against its signer's pins (a vault rooted before format 2 and not pinned: legacy).
+    if payload.iter().flat_map(|p| &p.writes).any(|w| w.key == core_secret::policy::KEY_CRYPTO_POLICY) {
+        let slot = core_setting::SlotId { key: core_secret::policy::KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
+        let before: Vec<core_decls::setting::Value> = match f.setting.read(&slot, &cx.tables.keys, &core_setting::SlotRead::NoRow) {
+            Some((core_setting::SlotRead::Value(value), _)) => vec![value],
+            _ => Vec::new(),
+        };
+        core_secret::policy::signed_at_least(&before, f.vault.verdict_of(act))?;
+    }
     let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
     let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: is_the_rootings_batch(f, act, &ancestors) }; // TRIAL[cw2-s1-setting-2]: no row is proved yet (need G80's join): a signed write at a pack's row counts for nothing
     let mut setting = f.setting.clone();
