@@ -60,6 +60,8 @@ pub mod predicates {
 pub mod files {
     pub const MAP_THE_ASSUMPTIONS: &str = "skills/map-the-assumptions/SKILL.md";
     pub const GRADE_THE_EVIDENCE: &str = "skills/grade-the-evidence/SKILL.md";
+    // CHOICE[DISC-2]: an experiment is a task with a pass line, handed to an experiment loop only where it has cases a
+    // program can run; the skill says so, and the pack writes no task itself.
     pub const DESIGN_A_TEST: &str = "skills/design-a-test/SKILL.md";
     pub const PREPARE_THE_CALL: &str = "skills/prepare-the-call/SKILL.md";
     pub const MARKET_WATCH: &str = "skills/market-watch/SKILL.md";

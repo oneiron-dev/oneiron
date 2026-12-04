@@ -17,3 +17,19 @@ fn the_declaration_validates_with_no_body_and_its_pin_is_stable() {
     let bytes: Vec<_> = files::ALL.iter().map(|(path, bytes)| (*path, ContentHash::of(bytes), bytes.len() as u64)).collect();
     assert_eq!(pinned, bytes, "six files, each pinned by the hash of its bytes");
 }
+
+/// The five skills are in the form `skills` reads (its own reader, `read_skill_file`): each reads, its `name` is the
+/// name of its folder, and it names no tool, program, environment or server, so a save of it comes into use with no
+/// further word (the road (a) of `skills`' names). The agent definition has no reader of a file form yet (G30).
+#[test]
+fn the_five_skills_read_in_the_form_of_skills_each_named_as_its_folder() {
+    let skills: Vec<_> = files::ALL.iter().filter(|(path, _)| path.starts_with("skills/")).collect();
+    assert_eq!(skills.len(), 5);
+    for (path, bytes) in skills {
+        let text = std::str::from_utf8(bytes).expect("UTF-8");
+        let read = pack_skills::skill_file::read_skill_file(text).unwrap_or_else(|fault| panic!("{path}: {fault:?}"));
+        assert_eq!(Some(read.name.as_str()), path.split('/').nth(1), "{path} is named as its folder");
+        assert!(read.needs.is_same_or_narrower_than(&Default::default()), "{path} names no need");
+        assert_eq!(read.call, None, "{path} is no callable: no code");
+    }
+}

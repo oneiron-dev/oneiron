@@ -3373,6 +3373,7 @@ dependencies = [
  "core-pack-api",
  "core-schedule",
  "core-vault",
+ "pack-skills",
  "postcard",
  "proofs-host",
 ]

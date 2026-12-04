@@ -23,3 +23,5 @@ core-schedule = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 postcard = { workspace = true }
+# The reader of the skill-file form this pack ships its five skills in (a landed pack; the form is its, not ours).
+pack-skills = { path = "../pack-skills" }

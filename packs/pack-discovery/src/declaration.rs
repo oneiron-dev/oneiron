@@ -22,8 +22,11 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// A Claim of Memory's, a node of the graph walk by its subject (the project). An erase of a row it names as a source
-/// takes it (Memory's lineage); its lineage and archive mark go with it.
+/// A Claim of Memory's, a node of the graph walk by its subject (the project). ERASE: the erase of a row it names as a
+/// source takes it in the same commit (Memory's lineage; a row derived before the erase goes with its source), and
+/// the erase of the project's entity takes it (a claim is keyed by its subject); its lineage and archive mark go with
+/// it. SEAL: none of the pack's own; a claim written after a source of it was erased is sealed by the core and read by
+/// the Owner alone.
 // CHOICE[disc-writer]: `KindDecl` can say nothing about a claim's writer today (no writer field), so neither kind says
 // who writes it, and the pack builds no rule of its own. What holds today: the core's generic claim verbs refuse a
 // claim of a pack's declared kind to everyone, the Owner included (`gate.row_of_a_packs_kind`), and this pack has no
