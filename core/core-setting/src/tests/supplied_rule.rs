@@ -59,7 +59,7 @@ pub(super) fn folded(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool)]
 
 /// As [`folded`], each act written after the acts of its third value as well, named as seen or not. The ancestry is
 /// worked out from all the acts, so it is the same in whatever order they are folded.
-fn folded_after(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool, &[&str])]) -> SettingPart {
+pub(super) fn folded_after(keys: &KeyTable, acts: &[(&core_rows::act::ActParts, bool, &[&str])]) -> SettingPart {
     folded_at_lines(keys, acts, &BTreeMap::new())
 }
 

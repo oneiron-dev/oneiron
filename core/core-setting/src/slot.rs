@@ -343,11 +343,27 @@ impl SettingPart {
     /// same values the fold of that act will hand the check. A key that names no rule, or that this build does not
     /// know, passes.
     pub fn check_next(&self, slot: &SlotId, keys: &KeyTable, after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
-        let (Some(decl), Some(rule)) = (keys.get(&slot.key), keys.supplied(&slot.key)) else { return Ok(()) };
-        let none = Slot::default();
-        let counted = self.slots.get(slot).map_or(Cow::Borrowed(&none), |s| s.counted(decl, Some(rule)));
-        let (before, _) = counted.replaced_by(decl, &counted.heads());
+        let (Some(rule), Some(before)) = (keys.supplied(&slot.key), self.values_replaced(slot, keys, &self.heads(slot), &BTreeSet::new())) else { return Ok(()) };
         (rule.check)(&before, after, signer)
+    }
+
+    /// THE ONE READ of the counted values an act REPLACED, through refused acts: the latest acts of the slot that the
+    /// act names as `seen` or was written after (`ancestors`, as the Gate proved its ancestry), taken as the check of
+    /// the key's owning notion leaves the slot (a refused act stands for the counting acts it saw; a proposal beside a
+    /// counted act for nothing), each read as a supplied check is handed it: sorted, each once, none for a clear.
+    /// Setting's judge of every act hands its check exactly these, and the Gate's early check of an act on the crypto
+    /// policy reads them, so the two never judge one act on other values (SETTING-ONE-JUDGE). A function of the acts
+    /// held and the act's ancestry, in every order of arrival. `None` for a key this build does not know. What it can
+    /// NOT reach: a row, the log, or any write.
+    pub fn values_replaced(&self, slot: &SlotId, keys: &KeyTable, seen: &[Id], ancestors: &BTreeSet<Id>) -> Option<Vec<Value>> {
+        let decl = keys.get(&slot.key)?;
+        let none = Slot::default();
+        let held = self.slots.get(slot).unwrap_or(&none);
+        let saw: BTreeSet<Id> = held.latest_among(ancestors).into_iter().chain(seen.iter().copied()).collect();
+        let judged = keys.supplied(&slot.key).map(|rule| held.judged(decl, rule));
+        let no_refusal = BTreeMap::new();
+        let (kept, refused) = judged.as_ref().map_or((held, &no_refusal), |j| (&j.kept, &j.refused));
+        Some(kept.replaced_by(decl, &replaced_through(kept, refused, saw.iter())).0)
     }
 
     /// With no root, the rows of this one machine are the state (step 2, 4.5, start C): each row
@@ -436,10 +452,15 @@ impl Slot {
     /// (SG-1); the fold holds an act whose arrival changes the verdict of an act already held as a recount
     /// ([`SlotMove::Recount`]). With no supplied rule, the slot itself.
     fn counted(&self, decl: &KeyDecl, rule: Option<&SuppliedRule>) -> Cow<'_, Slot> {
-        let Some(rule) = rule else { return Cow::Borrowed(self) };
+        rule.map_or(Cow::Borrowed(self), |rule| Cow::Owned(self.judged(decl, rule).kept))
+    }
+
+    /// Every act of the slot judged by the supplied check `rule` ([`Slot::counted`]): the acts that count, and those
+    /// that do not, each with the counting acts it saw.
+    fn judged<'a>(&'a self, decl: &'a KeyDecl, rule: &'a SuppliedRule) -> Judging<'a> {
         let mut judging = Judging { slot: self, decl, rule, overruled: self.overruled(decl), kept: Slot::default(), refused: BTreeMap::new() };
         self.acts.keys().for_each(|id| judging.judge(id));
-        Cow::Owned(judging.kept)
+        judging
     }
 
     fn read(&self, decl: &KeyDecl, rule: Option<&SuppliedRule>, empty: &SlotRead, place: &SettingPlace) -> (SlotRead, SlotStanding) {
@@ -508,20 +529,8 @@ impl Judging<'_> {
                 todo.extend(act.seen.iter().chain(&act.also_saw).map(|s| (*s, false)));
                 continue;
             }
-            let mut seen = BTreeSet::new();
             // What it replaces is worked out from every act of the slot it was written after, named or not.
-            for s in act.seen.iter().chain(&act.also_saw) {
-                match self.refused.get(s) {
-                    Some(through) => seen.extend(through.iter().copied()),
-                    None if self.kept.acts.contains_key(s) => drop(seen.insert(*s)),
-                    None => {}
-                }
-            }
-            // Of the acts it saw, only the latest are replaced: one that another of them already saw is no head (an act that
-            // saw a refused act beside the act that replaced what the refused one saw must not look like the end of a conflict).
-            let (_, reading) = self.kept.replaced_by(self.decl, &[]);
-            let earlier: BTreeSet<Id> = seen.iter().flat_map(|s| reading.ancestors(s)).collect();
-            let seen: Vec<Id> = seen.into_iter().filter(|s| !earlier.contains(s)).collect();
+            let seen = replaced_through(&self.kept, &self.refused, act.seen.iter().chain(&act.also_saw));
             let counts = !self.overruled.contains(&id) && (act.rooting || act.signer.is_none_or(|signer| {
                 let (before, reading) = self.kept.replaced_by(self.decl, &seen);
                 let after = reading.own(act).as_value(self.decl);
@@ -538,6 +547,23 @@ impl Judging<'_> {
             }
         }
     }
+}
+
+/// The counting acts an act written after the acts `saw` replaces, as [`Slot::judged`] leaves the slot (`kept`, and
+/// `refused` with the counting acts each refused act saw): a refused act stands for the counting acts it saw. Of
+/// those, only the latest: one that another of them already saw is no head (an act that saw a refused act beside the
+/// act that replaced what the refused one saw must not look like the end of a conflict).
+fn replaced_through<'s>(kept: &Slot, refused: &BTreeMap<Id, Vec<Id>>, saw: impl Iterator<Item = &'s Id>) -> Vec<Id> {
+    let mut seen = BTreeSet::new();
+    for s in saw {
+        match refused.get(s) {
+            Some(through) => seen.extend(through.iter().copied()),
+            None if kept.acts.contains_key(s) => drop(seen.insert(*s)),
+            None => {}
+        }
+    }
+    let earlier: BTreeSet<Id> = seen.iter().flat_map(|s| kept.ancestors(s, false)).collect();
+    seen.into_iter().filter(|s| !earlier.contains(s)).collect()
 }
 
 /// One read of one slot: what each act gives, remembered by id (ARCH-0086 1.6, step 1 of the read).

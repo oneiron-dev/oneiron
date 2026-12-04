@@ -17,6 +17,7 @@ mod rooting_batch;
 mod row_act;
 mod row_making;
 mod row_place;
+mod one_judge;
 mod parallel_proposal;
 mod row_unsigned;
 mod supplied_rule;
