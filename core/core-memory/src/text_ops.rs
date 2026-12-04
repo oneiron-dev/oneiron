@@ -9,7 +9,7 @@
 //! under cause, so two machines that hold the same rows read the same text, whatever order the rows came in.
 
 use crate::moves::{document_edits, no_such_row};
-use crate::shapes::{DocumentEdit, Source, TABLE_DOCUMENT, WriteContext, Writer, entity_key};
+use crate::shapes::{DocumentEdit, Source, TABLE_DOCUMENT, WriteContext, Writer};
 use crate::stored::Body;
 use crate::words;
 use crate::{EntityBody, EntityId};
@@ -38,11 +38,12 @@ pub struct OpRow {
     pub at: Moment,
 }
 
-/// The id of an operation: a hash of its line, cause, place, text and deletes, its writer and its moment.
+/// The id of an operation: a hash of its whole row (line, cause, place, text, deletes, writer and class, source,
+/// moment), taken with `emptied` at 0, so a row with the same id and another source or writer is no operation.
 pub fn op_id(row: &OpRow) -> OpId {
-    let o = &row.op;
-    let content = crate::stored::bytes(&(&o.document, &o.cause, &o.after, &o.insert, &o.delete, o.opens_fork));
-    OpId::of(&[&content, &row.writer.id.to_stored(), &row.at.0.to_be_bytes()])
+    let mut whole = row.clone();
+    whole.op.emptied = 0;
+    OpId::of(&[&crate::stored::bytes(&whole)])
 }
 
 /// The key of an operation's row: its entity's id, then its own (two ids; an edit's key is two ids with a number
@@ -456,7 +457,5 @@ pub fn ops_for_splice(view: &dyn View, edit: &DocumentEdit, cx: &WriteContext) -
 
 /// The entity of a document, read as the view gives it.
 pub fn entity_of(view: &dyn View, document: DocumentId) -> Option<(Row, EntityBody)> {
-    let row = view.get(&entity_key(document.entity))?;
-    let body = row.body::<EntityBody>()?;
-    Some((row, body))
+    crate::read_entity(view, &document.entity)
 }

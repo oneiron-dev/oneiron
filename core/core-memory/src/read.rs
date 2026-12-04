@@ -242,21 +242,24 @@ pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> O
 /// and text operation, each judged by `admitted` at the entity's level with the edit's own lineage; one edit that is not
 /// admitted withholds the document whole.
 fn document_where(view: &dyn View, entity: EntityId, given: Option<Row>, admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool) -> Option<String> {
-    let level = given?.body::<EntityBody>()?.level;
-    for (key, edit_row) in crate::moves::document_rows(view, entity) {
-        if !admitted(&edit_row, level, &lineage_held(view, &key)) {
-            return None;
-        }
-    }
+    document_admitted(view, entity, given, admitted)?;
     // An erased operation leaves the head missing: the old door answers that too, never an empty text.
     crate::text_ops::read_at(view, core_rows::document::DocumentId::head(entity), None).map(|read| read.text)
+}
+
+/// The judgement of [`document_where`] alone, with no fold: `Some` where the entity is given and every edit and
+/// text operation of its document admits the reader.
+fn document_admitted(view: &dyn View, entity: EntityId, given: Option<Row>, admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool) -> Option<()> {
+    let level = given?.body::<EntityBody>()?.level;
+    crate::moves::document_rows(view, entity).into_iter().all(|(key, row)| admitted(&row, level, &lineage_held(view, &key))).then_some(())
 }
 
 /// Need G37: the document `document` at `at` (`None`: its line as it stands), through the reader's scope: given
 /// only where [`read_document`] gives the entity's document (every edit and operation of it admits the reader), and
 /// `None` where the version is missing (an operation of it erased, not of this entity, or not here).
 pub fn read_document_at(view: &dyn View, scope: &ScopeValue, document: core_rows::document::DocumentId, at: Option<&core_rows::document::Version>) -> Option<core_rows::document::DocumentRead> {
-    read_document(view, scope, document.entity)?;
+    // Judged without the head's fold: a version that does not hold an erased operation reads, as through every door.
+    document_admitted(view, document.entity, read_row(view, scope, &crate::entity_key(document.entity)), &|edit, level, lineage| admits(scope, edit, level, lineage))?;
     crate::text_ops::read_at(view, document, at)
 }
 

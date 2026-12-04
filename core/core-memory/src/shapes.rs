@@ -194,10 +194,12 @@ pub(crate) fn is_taken_by_key(table: &Name) -> bool {
 /// to copy this). A content row's level is in its body, and an edit of a document has its
 /// entity's. A side row (lineage, a mark, an archive mark, the record of a sweep) has the level of
 /// the row it is about, while this machine holds that row. An index entry carries the level of the
-/// row it indexes, and a shared count the level of its partition.
+/// row it indexes, and a shared count the level of its partition. An edit of a document and a text
+/// operation take their entity from their KEY, not from their body (need G37).
 ///
 /// `None` when the body does not decode (an emptied body of an erase that has begun), when the
-/// row a side row is about is not held here, and for a row of a table that is not Memory's.
+/// row a side row is about is not held here, for a row of `memory.document` under a key that is no
+/// document key, and for a row of a table that is not Memory's.
 pub fn level_of(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
     let t = &key.table;
     if let Some(about) = crate::keys::row_of_side_key(key) {

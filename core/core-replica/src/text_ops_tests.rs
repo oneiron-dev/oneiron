@@ -46,3 +46,29 @@ fn text_operations_made_apart_meet_through_receive_and_fold_alike() {
     assert_eq!(entry(&a).map(|l| l.terms), entry(&b).map(|l| l.terms), "both index the page from the one fold");
     assert_ne!(entry(&b).map(|l| l.terms), b_before, "B's entry was made again with A's words");
 }
+
+/// The second reading's HIGH: an operation on A anchored on a character of the old door's text, and a replace of
+/// the whole text through the old door on B, which holds no operation: once both take the other's rows through
+/// `receive`, both read one text that holds both, and neither loses the document.
+#[test]
+fn an_operation_and_an_old_door_replace_made_apart_meet_and_both_read() {
+    let v = Vault::of(&["a", "b"]);
+    let (mut a, mut b) = (Copy::new("a", true, true), Copy::new("b", true, true));
+    let e = EntityId::of(&[b"page two"]);
+    a.write(10, put_entity(&a.view(), &page_kind(), &a.cx(10), e, world("w1"), &EntityBody::new(PAGE, "a page"), &[]).expect("the entity"));
+    let first = DocumentChange { offset: 0, remove: 0, insert: "hello".into(), source: Source::UserStated, written_from: vec![] };
+    a.write(11, edit_document(&a.view(), &page_kind(), &a.cx(11), e, first).expect("the first text"));
+    send(&a, &mut b, &v);
+    let doc = DocumentId::head(e);
+    let start = read_at(&a.view(), doc, None).expect("A holds the page");
+
+    let on_a = TextChange { from: start.cursor(5), to: start.cursor(5), insert: " world".into() };
+    a.write(20, edit_text(&a.view(), &page_kind(), &a.cx(20), doc, &start.version, vec![on_a], Source::UserStated, &[]).expect("A's operation").1);
+    let replace = DocumentChange { offset: 0, remove: 5, insert: "bye".into(), source: Source::UserStated, written_from: vec![] };
+    b.write(21, edit_document(&b.view(), &page_kind(), &b.cx(21), e, replace).expect("B's replace through the old door"));
+    send(&a, &mut b, &v);
+    send(&b, &mut a, &v);
+    let (here, there) = (read_at(&a.view(), doc, None).expect("A reads"), read_at(&b.view(), doc, None).expect("B reads"));
+    assert_eq!(here, there, "the same rows, the same fold");
+    assert_eq!(here.text, "bye world", "the replace and the operation both stand");
+}
