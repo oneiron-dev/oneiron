@@ -22,7 +22,7 @@ use crate::Gate;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
-use core_pack_api::body::{EFFECT_A_MODEL_ANSWERS, EFFECT_COMPILES_A_KIT};
+use core_pack_api::body::{EFFECT_A_MODEL_ANSWERS, EFFECT_COMPILES_A_KIT, MODEL_NAME_BYTES};
 use core_rows::act::MadeWith;
 use core_rows::store::{Batch, View};
 
@@ -32,9 +32,6 @@ pub(super) struct Named {
     pub(super) model: Option<(String, Option<String>)>,
     pub(super) kit: Option<Id>,
 }
-
-/// The longest name of a model a receipt carries, in bytes: the bound of a name in the catalogue of models.
-pub(crate) const MODEL_NAME_BYTES: usize = 200;
 
 /// The try this act is a step of, while it is open on this machine.
 fn open_try(view: &dyn View, f: &Flight) -> Option<core_run::TryRow> {

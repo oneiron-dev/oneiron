@@ -83,9 +83,14 @@ impl ActContext {
 }
 
 /// The effect a verb's declaration lists (`VerbDecl::effects`) to say that a MODEL ANSWERS it (need N4): only such a
-/// verb's body may name the model that made its words ([`Answer::served_by_model`]). The core declares the effect;
-/// it is not guarded and asks nobody.
+/// verb's body may name the model that made its words ([`Answer::served_by_model`]), and only at the MODEL SLOT, the
+/// port `model.slot`: a verb of the pack that offers that port, or the entry that fills an operation of it when a
+/// verb of that pack called it. The effect alone opens nothing: a pack's own word is not the door. The core
+/// declares the effect; it is not guarded and asks nobody.
 pub const EFFECT_A_MODEL_ANSWERS: Name = Name::new("gate.a_model_answers");
+/// The longest name of a model an answer may give ([`Answer::served_by_model`]), in bytes, for each of its two
+/// names: the bound of a name in the catalogue of models. Receipts carry the names to every machine.
+pub const MODEL_NAME_BYTES: usize = 200;
 /// The effect a verb's declaration lists to say that it COMPILES A KIT for a model to read (need N4): only such a
 /// verb's body may hand on the kit's id ([`Answer::handed_kit`]). Declared by the core; not guarded.
 pub const EFFECT_COMPILES_A_KIT: Name = Name::new("gate.compiles_a_kit");
@@ -123,10 +128,14 @@ pub struct Answer {
     pub ends_in: Option<Name>,
     /// The model that made the words of this act (need N4): the id of the model that was asked, then the model the
     /// answer itself said had answered when that is another one. Honoured only for a verb whose declaration lists
-    /// the effect [`EFFECT_A_MODEL_ANSWERS`]; from any other verb it refuses the whole act
-    /// (`gate.made_with_not_declared`). The Gate writes it on the receipt of this act and of every later act of the
-    /// same try (`Receipt::made_with`), until a later answer names another. It can NOT name a model for another
-    /// act's receipt that is already written, for another try, or for an act of a person that is a step of no try.
+    /// the effect [`EFFECT_A_MODEL_ANSWERS`] and whose act stands at the model slot (a verb of the pack that offers
+    /// the port `model.slot`, or the fill of that port when that pack called it); from any other verb it refuses
+    /// the whole act (`gate.made_with_not_declared`). Each name is at most [`MODEL_NAME_BYTES`] bytes and neither
+    /// empty nor only blanks, else the act is refused (`gate.model_name_out_of_bounds`). The Gate writes it on the
+    /// receipt of this act and of every later act of the same try (`Receipt::made_with`), until a later answer
+    /// names another; a next try of the same work says it too, until one of its own steps names another. It can
+    /// NOT name a model for another act's receipt that is already written, for a try of another work, or for an
+    /// act of a person that is a step of no try.
     pub served_by_model: Option<(String, Option<String>)>,
     /// The kit this act compiled for a model to read (need N4): its id. Honoured only for a verb whose declaration
     /// lists the effect [`EFFECT_COMPILES_A_KIT`]; from any other verb it refuses the whole act
