@@ -31,20 +31,30 @@ fn installed() -> Vault {
     vault
 }
 
-/// One session log of three turns, landed by the import's run: the document's key and its turns as this pack reads
-/// them for the Owner.
-fn landed(vault: &mut Vault) -> (RowKey, Vec<TurnSeen>) {
-    let log = [
-        r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-12-04T10:00:00Z","message":{"role":"user","content":"Did the build start on the rack?"}}"#,
-        r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-12-04T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"I started it and wrote down where the log is."}]}}"#,
-        r#"{"type":"user","uuid":"u-2","parentUuid":"a-1","sessionId":"s-1","timestamp":"2026-12-04T10:00:09Z","message":{"role":"user","content":"Good: zq-quote-token start it, then tell me where the log is."}}"#,
-    ]
-    .join("\n");
-    let source = vault.owner::<_, SourceStated>(pack_source_import::verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Shipped(Format::ClaudeCodeLog), standing: false }, home()).source;
-    let upload = vault.owner::<_, Uploaded>(pack_source_import::verbs::UPLOAD_PUT, &UploadPut { bytes: log.into_bytes() }, home()).upload;
+/// A session log of Claude Code's form: three turns, the owner's last one holding [`HIS_WORDS`].
+const LOG: [&str; 3] = [
+    r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-12-04T10:00:00Z","message":{"role":"user","content":"Did the build start on the rack?"}}"#,
+    r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-12-04T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"I started it and wrote down where the log is."}]}}"#,
+    r#"{"type":"user","uuid":"u-2","parentUuid":"a-1","sessionId":"s-1","timestamp":"2026-12-04T10:00:09Z","message":{"role":"user","content":"Good: zq-quote-token start it, then tell me where the log is."}}"#,
+];
+
+/// One run of the import over a session log handed in: the key of the document it stands as.
+fn imported(vault: &mut Vault, source: Id, lines: &[&str]) -> Option<RowKey> {
+    let upload = vault.owner::<_, Uploaded>(pack_source_import::verbs::UPLOAD_PUT, &UploadPut { bytes: lines.join("\n").into_bytes() }, home()).upload;
     let ran: Ran = vault.owner(pack_source_import::verbs::RUN, &Run { source, upload: Some(upload), file_stem: Some("s-1".into()), lose_unlanded: false }, home());
     let ReadAnswer::Items(items) = vault.owner(pack_source_import::verbs::READ, &Read::Items { batch: ran.batch }, home()) else { panic!("items were asked for") };
-    let document = RowKey::by_id(TABLE_ENTITY, items[0].document.expect("the session landed as one document"));
+    items.first().map(|item| RowKey::by_id(TABLE_ENTITY, item.document.expect("the session stands as one document")))
+}
+
+fn attached(vault: &mut Vault) -> Id {
+    vault.owner::<_, SourceStated>(pack_source_import::verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Shipped(Format::ClaudeCodeLog), standing: false }, home()).source
+}
+
+/// The session log landed by the import's own run: the document's key and its turns as this pack reads them for the
+/// Owner.
+fn landed(vault: &mut Vault) -> (RowKey, Vec<TurnSeen>) {
+    let source = attached(vault);
+    let document = imported(vault, source, &LOG).expect("the run landed the session");
     let turns: Turns = did(vault, None, verbs::TURN_LIST, &TurnListArgs { document: document.clone() });
     assert_eq!(turns.turns.len(), 3, "one block for each turn: {turns:?}");
     assert!(turns.turns[2].text.contains(HIS_WORDS));
@@ -116,6 +126,9 @@ fn an_exchange_holds_no_words_and_reads_back_the_exact_bytes_of_its_turns_after_
     assert_eq!((seen.asked.as_deref(), seen.said.as_deref(), seen.next.as_deref()), (Some(turns[0].text.as_str()), Some(turns[1].text.as_str()), Some(turns[2].text.as_str())), "the exact bytes of the three turns");
     let again: ExchangeWritten = did(&mut vault, None, verbs::EXCHANGE_ADD, &args);
     assert_eq!(again, written, "the same turns of the same person are one record");
+    // A ruling stands in for a ruling only: a row of another kind named as replaced is refused.
+    let not_a_ruling = RulingArgs { person: me, words: HIS_WORDS.into(), said_at: Moment(7), said_in: Some(turns[2].turn.clone()), about: Vec::new(), replaces: Some(written.exchange) };
+    assert_eq!(refused(vault.call(None, verbs::RULING_ADD, framed(&not_a_ruling, home()), home())).word, words::NO_SUCH_ROW);
 }
 
 /// N1: the Owner's erase of the landed document takes its exchanges and the quotes of its cases. Before the erase
@@ -252,8 +265,9 @@ fn an_agents_accept_of_anothers_case_reaches_memorys_door_which_refuses_it_today
     assert_eq!(cases(&mut vault, person), [], "the Owner strikes a case that waits as he strikes a live one");
 }
 
-/// A second reader who must not see does not see: a member of another world, with the reads' power there, is given no
-/// turn of the document, no exchange, no case and no ruling of the home world.
+/// A second reader who must not see does not see: a person with no Grant is refused at the home world, and a member
+/// of another world, with the reads' power there, is given no turn of the document, no exchange, no case and no
+/// ruling of the home world.
 #[test]
 fn a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling() {
     let mut vault = installed();
@@ -262,6 +276,9 @@ fn a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling(
     let _: ExchangeWritten = did(&mut vault, None, verbs::EXCHANGE_ADD, &exchange(me, &turns));
     let _: CaseWritten = did(&mut vault, None, verbs::CASE_PROPOSE, &case_of(me, "a long build", HIS_WORDS, &turns));
     let _: RulingWritten = did(&mut vault, None, verbs::RULING_ADD, &RulingArgs { person: me, words: HIS_WORDS.into(), said_at: Moment(7), said_in: Some(turns[2].turn.clone()), about: Vec::new(), replaces: None });
+    let stranger = vault.let_in("stranger", None);
+    let no_power = refused(vault.call(Some(stranger.key), verbs::CASE_LIST, framed(&OfPerson { person: me }, home()), home()));
+    assert_eq!(no_power.word, Name::new("grant.missing_power"), "a person with no Grant reads nothing at home: {no_power:?}");
     let outsider = vault.let_in("outsider", Some(super::elsewhere()));
     let mut there = |verb: Name, args: Vec<u8>| proofs_host::done(vault.call(Some(outsider.key), verb.clone(), core_pack_api::ActInput { place: Some(super::elsewhere()), args, ..Default::default() }, super::elsewhere()), &verb).0;
     let of_me = postcard::to_allocvec(&OfPerson { person: me }).expect("plain data");
@@ -312,4 +329,29 @@ proptest! {
         prop_assert_eq!(at_the_end.len(), added.len());
         prop_assert!(stored.iter().all(|row| at_the_end.contains(row)), "a stored ruling changed its bytes");
     }
+}
+
+/// TODAY'S LIMIT, by name (need TURN-AFTER-SUPERSEDE): the same session log handed in again changes nothing, and
+/// the exchange reads the same bytes. A log that GREW lands as a new document and the import archives the old one,
+/// which this pack cannot read: the exchange then reads no word, although each of its turns stands byte for byte in
+/// the new document under the same segment id, and added again against the new document it reads them.
+#[test]
+fn after_a_session_log_that_grew_is_imported_again_an_exchange_of_the_old_document_reads_no_words_today() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let source = attached(&mut vault);
+    let first = imported(&mut vault, source, &LOG).expect("the run landed the session");
+    let turns = did::<Turns>(&mut vault, None, verbs::TURN_LIST, &TurnListArgs { document: first.clone() }).turns;
+    let _: ExchangeWritten = did(&mut vault, None, verbs::EXCHANGE_ADD, &exchange(me, &turns));
+    let read = |vault: &mut Vault| did::<Exchanges>(vault, None, verbs::EXCHANGE_LIST, &OfPerson { person: me }).exchanges.into_iter().map(|seen| seen.said).collect::<Vec<_>>();
+    assert_eq!(imported(&mut vault, source, &LOG), None, "the same file again lands nothing");
+    assert_eq!(read(&mut vault), [Some(turns[1].text.clone())], "after the same file again: the same bytes");
+    let more = r#"{"type":"assistant","uuid":"a-2","parentUuid":"u-2","sessionId":"s-1","timestamp":"2026-12-04T10:00:12Z","message":{"role":"assistant","content":[{"type":"text","text":"Understood."}]}}"#;
+    let grown = imported(&mut vault, source, &[LOG[0], LOG[1], LOG[2], more]).expect("the grown log landed");
+    assert_ne!(grown, first, "a grown log is a new document");
+    assert_eq!(read(&mut vault), [None], "the old document is archived: its turns are not read");
+    let again = did::<Turns>(&mut vault, None, verbs::TURN_LIST, &TurnListArgs { document: grown }).turns;
+    assert_eq!(again.iter().take(3).map(|turn| (turn.turn.segment, turn.text.as_str())).collect::<Vec<_>>(), turns.iter().map(|turn| (turn.turn.segment, turn.text.as_str())).collect::<Vec<_>>(), "the same bytes under the same segment ids");
+    let _: ExchangeWritten = did(&mut vault, None, verbs::EXCHANGE_ADD, &exchange(me, &again));
+    assert!(read(&mut vault).contains(&Some(turns[1].text.clone())), "added again against the new document, the exchange reads its bytes");
 }

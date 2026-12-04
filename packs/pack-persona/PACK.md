@@ -17,4 +17,15 @@ Puts a subject into words for one reader.
   `persona.snapshot.export` keeps a copy bound to that stamp, and a changed source means a new preview;
   `persona.snapshot.get` renders a kept card with its refs and without them.
 
+- The records a person keeps across a change of the model under them. An exchange (`persona.exchange.add`,
+  `persona.exchange.list`) is what the owner asked, what the person said and the owner's next message: three
+  references to turns of a landed document, with the model and the session. It holds no words; a read takes them from
+  the document. A case (`persona.case.propose`, `persona.case.accept`, `persona.case.strike`, `persona.case.list`) is
+  one worked case: the situation first, then the tempting move, the call, the owner's words, why, and the rule as its
+  last line. The owner's words are quotes: each must be a byte-for-byte part of the turn it names, or the call is
+  refused (`persona.quote_not_verbatim`). Who makes a case live is the Setting `persona.case.accept_by`. A ruling
+  (`persona.ruling.add`, `persona.ruling.list`) is what the person was told, in the words it was said in: written
+  once; a later ruling names the one it stands in for; no verb changes one or takes one back.
+  `persona.turn.list` gives the turns of a landed document with the references these verbs take.
+
 It changes how an agent speaks, never what it may read.
