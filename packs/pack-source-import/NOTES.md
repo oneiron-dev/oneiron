@@ -1,3 +1,40 @@
+# pack-source-import: notes after the run that states a turn's model (continuity plan, run R2)
+
+## The run that states a turn's model and reads the owner's exchanges (on the landed pack)
+Why: a person's exchanges with the owner are evidence of their voice. Each must say which model wrote it (a silent
+switch of the model under a person shortened its replies by a third in the study) and which of the owner's turns
+came next (his approval or correction: the signal of a good example).
+1. THE MODEL. `HistoryMessage` and `forms::Turn` gain `model: Option<String>`. Who states it: Claude Code, each
+   assistant line's `message.model` (a `<synthetic>` line still never lands); Codex, the latest `turn_context` line's
+   `payload.model` before the reply (the line is still counted as not landed, as before); ChatGPT, an assistant
+   message's `metadata.model_slug`. Who does not: the Claude export (its messages carry a sender and no model), a
+   Copilot or Cursor hook transcript (none that these decoders read), Slack, a dropped transcript, and the provider
+   wires, whose `model` names the model a REQUEST asks, not the writer of the replies inside it (handing it on would
+   be a wrong fact). Unit door: each_history_that_states_the_model_of_a_reply_hands_it_on_with_the_reply_and_a_switch_shows_on_the_turns_after_it.
+2. THE SIDE LIST, NOT THE DOCUMENT. A document's original bytes keep the turn's form before the field (speaker, time,
+   words: `body::adapters::StoredTurn`), byte for byte, whatever model a turn states (the property
+   the_bytes_kept_beside_a_document_of_turns_read_back_as_the_same_turns now proves that). The models are a field of
+   the row `import.landed` under the document: `models: Vec<(segment id, model)>`, absent when empty, so a row written
+   before reads as it was. It is that row and not `import.item` because the item's row outlives an erase (ids and a
+   state alone) and the side list must not. A run that finds an item known and its models changed (a history landed
+   before this run, imported again) rewrites only that row: the document keeps its version and bytes.
+3. THE SEGMENT ID of a turn: `docs_extraction_id("import", <item>, "turn/<n>")`, the same page as `Read::Document`'s
+   ids, so it stays across versions of the item while turn n stays turn n (a growing log).
+4. THE PAIRS: `Read::Pairs { document }` gives `Pair { asked, said, next, model }` by segment ids. `asked` is an owner's
+   turn (speaker `user`), `said` the LAST `assistant` turn before the owner speaks again (the reply he reacted to),
+   `next` his next turn, `None` at the end or when another speaker (a delegating agent, a member) came between;
+   `model` is the reply's. A document whose speakers are neither (a meeting) gives none.
+Tests (each red-capable, each a promise): in the vault, the_model_reads_back_per_turn_across_a_switch_of_the_model_mid_session,
+a_history_landed_without_its_models_reads_with_none_and_a_reimport_that_states_them_keeps_the_documents_version_and_bytes,
+the_pairs_of_a_session_with_a_correction_name_the_correction_as_the_next_turn, an_erased_turn_takes_its_side_list_entry;
+one unit test above; the bytes property extended. The gate test of sentence 3 compares speaker, time and words.
+Measured on the builders' machine (JOBS=4, load 27 to 66): check after a one-line edit 0.8 s; the tests this change
+reaches 100 (54 in `src/`, 46 through the Gate in ONE binary), run 3.0 s; lines of Rust 13,265 (3,476 in test files);
+this run added 142 lines of code (18 taken out) and 189 of tests (13 taken out). Nothing ported: no old line stands for it.
+NOT done: a session id on a turn (the document is the session; the plan's `persona.exchange.session` can name the
+document); the model of a Copilot CLI log (its events may state one; the shape was not verified here, so nothing reads
+it); an undo of a batch does not take back models it stated (they are facts of the source, not words it landed).
+
 # pack-source-import: notes after the fifth mend run
 
 ## The fifth mend run (on the landed pack, after the core's landing 87)
@@ -383,6 +420,9 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   connector pack would; it is no stand-in of an outside service, and none is reached.
 
 ## Names others lean on (the forms are in `src/forms.rs`)
+- Changed in the run that states a turn's model (each at the END of its form): `Turn` gains `model: Option<String>`
+  and `segment: String`; `Read` gains `Pairs { document }` and `ReadAnswer` gains `Pairs(PairsSeen)`; new forms
+  `PairsSeen { document, pairs }` and `Pair { asked, said, next, model }`. No new kind, verb, Setting or port.
 - Verbs: `import.upload.put`, `import.upload.discard`, `import.source.attach`, `import.source.detach`, `import.run`,
   `import.plan`, `import.batch.undo`, `import.read`, `import.okf.write`, `import.archive.check`; the job and its verb
   `import.rescan`.

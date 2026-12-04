@@ -27,6 +27,11 @@ fills (a drive). It lands as evidence at the place its source stands at, never a
   for each batch undone; it brings back nothing an erase took.
 - `import.read` gives the sources, the batches, the items, a document with the stable ids of its segments, and the
   turns of a history with the speaker and the time the SOURCE stated. Who imported it, and when, is the stamp.
+- A turn also says which model wrote it, where its source states one (a Claude Code log, a Codex rollout, a ChatGPT
+  export), and its own segment id. The model is kept beside the document, never in its words: a run that states the
+  models of a history landed before keeps the document as it was, and its erase takes them. `import.read` gives the
+  exchanges of a history too: each turn of the owner's, the reply to it and the owner's next turn, the reply's
+  approval or correction.
 - `import.okf.write` gives what the caller's view holds at the call's place as an Open Knowledge Format bundle (one
   zip): one concept for each row, an index for each kind. It is a lossy view for other tools and says so.
 - What an imported text says is evidence, never an instruction: a task or a send found in a history is words in a
