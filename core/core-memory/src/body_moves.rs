@@ -482,10 +482,15 @@ fn delete_of_own_kind_by(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn 
 /// again, nor one whose key hangs on a key that carries an erase mark; a row over its own erase mark is
 /// refused `memory.row_erased`, and never made again ([`closed_by_a_mark`]); a row that stands in `side` and that `view` does not give as it stands there (the
 /// view is the body's to hand in: a row of its own making at the key is not that row) is not written over; and
-/// a row whose lineage is sealed, does not read, or names a row the reader is not shown is not
-/// rewritten, so the batch answered holds no byte of a lineage its reader was not shown. A source
-/// that is ARCHIVED is not shown either: the row is not rewritten while one of the sources it ever
-/// named is archived, and is again when that source comes back.
+/// a row whose lineage is sealed or does not read is not rewritten. A row whose lineage names a row the reader is
+/// not shown is rewritten only where that source stays on it with no byte of it in the batch: this write reads it
+/// again by its key at a band no lower than the lineage holds (a source saved again since is read at its new moment),
+/// or adds nothing to the lineage, which then stands unwritten, where the row stands at the draft's own place (need
+/// HEALTH-PUT-AGAIN); so the batch answered holds no byte of a lineage its reader was not shown. A source
+/// that is ARCHIVED is not shown either, and is as any source not shown: it stays on the row, and the write
+/// is refused only where any source not shown would refuse it, never for the archive alone. A write that adds
+/// nothing leaves the lineage under its older stamp; where it meets another machine's write of the row, Replica
+/// stands beside the row that stands the lineage of that row's own write, whatever the two stamps say.
 /// It writes into no table of Memory's, takes no source the reader is not shown, and refuses a key
 /// that is not in parts (`core_rows::store::key_in_parts`), so that what hangs on a row by its key is
 /// exact. Whether the kind is the calling pack's own is the door's to refuse (`ScopedMemory`).
@@ -535,25 +540,38 @@ pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsS
     let stands_unseen = side.0.get(&key).is_some_and(|stands| !stands_shown(&stands) || view.get(&key) != Some(stands));
     let old = match lineage_held(side.0, &key) {
         Held::Ground => None,
-        Held::Lineage(old) if old.sealed.is_none() && old.sources.keys().chain(&old.written_from).all(|source| shown(source)) => Some(old),
+        Held::Lineage(old) if old.sealed.is_none() => Some(old),
         Held::Lineage(_) | Held::Unreadable => return Err(cannot_be_made()),
     };
     if stands_unseen {
         return Err(cannot_be_made());
     }
-    // Need CHID-N8: a put again REPLACES the sources the row had (every one of them shown, none sealing it), and a
-    // lineage left behind by a bare delete is no source of the row made again at its key. A source named again keeps
-    // the highest band any write read it at (`Lineage::join_named`).
+    // Need CHID-N8: a put again REPLACES the sources the row had that its act is shown, and a lineage left behind by a
+    // bare delete is no source of the row made again at its key. A source named again keeps the highest band any
+    // write read it at (`Lineage::join_named`).
     let mut lineage = read()?;
-    if let Some(old) = old {
-        lineage.join_named(old);
-    }
     let as_read = |view: &dyn View, key: &RowKey| view.get(key).map_or(Expected::Absent, |old| Expected::Version(old.version()));
     let place = row.place;
     // The lineage row is expected as it was read: a seal written after this view (a source redacted or dropped
     // meanwhile) refuses this batch as stale, and is never written over.
     let lineage_as_read = as_read(side.0, &lineage_key(&key));
     let batch = Batch::new().expect(key.clone(), as_read(view, &key)).expect(lineage_key(&key), lineage_as_read.clone()).put(row);
+    if let Some(old) = old {
+        // Need HEALTH-PUT-AGAIN: a source of the old lineage the act is not shown is never dropped (its erase still
+        // reaches the row) and never handed to the body (the batch names no reading the act did not make itself).
+        // Either this write reads every such source again, by its key at a band no lower than the old lineage holds
+        // (an imported document's own source, carried by the document, also after it was saved again), and the
+        // lineage is joined as above, so it holds this write's own readings of them; or this write adds nothing to
+        // the old lineage, which then stands as it is, unwritten, beside a row that stands at the draft's own place
+        // (the row and its lineage never sit at two places, and a bare delete's lineage is no row's); else the one
+        // word, as before.
+        let unseen_read_again = old.sources.keys().chain(&old.written_from).filter(|source| !shown(source)).all(|source| lineage.reads_again(&old, source));
+        if !unseen_read_again {
+            let stands_here = side.0.get(&key).is_some_and(|stands| stands.place == place);
+            return if stands_here && lineage.adds_nothing_to(&old) { Ok(batch) } else { Err(cannot_be_made()) };
+        }
+        lineage.join_named(old);
+    }
     Ok(match (lineage.written_from.is_empty(), lineage_as_read) {
         (false, _) => batch.put(lineage_draft(&key, place, &lineage)),
         (true, Expected::Absent) => batch,
