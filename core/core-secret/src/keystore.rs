@@ -300,6 +300,23 @@ impl Keystore {
         Some(sign_with(&seed.0, public, purpose, message))
     }
 
+    /// The pinned keys of every part of a kept signing key (format 2): its classical key and the public keys of the
+    /// post-quantum keys made from its kept seed (`signing`). `None` when the key is not kept here.
+    pub fn signer_keys(&self, handle: &KeyHandle) -> Option<crate::SignerKeys> {
+        let (seed, public) = self.keys.get(handle)?;
+        Some(crate::signing::signer_keys_of(&seed.0, public))
+    }
+
+    /// Signs `message` for `purpose` with a kept key, in the format the rule of `use_of` writes: format 2 under its
+    /// dual record, or format 1 where the rule asks for the classical part alone. `None` when the key is not kept here.
+    pub fn sign_for_use(&self, handle: &KeyHandle, use_of: crate::SignatureUse, purpose: Purpose, message: &[u8]) -> Option<Signature> {
+        let (seed, public) = self.keys.get(handle)?;
+        Some(match crate::rule_of(use_of).written {
+            Some(dual) => crate::signing::sign_dual(&seed.0, public, dual, purpose, message),
+            None => sign_with(&seed.0, public, purpose, message),
+        })
+    }
+
     /// This machine's key to receive what is sealed for it (card T26, MA-6: a machine has two keys
     /// from its first commit, one to sign and one to receive). Made and saved on the first ask,
     /// before any row names it; the same key on every later ask. The public half goes into the

@@ -62,6 +62,10 @@ impl SuiteId {
     pub const SIG_ED25519_V1: SuiteId = SuiteId(0x0201);
     pub const SIG_SLHDSA_SHA2_256S_V1: SuiteId = SuiteId(0x0202);
     pub const SIG_DUAL_ED25519_SLHDSA_SHA2_256S_V1: SuiteId = SuiteId(0x0203);
+    /// ML-DSA-87 (FIPS 204, its highest security category), hedged, empty context.
+    pub const SIG_MLDSA87_V1: SuiteId = SuiteId(0x0204);
+    /// The dual record of frequent signatures: Ed25519 and ML-DSA-87, both required.
+    pub const SIG_DUAL_ED25519_MLDSA87_V1: SuiteId = SuiteId(0x0205);
 }
 
 const fn row(id: SuiteId, name: &'static str, kind: SuiteKind, status: SuiteStatus) -> Suite {
@@ -78,8 +82,9 @@ const fn row(id: SuiteId, name: &'static str, kind: SuiteKind, status: SuiteStat
 
 const ED25519_SIG_LEN: usize = 64;
 const SLHDSA_SHA2_256S_SIG_LEN: usize = 29_792;
+const MLDSA87_SIG_LEN: usize = 4_627;
 
-static SUITES: [Suite; 12] = {
+static SUITES: [Suite; 14] = {
     use SuiteKind::{Aead, DualSignature, Kem, Signature};
     use SuiteStatus::{Allowed, Forbidden, Reserved};
     [
@@ -145,6 +150,19 @@ static SUITES: [Suite; 12] = {
             ..row(
                 SuiteId::SIG_DUAL_ED25519_SLHDSA_SHA2_256S_V1,
                 "sig-dual-ed25519-slhdsa-sha2-256s-v1",
+                DualSignature,
+                Allowed,
+            )
+        },
+        Suite {
+            signature_len: MLDSA87_SIG_LEN,
+            ..row(SuiteId::SIG_MLDSA87_V1, "sig-mldsa87-v1", Signature, Allowed)
+        },
+        Suite {
+            components: &[SuiteId::SIG_ED25519_V1, SuiteId::SIG_MLDSA87_V1],
+            ..row(
+                SuiteId::SIG_DUAL_ED25519_MLDSA87_V1,
+                "sig-dual-ed25519-mldsa87-v1",
                 DualSignature,
                 Allowed,
             )

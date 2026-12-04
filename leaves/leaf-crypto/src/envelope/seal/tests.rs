@@ -159,7 +159,7 @@ fn the_stretch_and_the_opening_key_leave_no_secret_below_their_caller() {
     let after = stack_probe::run(AEAD_KEY_STACK_WIPE + 64 * 1024, &mut || {
         derived = envelope.opening_key(OpenKey::SymmetricKek(&kek), &policy).ok();
     });
-    assert_eq!(**derived.expect("key"), payload_key);
+    assert_eq!(**derived.expect("key").0, payload_key);
     assert_eq!(after.depth_of(&payload_key), None, "the payload key");
     assert_eq!(after.depth_of(kek.expose()), None, "the key-encryption key");
 }

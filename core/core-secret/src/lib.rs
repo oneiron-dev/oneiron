@@ -25,6 +25,8 @@
 //! - [`acts`]: the rules of Secret's own kinds of signed act (step 2, seam 3).
 //! - [`rule`]: the rule of a class of capsule (the encryption switch): its grammar and stored form, the check of
 //!   a list against it, the comparison of two rules, and what a list stands on. It holds no secret bytes.
+//! - [`signing`]: format 2 of the core's signature (the switch's piece 11), the rules per use as data, and the
+//!   verdict that tells a legacy format-1 mark from a dual record.
 //! - [`policy`]: the vault's crypto policy, one Setting key (`vault.crypto_policy`): its record, revision 1, its
 //!   declaration with the order and the check Secret supplies, the class of a capsule, and the read a seal and
 //!   an open of a capsule are handed. It holds no secret bytes.
@@ -70,6 +72,7 @@ pub mod renewal;
 pub mod rule;
 pub mod scan;
 pub mod settings;
+pub mod signing;
 pub mod world_key;
 
 pub use custody::{
@@ -78,7 +81,7 @@ pub use custody::{
 };
 pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for, seal_for_from, seal_for_machine, seal_for_machine_from};
 pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
-pub use inventory::{ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInventory, NO_KEY_RECORD_HANDED, KeyCommitment, Protects, Registered, Registration, StoredKind, declared_class, in_inventory, ways_to_every_key};
+pub use inventory::{ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInventory, NO_KEY_RECORD_HANDED, KeyCommitment, Protects, Registered, Registration, StoredKind, capsule_id, declared_class, in_inventory, ways_to_every_key};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
 pub use keystore::part_keys::{Draw, PURPOSE_PART_KEY};
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
@@ -86,6 +89,7 @@ pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore};
 /// The id and the facts of an algorithm of the catalogue, through the one door to the leaf: a crate above Secret names
 /// `core_secret::AlgorithmId` (`AlgorithmId::X25519`, `AlgorithmId::ML_KEM_1024`, ...) and never the leaf.
 pub use rule::{AlgorithmFacts, AlgorithmId};
+pub use signing::{DualSuite, SIGNATURE_FORMAT_DUAL, SIGNATURE_RULES, SignaturePart, SignatureRule, SignatureUse, SignatureVerdict, SignerKeys, parts_named, rule_of, verify_verdict};
 
 /// The stored form of an [`AlgorithmId`], for a field of a stored or signed form:
 /// `#[serde(with = "core_secret::algorithm_id_form")] algorithm: AlgorithmId`. The leaf's id has no
@@ -129,7 +133,8 @@ core_base::typed_id!(
 );
 
 /// The version of the signature format. Format 1: the leaf's signature record, suite Ed25519. A
-/// new format (a passkey's P-256, a second suite) is added beside it, never in its place.
+/// new format (a passkey's P-256, a second suite) is added beside it, never in its place: format 2,
+/// the leaf's dual record, is [`SIGNATURE_FORMAT_DUAL`] ([`signing`]).
 pub const SIGNATURE_FORMAT: u8 = 1;
 
 const SIGNING_SUITE: leaf_crypto::SuiteId = leaf_crypto::SuiteId::SIG_ED25519_V1;
@@ -203,6 +208,17 @@ impl Signature {
     pub fn from_stored(stored: &[u8]) -> Option<Signature> {
         stored.split_first().map(|(format, bytes)| Signature { format: *format, bytes: bytes.to_vec() })
     }
+    /// The format byte: [`SIGNATURE_FORMAT`] or [`SIGNATURE_FORMAT_DUAL`] for a signature this build makes.
+    pub fn format(&self) -> u8 {
+        self.format
+    }
+    /// The bytes after the format byte: the leaf's signature record.
+    pub(crate) fn record(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub(crate) fn of_format(format: u8, bytes: Vec<u8>) -> Signature {
+        Signature { format, bytes }
+    }
 }
 
 impl fmt::Debug for Signature {
@@ -218,7 +234,9 @@ pub(crate) fn signed_bytes(purpose: Purpose, message: &[u8]) -> [u8; 32] {
 }
 
 /// Checks a signature. Pure: no key is held. The ONE verifier of the core: the leaf's strict
-/// record parser and its strict Ed25519 check, for this key's id as the record's signer.
+/// record parser and its strict Ed25519 check, for this key's id as the record's signer. Format 1
+/// alone: a format-2 signature is judged by [`verify_verdict`] against the signer's pinned keys, and
+/// is false here, so no caller that holds only the classical key counts it as checked.
 pub fn verify(key: &PublicKey, purpose: Purpose, message: &[u8], signature: &Signature) -> bool {
     if key.format != SIGNATURE_FORMAT || signature.format != SIGNATURE_FORMAT {
         return false;

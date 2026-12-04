@@ -3,11 +3,14 @@
 //! `LABEL || transcript || subject`, where the transcript is the whole record minus
 //! the signature bytes. Ed25519 is RFC 8032 pure Ed25519 verified with
 //! `verify_strict`; SLH-DSA is FIPS 205 pure SLH-DSA-SHA2-256s with an empty context
-//! and hedged signing (a fresh randomizer per signature).
+//! and hedged signing (a fresh randomizer per signature); ML-DSA is FIPS 204 pure
+//! ML-DSA-87 with an empty context and hedged signing (a fresh 32-byte `rnd` per
+//! signature, Algorithm 2).
 
 use core::fmt;
 
 use ed25519_dalek::Signer as _;
+use ml_dsa::MlDsa87;
 use rand_core::TryCryptoRng;
 use slh_dsa::Sha2_256s;
 use zeroize::Zeroizing;
@@ -19,6 +22,8 @@ use crate::suite::{Suite, SuiteId, SuiteKind, name_of};
 
 const LABEL: &[u8] = b"oneiron-crypto/v1/sig";
 const SLHDSA_N: usize = 32;
+/// The exact length of an ML-DSA-87 public key (FIPS 204, Table 2).
+const MLDSA87_PUBLIC_KEY_LEN: usize = 2_592;
 // The wipe sizes come from stack painting (`sign::tests`, x86_64 Linux, rustc 1.96,
 // 2026-10-09), one per build: `debug_assertions` stands in for an unoptimized build, as
 // Cargo's dev and test profiles pair them. A profile that turns both off gets the release
@@ -34,16 +39,30 @@ const ED25519_STACK_WIPE: usize = if cfg!(debug_assertions) {
 };
 /// Stack bytes wiped after an SLH-DSA signature: 188,056 bytes in a release build and
 /// 464,504 in a dev build, so about 1.7x and 1.4x that.
+/// The same wipe follows a key made from seeds, which reached 6,440 and 7,568 bytes.
 const SLHDSA_STACK_WIPE: usize = if cfg!(debug_assertions) {
     640 * 1024
 } else {
     320 * 1024
 };
 
+/// Stack bytes wiped after an ML-DSA-87 signature and after a key made from its seed: the
+/// signer reached 187,064 bytes below its caller in a release build and 239,960 in a dev
+/// build, the key generation 263,816 and 296,048 (painted by `sign::tests` on x86_64 Linux,
+/// rustc 1.96, 2026-12-04; `rho'` and `K` lay at 209,088 and 248,176), so about 1.7x the
+/// deeper of the two.
+const MLDSA87_STACK_WIPE: usize = if cfg!(debug_assertions) {
+    512 * 1024
+} else {
+    448 * 1024
+};
+
 /// A signing key of one signature suite. Zeroizes on drop.
 pub enum SigningKey {
     Ed25519(Box<ed25519_dalek::SigningKey>),
     SlhDsaSha2_256s(Box<slh_dsa::SigningKey<Sha2_256s>>),
+    /// ML-DSA-87 in its expanded form, made from a 32-byte seed (FIPS 204 `xi`).
+    MlDsa87(Box<ml_dsa::ExpandedSigningKey<MlDsa87>>),
 }
 
 impl fmt::Debug for SigningKey {
@@ -67,10 +86,33 @@ impl SigningKey {
     pub fn generate_slhdsa_sha2_256s<R: TryCryptoRng + ?Sized>(rng: &mut R) -> Result<Self> {
         let mut seeds = Zeroizing::new([0u8; 3 * SLHDSA_N]);
         fill(rng, &mut *seeds)?;
-        let (sk_seed, rest) = seeds.split_at(SLHDSA_N);
-        let (sk_prf, pk_seed) = rest.split_at(SLHDSA_N);
-        let key = slh_dsa::SigningKey::<Sha2_256s>::slh_keygen_internal(sk_seed, sk_prf, pk_seed);
-        Ok(Self::SlhDsaSha2_256s(Box::new(key)))
+        let seed = |at: usize| -> &[u8; 32] { seeds[at..at + SLHDSA_N].try_into().expect("32 bytes") };
+        Ok(Self::slhdsa_sha2_256s_from_seeds(seed(0), seed(SLHDSA_N), seed(2 * SLHDSA_N)))
+    }
+
+    /// A fresh ML-DSA-87 key: FIPS 204 ML-DSA.KeyGen, its 32-byte seed drawn from `rng`
+    /// (so an RNG failure stays an error).
+    pub fn generate_mldsa87<R: TryCryptoRng + ?Sized>(rng: &mut R) -> Result<Self> {
+        let mut seed = Zeroizing::new([0u8; 32]);
+        fill(rng, &mut *seed)?;
+        Ok(Self::mldsa87_from_seed(&seed))
+    }
+
+    /// The ML-DSA-87 key FIPS 204 ML-DSA.KeyGen_internal makes from this 32-byte seed
+    /// (`xi`): for a key kept as its seed and remade when it signs, never stored whole.
+    /// Then wipes the stack the key generation ran on, as after a signature: it holds `K`,
+    /// `rho'` and the secret vectors made from the seed.
+    pub fn mldsa87_from_seed(seed: &[u8; 32]) -> Self {
+        let key = Self::mldsa87_from_seed_inner(seed);
+        zeroize::zeroize_stack::<MLDSA87_STACK_WIPE>();
+        key
+    }
+
+    /// Out of line, so its frames sit below [`Self::mldsa87_from_seed`]'s and the wipe covers them.
+    #[inline(never)]
+    fn mldsa87_from_seed_inner(seed: &[u8; 32]) -> Self {
+        let xi = Zeroizing::new(ml_dsa::B32::from(*seed));
+        Self::MlDsa87(Box::new(ml_dsa::ExpandedSigningKey::<MlDsa87>::from_seed(&xi)))
     }
 
     /// The Ed25519 key with this RFC 8032 seed: for a key kept as its seed.
@@ -80,7 +122,22 @@ impl SigningKey {
 
     /// The SLH-DSA-SHA2-256s key FIPS 205 slh_keygen_internal makes from these three
     /// seeds: for a key kept as seeds and remade when it signs, never stored whole.
+    /// Then wipes the stack the key generation ran on, as after a signature: its WOTS+
+    /// chains start from `sk_seed`.
     pub fn slhdsa_sha2_256s_from_seeds(
+        sk_seed: &[u8; 32],
+        sk_prf: &[u8; 32],
+        pk_seed: &[u8; 32],
+    ) -> Self {
+        let key = Self::slhdsa_sha2_256s_from_seeds_inner(sk_seed, sk_prf, pk_seed);
+        zeroize::zeroize_stack::<SLHDSA_STACK_WIPE>();
+        key
+    }
+
+    /// Out of line, so its frames sit below [`Self::slhdsa_sha2_256s_from_seeds`]'s and the
+    /// wipe covers them.
+    #[inline(never)]
+    fn slhdsa_sha2_256s_from_seeds_inner(
         sk_seed: &[u8; 32],
         sk_prf: &[u8; 32],
         pk_seed: &[u8; 32],
@@ -93,6 +150,7 @@ impl SigningKey {
         match self {
             Self::Ed25519(_) => SuiteId::SIG_ED25519_V1,
             Self::SlhDsaSha2_256s(_) => SuiteId::SIG_SLHDSA_SHA2_256S_V1,
+            Self::MlDsa87(_) => SuiteId::SIG_MLDSA87_V1,
         }
     }
 
@@ -103,6 +161,7 @@ impl SigningKey {
                 let vk: &slh_dsa::VerifyingKey<Sha2_256s> = (**key).as_ref();
                 VerifyingKey::SlhDsaSha2_256s(Box::new(vk.clone()))
             }
+            Self::MlDsa87(key) => VerifyingKey::MlDsa87(Box::new(key.verifying_key())),
         }
     }
 
@@ -120,6 +179,7 @@ impl SigningKey {
         match self {
             Self::Ed25519(_) => zeroize::zeroize_stack::<ED25519_STACK_WIPE>(),
             Self::SlhDsaSha2_256s(_) => zeroize::zeroize_stack::<SLHDSA_STACK_WIPE>(),
+            Self::MlDsa87(_) => zeroize::zeroize_stack::<MLDSA87_STACK_WIPE>(),
         }
         signature
     }
@@ -142,34 +202,47 @@ impl SigningKey {
                     .map_err(|_| Error::Primitive("slh-dsa sign"))?;
                 Ok(signature.to_vec())
             }
+            Self::MlDsa87(key) => key
+                .sign_randomized(message, &[], rng)
+                .map(|signature| signature.encode().to_vec())
+                .map_err(|_| Error::Primitive("ml-dsa sign")),
         }
     }
 }
 
 /// A verifying key of one signature suite.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum VerifyingKey {
     Ed25519(ed25519_dalek::VerifyingKey),
     SlhDsaSha2_256s(Box<slh_dsa::VerifyingKey<Sha2_256s>>),
+    MlDsa87(Box<ml_dsa::VerifyingKey<MlDsa87>>),
 }
+
+// Every variant's equality is equality of the key's values (ML-DSA's provider derives a
+// structural `PartialEq` and names no `Eq`).
+impl Eq for VerifyingKey {}
 
 impl VerifyingKey {
     pub fn suite(&self) -> SuiteId {
         match self {
             Self::Ed25519(_) => SuiteId::SIG_ED25519_V1,
             Self::SlhDsaSha2_256s(_) => SuiteId::SIG_SLHDSA_SHA2_256S_V1,
+            Self::MlDsa87(_) => SuiteId::SIG_MLDSA87_V1,
         }
     }
 
-    /// Parses a public key of `suite` (Ed25519: 32 bytes; SLH-DSA-SHA2-256s: 64).
     /// The key's encoding, as [`VerifyingKey::from_bytes`] reads it.
     pub fn to_bytes(&self) -> Vec<u8> {
         match self {
             Self::Ed25519(key) => key.to_bytes().to_vec(),
             Self::SlhDsaSha2_256s(key) => key.to_bytes().to_vec(),
+            Self::MlDsa87(key) => key.encode().to_vec(),
         }
     }
 
+    /// Parses a public key of `suite` (Ed25519: 32 bytes; SLH-DSA-SHA2-256s: 64;
+    /// ML-DSA-87: 2,592). A length one byte over or under is refused before anything
+    /// is decoded or allocated for it.
     pub fn from_bytes(suite: SuiteId, bytes: &[u8]) -> Result<Self> {
         match suite {
             SuiteId::SIG_ED25519_V1 => {
@@ -191,6 +264,17 @@ impl VerifyingKey {
                     min: 64,
                     max: 64,
                 }),
+            SuiteId::SIG_MLDSA87_V1 => {
+                let encoded = ml_dsa::EncodedVerifyingKey::<MlDsa87>::try_from(bytes).map_err(|_| {
+                    Error::FieldLength {
+                        field: "ml-dsa-87 public key",
+                        len: bytes.len(),
+                        min: MLDSA87_PUBLIC_KEY_LEN,
+                        max: MLDSA87_PUBLIC_KEY_LEN,
+                    }
+                })?;
+                Ok(Self::MlDsa87(Box::new(ml_dsa::VerifyingKey::<MlDsa87>::decode(&encoded))))
+            }
             other => {
                 let suite = Suite::allowed(other)?;
                 Err(Error::WrongSuiteKind {
@@ -210,6 +294,8 @@ impl VerifyingKey {
             }),
             Self::SlhDsaSha2_256s(key) => slh_dsa::Signature::<Sha2_256s>::try_from(signature)
                 .is_ok_and(|sig| key.try_verify_with_context(message, &[], &sig).is_ok()),
+            Self::MlDsa87(key) => ml_dsa::Signature::<MlDsa87>::try_from(signature)
+                .is_ok_and(|sig| key.verify_with_context(message, &[], &sig)),
         }
     }
 }

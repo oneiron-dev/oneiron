@@ -558,10 +558,15 @@ pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
                 Some(_) => None,
             })
             .ok_or_else(|| unreadable("an act of the log does not read"))?;
-        if !act.verify() || id_hex(&act.id().0) != line.id {
+        if id_hex(&act.id().0) != line.id {
             return Err(refuse(words::ARCHIVE_NOT_SIGNED, "an act of the log does not verify"));
         }
         acts.push(act);
+    }
+    // Each act counts as the vault's frame counts it: a format-2 act by the pins of the log's first act.
+    let first_act = acts.iter().find(|a| a.body.vault.is_none()).cloned();
+    if !acts.iter().all(|act| act.counts_after(first_act.as_ref())) {
+        return Err(refuse(words::ARCHIVE_NOT_SIGNED, "an act of the log does not verify"));
     }
     let vault = match &manifest.vault {
         Some(h) => Some(VaultId(id_unhex(h).ok_or_else(|| unreadable("the manifest's vault id does not read"))?)),

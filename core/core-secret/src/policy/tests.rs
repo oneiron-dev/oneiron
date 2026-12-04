@@ -600,6 +600,27 @@ fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_be
     assert!(crate::Envelope::from_bytes(framed(&today.as_bytes()[1 + 16 + 4..])).is_some());
 }
 
+/// The Gate's join asks which live capsules the window must wrap again: a registration whose point stands under
+/// "leaving" alone still opens and is NOT under "read" alone; once wrapped at the new epoch it is. A registration
+/// is found by the public id of its capsule's bytes, and under a value that is no readable policy nothing is read.
+#[test]
+fn a_registration_under_leaving_alone_is_not_under_read_alone() {
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    let default = Policy::default_of_the_build();
+    let again = || class(two(), A, &[(A, 2, 2)], &[(A, 1, 1)]);
+    let window = Policy { classes: [next(&default).classes[0].clone(), again(), again()], ..next(&default) };
+    let open = policy_read(&machine(&Chain::new().then("window", window).heard()));
+    let first = PolicyRead::never_changed();
+    let sealed = |read: &PolicyRead| seal_for_machine(read, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts();
+    let ((at_1, of_1), (at_2, of_2)) = (sealed(&first), sealed(&open));
+    assert_eq!((crate::capsule_id(&at_1), crate::capsule_id(&at_2)), (of_1.capsule, of_2.capsule));
+    assert!(first.reads_under_read_alone(&of_1), "revision 1 reads its own point");
+    assert_eq!(at_1.every_capsule_point(&|point| open.reads(CapsuleClass::BetweenYourMachines, point)), Some(true), "the leaving point still opens");
+    assert!(!open.reads_under_read_alone(&of_1), "and is not under read alone: the window wraps it again");
+    assert!(open.reads_under_read_alone(&of_2));
+    assert!(!PolicyRead { value: Value::Absent, ..open }.reads_under_read_alone(&of_2));
+}
+
 /// The promise of condition 5 at the open: a point that left does not open again, and the refusal comes before a
 /// private key is derived. While the window is open a capsule of the leaving point still opens; after the close
 /// it does not, although the same list is written and opens at the new epoch. A capsule of a revision this
@@ -1007,4 +1028,61 @@ fn every_order_of_hearing_the_same_acts_gives_one_part_and_one_policy() {
     for order in &all[1..] {
         assert!(part_of(order) == first, "the order {order:?} gives another part");
     }
+}
+
+/// Drill step 10 (iii) with the act's OWN signature: where the revision before asks for format 2, a forged act
+/// signed classically alone is refused, so is one signed by a dual record that is not hash-based, and so is an act
+/// that LOWERS the line, signed only as its own new line asks: the line it is judged by is the one before it. A dual
+/// record of the policy's rule counts. Where the place holds revision 1 (format 1), a legacy mark still counts.
+#[test]
+fn drill_10_iii_an_act_signed_below_the_line_of_the_revision_before_is_refused() {
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+    let keys = ks.signer_keys(&key).expect("kept here");
+    let verdict = |signature: Option<crate::Signature>| crate::verify_verdict(&keys, Purpose::new("test.policy.act"), b"an act", &signature.expect("kept here"));
+    let classical = verdict(ks.sign(&key, Purpose::new("test.policy.act"), b"an act"));
+    let lattice = verdict(ks.sign_for_use(&key, crate::SignatureUse::Receipt, Purpose::new("test.policy.act"), b"an act"));
+    let hash = verdict(ks.sign_for_use(&key, crate::SignatureUse::PolicyAct, Purpose::new("test.policy.act"), b"an act"));
+    let asks = Policy { signed_as: 2, ..next(&Policy::default_of_the_build()) };
+    let before = [asks.to_value()];
+    for below in [classical, lattice, crate::SignatureVerdict::Refused] {
+        assert_eq!(signed_at_least(&before, below).unwrap_err().word, words::POLICY_SIGNED_BELOW, "{below:?}");
+    }
+    assert_eq!(signed_at_least(&before, hash), Ok(()));
+    assert_eq!(signed_at_least(&[], classical), Ok(()), "revision 1 asks for format 1");
+    assert_eq!(signed_at_least(&[], lattice), Ok(()), "a line of format 1 takes any signature that verifies");
+    let asks_3 = Policy { signed_as: 3, ..next(&Policy::default_of_the_build()) };
+    assert_eq!(signed_at_least(&[asks_3.to_value()], hash).unwrap_err().word, words::POLICY_SIGNED_BELOW, "a later build's line");
+    assert_eq!(signed_at_least(&[Policy::default_of_the_build().to_value()], classical), Ok(()));
+    let refusal = signed_at_least(&before, classical).unwrap_err();
+    assert!(refusal.why.contains("legacy classical-only"), "{}", refusal.why);
+}
+
+/// The door the format closed: an act on the policy that asks format 2 of the next act counts when the act itself is
+/// a dual record of the policy's rule ([`check_signed`]), where [`check`], which knows no act's format, still refuses
+/// it; the next act is then held to format 2 by its own verdict, and a format the caller names that its verdict does
+/// not carry counts as none. A line above what this build makes is refused.
+#[test]
+fn an_act_signed_format_2_may_ask_format_2_of_the_next_and_the_next_is_held_to_it() {
+    use core_decls::setting::ChangeSigner::Owner;
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+    let keys = ks.signer_keys(&key).expect("kept here");
+    let verdict = |signature: Option<crate::Signature>| crate::verify_verdict(&keys, Purpose::new("test.policy.act"), b"an act", &signature.expect("kept here"));
+    let classical = verdict(ks.sign(&key, Purpose::new("test.policy.act"), b"an act"));
+    let hash = verdict(ks.sign_for_use(&key, crate::SignatureUse::PolicyAct, Purpose::new("test.policy.act"), b"an act"));
+    let asks = Policy { signed_as: 2, ..next(&Policy::default_of_the_build()) };
+    assert_eq!(check(&[], Some(&asks.to_value()), Owner).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
+    assert_eq!(check_signed(&[], Some(&asks.to_value()), Owner.signed_in(2), hash), Ok(()));
+    let then = Policy { signed_as: 2, ..next(&asks) };
+    let before = [asks.to_value()];
+    assert_eq!(check_signed(&before, Some(&then.to_value()), Owner.signed_in(1), classical).unwrap_err().word, words::POLICY_SIGNED_BELOW);
+    assert_eq!(check_signed(&before, Some(&then.to_value()), Owner.signed_in(2), classical).unwrap_err().word, words::POLICY_SIGNED_BELOW, "a named format is the verdict's or none");
+    assert_eq!(check_signed(&before, Some(&then.to_value()), Owner.signed_in(2), hash), Ok(()));
+    let asks_3 = Policy { signed_as: 3, ..next(&asks) };
+    assert_eq!(check_signed(&before, Some(&asks_3.to_value()), Owner.signed_in(2), hash).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
+    // The supplied check of a Gate that judges the verdict in its fold: condition 2 is left to that verdict alone.
+    assert_eq!(check_line_by_verdict(&before, Some(&then.to_value()), Owner), Ok(()));
+    assert_eq!(check_line_by_verdict(&before, Some(&asks_3.to_value()), Owner).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
+    assert_eq!(check_line_by_verdict(&[], Some(&then.to_value()), Owner).unwrap_err().word, words::POLICY_NOT_NEXT, "the other conditions hold as in check");
 }

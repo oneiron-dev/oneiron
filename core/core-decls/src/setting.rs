@@ -192,6 +192,27 @@ pub enum ChangeSigner {
     UnderGrant,
 }
 
+impl ChangeSigner {
+    /// This signer with the core's signature format its act verified in (the switch's piece 11).
+    pub const fn signed_in(self, format: u8) -> ChangeSignature {
+        ChangeSignature { signer: self, format }
+    }
+}
+
+/// Who signed a change of a key, and the core's signature format of the act: 1, Ed25519 alone; 2, the dual record
+/// (the encryption switch's design, part 12). It stands beside [`ChangeSigner`], which the supplied rules are handed
+/// as before. In a stored form with names, one written before the format was carried reads as format 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeSignature {
+    pub signer: ChangeSigner,
+    #[serde(default = "format_1")]
+    pub format: u8,
+}
+
+const fn format_1() -> u8 {
+    1
+}
+
 /// What the notion that owns a key supplies for it, by a name the key's declaration gives
 /// ([`KeyDecl::supplied_rule`]): two pure functions. They are plain function pointers, so they hold no state: each
 /// depends on nothing but its inputs and answers alike on every machine, inside the fold. Setting sits below the

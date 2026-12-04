@@ -40,6 +40,23 @@ use crate::stack_wipe::WipeBelowOnDrop;
 
 /// The label and version of this construction: the first field of every transcript.
 const LABEL: &[u8] = b"oneiron-crypto/kem-part-list-v1";
+/// The label a part's rejection value is made under ([`rejection_value`]).
+const REJECTION_LABEL: &[u8] = b"oneiron-crypto/kem-part-list-v1/rejection";
+
+/// A part's rejection value (F4 of the combiner's review): `into.len()` bytes, the part's shared-secret size,
+/// pseudorandom to anyone without the part's private key, made from it and the encapsulation by SHA3-256 in counter
+/// mode. An open makes it at EVERY step, failing or not, and absorbs it in place of the part's secret when the step
+/// failed explicitly: the transcript, the key schedule and the payload cipher then run as for any open.
+pub(super) fn rejection_value(secret_key: &[u8], encapsulation: &[u8], into: &mut [u8]) {
+    for (block, chunk) in into.chunks_mut(32).enumerate() {
+        let mut hash = Sha3_256::new();
+        for field in [REJECTION_LABEL, &[block as u8][..], secret_key, encapsulation] {
+            hash.update((field.len() as u64).to_be_bytes());
+            hash.update(field);
+        }
+        chunk.copy_from_slice(&hash.finalize()[..chunk.len()]);
+    }
+}
 
 /// One part of a capsule as its sender has it. It can reach nothing but the part's
 /// own step.
@@ -130,7 +147,10 @@ const COMBINE_STACK_WIPE: usize = 16 * 1024;
 /// fails; there is no early exit. A failure is one word at the end, `refusal`
 /// (or [`Error::Rng`] when a draw failed, which no part caused). The wrap secret
 /// is written into `wrap_secret`, storage the caller holds on the heap and wipes
-/// when it is dropped; on a failure nothing is written there. On every path
+/// when it is dropped; on a failure nothing is written there, except where
+/// `finish_on_refusal` (the open, F4): the transcript is finished all the same and
+/// the answer is `Ok(true)`, the reject flag, for the caller to run the key schedule
+/// and the cipher and then refuse. `Ok(false)`: every step held. On every path
 /// the transcript, with every secret in it, is dropped and wiped, and then the
 /// stack the loop, the combine and the steps ran on is wiped here, to
 /// [`COMBINE_STACK_WIPE`] bytes: a refusal returns before the key schedule and
@@ -144,9 +164,10 @@ fn run(
     refusal: Error,
     step: &mut dyn FnMut(usize, &mut Transcript) -> Result<()>,
     wrap_secret: &mut [u8; 32],
-) -> Result<()> {
+    finish_on_refusal: bool,
+) -> Result<bool> {
     let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<COMBINE_STACK_WIPE>);
-    run_inner(count, bound, refusal, step, wrap_secret)
+    run_inner(count, bound, refusal, step, wrap_secret, finish_on_refusal)
 }
 
 /// Out of line, so its frames sit below [`run`]'s and the wipe after it covers them.
@@ -157,7 +178,8 @@ fn run_inner(
     refusal: Error,
     step: &mut dyn FnMut(usize, &mut Transcript) -> Result<()>,
     wrap_secret: &mut [u8; 32],
-) -> Result<()> {
+    finish_on_refusal: bool,
+) -> Result<bool> {
     let mut transcript = Transcript::start(count);
     let (mut failed, mut draw_failed) = (false, false);
     for i in 0..count {
@@ -167,9 +189,12 @@ fn run_inner(
         }
     }
     match (failed, draw_failed) {
-        (false, _) => Ok(transcript.finish(bound, wrap_secret)),
         (true, true) => Err(Error::Rng),
-        (true, false) => Err(refusal),
+        (true, false) if !finish_on_refusal => Err(refusal),
+        (rejected, _) => {
+            transcript.finish(bound, wrap_secret);
+            Ok(rejected)
+        }
     }
 }
 
@@ -216,6 +241,7 @@ pub(super) fn seal(
             Ok(())
         },
         wrap_secret,
+        false,
     )?;
     let class = bound.class;
     Ok(CapsuleList { class, parts })
@@ -231,15 +257,18 @@ pub(super) fn seal(
 /// ([`Error::PartNotTheRow`]): the code a wire id names is never replaced by a
 /// caller's. A private key or a public key whose length is not its
 /// part's is [`Error::OpenFailed`], still before any step, so no public key of
-/// another size is hashed. Then every part's step runs; a step that fails is
-/// [`Error::OpenFailed`] at the end, the same word a wrong key gives at the payload
-/// cipher.
+/// another size is hashed. Then every part's step runs. A step that fails explicitly
+/// absorbs its part's [`rejection_value`] in place of its secret, chosen by a mask,
+/// not a branch, and the open answers `Ok(true)`, the reject flag, with a wrap
+/// secret written (F4): its caller runs the key schedule and the payload cipher as
+/// for any open, then refuses with [`Error::OpenFailed`] and wipes any plaintext, the
+/// same word a wrong key gives at the payload cipher. `Ok(false)`: every step held.
 pub(super) fn open(
     list: &CapsuleList,
     keys: &[PartKey<'_>],
     bound: &Bound<'_>,
     wrap_secret: &mut [u8; 32],
-) -> Result<()> {
+) -> Result<bool> {
     list.require_class(bound.class)?;
     let ids = |keys: &[PartKey<'_>]| {
         let listed = list.parts.iter().map(|part| part.algorithm);
@@ -265,14 +294,24 @@ pub(super) fn open(
         Error::OpenFailed,
         &mut |i, transcript| {
             let (key, part) = (&keys[i], &list.parts[i]);
-            let secret = key
-                .part
-                .decapsulate(key.secret_key.expose(), &part.encapsulation)?;
             let facts = &key.part.facts;
-            transcript.part(facts, secret.expose(), &part.encapsulation, key.public_key);
-            Ok(())
+            let opened = key.part.decapsulate(key.secret_key.expose(), &part.encapsulation);
+            // Held on the heap and wiped there, as every part's secret is.
+            let mut chosen = zeroize::Zeroizing::new(vec![0u8; facts.sizes.shared_secret]);
+            rejection_value(key.secret_key.expose(), &part.encapsulation, &mut chosen);
+            let (secret, kept) = match &opened {
+                Ok(secret) => (secret.expose(), 0xff),
+                Err(_) => (&[][..], 0),
+            };
+            for (at, byte) in chosen.iter_mut().enumerate() {
+                let from_the_part = secret.get(at).copied().unwrap_or(0);
+                *byte ^= kept & (*byte ^ from_the_part);
+            }
+            transcript.part(facts, &chosen, &part.encapsulation, key.public_key);
+            opened.map(drop)
         },
         wrap_secret,
+        true,
     )
 }
 

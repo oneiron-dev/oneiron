@@ -181,7 +181,9 @@ impl Registered {
     }
 }
 
-fn capsule_id(capsule: &Envelope) -> Id {
+/// The id of a capsule's bytes: the digest a [`Registration`] names its capsule by ([`Registration::capsule`]), so
+/// a reader finds the registration's row of a stored capsule by it. It reads the bytes and opens nothing.
+pub fn capsule_id(capsule: &Envelope) -> Id {
     Id::of(PURPOSE_CAPSULE, &[capsule.as_bytes()])
 }
 
