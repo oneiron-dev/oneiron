@@ -169,6 +169,10 @@ fn va_1_a_vaults_id_is_fixed_by_its_first_act_and_one_key_makes_two_vaults() {
     let a = start::start_a(&ks, &k, [1; 32], Moment(1)).unwrap();
     let b = start::start_a(&ks, &k, [2; 32], Moment(1)).unwrap();
     assert_ne!(a.vault(), b.vault(), "the nonce keeps two first acts of one key apart");
+    // Apart by what they sign, not by the signature's hedge alone: the signed bodies bind the two nonces.
+    let nonce = |chain: &Chain| chain.first().read::<part::FirstAct>().map(|first| first.nonce);
+    assert_eq!((nonce(&a), nonce(&b)), (Some([1; 32]), Some([2; 32])));
+    assert_ne!(a.first().body.canonical(), b.first().body.canonical());
     assert_eq!(a.vault(), vault_id_of(a.first()));
     let mut m = Machine::new();
     m.apply(a.rooting_batch(&m.view()).unwrap());
@@ -468,6 +472,10 @@ fn a_first_act_with_no_vault_and_the_vault_id_as_its_fingerprint_serves_all_thre
     let a = start::start_a(&ks, &k, [6; 32], Moment(1)).unwrap();
     let b = start::start_b(&ks, &k, [6; 32], Moment(1)).unwrap();
     assert_ne!(a.vault(), b.vault(), "how it is rooted is part of the first act");
+    // Apart by what they sign, not by the signature's hedge alone: the signed bodies bind the two ways of rooting.
+    let rooted_by = |chain: &Chain| chain.first().read::<part::FirstAct>().map(|first| first.rooted_by);
+    assert_eq!((rooted_by(&a), rooted_by(&b)), (Some(RootedBy::OwnerKey), Some(RootedBy::OurHost)));
+    assert_ne!(a.first().body.canonical(), b.first().body.canonical());
     // Start C: made, not rooted; later rooted as in start A over the rows it holds.
     let mut part = start::start_c();
     let mut c = start::start_a(&ks, &k, [8; 32], Moment(50)).unwrap();
