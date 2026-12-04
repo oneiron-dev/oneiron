@@ -227,6 +227,14 @@ fn s7_what_a_harness_returns_lands_under_the_write_time_scan_and_the_pack_spends
     vault.reopen();
     assert!(!rows.iter().any(|(_, r)| r.body.windows(planted.len()).any(|w| w == planted.as_bytes())), "no stored row holds it");
     assert!(stored_attachment(&mut vault, agent).expect("stored").carried.expect("carried").end.is_none(), "the refused result left the try open");
+    // A stream the harness marks as having used a secret keeps no byte in the pack's row.
+    let marker = b"bytes-of-a-stream-that-used-a-secret-3c9e";
+    let used = vec![StreamLeft { label: Name::new("seatattach.harness_label"), bytes: marker.to_vec(), used_a_secret: true }];
+    let _: ResultTaken = vault.owner(verbs::RESULT, &ResultArgs { agent, run: the_try.id, end: HarnessEnd::Ended, streams: used }, home());
+    let rows = attachment_rows(&mut vault);
+    assert!(!rows.iter().any(|(_, r)| r.body.windows(marker.len()).any(|w| w == marker)), "no byte of it is stored");
+    let ended = hand(&mut vault, &SeatRun { landed: 1, left: Some(Vec::new()), ..the_try.clone() });
+    assert_eq!((ended.streams.len(), ended.streams[0].bytes.len(), ended.streams[0].used_a_secret), (1, 0, true), "the dispatcher is told of it, with no byte");
     let d = declaration();
     assert!(d.verbs.iter().all(|v| v.money.is_none() && v.effects.iter().all(|e| e == &pack_seat_attach::ATTACHMENT_ROWS) && v.ports.is_empty()), "no verb spends, reaches an effect but its own rows, or calls a port");
     assert!(d.effects.iter().all(|e| !e.guarded), "the pack's one effect is unguarded");

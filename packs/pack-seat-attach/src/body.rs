@@ -144,7 +144,8 @@ impl SeatAttach {
             return Ok(Answer { output: encode(&ResultTaken { run: args.run, first: false }), ..Answer::default() }.ending_in(words::ENDED));
         }
         c.end = Some(args.end);
-        c.streams = args.streams.into_iter().map(|s| StreamLeft { label: STREAM_OUTSIDE_TOOL, ..s }).collect();
+        // A stream that used a secret keeps no byte (the dispatcher keeps none of it either, DISP-N2): its mark stays.
+        c.streams = args.streams.into_iter().map(|s| StreamLeft { label: STREAM_OUTSIDE_TOOL, bytes: if s.used_a_secret { Vec::new() } else { s.bytes }, used_a_secret: s.used_a_secret }).collect();
         c.last_call = cx.at;
         let batch = put(Some(&read), &a)?;
         Ok(Answer { output: encode(&ResultTaken { run: args.run, first: true }), batch, ..Answer::default() }.ending_in(words::ENDED))
