@@ -10,6 +10,7 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::document::{DocumentId, TextCursor, Version};
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -40,8 +41,9 @@ pub const TEXT_BYTES: usize = 16 << 20;
 pub const EDITS_IN_ONE_CALL: usize = 4096;
 /// The most bytes of a proposal's reason.
 pub const REASON_BYTES: usize = 4096;
-/// The most forks one proposal settles in one accept, and the most rows one read of the version tree answers.
-pub const FORKS_IN_ONE_ACT: usize = 1024;
+/// The most rows one call names as the sources of its text.
+pub const SOURCES_IN_ONE_CALL: usize = 4096;
+// No count bounds the forks of a proposal or the rows of a version tree (old `forks.rs`, FIX 8822 and FIX 9844).
 
 /// An anchor: a quoted span of a document that survives later edits. A VALUE, not a row: a pack that cites a span
 /// stores this in a row of its own. `from` and `to` are the core's cursors around the span at `version`; `quote`
@@ -84,6 +86,9 @@ pub struct AnchoredEdit {
 pub struct EditArgs {
     pub document: DocumentId,
     pub edits: Vec<AnchoredEdit>,
+    /// The rows the writer read for this text: the operation names them as its sources. A source this act is
+    /// not shown refuses the call (the core's word).
+    pub sources: Vec<RowKey>,
 }
 
 /// What `documents.edit` answers. NOT kept by the Gate (`answer_not_kept`): `taken_out` is content.
@@ -110,6 +115,8 @@ pub struct WriteWholeArgs {
     pub text: String,
     /// The reason of the proposal, if the text is kept as a rewrite fork.
     pub reason: Option<String>,
+    /// The rows the writer read for this text (as `EditArgs::sources`).
+    pub sources: Vec<RowKey>,
 }
 
 /// Where a whole new text went.
@@ -142,6 +149,8 @@ pub struct RewriteArgs {
     pub text: String,
     pub proposal: Option<Id>,
     pub reason: Option<String>,
+    /// The rows the writer read for this text (as `EditArgs::sources`).
+    pub sources: Vec<RowKey>,
 }
 
 /// What a fork's opening answers: the fork's line (the reference every other verb takes), the version it started

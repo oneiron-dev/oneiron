@@ -136,7 +136,7 @@ impl Bench {
     }
 
     fn edit(&mut self, who: &str, document: DocumentId, placement: Placement, anchor: &Anchor, text: &str) -> Result<Edited, Refusal> {
-        self.call(who, verbs::EDIT, &EditArgs { document, edits: vec![AnchoredEdit { placement, anchor: anchor.clone(), text: text.into() }] })
+        self.call(who, verbs::EDIT, &EditArgs { document, edits: vec![AnchoredEdit { placement, anchor: anchor.clone(), text: text.into() }], sources: Vec::new() })
     }
 
     fn fork(&mut self, who: &str, document: DocumentId, proposal: Option<Id>) -> Forked {
@@ -358,10 +358,51 @@ fn on_the_bench_a_whole_new_text_is_one_small_change_and_an_edit_made_on_the_hea
     let read = b.text(head);
     let on_head = b.anchor("alder", head, "heron");
     b.edit("alder", head, Placement::ReplaceQuotedSpan, &on_head, "grey heron").unwrap();
-    let whole = WriteWholeArgs { entity: head.entity, base: Some(read.version.clone()), text: "the heron stood in the shallows at dusk".into(), reason: None };
+    let whole = WriteWholeArgs { entity: head.entity, base: Some(read.version.clone()), text: "the heron stood in the shallows at dusk".into(), reason: None, sources: Vec::new() };
     let written: WholeWritten = b.call("birch", verbs::WRITE_WHOLE, &whole).expect("the whole text lands");
     assert!(matches!(written, WholeWritten::MergedIntoHead { .. }), "{written:?}");
     assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk", "the concurrent edit is not overwritten");
-    let same = WriteWholeArgs { entity: head.entity, base: None, text: b.text(head).text, reason: None };
+    let same = WriteWholeArgs { entity: head.entity, base: None, text: b.text(head).text, reason: None, sources: Vec::new() };
     assert_eq!(b.call::<_, WholeWritten>("birch", verbs::WRITE_WHOLE, &same).unwrap(), WholeWritten::SaysNothingNew);
+}
+
+/// The numbered fixes of the old edit verbs, on the bench. FIX 9848: the edits of one call are one operation,
+/// however many, and a refused later edit rolls back the set. FIX 7790: the operation names the rows its writer
+/// read for it, and a source the writer is not shown refuses the call. FIX 853: an anchor whose hash does not
+/// prove its quote is no anchor.
+#[test]
+fn on_the_bench_the_edits_of_one_call_land_as_one_or_not_at_all_and_name_their_sources_and_a_forged_anchor_is_refused() {
+    let mut b = Bench::new();
+    let head = b.page("page/heron", HERON);
+    let (heron, dawn) = (b.anchor("alder", head, "heron"), b.anchor("alder", head, "dawn"));
+    let stale = heron.clone();
+    let edit = |placement, anchor: &Anchor, text: &str| AnchoredEdit { placement, anchor: anchor.clone(), text: text.into() };
+
+    // Two edits in one call: one version after, both in the read.
+    let source = crate::body::entity_key(b.page("page/source", "what the writer read").entity);
+    let both = EditArgs { document: head, edits: vec![edit(Placement::ReplaceQuotedSpan, &heron, "grey heron"), edit(Placement::ReplaceQuotedSpan, &dawn, "dusk")], sources: vec![source.clone()] };
+    let edited: Edited = b.call("alder", verbs::EDIT, &both).expect("both edits land");
+    assert_eq!((edited.taken_out, edited.said_new, edited.after.heads.len()), (vec!["heron".to_string(), "dawn".to_string()], vec![true, true], 1), "one operation for the two edits");
+    assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk");
+
+    // A good edit and then a detached one: the call is refused and the good one did not land.
+    let shallows = b.anchor("alder", head, "shallows");
+    let set = EditArgs { document: head, edits: vec![edit(Placement::ReplaceQuotedSpan, &shallows, "reeds"), edit(Placement::ReplaceQuotedSpan, &stale, "egret")], sources: Vec::new() };
+    assert_eq!(word(b.call::<_, Edited>("alder", verbs::EDIT, &set)), words::ANCHOR_DETACHED);
+    assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk", "a refused later edit rolls back the set");
+
+    // A source that is no row the writer is shown refuses the call with the core's own word, and nothing lands.
+    let unseen = RowKey::new(TABLE_ENTITY, id("no such row").to_stored().to_vec());
+    let from_nowhere = EditArgs { document: head, edits: vec![edit(Placement::ReplaceQuotedSpan, &shallows, "reeds")], sources: vec![unseen] };
+    let refusal = b.call::<_, Edited>("alder", verbs::EDIT, &from_nowhere).expect_err("a source that is not shown");
+    assert!(refusal.word.as_str().starts_with("memory."), "the core's own word passes through: {refusal:?}");
+    assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk");
+
+    // A forged anchor: the quote was changed and the hash was not.
+    let forged = Anchor { quote: "shallow".into(), ..shallows.clone() };
+    assert_eq!(word(b.edit("alder", head, Placement::InsertAfterAnchor, &forged, "x")), words::INPUT_UNREADABLE);
+    assert_eq!(word(b.call::<_, AnchorSeen>("alder", verbs::ANCHOR, &AnchorArgs::Resolve { anchor: forged, document: head, at: None })), words::INPUT_UNREADABLE);
+    // A span past the end makes no anchor.
+    assert_eq!(word(b.call::<_, AnchorSeen>("alder", verbs::ANCHOR, &AnchorArgs::Make { document: head, at: None, start: 3, end: 999 })), words::SPAN_OUT_OF_BOUNDS);
+    assert_eq!(word(b.call::<_, AnchorSeen>("alder", verbs::ANCHOR, &AnchorArgs::Make { document: head, at: None, start: 5, end: 3 })), words::SPAN_OUT_OF_BOUNDS);
 }

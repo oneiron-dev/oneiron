@@ -25,6 +25,7 @@ mod declaration;
 pub mod earliest_opening;
 pub mod fork_settlement;
 pub mod forms;
+pub mod receipt_admission;
 
 #[cfg(test)]
 mod bench;

@@ -5,20 +5,21 @@
 //! Who may settle is judged before this body runs: an accept with no power is held and Check-in asks; an answer
 //! from the opener's own run tree is refused by the core. Nothing here reads a power.
 
-use super::edit::change_to;
+use super::edit::{change_to, sources_fit};
 use super::{Act, PURPOSE_HEAD_MOVE, PURPOSE_PROPOSAL, done, head_move_key, not_shown, over_bound, proposal_key, stored};
 use crate::fork_settlement::{HeadAt, HeadChange, SettleRefusal, Settlement, plan_fork_settlement, settle_proposal};
 use crate::forms::{
-    AcceptArgs, AcceptHow, FORKS_IN_ONE_ACT, ForkArgs, ForkRef, ForkRow, ForkSettled, ForkState, Forked, HeadMoveHow, HeadMoveRow, ProposalRow, REASON_BYTES, RewriteArgs, Settled, TEXT_BYTES, UndoAcceptArgs,
+    AcceptArgs, AcceptHow, ForkArgs, ForkRef, ForkRow, ForkSettled, ForkState, Forked, HeadMoveHow, HeadMoveRow, ProposalRow, REASON_BYTES, RewriteArgs, Settled, TEXT_BYTES, UndoAcceptArgs,
     Verdict,
 };
+use crate::anchored_edit::whole_text_says_new;
 use crate::{keys, kinds, receipts, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::document::{DocumentId, DocumentRead, Version};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, KindDecl};
+use core_pack_api::rows::store::{Batch, KindDecl, RowKey};
 
 fn refusal_of(why: SettleRefusal) -> Refusal {
     match why {
@@ -29,7 +30,7 @@ fn refusal_of(why: SettleRefusal) -> Refusal {
 
 /// Opens a fork of `document` at the version `base` was read at: the core's fork, the fork's row, and its proposal
 /// (joined by id, or started). A declared rewrite also writes its whole text on the fork, in the same batch.
-pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), document: DocumentId, base: &DocumentRead, proposal: Option<Id>, reason: Option<String>, rewrite: Option<&str>) -> Result<(Forked, Batch), Refusal> {
+pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), document: DocumentId, base: &DocumentRead, proposal: Option<Id>, reason: Option<String>, rewrite: Option<(&str, &[RowKey])>) -> Result<(Forked, Batch), Refusal> {
     if reason.as_ref().is_some_and(|r| r.len() > REASON_BYTES) {
         return Err(over_bound("the proposal's reason"));
     }
@@ -45,11 +46,12 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), document:
             id
         }
     };
-    if let Some(text) = rewrite {
+    // A rewrite equal to its base says nothing new: the fork opens and no text is written on it (FIX 1227).
+    if let Some((text, sources)) = rewrite.filter(|(text, _)| whole_text_says_new(text, &base.text)) {
         // The fork's line starts as its base reads: the whole new text is one change against that read, written on
-        // the fork at the version its opening operation makes.
+        // the fork at the version its opening operation makes, naming the rows its writer read (FIX 7790).
         let opened = Version::of(fork.fork);
-        let (_, written) = act.memory.edit(act.view, kind, &writer, fork, &opened, vec![change_to(base, text)], act.source(), &[])?;
+        let (_, written) = act.memory.edit(act.view, kind, &writer, fork, &opened, vec![change_to(base, text)], act.source(), sources)?;
         batch = batch.and(written);
     }
     let row = ForkRow { fork, from: document, base: base.version.clone(), proposal, opener: act.cx.actor, rewrite: rewrite.is_some(), state: ForkState::Open, opened_at: act.cx.at };
@@ -70,10 +72,11 @@ pub(super) fn rewrite(act: &Act, args: RewriteArgs) -> Result<Answer, Refusal> {
     if args.text.len() > TEXT_BYTES {
         return Err(over_bound("the whole text"));
     }
+    sources_fit(&args.sources)?;
     let head = DocumentId::head(args.entity);
     let (place, kind) = act.entity(args.entity)?;
     let base = act.text(head, args.at.as_ref())?;
-    let (forked, batch) = open_fork(act, (&place, &kind), head, &base, args.proposal, args.reason, Some(&args.text))?;
+    let (forked, batch) = open_fork(act, (&place, &kind), head, &base, args.proposal, args.reason, Some((&args.text, &args.sources)))?;
     done(&forked, batch, Some(receipts::REWRITE_FORKED))
 }
 
@@ -122,19 +125,13 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
     let (entity, pending, verdict_of): (_, Vec<ForkRow>, Box<dyn Fn(&ForkRow) -> Verdict>) = match args {
         AcceptArgs::Fork { fork, how } => (fork.entity, vec![act.fork_row(fork)?], Box::new(move |_| Verdict::Accept(how))),
         AcceptArgs::Proposal { entity, proposal, how, each } => {
-            if each.len() > FORKS_IN_ONE_ACT {
-                return Err(over_bound("the number of verdicts in one accept"));
-            }
             // The forks of one proposal settle together: every open fork of it that this act is shown.
-            let pending: Vec<ForkRow> = act.rows_of::<ForkRow>(&kinds::FORK, entity, usize::MAX).into_iter().filter(|f| f.proposal == proposal && f.state == ForkState::Open).collect();
+            let pending: Vec<ForkRow> = act.rows_of::<ForkRow>(&kinds::FORK, entity).into_iter().filter(|f| f.proposal == proposal && f.state == ForkState::Open).collect();
             if pending.is_empty() {
                 return Err(Refusal::new(words::NO_SUCH_PROPOSAL, "the proposal has no open fork shown to this act"));
             }
-            if pending.len() > FORKS_IN_ONE_ACT {
-                return Err(over_bound("the number of open forks of one proposal"));
-            }
-            if let Some((stray, _)) = each.iter().find(|(fork, _)| !pending.iter().any(|p| p.fork == *fork)) {
-                let _ = stray;
+            // No count bounds a proposal (FIX 8822, FIX 9844): the whole set settles in this one batch.
+            if each.iter().any(|(fork, _)| !pending.iter().any(|p| p.fork == *fork)) {
                 return Err(Refusal::new(words::FORK_NOT_OPEN, "a verdict names a fork that is no open fork of this proposal"));
             }
             let each_fork = act.body.setting(act.cx, &keys::REVIEW_EACH_FORK).as_bool().unwrap_or(false);

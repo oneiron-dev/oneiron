@@ -19,6 +19,7 @@ pub(crate) use edit::smallest_change;
 
 use crate::declaration::declaration;
 use crate::forms::{ForkRow, HeadMoveRow, ProposalRow};
+use crate::receipt_admission::{ProcessClass, class_of_writer};
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -138,7 +139,10 @@ impl Act<'_> {
 
     /// Where a text this act writes comes from: a person's own statement, or what a model made.
     pub fn source(&self) -> Source {
-        if self.cx.actor.kind == HolderKind::Person { Source::UserStated } else { Source::Generated }
+        match class_of_writer(self.cx.actor.kind == HolderKind::Person) {
+            ProcessClass::Stated => Source::UserStated,
+            ProcessClass::Concluded => Source::Generated,
+        }
     }
 
     /// The entity's row as this act's view gives it, with the kind the core's text layer is called with: the
@@ -161,9 +165,9 @@ impl Act<'_> {
         stored(self.view.get(&key).ok_or_else(not_shown)?)
     }
 
-    /// Every row of one of the pack's tables under an entity that this act's view gives, at most `limit`.
-    pub fn rows_of<T: Serialize + DeserializeOwned>(&self, table: &Name, entity: EntityId, limit: usize) -> Vec<T> {
-        self.view.scan(table, &under(entity, &[])).into_iter().filter_map(|(_, row)| row.read_in_form().ok()).take(limit).collect()
+    /// Every row of one of the pack's tables under an entity that this act's view gives.
+    pub fn rows_of<T: Serialize + DeserializeOwned>(&self, table: &Name, entity: EntityId) -> Vec<T> {
+        self.view.scan(table, &under(entity, &[])).into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
     }
 
     /// The batch that puts one row of the pack's, written from its entity.

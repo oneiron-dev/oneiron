@@ -73,7 +73,7 @@ fn a_form_reads_back_as_sent_and_a_byte_past_it_is_refused() {
     let page = entity(b"page");
     let cursor = |index| TextCursor { after: Some(CharId { op: OpId(Id::of(TEST, &[b"op"])), index }) };
     let anchor = Anchor { document: DocumentId::head(page), version: Version::of([OpId(Id::of(TEST, &[b"op"]))]), from: cursor(3), to: cursor(8), quote: "heron".into(), quote_hash: crate::anchored_edit::quote_hash("heron") };
-    let edit = EditArgs { document: DocumentId::head(page), edits: vec![crate::forms::AnchoredEdit { placement: crate::forms::Placement::ReplaceQuotedSpan, anchor, text: "egret".into() }] };
+    let edit = EditArgs { document: DocumentId::head(page), edits: vec![crate::forms::AnchoredEdit { placement: crate::forms::Placement::ReplaceQuotedSpan, anchor, text: "egret".into() }], sources: Vec::new() };
     let bytes = postcard::to_allocvec(&edit).unwrap();
     assert_eq!(strict_decode::<EditArgs>(&bytes).unwrap(), edit);
     let accept = AcceptArgs::Fork { fork: fork_of(page, b"fork"), how: AcceptHow::Switch };

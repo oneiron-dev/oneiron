@@ -3,8 +3,8 @@
 
 use super::forks::open_fork;
 use super::{Act, done, over_bound};
-use crate::anchored_edit::{AnchorRefusal, DiffRun, EditPlacement, SealedQuote, WholeTextRoute, plan_anchored_edit, route_whole_text, whole_text_says_new};
-use crate::forms::{AnchoredEdit, EDITS_IN_ONE_CALL, EditArgs, Edited, ForkState, Placement, TEXT_BYTES, WholeWritten, WriteWholeArgs};
+use crate::anchored_edit::{AnchorRefusal, DiffRun, EditPlacement, SealedQuote, WholeTextRoute, plan_anchored_edit, quote_hash, route_whole_text, whole_text_says_new};
+use crate::forms::{Anchor, AnchoredEdit, EDITS_IN_ONE_CALL, EditArgs, Edited, ForkState, Placement, SOURCES_IN_ONE_CALL, TEXT_BYTES, WholeWritten, WriteWholeArgs};
 use crate::{keys, receipts, words};
 use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
@@ -38,6 +38,23 @@ pub(super) fn change_to(read: &DocumentRead, text: &str) -> TextChange {
     TextChange { from: read.cursor(start), to: read.cursor(end), insert }
 }
 
+/// An anchor is sealed by its quote: one whose hash does not prove its quote is no anchor of this pack's making
+/// (old `pins.rs` line 33, FIX 853), whatever it would be used for.
+pub(super) fn sealed(anchor: &Anchor) -> Result<SealedQuote<'_>, Refusal> {
+    if anchor.quote.len() > TEXT_BYTES {
+        return Err(over_bound("the quote of an anchor"));
+    }
+    if quote_hash(&anchor.quote) != anchor.quote_hash {
+        return Err(Refusal::new(words::INPUT_UNREADABLE, "the anchor's hash does not prove its quote: make the anchor with documents.anchor"));
+    }
+    Ok(SealedQuote { text: &anchor.quote, hash: &anchor.quote_hash })
+}
+
+/// The ceiling on the rows one call names as its sources.
+pub(super) fn sources_fit(sources: &[core_pack_api::rows::store::RowKey]) -> Result<(), Refusal> {
+    if sources.len() > SOURCES_IN_ONE_CALL { Err(over_bound("the number of sources in one call")) } else { Ok(()) }
+}
+
 /// A fork that takes an edit is open; the head takes one always.
 fn open_line(act: &Act, document: DocumentId) -> Result<(), Refusal> {
     if document.fork.is_some() && act.fork_row(document)?.state != ForkState::Open {
@@ -50,14 +67,16 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     if args.edits.len() > EDITS_IN_ONE_CALL {
         return Err(over_bound("the number of edits in one call"));
     }
-    if args.edits.iter().any(|e| e.text.len() > TEXT_BYTES || e.anchor.quote.len() > TEXT_BYTES) {
-        return Err(over_bound("the text of an edit or the quote of its anchor"));
+    if args.edits.iter().any(|e| e.text.len() > TEXT_BYTES) {
+        return Err(over_bound("the text of an edit"));
     }
+    sources_fit(&args.sources)?;
     let (_, kind) = act.entity(args.document.entity)?;
     open_line(act, args.document)?;
     let live = act.text(args.document, None)?;
     let (mut changes, mut taken_out, mut said_new) = (Vec::new(), Vec::new(), Vec::new());
     for AnchoredEdit { placement, anchor, text } in &args.edits {
+        let quote = sealed(anchor)?;
         // The old order: the anchor's document first, then its span, then (for a replace) its quote.
         if anchor.document.entity != args.document.entity {
             return Err(refusal_of(AnchorRefusal::AnotherDocument));
@@ -70,7 +89,6 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
             Placement::InsertAfterAnchor => EditPlacement::InsertAfterAnchor,
             Placement::AppendToSection => EditPlacement::AppendToSection,
         };
-        let quote = SealedQuote { text: &anchor.quote, hash: &anchor.quote_hash };
         let plan = plan_anchored_edit(placement, (&anchor.document.entity, &args.document.entity), span, quote, &live.text, text).map_err(refusal_of)?;
         let replaces = placement == EditPlacement::ReplaceQuotedSpan;
         taken_out.push(if replaces { anchor.quote.clone() } else { String::new() });
@@ -82,8 +100,9 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     }
     let (after, batch) = match changes.is_empty() {
         true => (live.version.clone(), Batch::new()),
-        // Several edits of one call are ONE operation of the core's: all land or none.
-        false => act.memory.edit(act.view, &kind, &act.writer(), args.document, &live.version, changes, act.source(), &[])?,
+        // Several edits of one call are ONE operation of the core's, however many: all land or none (FIX 9848).
+        // The operation names the rows its writer read for it (FIX 7790).
+        false => act.memory.edit(act.view, &kind, &act.writer(), args.document, &live.version, changes, act.source(), &args.sources)?,
     };
     done(&Edited { document: args.document, before: live.version, after, taken_out, said_new }, batch, Some(receipts::EDITED))
 }
@@ -92,6 +111,7 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
     if args.text.len() > TEXT_BYTES {
         return Err(over_bound("the whole text"));
     }
+    sources_fit(&args.sources)?;
     let head = DocumentId::head(args.entity);
     let (place, kind) = act.entity(args.entity)?;
     let base = act.text(head, args.base.as_ref())?;
@@ -107,11 +127,11 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
     match route_whole_text(wait, |_| DiffRun::Finished, true) {
         WholeTextRoute::MergeIntoHead => {
             // The change is made on the version the writer read: an edit made on the head since stands beside it.
-            let (after, batch) = act.memory.edit(act.view, &kind, &act.writer(), head, &base.version, vec![change_to(&base, &args.text)], act.source(), &[])?;
+            let (after, batch) = act.memory.edit(act.view, &kind, &act.writer(), head, &base.version, vec![change_to(&base, &args.text)], act.source(), &args.sources)?;
             done(&WholeWritten::MergedIntoHead { after }, batch, Some(receipts::EDITED))
         }
         WholeTextRoute::ProposedFork | WholeTextRoute::RewriteFork => {
-            let (forked, batch) = open_fork(act, (&place, &kind), head, &base, None, args.reason, Some(&args.text))?;
+            let (forked, batch) = open_fork(act, (&place, &kind), head, &base, None, args.reason, Some((&args.text, &args.sources)))?;
             done(&WholeWritten::RewriteFork(forked), batch, Some(receipts::REWRITE_FORKED))
         }
     }
