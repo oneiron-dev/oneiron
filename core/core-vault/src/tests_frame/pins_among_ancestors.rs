@@ -35,3 +35,23 @@ fn an_acts_verdict_takes_its_signers_pins_from_its_own_ancestors_alone() {
     assert_eq!(part.verdict_among(&beside, &ancestry), beside.verify_verdict(&core_secret::SignerKeys::classical_only(kp)), "not its pin: the classical key alone");
     assert_ne!(part.verdict_among(&beside, &ancestry), SignatureVerdict::Dual(DualSuite::Ed25519SlhDsa));
 }
+
+/// The promise (the second readings of the switch's join 4, LOW part.rs:391,398): the root's two pin acts that state
+/// the same pins and did not see each other both count, in either order of arrival, and an act that saw only one of
+/// them is judged Dual whichever arrived first.
+#[test]
+fn two_pin_acts_of_the_same_pins_written_apart_each_pin_for_the_acts_that_saw_it_in_either_order() {
+    let mut ks = Keystore::in_memory();
+    let (k, kp) = key(&mut ks);
+    let before = SignedAct::sign(start::first_act_body(kp, [6; 32], RootedBy::OwnerKey, Moment(1)), &ks, &k).unwrap();
+    let vault = Chain::after(before.clone()).vault();
+    let pin = |seq| signed(&ks, &k, vault, KIND_SIGNER_PINNED, &signer_pinned(&ks, &k, vault).unwrap(), seq, vec![before.id()]);
+    let (one, two) = (pin(2), pin(3));
+    let after_two = dual_after(&ks, &k, vault, 4, vec![two.id()]);
+    let ancestry = Ancestry::of(&[before.clone(), one.clone(), two.clone(), after_two.clone()]);
+    for order in [[one.clone(), two.clone()], [two.clone(), one.clone()]] {
+        let (part, verdicts) = fold(&[before.clone(), order[0].clone(), order[1].clone()], None);
+        assert!(verdicts.iter().all(|(_, r)| r.is_ok()), "both pin acts count: {verdicts:?}");
+        assert_eq!(part.verdict_among(&after_two, &ancestry), SignatureVerdict::Dual(DualSuite::Ed25519SlhDsa), "the pin it saw is its pin");
+    }
+}
