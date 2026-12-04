@@ -118,19 +118,6 @@ impl Lineage {
     pub fn marks(&self) -> Vec<SourceMark> {
         canonical_marks(self.sources.values().copied())
     }
-    /// Joins the lineage the row carried BEFORE this write of it (`self` is the later write's): it only grows, so
-    /// every source the row ever named stays on it, and a seal stays. A source the later write read again keeps the
-    /// LATER reading's place and moment: that write gives the row its words whole, so they came from the source as
-    /// it read it (a note saved again or moved, then its summary written again). Its band only grows: the reading
-    /// stands at the highest level ANY write of the row read the source at, also across an unknown reading, whose
-    /// level is kept beside it. So a row closed by an unknown reading opens again, at its own key, when a later write
-    /// reads that source in one known state, and never to a reader an older reading refused by its band. A source
-    /// the later write could not read in one known state is unknown, and one it did not read stays as it was.
-    /// Public for Replica, which meets two writes of one row made on two machines: it says which write is the later
-    /// one (`self`) by its own merge rule, and of a source both read the LATER write's place and moment stand.
-    /// Need CHID-N8, for a put again of a plain row: [`Lineage::join`] of the older lineage CUT to the sources this
-    /// write still names (directly or through a source). Their bands only grow, as a join keeps them; a source only
-    /// the older write named is no source of the row any more, and the row's direct sources are this write's.
     /// Whether this lineage holds the reading of `key` exactly as `other` does: the same mark and the same level
     /// kept beside it (both absent counts as the same).
     pub(crate) fn reads_as(&self, other: &Lineage, key: &RowKey) -> bool {
@@ -141,12 +128,16 @@ impl Lineage {
     pub(crate) fn adds_nothing_to(&self, older: &Lineage) -> bool {
         self.sealed.is_none() && self.written_from.is_subset(&older.written_from) && self.sources.keys().all(|key| self.reads_as(older, key))
     }
-    pub(crate) fn join_named(&mut self, mut older: Lineage) {
-        older.sources.retain(|key, _| self.sources.contains_key(key));
-        older.kept_levels.retain(|key, _| self.sources.contains_key(key));
-        older.written_from.clear();
-        self.join(older);
-    }
+    /// Joins the lineage the row carried BEFORE this write of it (`self` is the later write's): it only grows, so
+    /// every source the row ever named stays on it, and a seal stays. A source the later write read again keeps the
+    /// LATER reading's place and moment: that write gives the row its words whole, so they came from the source as
+    /// it read it (a note saved again or moved, then its summary written again). Its band only grows: the reading
+    /// stands at the highest level ANY write of the row read the source at, also across an unknown reading, whose
+    /// level is kept beside it. So a row closed by an unknown reading opens again, at its own key, when a later write
+    /// reads that source in one known state, and never to a reader an older reading refused by its band. A source
+    /// the later write could not read in one known state is unknown, and one it did not read stays as it was.
+    /// Public for Replica, which meets two writes of one row made on two machines: it says which write is the later
+    /// one (`self`) by its own merge rule, and of a source both read the LATER write's place and moment stand.
     pub fn join(&mut self, older: Lineage) {
         for (key, was) in &older.sources {
             let floor = older.level_read(key).max(self.level_read(key));
@@ -157,6 +148,15 @@ impl Lineage {
         if let Some(c) = older.sealed {
             self.seal(c);
         }
+    }
+    /// Need CHID-N8, for a put again of a plain row: [`Lineage::join`] of the older lineage CUT to the sources this
+    /// write still names (directly or through a source). Their bands only grow, as a join keeps them; a source only
+    /// the older write named is no source of the row any more, and the row's direct sources are this write's.
+    pub(crate) fn join_named(&mut self, mut older: Lineage) {
+        older.sources.retain(|key, _| self.sources.contains_key(key));
+        older.kept_levels.retain(|key, _| self.sources.contains_key(key));
+        older.written_from.clear();
+        self.join(older);
     }
     /// Grows this lineage by `other`, with THIS lineage's readings kept: every source and direct source `other`
     /// names is added, a source both name stays as this lineage read it, and the stronger seal stands. For a caller
