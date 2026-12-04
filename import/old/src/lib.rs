@@ -16,6 +16,7 @@
 
 mod archive;
 mod claim_body;
+mod grant_body;
 mod identity;
 // The recipes are called by the readers of each old kind as they come (brief 25, pieces 4 and 5) and by their tests.
 #[allow(dead_code)]
@@ -33,6 +34,10 @@ pub use claim_body::{
     OLD_CLAIM_BODY_KEYS, OLD_EDGE_KINDS, OldApproval, OldClaimBody, OldClaimSource, OldClaimSubject,
     OldConfidenceBand, OldEntityId, OldLifecycle, OldVerdictBasis, decode_old_claim_body,
 };
+pub use grant_body::{
+    OLD_GRANT_BODY_KEYS, OLD_GRANT_SCHEMA_VERSION, OldAxis, OldGrantBody, OldGrantScope, OldGrantStatus,
+    OldSixAxisScope, decode_old_grant_body,
+};
 pub use identity::{OldVaultId, check_identity};
 pub use refusal::ImportRefusal;
 
@@ -40,5 +45,7 @@ pub use refusal::ImportRefusal;
 mod archive_tests;
 #[cfg(test)]
 mod claim_body_tests;
+#[cfg(test)]
+mod grant_body_tests;
 #[cfg(test)]
 mod legacy_tests;

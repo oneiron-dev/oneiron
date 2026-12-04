@@ -57,7 +57,7 @@ impl OldEntityId {
     }
 
     /// 32 hex digits of either case (`EntityId::from_hex`).
-    fn from_hex_any_case(text: &str) -> Option<Self> {
+    pub(crate) fn from_hex_any_case(text: &str) -> Option<Self> {
         if text.len() != 32 {
             return None;
         }
