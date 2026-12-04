@@ -130,6 +130,7 @@ pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec
             said_by: None,
             tools,
             alias: None,
+            model: None,
         });
     }
     vec![conversation]

@@ -6,14 +6,14 @@
 //!
 //! The whole run is ONE batch: a failure writes nothing, so nothing landed before is touched by it.
 
-use super::adapters::{self, Bounds, Gathered, Given};
-use super::{Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, UploadRow, document_key, encode, item_id, landed_key, refuse, source_key};
-use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Rescanned, Run, SourceState, Undone};
+use super::adapters::{self, Bounds, Gathered, Given, StoredTurn};
+use super::{Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, UploadRow, VersionRow, document_key, encode, item_id, landed_key, refuse, source_key};
+use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Rescanned, Run, SourceState, SourceTurn, Turn, Undone};
 use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{EntityId, NewEntity, Source};
+use core_pack_api::rows::memory::{EntityId, NewEntity, Source, entity_id};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::{Answer, ContentHash, HeldAct, PortAnswer, PortCall};
@@ -71,6 +71,13 @@ pub(crate) fn ask<T: serde::de::DeserializeOwned>(act: &Act, pack: &core_pack_ap
             postcard::from_bytes(&bytes).map(Ok).or_else(|_| refuse(words::EXPORT_UNREADABLE, format!("an answer of the pack {pack} does not read as the port's form")))
         }
     }
+}
+
+/// The turns a filler handed, each with the model the list beside them states for it (a place past the turns is
+/// passed over). The segment id is the import's to make, never the filler's.
+fn port_turns(turns: Vec<SourceTurn>, models: Vec<(u32, String)>) -> Vec<Turn> {
+    let mut models: BTreeMap<u32, String> = models.into_iter().collect();
+    turns.into_iter().enumerate().map(|(n, turn)| Turn { speaker: turn.speaker, at_ms: turn.at_ms, text: turn.text, model: models.remove(&(n as u32)), segment: String::new() }).collect()
 }
 
 /// A filler's source: its list, page by page, then a read of each item whose listed hash the ledger does not hold.
@@ -133,8 +140,9 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
             }
             let title = adapters::cut(&read.title, bounds.title_bytes);
             let mut given = match read.content {
-                ItemContent::Turns(turns) => adapters::given_turns(item.id, this, title, &turns),
-                ItemContent::Document { text, original } => Given { own_id: item.id, ordinal: this, title, text, original, of_turns: false, listed: None },
+                ItemContent::Turns(turns) => adapters::given_turns(item.id, this, title, &port_turns(turns, Vec::new())),
+                ItemContent::TurnsAndModels { turns, models } => adapters::given_turns(item.id, this, title, &port_turns(turns, models)),
+                ItemContent::Document { text, original } => Given { own_id: item.id, ordinal: this, title, text, original, of_turns: false, listed: None, models: Vec::new() },
             };
             given.listed = Some(hash);
             // What another pack hands over meets the bounds a file handed in meets.
@@ -158,11 +166,14 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
 /// from the item's key and the batch that lands it, never from its text. It is WRITTEN FROM its source's row (a
 /// row of this pack's own table at the same place): it is read where that row is read, and the source's erase
 /// takes it, with what goes with it.
-fn put_document(act: &Act, source: Id, item: Id, batch: Id, given: &Given, found: &[(u32, String)]) -> Result<(Id, Batch), Refusal> {
+/// `origin` is the batch that first landed the document (the batch that lands it, for a new one); `versions` are the
+/// document's versions with the one this put makes last.
+#[allow(clippy::too_many_arguments)]
+fn put_document(act: &Act, source: Id, item: Id, origin: Id, given: &Given, found: &[(u32, String)], versions: Vec<VersionRow>) -> Result<(Id, Batch), Refusal> {
     let original = act.core.stage_blob(&given.original)?;
     let form = if given.of_turns { FORM_TURNS } else { FORM_DOCUMENT };
     let new = NewEntity {
-        origin: [b"import/".as_slice(), &item.to_stored(), &batch.to_stored()].concat(),
+        origin: origin_of(item, origin),
         place: act.place,
         label: given.title.clone(),
         fields: [
@@ -180,7 +191,7 @@ fn put_document(act: &Act, source: Id, item: Id, batch: Id, given: &Given, found
         written_from: vec![source_key(source)],
     };
     let (EntityId(id), put) = act.memory().put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
-    let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed, whole: Some(whole_of(given)) };
+    let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed, whole: Some(whole_of(given)), models: side_list(item, given), versions };
     let mut put = put.use_blob(document_key(id), original).put(act.row(landed_key(id), kinds::LANDED, &landed)?);
     // A tool call found in the history (a send, a run of a command) is a row and nothing else: which turn called
     // which tool. No argument of the call, and nothing that hears the row or arms a job for it.
@@ -188,6 +199,83 @@ fn put_document(act: &Act, source: Id, item: Id, batch: Id, given: &Given, found
         put = put.put(act.row(super::found_key(id, n as u32), kinds::FOUND_CALL, &super::FoundRow { turn: *turn, tool: tool.clone() })?);
     }
     Ok((id, put))
+}
+
+/// The origin of an item's document: the item and the batch that first landed it.
+fn origin_of(item: Id, batch: Id) -> Vec<u8> {
+    [b"import/".as_slice(), &item.to_stored(), &batch.to_stored()].concat()
+}
+
+/// The turns of an item given as turns (its original is their stored form).
+fn stored_turns(original: &[u8]) -> Vec<StoredTurn<'_>> {
+    postcard::from_bytes(original).unwrap_or_default()
+}
+
+/// The versions of a document that a new put of `given` makes: one, for a document of turns.
+fn first_version(batch: Id, given: &Given) -> Vec<VersionRow> {
+    if given.of_turns { vec![VersionRow { batch, turns: stored_turns(&given.original).len() as u32 }] } else { Vec::new() }
+}
+
+/// An item whose turns only GREW keeps its one document (TURN-AFTER-SUPERSEDE: a reference to a turn of it reads on
+/// after the next import of a live session). It grows when its document stands as it landed (no person edited it),
+/// and the turns that stood are the first turns now, each the same, with more after them. The answer is the batch
+/// that first landed the document and its versions so far; `None` lands a new document beside the old one.
+fn grows(act: &Act, item: Id, row: &Kept, landed: &LandedRow, given: &Given) -> Option<(Id, Vec<VersionRow>)> {
+    if !given.of_turns || row.state != ItemState::Landed || !as_landed(act, row.document, landed) {
+        return None;
+    }
+    let (_, _, bytes) = super::read::stored_of(act, row.document).ok()?;
+    let (old, new) = (stored_turns(&bytes), stored_turns(&given.original));
+    if old.is_empty() || new.len() <= old.len() || new[..old.len()] != old[..] {
+        return None;
+    }
+    // The document's id is made from the batch that first landed it: the first version's, else one of the item's.
+    let kind = &act.kind(&kinds::DOCUMENT).name;
+    let firsts = landed.versions.first().map(|first| first.batch).into_iter().chain([row.batch]).chain(row.chain().into_iter().map(|earlier| earlier.batch));
+    let origin = firsts.into_iter().find(|batch| entity_id(kind, &origin_of(item, *batch)) == EntityId(row.document))?;
+    let versions = if landed.versions.is_empty() { vec![VersionRow { batch: origin, turns: old.len() as u32 }] } else { landed.versions.clone() };
+    Some((origin, versions))
+}
+
+/// True when the document stands with the words it landed with: no person edited, archived or deleted it since.
+fn as_landed(act: &Act, document: Id, landed: &LandedRow) -> bool {
+    act.stands(document) && act.memory().read_document(act.view, EntityId(document)).is_some_and(|text| ContentHash::of(text.as_bytes()) == landed.hash)
+}
+
+/// The undo of a batch that grew a document: it goes back to the version before, its turns cut to that version's.
+/// `None` when a person changed the document after the grow: it is left as he left it, as `grows` leaves it.
+fn shrink(act: &Act, source: Id, item: Id, document: Id) -> Result<Option<Batch>, Refusal> {
+    let Some(landed) = act.landed(document).filter(|landed| as_landed(act, document, landed)) else { return Ok(None) };
+    let mut versions = landed.versions.clone();
+    versions.pop();
+    let (Some(&before), Some(origin)) = (versions.last(), versions.first().map(|first| first.batch)) else { return refuse(words::NO_SUCH_DOCUMENT, "the document the batch grew holds no version before it") };
+    let (_, body, bytes) = super::read::stored_of(act, document)?;
+    let models: BTreeMap<String, String> = landed.models.into_iter().collect();
+    let page = hex::encode(&item.to_stored());
+    let turns: Vec<Turn> = stored_turns(&bytes).into_iter().take(before.turns as usize).enumerate().map(|(n, turn)| {
+        let segment = super::turn_segment(&page, n as u32);
+        Turn { speaker: turn.speaker.into_owned(), at_ms: turn.at_ms, text: turn.text.into_owned(), model: models.get(&segment).cloned(), segment }
+    }).collect();
+    let given = adapters::given_turns(String::new(), 0, body.label, &turns);
+    Ok(Some(put_document(act, source, item, origin, &given, &[], versions)?.1))
+}
+
+/// The landed row of a document whose words stand as the source gives them, put again when the source now states
+/// other models for its turns or (a filler) a new listed hash: the document's version and bytes stay. The side list
+/// is outside the batch's undo: an undo leaves the models a run stated (PACK.md). `None` when nothing changed.
+fn restated(act: &Act, item: Id, document: Id, landed: &LandedRow, given: &Given) -> Result<Option<core_pack_api::rows::store::Draft>, Refusal> {
+    let models = if given.of_turns { side_list(item, given) } else { landed.models.clone() };
+    let listed = given.listed.or(landed.listed);
+    if listed == landed.listed && models == landed.models {
+        return Ok(None);
+    }
+    Ok(Some(act.row(landed_key(document), kinds::LANDED, &LandedRow { listed, models, ..landed.clone() })?))
+}
+
+/// The side list of an item's turns: (segment id, model) for each turn whose source states its model.
+fn side_list(item: Id, given: &Given) -> Vec<(String, String)> {
+    let page = hex::encode(&item.to_stored());
+    given.models.iter().map(|(turn, model)| (super::turn_segment(&page, *turn), model.clone())).collect()
 }
 
 /// What the source gives for one run or one dry run: the items, the items its list named whose hash the ledger
@@ -344,6 +432,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
 
     let writer = act.writer();
     let mut counts = Counts { known: unchanged.len() as u32, ..Counts::default() };
+    let mut grown = 0u32;
     let mut seen: BTreeSet<Id> = unchanged.into_iter().collect();
     let mut left_out: Vec<LeftOut> = Vec::new();
     // Of two entries under one id the first given stands, whatever the second is.
@@ -377,8 +466,10 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             Some((row, Some(landed))) if same(&landed, hash, whole) && row.state == ItemState::Landed => {
                 counts.known += 1;
                 held.insert(row.document);
-                if given.listed.is_some() && given.listed != landed.listed {
-                    batch = batch.put(act.row(landed_key(row.document), kinds::LANDED, &LandedRow { hash, listed: given.listed, whole: landed.whole })?);
+                // The models a source states now (a history landed before the side list was) are kept beside the
+                // document: its version and its bytes stay.
+                if let Some(restated) = restated(act, item, row.document, &landed, given)? {
+                    batch = batch.put(restated);
                 }
                 continue;
             }
@@ -386,9 +477,12 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             Some((row, Some(landed))) if same(&landed, hash, whole) => match act.memory().restore(act.view, &writer, &document_key(row.document)) {
                 Ok(restored) => {
                     batch = batch.and(restored);
+                    if let Some(restated) = restated(act, item, row.document, &landed, given)? {
+                        batch = batch.put(restated);
+                    }
                     counts.landed += 1;
                     held.insert(row.document);
-                    ItemRow { document: row.document, state: ItemState::Landed, batch: batch_id, before: None, older: row.chain() }
+                    ItemRow { document: row.document, state: ItemState::Landed, batch: batch_id, before: None, older: row.chain(), grew: false }
                 }
                 Err(_) => {
                     counts.known += 1;
@@ -405,10 +499,23 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 let same_words = |earlier: &Earlier| act.landed(earlier.document).is_some_and(|landed| same(&landed, hash, whole));
                 let again = read.and_then(|row| row.chain().into_iter().rev().find(|earlier| earlier.document != row.document && same_words(earlier)));
                 let back = again.and_then(|earlier| Some((earlier.document, act.memory().restore(act.view, &writer, &document_key(earlier.document)).ok()?)));
+                // A version brought back states the models the source states now, as one that stood does.
+                let back = match back {
+                    Some((document, put)) => match act.landed(document).map(|landed| restated(act, item, document, &landed, given)).transpose()?.flatten() {
+                        Some(restated) => Some((document, put.put(restated))),
+                        None => Some((document, put)),
+                    },
+                    None => None,
+                };
+                // Turns that only grew: the one document is put again with them, one version more.
+                let grow = if back.is_none() { earlier.as_ref().and_then(|(row, landed)| grows(act, item, row, landed.as_ref()?, given)) } else { None };
+                let grew = grow.is_some();
+                let (origin, mut versions) = grow.unwrap_or_else(|| (batch_id, Vec::new()));
+                versions.extend(first_version(batch_id, given));
                 let (document, put) = match back {
                     Some(back) => back,
                     // A found tool call lands as a row only under `import.tools.land`; off, it is counted alone.
-                    None => match put_document(act, args.source, item, batch_id, given, gathered.found_calls.get(&given.own_id).filter(|_| tools_land).map_or(&[][..], Vec::as_slice)) {
+                    None => match put_document(act, args.source, item, origin, given, gathered.found_calls.get(&given.own_id).filter(|_| tools_land).map_or(&[][..], Vec::as_slice), versions) {
                         Ok(put) => put,
                         Err(refusal) if PASSED_OVER.contains(&refusal.word.as_str()) => {
                             counts.known += 1;
@@ -424,6 +531,12 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 let mut before = None;
                 match earlier {
                     None => counts.landed += 1,
+                    // Grown: the undo of this batch cuts the one document back to the version before.
+                    Some((row, _)) if grew => {
+                        counts.superseded += 1;
+                        grown += 1;
+                        before = Some(row.earlier());
+                    }
                     Some((row, landed)) => {
                         counts.superseded += 1;
                         // Changed content supersedes: the old version is archived, unless a person edited it since it
@@ -434,12 +547,12 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                             let edited = act.memory().read_document(act.view, EntityId(row.document)).is_some_and(|text| Some(ContentHash::of(text.as_bytes())) != landed.map(|landed| landed.hash));
                             if !edited && let Ok(archived) = act.memory().archive(act.view, &writer, &document_key(row.document)) {
                                 batch = batch.and(archived);
-                                before = Some(Earlier { document: row.document, batch: row.batch });
+                                before = Some(row.earlier());
                             }
                         }
                     }
                 }
-                ItemRow { document, state: ItemState::Landed, batch: batch_id, before, older }
+                ItemRow { document, state: ItemState::Landed, batch: batch_id, before, older, grew }
             }
         };
         batch = act.put_item(batch, args.source, item, read, &row)?;
@@ -452,7 +565,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             }
             counts.retracted += 1;
             // The retraction remembers the batch that had landed the row: its undo gives the row back to that batch.
-            let retracted = ItemRow { document: row.document, state: ItemState::Retracted, batch: batch_id, before: Some(Earlier { document: row.document, batch: row.batch }), older: row.chain() };
+            let retracted = ItemRow { document: row.document, state: ItemState::Retracted, batch: batch_id, before: Some(row.earlier()), older: row.chain(), grew: false };
             batch = act.put_item(batch, args.source, *item, Some(row), &retracted)?;
         }
     }
@@ -515,7 +628,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     }
     let stated = BatchRow { source: args.source, by: cx.actor.id, at: cx.at, counts, complete: gathered.complete, state: BatchState::Landed };
     batch = batch.put(act.row(RowKey::by_id(kinds::BATCH, batch_id), kinds::BATCH, &stated)?);
-    Ok(Ok((Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete, upload_kept, not_landed, upload_erased_with, upload_lost }, batch)))
+    Ok(Ok((Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete, upload_kept, not_landed, upload_erased_with, upload_lost, grown }, batch)))
 }
 
 /// The job `import.rescan`: one run of every standing source another pack fills, at the source's place, all in the
@@ -558,7 +671,7 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
     }
     let writer = act.writer();
     let mut batch = Batch::new();
-    let mut archived = 0u32;
+    let (mut archived, mut kept_edited) = (0u32, Vec::new());
     for (item, row) in act.ledger(stated.source).into_iter().filter(|(_, row)| row.batch == args.batch) {
         // The fence: a version an erase took left no `import.landed`. Its item's row stays as it is (by it the
         // erased item does not land again from this source) and nothing is brought back in its place.
@@ -568,6 +681,17 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
         let document = document_key(row.document);
         let mut older = row.older.clone();
         let next = match row.state {
+            // The batch grew the one document (the row says so): it goes back to the version before, as the row of the
+            // batch before. A document a person changed since is left as he left it, and the answer names it.
+            ItemState::Landed if row.grew && row.before.is_some() => {
+                let Some(put) = shrink(act, stated.source, item, row.document)? else {
+                    kept_edited.push(row.document);
+                    continue;
+                };
+                batch = batch.and(put);
+                let before = row.before.clone().expect("checked above");
+                ItemRow { document: row.document, state: ItemState::Landed, batch: before.batch, before: older.pop(), older, grew: before.grew }
+            }
             ItemState::Landed => {
                 if let Ok(moved) = act.memory().archive(act.view, &writer, &document) {
                     batch = batch.and(moved);
@@ -580,9 +704,9 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
                 match earlier.map(|before| (before, act.memory().restore(act.view, &writer, &document_key(before.document)))) {
                     Some((before, Ok(restored))) => {
                         batch = batch.and(restored);
-                        ItemRow { document: before.document, state: ItemState::Landed, batch: before.batch, before: older.pop(), older }
+                        ItemRow { document: before.document, state: ItemState::Landed, batch: before.batch, before: older.pop(), older, grew: before.grew }
                     }
-                    _ => ItemRow { state: ItemState::Retracted, before: None, ..row.row.clone() },
+                    _ => ItemRow { state: ItemState::Retracted, before: None, grew: false, ..row.row.clone() },
                 }
             }
             // The batch retracted it: it comes back, as the row of the batch that had landed it, so that the undo
@@ -590,8 +714,8 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
             ItemState::Retracted => match act.memory().restore(act.view, &writer, &document) {
                 Ok(restored) => {
                     batch = batch.and(restored);
-                    let landed_by = row.before.as_ref().filter(|before| before.document == row.document).map_or(row.batch, |before| before.batch);
-                    ItemRow { document: row.document, state: ItemState::Landed, batch: landed_by, before: older.pop(), older }
+                    let landed_by = row.before.clone().filter(|before| before.document == row.document);
+                    ItemRow { document: row.document, state: ItemState::Landed, batch: landed_by.as_ref().map_or(row.batch, |before| before.batch), before: older.pop(), older, grew: landed_by.is_some_and(|before| before.grew) }
                 }
                 Err(_) => continue,
             },
@@ -602,5 +726,5 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
     }
     stated.state = BatchState::Undone;
     batch = batch.put(act.row(key, kinds::BATCH, &stated)?);
-    Ok(Answer { output: encode(&Undone { batch: args.batch, archived }), batch, ..Answer::default() }.ending_in(receipts::UNDONE))
+    Ok(Answer { output: encode(&Undone { batch: args.batch, archived, kept_edited }), batch, ..Answer::default() }.ending_in(receipts::UNDONE))
 }

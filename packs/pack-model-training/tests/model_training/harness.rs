@@ -24,16 +24,16 @@ pub fn elsewhere() -> Place {
 
 /// A rooted vault with both packs installed (the core's verb and one tick each; nothing by hand).
 pub fn open() -> Vault {
-    let build = Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(pack_model_training::declaration(), pack_model_training::body());
+    let build = Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(pack_model_training::declaration(), pack_model_training::body());
     let mut vault = Vault::open(build);
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     vault.install(&pack_model_training::declaration());
     vault
 }
 
 /// A note put by the Owner (`None`) or a person, at home: the key of its record.
 pub fn note(vault: &mut Vault, who: Option<KeyHandle>, text: &str) -> RowKey {
-    let out: pack_notes::forms::PutOutput = vault.done_by(who, pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: text.into() }, home());
+    let out: proofs_test_client::forms::PutOutput = vault.done_by(who, proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: text.into() }, home());
     record_key(RecordId(out.note))
 }
 

@@ -242,7 +242,7 @@ pub(crate) fn sealed_image(view: &dyn View, call: crate::CallId) -> Option<Vec<u
 }
 
 fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
-    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }
+    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None, named: Default::default() }
 }
 
 /// Every kind this machine knows, as Replica's whole-vault moves take them.

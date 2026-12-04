@@ -13,7 +13,7 @@ use pack_lens::forms::{ActionDecl, LensFile, Proposed, ReadDecl, ReadRole, Slot}
 use pack_lens::wire::atom::{LensAtom, LensNode, LensText, LensTextSpan, SectionAtom, TextBlockAtom};
 use pack_lens::wire::generated_ui::GeneratedLens;
 use pack_lens::wire::wire_ids::{LensAtomId, LensHandleName, LensHandleRef, LensHandleRole};
-use pack_notes::forms::{PutArgs, PutOutput};
+use proofs_test_client::forms::{PutArgs, PutOutput};
 use proofs_host::{Build, Vault, decode, done};
 use serde::Serialize;
 
@@ -31,10 +31,10 @@ pub fn elsewhere() -> Place {
 
 /// A rooted vault with the lens pack and the notes pack installed by the core's verb and a tick.
 pub fn vault() -> Vault {
-    let build = Build::default().with_pack(pack_lens::declaration(), pack_lens::body()).with_pack(pack_notes::declaration(), pack_notes::body());
+    let build = Build::default().with_pack(pack_lens::declaration(), pack_lens::body()).with_pack(proofs_test_client::declaration(), proofs_test_client::body());
     let mut vault = Vault::open(build);
     vault.install(&pack_lens::declaration());
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     vault
 }
 
@@ -49,7 +49,7 @@ pub fn vault_with_pages() -> Vault {
 
 /// A note put through the notes pack's verb by `who` (none: the Owner) at `place`: the key of its record.
 pub fn note(vault: &mut Vault, who: Option<KeyHandle>, place: Place, text: &str) -> RowKey {
-    let put: PutOutput = vault.done_by(who, pack_notes::verbs::PUT, &PutArgs { text: text.into() }, place);
+    let put: PutOutput = vault.done_by(who, proofs_test_client::verbs::PUT, &PutArgs { text: text.into() }, place);
     record_key(RecordId(put.note))
 }
 
@@ -90,7 +90,7 @@ pub fn tree(root: LensNode) -> String {
 
 /// A read of every note the viewer is shown, by the core's own read verb, cut at `limit` (0: no cut).
 pub fn notes_read(handle: &str, limit: u32) -> ReadDecl {
-    ReadDecl { handle: handle.into(), role: ReadRole::EntitySet, verb: Name::new("memory.read_by_kind"), args: encoded(&KindSelection { kind: pack_notes::kinds::NOTE, limit }), place_in_frame: false }
+    ReadDecl { handle: handle.into(), role: ReadRole::EntitySet, verb: Name::new("memory.read_by_kind"), args: encoded(&KindSelection { kind: proofs_test_client::kinds::NOTE, limit }), place_in_frame: false }
 }
 
 /// A lens file of this test's own pack-less slot `(pages, <view>)`.

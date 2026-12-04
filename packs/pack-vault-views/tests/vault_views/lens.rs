@@ -35,10 +35,10 @@ fn a_button_of_a_needs_you_card_resolves_through_the_lens_to_views_mark_called_a
     let mut v = Vault::open(
         Build::default()
             .with_pack(declaration(), body())
-            .with_pack(pack_notes::declaration(), pack_notes::body())
+            .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
             .with_pack(pack_lens::declaration(), pack_lens::body()),
     );
-    v.install(&pack_notes::declaration());
+    v.install(&proofs_test_client::declaration());
     v.install(&pack_lens::declaration());
     v.install(&declaration());
     let cleo = v.let_in("Cleo", Some(home()));

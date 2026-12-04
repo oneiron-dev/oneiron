@@ -19,7 +19,7 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::{ActInput, Declaration};
 use pack_agent_buyers::{PACK, SKILLS, declaration, skills};
-use pack_notes::forms::{DigestArgs, FindArgs, ListArgs, NoteSeen, PutArgs};
+use proofs_test_client::forms::{DigestArgs, FindArgs, ListArgs, NoteSeen, PutArgs};
 use pack_skills::forms::{FindArgs as FindSkills, Origin, SaveArgs, Saved, SkillFound, SkillState};
 use proofs_host::{Build, LetIn, Vault, decode, done, refused_with_receipt};
 use std::collections::BTreeMap;
@@ -53,8 +53,8 @@ fn world() -> Id {
 /// A vault with `notes` and this pack installed through the core's verb, and a project the Owner started there with
 /// Project's verbs: the place the description is written at.
 fn vault_with_notes_and_a_project() -> (Vault, Place) {
-    let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
-    vault.install(&pack_notes::declaration());
+    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()));
+    vault.install(&proofs_test_client::declaration());
     vault.install(&declaration());
     let project = vault.start_project("the studio's product", world());
     (vault, project)
@@ -75,20 +75,20 @@ fn owner_installs(vault: &mut Vault, d: &Declaration) -> (CatalogueAnswer, Recei
 /// is of an act of this pack.
 fn agent_writes_the_description(vault: &mut Vault, project: Place) -> (LetIn, RowKey) {
     let agent = vault.let_in_agent("an agent of the studio", Some(project));
-    let answer = vault.call_as(&agent.key, pack_notes::verbs::PUT, &PutArgs { text: DESCRIPTION.into() }, project);
+    let answer = vault.call_as(&agent.key, proofs_test_client::verbs::PUT, &PutArgs { text: DESCRIPTION.into() }, project);
     let CallAnswer::Held { receipt, .. } = answer else { panic!("an agent's write waits for a person's yes: {answer:?}") };
-    assert_eq!(receipt.verb, pack_notes::verbs::PUT);
+    assert_eq!(receipt.verb, proofs_test_client::verbs::PUT);
     assert!(!of_this_pack(&receipt), "the agent's call is not an act of this pack");
     let receipts = vault.confirm_the_one_open_ask();
     assert!(!receipts.iter().any(of_this_pack), "no receipt of the ticks in which the put ran is of this pack");
-    let put = receipts.iter().find(|r| r.verb == pack_notes::verbs::PUT && r.end == ReceiptEnd::Applied).expect("the put is applied once confirmed");
+    let put = receipts.iter().find(|r| r.verb == proofs_test_client::verbs::PUT && r.end == ReceiptEnd::Applied).expect("the put is applied once confirmed");
     let record = put.changed.iter().find(|k| k.table == TABLE_RECORD).expect("the put wrote one record").clone();
     (agent, record)
 }
 
 /// The Owner's whole read of the notes at a place.
 fn notes_at(vault: &mut Vault, place: Place) -> Vec<NoteSeen> {
-    vault.owner(pack_notes::verbs::LIST, &ListArgs::default(), place)
+    vault.owner(proofs_test_client::verbs::LIST, &ListArgs::default(), place)
 }
 
 /// Every stored row whose table, kind or key is the pack's or under its name, its catalogue row apart.
@@ -289,24 +289,24 @@ fn one_with_a_grant_at_the_project_without_the_read_power_reads_no_note_and_afte
     let other = vault.start_project("another product", world());
     let (_, record) = agent_writes_the_description(&mut vault, project);
     let writes_only = vault.let_in("a person whose Grant at the project names the writes alone", None);
-    vault.give(Holder::person(writes_only.person), None, &[pack_notes::verbs::PUT, pack_notes::verbs::ARCHIVE], Reach::At(project));
+    vault.give(Holder::person(writes_only.person), None, &[proofs_test_client::verbs::PUT, proofs_test_client::verbs::ARCHIVE], Reach::At(project));
     let her_note = PutArgs { text: "a member's own note".into() };
-    let her_put = vault.call_as(&writes_only.key, pack_notes::verbs::PUT, &her_note, project);
-    vault.done_or_confirmed(her_put, &pack_notes::verbs::PUT);
+    let her_put = vault.call_as(&writes_only.key, proofs_test_client::verbs::PUT, &her_note, project);
+    vault.done_or_confirmed(her_put, &proofs_test_client::verbs::PUT);
     let of_the_other = vault.let_in("a member of the other project", Some(other));
     let find = FindArgs { words: "Quillmoor".into(), count: None };
     for reader in [&writes_only, &of_the_other] {
         let reads = [
-            (pack_notes::verbs::LIST, vault.call_as(&reader.key, pack_notes::verbs::LIST, &ListArgs::default(), project)),
-            (pack_notes::verbs::FIND, vault.call_as(&reader.key, pack_notes::verbs::FIND, &find, project)),
-            (pack_notes::verbs::DIGEST_READ, vault.call_as(&reader.key, pack_notes::verbs::DIGEST_READ, &DigestArgs {}, project)),
+            (proofs_test_client::verbs::LIST, vault.call_as(&reader.key, proofs_test_client::verbs::LIST, &ListArgs::default(), project)),
+            (proofs_test_client::verbs::FIND, vault.call_as(&reader.key, proofs_test_client::verbs::FIND, &find, project)),
+            (proofs_test_client::verbs::DIGEST_READ, vault.call_as(&reader.key, proofs_test_client::verbs::DIGEST_READ, &DigestArgs {}, project)),
         ];
         for (verb, answer) in reads {
             let (refusal, _) = refused_with_receipt(answer);
             assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}: {}", verb.as_str(), refusal.why);
         }
     }
-    let theirs: Vec<NoteSeen> = vault.done_by(Some(of_the_other.key), pack_notes::verbs::LIST, &ListArgs::default(), other);
+    let theirs: Vec<NoteSeen> = vault.done_by(Some(of_the_other.key), proofs_test_client::verbs::LIST, &ListArgs::default(), other);
     assert!(theirs.is_empty(), "with the power at the other project, the description is not given");
     let words = b"Quillmoor Ledger";
     assert!(vault.stored_rows().iter().any(|(key, row)| *key == record && row.place == project), "the record is stored at the project");

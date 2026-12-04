@@ -21,6 +21,8 @@
 //! - [`commit_at`]`(gate, plan, times)`: the same, with the two clocks handed in.
 //! - [`commit_call`]`(gate, plan, request)`, [`commit_call_at`]`(gate, plan, times, request)`: the
 //!   same, and the key of the call is written from `request` ([`request_digest`]).
+//! - [`commit_made_with_at`]`(gate, plan, times, request, made_with)`: the same as `commit_at` or, with a request,
+//!   `commit_call_at`, and the receipt says what made the act's words (need N4).
 //! - [`commit_acts_at`]`(gate, plan, times)`: the same as `commit_at`, and the fold's outcome of
 //!   each of `plan.acts` is given back (`receive`);
 //! - [`verdict_word`]`(step)`: the word a fold step's verdict row carries when the act did not count.
@@ -162,7 +164,14 @@ pub(crate) fn commit_call_at(gate: &mut Gate, plan: CommitPlan, times: Times, re
 /// [`commit_at`], and the fold's outcome of each act of `plan.acts`, in order (`receive`: an act
 /// that arrived may be held aside or count for nothing and still lands).
 pub(crate) fn commit_acts_at(gate: &mut Gate, plan: CommitPlan, times: Times) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
-    land_with_outcomes(gate, plan, times, None)
+    land_with_outcomes(gate, plan, times, None, None)
+}
+
+/// [`commit_at`], or with a `request` [`commit_call_at`], for an act a body ran for: its receipt says what made
+/// the act's words (need N4), as `call` read it from the body's answer and the try the act is a step of
+/// (`call::made_with`). Every other commit's receipt says none.
+pub(crate) fn commit_made_with_at(gate: &mut Gate, plan: CommitPlan, times: Times, request: Option<Id>, made_with: Option<core_rows::act::MadeWith>) -> Result<CommitDone, Refusal> {
+    land_with_outcomes(gate, plan, times, request, made_with).map(|(done, _)| done)
 }
 
 /// The word the verdict row of `step` carries, when the fold did not count its act
@@ -232,7 +241,7 @@ pub(crate) fn receipt_only(plan: &CommitPlan, word: Name) -> Result<CommitPlan, 
 
 /// The one function in the crate that applies a change of rows (steps a to h of the brief).
 fn land(gate: &mut Gate, plan: CommitPlan, times: Times, request: Option<Id>) -> Result<CommitDone, Refusal> {
-    land_with_outcomes(gate, plan, times, request).map(|(done, _)| done)
+    land_with_outcomes(gate, plan, times, request, None).map(|(done, _)| done)
 }
 
 /// The basis the next commit of `call` that ends in `end` stamps its rows with (the id of its receipt): for a row
@@ -246,6 +255,7 @@ fn land_with_outcomes(
     plan: CommitPlan,
     times: Times,
     request: Option<Id>,
+    made_with: Option<core_rows::act::MadeWith>,
 ) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
     // The Gate's own steps read every row, of any kind (store's notes: `snapshot()` stays raw).
     let before = gate.store.snapshot();
@@ -387,6 +397,7 @@ fn land_with_outcomes(
             _ => None,
         },
         proved: plan.header.proved.map(|how| how.says().to_string()),
+        made_with,
     };
     if with_receipt {
         let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);

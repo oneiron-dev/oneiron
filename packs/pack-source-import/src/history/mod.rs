@@ -147,6 +147,9 @@ pub struct HistoryMessage {
     /// before its own copy was logged. The import knows the message by
     /// either id.
     pub alias: Option<String>,
+    /// The model that wrote an assistant message, as the source states it (Claude Code's `message.model`, a Codex
+    /// rollout's `turn_context`, a ChatGPT export's `metadata.model_slug`); `None` where it states none.
+    pub model: Option<String>,
 }
 
 /// How a conversation relates to the source's main thread.

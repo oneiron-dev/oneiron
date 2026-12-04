@@ -33,7 +33,7 @@ core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 # Landed packs whose kinds this pack hears or whose verb it calls: compared byte for byte in the tests.
-pack-notes = { path = "../pack-notes" }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
 pack-tagging = { path = "../pack-tagging" }
 pack-model-routing = { path = "../pack-model-routing" }
 pack-entity-resolution = { path = "../pack-entity-resolution" }
