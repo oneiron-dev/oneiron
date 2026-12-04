@@ -25,9 +25,11 @@ pub mod verbs {
     pub const ATTACH: Name = Name::new("seatattach.attach");
     /// The attachment ends; a try it carries ends as "seat gone".
     pub const DETACH: Name = Name::new("seatattach.detach");
-    /// The carried try's wakes (ids) from a cursor on, one page at a time. A read: it renews no lease.
+    /// The carried try's wakes (ids) from a cursor on, one page at a time. A read that is RECORDED in
+    /// `seatattach.take_log`: each answered take renews the lease (a take that returns nothing is the keep-alive).
     pub const TAKE: Name = Name::new("seatattach.wakes.take");
-    /// The wakes the harness took, by id; a repeat marks nothing. Every ack renews the lease (no ids: a keep-alive).
+    /// The wakes the harness took, by id; a repeat marks nothing. An ack before the result renews the lease; after
+    /// the result it changes nothing.
     pub const ACK: Name = Name::new("seatattach.wakes.ack");
     /// How the harness's try ended and the streams it left; a repeat changes nothing.
     pub const RESULT: Name = Name::new("seatattach.result");
@@ -43,6 +45,9 @@ pub mod kinds {
     use core_pack_api::base::register::Name;
     /// One attachment of an agent on this machine; key: the agent's stored id, then `/attachment`.
     pub const ATTACHMENT: Name = Name::new("seatattach.attachment");
+    /// The Gate's row of each answered take (`ReadLogged`, keyed by the act), folded into the lease and deleted by
+    /// the attachment's next write.
+    pub const TAKE_LOG: Name = Name::new("seatattach.take_log");
     /// The person row of the core whose erase takes the attachment with it.
     pub const PERSON: Name = Name::new("people.person");
 }
@@ -51,7 +56,7 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// Wakes in one take (`// CHOICE[DISP-8]`: the old bridge's 256 pending wakes are a page size, never a drop).
     pub const WAKES_PAGE: Name = Name::new("seatattach.wakes.page");
-    /// How long a carried try waits for the harness's next ack or result before it ends as "seat gone", in
+    /// How long a carried try waits for the harness's next take, ack or result before it ends as "seat gone", in
     /// milliseconds (`CHOICE[SEATATTACH-lease]`: no old wait stands behind it).
     pub const LEASE_MS: Name = Name::new("seatattach.lease_ms");
 }
@@ -72,9 +77,9 @@ pub mod words {
     pub const NOT_THIS_TRY: Name = Name::new("seatattach.not_this_try");
     /// The attach names an id the act's view shows no person for at this place.
     pub const NO_SUCH_AGENT: Name = Name::new("seatattach.no_such_agent");
-    /// A re-attach while the attachment still carries a try (the dispatcher's next try takes its end first).
+    /// A re-attach of a STANDING attachment that carries a try (its result, its lease or a detach ends it first).
     pub const TRY_CARRIED: Name = Name::new("seatattach.try_carried");
-    /// The try ended because its harness made no ack or result within `seatattach.lease_ms`, or it was detached.
+    /// The try ended because its harness made no take, ack or result within `seatattach.lease_ms`, or it was detached.
     pub const SEAT_GONE: Name = Name::new("seatattach.seat_gone");
     pub const UNREADABLE: Name = Name::new("seatattach.unreadable");
 }

@@ -1,4 +1,4 @@
-//! The declaration of the seat: data only. One kind, five verbs, three entries of the port `dispatch.seat`, two keys.
+//! The declaration of the seat: data only. Two kinds (the attachment, the log of takes), five verbs, three entries of the port `dispatch.seat`, two keys.
 
 use crate::forms::names as form;
 use crate::{ATTACHMENT_ROWS, PACK, keys, kinds, outside, verbs, words};
@@ -14,8 +14,7 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// The old bridge kept 256 pending wakes per connection (`CHOICE[DISP-8]`: a page size now, never a drop).
 pub const WAKES_PAGE: i64 = 256;
-/// Five minutes without an ack or a result (a take is a read and renews nothing), and a carried try ends as "seat
-/// gone". No old wait stands behind it: the old delivery kept a connection's wakes until it closed, and its only
+/// Five minutes without a recorded take, an ack or a result, and a carried try ends as "seat gone". No old wait stands behind it: the old delivery kept a connection's wakes until it closed, and its only
 /// waits are a helper's 5 s and a poll's 8 s (`wake_adapters/delivery.rs`, `mcp_bridge/wake.rs`). A NORMAL key.
 // CHOICE[SEATATTACH-lease]
 pub const LEASE_MS: i64 = 300_000;
@@ -29,6 +28,9 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::ATTACHMENT, kinds::ATTACHMENT, Shape::Table)
             .goes_with(&[kinds::PERSON])
             .stays_on_one_machine("an attachment is the connection of a harness on this machine"),
+        // The Gate's row of each answered take (who, for whom, when, the agent and cursor asked); the next write of
+        // the attachment folds them into its lease and deletes them.
+        KindDecl::new(kinds::TAKE_LOG, kinds::TAKE_LOG, Shape::Table).stays_on_one_machine("a take is a call of a harness on this machine"),
     ];
     // Every write reaches one effect, unguarded: the pack's own attachment rows (the Gate asks a write to name one).
     d.effects = vec![EffectDecl { name: ATTACHMENT_ROWS, guarded: false }];
@@ -38,7 +40,7 @@ pub fn declaration() -> Declaration {
     d.verbs = vec![
         attach,
         VerbDecl::write(verbs::DETACH, form::AGENT_ARGS, form::DETACHED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ATTACH }, &[ATTACHMENT_ROWS]),
-        VerbDecl::read(verbs::TAKE, form::TAKE_ARGS, form::WAKES_TAKEN),
+        VerbDecl::read(verbs::TAKE, form::TAKE_ARGS, form::WAKES_TAKEN).logged_in(kinds::TAKE_LOG),
         VerbDecl::write(verbs::ACK, form::ACK_ARGS, form::ACKED, REVERSIBLE_WORK, Undo::OneWay, &[ATTACHMENT_ROWS]),
         VerbDecl::write(verbs::RESULT, form::RESULT_ARGS, form::RESULT_TAKEN, REVERSIBLE_WORK, Undo::OneWay, &[ATTACHMENT_ROWS]),
         VerbDecl::read(verbs::SEAT_DESCRIBE, form::SEAT_NOTHING, form::SEAT_DESCRIBED).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_DESCRIBE),

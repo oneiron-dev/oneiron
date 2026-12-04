@@ -55,12 +55,13 @@ fn harness<T: Serialize>(vault: &mut Vault, by: &By, verb: Name, args: &T) -> Op
     }
 }
 
-/// Every stored row of the pack's one table, after a close (the vault is reopened).
+/// Every stored row of the pack's two tables (the attachments, the log of takes), after a close (the vault is
+/// reopened).
 fn attachment_rows(vault: &mut Vault) -> Vec<(RowKey, Row)> {
-    assert_eq!(declaration().kinds.len(), 1, "every table the pack declares is scanned");
+    assert!(declaration().kinds.iter().all(|k| [kinds::ATTACHMENT, kinds::TAKE_LOG].contains(&k.table)), "every table the pack declares is scanned");
     let rows = vault.stored_rows();
     vault.reopen();
-    rows.into_iter().filter(|(k, _)| k.table == kinds::ATTACHMENT).collect()
+    rows.into_iter().filter(|(k, _)| k.table == kinds::ATTACHMENT || k.table == kinds::TAKE_LOG).collect()
 }
 
 fn stored_attachment(vault: &mut Vault, agent: Id) -> Option<AttachmentRow> {
@@ -170,10 +171,11 @@ fn the_try_after(earlier: &SeatRun) -> SeatRun {
 }
 
 /// Sentence 3: after a close, a reopen and a tick the attachment row is there on machine A and on no other machine;
-/// the harness reads on from its cursor and takes no wake twice.
-#[test]
-fn s3_after_a_close_a_reopen_and_a_tick_the_attachment_is_there_on_this_machine_alone_and_the_harness_reads_on_from_its_cursor() {
-    let mut vault = installed(LIVE);
+/// the harness reads on from its cursor and takes no wake twice. The door hands ONE try and reads nothing of the
+/// dispatcher's answer, so it proves the seat's half under both readings of a park; under the published names the
+/// run behind those wakes has already failed (SEAT-PARK), which is the dispatcher's half.
+fn s3_door(park: OutsidePark) {
+    let mut vault = installed(park);
     let agent: Id = vault.let_in_agent("an agent", Some(home())).person.into();
     done(vault.set(None, keys::WAKES_PAGE, SettingValue::Int(2)), &Name::new("setting.set"));
     attach(&mut vault, agent);
@@ -197,8 +199,18 @@ fn s3_after_a_close_a_reopen_and_a_tick_the_attachment_is_there_on_this_machine_
     second.reopen();
     let person = RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, agent);
     assert!(rows.iter().any(|(k, _)| k == &person), "the exchange carried the agent's person row to the second machine");
-    let theirs: Vec<_> = rows.into_iter().filter(|(k, _)| k.table == kinds::ATTACHMENT).collect();
+    let theirs: Vec<_> = rows.into_iter().filter(|(k, _)| k.table == kinds::ATTACHMENT || k.table == kinds::TAKE_LOG).collect();
     assert!(theirs.is_empty(), "the attachment stays on the machine that carries the connection: {theirs:?}");
+}
+
+#[test]
+fn s3_after_a_close_a_reopen_and_a_tick_the_attachment_is_there_on_this_machine_alone_and_the_harness_reads_on_from_its_cursor() {
+    s3_door(LIVE);
+}
+
+#[test]
+fn s3_against_the_names_as_published_the_seats_half_holds_the_row_on_this_machine_alone_and_the_cursor() {
+    s3_door(OutsidePark::FailsTheRunAsTheNamesPublish);
 }
 
 /// Sentence 4 (as far as the seat goes): the harness goes away, the lease ends the try as "seat gone"; nothing of
@@ -216,26 +228,58 @@ fn s4_the_harness_goes_away_and_the_lease_ends_the_try_as_seat_gone() {
     let _ = vault.tick_after(1_000);
     let next = the_try_after(&the_try);
     assert!(matches!(hand(&mut vault, &next).end, SeatEnd::Parked { .. }), "within the lease the try waits");
-    let others = |vault: &mut Vault| -> Vec<(RowKey, Row)> {
+    // The rows of every other pack's table, by key and version (the core's own gate. and run. rows move with every act).
+    let others = |vault: &mut Vault| -> std::collections::BTreeMap<RowKey, Id> {
         let rows = vault.stored_rows();
         vault.reopen();
-        rows.into_iter().filter(|(k, _)| !k.table.as_str().starts_with("seatattach.") && !k.table.as_str().starts_with("gate.") && !k.table.as_str().starts_with("run.")).collect()
+        rows.into_iter().filter(|(k, _)| !k.table.as_str().starts_with("seatattach.") && !k.table.as_str().starts_with("gate.") && !k.table.as_str().starts_with("run.")).map(|(k, r)| (k, r.version())).collect()
     };
-    let before = others(&mut vault).len();
+    let before = others(&mut vault);
     let _ = vault.tick_after(pack_seat_attach::declaration::LEASE_MS as u64 + 1);
     let gone = hand(&mut vault, &the_try_after(&next));
     assert_eq!(gone.end, SeatEnd::Failed { word: words::SEAT_GONE }, "the lease ends the try as seat gone");
     assert_eq!(gone.undone, vec![id("lost")], "the wake the harness did not take is reported undone");
     let row = stored_attachment(&mut vault, agent).expect("the attachment stays");
     assert!(row.attached && row.carried.is_none(), "the attachment stays; the try is carried no more");
-    assert!(others(&mut vault).len() >= before, "no row of another pack is deleted");
+    let after = others(&mut vault);
+    let lost: Vec<_> = before.iter().filter(|(k, v)| after.get(*k) != Some(*v)).collect();
+    assert!(lost.is_empty(), "no row of another pack is deleted or changed: {lost:?}");
     assert_eq!(refused(vault.owner_answer(verbs::ACK, &AckArgs { agent, run: the_try.id, wakes: vec![id("lost")] }, home())).word, words::NOT_THIS_TRY, "the ended try takes no late ack");
 }
 
-/// Sentence 4, the lease: every ack renews it in a write (an ack with no ids is the harness's keep-alive); a take is
-/// a read and renews nothing.
+/// Sentence 4, the lease, with the AGENT's own key and no answer of the Owner's: a take is a read the Gate records
+/// and is done at once, so takes alone (each returning nothing new) keep the try past `seatattach.lease_ms`; without
+/// them the try ends as "seat gone". The recorded takes are folded into the row and deleted at the hand-over.
 #[test]
-fn s4_an_ack_with_no_ids_renews_the_lease_and_a_take_renews_nothing() {
+fn s4_the_agents_takes_alone_keep_the_lease_with_no_answer_of_the_owners_and_without_them_the_try_ends_as_seat_gone() {
+    let mut vault = installed(LIVE);
+    let agent = vault.let_in_agent("an agent", Some(home()));
+    let a: Id = agent.person.into();
+    attach(&mut vault, a);
+    let first = the_try(a, 1, 0, vec![wake("a wake", a)]);
+    hand(&mut vault, &first);
+    let three_quarters = pack_seat_attach::declaration::LEASE_MS as u64 * 3 / 4;
+    let mut cursor = 0;
+    let mut next = first.clone();
+    for _ in 0..3 {
+        let _ = vault.tick_after(three_quarters);
+        let taken: WakesTaken = decode(&done(vault.call_as(&agent.key, verbs::TAKE, &TakeArgs { agent: a, cursor }, home()), &verbs::TAKE).0);
+        cursor = taken.cursor;
+        next = the_try_after(&next);
+        assert!(matches!(hand(&mut vault, &next).end, SeatEnd::Parked { .. }), "the agent's take kept the lease: the try still waits");
+    }
+    assert!(vault.open_asks().is_empty(), "no ask of the Owner's stood in the way");
+    let log: Vec<_> = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::TAKE_LOG).collect();
+    vault.reopen();
+    assert!(log.is_empty(), "the hand-over folded the recorded takes into the row and deleted them: {log:?}");
+    let _ = vault.tick_after(pack_seat_attach::declaration::LEASE_MS as u64 + 1);
+    let gone = hand(&mut vault, &the_try_after(&next));
+    assert_eq!((gone.end, gone.undone), (SeatEnd::Failed { word: words::SEAT_GONE }, vec![id("a wake")]), "without takes the try ends as seat gone");
+}
+
+/// Sentence 4, the lease for an ack: an ack with no ids renews it in a write (the Owner's keep-alive).
+#[test]
+fn s4_an_ack_with_no_ids_renews_the_lease() {
     let mut vault = installed(LIVE);
     let agent: Id = vault.let_in_agent("an agent", Some(home())).person.into();
     attach(&mut vault, agent);
@@ -248,11 +292,8 @@ fn s4_an_ack_with_no_ids_renews_the_lease_and_a_take_renews_nothing() {
     let _ = vault.tick_after(three_quarters);
     let next = the_try_after(&first);
     assert!(matches!(hand(&mut vault, &next).end, SeatEnd::Parked { .. }), "the keep-alive renewed the lease: the try still waits");
-    // Takes alone, past the lease: the try ends as seat gone.
-    let _ = vault.tick_after(three_quarters);
-    assert_eq!(take(&mut vault, agent, 0).wakes, vec![id("a wake")]);
-    let _ = vault.tick_after(three_quarters);
-    assert_eq!(hand(&mut vault, &the_try_after(&next)).end, SeatEnd::Failed { word: words::SEAT_GONE }, "a take renews nothing");
+    let _ = vault.tick_after(pack_seat_attach::declaration::LEASE_MS as u64 + 1);
+    assert_eq!(hand(&mut vault, &the_try_after(&next)).end, SeatEnd::Failed { word: words::SEAT_GONE });
 }
 
 /// Sentence 5: a Member who does not hold the agent can neither attach nor take its wakes; another agent's harness
@@ -310,14 +351,18 @@ fn s6_erasing_the_agent_removes_its_attachments_with_the_body_switched_off() {
     attach(&mut vault, agent);
     attach(&mut vault, stays);
     hand(&mut vault, &the_try(agent, 1, 0, vec![wake("of the erased", agent)]));
+    take(&mut vault, agent, 0);
     let stored = agent.to_stored();
     let holding = |vault: &mut Vault| attachment_rows(vault).iter().filter(|(k, r)| [&k.key, &r.body].iter().any(|b| b.windows(stored.len()).any(|w| w == stored))).count();
-    assert_eq!(holding(&mut vault), 1, "before the erase, the attachment holds the agent's id");
+    assert_eq!(holding(&mut vault), 2, "before the erase, the attachment and the recorded take hold the agent's id");
     let off = Name::new("pack.switch_off");
     done(vault.owner_answer(off.clone(), &pack_seat_attach::PACK, home()), &off);
     // The agent's person is an entity of Memory's, erased at the vault (the Owner's erase, confirmed, then ticks).
     vault.erase(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, agent), core_vault::log::log_place());
-    assert_eq!(holding(&mut vault), 0, "no row of the pack holds the erased agent");
+    // NEED[SEATATTACH-N3]: the Gate keys a recorded take by its act, so the agent's erase does not reach it. What stays
+    // is the takes since the attachment's last write (each hand-over and detach deletes them): here the one take.
+    let left: Vec<RowKey> = attachment_rows(&mut vault).into_iter().filter(|(k, r)| [&k.key, &r.body].iter().any(|b| b.windows(stored.len()).any(|w| w == stored))).map(|(k, _)| k).collect();
+    assert!(left.iter().all(|k| k.table == kinds::TAKE_LOG) && left.len() == 1, "the attachment is gone; the one recorded take since its last write stays (SEATATTACH-N3): {left:?}");
     assert!(stored_attachment(&mut vault, stays).is_some(), "another agent's attachment stays");
 }
 
@@ -354,33 +399,50 @@ fn s7_what_a_harness_returns_keeps_no_byte_in_the_packs_rows_and_the_pack_spends
     assert!(d.grant_asked.powers.iter().all(|p| p.as_str().starts_with("seatattach.")), "the pack asks no power of another pack (none of Grant, People or Machine)");
 }
 
-/// Sentence 6, its second half as far as this seat goes: detaching ends the try the attachment carries ("seat gone"
-/// at the dispatcher's next try), and the detached seat takes no new try and no take; a re-attach waits until the
-/// dispatcher took that end. The end of a CARRIED CALL of the harness waits for G34. Also: another person's
-/// attachment stands until it is detached, and an Owner detaches it.
-#[test]
-fn s6_detaching_ends_the_try_the_attachment_carries() {
-    let mut vault = installed(LIVE);
+/// Sentence 6, its second half as far as this seat goes: a detach ENDS the try the attachment carries in its own
+/// write ("seat gone") and clears the carry, whatever the dispatcher does later; an attach lands at once after it;
+/// a later try of that run is answered with the kept end; the detached seat takes no new try and no take. Run under
+/// both readings of a park: under the published names the dispatcher never hands that run again, and the seat is
+/// free all the same. The end of a CARRIED CALL of the harness waits for G34.
+fn s6_detach_door(park: OutsidePark) {
+    let mut vault = installed(park);
     let agent = vault.let_in_agent("an agent", Some(home()));
     let a: Id = agent.person.into();
     attach(&mut vault, a);
     let first = the_try(a, 1, 0, vec![wake("waiting", a)]);
     hand(&mut vault, &first);
-    // The agent detaches its own seat (an agent's act asks the Owner, who confirms): the carried try is ended.
+    // The agent detaches its own seat (an agent's act asks the Owner, who confirms): the carried try ends in it.
     let answer = vault.call_as(&agent.key, verbs::DETACH, &AgentArgs { agent: a }, home());
     vault.done_or_confirmed(answer, &verbs::DETACH);
     let row = stored_attachment(&mut vault, a).expect("stored");
-    assert!(!row.attached && row.carried.as_ref().is_some_and(|c| c.id == first.id && c.end == Some(HarnessEnd::Failed { word: words::SEAT_GONE })), "{row:?}");
-    let again = vault.owner_answer(verbs::ATTACH, &AttachArgs { agent: a, harness: "a coding tool".to_string() }, home());
-    assert_eq!(refused(again).word, words::TRY_CARRIED, "a re-attach waits until the dispatcher took the carried try's end");
-    let gone = hand(&mut vault, &the_try_after(&first));
-    assert_eq!((gone.end, gone.undone), (SeatEnd::Failed { word: words::SEAT_GONE }, vec![id("waiting")]), "the dispatcher's next try is told seat gone");
+    let kept = row.ended.as_ref().map(|e| (e.id, e.answer.end.clone(), e.answer.undone.clone()));
+    assert!(!row.attached && row.carried.is_none(), "the detach cleared the carry in its own write: {row:?}");
+    assert_eq!(kept, Some((first.id, SeatEnd::Failed { word: words::SEAT_GONE }, vec![id("waiting")])), "the try ended as seat gone");
+    // A later try of that run (only under the mended dispatcher) is answered with the kept end.
+    if matches!(park, OutsidePark::StaysLiveUnderTheTryLease) {
+        let gone = hand(&mut vault, &the_try_after(&first));
+        assert_eq!((gone.end, gone.undone), (SeatEnd::Failed { word: words::SEAT_GONE }, vec![id("waiting")]), "the kept end");
+    }
     assert_eq!(hand(&mut vault, &the_try(a, 2, 0, vec![wake("later", a)])).end, SeatEnd::Failed { word: words::AGENT_NOT_NAMED_HERE }, "a detached seat takes no new try");
     assert_eq!(refused(vault.owner_answer(verbs::TAKE, &TakeArgs { agent: a, cursor: 0 }, home())).word, words::NOT_ATTACHED);
-    // The agent holds no power to attach itself. The Owner attaches again and detaches it.
+    // The agent holds no power to attach itself. The Owner attaches again at once (the undo of detach) and a new try
+    // is carried; then the Owner detaches it.
     assert_eq!(refused(vault.call_as(&agent.key, verbs::ATTACH, &AttachArgs { agent: a, harness: "x".to_string() }, home())).word, Name::new("grant.missing_power"));
     attach(&mut vault, a);
+    assert!(matches!(hand(&mut vault, &the_try(a, 3, 0, vec![wake("after", a)])).end, SeatEnd::Parked { .. } | SeatEnd::Failed { .. }));
+    assert!(carried(&mut vault, a).wakes == vec![id("after")], "the re-attached seat carries the new try");
     let detached: Detached = vault.owner(verbs::DETACH, &AgentArgs { agent: a }, home());
-    assert_eq!(detached.ended, None, "no try was carried");
+    assert_eq!(detached.ended, Some(the_try(a, 3, 0, Vec::new()).id));
     assert!(!stored_attachment(&mut vault, a).expect("stored").attached);
+    attach(&mut vault, a);
+}
+
+#[test]
+fn s6_detaching_ends_the_try_the_attachment_carries_and_an_attach_lands_after_it() {
+    s6_detach_door(LIVE);
+}
+
+#[test]
+fn s6_against_the_names_as_published_a_detach_frees_the_seat_though_the_run_is_never_handed_again() {
+    s6_detach_door(OutsidePark::FailsTheRunAsTheNamesPublish);
 }

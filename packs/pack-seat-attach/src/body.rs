@@ -2,15 +2,13 @@
 //! it binds take, ack and result to the attachment (the agent itself, or its attacher while an Owner, as detach
 //! checks) and the port's entries to the attachment of the try's agent on this machine.
 
-use crate::forms::{
-    AckArgs, Acked, AgentArgs, AttachArgs, Attached, AttachmentRow, CarriedTry, Detached, HarnessEnd, ResultArgs, ResultTaken, SeatDescribed, SeatNote,
-    SeatNoted, SeatRun, StreamMark, TakeArgs, WakesTaken,
-};
+use crate::forms::{AckArgs, AgentArgs, AttachArgs, Attached, AttachmentRow, Detached, ResultArgs, ResultTaken, SeatDescribed, SeatNote, SeatNoted, SeatRun, TakeArgs, WakesTaken};
 use crate::{declaration, keys, kinds, lease, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, ReadLogged, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -58,6 +56,27 @@ fn put(read: Option<&Row>, row: &AttachmentRow) -> Result<Batch, Refusal> {
     Ok(Batch::new().expect(key, read.map_or(Expected::Absent, |r| Expected::Version(r.version()))).put(draft))
 }
 
+/// The recorded takes of `a` (rows the Gate left in `seatattach.take_log`, keyed by the act): their keys, to delete
+/// with the next write of the attachment (the log holds the takes of the carried try alone), and the newest moment.
+/// A take is recorded only when answered, so only for the agent or its attacher while an Owner (`bound`); one
+/// before this attachment's own `at` belongs to an earlier one.
+fn recorded_takes(view: &dyn View, a: &AttachmentRow) -> (Vec<RowKey>, Option<Moment>) {
+    let mut keys = Vec::new();
+    let mut newest: Option<Moment> = None;
+    for (key, row) in view.scan(&kinds::TAKE_LOG, &[]) {
+        let Some(logged) = ReadLogged::read(&row).filter(|l| l.verb == verbs::TAKE) else { continue };
+        if postcard::from_bytes::<TakeArgs>(&logged.asked).is_ok_and(|t| t.agent == a.agent) {
+            keys.push(RowKey::new(kinds::TAKE_LOG, key));
+            newest = newest.max(Some(logged.at).filter(|at| *at >= a.at));
+        }
+    }
+    (keys, newest)
+}
+
+fn and_deleted(batch: Batch, keys: Vec<RowKey>) -> Batch {
+    keys.into_iter().fold(batch, Batch::delete)
+}
+
 impl SeatAttach {
     fn int(&self, cx: &ActContext, key: &Name) -> i64 {
         let decl = self.declaration.keys.iter().find(|k| &k.name == key);
@@ -78,8 +97,7 @@ impl SeatAttach {
     }
 
     /// The agent must be a person the act's view gives at its place (whether that person is an agent and not a human
-    /// is People's form, which no pack reads: SEATATTACH-N2). A carried try stays with its attachment until the
-    /// dispatcher's next try takes its end: a re-attach waits for it.
+    /// is People's form, which no pack reads: SEATATTACH-N2). The rest is `lease::attach`.
     fn attach(&self, cx: &ActContext, view: &dyn View, args: AttachArgs) -> Result<Answer, Refusal> {
         let by = cx.actor.person_id().ok_or_else(not_attached)?;
         // NEED[SEATATTACH-N2]: "an agent, not a human" waits for a read of People's person kind.
@@ -87,22 +105,13 @@ impl SeatAttach {
             return Err(Refusal::new(words::NO_SUCH_AGENT, "no person of that id is shown at this place"));
         }
         let read = attachment(view, &args.agent)?;
-        let row = match &read {
-            Some((_, a)) if a.attached && a.by != by => {
-                return Err(Refusal::new(words::ATTACHED_BY_ANOTHER, "another person's attachment of that agent stands here: it detaches first"));
-            }
-            Some((_, a)) if a.carried.is_some() => {
-                return Err(Refusal::new(words::TRY_CARRIED, "the attachment still carries a try: the dispatcher's next try takes its end first"));
-            }
-            Some((_, a)) => AttachmentRow { by, harness: args.harness, place: cx.place.clone(), attached: true, at: cx.at, ..a.clone() },
-            None => AttachmentRow { agent: args.agent, by, harness: args.harness, place: cx.place.clone(), attached: true, at: cx.at, handed: 0, carried: None, ended: None },
-        };
+        let row = lease::attach(read.as_ref().map(|(_, a)| a), args.agent, by, args.harness, cx.place.clone(), cx.at)?;
         let batch = put(read.as_ref().map(|(r, _)| r), &row)?;
         Ok(Answer { output: encode(&Attached { agent: args.agent, at: cx.at }), batch, ..Answer::default() }.ending_in(words::ATTACHED))
     }
 
-    /// The attacher, the agent, or an Owner detaches. A carried try with no end yet ends as "seat gone": the
-    /// dispatcher's next try is answered so.
+    /// The attacher, the agent, or an Owner detaches. A carried try ends in this write (`lease::detach`), and the
+    /// attachment's recorded takes are deleted with it.
     fn detach(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AgentArgs) -> Result<Answer, Refusal> {
         let caller = cx.actor.person_id();
         let Some((read, mut a)) = attachment(view, &args.agent)?.filter(|(row, a)| a.attached && row.place.is_inside(&cx.place)) else {
@@ -111,17 +120,14 @@ impl SeatAttach {
         if caller != Some(a.by) && caller != Some(a.agent) && !cx.actor_is_owner(&core.owners()?) {
             return Err(not_attached());
         }
-        a.attached = false;
-        let mut ended = None;
-        if let Some(c) = a.carried.as_mut().filter(|c| c.end.is_none()) {
-            c.end = Some(HarnessEnd::Failed { word: words::SEAT_GONE });
-            ended = Some(c.id);
-        }
-        let batch = put(Some(&read), &a)?;
+        let ended = lease::detach(&mut a);
+        let (takes, _) = recorded_takes(view, &a);
+        let batch = and_deleted(put(Some(&read), &a)?, takes);
         Ok(Answer { output: encode(&Detached { agent: args.agent, ended }), batch, ..Answer::default() }.ending_in(words::DETACHED))
     }
 
-    /// A read: it renews no lease.
+    /// A read that is RECORDED (`seatattach.take_log`): the Gate's row of it renews the lease at the next hand-over,
+    /// so a take that returns nothing is the harness's keep-alive. The body writes nothing.
     fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TakeArgs) -> Result<Answer, Refusal> {
         let (_, a) = self.bound(cx, view, core, &args.agent)?;
         let taken = match a.carried.as_ref().filter(|c| c.end.is_none()) {
@@ -134,36 +140,20 @@ impl SeatAttach {
         Ok(Answer { output: encode(&taken), ..Answer::default() })
     }
 
-    fn carried_try<'a>(a: &'a mut AttachmentRow, run: &Id) -> Result<&'a mut CarriedTry, Refusal> {
-        a.carried.as_mut().filter(|c| &c.id == run).ok_or_else(|| Refusal::new(words::NOT_THIS_TRY, "the attachment carries no such try"))
-    }
-
-    /// Every ack renews the lease in a write, a repeat and an ack with no ids (the keep-alive) included; the marks
-    /// change only for wakes of the try not marked before.
+    /// `lease::ack`: before the result every ack renews the lease (no ids: a keep-alive); after it, nothing changes.
     fn ack(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AckArgs) -> Result<Answer, Refusal> {
         let (read, mut a) = self.bound(cx, view, core, &args.agent)?;
-        let c = Self::carried_try(&mut a, &args.run)?;
-        let marked = lease::mark(&mut c.taken, &c.wakes, &args.wakes);
-        let out = Acked { run: args.run, marked, taken: c.taken.len() as u32 };
-        c.last_call = cx.at;
-        let batch = put(Some(&read), &a)?;
+        let (out, changed) = lease::ack(&mut a, &args.run, &args.wakes, cx.at)?;
+        let batch = if changed { put(Some(&read), &a)? } else { Batch::new() };
         Ok(Answer { output: encode(&out), batch, ..Answer::default() }.ending_in(words::TAKEN))
     }
 
-    /// The first result ends the try in a write (the lease runs no more); a repeat changes nothing.
+    /// `lease::result`: the first result ends the try in a write; a repeat changes nothing.
     fn result(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ResultArgs) -> Result<Answer, Refusal> {
         let (read, mut a) = self.bound(cx, view, core, &args.agent)?;
-        let c = Self::carried_try(&mut a, &args.run)?;
-        if c.end.is_some() {
-            return Ok(Answer { output: encode(&ResultTaken { run: args.run, first: false }), ..Answer::default() }.ending_in(words::ENDED));
-        }
-        c.end = Some(args.end);
-        // A stream keeps its mark and no byte: the dispatcher keeps none until `dispatch.exhaust`, and a row of the
-        // pack's own table holds no word of content (DISP-N2 for one that used a secret).
-        c.streams = args.streams.iter().map(|s| StreamMark { used_a_secret: s.used_a_secret }).collect();
-        c.last_call = cx.at;
-        let batch = put(Some(&read), &a)?;
-        Ok(Answer { output: encode(&ResultTaken { run: args.run, first: true }), batch, ..Answer::default() }.ending_in(words::ENDED))
+        let first = lease::result(&mut a, &args.run, args.end, &args.streams, cx.at)?;
+        let batch = if first { put(Some(&read), &a)? } else { Batch::new() };
+        Ok(Answer { output: encode(&ResultTaken { run: args.run, first }), batch, ..Answer::default() }.ending_in(words::ENDED))
     }
 
     /// The entry of `dispatch.seat.run` (`lease::hand_over`); the try's place must lie inside the attachment's.
@@ -171,8 +161,10 @@ impl SeatAttach {
         let Some((read, mut a)) = attachment(view, &request.agent)?.filter(|(row, _)| cx.place.is_inside(&row.place)) else {
             return Err(Refusal::new(words::AGENT_NOT_NAMED_HERE, "no harness is attached for that agent on this machine"));
         };
-        let (answer, changed) = lease::hand_over(&mut a, request, cx.at, self.int(cx, &keys::LEASE_MS))?;
-        let batch = if changed { put(Some(&read), &a)? } else { Batch::new() };
+        let (takes, last_take) = recorded_takes(view, &a);
+        let (answer, changed) = lease::hand_over(&mut a, request, cx.at, lease::lease_of(self.int(cx, &keys::LEASE_MS)), last_take)?;
+        // A write folds the recorded takes into the row (`last_call`) and deletes them: the log stays one try long.
+        let batch = if changed { and_deleted(put(Some(&read), &a)?, takes) } else { Batch::new() };
         let ended = !matches!(answer.end, crate::forms::SeatEnd::Parked { .. });
         let answer = Answer { output: encode(&answer), batch, ..Answer::default() };
         Ok(if ended { answer.ending_in(words::ENDED) } else { answer })

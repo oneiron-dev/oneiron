@@ -69,7 +69,8 @@ pub struct TakeArgs {
 /// The carried try (its run id), the ids of its wakes from the cursor on (at most `seatattach.wakes.page`), oldest
 /// first, and the cursor to read on from. No try carried, or none past the cursor: no wakes, the cursor unchanged.
 /// A wake's cause and class are read with `dispatch.inbox`, under its own rules of who reads: the seat keeps ids.
-/// A take is a READ: it renews no lease.
+/// A take is a read the Gate RECORDS: it renews the lease at the next hand-over; one that returns nothing is the
+/// harness's keep-alive.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakesTaken {
     pub run: Option<Id>,
@@ -77,8 +78,8 @@ pub struct WakesTaken {
     pub cursor: u64,
 }
 
-/// `seatattach.wakes.ack`: the try (its run id) and the wakes the harness took. Every ack is a write that renews
-/// the lease (`last_call`), a repeat included; an ack with no ids is the harness's keep-alive.
+/// `seatattach.wakes.ack`: the try (its run id) and the wakes the harness took. Before the try's result every ack
+/// is a write that renews the lease (`last_call`), a repeat included; after the result an ack changes nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AckArgs {
     pub agent: Id,
@@ -139,8 +140,8 @@ pub struct AttachmentRow {
 }
 
 /// The try the attachment carries: the dispatcher's request (its wakes by id alone: no cause, no waker), the wakes
-/// marked taken, the harness's end and its streams' marks. `last_call`: the harness's last ack or result, or the
-/// hand-over of the try; the lease runs from it (a take renews nothing).
+/// marked taken, the harness's end and its streams' marks. `last_call`: the newest of the harness's last recorded
+/// take (folded in at a hand-over), ack or result, or the hand-over of the try; the lease runs from it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarriedTry {
     pub run: RunRef,
@@ -159,7 +160,8 @@ pub struct StreamMark {
     pub used_a_secret: bool,
 }
 
-/// The try (run id and its `landed` mark) this seat answered with an end, and that answer (ids and marks alone).
+/// The try this seat answered with an end, and that answer (ids and marks alone): every hand-over of run `id` with
+/// `landed` or more is answered so (a detach keeps its end from 0: every later try of that run).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndedTry {
     pub id: Id,
