@@ -86,6 +86,9 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 - The ingest parses EVERY Rust and CommonJS file of the tree again when one of them changed (correct, not narrow),
   and hands Memory's edge move the growing batch once per edge: not measured on a large tree. A symbol's id hangs on
   its path (a renamed file gets new ids until the id can hang on the file's document), its place is lines, not a cursor.
+- The ingest runs on the HOME machine (the form of a job that hears), not on every machine as the brief words it:
+  symbols and edges are Memory's rows and go where Memory's rows go. `CHOICE[CODEH-4]`'s second half (edges made
+  again on each machine) is not built.
 - A repository's row keeps how it was registered: after a capture it still says `pointer`. `Captured.left_outside`
   and `code.read` say what the vault holds.
 - An advance computes ONE link again (the commit's tree hash and its fold from its parent's stored fold);
