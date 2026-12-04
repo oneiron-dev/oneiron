@@ -134,7 +134,8 @@ fn a_long_insert_is_written_as_a_chain_and_reads_whole() {
     assert_eq!(read(&v, doc, None).text, format!("a{long}b"));
 }
 
-/// MED of the second reading: `has_ops` asks for an operation, not for a row at an operation's key length.
+/// MED of the second reading: the old door asks for an operation (`Loaded::of_if_ops`), not for a row at an
+/// operation's key length.
 #[test]
 fn a_row_that_is_no_operation_leaves_the_old_door_writing_its_own_form() {
     let mut v = Vault::new();

@@ -345,8 +345,8 @@ fn next_edit_key(view: &dyn View, entity: EntityId, writer: Id) -> RowKey {
 /// ONE writable head (need G37): once the entity holds a text operation, the splice is written as operations at the
 /// head ([`crate::text_ops::ops_for_splice`]), never as an edit beside them.
 fn with_edit(batch: Batch, view: &dyn View, cx: &WriteContext, place: Place, edit: &DocumentEdit, lineage: &Lineage) -> Result<Batch, Refusal> {
-    if crate::text_ops::has_ops(view, edit.entity) {
-        let made = crate::text_ops::ops_for_splice(view, edit, cx)?;
+    if let Some(doc) = crate::text_ops::Loaded::of_if_ops(view, edit.entity) {
+        let made = doc.ops_for_splice(view, edit, cx)?;
         return Ok(with_ops(batch, edit.entity, place, &made, lineage));
     }
     let key = next_edit_key(view, edit.entity, cx.writer.id);
@@ -379,15 +379,16 @@ fn document_entity(view: &dyn View, kind: &KindDecl, entity: EntityId) -> Result
 
 /// Text operations written, with the entity's index entry made from the head as it will read.
 #[allow(clippy::too_many_arguments)]
-fn write_ops(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, row: &Row, body: &EntityBody, made: &[(OpId, OpRow)], lineage: &Lineage) -> Result<(Version, Batch), Refusal> {
+fn write_ops(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, (row, body, loaded): (&Row, &EntityBody, &crate::text_ops::Loaded), made: &[(OpId, OpRow)], lineage: &Lineage) -> Result<(Version, Batch), Refusal> {
     let entity = document.entity;
-    let version = crate::text_ops::version_after(view, document, made).ok_or_else(no_such_row)?;
+    let version = loaded.version_after(view, document, made).ok_or_else(no_such_row)?;
     let batch = with_ops(Batch::new(), entity, row.place, made, lineage);
     let ekey = entity_key(entity);
     let mut ix = Upkeep::new(view);
     let own = lineage_carried(view, &ekey);
+    let head_text = loaded.head_text_with(view, entity, made);
     let mut doc = IndexDoc::new(ekey.clone(), row.place, row.stamp.when, body.level);
-    doc.text = Some(crate::indexing::entity_words(body, crate::text_ops::head_text_with(view, entity, made)));
+    doc.text = Some(crate::indexing::entity_words(body, head_text));
     doc.sources = entity_sources(view, entity, body.level, &own, Some(PendingEdit { place: row.place, at: cx.at, lineage }));
     index_into(&mut ix, kind, &doc);
     Ok((version, batch.and(ix.finish())))
@@ -399,29 +400,32 @@ fn write_ops(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: Docu
 pub fn edit_text(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: Source, written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
     source_fits_writer(cx.writer.class, source)?;
     let (row, body) = document_entity(view, kind, document.entity)?;
-    crate::text_ops::read_at(view, document, None).ok_or_else(no_such_row)?;
-    let folded = crate::text_ops::folded_at(view, document, at)?;
+    let doc = crate::text_ops::Loaded::of(view, document.entity);
+    doc.line_now(view, document).ok_or_else(no_such_row)?;
+    let folded = doc.folded_at(view, document, at)?;
     let made = crate::text_ops::ops_for(document, at, &folded, &changes, cx, source)?;
     let lineage = lineage_for(view, written_from)?;
-    write_ops(view, kind, cx, document, &row, &body, &made, &lineage)
+    write_ops(view, kind, cx, document, (&row, &body, &doc), &made, &lineage)
 }
 
 /// Need G37: opens a fork of `document`'s entity at `at` (see `MemoryCalls::fork_at`).
 pub fn fork_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version) -> Result<(DocumentId, Batch), Refusal> {
     let (row, body) = document_entity(view, kind, document.entity)?;
-    crate::text_ops::read_at(view, document, None).ok_or_else(no_such_row)?;
-    crate::text_ops::folded_at(view, document, at)?;
+    let doc = crate::text_ops::Loaded::of(view, document.entity);
+    doc.line_now(view, document).ok_or_else(no_such_row)?;
+    doc.folded_at(view, document, at)?;
     let (fork, id, op) = crate::text_ops::fork_op(document, at, cx);
-    let (_, batch) = write_ops(view, kind, cx, fork, &row, &body, &[(id, op)], &Lineage::default())?;
+    let (_, batch) = write_ops(view, kind, cx, fork, (&row, &body, &doc), &[(id, op)], &Lineage::default())?;
     Ok((fork, batch))
 }
 
 /// Need G37: brings `at` of the line `from` into the line `into` of the same entity (see `MemoryCalls::import`).
 pub fn import_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, Batch), Refusal> {
     let (row, body) = document_entity(view, kind, into.entity)?;
-    crate::text_ops::folded_at(view, from, at)?;
-    let made = [crate::text_ops::import_op(view, into, from, at, cx)?];
-    write_ops(view, kind, cx, into, &row, &body, &made, &Lineage::default())
+    let doc = crate::text_ops::Loaded::of(view, into.entity);
+    doc.folded_at(view, from, at)?;
+    let made = [doc.import_op(view, into, from, at, cx)?];
+    write_ops(view, kind, cx, into, (&row, &body, &doc), &made, &Lineage::default())
 }
 
 /// One edit of an entity's text document.
