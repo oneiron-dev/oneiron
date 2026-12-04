@@ -821,6 +821,10 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
     let Some(receipt) = commit::read_receipt(&read.snapshot, &kept.receipt) else {
         return unstored(Refusal::new(words::KEPT_RECEIPT_MISSING, "the first answer's receipt is not on this machine")).into();
     };
+    // Card T26: the image a hand-over sealed is kept in a row of its call; a repeat from the host hands it again.
+    if let Some(image) = hands::sealed_image(&read.snapshot, kept.call).filter(|_| !matches!(f.origin, Origin::Nested { .. })) {
+        return CallAnswer::Done { output: image, receipt }.into();
+    }
     match kept.end {
         ReceiptEnd::Held => CallAnswer::Held { held: judge::held_of(kept.call), receipt }.into(),
         // CHOICE[C74]: a verb whose answer is not kept gives an empty output on a repeat; so does a
@@ -1399,8 +1403,9 @@ pub(crate) struct BodyOut {
     /// core verb made (a secret's use).
     outside: Vec<crate::effect::OutsideRequest>,
     /// The expectations that bind a pack's port calls to the catalogue rows they were admitted on
-    /// (`nested::GateCalls::finish`); joined to the act's commit apart from the body's batch, so
-    /// the check of a pack's side rows does not read them as the pack's own.
+    /// (`nested::GateCalls::finish`), and a row of the Gate's own that a core step keeps (the sealed image of a
+    /// hand-over); joined to the act's commit apart from the body's batch, so the check of a body's rows does not
+    /// read them as the body's own.
     bound: Batch,
     shown: Vec<core_scope::audience::Shown>,
     /// What the view proved of the rows it served and of every source of their words (SC26): the

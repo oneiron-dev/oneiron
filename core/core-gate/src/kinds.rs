@@ -34,6 +34,11 @@ pub const TABLE_HEARD: Name = Name::new("gate.heard");
 pub const KIND_HEARD: Name = Name::new("gate.heard");
 pub const TABLE_MEASUREMENT: Name = Name::new("gate.measurement");
 pub const KIND_MEASUREMENT: Name = Name::new("gate.measurement");
+/// The image a hand-over of the home sealed for the next home (card T26), keyed by the call that made it, written in
+/// the hand-over's own commit: a repeat of that call hands it again when the answer was lost or the offer's own
+/// commit failed. Sealed to the next home's key; this machine cannot open it.
+pub const TABLE_SEALED_IMAGE: Name = Name::new("gate.sealed_image");
+pub const KIND_SEALED_IMAGE: Name = Name::new("gate.sealed_image");
 /// Keys of calls already made: call id -> the digest of the request and the kept answer (GA-3).
 pub const TABLE_CALL: Name = Name::new("gate.call");
 pub const KIND_CALL: Name = Name::new("gate.call");
@@ -84,6 +89,8 @@ pub fn kinds() -> Vec<KindDecl> {
             .stays_on_one_machine("a measurement stays on the machine that measured"),
         KindDecl::new(KIND_CALL, TABLE_CALL, Shape::Table)
             .stays_on_one_machine("the answer kept for a repeat is this machine's (GA-3)"),
+        KindDecl::new(KIND_SEALED_IMAGE, TABLE_SEALED_IMAGE, Shape::Table)
+            .stays_on_one_machine("the sealed image is handed to this machine's host alone, which takes it to the next home (card T26)"),
         KindDecl::new(KIND_INTENT, TABLE_INTENT, Shape::Table),
         KindDecl::new(KIND_HEARD, TABLE_HEARD, Shape::Table),
         KindDecl::new(KIND_READ_LEFT, TABLE_READ_LEFT, Shape::Table)

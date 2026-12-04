@@ -231,6 +231,16 @@ fn not_built(route: &HandRoute, why: &str) -> Refusal {
 
 /// A routed step's answer with what its view served: the rows shown and, for the audience's bind, what the view PROVED
 /// of their sources (SC26: a served row or a source that cannot be found is shown to nobody), as a body's answer has.
+/// The row that keeps the image the hand-over of the call `call` sealed (card T26).
+pub(crate) fn sealed_image_key(call: crate::CallId) -> RowKey {
+    RowKey::by_id(crate::kinds::TABLE_SEALED_IMAGE, call.0)
+}
+
+/// The image the hand-over of the call `call` sealed, as kept here; `None` for any other call.
+pub(crate) fn sealed_image(view: &dyn View, call: crate::CallId) -> Option<Vec<u8>> {
+    view.get(&sealed_image_key(call))?.read::<Vec<u8>>()
+}
+
 fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
     BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None }
 }
@@ -465,7 +475,11 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             let key = replica::machine_key_here(&gate.keystore, &read.folded.machine, me)?;
             let public = gate.keystore.public(&key).ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "this machine's own key is not in the keystore here"))?;
             let acts = super::sign::sign_drafts_with(gate, read, &ProvedActor::Machine(me), (key, public), &answer.acts, times)?;
+            // The image is kept in a row of this call, in the act's own commit: if the offer's commit fails or the host
+            // loses the answer, a repeat of the call hands it again (`call::repeat`).
+            let kept = core_rows::store::Draft::of(sealed_image_key(f.call), crate::kinds::KIND_SEALED_IMAGE, f.place.clone(), &handed.image.to_bytes());
             let mut out = plain(answer.output, answer.batch, &view);
+            out.bound = Batch::new().put(kept);
             out.acts = acts;
             out.after = After::OfferLeaves(Box::new(handed));
             Ok(out)
