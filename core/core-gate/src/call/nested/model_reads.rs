@@ -19,22 +19,22 @@ pub(super) fn made_with_of_receipt(store: &dyn View, basis: Id) -> Option<MadeWi
     store.get(&crate::commit::receipt_key(&ReceiptId(basis)))?.read_in_form::<Receipt>().ok()?.made_with
 }
 
-/// Whether the act may read the models of `person`'s acts: the person themself or an Owner as the proved actor,
-/// with no body calling (`by_hand`), or the calling `pack` under a standing yes of the person's over their own data
-/// that names [`READ_MODELS_OF_ACTS`] for the whole vault (Grant's own judgement, `core_grant::judge_own_data`),
-/// and then only in an act of the person's own or of the pack's own work: a pack the person said yes to does not
-/// read them inside another person's act, whose answer would tell that person. No Owner, role or Grant given by
-/// anyone else lets a pack through.
-pub(super) fn may_read_models_of(folded: &crate::folded::Folded, actor: &Holder, by_hand: bool, owners: &[Id], pack: &Name, person: Id, place: Place) -> Result<(), Refusal> {
-    let own = by_hand && actor.person_id().is_some_and(|actor| actor == person || owners.contains(&actor));
+/// Whether the act may read the models of `person`'s acts. Every pack the answer reaches is judged, whoever's hand
+/// started the act: the `pack` whose body asks and, when another body called this act, the `calling` pack it
+/// answers to. Each must hold a standing yes of `person`'s over their own data that names [`READ_MODELS_OF_ACTS`]
+/// for the whole vault (Grant's own judgement, `core_grant::judge_own_data`, which refuses first a person who is not
+/// in the vault), and the act must be `person`'s own or the asking pack's own work: a pack the person said yes to
+/// does not read them inside another person's act, whose answer would tell that person. No Owner, role or Grant
+/// given by anyone else lets a pack through, and neither does the person's own hand without that yes.
+pub(super) fn may_read_models_of(folded: &crate::folded::Folded, actor: &Holder, pack: &Name, calling: Option<&Name>, person: Id, place: Place) -> Result<(), Refusal> {
     let holder = core_decls::grant::pack_holder(pack);
     let theirs_or_the_packs = actor.person_id() == Some(person) || *actor == holder;
     let chain = core_scope::ParentChain::alone(place);
-    let yes = || core_grant::judge_own_data(&holder, &READ_MODELS_OF_ACTS, core_people::PersonId(person), &Reach::Vault, &folded.grant, &folded.people, &chain);
-    if own || (theirs_or_the_packs && matches!(yes(), core_grant::Verdict::Yes(_))) {
+    let yes = |pack: &Name| matches!(core_grant::judge_own_data(&core_decls::grant::pack_holder(pack), &READ_MODELS_OF_ACTS, core_people::PersonId(person), &Reach::Vault, &folded.grant, &folded.people, &chain), core_grant::Verdict::Yes(_));
+    if theirs_or_the_packs && std::iter::once(pack).chain(calling).all(yes) {
         return Ok(());
     }
-    let why = format!("the models of a person's acts are that person's own data: read by them, an Owner, or a pack they gave {READ_MODELS_OF_ACTS}");
+    let why = format!("the models of a person's acts are that person's own data: read only by a pack they gave {READ_MODELS_OF_ACTS}, in their own act or the pack's own work");
     Err(Refusal::new(core_pack_api::words::PERSONS_MODELS_NOT_SHOWN, why))
 }
 

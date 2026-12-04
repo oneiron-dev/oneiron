@@ -848,13 +848,13 @@ impl CoreCalls for GateCalls<'_> {
         model_reads::made_with_of_receipt(&gate.store.snapshot(), shown.stamp.basis)
     }
 
-    // Need PERSONA-N5-RECEIPT-READ: judged on the act's proved actor and the folded state the Gate holds, never on the input.
+    // Need PERSONA-N5-RECEIPT-READ: judged on the act's proved actor, the packs the Gate proved and the folded state it holds, never on the input.
     fn models_of_persons_acts(&self, person: core_base::fingerprint::Id, after: Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>) -> Result<Vec<core_pack_api::ModelOfAct>, Refusal> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return Err(refusal);
         }
         let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
-        model_reads::may_read_models_of(&gate.folded, &self.header.act.actor, !self.called_by_a_body(), &(self.header.owners)(), &self.pack, person, self.place)?;
+        model_reads::may_read_models_of(&gate.folded, &self.header.act.actor, &self.pack, self.calling.as_ref(), person, self.place)?;
         Ok(model_reads::models_of_acts(&gate.store.snapshot(), person, after))
     }
 

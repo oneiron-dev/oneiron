@@ -172,31 +172,46 @@ fn corr_made_with_the_version_shown_names_its_model_and_every_other_reads_none()
     assert_eq!(read(&mut gate, "read after the reopen", "kept", kept, 5_100), made_with(MODEL_B, None, None));
 }
 
-/// The door of need PERSONA-N5-RECEIPT-READ: a person reads the models of their own acts (the act a model answered
-/// inside their own call, not a pack's own work); a body that another body called is refused, the same as a pack
-/// with no yes of the person's; after the person gives the pack that yes over their own data, the same call reads
-/// the same list. Paging after the last act answers none.
+/// The door of need PERSONA-N5-RECEIPT-READ, read by its pack: the pack is judged whoever's hand starts the act.
+/// With no yes of the person's, neither the person's own hand nor an Owner's reads them; an Owner's hand never
+/// reads another person (Bob) nor one who is not in the vault, and the same word answers all of them. Under the
+/// person's yes the pack reads the acts a model answered in her own call (not a pack's own work), oldest first,
+/// page by page. A body that calls the pack's verb is judged as well,
+/// and answers when both packs hold the yes.
 #[test]
-fn persona_n5_a_persons_models_are_read_by_them_or_a_pack_they_said_yes_to() {
+fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed_reading(&dir);
+    let (bob, _, _) = crate::g1::second_person(&mut gate);
     offer(&mut gate, "offer a", MODEL_A, None, 2_000);
     turn(&mut gate, "pack work", "ask note:work", 2_100);
     done(call(&mut gate, "ask now", ASK_NOW.as_str(), &(), home(), at(2_300)));
+    done(call(&mut gate, "ask again", ASK_NOW.as_str(), &(), home(), at(2_400)));
     let ann = owner(&gate);
-    let theirs: Result<Vec<ModelOfAct>, Name> = ask(&mut gate, "ann reads", &MODELS_OF, &(ann, None::<(Moment, Id)>), 2_500);
-    let theirs = theirs.expect("a person reads their own");
-    assert_eq!(theirs.iter().map(|m| (m.verb.clone(), m.at, Some(m.made_with.clone()))).collect::<Vec<_>>(), vec![(ANSWER, Moment(2_300), made_with(MODEL_A, None, None))], "the act the model answered in her own call, and not the pack's own work");
-    let last = theirs.last().map(|m| (m.at, m.receipt));
-    let next: Result<Vec<ModelOfAct>, Name> = ask(&mut gate, "ann reads on", &MODELS_OF, &(ann, last), 2_510);
-    assert_eq!(next, Ok(Vec::new()), "nothing after the last act");
-
-    let asked_by_a_body = |gate: &mut Gate, id: &str, ms: u64| -> Result<Vec<ModelOfAct>, Name> { ask(gate, id, &FORGER_MODELS_OF, &(ann, None::<(Moment, Id)>), ms) };
-    assert_eq!(asked_by_a_body(&mut gate, "forger asks", 2_600), Err(core_pack_api::words::PERSONS_MODELS_NOT_SHOWN), "a body called by a body, with no yes of hers");
+    let stranger = Id::of(Purpose::new("test.gate.made_with"), &[b"a person who is not in the vault"]);
+    let read = |gate: &mut Gate, id: &str, person: Id, after: Option<(Moment, Id)>, ms: u64| -> Result<Vec<ModelOfAct>, Name> { ask(gate, id, &MODELS_OF, &(person, after), ms) };
+    let not_shown = Err(core_pack_api::words::PERSONS_MODELS_NOT_SHOWN);
+    assert_eq!(read(&mut gate, "ann reads, no yes", ann, None, 2_500), not_shown, "her own hand does not stand in for her yes to the pack");
+    assert_eq!(read(&mut gate, "the owner reads bob", bob.0, None, 2_510), not_shown, "an Owner's hand does not stand in for another person's yes");
+    assert_eq!(read(&mut gate, "the owner reads a stranger", stranger, None, 2_520), not_shown, "a person who is not in the vault, alike");
 
     let yes = core_grant::fold::OwnDataGive { holder: core_decls::grant::pack_holder(&SCRIBE), powers: [READ_MODELS_OF_ACTS].into(), reach: core_decls::grant::Reach::Vault };
-    done(call(&mut gate, "ann says yes", "grant.give_own_data", &yes, vault_place(), at(2_700)));
-    assert_eq!(asked_by_a_body(&mut gate, "forger asks again", 2_800), Ok(theirs), "the pack she said yes to over her own data");
+    done(call(&mut gate, "ann says yes", "grant.give_own_data", &yes, vault_place(), at(2_600)));
+    let theirs = read(&mut gate, "ann reads", ann, None, 2_700).expect("the pack she said yes to, in her own act");
+    let shown = |acts: &[ModelOfAct]| acts.iter().map(|m| (m.verb.clone(), m.at, Some(m.made_with.clone()))).collect::<Vec<_>>();
+    let answered_at = |ms: u64| (ANSWER, Moment(ms), made_with(MODEL_A, None, None));
+    assert_eq!(shown(&theirs), vec![answered_at(2_300), answered_at(2_400)], "the acts a model answered in her own calls, oldest first, and not the pack's own work");
+    let first = theirs.first().map(|m| (m.at, m.receipt));
+    assert_eq!(read(&mut gate, "ann reads on", ann, first, 2_710).map(|acts| shown(&acts)), Ok(vec![answered_at(2_400)]), "strictly after the first");
+    let last = theirs.last().map(|m| (m.at, m.receipt));
+    assert_eq!(read(&mut gate, "ann reads past the last", ann, last, 2_720), Ok(Vec::new()), "nothing after the last act");
+    assert_eq!(read(&mut gate, "the owner reads bob again", bob.0, None, 2_730), not_shown, "her yes is not bob's");
+
+    let asked_by_a_body = |gate: &mut Gate, id: &str, ms: u64| -> Result<Vec<ModelOfAct>, Name> { ask(gate, id, &FORGER_MODELS_OF, &(ann, None::<(Moment, Id)>), ms) };
+    assert_eq!(asked_by_a_body(&mut gate, "forger asks", 2_900), not_shown, "the body the answer goes to holds no yes of hers");
+    let yes_to_forger = core_grant::fold::OwnDataGive { holder: core_decls::grant::pack_holder(&FORGER), ..yes };
+    done(call(&mut gate, "ann says yes to forger", "grant.give_own_data", &yes_to_forger, vault_place(), at(3_000)));
+    assert_eq!(asked_by_a_body(&mut gate, "forger asks again", 3_100), Ok(theirs), "both packs hold her yes");
 }
 
 /// The door of need MR-SAID-DROP: a body asks Secret's scan before it puts a value; a name shaped like a key is
