@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc f25440b41cf6687ca787c7c8556e05d4a6fe2a8fbccab37d1a407718109d132f # shrinks to moves = [Hand(0, 0)]
+cc cd8ed3935e057d24deba33645bcb19241c82b0819d24826daea884b123449aaf # shrinks to moves = [Hand(2, 0), Gap(101), Hand(2, 1), Hand(2, 0)]

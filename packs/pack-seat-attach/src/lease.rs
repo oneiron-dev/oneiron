@@ -14,7 +14,7 @@ pub fn lease_of(lease_ms: i64) -> u64 {
     if lease_ms > 0 { lease_ms as u64 } else { crate::declaration::LEASE_MS as u64 }
 }
 
-/// True when more than `lease` ms passed since `last_call` (the newest of the harness's last recorded take, ack or
+/// True when more than `lease` ms passed since `last_call` (the newest of the harness's last recorded `alive`, ack or
 /// result, or the hand-over of the try).
 pub fn gone(last_call: Moment, at: Moment, lease: u64) -> bool {
     at.0 > last_call.0.saturating_add(lease)
@@ -51,16 +51,17 @@ pub fn attach(stored: Option<&AttachmentRow>, agent: Id, by: Id, harness: String
         Some(a) if a.attached && a.by != by => Err(Refusal::new(words::ATTACHED_BY_ANOTHER, "another person's attachment of that agent stands here: it detaches first")),
         Some(a) if a.carried.is_some() => Err(Refusal::new(words::TRY_CARRIED, "the standing attachment carries a try: its result, its lease or a detach ends it first")),
         Some(a) => Ok(AttachmentRow { by, harness, place, attached: true, at, ..a.clone() }),
-        None => Ok(AttachmentRow { agent, by, harness, place, attached: true, at, handed: 0, carried: None, ended: None }),
+        None => Ok(AttachmentRow { agent, by, harness, place, attached: true, at, handed: 0, carried: None, ended: None, ended_runs: BTreeSet::new() }),
     }
 }
 
 /// The carried try is closed with `end`: it is carried no more, its wakes enter the cursor's base, and the answer is
-/// kept for every later hand-over of that run id from `landed` on (the kept end).
+/// kept for every later hand-over of that run id from `landed` on (the kept end); the run id joins `ended_runs`.
 fn close(a: &mut AttachmentRow, c: CarriedTry, end: SeatEnd, landed: u32) -> SeatEnded {
     let streams = c.streams.iter().map(|s| StreamLeft { label: STREAM_OUTSIDE_TOOL, bytes: Vec::new(), used_a_secret: s.used_a_secret }).collect();
     let answer = SeatEnded { end, undone: undone(&c.wakes, &c.taken), streams };
     a.handed += c.wakes.len() as u64;
+    a.ended_runs.insert(c.id);
     a.ended = Some(EndedTry { id: c.id, landed, answer: answer.clone() });
     answer
 }
@@ -84,8 +85,24 @@ pub fn detach(a: &mut AttachmentRow) -> Option<Id> {
     gone_now
 }
 
+pub fn not_this_try() -> Refusal {
+    Refusal::new(words::NOT_THIS_TRY, "the attachment carries no such try")
+}
+
 fn carried_try<'a>(a: &'a mut AttachmentRow, run: &Id) -> Result<&'a mut CarriedTry, Refusal> {
-    a.carried.as_mut().filter(|c| &c.id == run).ok_or_else(|| Refusal::new(words::NOT_THIS_TRY, "the attachment carries no such try"))
+    a.carried.as_mut().filter(|c| &c.id == run).ok_or_else(not_this_try)
+}
+
+/// The newest recorded `alive` of the agent, copied into the carried try when it is newer than its `last_call`;
+/// answers whether it was. The lease runs from the newest of that moment, the last ack and the last result.
+pub fn renew(a: &mut AttachmentRow, newest: Option<Moment>) -> bool {
+    match (a.carried.as_mut(), newest) {
+        (Some(c), Some(t)) if t > c.last_call => {
+            c.last_call = t;
+            true
+        }
+        _ => false,
+    }
 }
 
 /// An ack of the carried try, and whether the row changed. Before the try's result it marks the wakes not marked yet
@@ -115,22 +132,23 @@ pub fn result(a: &mut AttachmentRow, run: &Id, end: HarnessEnd, streams: &[Strea
     Ok(true)
 }
 
-/// The answer of `dispatch.seat.run` for `request`, and whether the row changed. `last_take`: the newest recorded take
-/// of this attachment (a read the Gate logs), which renews the lease as an ack does. A new try is carried and parked
+/// The answer of `dispatch.seat.run` for `request`, and whether the row changed. `last_alive`: the newest recorded
+/// `alive` of the agent (a read the Gate logs), which renews the lease as an ack does. A new try is carried and parked
 /// for the lease; a later try of the same run answers the harness's end, "seat gone" once the lease lapsed, or parks
-/// again. A try of a run this seat already answered with an end (the entry's commit landed and the try's own was
-/// lost, or a detach ended it) is answered the same and changes nothing: one carry, one end.
-pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64, last_take: Option<Moment>) -> Result<(SeatEnded, bool), Refusal> {
+/// again. A try of the run this seat last answered with an end (the entry's commit landed and the try's own was
+/// lost, or a detach ended it) is answered the same and changes nothing: one carry, one end. A try of any other run
+/// that ended once on this attachment is refused `not_this_try`: never carried again.
+pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64, last_alive: Option<Moment>) -> Result<(SeatEnded, bool), Refusal> {
     let parked = SeatEnded { end: SeatEnd::Parked { after_ms: lease, left: Vec::new() }, undone: Vec::new(), streams: Vec::new() };
     if let Some(e) = a.ended.as_ref().filter(|e| e.id == request.id && request.landed >= e.landed) {
         return Ok((e.answer.clone(), false));
     }
+    if a.ended_runs.contains(&request.id) {
+        return Err(Refusal::new(words::NOT_THIS_TRY, "that run already ended once on this seat: it is not carried again"));
+    }
+    let renewed = renew(a, last_alive);
     match a.carried.take() {
-        Some(mut c) if c.id == request.id => {
-            let renewed = last_take.is_some_and(|t| t > c.last_call);
-            if let Some(t) = last_take.filter(|_| renewed) {
-                c.last_call = t;
-            }
+        Some(c) if c.id == request.id => {
             let end = match &c.end {
                 Some(end) => harness_end(end),
                 None if gone(c.last_call, at, lease) => SeatEnd::Failed { word: words::SEAT_GONE },
@@ -145,11 +163,13 @@ pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64
             a.carried = carried;
             Err(Refusal::new(words::AGENT_NOT_NAMED_HERE, "the harness of that agent was detached on this machine"))
         }
-        Some(c) if c.end.is_none() && !gone(c.last_call.max(last_take.unwrap_or(Moment(0))), at, lease) => {
+        Some(c) if c.end.is_none() && !gone(c.last_call, at, lease) => {
             a.carried = Some(c);
             Err(Refusal::new(words::NOT_THIS_TRY, "the attachment carries another live try of that agent"))
         }
         old => {
+            // A try dropped here (its lease lapsed, or its result was never handed back) ended too: never carried again.
+            a.ended_runs.extend(old.as_ref().map(|c| c.id));
             a.handed += old.map_or(0, |c| c.wakes.len() as u64);
             let wakes = request.wakes.iter().map(|w| w.wake).collect();
             a.carried = Some(CarriedTry { run: request.run, id: request.id, wakes, taken: BTreeSet::new(), last_call: at, end: None, streams: Vec::new() });

@@ -17,6 +17,8 @@ pub mod names {
     pub const DETACHED: Name = Name::new("seatattach.form.detached");
     pub const TAKE_ARGS: Name = Name::new("seatattach.form.take_args");
     pub const WAKES_TAKEN: Name = Name::new("seatattach.form.wakes_taken");
+    pub const ALIVE_ARGS: Name = Name::new("seatattach.form.alive_args");
+    pub const ALIVE: Name = Name::new("seatattach.form.alive");
     pub const ACK_ARGS: Name = Name::new("seatattach.form.ack_args");
     pub const ACKED: Name = Name::new("seatattach.form.acked");
     pub const RESULT_ARGS: Name = Name::new("seatattach.form.result_args");
@@ -30,7 +32,7 @@ pub mod names {
     pub const SEAT_NOTED: Name = Name::new("dispatch.form.seat_noted");
 }
 
-// ---- the five verbs ----
+// ---- the six verbs ----
 
 /// `seatattach.attach`: the agent (its person id), and the harness's name as the harness says it (no check of the
 /// vendor or the plan, ruling (b)).
@@ -69,13 +71,27 @@ pub struct TakeArgs {
 /// The carried try (its run id), the ids of its wakes from the cursor on (at most `seatattach.wakes.page`), oldest
 /// first, and the cursor to read on from. No try carried, or none past the cursor: no wakes, the cursor unchanged.
 /// A wake's cause and class are read with `dispatch.inbox`, under its own rules of who reads: the seat keeps ids.
-/// A take is a read the Gate RECORDS: it renews the lease at the next hand-over; one that returns nothing is the
-/// harness's keep-alive.
+/// A take is a plain read: it keeps no lease (that is `seatattach.alive`) and leaves no row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakesTaken {
     pub run: Option<Id>,
     pub wakes: Vec<Id>,
     pub cursor: u64,
+}
+
+/// `seatattach.alive`: the agent, and the try (its run id) the harness works on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AliveArgs {
+    pub agent: Id,
+    pub run: Id,
+}
+
+/// The try is carried; `result`: whether its result has landed (a harness whose result call was HELD keeps calling
+/// `alive` until this is true).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alive {
+    pub run: Id,
+    pub result: bool,
 }
 
 /// `seatattach.wakes.ack`: the try (its run id) and the wakes the harness took. Before the try's result every ack
@@ -124,8 +140,10 @@ pub struct ResultTaken {
 
 /// One attachment. `by`: the person who attached (the "harness" today is that person's own calls), bound while an
 /// Owner; `handed`: wakes of tries before the carried one (the cursor's base); `ended`: the last try this seat
-/// answered with an end, so a repeat of it is answered the same (its own commit was lost). The form is new with this
-/// pack: no stored row of an earlier form exists.
+/// answered with an end, so a repeat of it is answered the same (its own commit was lost); `ended_runs`: the id of
+/// every run that ended once on this attachment, so a later try of one is never carried again (bounded by the
+/// attachment's life: one id per run it ended, gone with the agent's erase). The form is new with this pack: no
+/// stored row of an earlier form exists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRow {
     pub agent: Id,
@@ -137,11 +155,12 @@ pub struct AttachmentRow {
     pub handed: u64,
     pub carried: Option<CarriedTry>,
     pub ended: Option<EndedTry>,
+    pub ended_runs: BTreeSet<Id>,
 }
 
 /// The try the attachment carries: the dispatcher's request (its wakes by id alone: no cause, no waker), the wakes
 /// marked taken, the harness's end and its streams' marks. `last_call`: the newest of the harness's last recorded
-/// take (folded in at a hand-over), ack or result, or the hand-over of the try; the lease runs from it.
+/// `alive` (copied in at a hand-over or a detach), ack or result, or the hand-over of the try; the lease runs from it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarriedTry {
     pub run: RunRef,
