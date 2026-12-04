@@ -307,6 +307,10 @@ fn j3_after_an_erase_purges_an_old_door_edit_a_packs_read_waits_on_nothing_and_n
     let after = read(&mut gate, "read after the erase", "pages.read", &named("p"), 4_500).expect("the page still reads");
     assert!(after.waiting.is_empty(), "an operation waits on the purged edit: {after:?}");
     assert_eq!((after.text.as_str(), after.skipped.len()), ("too kept ", 0), "{after:?}");
+    // The core's own read of a document at a version says the same: nothing waits, nothing was skipped.
+    let head_now = crate::core_body::part_a::memory::DocumentAt { document: DocumentId::head(page("p")), at: None };
+    let seen: Option<crate::core_body::part_a::memory::DocumentSeen> = done_as(call(&mut gate, me, "the core's read", "memory.read_document_at", &head_now, home(), at(4_550)));
+    assert_eq!(seen.map(|seen| (seen.text, seen.waiting.len(), seen.skipped.len())), Some(("too kept ".to_string(), 0, 0)));
     // A pin that held the erased edit reads none of its words (core-memory reads it as another text, not as missing:
     // the text line's pass 4, LOW), and a fork or an import at it brings none of them back.
     let pinned = read(&mut gate, "read the erased version", "pages.read", &Ask { at: Some(old.clone()), ..named("p") }, 4_600);

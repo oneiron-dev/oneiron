@@ -572,6 +572,9 @@ pub trait MemoryCalls {
     /// with no edit). `None` when the entity is not there, withheld or not shown, the same as a read of the
     /// entity, and when the document has an edit this reader is not shown. It reaches no entity and no edit
     /// beyond the view of the act, and gives the text only: no edit row, no writer, no source of an edit.
+    /// Need G37: the text leaves out, WITHOUT SAYING SO, an operation that waits for a cause not here and one that
+    /// could not be placed; a body that must know (before it writes the document whole again) asks
+    /// [`MemoryCalls::read_at`] at `DocumentId::head(entity)`, whose `waiting` and `skipped` name them.
     /// A Memory that reads no document (a stand-in of a test) answers `None`.
     fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
         None
