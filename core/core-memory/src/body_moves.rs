@@ -13,7 +13,7 @@ use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;
 use crate::lineage::{Held, Lineage, hangs_on, lineage_draft, lineage_for, lineage_held, lineage_key};
 use crate::marks::{Mark, erase_marks_all_by_key, erase_marks_at, mark_of};
-use crate::moves::{AdmitsImport, admits_none, claim_batch_for_new_subject, document_edits, document_text, put_entity_read};
+use crate::moves::{AdmitsImport, admits_none, claim_batch_for_new_subject, document_text, put_entity_read};
 use crate::source_in_batch::claim_sources;
 use crate::life::PresenceState;
 use crate::shapes::{ClaimId, DocumentEdit, MEMORY, TABLE_DOCUMENT, TABLE_MARK, WriteContext, WriterClass, check_origin, claim_id, claim_key, entity_id, entity_key, key_from_bytes};
@@ -168,7 +168,7 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
                 return Err(Refusal::new(words::WRONG_SHAPE, format!("the kind {} declares no text document", kind.name)));
             }
             source_fits_writer(cx.writer.class, new.source)?;
-            if !document_edits(view, id).iter().all(|(edit, _, _)| shown(edit)) {
+            if !crate::moves::document_rows(view, id).iter().all(|(edit, _)| shown(edit)) {
                 return Err(Refusal::new(words::NOT_SHOWN, "the document has an edit this reader is not shown, and a body replaces a document whole"));
             }
             let now = document_text(view, id);
