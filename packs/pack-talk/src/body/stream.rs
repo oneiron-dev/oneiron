@@ -87,6 +87,9 @@ pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, 
     let (stored, mut row) = open_stream(call, &key).ok_or_else(no_such_stream)?;
     let mut batch = Batch::new().expect(key.clone(), Expected::Version(stored.version()));
     if !args.text.is_empty() {
+        if row.parts >= turn_plan::STREAM_PARTS_MAX {
+            return Err(refuse(words::TOO_MANY, "a stream saves at most 1048576 parts (the ceiling STREAM_PARTS_MAX): end it and go on in a new one".into()));
+        }
         batch = batch.put(Draft::in_form(part_key(&key, row.parts), kinds::STREAM_PART, stored.place, &PartRow { text: args.text.clone() }).map_err(|_| unreadable("the part's row"))?);
         row.parts = row.parts.saturating_add(1);
         row.bytes = row.bytes.saturating_add(args.text.len() as u64);

@@ -136,6 +136,7 @@ pub enum PlanRefused {
     Shape(ShapeRefused),
     Message(MessageRefused),
     Quote(&'static str),
+    TooMany(&'static str),
 }
 
 impl PlanRefused {
@@ -148,13 +149,14 @@ impl PlanRefused {
             PlanRefused::AlreadyAnswered { .. } => words::ALREADY_ANSWERED,
             PlanRefused::Shape(_) => words::SHAPE_REFUSED,
             PlanRefused::Quote(_) => words::QUOTE_REFUSED,
+            PlanRefused::TooMany(_) => words::TOO_MANY,
         }
     }
     /// The refusal's text. For `talk.already_answered` the first answer's id is the text after the last space.
     pub fn reason(&self) -> String {
         match self {
             PlanRefused::NothingToPost => "a post holds at least one part with text".into(),
-            PlanRefused::Link(why) | PlanRefused::Quote(why) => (*why).into(),
+            PlanRefused::Link(why) | PlanRefused::Quote(why) | PlanRefused::TooMany(why) => (*why).into(),
             PlanRefused::NotInRoom(person) => format!("not on the roster of the room: {}", person.to_hex()),
             PlanRefused::AlreadyAnswered { first } => format!("the turn already has its one answer: {}", first.to_hex()),
             PlanRefused::Shape(refused) => refused.reason().into(),
@@ -163,8 +165,21 @@ impl PlanRefused {
     }
 }
 
+/// Ceilings in code on the counts a caller chooses. They keep the process alive and are no policy: no room holds
+/// so many people, and a turn of so many parts is posted as a stream.
+pub const ADDRESSED_MAX: usize = 4_096;
+pub const PARTS_MAX: usize = 4_096;
+/// The most parts one stream saves: its end reads every part in one act.
+pub const STREAM_PARTS_MAX: u32 = 1 << 20;
+
 /// The checks of a post that need no stored row: the body runs them before anything is read.
 pub fn check_ask(placing: &TurnPlacing, parts: &[PartArgs], may_be_empty: bool) -> Result<(), PlanRefused> {
+    if placing.addressed.len() > ADDRESSED_MAX {
+        return Err(PlanRefused::TooMany("a turn addresses at most 4096 people (the ceiling ADDRESSED_MAX)"));
+    }
+    if parts.len() > PARTS_MAX {
+        return Err(PlanRefused::TooMany("a post holds at most 4096 parts (the ceiling PARTS_MAX)"));
+    }
     if placing.continues.is_some() && placing.regenerates.is_some() {
         return Err(PlanRefused::Link("a post goes on with a turn or makes one again, not both"));
     }
@@ -221,12 +236,13 @@ pub fn open_session(standing: &Standing, at: Moment, idle_after_ms: u64) -> Opti
     (!standing.closed_sessions.contains(&last.row.session) && quiet <= idle_after_ms).then_some(last.row.session)
 }
 
-/// The id of the turn an act writes, and of its message at `order`.
+/// The id of the turn an act writes, and of the `index`-th message that act writes. Both are made from the ACT:
+/// never from a count of the messages a machine holds, so two machines that go on with one turn make two ids.
 pub fn turn_id(act: Id) -> Id {
     Id::of(PURPOSE_TURN, &[act.to_stored().as_slice()])
 }
-pub fn message_id(turn: Id, order: u32) -> Id {
-    Id::of(PURPOSE_MESSAGE, &[turn.to_stored().as_slice(), order.to_be_bytes().as_slice()])
+pub fn message_id(act: Id, index: u32) -> Id {
+    Id::of(PURPOSE_MESSAGE, &[act.to_stored().as_slice(), index.to_be_bytes().as_slice()])
 }
 
 fn shape_of(standing: &Standing) -> Result<ConversationShape, PlanRefused> {
@@ -245,15 +261,16 @@ fn standing_turn<'a>(standing: &'a Standing, turn: Id, why: &'static str) -> Res
     standing.turns.iter().find(|held| held.id == turn && held.live).ok_or(PlanRefused::Link(why))
 }
 
-/// The messages a write gives a turn: each part's text split at the bound, orders from `first_order`, each going
-/// on from the one before; a part's quote sits on its first piece, and the last message carries the end.
+/// The messages a write gives a turn: each part's text split at the bound, each going on from the one before; a
+/// part's quote sits on its first piece, and the last message carries the end. A message's `order` is its place in
+/// the turn as the writer's machine read it (`first_order` on); readers order a turn's messages by order, then id.
 fn plan_messages(ask: &PostAsk, turn: Id, first_order: u32, mut parent: Option<Id>, split_at: usize) -> Vec<PlannedMessage> {
     let mut messages: Vec<PlannedMessage> = Vec::new();
     for part in &ask.parts {
         for (piece_of_part, text) in split_text(&part.text, split_at).into_iter().enumerate() {
-            let order = first_order.saturating_add(messages.len() as u32);
-            let id = message_id(turn, order);
-            let row = Message { turn, order, parent, answers: ask.placing.answers, quote: part.quote.filter(|_| piece_of_part == 0), end: None };
+            let index = messages.len() as u32;
+            let id = message_id(ask.act, index);
+            let row = Message { turn, order: first_order.saturating_add(index), parent, answers: ask.placing.answers, quote: part.quote.filter(|_| piece_of_part == 0), end: None };
             messages.push(PlannedMessage { id, row, text: text.to_string() });
             parent = Some(id);
         }

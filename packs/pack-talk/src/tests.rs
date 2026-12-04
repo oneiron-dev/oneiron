@@ -192,6 +192,34 @@ fn a_post_that_continues_an_incomplete_turn_adds_messages_to_that_turn_and_write
     assert_eq!(plan_post(&standing, &go_on(1, 2), LIMITS).map_err(|refused| refused.word()), Err(words::LINK_REFUSED), "a complete turn takes no further message");
 }
 
+// The same rows give the same state: an id is made from the act, never from a count of what one machine holds.
+// Two machines that both go on with one incomplete turn make two messages with two ids; neither replaces the other.
+#[test]
+fn two_machines_that_go_on_with_the_same_turn_make_two_messages_with_two_ids() {
+    let mut standing = room();
+    let first = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(1, 0, 1, placing(None), "cut short") });
+    let go_on = |act, text: &str| ask(1, act, 9, TurnPlacing { continues: Some(first.turn), ..placing(Some(first.turn)) }, text);
+    let here = plan_post(&standing, &go_on(1, "the rest, written here"), LIMITS).expect("this machine goes on");
+    let there = plan_post(&standing, &go_on(2, "the rest, written there"), LIMITS).expect("another machine read the same rows");
+    assert_ne!(here.messages[0].id, there.messages[0].id);
+    assert!(![here.messages[0].id, there.messages[0].id].contains(&first.messages[0].id));
+    assert_eq!((here.messages[0].row.order, there.messages[0].row.order), (1, 1), "both read one message in the turn; readers order by place, then id");
+    let again = plan_post(&standing, &go_on(1, "the rest, written here"), LIMITS).expect("the same act planned again");
+    assert_eq!(again, here, "the same act on the same rows plans the same rows");
+}
+
+#[test]
+fn a_count_the_caller_chose_meets_a_ceiling_in_code_that_the_refusal_names() {
+    use crate::turn_plan::{ADDRESSED_MAX, PARTS_MAX, check_ask};
+    let many = TurnPlacing { addressed: vec![Addressed::Handle("someone".into()); ADDRESSED_MAX + 1], ..placing(None) };
+    let part = PartArgs { text: "x".into(), quote: None };
+    let refused = check_ask(&many, std::slice::from_ref(&part), false).expect_err("over the ceiling");
+    assert!(refused.word() == words::TOO_MANY && refused.reason().contains("ADDRESSED_MAX"));
+    let refused = check_ask(&placing(None), &vec![part.clone(); PARTS_MAX + 1], false).expect_err("over the ceiling");
+    assert!(refused.word() == words::TOO_MANY && refused.reason().contains("PARTS_MAX"));
+    assert_eq!(check_ask(&TurnPlacing { addressed: vec![Addressed::Handle("someone".into()); ADDRESSED_MAX], ..placing(None) }, &vec![part; PARTS_MAX], false), Ok(()));
+}
+
 // Sentence 5, the half the pack holds: the writer is on the roster, a person addressed by id is, and a typed
 // handle names its member or nobody. Who reads a turn is Scope's (TALK-I4): the plan hands in no reader.
 #[test]

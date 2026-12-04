@@ -168,6 +168,8 @@ pub mod words {
     pub const NO_SUCH_STREAM: Name = Name::new("talk.no_such_stream");
     /// A page was asked for that the reads do not serve (the text says which bound).
     pub const PAGE_REFUSED: Name = Name::new("talk.page_refused");
+    /// A count in the input is over a ceiling in code (the text names the ceiling).
+    pub const TOO_MANY: Name = Name::new("talk.too_many");
     /// The input does not decode as the verb's form.
     pub const INPUT_UNREADABLE: Name = Name::new("talk.input_unreadable");
     /// The body was called with a name that is none of its entries.
@@ -185,6 +187,7 @@ pub mod words {
         NOTHING_TO_POST,
         NO_SUCH_STREAM,
         PAGE_REFUSED,
+        TOO_MANY,
         INPUT_UNREADABLE,
         NO_SUCH_ENTRY,
         KEEPER_MISSING,

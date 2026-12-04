@@ -12,14 +12,14 @@
 3. Then the two hooks (`talk.save_notice`, `talk.link_new_room`) and the content of the board's section.
 
 ## The three numbers (on the builders' machine, shared with other builds)
-- Lines of Rust: 2,655 of code, tests apart (1,018 of them the six modules ported before this build, `PORTED.md`),
-  and 1,159 of tests. This build added 1,637 lines of code and 681 of tests. The old code the whole crate
+- Lines of Rust: 2,678 of code, tests apart (1,018 of them the six modules ported before this build, `PORTED.md`),
+  and 1,187 of tests. This build added 1,660 lines of code and 709 of tests. The old code the whole crate
   stands for so far: about 8,900 lines (the table below); the brief's row is 25,015 lines, of which 9,902 are dropped.
 - The check after a one-line edit, three runs: 0.97, 0.39, 0.39 s. The tests after a one-line edit
   (`tools/test_change.py pack-talk`), three runs: 61.1 s (the first, which built the test programs again), 7.1 s, 5.5 s.
-  58 tests: 46 in the crate (properties and the declaration), 12 through the base host in ONE binary.
+  60 tests: 48 in the crate (properties and the declaration), 12 through the base host in ONE binary.
   `tools/crate_seconds.sh` was not run: it checks the whole workspace, on a machine seven builders share.
-- Files opened outside the crate: about 55 (see the hand-in).
+- Files opened outside the crate: about 75 (see the hand-in).
 
 ## The gate, sentence by sentence (brief, section 6)
 Every sentence that ends in a turn waits for the keeper. What is listed as "held on values" is a property of the pure
@@ -98,6 +98,17 @@ Rules of the old stream code, case by case:
   FIX 161): showing a part is the caller's and the host's; this pack saves it first. The inherited audience of a
   retried private thread root (FIX 3149): the audience is Scope's. The check of `regenerates` at a stream's
   opening as well as at its end: it needs turns to read (G50); noted in `keep`.
+
+## The five rules every pack is asked (the shared page of the core's readers)
+- An erase leaves nothing: the saved text sits only in `talk.stream.part` rows that go with their writer (proved by a
+  scan of every stored row, before and after). A write answers ids, counts, moments and states.
+- What arrives is data: a stream's rows stay on one machine; the writer of its turn is the proved actor of the begin.
+- The same rows give the same state: the ids of a turn, a message, a session and a stream are made from the act that
+  wrote them (`two_machines_that_go_on_with_the_same_turn_make_two_messages_with_two_ids`). A part's key holds its
+  order in its stream: the row stays on one machine, and the append expects the version of the stream's row it read.
+- An act stays where it was judged: every put and delete is at `cx.place` or at the place of a row inside it.
+- Ceilings in code, each named in its refusal (`talk.too_many`): 4,096 people addressed, 4,096 parts of a post,
+  1,048,576 parts of a stream (`a_count_the_caller_chose_meets_a_ceiling_in_code_that_the_refusal_names`).
 
 ## What stays after an erase, and why
 - Of the pack's rows: nothing. `talk.stream` and `talk.stream.part` are keyed under their writer's id and go with
