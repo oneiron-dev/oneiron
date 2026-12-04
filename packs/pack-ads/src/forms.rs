@@ -4,8 +4,10 @@
 //!
 //! THE WRITERS AND WHAT THEY NAME IN `written_from` (an erase follows the sources):
 //! - `ads.creative`: subject = the artifact's entity id (`RowKey::by_id(TABLE_ENTITY, id)` of `artifacts`), so the
-//!   claim's key starts with the artifact's and goes with its erase and its delete; `written_from` = `[the
-//!   artifact's row key]`. A move of state is a newer claim that supersedes the last; the first is never changed.
+//!   claim's key starts with the artifact's and goes with its erase; `written_from` = `[the artifact's row key]`.
+//!   A move of state is a newer claim that supersedes the last; the first is never changed. A plain delete of the
+//!   artifact through the core's verb is refused while such a claim stands (a pack's claim is that pack's to take
+//!   out); an erase reaches it.
 //! - `ads.result`: `written_from` = `[the artifact's row key, the creative claim's key]`: an erase of either takes it.
 //! - `ads.reference`: `written_from` = `[the picture's artifact row key]`: an erase of the picture takes the
 //!   reference; an erase of the reference by hand takes the reference alone.
@@ -88,9 +90,10 @@ impl Creative {
         (!platform.is_empty() && hex_id).then_some(Creative { state, platform, brief, hook })
     }
 
-    /// The rule a reader of a creative's state keeps (data is not proof): the state `approved` is believed only from
-    /// a claim a PERSON wrote; every other state from any writer the core admitted. `written_by_a_person` is the
-    /// claim's `Writer` class as Memory stored it, never a word of the value.
+    /// `// CHOICE[ADS-5]` The rule a reader of a creative's state keeps (data is not proof): the state `approved` is
+    /// believed only from a claim a PERSON wrote; every other state from any writer the core admitted.
+    /// `written_by_a_person` is the claim's `Writer` class as Memory stored it from the Gate's proof, never a word of
+    /// the value. (The design's other reading, Memory's accept of a draft, is the same rule kept by Memory.)
     pub fn state_is_believed_from(&self, written_by_a_person: bool) -> bool {
         self.state != CreativeState::Approved || written_by_a_person
     }

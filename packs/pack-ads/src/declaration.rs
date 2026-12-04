@@ -38,13 +38,18 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The three kinds. Each travels (the default). What each writer names in `written_from` is in `forms.rs`.
+/// The three kinds. Each travels (the default). What each writer OWES, so that an erase reaches what it writes
+/// (the forms and the same lines: `forms.rs`, NAMES.md):
+/// - `ads.creative`: subject = the artifact's entity, `written_from = [the artifact's row key]`. The claim's key
+///   starts with the artifact's id and names it as its source: the artifact's erase takes the claim.
+/// - `ads.result`: `written_from = [the artifact's row key, the creative claim's key]`: an erase of either takes it.
+/// - `ads.reference`: `written_from = [the kept picture's artifact row key]`: the picture's erase takes it; an erase
+///   of the reference by hand takes the reference.
 fn declared_kinds() -> Vec<KindDecl> {
-    // A claim on an artifact: its key starts with the artifact's id, and it names the artifact as its source, so
-    // the artifact's erase takes it. Found by its subject through the graph.
+    // Found by its subject through the graph; no words of it are indexed.
     let mut creative = KindDecl::new(kinds::CREATIVE, TABLE_CLAIM, Shape::Claim);
     creative.indexed = Indexed { words: false, vector: false, graph: true };
-    // Records go with their lineage and archive mark; each names its sources, and an erase of a source takes it.
+    // Records go with their lineage and archive mark, and are indexed nowhere.
     let record = |name| KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(name, TABLE_RECORD, Shape::Record) };
     vec![creative, record(kinds::RESULT), record(kinds::REFERENCE)]
 }
