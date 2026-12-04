@@ -76,6 +76,11 @@ pub struct WriteHandle {
     pub(crate) folders: BTreeMap<Id, crate::folder::Laid>,
     /// The folders a delete of their own row ended, with what was dropped, until the Gate takes them.
     pub(crate) folders_ended: Vec<(crate::FolderLease, crate::FolderEnded)>,
+    /// Erased bytes an erase's reach has not yet removed from every folder: looked for again by the
+    /// next reach and by `folder_copies_of`. Need G38.
+    pub(crate) erased_owed: BTreeSet<BlobHash>,
+    /// Bytes a folder's save staged and no commit has bound yet: the stagings an erase takes back. Need G38.
+    pub(crate) folder_stagings: BTreeSet<BlobHash>,
 }
 
 /// The holders of one staged part. Need G3.
@@ -232,7 +237,7 @@ impl View for Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let inner = Arc::new(Inner { state: Mutex::new(state), engine });
-        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new(), folders_ended: Vec::new() })
+        (Store { inner: inner.clone() }, WriteHandle { inner, next_record, witness: None, relaxed: Relaxed::default(), open_stagings: BTreeMap::new(), folders: BTreeMap::new(), folders_ended: Vec::new(), erased_owed: BTreeSet::new(), folder_stagings: BTreeSet::new() })
     }
 
     /// Opens a store that lives only as long as the process. Gives the store and its one write
@@ -593,6 +598,11 @@ impl WriteHandle {
         let bound: Vec<BlobHash> = change.ops.iter().filter_map(|op| if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op { Some(*hash) } else { None }).collect();
         let deleted: BTreeSet<RowKey> = change.ops.iter().filter_map(|op| if let Op::Delete { key } = op { Some(key.clone()) } else { None }).collect();
         self.commit(&Record::Commit { seq, ops: change.ops, any_token: self.relaxed.token_used_twice }, built.next)?;
+        // A row deleted and put back in the same change still stands: no folder is reached for it.
+        let deleted: BTreeSet<RowKey> = {
+            let state = hold(&inner.state);
+            deleted.into_iter().filter(|row| !state.rows.contains_key(row)).collect()
+        };
         // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays.
         for hash in &bound {
             if let Some(holds) = self.open_stagings.get_mut(hash) {
@@ -609,7 +619,7 @@ impl WriteHandle {
         // A delete reaches every materialized folder (need G38). The commit stands; what a removal
         // could not do stays in `folder_copies_of`, and `finish_owed_folders` (a tick, the next open) does it.
         if !deleted.is_empty() {
-            let _ = self.reach_folders(&|row| deleted.contains(row));
+            let _ = self.reach_folders(&|row| deleted.contains(row), &built.freed.iter().copied().collect());
         }
         inner.engine.seam().reached(CommitStep::BlobsFreed)?;
         Ok((Committed { seq }, bodies))
@@ -752,6 +762,23 @@ impl WriteHandle {
             self.inner.engine.stage_blob(&hash, bytes)?;
         }
         Ok(hash)
+    }
+
+    /// Takes back every hold on erased bytes that a folder's save staged, and removes their file
+    /// when no row uses them: a commit that later binds them is refused, so a save staged before
+    /// the erase cannot bring them back. A part an act staged itself keeps its hold. Need G38.
+    pub(crate) fn drop_erased_stagings(&mut self, erased: &BTreeSet<BlobHash>) -> Result<(), Refusal> {
+        let open = &self.open_stagings;
+        self.folder_stagings.retain(|hash| open.contains_key(hash));
+        let taken: Vec<BlobHash> = self.folder_stagings.intersection(erased).copied().collect();
+        for hash in taken {
+            self.folder_stagings.remove(&hash);
+            self.open_stagings.remove(&hash);
+            if !hold(&self.inner.state).blob_uses.contains_key(&hash) {
+                self.inner.engine.remove_blob(&hash)?;
+            }
+        }
+        Ok(())
     }
 
     /// Gives back one hold on staged bytes (one of [`Self::stage_blob_until_taken_back`] while any stands, else that

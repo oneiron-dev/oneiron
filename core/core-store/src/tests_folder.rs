@@ -11,30 +11,30 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn id(text: &str) -> Id {
+pub(super) fn id(text: &str) -> Id {
     Id::of(P, &[text.as_bytes()])
 }
 
-fn lease(row: &str, machine: &str, attempt: &str) -> FolderLease {
+pub(super) fn lease(row: &str, machine: &str, attempt: &str) -> FolderLease {
     FolderLease { row: key(row), machine: id(machine), attempt: id(attempt) }
 }
 
-fn put_op(k: &str) -> Op {
+pub(super) fn put_op(k: &str) -> Op {
     let d = draft(k, k);
     Op::Put { key: d.key.clone(), row: Row::new(d.kind, d.place, stamp(), d.body) }
 }
 
 /// Puts the row `k` with a blob of `bytes` it uses, and gives the folder entry laid from it at `path`.
-fn source(w: &mut WriteHandle, k: &str, path: &str, bytes: &[u8]) -> FolderEntry {
+pub(super) fn source(w: &mut WriteHandle, k: &str, path: &str, bytes: &[u8]) -> FolderEntry {
     let hash = w.stage_blob(bytes).unwrap();
     ops(w, vec![put_op(k), Op::UseBlobFor { key: key(k), hash }]).unwrap();
     FolderEntry { relative_path: path.to_string(), row: key(k), hash }
 }
 
 /// The store's files, with the removals under `folders/` cut while `cut` is set (a crash there).
-struct CutFiles {
+pub(super) struct CutFiles {
     inner: FolderFiles,
-    cut: AtomicBool,
+    pub(super) cut: AtomicBool,
 }
 
 impl CutFiles {
@@ -91,6 +91,13 @@ impl StoreFiles for CutFiles {
     fn read_beneath(&self, under: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
         self.inner.read_beneath(under, name)
     }
+    fn hash_beneath(&self, under: &str, name: &str) -> io::Result<Option<BlobHash>> {
+        self.inner.hash_beneath(under, name)
+    }
+    fn remove_beneath(&self, under: &str, name: &str) -> io::Result<()> {
+        self.refuse(under)?;
+        self.inner.remove_beneath(under, name)
+    }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, core_base::register::Refusal> {
         self.inner.lock_writer()
     }
@@ -99,7 +106,7 @@ impl StoreFiles for CutFiles {
     }
 }
 
-fn open_cut(dir: &Path, fk: &Arc<FileKey>, cut: bool) -> (Arc<CutFiles>, Store, WriteHandle) {
+pub(super) fn open_cut(dir: &Path, fk: &Arc<FileKey>, cut: bool) -> (Arc<CutFiles>, Store, WriteHandle) {
     let files = Arc::new(CutFiles { inner: FolderFiles::new(dir), cut: AtomicBool::new(cut) });
     let (store, w) = Store::open_on(files.clone(), fk.clone(), BUILD).unwrap();
     (files, store, w)
@@ -264,7 +271,7 @@ fn g38_a_crash_mid_cleanup_finishes_at_the_next_open() {
         w.materialize_folder(&id("machine-1"), &l, &[a]).unwrap();
         root = w.folder_place(&l).unwrap();
         files.cut.store(true, Ordering::SeqCst);
-        assert!(w.revoke_folder(&l, FolderEnd::Drop).is_err());
+        assert!(w.revoke_folder(&l, FolderEnd::Drop).unwrap().cleanup_owed.is_some(), "the lease ended, its cleanup owed");
         assert_eq!(w.collect_folder(&l).unwrap_err().word, folder_words::NO_FOLDER, "access ended at once");
         assert!(root.join("a.txt").exists(), "the crash left the bytes");
     }

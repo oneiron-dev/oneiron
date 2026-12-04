@@ -75,6 +75,12 @@ impl StoreFiles for StepFiles {
     fn read_beneath(&self, under: &str, name: &str) -> std::io::Result<Option<Vec<u8>>> {
         self.folder()?.read_beneath(under, name)
     }
+    fn hash_beneath(&self, under: &str, name: &str) -> std::io::Result<Option<crate::BlobHash>> {
+        self.folder()?.hash_beneath(under, name)
+    }
+    fn remove_beneath(&self, under: &str, name: &str) -> std::io::Result<()> {
+        self.folder()?.remove_beneath(under, name)
+    }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
         self.folder().map_err(|e| io("take the writer lock", e))?.lock_writer()
     }

@@ -20,8 +20,14 @@ core-rows = { workspace = true }
 core-secret = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# Streams the hash of a holder's file in a materialized folder (need G38): no file read whole to be compared.
+blake3 = { workspace = true }
 # LMDB, only with the feature `lmdb` (a C library built by `lmdb-master-sys`).
 heed = { version = "0.20.5", optional = true, default-features = false }
+
+# openat, unlinkat, statat, with no unsafe code: every act on a holder's folder from a held handle (need G38).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 proofs-harness = { workspace = true }
