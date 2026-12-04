@@ -1008,3 +1008,28 @@ fn every_order_of_hearing_the_same_acts_gives_one_part_and_one_policy() {
         assert!(part_of(order) == first, "the order {order:?} gives another part");
     }
 }
+
+/// Drill step 10 (iii) with the act's OWN signature: where the revision before asks for format 2, a forged act
+/// signed classically alone is refused, so is one signed by a dual record that is not hash-based, and so is an act
+/// that LOWERS the line, signed only as its own new line asks: the line it is judged by is the one before it. A dual
+/// record of the policy's rule counts. Where the place holds revision 1 (format 1), a legacy mark still counts.
+#[test]
+fn drill_10_iii_an_act_signed_below_the_line_of_the_revision_before_is_refused() {
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+    let keys = ks.signer_keys(&key).expect("kept here");
+    let verdict = |signature: Option<crate::Signature>| crate::verify_verdict(&keys, Purpose::new("test.policy.act"), b"an act", &signature.expect("kept here"));
+    let classical = verdict(ks.sign(&key, Purpose::new("test.policy.act"), b"an act"));
+    let lattice = verdict(ks.sign_for_use(&key, crate::SignatureUse::Receipt, Purpose::new("test.policy.act"), b"an act"));
+    let hash = verdict(ks.sign_for_use(&key, crate::SignatureUse::PolicyAct, Purpose::new("test.policy.act"), b"an act"));
+    let asks = Policy { signed_as: 2, ..next(&Policy::default_of_the_build()) };
+    let before = [asks.to_value()];
+    for below in [classical, lattice, crate::SignatureVerdict::Refused] {
+        assert_eq!(signed_at_least(&before, below).unwrap_err().word, words::POLICY_SIGNED_BELOW, "{below:?}");
+    }
+    assert_eq!(signed_at_least(&before, hash), Ok(()));
+    assert_eq!(signed_at_least(&[], classical), Ok(()), "revision 1 asks for format 1");
+    assert_eq!(signed_at_least(&[Policy::default_of_the_build().to_value()], classical), Ok(()));
+    let refusal = signed_at_least(&before, classical).unwrap_err();
+    assert!(refusal.why.contains("legacy classical-only"), "{}", refusal.why);
+}

@@ -587,6 +587,32 @@ fn signed_as_asked(asked: impl Iterator<Item = u8>) -> Result<(), Refusal> {
     }
 }
 
+/// Condition 2 with the act's OWN signature (drill step 10 (iii)): an act on the policy is refused when the verdict
+/// of its signature is below the signature line that the revision BEFORE it states (the highest of the heads it
+/// follows; revision 1 where the place holds none), whoever signed it. A line of format 2 is met only by a dual
+/// record that meets the rule of acts on this policy ([`crate::SignatureUse::PolicyAct`]: classical and
+/// hash-based); a legacy format-1 mark never meets it. The act's own value plays no part, so an act that lowers the
+/// line is judged by the line it lowers. A head no grammar's fields read is a line this build cannot see: refused.
+pub fn signed_at_least(before: &[Value], verdict: crate::SignatureVerdict) -> Result<(), Refusal> {
+    let lines = before.iter().map(|head| kept_fields(head).map(|(_, line)| line)).collect::<Option<Vec<u8>>>();
+    let asked = lines.ok_or_else(|| refused(words::POLICY_SIGNED_BELOW, "a head of the policy states no signature line this build can read"))?.into_iter().max().unwrap_or(crate::SIGNATURE_FORMAT);
+    let rule = crate::rule_of(crate::SignatureUse::PolicyAct);
+    let meets = match verdict.format() {
+        Some(format) if format >= crate::SIGNATURE_FORMAT_DUAL => verdict.meets(rule),
+        Some(format) => format >= asked,
+        None => false,
+    };
+    if meets {
+        return Ok(());
+    }
+    let carried = match verdict {
+        crate::SignatureVerdict::Refused => "no signature that verifies".to_string(),
+        crate::SignatureVerdict::LegacyClassicalOnly => "format 1, a legacy classical-only mark".to_string(),
+        crate::SignatureVerdict::Dual(dual) => format!("format 2 under {:?}, which does not meet \"{}\"", dual, rule.says),
+    };
+    Err(refused(words::POLICY_SIGNED_BELOW, format!("the revision before asks for signature format {asked} on the next act; this act carries {carried}")))
+}
+
 /// The fields every grammar keeps, read from a value of any grammar's: the revision and the signature line.
 fn kept_fields(value: &Value) -> Option<(u64, u8)> {
     let map = value.as_map()?;
