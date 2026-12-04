@@ -25,6 +25,7 @@ mod goes_with;
 mod goes_with_row;
 mod import_admission;
 mod import_source;
+mod index_one_step_per_key;
 mod judged_words;
 mod lowered_band;
 mod old_fix_properties;
