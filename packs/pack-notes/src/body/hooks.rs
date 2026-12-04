@@ -55,7 +55,7 @@ pub fn sealed_head(view: &dyn View, point: &HookPoint) -> HookOutcome {
         HeadMove::Head(entity) => entity,
     };
     let sealed = view.get(&hangs_on(kinds::SEAL, entity, "/seal")).is_some();
-    match sealed_head_answer(sealed, true) {
+    match sealed_head_answer(sealed) {
         SealedHeadAnswer::Continue => HookOutcome::Continue,
         SealedHeadAnswer::OnNewFork => HookOutcome::Skip { reason: format!("{}: the note is sealed: its head does not move. Open a fork (documents.fork or documents.rewrite) and edit that", words::SEALED) },
     }

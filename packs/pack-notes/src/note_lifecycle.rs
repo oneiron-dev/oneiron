@@ -34,11 +34,11 @@ pub enum SealedHeadAnswer {
     OnNewFork,
 }
 
-/// The sealed head is frozen: an edit that moves the document of a sealed note goes to a new fork;
-/// one that moves nothing, or any edit of an unsealed note, continues. No length refuses an edit
-/// (FIX 10345).
-pub fn sealed_head_answer(sealed: bool, moves_document: bool) -> SealedHeadAnswer {
-    if sealed && moves_document { SealedHeadAnswer::OnNewFork } else { SealedHeadAnswer::Continue }
+/// The sealed head is frozen: every edit of a sealed note's head goes to a new fork, and any edit of an
+/// unsealed note continues. No length refuses an edit (FIX 10345). The old rule let an edit that moves
+/// nothing through; the hook reads no edit (PORTED.md says why), so it is stopped too.
+pub fn sealed_head_answer(sealed: bool) -> SealedHeadAnswer {
+    if sealed { SealedHeadAnswer::OnNewFork } else { SealedHeadAnswer::Continue }
 }
 
 /// The seal that stands after a seal is asked for: the first one, if there is one; else the new.
@@ -54,9 +54,8 @@ mod tests {
     fn fix_2401_a_seal_is_set_once_and_a_later_edit_forks() {
         assert_eq!(seal_once(Some(("head-1", 7)), ("head-2", 9)), ("head-1", 7));
         assert_eq!(seal_once(None, ("head-2", 9)), ("head-2", 9));
-        assert_eq!(sealed_head_answer(true, true), SealedHeadAnswer::OnNewFork);
-        assert_eq!(sealed_head_answer(true, false), SealedHeadAnswer::Continue);
-        assert_eq!(sealed_head_answer(false, true), SealedHeadAnswer::Continue);
+        assert_eq!(sealed_head_answer(true), SealedHeadAnswer::OnNewFork);
+        assert_eq!(sealed_head_answer(false), SealedHeadAnswer::Continue);
     }
 
     #[test]
