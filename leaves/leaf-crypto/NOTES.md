@@ -5,7 +5,7 @@ Measured on the builders' host with `tools/crate_seconds.sh leaf-crypto` at 5 jo
 - `cargo test -p leaf-crypto`: 4.9 s after a one-line edit after C-34, C-35 and C-37 (96 tests); 4.6 s after a one-line edit after C-31 and C-32 (six test programs where there were seven: the tests that seal to stand-ins are in the crate's own; 92 tests); 6.5 s after a one-line edit with the three stack tests of C-28 and C-30 (8 s where the crate and its seven test programs are built again; 90 tests); 5.8 s after a one-line edit since the root manifest no longer holds this crate unoptimized (C-26), build and run together, and 13.5 s where the whole crate and its seven test programs are built again (55.0 s for that with the crate at `opt-level` 0, the same sources); 42.0 s after a one-line edit with the two key-free readers, the crate unoptimized; 37.2 s before them, the example built with it (33.8 s before the example came; 35.0 s after piece 3; 42.9 s after pieces 1 and 2, on a busier host; 29 s before the switch, 44 tests); 86 tests in 7 binaries, 1 of them ignored (the printer of the vectors' inputs, run by hand)
 - lines of Rust: 11,998 after C-34, C-35 and C-37 (373 more, 324 of them in tests); 11,625, of them 6,526 in tests, after C-31 and C-32; 11,310, of them 6,262 in tests, after C-28 and C-30; 11,012, of them 6,044 in tests, after C-26; 10,955, of them 6,010 in tests, with the two key-free readers; 10,559, of them 5,793 in tests, before them (`tools/check_budget.py`; 8,104 after pieces 1 and 2)
 
-What each part of the switch costs (the owner's question before FrodoKEM: "what each extra part costs (latency per capsule, bytes)"), on the builders' host, release build, one thread, MEDIAN of 50 runs of each step: `cargo run -p leaf-crypto --release --example switch_costs` (no meter and no test, a plain loop in `examples/`; it replaces `part_list_cost`, which printed means). Three runs on Fri 4 Dec 2026 with other builders building beside them (load average 24 to 39 on 32 threads); the figures are the third, quietest run; the spread of the three is in brackets.
+What each part of the switch costs (the owner's question before FrodoKEM: "what each extra part costs (latency per capsule, bytes)"), on the builders' host, release build, one thread, MEDIAN of 50 runs of each step: `cargo run -p leaf-crypto --release --example switch_costs` (no meter and no test, a plain loop in `examples/`; it replaces `part_list_cost`, which printed means). Three runs on Fri 4 Dec 2026 with other builders building beside them (load average 24 to 39 on 32 threads); the capsule figures are the third, quietest run, with the spread of the three in brackets; the signature figures are a fourth run after the key made from its seed got its stack wipe (load 26), with the spread of all four in brackets.
 
 | capsule list (32-byte payload) | seal us | open us | envelope B | recipient key B |
 |---|---|---|---|---|
@@ -18,22 +18,22 @@ What each part of the switch costs (the owner's question before FrodoKEM: "what 
 | signature of a receipt | sign us | verify us | per receipt B | pinned keys B |
 |---|---|---|---|---|
 | Ed25519 (format 1) | 18 (16-31) | 38 (38-40) | 159 | 32 |
-| Ed25519 + ML-DSA-87 (`0x0205`) | 1,030 (1,012-1,238) | 398 (383-621) | 4,826 | 2,624 |
-| Ed25519 + SLH-DSA-SHA2-256s (`0x0203`) | 344,735 (329,447-344,735) | 452 (452-477) | 29,991 | 96 |
+| Ed25519 + ML-DSA-87 (`0x0205`) | 1,014 (1,012-1,238) | 403 (383-621) | 4,826 | 2,624 |
+| Ed25519 + SLH-DSA-SHA2-256s (`0x0203`) | 350,376 (329,447-350,376) | 503 (452-503) | 29,991 | 96 |
 
-Verify counts what the core does per signature: the pinned keys read (ML-DSA-87's key expands its matrix), the record parsed, every part checked. Bytes per receipt: the core's format byte and the record, with the 33-byte signer and key ids the core writes. The core makes each post-quantum key from the kept seed at each format-2 signature: ML-DSA-87 438 us (431-462), SLH-DSA-256s 21,533 us (21,271-21,833).
+Verify counts what the core does per signature: the pinned keys read (ML-DSA-87's key expands its matrix), the record parsed, every part checked. Bytes per receipt: the core's format byte and the record, with the 33-byte signer and key ids the core writes. The core makes each post-quantum key from the kept seed at each format-2 signature, a stack wipe after it: ML-DSA-87 496 us (431-496; the first three runs had no wipe after it), SLH-DSA-256s 22,907 us (21,271-22,907).
 
 A normal day of one vault, as a MODEL (counting it from the base host's set-up run would need a meter in the core): 1,000 receipts (one per act the Gate commits, about one a minute over 16 waking hours), each signed once and verified once; 20 capsule seals and 20 opens (machines joining and starting, bundles between machines, escrow and backup wraps); 1 checkpoint signed Ed25519 + SLH-DSA-256s.
 
 | a day | ms of one thread | KB stored |
 |---|---|---|
-| receipts in format 1 (Ed25519) | 55 | 159 |
-| receipts Ed25519 + ML-DSA-87 (key from seed + sign + verify) | 1,865 | 4,826 |
+| receipts in format 1 (Ed25519) | 56 | 159 |
+| receipts Ed25519 + ML-DSA-87 (key from seed + sign + verify) | 1,913 | 4,826 |
 | capsules `0x0101` | 8 | 35 |
 | capsules + FrodoKEM-1344 | 239 | 471 |
 | capsules + HQC-5 | 135 | 325 |
 | capsules + both | 425 | 760 |
-| the day's checkpoint, Ed25519 + SLH-DSA-256s | 367 | 30 |
+| the day's checkpoint, Ed25519 + SLH-DSA-256s | 374 | 30 |
 
 Read: FrodoKEM-1344 costs about 30x the pair per capsule (6 ms each way, 21.8 KB more per capsule and 21.5 KB more per recipient key); at 20 capsules a day that is a quarter of a second and under half a megabyte. ML-DSA-87 on every receipt is the larger daily cost: about 1.9 s of one thread and 4.7 MB a day against 0.06 s and 0.16 MB for Ed25519 alone.
 
