@@ -93,6 +93,10 @@ fn the_owners_hand_over_seals_under_the_policy_parks_while_it_must_wait_and_name
     let inventory = Inventory::read(&a.store.snapshot());
     assert_eq!(inventory.live.iter().map(|registration| (registration.epoch, registration.key_records.clone())).collect::<Vec<_>>(), vec![(3, records.clone())], "one capsule, of epoch 3, naming B's two active records");
     assert_eq!(a.folded.machine.live_capsules_now().records.iter().map(|record| record.0).collect::<Vec<_>>(), { let mut sorted = records.clone(); sorted.sort(); sorted }, "the naming is in the log");
+    // The naming is THIS machine's word, signed with its own key whatever key the Owner acts with (the second readings
+    // of the switch's join 2, MED hands.rs:461): no frame of a device's is asked for it, and its namer may release it.
+    let naming = core_vault::log::acts(&a.store.snapshot()).into_iter().find(|act| act.body.kind == core_machine::acts::KIND_KEY_RECORDS_NAMED).expect("the naming act");
+    assert_eq!(a.folded.machine.machine_of_key(&naming.body.signer), Some(here), "signed by the machine that sealed");
 
     // A retirement of a record the capsule names is refused, and by the fold too on the machine that receives it.
     let me = owner(&a);
