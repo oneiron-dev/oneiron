@@ -6,7 +6,8 @@ use crate::fixtures::{attach, documents_of, home, installed, read, run, stored_d
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use pack_source_import::forms::{Adapter, Counts, Format, Pair, Read, ReadAnswer};
-use pack_source_import::kinds;
+use pack_source_import::{PACK, kinds};
+use proofs_host::done;
 
 /// A Claude Code session log of `(speaker, words, model)` lines, each line the child of the one before.
 fn session_log(lines: &[(&str, &str, Option<&str>)]) -> String {
@@ -105,19 +106,22 @@ fn the_pairs_of_a_session_with_a_correction_name_the_correction_as_the_next_turn
 }
 
 /// An erased turn takes its side-list entry: the erase of the document its turns are in leaves no row that names the
-/// model a turn was written by.
+/// model a turn was written by, with the body switched off, after a read whose answer named it.
 #[test]
 fn an_erased_turn_takes_its_side_list_entry() {
     let mut vault = installed();
     let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
     let ran = run(&mut vault, source, session_log(&SWITCHED).as_bytes(), Some("s-1"));
     let thread = documents_of(&mut vault, ran.batch)[0];
+    // A read whose answer names the model: the Gate must keep no copy of it.
+    assert_eq!(turns(&mut vault, thread).turns[3].model.as_deref(), Some("stand-in-model-b"));
     let holding = |vault: &mut proofs_host::Vault| {
         let tables = vault.tables_holding(b"stand-in-model-b");
         vault.reopen();
         tables
     };
     assert_eq!(holding(&mut vault), [format!("{0} ({0})", kinds::LANDED.as_str())], "the model is kept in the side list under the document and nowhere else");
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, thread), home());
-    assert_eq!(holding(&mut vault), Vec::<String>::new(), "the erase took the side list with the document");
+    assert_eq!(holding(&mut vault), Vec::<String>::new(), "the erase took the side list with the document, the body switched off");
 }
