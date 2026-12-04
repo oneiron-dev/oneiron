@@ -153,3 +153,27 @@ fn an_archived_repository_is_out_of_reach_until_its_restore_and_a_withdrawn_chan
     let _: RepositoryNamed = call(&mut vault, verbs::REPO_RESTORE, &named);
     assert_eq!(file_at(&mut vault, repository, first, "a.txt"), b"one", "nothing was deleted");
 }
+
+/// A verb called at a wider place keeps the repository's rows at the repository's own project: a member of the
+/// project alone reads what the Owner recorded from the whole world.
+#[test]
+fn a_commit_recorded_from_a_wider_place_is_kept_at_the_repositorys_project_and_read_by_its_members() {
+    let mut vault = vault();
+    // A real project, started with the core's verbs, whose rows sit in the world `home`.
+    let project = vault.start_project("engine", home().world);
+    assert!(project.is_inside(&home()) && project != home());
+    let registered = vault.owner_frame(verbs::REPO_REGISTER, framed(&RegisterArgs { name: "engine".into(), kept: Kept::InVault, came_from: String::new() }, project), project);
+    let repository = decode::<RepositoryNamed>(&proofs_host::done(registered, &verbs::REPO_REGISTER).0).repository;
+    // The Owner acts at the whole world, which holds the project.
+    let recorded = commit(&mut vault, repository, None, "from the whole world", &[("a.txt", "one")]);
+    advance(&mut vault, repository, POINTER_HEAD, None, recorded);
+    let _: ChangeNamed = call(&mut vault, verbs::CHANGE_OPEN, &ChangeOpenArgs { repository, base: recorded, intent: "an intent".into() });
+
+    let cy = vault.let_in("Cy", Some(project));
+    let read = ReadArgs { repository, at: At::Pointer(POINTER_HEAD.into()), what: ReadWhat::File { path: "a.txt".into(), from: 0, len: 8 } };
+    let answer = vault.call(Some(cy.key.clone()), verbs::READ, framed(&read, project), project);
+    let ReadAnswer::File { bytes, .. } = decode(&proofs_host::done(answer, &verbs::READ).0) else { panic!("a file was asked for") };
+    assert_eq!(bytes, b"one");
+    let elsewhere_in_the_world: Vec<String> = vault.stored_rows().into_iter().filter(|(key, row)| (key.table.is_under(&PACK) || row.kind.is_under(&PACK)) && row.place != project).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+    assert_eq!(elsewhere_in_the_world, Vec::<String>::new(), "every row of the repository sits at its project");
+}
