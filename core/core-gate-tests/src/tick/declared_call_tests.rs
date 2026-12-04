@@ -30,6 +30,8 @@ const RUNG: Name = Name::new("bell.rung");
 const RING: Name = Name::new("bell.ring");
 const TOLL: Name = Name::new("bell.toll");
 const LOUD: Name = Name::new("bell.loud");
+const PAY: Name = Name::new("bell.pay");
+const PRICE: Name = Name::new("bell.price");
 const FORM: Name = Name::new("bell.form");
 const CLOCK: Name = Name::new("clock");
 const CHIME: Name = Name::new("clock.chime");
@@ -71,9 +73,15 @@ fn bell() -> Declaration {
     let keep = Name::new("bell.keep");
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }, EffectDecl { name: LOUD, guarded: true }];
     d.verbs = vec![
-        VerbDecl::write(RING, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: RING }, &[keep]),
+        VerbDecl::write(RING, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: RING }, &[keep.clone()]),
         VerbDecl::write(TOLL, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[LOUD]),
+        VerbDecl {
+            losses: vec![core_decls::setting::Loss::MoneyLeaving],
+            money: Some(core_pack_api::MoneyOut { quote: core_pack_api::Quote::Setting { key: PRICE, unit: Name::new("bell.credit") }, payer: core_pack_api::PayerLine::OfPlace }),
+            ..VerbDecl::write(PAY, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: PAY }, &[keep.clone()])
+        },
     ];
+    d.keys = vec![KeyDecl::new(PRICE, Value::Int(5), Value::Int(0), CompareRule::SmallerIsStricter)];
     d
 }
 
@@ -89,6 +97,7 @@ fn clock_with(job: JobDecl) -> Declaration {
     // The power of the verb its job calls, asked for itself (a power is the verb's own name).
     d.grant_asked.powers.insert(RING);
     d.grant_asked.powers.insert(TOLL);
+    d.grant_asked.powers.insert(PAY);
     d.jobs = vec![job];
     d
 }
@@ -465,4 +474,17 @@ fn g22_what_the_armer_is_shown_of_the_due_row_holds_no_source() {
     for secret in [b"clock.large".as_slice(), b"clock.small", &ContentHash::of(RECIPE_BYTES).0] {
         assert!(!shown.windows(secret.len()).any(|w| w == secret), "what bob is shown holds no source");
     }
+}
+
+/// "A target that can make money leave needs `.paid()`": a job not declared paid that calls a verb with money is
+/// refused at its firing with the job's word, and nothing is called.
+#[test]
+fn g22_an_unpaid_job_that_calls_a_verb_with_money_is_refused_and_calls_nothing() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut v = installed(&dir, chime_calling(PAY));
+    done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
+    let report = v.gate.tick(at(5_000), TickBudget::default());
+    assert!(report.refused.iter().any(|r| r.word == core_schedule::words::CALL_NOT_DECLARED && r.to_string().contains("money")), "{:?}", report.refused);
+    v.gate.tick(at(5_100), TickBudget::default());
+    assert!(rung(&v.gate).is_empty(), "the verb was never called: {:?}", rung(&v.gate));
 }
