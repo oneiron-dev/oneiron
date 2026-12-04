@@ -116,8 +116,8 @@ writer (FIX 9748); a pinned line is the section's floor (FIX 8146); a seal is se
   states a reason (FIX 9953); a note whose text is not here reads as a note that is not there, and a read with a
   reason then leaves no record (the old replica read). Not this pack's any more: FIX 3677, 10930, 11964 (forks and
   the history of operations: the core's and `document-editing`'s), FIX 4280 (a room's view: the Gate's view), FIX 6072
-  (the author of the first text: Memory's stamp). NOT LOOKED AT: FIX 22223, the body of those files beyond the
-  comments, the old test files the brief lists as cases, and of the PORT rows what `PORTED.md` leaves for the spine:
+  (the author of the first text: Memory's stamp). FIX 22223 (a narrowed writer's note is born where its writer reads)
+  is the call's place, which the Gate judged. NOT LOOKED AT: the body of those files beyond the comments, the old test files the brief lists as cases, and of the PORT rows what `PORTED.md` leaves for the spine:
   the brief's sources the viewer reads (FIX 6054, 6310), masked keys for a reader who is not the Owner (FIX 2967), the
   renderer's framing of a long line (FIX 9984), the ruling person's stamp (FIX 10930), the pad's readers' line, the
   board's quoting and shed rank. A next run reads each old file beside its new one and writes each case as a property
