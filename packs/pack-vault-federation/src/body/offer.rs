@@ -61,7 +61,8 @@ pub fn make(act: &Act, args: OfferArgs) -> Result<Answer, Refusal> {
 }
 
 /// `fed.offer.withdraw`: the Owner withdraws an offer of this place; withdrawing again writes nothing. The
-/// withdrawn row drops what each side shows: it keeps the offer's id and names no place any more.
+/// withdrawn row drops what each side shows and both key records: it keeps the offer's id, the two vaults' ids,
+/// the opening and the epoch, and names no place and holds no bytes of a caller's choosing any more.
 pub fn withdraw(act: &Act, args: OfferRef) -> Result<Answer, Refusal> {
     owner_decided(act)?;
     let key = key_here(act, &kinds::OFFER, args.offer);
@@ -72,6 +73,8 @@ pub fn withdraw(act: &Act, args: OfferRef) -> Result<Answer, Refusal> {
         return Ok(done(&offer_answer(&row), Batch::new()));
     }
     (row.state, row.changed_at, row.terms.shows) = (OfferState::Withdrawn, act.cx.at, Default::default());
+    // A key record is bytes a caller chose (the pack cannot tell a key from any other bytes): it goes too.
+    row.terms.parties.iter_mut().for_each(|party| party.key.clear());
     let batch = put(act, key, &kinds::OFFER, &row)?;
     Ok(done(&offer_answer(&row), batch))
 }

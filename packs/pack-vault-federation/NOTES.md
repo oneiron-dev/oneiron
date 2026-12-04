@@ -1,7 +1,7 @@
 # pack-vault-federation (`fed`): notes of the first build
 
-Three numbers, on the builders' machine: 2,060 lines of Rust, tests apart (711 of them written in this build, and 98 of `pact_terms.rs` written again: the
-declaration, the forms, the body; the rest are the pure rules ported ahead, `PORTED.md`), and 933 lines of tests,
+Three numbers, on the builders' machine: 2,054 lines of Rust, tests apart (714 of them written in this build, and 98 of `pact_terms.rs` written again: the
+declaration, the forms, the body; the rest are the pure rules ported ahead, `PORTED.md`), and 936 lines of tests,
 against 9,795 old lines of the rows this pack carries (the PORT and REWRITE rows of the brief's section 3, summed
 in the table below; the brief counts 40,476 for the whole map row, of which 29,428 are the core's). `cargo check -p pack-vault-federation` after a one-line edit: 0.87 s (the
 median of three in ONE run of `tools/crate_seconds.sh`; the workspace's check after such an edit 1.71 s; the tool was
@@ -46,7 +46,7 @@ power by name over the whole vault); an erase reaches everything with the body s
 the link; an offer and an invite are reached by no erase, see below).
 
 Also proved through the Gate: the life of an offer and the undo each verb declares
-(`an_offer_withdrawn_names_no_place_any_more_and_the_same_terms_made_again_open_the_same_offer`), an act that stays
+(`an_offer_withdrawn_keeps_no_place_and_no_key_record_and_the_same_terms_made_again_open_it_again`), an act that stays
 where it was judged (`an_offer_and_an_invite_are_not_read_withdrawn_or_revoked_from_a_place_apart`), terms that do
 not hold
 (`terms_with_no_epoch_with_one_vault_twice_or_with_a_base_place_are_refused_and_nothing_is_kept`), the life of an
@@ -63,8 +63,8 @@ powers", `core/core-grant/src/pact.rs`), not to its code.
 | piece | new lines (code) | old lines | old files |
 |---|---|---|---|
 | the declaration, the forms, the body's entry | `lib.rs` 131, `declaration.rs` 74, `forms.rs` 170, `body/mod.rs` 120 | 1,415 | `crates/oneiron/src/federation/mod.rs`, `tables.rs`, `setting_keys.rs`; `crates/oneiron-verb-wire/src/federation/`; `crates/oneiron-records/src/federation/` (REWRITE) |
-| the offer and the invite as rows; the terms' rules | `body/offer.rs` 132, `pact_terms.rs` 98 | 987 | `crates/oneiron/src/authority/slip_vault/connect.rs`, `connect_lifecycle.rs`; `crates/oneiron/src/federation/connect_proposal.rs` |
-| the link between one person in both vaults | `body/link.rs` 84, `person_link.rs` 141 | 1,428 | `crates/oneiron/src/federation/coreference.rs`, `coreference/`; `crates/oneiron/src/note/coreference/` |
+| the offer and the invite as rows; the terms' rules | `body/offer.rs` 135, `pact_terms.rs` 98 | 987 | `crates/oneiron/src/authority/slip_vault/connect.rs`, `connect_lifecycle.rs`; `crates/oneiron/src/federation/connect_proposal.rs` |
+| the link between one person in both vaults | `body/link.rs` 84, `person_link.rs` 132 | 1,428 | `crates/oneiron/src/federation/coreference.rs`, `coreference/`; `crates/oneiron/src/note/coreference/` |
 | the ask to delete | `unsend.rs` 554, `diverged_copy_ask.rs` 48 | 2,946 | `crates/oneiron/src/deletion/coop_delivery.rs`, `coop_delivery/`, `coop_request.rs`, `coop_reply.rs`, `coop_succession.rs`; `crates/oneiron/src/inbox/outbox_ask.rs` |
 | the place of what arrived and its stale mark | `received_place.rs` 154 | 912 | `crates/oneiron/src/federation/stale.rs`, `foreign_world.rs`, `holdings.rs` |
 | what was delivered, and a peer's delete | `delivery_ledger.rs` 68 | 409 | `crates/oneiron/src/federation/delivery_record.rs`, `courtesy_scope.rs` (the rule FED-I9 is read from `delete_authority.rs`, a file the brief drops as the core's and that is not counted here) |
@@ -73,7 +73,7 @@ powers", `core/core-grant/src/pact.rs`), not to its code.
 | the wrapper that crosses | `guest_envelope.rs` 111 | 153 | `crates/oneiron/src/federation/guest.rs` |
 | a guest's standing (Grant's now) | 0 | 909 | `crates/oneiron/src/federation/connect_grant.rs`, `connect_grant/` |
 
-Sum: 2,060 new against 9,795 old.
+Sum: 2,054 new against 9,795 old.
 
 ## Which code runs today, and which waits
 
@@ -105,8 +105,11 @@ THIS BUILD: nothing crosses and nothing arrives. The pure rules take the values 
   a moment; an invite holds a hash, a state and a moment. Who prepared them is in the Gate's receipt, not in the row.
   KEPT ON PURPOSE AND A LIMIT: an OPEN offer names places by id, and an erase of a project, or of the contact a
   relationship place stands for, does not reach the offer's row. The Owner's `fed.offer.withdraw` does: a
-  withdrawn offer drops what each side shows and keeps the pact's opening, epoch and parties, the offer's id, a
-  state and a moment (proved: the shared project's id is in no stored row after the withdrawal).
+  withdrawn offer drops what each side shows and both key records and keeps the pact's opening, its epoch, the two
+  vaults' ids, the offer's id, a state and a moment (proved: the shared project's id and a party's key record are
+  in no stored row after the withdrawal). A SECOND LIMIT: a party's key record is bytes of the core's own form that
+  a caller chooses, up to 65,536 for each party, and the pack cannot tell a key from any other bytes (FED-N3): an
+  open offer's row holds them as they were handed in.
 - A removed link keeps its row (the three ids and the state `Removed`) until the person's erase: a row that a body
   deletes comes back from a second machine at the next exchange, a state does not.
 

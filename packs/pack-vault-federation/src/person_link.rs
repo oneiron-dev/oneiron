@@ -2,18 +2,9 @@
 //! The link between one person in both vaults (`fed.person_link`, FED-07, FED-I7). A link says two
 //! persons are one person and NOTHING about their claims: it pools no claims and carries no weight.
 //! It is local by default: nothing of it leaves this vault until the Owner's own act shares it under
-//! ONE pact, and a share that names no pact, or another pact, links nothing. Here: the two states,
+//! ONE pact, and a share that names no pact, or another pact, links nothing. Here (the two states are `forms::LinkStateSeen`):
 //! which share counts for a link and a pact, the orientation a share is filed against,
 //! and what an unlink removes. The rows, the claims and the reads are the spine's.
-
-/// A link's state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum LinkState {
-    /// Asserted, not yet confirmed by the Owner; its claim is written as proposed.
-    Proposed,
-    /// Confirmed by the Owner; its claim is written as approved. Nothing else confirms a link.
-    Confirmed,
-}
 
 /// One share of a link as its claim reads, over the link `source -> target` it hangs on.
 #[derive(Debug, Clone, PartialEq, Eq)]

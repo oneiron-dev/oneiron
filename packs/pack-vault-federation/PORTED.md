@@ -51,8 +51,9 @@ the tests 0.4 s, on the builders' machine.
   `ask_event(copy, owner) -> String`; `copy_of_ask_event(event, owner) -> &str`; `OpenAsk`;
   `settled_asks(&[OpenAsk], waiting: &[String]) -> Vec<usize>` (one pass, a set of `waiting`, no quadratic scan).
   NOT KEPT: raising one ask per live Owner and clearing them (rows and notices: the spine's).
-- `person_link` (141 code, 4 tests). Old: `crates/oneiron/src/federation/coreference.rs` 44-75, 320-540. Public:
-  `LinkState`; `LinkShare<P>` with `counts_for(&self, source, target, pact, now) -> bool`;
+- `person_link` (132 code, 4 tests; its enum `LinkState` went in the first build: a link's state is the one enum
+  `forms::LinkStateSeen`). Old: `crates/oneiron/src/federation/coreference.rs` 44-75, 320-540. Public:
+  `LinkShare<P>` with `counts_for(&self, source, target, pact, now) -> bool`;
   `window_holds(valid_from, valid_to, now) -> bool`; `link_shared_for_pact(a, b, stored: Fn(&P,&P)->bool,
   &[LinkShare<P>], pact, now) -> bool`; `orientation_to_file(a, b, stored) -> Option<(P, P)>`; `LinkClaimKind`,
   `LinkClaim<P, C>`, `UnlinkPlan<P, C>`; `unlink_plan(a, b, stored, &[LinkClaim<P, C>]) -> Option<UnlinkPlan<P, C>>`.

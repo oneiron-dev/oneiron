@@ -95,22 +95,25 @@ fn installed_with_no_step_by_hand_the_owner_prepares_an_offer_and_reads_it_open(
 }
 
 /// The offer's life, and the undo each verb declares: withdrawn, the offer reads withdrawn and its stored row names
-/// no place any more (the id of the shared project is found in the offer's stored row first, and in no stored row
-/// after); made again by the same terms it is the SAME offer, open again, in one row; an id that names no offer
+/// no place and holds no key record any more (the id of the shared project and a party's key record are found in
+/// the offer's stored row first, and in no stored row after); made again by the same terms it is the SAME offer, open again, in one row; an id that names no offer
 /// here is refused.
 #[test]
-fn an_offer_withdrawn_names_no_place_any_more_and_the_same_terms_made_again_open_the_same_offer() {
+fn an_offer_withdrawn_keeps_no_place_and_no_key_record_and_the_same_terms_made_again_open_it_again() {
     let mut vault = vault();
     let terms = terms("opening-1");
     let garden = id("garden").to_stored();
     let made = offer(&mut vault, &terms);
-    let before = vault.tables_holding(&garden);
+    let key_record = b"stand-in-key-record-of-vault-b";
+    let (before, key_before) = (vault.tables_holding(&garden), vault.tables_holding(key_record));
     vault.reopen();
     assert!(before.contains(&"fed.offer (fed.offer)".to_string()), "the shared project's id sits in the open offer: {before:?}");
+    assert!(key_before.contains(&"fed.offer (fed.offer)".to_string()), "a party's key record sits in the open offer: {key_before:?}");
     let withdrawn: OfferAnswer = vault.owner(verbs::OFFER_WITHDRAW, &OfferRef { offer: made.offer }, level());
     assert_eq!((withdrawn.offer, withdrawn.pact, withdrawn.state), (made.offer, made.pact, OfferState::Withdrawn));
     assert_eq!(offers(&mut vault), vec![(made.offer, OfferOrigin::MadeHere, OfferState::Withdrawn)]);
     assert_eq!(vault.tables_holding(&garden), Vec::<String>::new(), "no stored row names the project after the withdrawal");
+    assert_eq!(vault.tables_holding(key_record), Vec::<String>::new(), "no stored row holds a party's key record after the withdrawal");
     vault.reopen();
     let again = offer(&mut vault, &terms);
     assert_eq!((again.offer, again.state), (made.offer, OfferState::Open));

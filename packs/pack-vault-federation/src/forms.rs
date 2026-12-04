@@ -68,8 +68,8 @@ pub enum OfferOrigin {
 pub struct Offer {
     /// The offer's id: the fingerprint of the terms as they were prepared.
     pub offer: Id,
-    /// The terms. A WITHDRAWN offer keeps the pact's opening, epoch and parties and drops what each side shows:
-    /// no id of a place stays in a withdrawn offer's row.
+    /// The terms. A WITHDRAWN offer keeps the pact's opening, its epoch and the two vaults' ids and drops what each
+    /// side shows and both key records: no id of a place and no bytes a caller chose stay in a withdrawn offer's row.
     pub terms: PactTerms,
     pub origin: OfferOrigin,
     pub state: OfferState,
