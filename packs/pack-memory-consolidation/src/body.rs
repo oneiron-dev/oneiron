@@ -266,7 +266,8 @@ impl ConsolidateBody {
 
     /// The strength row of one believed claim, written from the claim and every source it names: only a reader of
     /// all of them is given the row, and an erase of any of them takes it. `None` when the act's view does not give
-    /// every source: a row over sources its writer cannot name would be read by people who may not read them.
+    /// every source (a row over sources its writer cannot name would be read by people who may not read them), and
+    /// when Memory does not take the row.
     fn strength_put(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row, claim: &ClaimBody, quiet_until: Option<u64>) -> Result<Option<(Batch, usize)>, Refusal> {
         let sources = core.memory().sources_of(view, key).unwrap_or_default();
         if sources.not_shown > 0 {
@@ -285,8 +286,9 @@ impl ConsolidateBody {
         };
         let draft = Draft::in_form(strength_key(key), kinds::STRENGTH, row.place, &strength).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("a strength row does not encode: {e}")))?;
         let from: Vec<RowKey> = [key.clone()].into_iter().chain(sources.shown.iter().cloned()).collect();
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::STRENGTH), &self.write_context(cx, core), draft, &from)?;
-        Ok(Some((batch, sources.shown.len())))
+        // A row Memory does not take (a source that is no row of Memory's) is left out: one claim's refusal does not
+        // stop the run for every other claim.
+        Ok(core.memory().put_table_row(view, self.kind(&kinds::STRENGTH), &self.write_context(cx, core), draft, &from).ok().map(|batch| (batch, sources.shown.len())))
     }
 
     /// `consolidate.upkeep`: counts the claims written since the cursor of the act's place and the sources they name,
@@ -296,24 +298,21 @@ impl ConsolidateBody {
         let cursor: CursorRow = view.get(&cursor_key(&cx.place)).and_then(|row| row.read_in_form().ok()).unwrap_or_default();
         let quiet_ms = self.archive_policy(cx)?.quiet_ms;
         let filter = Filter { inside: self.cut(cx), written: Window { from: Some(Moment(cursor.counted_until)), until: None }, ..Filter::default() };
-        let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &[], None, CLAIMS_PER_RUN_AT_MOST);
-        let mut run = UpkeepRun { cursor: cx.at, ..UpkeepRun::default() };
+        let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &[], cursor.after.as_deref(), CLAIMS_PER_RUN_AT_MOST);
+        let mut run = UpkeepRun::default();
         let mut batch = Batch::new();
         let mut replaced: BTreeSet<(EntityId, Id)> = BTreeSet::new();
         for s in &seen {
             let Some(claim) = s.row.read::<ClaimBody>().filter(|_| !s.row.kind.is_under(&PACK)) else { continue };
             run.claims += 1;
+            run.edges += core.memory().sources_of(view, &s.key).map_or(0, |sources| sources.shown.len() as u32);
             replaced.extend(claim.supersedes.map(|old| (claim.subject, old.0)));
             if claim.belief != BeliefState::Believed {
                 continue;
             }
-            match self.strength_put(cx, view, core, &s.key, &s.row, &claim, None)? {
-                Some((put, edges)) => {
-                    batch = batch.and(put);
-                    run.edges += edges as u32;
-                    run.strength_rows += 1;
-                }
-                None => run.edges += core.memory().sources_of(view, &s.key).map_or(0, |sources| (sources.shown.len() + sources.not_shown) as u32),
+            if let Some((put, _)) = self.strength_put(cx, view, core, &s.key, &s.row, &claim, None)? {
+                batch = batch.and(put);
+                run.strength_rows += 1;
             }
         }
         // A claim restored since the last run starts a fresh quiet window; the mark of the restore goes either way.
@@ -338,11 +337,19 @@ impl ConsolidateBody {
                 run.markers_opened += 1;
             }
         }
-        // More claims than one run counts: the cursor stops at the last one counted and the next run goes on.
-        let counted_until = if seen.len() == CLAIMS_PER_RUN_AT_MOST { seen.iter().map(|s| s.row.stamp.when.0).max().unwrap_or(cx.at.0) } else { cx.at.0 };
-        let next = CursorRow { counted_until, claims: cursor.claims + u64::from(run.claims), edges: cursor.edges + u64::from(run.edges) };
+        // More claims than one run counts: the pass goes on after the last key at the next run, and the cursor moves
+        // only when the pass ends, to the moment it began (rows are read in key order, not in the order written).
+        let unfinished = seen.len() == CLAIMS_PER_RUN_AT_MOST;
+        let began = cursor.pass_began.unwrap_or(cx.at.0);
+        let next = CursorRow {
+            counted_until: if unfinished { cursor.counted_until } else { began },
+            claims: run.claims,
+            edges: run.edges,
+            after: seen.last().filter(|_| unfinished).map(|last| last.key.key.clone()),
+            pass_began: unfinished.then_some(began),
+        };
         let draft = Draft::in_form(cursor_key(&cx.place), kinds::CURSOR, cx.place, &next).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the cursor does not encode: {e}")))?;
-        run.cursor = Moment(counted_until);
+        run.cursor = Moment(next.counted_until);
         Ok(Answer { output: encode(&run), batch: batch.put(draft), ..Answer::default() })
     }
 
@@ -399,6 +406,52 @@ impl ConsolidateBody {
             page.rows.push(StrengthSeen { claim: claim_key, distinct_sources: strength.distinct_sources, sittings_and_speakers: strength.sittings_and_speakers, last_activity: Moment(strength.last_activity), quiet_until: strength.quiet_until.map(Moment), score, offered_to_archive: offered });
         }
         Ok(read_only(&page))
+    }
+
+    /// `consolidate.conflict.page`: the open markers about one subject that the caller may read, each with its
+    /// members. A marker one of whose members the caller is not shown is not answered. No answer is appended yet
+    /// (the settlement waits for the core), so every marker's answer is none.
+    fn conflict_page(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: ConflictPageAsked) -> Result<Answer, Refusal> {
+        let subject = EntityId(Id::from_stored(&asked.subject.key).filter(|_| asked.subject.table == TABLE_ENTITY).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "the subject is an entity's key"))?);
+        let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(CLAIMS_OF_A_SUBJECT_AT_MOST) };
+        let mut page = ConflictPage { markers: Vec::new(), next: None };
+        for (key, row, claim) in self.claims_about(cx, view, core, subject)? {
+            if row.kind != kinds::CONFLICT_OPEN || claim.belief != BeliefState::Believed || asked.after.as_ref().is_some_and(|after| key <= *after) {
+                continue;
+            }
+            let Some(members) = core.memory().sources_of(view, &key).filter(|s| s.not_shown == 0).map(|s| s.shown) else { continue };
+            if page.markers.len() == limit {
+                page.next = page.markers.last().map(|last: &MarkerSeen| last.marker.clone());
+                break;
+            }
+            page.markers.push(MarkerSeen { marker: key, members, opened_at: row.stamp.when, answer: None });
+        }
+        Ok(read_only(&page))
+    }
+
+    /// `consolidate.health`: counts over the claims the caller may read inside the call's place.
+    fn health(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let quiet_ms = self.archive_policy(cx)?.quiet_ms;
+        let filter = Filter { inside: Some(cx.place), ..Filter::default() };
+        let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &[], None, CLAIMS_PER_RUN_AT_MOST + 1);
+        if seen.len() > CLAIMS_PER_RUN_AT_MOST {
+            return Err(Refusal::new(words::OVER_CEILING, format!("at most {CLAIMS_PER_RUN_AT_MOST} claims in one count: ask at a narrower place")));
+        }
+        let mut health = Health::default();
+        for s in &seen {
+            let Some(claim) = s.row.read::<ClaimBody>() else { continue };
+            match &s.row.kind {
+                kind if *kind == kinds::CONFLICT_OPEN => health.open_markers += u32::from(claim.belief == BeliefState::Believed),
+                kind if *kind == kinds::CONFLICT_RESOLVED => health.answered_markers += 1,
+                _ if is_head(&s.row, &claim) => {
+                    health.believed += 1;
+                    health.quiet += u32::from(cx.at.0.saturating_sub(s.row.stamp.when.0) >= quiet_ms);
+                }
+                _ => {}
+            }
+        }
+        health.strength_rows = view.scan(&kinds::TABLE_STRENGTH, &[]).into_iter().filter(|(_, row)| row.kind == kinds::STRENGTH && row.place.is_inside(&cx.place)).count() as u32;
+        Ok(read_only(&health))
     }
 
     /// One of Memory's own verbs on the claim at `key`, called nested at the act's own place: the caller's own power
@@ -486,10 +539,13 @@ impl CompiledBody for ConsolidateBody {
             n if *n == verbs::ARCHIVE => self.archive(cx, view, core, self.args(n, cx, input)?),
             n if *n == verbs::RESTORE => self.restore(cx, core, self.args(n, cx, input)?),
             n if *n == verbs::UPKEEP => self.upkeep(cx, view, core),
+            n if *n == verbs::CONFLICT_PAGE => self.conflict_page(cx, view, core, self.args(n, cx, input)?),
+            n if *n == verbs::HEALTH => self.health(cx, view, core),
             // NEED[G130]: a revert takes a replacement back and keeps the first author; no move of Memory does.
             n if *n == verbs::REVERT => Err(Refusal::new(words::NOT_BUILT, "a revert waits for Memory's move that takes a replacement back and keeps the first author; nothing was changed")),
-            // The marker's pages, its answer and the demotion wait for the round that writes what they read and
-            // change (NEED[G49]) and for the typed decision (need G9).
+            // A marker's answer and the demotion wait for Memory's write of several derived items (NEED[G49]: an
+            // answer that keeps one member closes the other; a demotion weakens or withdraws a claim of another
+            // kind) and, for a verdict, for the typed decision (need G9).
             n if self.declaration.verbs.iter().any(|v| &v.name == n) => Err(Refusal::new(words::NOT_BUILT, format!("{n} is declared and its body waits for Memory's write of several derived items; nothing was changed"))),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is not a verb or a job of this pack"))),
         }

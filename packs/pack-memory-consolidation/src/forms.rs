@@ -400,7 +400,7 @@ pub struct Health {
 pub struct UpkeepRun {
     /// Claims written since the cursor.
     pub claims: u32,
-    /// Evidence edges (a claim's named sources) counted for them.
+    /// Evidence edges counted for them: the sources they name that the act's view gives.
     pub edges: u32,
     pub strength_rows: u32,
     pub markers_opened: u32,
@@ -421,12 +421,19 @@ pub struct StrengthRow {
     pub generated: bool,
 }
 
-/// The stored form of a `consolidate.cursor` row: the moment up to which the upkeep counted, and its totals.
+/// The stored form of a `consolidate.cursor` row: the moment up to which the upkeep counted, what its last run
+/// counted, and, while a pass over more claims than one run takes is under way, the key it goes on after and the
+/// moment the pass began (the cursor moves to that moment when the pass ends, so a claim written meanwhile is
+/// counted by the next pass).
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct CursorRow {
     pub counted_until: u64,
-    pub claims: u64,
-    pub edges: u64,
+    pub claims: u32,
+    pub edges: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pass_began: Option<u64>,
 }
 
 /// The stored form of a `consolidate.restored` row: the moment of the restore. Its key: the claim's stored key, then

@@ -8,7 +8,7 @@
 //! [`evidence`], [`quote`], [`preference`], [`strength`], [`cohort`], [`demotion`], [`selection`], [`retry_close`],
 //! and [`plan`], the round planned on values up to the list of derived items it would hand to Memory.
 
-mod body;
+pub mod body;
 pub mod cohort;
 mod declaration;
 pub mod demotion;

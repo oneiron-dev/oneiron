@@ -169,9 +169,40 @@ fn installed_and_used_with_no_step_by_hand() {
     let tea = claim(&mut vault, ana, "Tea", Source::UserStated, &[], "tea-1", home());
     let found: CohortsFound = vault.owner(verbs::COHORTS, &CohortsAsked { subject: RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ana.0.to_stored().to_vec()) }, home());
     assert_eq!(found.cohorts.iter().map(|c| c.claims.clone()).collect::<Vec<_>>(), vec![vec![tea]]);
-    // The round is declared and answers its word for "not built here yet": nothing is written in its place.
-    let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: Vec::new() }, home()));
+    // The round reads its sources and plans; its write is declared and answers the word for "not built here yet":
+    // nothing is written in its place. One place for the whole call: a candidate of another place refuses the round.
+    let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
+    let version = vault.stored_rows().into_iter().find(|(key, _)| key == &said).map(|(_, row)| row.version()).expect("stored");
+    vault.reopen();
+    let at = SourceAt { key: said.clone(), version };
+    let candidate = |place: Place| Candidate {
+        source: at.clone(),
+        place,
+        text_row: said.clone(),
+        passage: ByteSpan { start: 0, end: 16 },
+        quote: ByteSpan { start: 4, end: 15 },
+        whitespace_folded: false,
+        subject: Subject::Entity { entity: RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ana.0.to_stored().to_vec()) },
+        predicate: "fact.drinks".into(),
+        value: "tea".into(),
+        confidence: 900,
+        speaker: Speaker::Person,
+        imported: false,
+        made_from: MadeFrom::SavedTags,
+        hints: Vec::new(),
+        evidence: vec![Cited { text: at.clone(), quote: ByteSpan { start: 4, end: 15 }, whitespace_folded: false }],
+        witnesses: vec![at.clone()],
+    };
+    let rows_before = vault.stored_rows().len();
+    vault.reopen();
+    let apart = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: vec![candidate(home()), candidate(elsewhere())] }, home()));
+    assert_eq!(apart.word, words::NOT_ONE_PLACE, "{apart:?}");
+    let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: vec![candidate(home())] }, home()));
     assert_eq!(refusal.word, words::NOT_BUILT, "{refusal:?}");
+    assert!(refusal.why.contains("1 items for 1 candidates"), "the round was planned up to its items: {}", refusal.why);
+    let claims_after = vault.stored_rows().into_iter().filter(|(key, _)| key.table == TABLE_CLAIM).count();
+    vault.reopen();
+    assert_eq!(claims_after, 1, "no claim was written by the round: {rows_before} rows stood before it");
 }
 
 /// Sentence 5, the parts that stand today: after a close, a reopen and a tick the upkeep has counted the claims and
@@ -190,7 +221,7 @@ fn after_a_close_a_reopen_and_a_tick_the_upkeep_has_counted_the_claims_and_sourc
     let report = vault.tick_after(HOUR);
     let fired = firings(&report.receipts);
     assert_eq!((fired.len(), fired[0].end.clone()), (1, ReceiptEnd::Applied), "{:?}", report.refused);
-    // The job's own cursor row (the only one so far): its totals are what the run counted.
+    // The job's own cursor row (the only one so far) keeps what its last run counted.
     let cursor = |vault: &mut Vault| -> CursorRow {
         let cursors: Vec<(RowKey, CursorRow)> = stored(vault, &kinds::TABLE_CURSOR);
         assert_eq!(cursors.len(), 1);
@@ -201,11 +232,13 @@ fn after_a_close_a_reopen_and_a_tick_the_upkeep_has_counted_the_claims_and_sourc
     let rows: Vec<(RowKey, StrengthRow)> = stored(&mut vault, &kinds::TABLE_STRENGTH);
     let sources_of = |claim: &RowKey| rows.iter().find(|(key, _)| key.key.starts_with(&claim.key)).map(|(_, row)| row.distinct_sources);
     assert_eq!((rows.len(), sources_of(&tea), sources_of(&mate)), (2, Some(2), Some(1)));
-    // Since its cursor: the next run counts nothing again, and its cursor has moved on.
+    let health: Health = vault.owner(verbs::HEALTH, &(), home());
+    assert_eq!((health.believed, health.strength_rows, health.open_markers), (2, 2, 0));
+    // Since its cursor: the next run counts nothing, and its cursor has moved on.
     let again = vault.tick_after(HOUR);
     assert_eq!(firings(&again.receipts).len(), 1, "{:?}", again.refused);
     let later = cursor(&mut vault);
-    assert_eq!((later.claims, later.edges), (2, 3));
+    assert_eq!((later.claims, later.edges), (0, 0));
     assert!(later.counted_until > counted.counted_until);
     // A repeat of one act (one call id told twice through the base host) answers its first answer, though a claim
     // was written in between; a new act counts that claim.
