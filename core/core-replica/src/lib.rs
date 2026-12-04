@@ -99,6 +99,8 @@ mod merge_ring_tests;
 mod opened_one_row_tests;
 #[cfg(test)]
 mod lineage_of_two_writes_tests;
+#[cfg(test)]
+mod lineage_follows_its_row_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 
