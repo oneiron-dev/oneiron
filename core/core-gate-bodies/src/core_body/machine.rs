@@ -280,17 +280,19 @@ fn activate_key_record(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: 
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(core_machine::key_activation_draft(named.record))] })
 }
 
-/// `machine.retire_key_record`: the draft of `machine.key_record_retired`, REFUSED HERE while a live capsule names
-/// the record: the inventory's stored rows are read on this machine, where the act is written (the fold is a
-/// function of the log and reads no row). A registration that does not read refuses too: what it names is not
-/// known. It reads registrations, which hold no key byte, and opens nothing. The Gate runs it over the WHOLE
-/// snapshot (`core-gate`, `call.rs`), not over the caller's view: a caller whose view shows no registration would
-/// pass the door unseen.
+/// `machine.retire_key_record`: the draft of `machine.key_record_retired`, refused while a live capsule names the
+/// record. THE GUARD IS THE FOLD'S (`core-gate-read`, `fold.rs`): a capsule's naming of key records is a signed act,
+/// and every machine judges the retirement by the namings and releases it saw. This door reads the same answer at
+/// this machine's head, so the caller is told before anything is signed, and it reads the stored registrations
+/// too: one that READS and names the record refuses with the same word. A row of the inventory that does not read
+/// refuses NOTHING here: it names no record anybody can read, and one bad row from any copy must not stop every
+/// retirement; it stays in the question's answer (`Inventory::unreadable`). It reads registrations, which hold no
+/// key byte, and opens nothing. The Gate runs it over the WHOLE snapshot (`core-gate`, `call.rs`).
 pub fn retire_key_record(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&RETIRE_KEY_RECORD, facts)?;
     let named: KeyRecordRef = args(&RETIRE_KEY_RECORD, input)?;
-    let inventory = Inventory::read(view);
-    if !inventory.unreadable.is_empty() || inventory.live.iter().any(|registration| registration.key_records.contains(&named.record.0)) {
+    let in_the_log = facts.folded.machine.live_capsules_now().records.contains(&named.record);
+    if in_the_log || Inventory::read(view).live.iter().any(|registration| registration.key_records.contains(&named.record.0)) {
         return Err(Refusal::new(core_machine::words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE, "a live capsule still names this key record: what it holds is wrapped again and proven first"));
     }
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(core_machine::key_retirement_draft(named.record))] })
@@ -460,3 +462,7 @@ mod tests {
         assert_eq!(seen[0].machine, m);
     }
 }
+
+#[cfg(test)]
+#[path = "machine_retire_tests.rs"]
+mod machine_retire_tests;
