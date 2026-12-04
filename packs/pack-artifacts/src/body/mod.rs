@@ -185,6 +185,10 @@ impl CompiledBody for ArtifactsBody {
             act.unpublish(decode(args, "the pointer named")?)
         } else if name == &verbs::SERVE {
             act.serve(decode(args, "the serve")?)
+        } else if name == &verbs::TREE_READ {
+            act.tree_read(decode(args, "the tree read asked")?)
+        } else if name == &verbs::ADMITS {
+            act.admits(decode(args, "the pointer named")?)
         } else {
             Err(refuse(words::NO_SUCH_ENTRY, format!("the artifacts pack has no entry {name}")))
         }
