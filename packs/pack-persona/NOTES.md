@@ -2,7 +2,8 @@
 
 `cargo check -p pack-persona` after a one-line edit: 0.44 s (0.29 s before this run). `cargo test -p pack-persona`:
 11.5 s after an edit, build and run together; the run alone 2.7 s (62 tests: 26 of the pure parts and the declaration,
-36 in a real vault). Lines of Rust: 3,817 in the crate (2,745 before): 627 of code and 447 of tests added by this run.
+36 in a real vault). Lines of Rust: 3,836 in the crate by `tools/check_budget.py` (2,745 before): 637 of code and 453
+of tests added by this run.
 Measured by hand (three checks, each after a one-line edit) on the builders' machine while other builds ran.
 
 The pack puts a subject into words for one reader: an agent's standing block, how a person wants to be spoken to, and a
