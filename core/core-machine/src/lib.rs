@@ -454,6 +454,27 @@ impl MachinePart {
         }
     }
 
+    /// The key a sender seals to for a machine NOW: its stated receiving key while that is the active generation 1
+    /// of both parts, and after a rotation the key made of the public bytes of the ACTIVE record of each part
+    /// (X25519 and ML-KEM-1024, the two parts of a receiving key). So a rotated machine is still handed its capsule,
+    /// sealed to the generation in force, and a staged or a retired record is never sealed to. Refused with
+    /// [`MachinePart::receiving_key_or_refusal`]'s word when a part has no active record with its bytes here (a
+    /// machine that is not in, no key stated, two records of one generation, a key that travels as a digest). It
+    /// gives public bytes and can NOT reach a private half.
+    pub fn active_receiving_key(&self, machine: &MachineId) -> Result<ReceivingKey, Refusal> {
+        let stated = match self.receiving_key_or_refusal(machine) {
+            Ok(key) => return Ok(key.clone()),
+            Err(why) => why,
+        };
+        let part = |algorithm| match self.active_key_record(&Recipient::machine(*machine), &PURPOSE_RECEIVES_SEALED, algorithm)?.stated.material {
+            KeyMaterial::Bytes(bytes) => Some(bytes),
+            KeyMaterial::Digest { .. } => None,
+        };
+        // As stored, a receiving key is its ML-KEM-1024 part and then its X25519 part (`ReceivingKey::parts`).
+        let whole = part(core_secret::AlgorithmId::ML_KEM_1024).zip(part(core_secret::AlgorithmId::X25519)).and_then(|(ml_kem, x25519)| ReceivingKey::from_bytes(&[ml_kem, x25519].concat()));
+        whole.ok_or(stated)
+    }
+
     /// The device class in a machine's profile, in or removed: what its first act recorded.
     pub fn device_class(&self, machine: &MachineId) -> Option<DeviceClass> {
         self.facts.get(machine).filter(|_| self.machines.contains_key(machine)).map(|f| f.device)
