@@ -1,10 +1,9 @@
 # pack-seat-attach: notes of the first build
 
-- Lines of Rust: 674 code (src, tests apart), 432 tests. Old lines it stands for: 958, all dropped (a host's wake
-  delivery and the bridge's wake pump), read as cases.
-- `tools/crate_seconds.sh pack-seat-attach`, three runs on the shared builders' machine: check after a one-line edit
-  0.75 / 0.39 / 0.26 s; tests 5.94 / 15.20 / 4.90 s (the 15.2 s under a load near 30). `test_change.py`: 12 tests in
-  2.4 to 5.6 s.
+- Lines of Rust: 746 code (src, tests apart), 633 tests (the mend run of the second reading: +72 code, +201 tests).
+  Old lines it stands for: 958, all dropped (a host's wake delivery and the bridge's wake pump), read as cases.
+- `test_change.py pack-seat-attach` on the shared builders' machine (load 30 to 110): 17 tests in 12.3 to 27.7 s,
+  most of it build; the doors alone 2.1 s.
 - Files opened outside the crate: about 38 (the guide, the pack brief, two names files, the plan's lines, the core's
   shared pages index, `pack-seat-endpoint` and `pack-call-volume` as examples, `proofs-host`, and core
   declarations: `core-pack-api` body and declaration, `core-rows` kinds, `core-decls` schedule, setting, checkin,
@@ -30,17 +29,37 @@ refused entry is a failed try with the refusal's word). The forms are spelt from
 CHANGED-7 `SeatNote.wake`); a byte-for-byte test against its own types waits for it to land.
 
 ## The gate (the brief, part 6)
-| Sentence | State | Test |
-| --- | --- | --- |
-| 1 carried call, its receipt, a verb the agent lacks | NOT PASSED: G34, SEAT-1 | none |
-| 2 take before the deadline; ack marks; repeats change nothing | PASSED as far as the seat goes: "before the deadline" is before the dispatcher's delivery hands the try (the stand-in's delivery); the marks are the seat's own (the wake rows are marked taken by the dispatcher at its delivery, per its names) | `s2_a_take_before_the_deliver_deadline_returns_nothing_an_ack_marks_the_wakes_and_a_repeat_changes_nothing` |
-| 3 close, reopen, tick; this machine alone; cursor | PASSED | `s3_after_a_close_a_reopen_and_a_tick_the_attachment_is_there_on_this_machine_alone_and_the_harness_reads_on_from_its_cursor` |
-| 4 harness gone: lease ends the try as seat gone; task stays; run unconfirmed, not taken again | PART: the seat's half PASSED; the run's state is the dispatcher's (not landed) | `s4_the_harness_goes_away_and_the_lease_ends_the_try_as_seat_gone` |
-| 5 a Member who does not hold the agent; another agent's harness | PASSED for "does not hold" (a member holds no attach; a member's or another agent's take is refused `seatattach.not_attached`; another place shows nothing); the positive "a Member who holds it attaches" needs SEATATTACH-N1 | `s5_a_member_who_does_not_hold_the_agent_can_neither_attach_nor_take_and_another_agents_harness_takes_none` |
-| 6 erase removes attachments; detaching ends the carried try | PASSED: the erase (body off) and the end of the seat's try; the end of a CARRIED CALL: NOT PASSED, G34 | `s6_erasing_the_agent_removes_its_attachments_with_the_body_switched_off`, `s6_detaching_ends_the_try_the_attachment_carries` |
-| 7 losses | PART: the write-time scan refuses a planted value in a result, a stream that used a secret keeps no byte, no verb spends or calls a port, the pack asks no power of another pack; "attached by someone who does not hold the agent is refused" as the connection's proof: NOT PASSED, SEAT-1 | `s7_what_a_harness_returns_lands_under_the_write_time_scan_and_the_pack_spends_and_deletes_nothing` |
+SEAT-PARK: "proved against a dispatcher that keeps a parked outside run alive; the published names fail it". The
+stand-in dispatcher (`tests/seat_attach/stand_ins.rs`, `OutsidePark`) reads this outside seat's `Parked` in one of
+two ways, an argument of each test: as `agent-dispatch`'s names publish it today (the run fails
+`dispatch.outside_seat_parked`), or as the mend that pack is to land (the park stays live under the try's lease).
+`s2_against_the_names_as_published_the_run_fails_at_its_first_hand_over` shows the first. Every door that hands a
+try twice runs under the second and stays NOT PASSED (SEAT-PARK) until `agent-dispatch` lands so.
+
+| Sentence | State | Caller proved for | Test |
+| --- | --- | --- | --- |
+| 1 carried call, its receipt, a verb the agent lacks | NOT PASSED: G34, SEAT-1 (no carried call is built; a direct call by the agent's key proves the Gate, not a carried call) | none | none |
+| 2 take before the deadline; ack marks; repeats change nothing | NOT PASSED: SEAT-PARK (the seat's half holds under the mended dispatcher). The ack's effect on the vault's wake rows (`dispatch.rows`): NOT PASSED, `agent-dispatch` has not landed; no wake row is marked and the declaration claims only the pack's own rows | the Owner; the agent's own key through its asks (its ack and result ask the Owner, who confirms) | `s2_for_the_owner_...`, `s2_for_the_agent_through_its_asks_...`, `s2_against_the_names_as_published_the_run_fails_at_its_first_hand_over` |
+| 3 close, reopen, tick; this machine alone; cursor | NOT PASSED: SEAT-PARK (holds under the mended dispatcher) | the Owner | `s3_after_a_close_a_reopen_and_a_tick_...` |
+| 4 harness gone: lease ends the try as seat gone; task stays; run unconfirmed, not taken again | NOT PASSED: SEAT-PARK for the seat's half (holds under the mended dispatcher, the lease renewed by acks and not by takes); the run's state is the dispatcher's (not landed) | the Owner | `s4_the_harness_goes_away_and_the_lease_ends_the_try_as_seat_gone`, `s4_an_ack_with_no_ids_renews_the_lease_and_a_take_renews_nothing` |
+| 5 a Member who does not hold the agent; another agent's harness | PASSED for "does not hold": a member holds no attach; a member given attach by a Grant names a person its view does not show (`seatattach.no_such_agent`); a member's or another agent's take is refused `seatattach.not_attached`; another agent's ack, its ask answered by the Owner, is refused `seatattach.not_attached`; another place shows nothing. The positive "a Member who holds it attaches": NOT PASSED, SEATATTACH-N1 | a member, another agent, the Owner at another place, the agent | `s5_a_member_who_does_not_hold_the_agent_...` |
+| 6 erase removes attachments; detaching ends the carried try | the erase (body off): PASSED. Detach ending the seat's try: NOT PASSED, SEAT-PARK (holds under the mended dispatcher). The end of a CARRIED CALL: NOT PASSED, G34 | the Owner; the agent detaches its own seat through its ask | `s6_erasing_the_agent_removes_its_attachments_with_the_body_switched_off`, `s6_detaching_ends_the_try_the_attachment_carries` |
+| 7 losses | PART: no byte of a stream is stored in any row (a planted value and a stream that used a secret), the dispatcher is told each stream's mark (its last step runs under the mended dispatcher, SEAT-PARK), no verb spends or calls a port, the pack asks no power of another pack; "attached by someone who does not hold the agent is refused" as the connection's proof: NOT PASSED, SEAT-1 | the Owner | `s7_what_a_harness_returns_keeps_no_byte_in_the_packs_rows_and_the_pack_spends_and_deletes_nothing` |
 The four every pack owes: `the_pack_is_installed_and_used_with_no_step_by_hand`, s3 (close, reopen, tick), s5 (a
-second reader), s6 (an erase with the body off). Pure parts: three properties in `src/tests.rs`.
+second reader), s6 (an erase with the body off). Pure parts: four properties and three fixed tests in `src/tests.rs`,
+among them `the_same_hand_over_twice_gives_one_carry_and_one_end`.
+
+ASK-ON-SILENCE, proved: the agent's own ack and result (one-way writes) are held and ask the Owner at once (s2 for
+the agent); another agent's ack on this agent's attachment asks too, and reaches the Owner at the ask's next rung, a
+day on (s5); the agent's detach asks (s6). The Owner's check-in row for the class lets them go; no test writes one.
+
+## Numbers this build chose
+- `seatattach.lease_ms` = 300000 (`// CHOICE[SEATATTACH-lease]`). The old delivery gave no connection up by a wait:
+  `crates/oneiron-server/src/wake_adapters/` kept a connection's wakes until it closed; its only waits are a helper's
+  5 s (`delivery.rs`, `HELPER_TIMEOUT`) and the bridge's 8 s poll (`commands/mcp_bridge/wake.rs`,
+  `WAKE_POLL_TIMEOUT`), neither a lease. The core's Run has a lease of its executor (`core-run`, `lease_end`), not of
+  a parked try. So it stays a key (a park needs a number), NORMAL.
+- `seatattach.wakes.page` = 256 (CHOICE[DISP-8], the old bridge's 256 pending wakes, now a page size).
 
 ## Old lines
 | Old (relative to the old repository) | Lines | Here |
@@ -50,20 +69,26 @@ second reader), s6 (an erase with the body off). Pure parts: three properties in
 
 ## What stays after an erase, and why
 - The agent's erase takes its attachment row (its key hangs on the agent's person row).
-- NOT YET: the row holds the ATTACHER's id (`by`), the carried wakes' cause keys and `caused_by` ids, and a result's
-  streams until the dispatcher's next try takes them. The erase of the attacher, of a cause row or of a waker does
-  not reach the row (one key can hang on one row only). A second run should move the streams out of the row (the
-  dispatcher's `dispatch.exhaust`, when built) and drop the cause keys.
+- The row holds ids and marks only: the attacher's id (`by`), the carried wakes' ids, the marks taken, and per stream
+  only whether it used a secret. No cause key, no waker's id, no byte of a stream (the guide's part 3: no word of
+  content in a row of the pack's own table). The streams' bytes are not kept: the port's answer needs their marks
+  alone today (`agent-dispatch` counts the streams and keeps none until `dispatch.exhaust`); when that is built,
+  the seat stages a stream as large bytes the row uses, going with the row's erase.
+- What outlives an erase: the attacher's id after the attacher's erase, and a wake's id after its wake row's erase
+  (one key hangs on one row only). Ids, no content.
 
 ## Not done, with the reason
 - Carried calls and their receipts, a verb the agent lacks refused although this pack's Grant names it (G34).
 - Proof of a harness's connection, naming the agent at a machine (SEAT-1).
 - "A Member who holds the agent attaches" (SEATATTACH-N1); today only an Owner attaches.
 - The agent's or a member's ack and result are one-way writes: by the shipped table they ask the Owner each time on
-  silence (his check-in row can let them go). Line for the lead.
-- With the real dispatcher, an outside seat that parks fails its run (`dispatch.outside_seat_parked`, its CHANGED-5):
-  a seat whose harness answers later needs a parked outside run to stay live. Line for the lead.
-- `seatattach.lease_ms` has no old constant behind it (the old bridge held wakes until its connection closed).
+  silence (his check-in row can let them go). Proved, see ASK-ON-SILENCE above.
+- SEAT-PARK: with `agent-dispatch`'s names as published, an outside seat that parks fails its run. Proved by a door;
+  the sentences that need the mend are NOT PASSED above.
+- An attacher who stops being an Owner is bound to nothing (the same check as detach's); no door of the base host
+  ends an Owner's standing, so no door drives it.
+- Whether the attached id is an AGENT and not a human: People's form, which no pack reads (SEATATTACH-N2); attach
+  checks that the act's view shows a person of that id.
 
 ## Names other packs lean on
 The job folder's `NAMES.md` (verbs, forms, the three entries of `dispatch.seat`, keys, words).

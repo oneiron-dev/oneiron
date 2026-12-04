@@ -1,1 +1,2 @@
 SEATATTACH-N1 | a body can tell whether the act's caller holds a given agent (People's holder of an agent member, or a Grant scoped to that agent) | "the holder of an agent, for it" has no role or read today | sentence 5's positive half (a Member who holds the agent attaches) and sentence 1
+SEATATTACH-N2 | a body can tell whether a person id is an agent (People's person kind), at the act's place | attach should refuse a human named as the agent | sentence 2 and 5 (attach names an agent)
