@@ -12,6 +12,7 @@ use core_pack_api::runner::{self, GUEST_NOT_STAGED, STEP_NOT_WAITING};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome, HookPoint, ImportAnswer, Pin, PortAnswer, PortCall, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep, VerbDecl, Version};
 use core_pack_api::rows::scope::Place;
 use host_node::Host;
+use core_pack_api::{GuestStep, InProgramFence, InProgramGuest};
 use host_node::runner::{BoundedRunner, Runner, RunnerBudget};
 use proofs_host::Machine;
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,8 @@ enum Do {
     Start,
     /// STARTs a guest by the hash of code this act never staged.
     StartUnstaged,
+    /// Stages the plan's code and STARTs a guest of it behind [`FLIPS`].
+    StartFlips,
     /// RESUMEs the last import with the output `run-<n>`, n the number of this body's run.
     Answer,
     /// RESUMEs the last instance at `step` (a step the guest may not wait on), output `run-<n>`.
@@ -53,6 +56,31 @@ struct Plan {
 
 /// What each port call answered: the step's bytes (empty for a DROP), or the refusal's word.
 type Seen = Vec<Result<Vec<u8>, String>>;
+
+/// An interpreter that is not the same twice: its guest asks `code.tool.search` with the number of guests it loaded
+/// so far, and ends with the answer.
+#[derive(Default)]
+struct Flips(AtomicUsize);
+const FLIPS: Name = Name::new("test.fence.flips");
+
+struct Flipped(Option<Vec<u8>>);
+
+impl InProgramGuest for Flipped {
+    fn step(&mut self, answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
+        match (answer, self.0.take()) {
+            (None, Some(args)) => GuestStep::Import { import: SEARCH, args },
+            (Some(ImportAnswer::Answered { output }), _) => GuestStep::Done { output },
+            _ => GuestStep::Trapped { word: Name::new("test.guest_trapped") },
+        }
+    }
+}
+
+impl InProgramFence for Flips {
+    fn load(&self, _code: &[u8], _input: &[u8], _fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
+        let loads = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+        Ok(Box::new(Flipped(Some(loads.to_string().into_bytes()))))
+    }
+}
 
 /// The test pack's body: it keeps the number of its runs and the instance [`Do::KeepFirst`] kept; and the number of
 /// guests the host's runner holds after its last step ([`Watched`]).
@@ -133,12 +161,13 @@ impl CompiledBody for Body {
         for does in plan.does {
             let resume = |instance, step| RunnerResume { instance, step, import_answer: ImportAnswer::Answered { output: output.clone() } }.encode();
             match does {
-                Do::Start | Do::StartUnstaged => {
-                    let guest = match does {
-                        Do::Start => ContentHash(core.stage_blob(plan.code.as_bytes())?.0),
-                        _ => ContentHash::of(b"done\n"),
+                Do::Start | Do::StartUnstaged | Do::StartFlips => {
+                    let (guest, fence) = match does {
+                        Do::Start => (ContentHash(core.stage_blob(plan.code.as_bytes())?.0), LINES),
+                        Do::StartFlips => (ContentHash(core.stage_blob(plan.code.as_bytes())?.0), FLIPS),
+                        _ => (ContentHash::of(b"done\n"), LINES),
                     };
-                    let start = RunnerStart::new(guest, b"in".to_vec(), LINES, vec![SEARCH]);
+                    let start = RunnerStart::new(guest, b"in".to_vec(), fence, vec![SEARCH]);
                     last = call(runner::START, start.encode(), &mut seen).or(last);
                 }
                 Do::Answer => {
@@ -177,7 +206,8 @@ fn open(m: &Machine, guests: &Arc<Guests>) -> Host {
     let mut opening = m.opening();
     opening.compiled = vec![declaration()];
     opening.bodies = vec![Arc::new(Body(guests.clone()))];
-    let runner = Runner::new(vec![(LINES, Arc::new(LinesFence::default()))]).expect("an interpreter's name");
+    let fences: Vec<(Name, Arc<dyn InProgramFence>)> = vec![(LINES, Arc::new(LinesFence::default())), (FLIPS, Arc::new(Flips::default()))];
+    let runner = Runner::new(fences).expect("an interpreter's name");
     let budget = RunnerBudget { fuel: 1_000, step: Duration::from_secs(5), setting: Name::new("test.runner_step_budget") };
     opening.ports.runner = Some(Box::new(Watched(BoundedRunner { runner, budget }, guests.clone())));
     proofs_host::open(opening)
@@ -287,6 +317,34 @@ fn a_guest_never_outlives_the_run_of_its_act() {
     let seen = act(&m, &mut host, "left waiting", &plan(vec![Do::Start, Do::Start])).expect("done");
     assert!(seen.iter().all(|s| matches!(step(s), RunnerStep::Import { .. })), "two guests waited while the body ran: {seen:?}");
     assert_eq!(guests.in_the_runner.load(Ordering::SeqCst), 0, "none waits after the act answered");
+}
+
+/// The door of a replay that diverges: when the same act runs again and its guest asks at a step another import or
+/// other arguments than it asked there first, the guest is ended with `REPLAY_DIVERGED` before the caller is handed
+/// the import (a second effect the first run never asked for).
+#[test]
+fn a_replayed_guest_that_asks_otherwise_at_a_step_is_ended_before_the_caller_answers() {
+    let (m, guests) = (Machine::new(), Arc::new(Guests::default()));
+    let mut host = installed(&m, &guests);
+    let does = plan(vec![Do::StartFlips, Do::RefuseOnFirstRun]);
+    assert_eq!(act(&m, &mut host, "diverges", &does), Err(Name::new("guests.first_run_refused")));
+    let seen = act(&m, &mut host, "diverges", &does).expect("done");
+    assert_eq!(step(&seen[0]), RunnerStep::Trapped { word: runner::REPLAY_DIVERGED }, "{seen:?}");
+    let seen = act(&m, &mut host, "another act", &does).expect("done");
+    assert!(matches!(step(&seen[0]), RunnerStep::Import { .. }), "another act is no replay: {seen:?}");
+}
+
+/// The door of a host with no runner: every call of the port is refused, and nothing runs.
+#[test]
+fn a_host_that_hands_the_gate_no_runner_runs_no_guest() {
+    let (m, guests) = (Machine::new(), Arc::new(Guests::default()));
+    drop(installed(&m, &guests));
+    let mut opening = m.opening();
+    opening.compiled = vec![declaration()];
+    opening.bodies = vec![Arc::new(Body(guests.clone()))];
+    let mut host = proofs_host::open(opening);
+    let seen = act(&m, &mut host, "no runner", &plan(vec![Do::Start])).expect("done");
+    refused_with(&seen[0], core_gate::words::NOT_AVAILABLE_HERE);
 }
 
 /// The door of a reopen: every instance ends with the open Gate. The same act run again after a reopen meets its

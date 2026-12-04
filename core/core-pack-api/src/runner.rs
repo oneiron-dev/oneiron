@@ -24,8 +24,7 @@
 //! a START while the vault is open and until the act ends for good: a re-run's RESUME at that step hands the guest
 //! that first answer whatever the re-run answers (a `DoneNotAtHand` or a read that changed during the hold), and an
 //! import that is not the one first asked at its step ends the guest ([`REPLAY_DIVERGED`]) before the caller answers
-//! it. A RESUME
-//! answers one import by its instance and step: any other is refused [`STEP_NOT_WAITING`].
+//! it. A RESUME answers one import by its instance and step: any other is refused [`STEP_NOT_WAITING`].
 //!
 //! No privileged default: the core names no interpreter and runs no guest by itself; a host that hands the Gate no
 //! runner refuses every call of the port, and a fence no interpreter of the host is runs nothing (never a weaker
