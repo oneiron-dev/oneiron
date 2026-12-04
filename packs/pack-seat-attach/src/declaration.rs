@@ -50,10 +50,10 @@ pub fn declaration() -> Declaration {
         purposes: Vec::new(),
         receipt_words: vec![words::ATTACHED, words::DETACHED, words::TAKEN, words::ENDED],
         error_words: vec![words::NOT_ATTACHED, words::AGENT_NOT_NAMED_HERE, words::ATTACHED_BY_ANOTHER, words::NOT_THIS_TRY, words::SEAT_GONE, words::UNREADABLE],
-        // Take, ack and result: an agent's Grant and a member's, and the body binds each call to the attachment's
-        // attacher or the agent itself. Attach and detach: the Owner (every power); "the holder of an agent, for it"
-        // names no role a preset can give (see NOTES.md).
-        role_presets: [DELEGATE, MEMBER].into_iter().map(|role| RolePreset { role, powers: vec![verbs::TAKE, verbs::ACK, verbs::RESULT] }).collect(),
+        // Detach, take, ack and result: an agent's Grant and a member's, and the body binds each call to the
+        // attachment's attacher or the agent itself (detach also to an Owner). Attach: the Owner (every power); "the
+        // holder of an agent, for it" names no role a preset can give (see NOTES.md).
+        role_presets: [DELEGATE, MEMBER].into_iter().map(|role| RolePreset { role, powers: vec![verbs::DETACH, verbs::TAKE, verbs::ACK, verbs::RESULT] }).collect(),
     };
     d.grant_asked = GrantAsked { powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];

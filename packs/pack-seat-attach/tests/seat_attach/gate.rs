@@ -118,7 +118,11 @@ fn s3_after_a_close_a_reopen_and_a_tick_the_attachment_is_there_on_this_machine_
     let mut second = vault.pair_a_second_machine();
     vault.exchange_with(&mut second);
     assert!(!attachment_rows(&mut vault).is_empty(), "this machine keeps it");
-    let theirs: Vec<_> = { let rows = second.stored_rows(); second.reopen(); rows.into_iter().filter(|(k, _)| k.table == kinds::ATTACHMENT).collect() };
+    let rows = second.stored_rows();
+    second.reopen();
+    let person = RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, agent);
+    assert!(rows.iter().any(|(k, _)| k == &person), "the exchange carried the agent's person row to the second machine");
+    let theirs: Vec<_> = rows.into_iter().filter(|(k, _)| k.table == kinds::ATTACHMENT).collect();
     assert!(theirs.is_empty(), "the attachment stays on the machine that carries the connection: {theirs:?}");
 }
 
@@ -175,6 +179,9 @@ fn s5_a_member_who_does_not_hold_the_agent_can_neither_attach_nor_take_and_anoth
     let ack_args = AckArgs { agent: a, run: the_try(a, 1, 0, Vec::new()).id, wakes: vec![id("private")] };
     let _ = vault.call_as(&other.key, verbs::ACK, &ack_args, home());
     assert_eq!(attachment_rows(&mut vault), before, "another agent's ack marks no wake");
+    // A reader in another place, with every power: the attachment is not there for him.
+    let elsewhere = core_pack_api::rows::scope::Place::whole_world(id("another world"));
+    assert_eq!(refused(vault.owner_answer(verbs::TAKE, &take_args, elsewhere)).word, words::NOT_ATTACHED, "another place shows no attachment");
     // The agent itself takes its own wakes.
     let own: WakesTaken = decode(&done(vault.call_as(&agent.key, verbs::TAKE, &take_args, home()), &verbs::TAKE).0);
     assert_eq!(own.wakes.iter().map(|w| w.wake).collect::<Vec<_>>(), vec![id("private")]);
@@ -224,4 +231,32 @@ fn s7_what_a_harness_returns_lands_under_the_write_time_scan_and_the_pack_spends
     assert!(d.verbs.iter().all(|v| v.money.is_none() && v.effects.iter().all(|e| e == &pack_seat_attach::ATTACHMENT_ROWS) && v.ports.is_empty()), "no verb spends, reaches an effect but its own rows, or calls a port");
     assert!(d.effects.iter().all(|e| !e.guarded), "the pack's one effect is unguarded");
     assert!(d.grant_asked.powers.iter().all(|p| p.as_str().starts_with("seatattach.")), "the pack asks no power of another pack (none of Grant, People or Machine)");
+}
+
+/// Sentence 6, its second half as far as this seat goes: detaching ends the try the attachment carries ("seat gone"
+/// at the dispatcher's next try), and the detached seat takes no new try and no take. The end of a CARRIED CALL of the
+/// harness waits for G34. Also: another person's attachment stands until it is detached, and an Owner detaches it.
+#[test]
+fn s6_detaching_ends_the_try_the_attachment_carries() {
+    let mut vault = installed();
+    let agent = vault.let_in_agent("an agent", Some(home()));
+    let a: Id = agent.person.into();
+    attach(&mut vault, a);
+    let first = the_try(a, 1, 0, vec![wake("waiting", a)]);
+    hand(&mut vault, &first);
+    // The agent detaches its own seat (an agent's act asks the Owner, who confirms): the carried try is ended.
+    let answer = vault.call_as(&agent.key, verbs::DETACH, &AgentArgs { agent: a }, home());
+    vault.done_or_confirmed(answer, &verbs::DETACH);
+    let row = stored_attachment(&mut vault, a).expect("stored");
+    assert!(!row.attached && row.carried.as_ref().is_some_and(|c| c.id == first.id && c.end == Some(HarnessEnd::Failed { word: words::SEAT_GONE })), "{row:?}");
+    let gone = hand(&mut vault, &the_try_after(&first));
+    assert_eq!((gone.end, gone.undone), (SeatEnd::Failed { word: words::SEAT_GONE }, vec![id("waiting")]), "the dispatcher's next try is told seat gone");
+    assert_eq!(hand(&mut vault, &the_try(a, 2, 0, vec![wake("later", a)])).end, SeatEnd::Failed { word: words::AGENT_NOT_NAMED_HERE }, "a detached seat takes no new try");
+    assert_eq!(refused(vault.owner_answer(verbs::TAKE, &TakeArgs { agent: a, cursor: 0 }, home())).word, words::NOT_ATTACHED);
+    // The agent holds no power to attach itself. The Owner attaches again and detaches it.
+    assert_eq!(refused(vault.call_as(&agent.key, verbs::ATTACH, &AttachArgs { agent: a, harness: "x".to_string() }, home())).word, Name::new("grant.missing_power"));
+    attach(&mut vault, a);
+    let detached: Detached = vault.owner(verbs::DETACH, &AgentArgs { agent: a }, home());
+    assert_eq!(detached.ended, None, "no try was carried");
+    assert!(!stored_attachment(&mut vault, a).expect("stored").attached);
 }
