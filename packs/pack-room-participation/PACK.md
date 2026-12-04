@@ -1,0 +1,27 @@
+# The room pack (`room`): who answers in a room
+
+This pack decides which agents take part in a room's talk. It hears each new turn, works out whom the turn wakes
+and asks `dispatch.wake` for each; it keeps the claim line, so that agents answer one after another; and it carries
+the offer card by which an agent asks to come into a thread.
+
+WHAT ITS OWN GRANT READS: the pack's own Grant reads every turn of the vault. Its entry hears the kind `talk.turn` in
+every room and every private thread, and reads each new turn's stamped fields (who wrote it, whom it addresses, which
+turn it answers). It reads no text of a turn, shows nothing to anyone and sends nothing outside the vault.
+
+What it gives: nothing. A wake, a claim and a card give no Scope and no power. A yes on a card adds nobody by
+itself: the person who said yes calls Scope's add as themselves.
+
+For an agent that speaks in a room:
+- Before you answer a turn, call `room.claim` with the turn. The answer is the `once_for` your post must carry.
+  `room.line_held` means another agent holds the line of that turn: wait, or stay silent.
+  `room.not_addressed` means the turn is not yours to answer: you claim a turn that names you, or one of a thread
+  whose open task you hold, and no other, also when the turn names nobody.
+  You call it as yourself: a call that names another agent is refused (`room.not_the_actor`). A post that carries
+  no `once_for` is skipped while `room.claim_before_speaking` is on.
+- When you have answered, or decided to stay silent, call `room.release`. Silence is a valid end.
+- To come into a thread you are not part of, post a card with `room.offer.post`: one line of what you offer. People
+  of the room answer it; a card nobody engages with ages out and can be reopened.
+- `room.who` says who holds the line of which turn, the open cards, and the recent human turns with no answer.
+
+Settings (all normal): `room.posture` (`chime`, `asked_only`, `silent`), `room.bar`, `room.offer.idle_after`,
+`room.who.turns_max`, `room.claim_before_speaking`.

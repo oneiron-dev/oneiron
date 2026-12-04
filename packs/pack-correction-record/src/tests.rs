@@ -187,6 +187,9 @@ fn the_ends_must_fit_the_outcome_the_settlement_proves() {
     }
     let long = CaptureArgs { task_type: "x".repeat(crate::forms::NAME_BYTES + 1), ..args(false) };
     assert_eq!(check_capture(&long).unwrap_err().word, words::OVER_BOUND);
+    // The caller's model pin is a label with the same bound until the pin is read from the receipt (CORR-MADE-WITH).
+    let long = CaptureArgs { model_pin: "x".repeat(crate::forms::NAME_BYTES + 1), ..args(false) };
+    assert_eq!(check_capture(&long).unwrap_err().word, words::OVER_BOUND);
 }
 
 proptest! {

@@ -209,7 +209,7 @@ impl CompiledBody for PagesBody {
                     }
                     "edit_seal" => {
                         let key = core_memory::shapes::document_key(head.entity, 1_000_000, cx.actor.id);
-                        let edit = core_memory::shapes::DocumentEdit { entity: head.entity, offset: 0, remove: 0, insert: String::new(), writer: writer(cx).writer, source: Source::UserStated };
+                        let edit = core_memory::shapes::DocumentEdit { entity: head.entity, offset: 0, remove: 0, insert: String::new(), writer: writer(cx).writer, source: Source::UserStated, follows: None };
                         let sealed = core_memory::lineage::Lineage { sealed: Some(core_memory::lineage::SealCause::SourceErased), ..Default::default() };
                         Batch::new().put(Draft::of(key.clone(), core_memory::shapes::KIND_DOCUMENT_EDIT, cx.place, &edit)).put(Draft::of(core_memory::lineage::lineage_key(&key), core_rows::memory::KIND_LINEAGE, cx.place, &sealed))
                     }

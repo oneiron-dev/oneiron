@@ -3,6 +3,7 @@
 //! One module per owner, values only, no logic of a notion:
 //! - [`act`]: the parts of a signed act, and the one form of a notion's fold rule (owner: Vault).
 //! - [`document`]: the handles of a text document (need G37): its id, a version, an operation, a cursor (owner: Memory).
+//! - [`layout`]: the declared layout of a document (need G48): its containers, their ids, the one operation (owner: Memory).
 //! - [`form`]: the stored form of a value, version 1: how a declaration and a row become bytes and a pin.
 //! - [`memory`]: the entity, the record, a read's filter, a search's question and hits, and the calls a body may make
 //!   of Memory (owner: Memory).
@@ -17,6 +18,7 @@
 pub mod act;
 pub mod document;
 pub mod form;
+pub mod layout;
 pub mod memory;
 pub mod replica;
 pub mod scope;

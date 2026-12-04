@@ -418,6 +418,11 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
         opened(&self.reader).and_then(|scope| crate::read::read_document_at(view, scope, document, at))
     }
+    /// Given only where this door's reader is given the document at `at` whole.
+    fn cursor_offset(&self, view: &dyn View, document: DocumentId, at: Option<&Version>, cursor: &core_rows::document::TextCursor) -> Option<usize> {
+        self.read_at(view, document, at)?;
+        crate::text_ops::cursor_offset(view, document, at, cursor)
+    }
     /// Each write is made only where this door's reader is given the document whole.
     #[allow(clippy::too_many_arguments)]
     fn edit(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
@@ -431,10 +436,34 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         self.read_at(view, document, Some(at)).ok_or_else(crate::text_ops::missing)?;
         crate::moves::fork_document(view, kind, cx, document, at)
     }
+    /// Made only where this door's reader is given `at` whole and every source named.
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_and_edit(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(DocumentId, Version, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, Some(at)).ok_or_else(crate::text_ops::missing)?;
+        if !written_from.iter().all(|key| self.shows(view, key)) {
+            return Err(crate::body_moves::not_shown());
+        }
+        crate::moves::fork_and_edit(view, kind, cx, document, at, changes, source, written_from)
+    }
     fn import(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
         self.read_at(view, from, Some(at)).ok_or_else(crate::text_ops::missing)?;
         self.read_at(view, into, None).ok_or_else(crate::text_ops::missing)?;
         crate::moves::import_document(view, kind, cx, into, from, at)
+    }
+    /// Read only where this door's reader is given the document whole: its entity and every row of it, the layout's
+    /// included (one hidden row withholds it all).
+    fn read_layout(&self, view: &dyn View, kind: &KindDecl, document: DocumentId, at: Option<&Version>, text_at: Option<&Version>) -> Result<core_rows::layout::LayoutRead, core_base::register::Refusal> {
+        self.read_at(view, document, None).ok_or_else(crate::text_ops::missing)?;
+        crate::layout_ops::read_layout(view, kind, document, at, text_at)
+    }
+    /// Made only where this door's reader is given the document whole, and every source named.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_layout(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<core_rows::layout::LayoutChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, None).ok_or_else(crate::text_ops::missing)?;
+        if !written_from.iter().all(|key| self.shows(view, key)) {
+            return Err(crate::body_moves::not_shown());
+        }
+        crate::layout_ops::edit_layout(view, kind, cx, document, at, changes, source, written_from)
     }
     fn restore(&self, _view: &dyn View, _cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         let (side, _) = self.archived_of_own_kind(key).ok_or_else(|| core_base::register::Refusal::new(crate::words::NOT_SHOWN, "no archived row of this pack's kind that this reader is shown stands at this key"))?;
