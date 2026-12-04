@@ -145,7 +145,7 @@ fn no_recipe_calls_delete_or_erase_and_the_stewardship_recipe_only_drafts() {
     let named_only: BTreeSet<&str> = agent::NAMED_NEVER_CALLED.into_iter().collect();
     let losing = |name: &str| ["delete", "erase", "redact", "send", "install"].iter().any(|word| name.contains(word));
     assert!(agent::CALLS.iter().all(|(verb, power, _)| !losing(verb) && !losing(power)), "the Dreamer's Grant holds no power to delete, erase, send or install");
-    assert!(named_only.iter().all(|verb| !may_call.contains(verb) && !agent::powers().contains(&Name::parse(verb).expect("a name"))), "a named-only act is no power of the Dreamer's");
+    assert!(named_only.iter().all(|verb| !may_call.contains(verb) && !agent::powers().contains(&Name::parse(verb).expect("a name"))), "a named-only verb is none of the Dreamer's calls");
     // The scan sees verbs where the files give them: asserted first, so that the checks below are not blind.
     let cleanup = texts().into_iter().find(|(path, _)| *path == files::CLEANUP).expect("the cleanup program").1;
     assert!(dotted_names(cleanup).contains(&"memory.archive") && verbs_it_calls(cleanup).contains(&"memory.archive"), "the cleanup archives");
@@ -158,6 +158,12 @@ fn no_recipe_calls_delete_or_erase_and_the_stewardship_recipe_only_drafts() {
         }
         for verb in verbs_it_calls(text) {
             assert!(may_call.contains(verb) && !losing(verb), "{path} lists `{verb}` among its calls");
+        }
+        // A verb a step names is on the file's own list: no step calls what its list does not own.
+        if path != files::DREAMER {
+            for verb in dotted_names(text).into_iter().filter(|name| may_call.contains(name)) {
+                assert!(verbs_it_calls(text).contains(&verb), "{path} names `{verb}` in a step and not in its list");
+            }
         }
     }
     let stewardship = texts().into_iter().find(|(path, _)| *path == files::STEWARDSHIP).expect("the stewardship recipe").1;

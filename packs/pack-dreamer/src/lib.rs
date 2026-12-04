@@ -289,7 +289,7 @@ pub mod agent {
     /// Every verb a file of the pack tells the Dreamer to call, with the power it is called under and where its owner
     /// publishes it. A power of a pack's verb is the verb's own name; the core's verbs sit under the core's powers.
     /// The Dreamer's Grant is the powers of this list and no other: it holds no power to delete, to erase or to send.
-    pub const CALLS: [(&str, &str, &str); 32] = [
+    pub const CALLS: [(&str, &str, &str); 31] = [
         ("setting.read", "memory.read", "the core's Setting verbs"),
         ("memory.search", "memory.read", "the core's Memory verbs"),
         ("memory.read_row", "memory.read", "the core's Memory verbs"),
@@ -300,7 +300,6 @@ pub mod agent {
         ("memory.edit_document", "memory.write", "the core's Memory verbs"),
         ("memory.state_claim", "memory.write", "the core's Memory verbs"),
         ("memory.archive", "memory.archive", "the core's Memory verbs"),
-        ("memory.restore", "memory.archive", "the core's Memory verbs"),
         ("dispatch.wake", "dispatch.wake", "agent-dispatch's published names"),
         ("dispatch.spawn", "dispatch.spawn", "agent-dispatch's published names"),
         ("extract.owed.page", "extract.owed.page", "claim-extraction's published names"),
@@ -325,9 +324,9 @@ pub mod agent {
         ("consolidate.revert", "consolidate.revert", "memory-consolidation's brief, section 2"),
     ];
 
-    /// Verbs a file names as the act a yes would start (the `act` field of a suggestion) and never tells the Dreamer
-    /// to call: none is a power of the Dreamer's.
-    pub const NAMED_NEVER_CALLED: [&str; 3] = ["channels.send", "pack.install", "setting.set"];
+    /// Verbs a file names and never tells the Dreamer to call: the act a yes would start (the `act` field of a
+    /// suggestion) and the way an archived row comes back. None is in [`CALLS`].
+    pub const NAMED_NEVER_CALLED: [&str; 4] = ["channels.send", "pack.install", "setting.set", "memory.restore"];
 
     /// The Dreamer's Grant: the powers of [`CALLS`], each once.
     pub fn powers() -> std::collections::BTreeSet<Name> {

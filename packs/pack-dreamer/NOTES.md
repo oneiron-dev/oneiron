@@ -1,8 +1,8 @@
 # Notes of the dreamer pack (first build)
 
 ## The three numbers
-- Lines of Rust: 616 of code (`src/lib.rs` 336, `src/declaration.rs` 158, `src/model.rs` 122) and 619 of tests
-  (`src/tests.rs` 201, `tests/dreamer/main.rs` 418). Beside them 578 lines of text in twelve files (the Dreamer's
+- Lines of Rust: 610 of code (`src/lib.rs` 335, `src/declaration.rs` 160, `src/model.rs` 115) and 626 of tests
+  (`src/tests.rs` 207, `tests/dreamer/main.rs` 419). Beside them 578 lines of text in twelve files (the Dreamer's
   definition, nine recipes, two programs). They stand for 23,303 old lines marked REWRITE (the table below); none is
   carried as a body.
 - `cargo check -p pack-dreamer` after a one-line edit, on the builders' machine under load: 0.32 s and 0.43 s (a
@@ -131,6 +131,11 @@ So the writer owes one note, one finding, one suggestion for each world, each fr
 - A finding cannot be written by anyone today: CORE-WRITES-PACK-ROWS (a marker test pins the refusal).
 - No profile is written: the recipe ends at its first step until the core's read for the subject and the Owner
   alone (G82), by the carried line of the care pack.
+- A note does not go with the erase of its run, and a suggestion does not go with the erase of the reader it is
+  for (the brief's section 2 names both). The wake and the reader are ids in fields: naming the run's row or the
+  reader's own row as a source hides the row from every reader when that row stands in another world or at the
+  vault's own place (the rule above; the care pack's tests found the same for a person's row). Both go with their
+  sources. An id holds no word, so nothing of content outlives an erase; the lead rules whether more is owed.
 - An offer across worlds is not written (the rule above; DREAM-ACROSS-WORLDS asks the lead whether the wall is meant).
 - A reader's digest: its two keys are kept ready; the job armed for one reader and the plan's step wait for G22's
   arming and for the report pack's forms. No file drafts a plan today.

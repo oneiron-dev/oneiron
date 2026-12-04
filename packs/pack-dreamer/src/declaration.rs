@@ -32,7 +32,7 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     d.files = files::ALL.iter().map(|(path, bytes)| FileDecl::of(path, bytes)).chain([FileDecl::of(model::FILE, model::table_text().as_bytes())]).collect();
     // NEED[G22]: `let (jobs, cadences) = jobs_when_a_job_names_its_verb(); d.jobs = jobs; d.keys.extend(cadences);` and
-    // `d.grant_asked.powers = vec![jobs::CALLS]` the day a bodyless pack may declare a job that calls another pack's verb.
+    // `d.grant_asked.powers.insert(jobs::CALLS)` the day a bodyless pack may declare a job that calls another pack's verb.
     // NEED[G30]: `d.agents = vec![agent_when_a_bodyless_pack_brings_one()]` the day a pack with no body may bring an agent.
     d
 }
