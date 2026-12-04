@@ -41,9 +41,6 @@ use core_pack::words::ORGAN_FRAME;
 use core_pack_api::ContentHash;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,10 +79,12 @@ mod linux;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 use linux::{Confinement, ended_unreaped, enter, landlock_version, read_sealed, sealed_copy, signal_group};
 
-/// Elsewhere nothing starts: there is no sealed copy, no close at the exec and no group kill.
+/// Elsewhere nothing starts: there is no sealed copy, no close at the exec and no group kill. Off Unix the launch
+/// itself is not compiled ([`command`]), and what calls it here is unused.
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+#[cfg_attr(not(unix), allow(dead_code))]
 mod elsewhere {
-    use std::{ffi::CString, fs::File, io, os::fd::RawFd, path::PathBuf};
+    use std::{ffi::CString, fs::File, io, path::PathBuf};
     fn unsupported<T>() -> io::Result<T> {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -97,7 +96,7 @@ mod elsewhere {
     }
     pub(super) struct Confinement;
     impl Confinement {
-        pub(super) fn new(_: &[PathBuf], _: RawFd, _: Vec<CString>, _: u64, _: u32) -> io::Result<Confinement> {
+        pub(super) fn new(_: &[PathBuf], _: i32, _: Vec<CString>, _: u64, _: u32) -> io::Result<Confinement> {
             unsupported()
         }
     }
@@ -183,22 +182,42 @@ impl Fence {
     pub fn confines(&self) -> bool {
         self.readable.is_some()
     }
+}
 
-    /// Puts this fence's steps into `command` (behind every fence: the close of the host's descriptors at the exec;
-    /// behind one that confines, the steps of its confinement, which run the sealed `program` with `args` itself).
-    fn confine(&self, command: &mut Command, program: &std::fs::File, args: Vec<std::ffi::CString>, budget: &ChildBudget) -> std::io::Result<()> {
-        let confinement = match &self.readable {
-            Some(readable) => Some(Confinement::new(readable, program.as_raw_fd(), args, budget.memory_bytes, budget.processes)?),
-            None => None,
-        };
-        #[allow(unsafe_code)] // the steps run in the child between its fork and its exec
-        // SAFETY: `enter` makes system calls only, on what was made before the fork: it allocates nothing and takes
-        // no lock.
-        unsafe {
-            command.pre_exec(move || enter(confinement.as_ref()));
+/// The command that starts `build` from its sealed copy `copy` behind `fence`: no environment, the folder `/`, the
+/// pipe, error output to nowhere, a process group of its own, and the fence's steps between its fork and its exec
+/// (behind every fence the close of the host's descriptors at the exec; behind one that confines, the steps of its
+/// confinement, which run the sealed copy with the build's arguments themselves).
+#[cfg(unix)]
+fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &ChildBudget) -> std::io::Result<Command> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(format!("/proc/self/fd/{}", copy.as_raw_fd()));
+    command.args(&build.args).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    let name = build.program.file_name().unwrap_or(build.program.as_os_str());
+    command.arg0(name);
+    let confinement = match &fence.readable {
+        Some(readable) => {
+            let args = std::iter::once(name.as_bytes()).chain(build.args.iter().map(|a| a.as_bytes()));
+            let args = args.map(|a| std::ffi::CString::new(a).map_err(std::io::Error::other)).collect::<std::io::Result<_>>()?;
+            Some(Confinement::new(readable, copy.as_raw_fd(), args, budget.memory_bytes, budget.processes)?)
         }
-        Ok(())
+        None => None,
+    };
+    #[allow(unsafe_code)] // the steps run in the child between its fork and its exec
+    // SAFETY: `enter` makes system calls only, on what was made before the fork: it allocates nothing and takes no
+    // lock.
+    unsafe {
+        command.pre_exec(move || enter(confinement.as_ref()));
     }
+    Ok(command)
+}
+
+/// Off Unix no process is started (a start is refused before it reaches here: there is no sealed copy).
+#[cfg(not(unix))]
+fn command(_: &PinnedBuild, _: &std::fs::File, _: &Fence, _: &ChildBudget) -> std::io::Result<Command> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Which of the two policies a child runs under.
@@ -354,12 +373,7 @@ impl Supervisor {
         if ContentHash::of(&read_sealed(&mut copy).map_err(not_started)?) != build.hash {
             return Err(Refusal::new(CHILD_BUILD_NOT_PINNED, format!("the program of the build {} is not the pinned bytes", build.hash.short())));
         }
-        let mut command = Command::new(format!("/proc/self/fd/{}", copy.as_raw_fd()));
-        command.args(&build.args).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
-        let name = build.program.file_name().unwrap_or(build.program.as_os_str());
-        command.arg0(name);
-        let args = std::iter::once(name.as_bytes()).chain(build.args.iter().map(|a| a.as_bytes())).map(|a| std::ffi::CString::new(a).map_err(std::io::Error::other));
-        fence.confine(&mut command, &copy, args.collect::<std::io::Result<_>>().map_err(not_started)?, &spec.budget).map_err(not_started)?;
+        let mut command = command(build, &copy, fence, &spec.budget).map_err(not_started)?;
         let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
         if children.revoked.contains(&spec.grant) {
             return Err(revoked());
