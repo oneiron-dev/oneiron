@@ -5,11 +5,9 @@
 
 use super::*;
 
-const ORDERS_OF_THREE: [[usize; 3]; 6] = ORDERS;
-
 /// Folds `acts` in every order, each with its proofs, and gives the read of the vault's slot of `key` each time.
 fn read_in_every_order(keys: &KeyTable, key: &Name, acts: &[(TestAct, ActProofs)], empty: &SlotRead) -> Vec<(SlotRead, SlotStanding)> {
-    ORDERS_OF_THREE
+    ORDERS
         .iter()
         .map(|order| {
             let mut part = SettingPart::new();
