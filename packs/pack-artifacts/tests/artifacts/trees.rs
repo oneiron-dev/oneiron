@@ -319,7 +319,8 @@ fn a_tree_of_three_hundred_entries_named_out_of_order_is_read_at_its_first_a_mid
     let mut vault = vault_with_trees();
     let label = format!("a tree of {}", sketches::THREE_HUNDRED_ENTRIES);
     let sketch = published_tree(&mut vault, &label, Tier::Private, Vec::new());
-    for path in ["e/000", "e/150", "e/299", "manifest.json", "src/handler.js"] {
+    // The first, a middle and the last by path; and the filler's own first (manifest.json) and last (e/293).
+    for path in ["e/000", "e/150", "e/299", "manifest.json", "src/handler.js", "e/293"] {
         let read: EntryRead = vault.owner(verbs::TREE_READ, &at_pointer(&sketch, path), home());
         assert_eq!((read.path.as_str(), read.bytes), (path, entry_of(&label, path)), "{path}");
     }
@@ -332,7 +333,8 @@ fn a_tree_of_three_hundred_entries_named_out_of_order_is_read_at_its_first_a_mid
 fn a_tree_that_names_one_hundred_thousand_and_one_entries_is_refused_over_ceiling_before_any_entry_is_asked() {
     assert_eq!(pack_artifacts::serve_check::TREE_ENTRIES_MAX, 100_000);
     let mut vault = vault_with_trees();
-    // Every entry of this tree is a path its filler answers: a refusal of any other word would mean an entry was asked.
+    // The filler refuses every entry of this tree: had one been asked before the count, the publish would end in
+    // that refusal's word and not in the ceiling's.
     let label = format!("tree {}", sketches::PAST_THE_CEILING);
     assert_eq!(sketches::tree_of(&label).len(), 100_001);
     let sketch = sketches::key_of(vault.owner(sketches::DRAW, &label, home()));

@@ -172,8 +172,12 @@ impl CompiledBody for Sketches {
                 done(out(&Pinned::File { hash: BlobHash::of(&pinned), bytes: bytes.len() as u64 }), Batch::new())
             }
             "entry" => {
-                // A forged tree's entry is other bytes than the ones its tree names: a filler that lies.
+                // A forged tree's entry is other bytes than the ones its tree names: a filler that lies. A tree past
+                // the ceiling has no entry this filler answers: an entry asked of it is refused.
                 let asked: EntryAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+                if label_of(&asked.artifact).is_ok_and(|label| label.contains(PAST_THE_CEILING)) {
+                    return Err(unreadable());
+                }
                 let label = label_of(&asked.artifact).ok().filter(|label| label.contains(TREE) && (asked.version == 1 || label.contains(THEN_ANOTHER_TREE))).map(|label| label_at(&label, asked.version)).ok_or_else(unreadable)?;
                 let bytes = tree_of(&label).into_iter().find(|(path, _)| *path == asked.path).map(|(_, bytes)| bytes).ok_or_else(unreadable)?;
                 done(out(&EntryMade { bytes: if label.starts_with(FORGED) { b"another handler".to_vec() } else { bytes } }), Batch::new())
