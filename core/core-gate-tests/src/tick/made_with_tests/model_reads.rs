@@ -60,12 +60,16 @@ impl CompiledBody for ReadingScribe {
             "model.ask_now" => ScribeBody.steps(view, "ask", false, core),
             "model.drop_note" => Ok(Answer { batch: Batch::new().delete(note_key(&args_of::<String>(input)?)), ..Answer::default() }),
             // A turn of the pack's own work that reads the models of the person its script names, and notes whether
-            // the door answered.
+            // the door answered acts or refused by its word (anything else notes neither).
             "model.turn" if WorkTry::read(input).is_ok_and(|work| work.bytes.starts_with(READ_IN_OWN_WORK.as_bytes())) => {
                 let script = WorkTry::read(input)?.bytes;
                 let person = core_base::hex::decode_vec(&String::from_utf8_lossy(&script[READ_IN_OWN_WORK.len()..])).and_then(|stored| Id::from_stored(&stored)).ok_or_else(|| bad("no person"))?;
-                let answered = core.models_of_persons_acts(person, None).is_ok_and(|acts| !acts.is_empty());
-                ScribeBody.steps(view, if answered { "note:answered_in_own_work" } else { "note:refused_in_own_work" }, false, core)
+                let note = match core.models_of_persons_acts(person, None) {
+                    Ok(acts) if !acts.is_empty() => "note:answered_in_own_work",
+                    Err(refusal) if refusal.word == core_pack_api::words::PERSONS_MODELS_NOT_SHOWN => "note:refused_in_own_work",
+                    _ => "note:neither_in_own_work",
+                };
+                ScribeBody.steps(view, note, false, core)
             }
             _ => ScribeBody.call(name, cx, view, input, core),
         }
