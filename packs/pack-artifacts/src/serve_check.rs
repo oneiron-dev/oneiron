@@ -172,9 +172,19 @@ pub fn serve_passes_taint(state: TaintState, pointer_stamped: bool, stale_publis
     state != TaintState::TaintedStale || (pointer_stamped && stale_publish_allowed)
 }
 
-/// The most bytes of a path one serve reads: a ceiling that keeps the process alive, not a policy (the old 4,096
-/// is not carried).
+/// The most bytes of a path one serve reads: a ceiling that keeps the process alive, not a policy. A path a tree
+/// STORES is bounded at the pin by [`PINNED_PATH_MAX_BYTES`].
 pub const PATH_BYTES_CEILING: usize = 1 << 16;
+
+/// The most bytes of a path a pinned tree stores: the old route's bound (OLD `validate_artifact_path` in
+/// crates/oneiron/src/artifact_hosting/pointer_rows.rs, `CODEBASE_FILE_PATH_MAX_BYTES` in
+/// crates/oneiron-store/src/code_snapshot/snapshot.rs).
+pub const PINNED_PATH_MAX_BYTES: usize = 4096;
+
+/// The most entries one pinned tree names, judged before any entry is asked of the filler or staged. The old
+/// snapshot asked the Owner past 100,000 files and never refused (FIX 8678); here a tree is pinned in one act, one
+/// port call and one stage per entry, so the act is bounded before it starts.
+pub const TREE_ENTRIES_MAX: usize = 100_000;
 
 /// Why a path inside an artifact was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

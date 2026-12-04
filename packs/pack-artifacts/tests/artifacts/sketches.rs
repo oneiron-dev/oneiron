@@ -25,9 +25,26 @@ pub const FORGED: &str = "forged";
 /// A word in a label whose sketch pins a tree; a forged one's entry is not the bytes its tree names.
 pub const TREE: &str = "tree";
 
+/// Words in a label whose sketch has a version 2: it pins a file (the svg of the label and " v2"), or another tree
+/// (the tree of the label and " v2"). Every other sketch has one version.
+pub const THEN_A_FILE: &str = "then a file";
+pub const THEN_ANOTHER_TREE: &str = "then another tree";
+/// Words in a label whose tree holds one more entry, at a path of 4,096 bytes or of 4,097.
+pub const PATH_AT_THE_BOUND: &str = "path at the bound";
+pub const PATH_PAST_THE_BOUND: &str = "path past the bound";
+
+/// The label a version of a sketch is made from.
+pub fn label_at(label: &str, version: u64) -> String {
+    if version == 2 { format!("{label} v2") } else { label.to_owned() }
+}
+
 /// The entries of a tree sketch, each path with its bytes: a manifest that names the handler, and the handler.
 pub fn tree_of(label: &str) -> Vec<(String, Vec<u8>)> {
-    vec![("manifest.json".into(), format!("{{\"handler\":\"src/handler.js\",\"of\":\"{label}\"}}").into_bytes()), ("src/handler.js".into(), format!("export default () => \"{label}\";").into_bytes())]
+    let mut entries: Vec<(String, Vec<u8>)> = vec![("manifest.json".into(), format!("{{\"handler\":\"src/handler.js\",\"of\":\"{label}\"}}").into_bytes()), ("src/handler.js".into(), format!("export default () => \"{label}\";").into_bytes())];
+    if let Some(bytes) = [(PATH_AT_THE_BOUND, 4096), (PATH_PAST_THE_BOUND, 4097)].into_iter().find(|(word, _)| label.contains(word)).map(|(_, bytes)| bytes) {
+        entries.push(("p".repeat(bytes), b"an entry at a long path".to_vec()));
+    }
+    entries
 }
 const EFFECT: Name = Name::new("sketches.rows");
 const FORM: Name = Name::new("sketches.form.any");
@@ -100,7 +117,8 @@ impl CompiledBody for Sketches {
         // An entry of the port: the request names the artifact; the sketch is read through this entry's own view.
         let label_of = |artifact: &RowKey| view.get(artifact).filter(|row| row.kind == SKETCH).and_then(|row| row.read::<EntityBody>()).map(|sketch| sketch.label).ok_or_else(unreadable);
         let last = name.as_str().rsplit('.').next().unwrap_or_default();
-        let version_asked = || postcard::from_bytes::<VersionAsked>(&args).map_err(|_| unreadable()).and_then(|asked| if asked.version == 1 { Ok(asked) } else { Err(unreadable()) });
+        let second = |artifact: &RowKey| label_of(artifact).is_ok_and(|label| label.contains(THEN_A_FILE) || label.contains(THEN_ANOTHER_TREE));
+        let version_asked = || postcard::from_bytes::<VersionAsked>(&args).map_err(|_| unreadable()).and_then(|asked| if asked.version == 1 || (asked.version == 2 && second(&asked.artifact)) { Ok(asked) } else { Err(unreadable()) });
         match last {
             "versions" => {
                 let asked: ArtifactAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
@@ -115,11 +133,16 @@ impl CompiledBody for Sketches {
                 let _: CarryAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
                 done(out(&Carried::Kept), Batch::new())
             }
-            "file" => done(out(&FileMade { name: "sketch.svg".into(), media_type: "image/svg+xml".into(), bytes: svg(&label_of(&version_asked()?.artifact)?) }), Batch::new()),
+            "file" => {
+                let asked = version_asked()?;
+                done(out(&FileMade { name: "sketch.svg".into(), media_type: "image/svg+xml".into(), bytes: svg(&label_at(&label_of(&asked.artifact)?, asked.version)) }), Batch::new())
+            }
             "pin" => {
                 // A sketch labelled as forged pins the hash of other bytes than its file's: a filler that lies.
-                let label = label_of(&version_asked()?.artifact)?;
-                if label.contains(TREE) {
+                let asked = version_asked()?;
+                let first = label_of(&asked.artifact)?;
+                let label = label_at(&first, asked.version);
+                if label.contains(TREE) && !(asked.version == 2 && first.contains(THEN_A_FILE)) {
                     let entries = tree_of(&label).into_iter().map(|(path, bytes)| TreeEntry { path, hash: BlobHash::of(&bytes), bytes: bytes.len() as u64 }).collect();
                     return done(out(&Pinned::Tree { entries }), Batch::new());
                 }
@@ -129,7 +152,7 @@ impl CompiledBody for Sketches {
             "entry" => {
                 // A forged tree's entry is other bytes than the ones its tree names: a filler that lies.
                 let asked: EntryAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
-                let label = label_of(&asked.artifact).ok().filter(|label| label.contains(TREE) && asked.version == 1).ok_or_else(unreadable)?;
+                let label = label_of(&asked.artifact).ok().filter(|label| label.contains(TREE) && (asked.version == 1 || label.contains(THEN_ANOTHER_TREE))).map(|label| label_at(&label, asked.version)).ok_or_else(unreadable)?;
                 let bytes = tree_of(&label).into_iter().find(|(path, _)| *path == asked.path).map(|(_, bytes)| bytes).ok_or_else(unreadable)?;
                 done(out(&EntryMade { bytes: if label.starts_with(FORGED) { b"another handler".to_vec() } else { bytes } }), Batch::new())
             }

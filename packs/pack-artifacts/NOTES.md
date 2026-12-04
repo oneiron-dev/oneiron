@@ -235,13 +235,18 @@ artifact's pinned tree and admits a caller as the pointer's tier says. Every pub
 byte; what was added is new verbs, a sixth operation of the port, a kind and a word.
 
 - `artifacts.publish` and `artifacts.repoint` of a version whose filler pins `Pinned::Tree` now write the pointer:
-  each path is judged as the old route judged a path (`check_artifact_path`: relative, normalized, at most
-  `PATH_BYTES_CEILING` bytes) and named once; each entry's bytes are asked of the filler with the new operation
+  each path is judged as the old route judged a path (`check_artifact_path`: relative, normalized; and at most
+  `PINNED_PATH_MAX_BYTES`, the old 4,096, since the path is stored; a read keeps `PATH_BYTES_CEILING`) and named once; each entry's bytes are asked of the filler with the new operation
   `artifacts.kind.entry`, staged, and must be exactly the bytes the tree names (`artifacts.filler_unreadable`, and
   nothing written, otherwise). The entries live in a row of the new kind `artifacts.pointer_tree` at the pointer's
   key then `/t`, which uses every entry's bytes, is written from the same row as its pointer and goes with it (an
   erase of that row, an unpublish, a repoint to a file). The pointer's own row names the tree by the hash of its
-  entries' form and their summed length, with no name or media type, and uses no bytes.
+  entries' form and their summed length, with no name or media type, and uses no bytes. A tree row is read only when
+  its entries' form hashes to that `hash` and the pointer has no name: a row a delete left on another machine and
+  the exchange brought back (packs/GUIDE.md part 9, item 17) is no tree to the serve, the read or `admits`.
+- A repoint (tree to tree, file to tree, file to file) rewrites the pointer's rows with a Put, and a body's Batch
+  cannot drop the byte uses of the row it rewrites: the old bytes stay held until an unpublish or an erase (request
+  ART-N4). Nothing is lost; the bytes outlive their last reader.
 - `artifacts.tree.read`: one entry by its path, from the bytes a pointer pinned, for a reader its tier lets through
   now: at a named pointer, or at a version by its number under the first of the published pointer and the preview
   that pins exactly that version and lets the reader through (the old route's pinned selector, `pointers_looked_at`
@@ -263,5 +268,7 @@ byte; what was added is new verbs, a sixth operation of the port, a kind and a w
 
 Numbers on the builders' machine: Rust added 229 lines of code and took 19 (src), added 231 lines of tests and took 4; `test_change.py pack-artifacts`
 109 passed (cold: build 85.5 s, run 2.6 s; warm after a one-line edit: build 7.4 s, run 12.1 s, under a shared load). Not built, with the reason: the `Link` and
-`Public` tiers (G8, G16; a publish still refuses them `artifacts.tier_not_built`); a count bound on a tree's entries
-beyond the act's own large-bytes bound (the old route kept none we could find in the minutes of this run).
+`Public` tiers (G8, G16; a publish still refuses them `artifacts.tier_not_built`).
+A tree names at most `TREE_ENTRIES_MAX` (100,000) entries, refused `artifacts.over_ceiling` before any entry is asked. The old
+snapshot asked the Owner past 100,000 files and never refused (FIX 8678, OLD crates/oneiron-store/src/code_snapshot/snapshot.rs);
+here one act makes one port call and one stage per entry, so the act is bounded before it starts.

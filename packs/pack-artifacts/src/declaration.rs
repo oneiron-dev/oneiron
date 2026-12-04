@@ -115,6 +115,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         send(verbs::PUBLISH, form::PUBLISH, by(verbs::UNPUBLISH)).calling(port::KIND, port::PIN).calling(port::KIND, port::FILE).calling(port::KIND, port::ENTRY),
         send(verbs::REPOINT, form::REPOINT, by(verbs::REPOINT)).calling(port::KIND, port::PIN).calling(port::KIND, port::FILE).calling(port::KIND, port::ENTRY),
         VerbDecl::write(verbs::UNPUBLISH, form::POINTER_NAMED, form::POINTED, REVERSIBLE_WORK, by(verbs::PUBLISH), &[EFFECT_ROWS]),
+        // NEED[ART-N1]: both reads hand out pinned bytes (a secret leaving), and a core read takes no loss today.
         VerbDecl::read(verbs::SERVE, form::SERVE, form::BYTES_READ),
         // A tree is read from the bytes its pointer pinned, never from the filler: the tier judges every read.
         VerbDecl::read(verbs::TREE_READ, form::TREE_READ_ASKED, form::ENTRY_READ),

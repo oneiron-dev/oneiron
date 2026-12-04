@@ -204,3 +204,99 @@ fn an_erase_of_the_artifact_takes_the_pinned_trees_row_and_every_entrys_bytes_wi
     let bytes = vault.large_bytes_holding(MARKER.as_bytes());
     assert!(bytes.is_empty(), "large bytes that still hold the tree's entries: {bytes:?}");
 }
+
+/// The Owner publishes (or previews) `version` of `sketch` at `tier`; the publish is confirmed when it is held.
+fn publish_version(vault: &mut Vault, sketch: &RowKey, version: u64, pointer: Pointer, tier: Tier) {
+    let publish = Publish { artifact: sketch.clone(), version, pointer, tier: Some(tier) };
+    let published = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![sketch.clone(), pointer_key(sketch, pointer)], ..frame_of(&publish) }, home());
+    vault.done_or_confirmed(published, &verbs::PUBLISH);
+}
+
+/// The `artifacts.pointer_tree` rows stored under a sketch's key, read after a close; the vault is opened again.
+fn tree_rows_of(vault: &mut Vault, sketch: &RowKey) -> usize {
+    let rows = vault.stored_rows().into_iter().filter(|(key, row)| row.kind == kinds::POINTER_TREE && key.key.starts_with(&sketch.key)).count();
+    vault.reopen();
+    rows
+}
+
+#[test]
+fn a_tree_row_a_publish_of_a_file_deleted_and_the_second_machine_brought_back_is_no_tree_to_the_serve_the_read_or_any_member() {
+    let mut vault = vault_with_trees();
+    let (ned, mia) = (vault.let_in("Ned", Some(home())), vault.let_in("Mia", Some(elsewhere())));
+    let label = format!("{MARKER} private {}", sketches::THEN_A_FILE);
+    let sketch = published_tree(&mut vault, &label, Tier::Private, Vec::new());
+    let mut second = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut second);
+    assert_eq!(tree_rows_of(&mut second, &sketch), 1, "the second machine holds the private tree's row");
+    // Published over with a FILE, wider: every member of the place reads it.
+    publish_version(&mut vault, &sketch, 2, Pointer::Published, Tier::PlaceMembers);
+    assert_eq!(tree_rows_of(&mut vault, &sketch), 0, "the publish of a file deleted the tree's row here");
+    vault.exchange_with(&mut second);
+    assert_eq!(tree_rows_of(&mut vault, &sketch), 1, "the deleted tree row came back from the second machine");
+    let file = sketches::svg(&sketches::label_at(&label, 2));
+    let serve = Serve { artifact: sketch.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None };
+    let served: BytesRead = vault.done_by(Some(ned.key), verbs::SERVE, &serve, home());
+    assert_eq!((served.version, served.bytes), (2, file.clone()), "a member the new tier lets through is served the file");
+    assert_eq!(vault.owner::<_, BytesRead>(verbs::SERVE, &serve, home()).bytes, file, "and the Owner");
+    assert_eq!(word(vault.call_as(&mia.key, verbs::SERVE, &serve, elsewhere())), words::NOT_PUBLISHED, "a caller the tier does not let through");
+    // No entry of the private tree is read by anybody, at the pointer or at either version.
+    for path in ["manifest.json", "src/handler.js"] {
+        for at in [TreeAt::Pointer(Pointer::Published), TreeAt::Version(1), TreeAt::Version(2)] {
+            let asked = TreeReadAsked { at, ..at_pointer(&sketch, path) };
+            assert_eq!(word(vault.owner_answer(verbs::TREE_READ, &asked, home())), words::NO_TREE_ENTRY, "the Owner, {path}");
+            assert_eq!(word(vault.call_as(&ned.key, verbs::TREE_READ, &asked, home())), words::NO_TREE_ENTRY, "Ned, {path}");
+            assert_eq!(word(vault.call_as(&mia.key, verbs::TREE_READ, &asked, elsewhere())), words::NO_TREE_ENTRY, "Mia, {path}");
+        }
+    }
+    assert!(vault.done_by::<_, Admission>(Some(ned.key), verbs::ADMITS, &admits(&sketch), home()).admitted, "the file's tier admits Ned");
+    assert!(!vault.done_by::<_, Admission>(Some(mia.key), verbs::ADMITS, &admits(&sketch), elsewhere()).admitted, "and not Mia");
+}
+
+#[test]
+fn a_version_is_read_under_a_published_tree_and_a_preview_of_another_tree_each_with_its_own_entries_and_a_repoint_to_another_tree_serves_only_the_new_trees_entries() {
+    let mut vault = vault_with_trees();
+    let (ned, mia) = (vault.let_in("Ned", Some(home())), vault.let_in("Mia", Some(elsewhere())));
+    let label = format!("{MARKER} {}", sketches::THEN_ANOTHER_TREE);
+    let second = sketches::label_at(&label, 2);
+    let sketch = published_tree(&mut vault, &label, Tier::PlaceMembers, Vec::new());
+    publish_version(&mut vault, &sketch, 2, Pointer::Preview, Tier::PlaceMembers);
+    for (version, of) in [(1, &label), (2, &second)] {
+        let asked = TreeReadAsked { at: TreeAt::Version(version), ..at_pointer(&sketch, "manifest.json") };
+        let read: EntryRead = vault.done_by(Some(ned.key), verbs::TREE_READ, &asked, home());
+        assert_eq!((read.version, read.bytes), (version, entry_of(of, "manifest.json")), "version {version}, under the pointer that pins it");
+        assert_eq!(word(vault.call_as(&mia.key, verbs::TREE_READ, &asked, elsewhere())), words::NO_TREE_ENTRY, "a caller the tier does not let through");
+    }
+    let repoint = Repoint { artifact: sketch.clone(), pointer: Pointer::Published, expected: 1, version: 2 };
+    let moved = vault.owner_frame(verbs::REPOINT, ActInput { binds: vec![sketch.clone(), pointer_key(&sketch, Pointer::Published)], ..frame_of(&repoint) }, home());
+    vault.done_or_confirmed(moved, &verbs::REPOINT);
+    let read: EntryRead = vault.done_by(Some(ned.key), verbs::TREE_READ, &at_pointer(&sketch, "src/handler.js"), home());
+    assert_eq!((read.version, read.bytes), (2, entry_of(&second, "src/handler.js")), "the new tree, under the new version");
+    let asked = TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&sketch, "src/handler.js") };
+    assert_eq!(word(vault.call_as(&ned.key, verbs::TREE_READ, &asked, home())), words::NO_TREE_ENTRY, "no pointer pins version 1 now");
+    assert_eq!(word(vault.call_as(&mia.key, verbs::TREE_READ, &at_pointer(&sketch, "src/handler.js"), elsewhere())), words::NO_TREE_ENTRY);
+}
+
+#[test]
+fn a_pinned_trees_path_is_stored_at_four_thousand_and_ninety_six_bytes_and_refused_one_byte_past() {
+    assert_eq!(pack_artifacts::serve_check::PINNED_PATH_MAX_BYTES, 4096);
+    let mut vault = vault_with_trees();
+    let at = published_tree(&mut vault, &format!("tree {}", sketches::PATH_AT_THE_BOUND), Tier::Private, Vec::new());
+    let read: EntryRead = vault.owner(verbs::TREE_READ, &at_pointer(&at, &"p".repeat(4096)), home());
+    assert_eq!(read.bytes, b"an entry at a long path".to_vec());
+    let past = sketches::key_of(vault.owner(sketches::DRAW, &format!("tree {}", sketches::PATH_PAST_THE_BOUND), home()));
+    let publish = Publish { artifact: past.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Private) };
+    assert_eq!(word(vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![past.clone(), pointer_key(&past, Pointer::Published)], ..frame_of(&publish) }, home())), words::FILLER_UNREADABLE);
+    assert_eq!(word(vault.owner_answer(verbs::TREE_READ, &at_pointer(&past, "manifest.json"), home())), words::NO_TREE_ENTRY, "nothing was pinned");
+}
+
+#[test]
+fn an_unpublish_of_a_pointer_to_a_tree_takes_its_tree_row_and_every_entrys_bytes() {
+    let mut vault = vault_with_trees();
+    let sketch = published_tree(&mut vault, &format!("{MARKER} to unpublish"), Tier::Private, Vec::new());
+    assert!(!vault.large_bytes_holding(MARKER.as_bytes()).is_empty(), "the tree's row holds the entries' bytes");
+    vault.reopen();
+    done(vault.owner_answer(verbs::UNPUBLISH, &admits(&sketch), home()), &verbs::UNPUBLISH);
+    assert_eq!(tree_rows_of(&mut vault, &sketch), 0, "the tree's row went with its pointer");
+    let held = vault.large_bytes_holding(MARKER.as_bytes());
+    assert!(held.is_empty(), "large bytes that still hold the tree's entries: {held:?}");
+}
