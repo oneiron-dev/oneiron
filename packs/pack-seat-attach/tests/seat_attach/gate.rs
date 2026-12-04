@@ -344,6 +344,32 @@ fn held_result_door(alive_kept: bool) {
     assert!(take(&mut vault, a, 0).wakes.is_empty(), "the ended try hands no wake");
 }
 
+/// Sentence 4, the ceiling of `alive` (the third reading's LOW): a try whose run passes its own end (`wrap_at`) with
+/// no result ends as "seat gone" at the next hand-over though the agent's `alive` kept the lease, and an `alive` past
+/// the wrap is refused `seatattach.not_this_try` and leaves no row: the harness stops there.
+#[test]
+fn s4_a_try_whose_run_passed_its_wrap_ends_as_seat_gone_and_an_alive_past_it_is_refused_and_leaves_no_row() {
+    let mut vault = installed(LIVE);
+    let agent = vault.let_in_agent("an agent", Some(home()));
+    let a: Id = agent.person.into();
+    attach(&mut vault, a);
+    let lease = pack_seat_attach::declaration::LEASE_MS as u64;
+    let first = SeatRun { wrap_at: Some(core_pack_api::rows::scope::Moment(vault.now() + lease)), ..the_try(a, 1, 0, vec![wake("a job's wake", a)]) };
+    hand(&mut vault, &first);
+    let alive = |vault: &mut Vault| vault.call_as(&agent.key, verbs::ALIVE, &AliveArgs { agent: a, run: first.id }, home());
+    let _ = vault.tick_after(lease * 3 / 4);
+    let _: Alive = decode(&done(alive(&mut vault), &verbs::ALIVE).0);
+    let next = the_try_after(&first);
+    assert!(matches!(hand(&mut vault, &next).end, SeatEnd::Parked { .. }), "before the wrap the agent's alive keeps the try");
+    let _ = vault.tick_after(lease * 3 / 4);
+    assert_eq!(refused(alive(&mut vault)).word, words::NOT_THIS_TRY, "past the wrap the agent's alive is refused");
+    let log = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::ALIVE_LOG).count();
+    vault.reopen();
+    assert_eq!(log, 0, "a refused alive leaves no row");
+    let gone = hand(&mut vault, &the_try_after(&next));
+    assert_eq!((gone.end, gone.undone), (SeatEnd::Failed { word: words::SEAT_GONE }, vec![id("a job's wake")]), "the lease still ran, the run's wrap ended the try");
+}
+
 #[test]
 fn s4_a_harness_that_keeps_alive_until_its_held_result_is_answered_lands_it_and_no_wake_is_handed_again() {
     held_result_door(true);
@@ -492,9 +518,9 @@ fn s6_detach_door(park: OutsidePark) {
     let answer = vault.call_as(&agent.key, verbs::DETACH, &AgentArgs { agent: a }, home());
     vault.done_or_confirmed(answer, &verbs::DETACH);
     let row = stored_attachment(&mut vault, a).expect("stored");
-    let kept = row.ended.as_ref().map(|e| (e.id, e.answer.end.clone(), e.answer.undone.clone()));
+    let kept = row.unanswered.last().map(|e| (e.id, e.answer.end.clone(), e.answer.undone.clone()));
     assert!(!row.attached && row.carried.is_none(), "the detach cleared the carry in its own write: {row:?}");
-    assert_eq!(kept, Some((first.id, SeatEnd::Failed { word: words::SEAT_GONE }, vec![id("waiting")])), "the try ended as seat gone");
+    assert_eq!(kept, Some((first.id, SeatEnd::Failed { word: words::SEAT_GONE }, vec![id("waiting")])), "the try ended as seat gone, kept until its run's next try");
     assert!(attachment_rows(&mut vault).iter().all(|(k, _)| k.table != kinds::ALIVE_LOG), "the detach deleted the agent's recorded alive calls");
     // A later try of that run (only under the mended dispatcher) is answered with the kept end.
     if matches!(park, OutsidePark::StaysLiveUnderTheTryLease) {

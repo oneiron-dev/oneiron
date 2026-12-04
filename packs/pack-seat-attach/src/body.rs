@@ -122,7 +122,7 @@ impl SeatAttach {
         }
         let (calls, newest) = recorded_alive(view, &a);
         lease::renew(&mut a, newest);
-        let ended = lease::detach(&mut a);
+        let ended = lease::detach(&mut a, lease::kept_of(self.int(cx, &keys::ENDED_KEPT)));
         let batch = and_deleted(put(Some(&read), &a)?, calls);
         Ok(Answer { output: encode(&Detached { agent: args.agent, ended }), batch, ..Answer::default() }.ending_in(words::DETACHED))
     }
@@ -140,11 +140,12 @@ impl SeatAttach {
         Ok(Answer { output: encode(&taken), ..Answer::default() })
     }
 
-    /// A read that is RECORDED (`seatattach.alive_log`), answered only while the try it names is carried here: its
-    /// row renews the lease at the next hand-over. Refused otherwise (`not_attached`, `not_this_try`): no row is left.
+    /// A read that is RECORDED (`seatattach.alive_log`), answered only while the try it names is carried here and its
+    /// run has not passed its `wrap_at` with no result: its row renews the lease at the next hand-over. Refused
+    /// otherwise (`not_attached`, `not_this_try`): no row is left.
     fn alive(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AliveArgs) -> Result<Answer, Refusal> {
         let (_, a) = self.bound(cx, view, core, &args.agent)?;
-        let c = a.carried.as_ref().filter(|c| c.id == args.run).ok_or_else(lease::not_this_try)?;
+        let c = a.carried.as_ref().filter(|c| c.id == args.run && !lease::past_wrap(c, cx.at)).ok_or_else(lease::not_this_try)?;
         Ok(Answer { output: encode(&Alive { run: c.id, result: c.end.is_some() }), ..Answer::default() })
     }
 
@@ -170,7 +171,8 @@ impl SeatAttach {
             return Err(Refusal::new(words::AGENT_NOT_NAMED_HERE, "no harness is attached for that agent on this machine"));
         };
         let (calls, newest) = recorded_alive(view, &a);
-        let (answer, changed) = lease::hand_over(&mut a, request, cx.at, lease::lease_of(self.int(cx, &keys::LEASE_MS)), newest)?;
+        let (lease, kept) = (lease::lease_of(self.int(cx, &keys::LEASE_MS)), lease::kept_of(self.int(cx, &keys::ENDED_KEPT)));
+        let (answer, changed) = lease::hand_over(&mut a, request, cx.at, lease, kept, newest)?;
         // Every hand-over, a parked one included, copies the newest `alive` into the row (`last_call`) and deletes all
         // of the agent's recorded calls in its write: the log holds at most one lease of calls per carried try.
         let batch = if changed || !calls.is_empty() { and_deleted(put(Some(&read), &a)?, calls) } else { Batch::new() };
