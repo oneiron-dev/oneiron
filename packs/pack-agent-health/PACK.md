@@ -15,3 +15,6 @@ slows, narrows or refuses another actor's act.
   stamped with the rate `health.audit.rate` in force in that act.
 - `health.check.complete`: someone other than the doer records the hidden flaws found. `health.findings`: each found
   flaw counts 1 over the rate stamped on its check, also after the rate changed.
+- `health.style` (also a job): the style numbers of an agent's own replies in imported histories, one row per agent,
+  model and window (turns, median characters, share with bold, share with lists, hedges per 10,000 words); a card
+  `StyleDrift` names each number that moved past `health.style.drift_per_mille` between the rows of two models.
