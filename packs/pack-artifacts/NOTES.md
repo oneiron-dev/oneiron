@@ -261,7 +261,7 @@ byte; what was added is new verbs, a sixth operation of the port, a kind and a w
 | after a close and a reopen, the same answers | `after_a_close_and_a_reopen_a_pinned_trees_entries_and_the_tiers_answers_are_the_same` |
 | an erase takes the tree's bytes (scan) | `an_erase_of_the_artifact_takes_the_pinned_trees_row_and_every_entrys_bytes_with_the_body_switched_off` |
 
-Numbers on the builders' machine: Rust added 223 lines of code (src), 224 of tests; `test_change.py pack-artifacts`
-109 passed in 88.2 s (build 85.5 s under a shared load, run 2.6 s). Not built, with the reason: the `Link` and
+Numbers on the builders' machine: Rust added 229 lines of code and took 19 (src), added 231 lines of tests and took 4; `test_change.py pack-artifacts`
+109 passed (cold: build 85.5 s, run 2.6 s; warm after a one-line edit: build 7.4 s, run 12.1 s, under a shared load). Not built, with the reason: the `Link` and
 `Public` tiers (G8, G16; a publish still refuses them `artifacts.tier_not_built`); a count bound on a tree's entries
 beyond the act's own large-bytes bound (the old route kept none we could find in the minutes of this run).
