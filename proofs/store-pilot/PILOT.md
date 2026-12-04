@@ -6,9 +6,11 @@ against the third-pass Store. Step 3, part 1.19, the row "pilot, first in time":
 - Where: `proofs/store-pilot/` in the trial core.
 - Tool: `proptest` 1.12.0 and `proptest-state-machine` 0.9.0, from the installed sources in
   the tools' folder for proptest. One model, one system under test, no other tool.
-- Run: `PROPTEST_CASES=2000 nice -n 10 cargo test -p proof-store-pilot -- --nocapture the_store_holds`. A real disk:
-  `STORE_PILOT_TMPDIR=<folder>`. The LMDB engine: `--features lmdb` and `STORE_PILOT_ENGINE=lmdb`. Without
-  `PROPTEST_CASES` the main run is 16 cases, so the workspace's tests stay quick. The logs: `runs/`.
+- Run: `nice -n 10 cargo test -p proof-store-pilot -- --nocapture the_store_holds`. A real disk:
+  `STORE_PILOT_TMPDIR=<folder>`. The LMDB engine: `--features lmdb` and `STORE_PILOT_ENGINE=lmdb`. The main run
+  is `CASES_BEFORE_MERGE` cases (16, a constant in `src/tests.rs`), so the tests a change runs stay quick; a longer
+  run is a change of that line (the runs under `runs/` set the count with `PROPTEST_CASES`, which the source no
+  longer reads). The logs: `runs/`.
 
 ## What is checked
 
