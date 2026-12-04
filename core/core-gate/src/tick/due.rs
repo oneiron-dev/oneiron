@@ -367,6 +367,10 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     if item.about.as_ref().is_some_and(|about| gate.store.snapshot().get(about).is_none()) {
         return disarm_about(gate, pass, item);
     }
+    // Need COACH-JOB-SWITCH: a job switched off never fires, whatever the tick's first pass landed; its row ends.
+    if job.switch.is_some() && !in_force_at_vault(gate, &gate.store.snapshot(), std::iter::once(job)).is_ok_and(|v| core_schedule::switched_on(job, &v)) {
+        return disarm_about(gate, pass, item);
+    }
     let here = run_here(gate, now);
     let holder = worker(gate);
     let view = gate.store.snapshot();
@@ -508,7 +512,8 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     }
 }
 
-/// Need G81: the end of an arming a body made, with no firing: Schedule's disarm, in a commit of its own.
+/// Need G81 and COACH-JOB-SWITCH: the end of an arming with no firing (a body's row gone, a switch off): Schedule's
+/// disarm, in a commit of its own.
 fn disarm_about(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem) {
     let disarmed = core_schedule::disarm(&gate.store.snapshot(), &item.key, pass.now());
     match disarmed.and_then(|batch| land(gate, firing(gate, item, b"disarm").batch(batch), pass.times)) {

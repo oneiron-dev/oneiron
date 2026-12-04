@@ -417,6 +417,28 @@ mod tests {
         assert_eq!(form::decode::<JobDecl>(&old), Ok(plain));
     }
 
+    /// Need G22: a declarative job with every source, its switch and the cadence lapse reads back from its stored
+    /// form (a literal is one binary), and a job without them keeps the bytes it had.
+    #[test]
+    fn g22_a_job_that_declares_its_call_reads_back_and_an_old_job_keeps_its_bytes() {
+        let sources = vec![
+            ArgSource::Literal(vec![1, 0, 7]),
+            ArgSource::Subject,
+            ArgSource::Place,
+            ArgSource::FilePin("recipes/issues.md".into()),
+            ArgSource::Setting(Name::new("notes.model")),
+            ArgSource::Agent(Name::new("notes.coach")),
+        ];
+        let declared = JobDecl::new(DIGEST, When::PerArming).calls(Name::new("dispatch.wake"), sources).switched_by(Name::new("notes.digest.on")).lapse_after(LapseAfter::Cadence);
+        assert_eq!(form::decode::<JobDecl>(&form::encode(&declared).unwrap()), Ok(declared.clone()));
+        assert_eq!(declared.verb_called(), &Name::new("dispatch.wake"));
+        assert_eq!(declared.keys(), [Name::new("notes.digest.on"), Name::new("notes.model")]);
+        let old = form::encode(&JobDecl::new(DIGEST, When::Every { period_ms: 60_000 })).unwrap();
+        for field in ["action", "switch"] {
+            assert!(!old.windows(field.len()).any(|w| w == field.as_bytes()), "{field} is not in the bytes of an old job");
+        }
+    }
+
     #[test]
     fn a_wall_time_trigger_is_added_last_so_no_stored_byte_of_an_older_trigger_moves() {
         use core_rows::scope::Place;
