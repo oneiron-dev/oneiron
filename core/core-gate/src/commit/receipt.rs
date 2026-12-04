@@ -64,11 +64,13 @@ fn head_bytes(receipt: &Receipt) -> Vec<u8> {
 }
 
 /// Signs a receipt's head with a kept key, as the rule of receipts writes (`core_secret::SignatureUse::Receipt`):
-/// Ed25519 + ML-DSA-87. `None` when the key is not kept here.
+/// Ed25519 + ML-DSA-87. `None` when the key is not kept here, or is not the key of the machine the head names
+/// (`core_machine::MachineId::of_key`): a machine signs its own receipts only.
 #[allow(dead_code)]
 pub fn sign_receipt(receipt: &Receipt, keystore: &Keystore, key: &KeyHandle) -> Option<ReceiptSignature> {
+    let signer = keystore.public(key).filter(|signer| core_machine::MachineId::of_key(signer).0 == receipt.machine)?;
     let signature = keystore.sign_for_use(key, SignatureUse::Receipt, PURPOSE_RECEIPT_SIGNATURE, &head_bytes(receipt))?;
-    Some(ReceiptSignature { receipt: receipt.id, signer: keystore.public(key)?, signature })
+    Some(ReceiptSignature { receipt: receipt.id, signer, signature })
 }
 
 /// The row of a receipt's signature, made with the machine's kept key in the commit that stores the head; `None` for
@@ -89,12 +91,18 @@ pub fn read_receipt_signature(view: &dyn View, id: &ReceiptId) -> Option<Receipt
 
 /// Judges a receipt's signature against the signer's PINNED keys: `Dual` for a new receipt, `LegacyClassicalOnly`
 /// for an Ed25519-only one, `Refused` for another receipt, another signer, a changed head or a bad signature.
+/// Refused too when the pins are not of the machine the head names, and for a dual record that does not meet the
+/// rule of receipts (Ed25519 + SLH-DSA is no dual receipt); the legacy mark stays as it is.
 #[allow(dead_code)]
 pub fn verify_receipt(receipt: &Receipt, signed: &ReceiptSignature, pinned: &SignerKeys) -> SignatureVerdict {
-    if signed.receipt != receipt.id || signed.signer != pinned.classical {
+    let of_the_machine = core_machine::MachineId::of_key(&pinned.classical).0 == receipt.machine;
+    if signed.receipt != receipt.id || signed.signer != pinned.classical || !of_the_machine {
         return SignatureVerdict::Refused;
     }
-    core_secret::verify_verdict(pinned, PURPOSE_RECEIPT_SIGNATURE, &head_bytes(receipt), &signed.signature)
+    match core_secret::verify_verdict(pinned, PURPOSE_RECEIPT_SIGNATURE, &head_bytes(receipt), &signed.signature) {
+        dual @ SignatureVerdict::Dual(_) if !dual.meets(core_secret::rule_of(SignatureUse::Receipt)) => SignatureVerdict::Refused,
+        verdict => verdict,
+    }
 }
 
 /// One line of a receipt (card T21): one row the act's commit put or deleted, named by its key and its kind,
