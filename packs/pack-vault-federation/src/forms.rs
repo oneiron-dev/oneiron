@@ -66,6 +66,10 @@ pub enum OfferOrigin {
 /// no person's id (who prepared it is in the Gate's receipt of the act), so no erase of a person leaves a mark here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
+    /// The offer's id: the fingerprint of the terms as they were prepared.
+    pub offer: Id,
+    /// The terms. A WITHDRAWN offer keeps the pact's opening, epoch and parties and drops what each side shows:
+    /// no id of a place stays in a withdrawn offer's row.
     pub terms: PactTerms,
     pub origin: OfferOrigin,
     pub state: OfferState,
@@ -160,7 +164,7 @@ pub struct Link {
 /// `fed.read` (input `fed.form.nothing`, the unit `()`): the offers, invites and links at the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadAnswer {
-    pub offers: Vec<(Id, Offer)>,
+    pub offers: Vec<Offer>,
     pub invites: Vec<Invite>,
     pub links: Vec<Link>,
 }

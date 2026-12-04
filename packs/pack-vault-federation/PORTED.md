@@ -1,5 +1,8 @@
 # vault-federation: the pure rules ported ahead of the spine
 
+The first build (the declaration, the body, the doors) is described in `NOTES.md`; this page stays the record of
+the pure modules, with what the first build changed in them marked.
+
 This crate holds only the pure rules of the pack's PORT rows (brief `vault-federation`, section 3), ported before
 the pack's first build: values in, values out, no row, no call of the core, no clock, no random value, no state.
 The spine builder writes the declaration, the body, the verbs and the job, and calls these functions. Old paths
@@ -7,7 +10,7 @@ are relative to the old repository at fc850abbb26. Generic `P` is a place, `R` a
 the spine chooses the core's forms for them. A refusal is a `&'static str` in plain words; the spine maps it to
 a declared word.
 
-Lines: 1,474 of code and 499 of tests (by `#[cfg(test)]`), 36 unit tests. Check after a one-line edit 0.2 s,
+At the port ahead: 1,474 lines of code and 499 of tests (by `#[cfg(test)]`), 36 unit tests. Check after a one-line edit 0.2 s,
 the tests 0.4 s, on the builders' machine.
 
 ## One line per module
@@ -57,7 +60,7 @@ the tests 0.4 s, on the builders' machine.
   actor gate and the check that both ends are persons (a read of rows: the spine's); the atomic write of the link
   and its state claim (one batch: the spine's). The old word for the Owner's share of a link is refused by
   `tools/lint_boundaries.py`; the form is named `LinkShare`.
-- `received_place` (155 code, 4 tests). Old: `crates/oneiron/src/federation/stale.rs` 13-100, 363-435, 484-595;
+- `received_place` (154 code, 4 tests; its pact state is the core's `PactState` since the first build, and no state of the core's maps to the stale reason `Promoted` until a vault can be started from a pact, G200). Old: `crates/oneiron/src/federation/stale.rs` 13-100, 363-435, 484-595;
   `foreign_world.rs` 120-155; `holdings.rs` 1-114. Public: `StaleReason::of_state(PactState) -> Option<StaleReason>`;
   `StaleMark`; `PactPlaces<P>`; `marks_due(&[PactPlaces<P>], marked: &BTreeSet<P>) -> Vec<(P, StaleMark)>`;
   `reads_stale(Option<&StaleMark>, delivered_by_a_live_pact) -> bool`; `places_named_by_ask(requested,
@@ -67,25 +70,26 @@ the tests 0.4 s, on the builders' machine.
   mark's time (the row's time is the core's) and its 18-byte wire form (rows are the core's); the marks derived in
   the same snapshot before the sweep commits (H213: an artefact of the old commit order; the mark is work a write
   owes); which places a live pact delivers from its inbound terms (the spine reads it with `pact_terms::own_halves`).
-- `pact_terms` (223 code, 7 tests). Old: `crates/oneiron/src/authority/slip_vault/connect.rs` 139-200, 260-411;
-  `connect_lifecycle.rs` 20-256; `crates/oneiron/src/federation/connect_grant.rs` 272-276, 350-370; the states of
-  `crates/oneiron-authority/src/authority/federation_pact.rs` 112-133 (Grant's, mirrored in the row). Public:
-  `PactState::{is_ended, flows, after(self, next) -> PactState}`; `DirectionTerms<P>::{is_within, meet,
-  is_guest_slice(&self, base) -> bool}`; `PactTerms<P>::{from_own(local, peer, outbound, inbound), own_halves(&self,
-  local, peer)}`; `HeldPact`; `check_offer(local, peer, pact, inbound, base, held) -> Result<(), &str>`;
-  `offer_is_for(local, from, to) -> bool`; `SignedHalf<'_, P>`; `halves_match(own, peer) -> bool`;
-  `AcceptOutcome`; `accept_against_logged(state, logged, offered) -> AcceptOutcome`; `check_rescope(state,
-  current_epoch, offered_epoch) -> Result<(), &str>`; `check_narrow(requested, ceiling) -> Result<(), &str>`;
-  `effective_terms(ceiling, narrowings) -> DirectionTerms<P>`; `disconnect(PactState) -> Result<Option<PactState>, &str>`.
-  NOT KEPT: the slips, the gestures and their signatures, the keyed scope digest and its opening key, the retiring
-  of keys on a revoke (FIX 7907, 7958: Grant's verbs for a pact, G52; here the same rule compares the terms
-  themselves); the axis `All`/`Bottom` of the old scope (a pact names its places); the party of a narrowing as the
-  fold projects it (FIX 7933 is kept as "within the ceiling" and "what flows is the meet of every party's
-  narrowing"); the checks of the Connect Grant itself (Grant's).
-- `delivery_ledger` (54 code, 2 tests). Old: `crates/oneiron/src/federation/delivery_record.rs` 1-60;
+- `pact_terms` (98 code; its properties are in `src/tests.rs`). REWRITTEN IN THE FIRST BUILD over the core's own forms
+  (`core_pack_api::decls::grant::{PactTerms, PactShare, PactState}`), after the core gained the pact's forms and fold.
+  Old: `crates/oneiron/src/authority/slip_vault/connect.rs` 139-200, 260-411; `connect_lifecycle.rs` 20-256;
+  `crates/oneiron/src/federation/connect_grant.rs` 272-276, 350-370. Public: `offer_id(&PactTerms) -> Id`;
+  `check_terms(&PactTerms) -> Result<(), TermsFault>` (never a vault with itself and never a base place, FIX 3016; an
+  epoch from 1; the ceilings `SHARES_MAX` 4,096 and `KEY_RECORD_MAX_BYTES` 65,536); `covered(&PactShare, ceiling) ->
+  bool`; `check_narrow(requested, ceiling) -> Result<(), &str>` (FIX 7933); `check_rescope(PactState, current_epoch,
+  offered_epoch) -> Result<(), &str>`. GONE, because the core holds each once now: the pack's own `PactState` with
+  `after` and `disconnect` (the fold of a pact's state), `PactTerms<P>` and `DirectionTerms<P>` (the terms),
+  `halves_match` and `accept_against_logged` (the match, FIX 7907), `effective_terms` (the terms in force, read
+  from the core's `PactView::in_force`), `HeldPact` and the rule "one live pact per peer" of `check_offer` (it reads
+  the fold: Grant's), `offer_is_for` (an arriving offer: the way in, G59). NOT KEPT, as before: the slips, the
+  gestures and their signatures, the keyed scope digest, the retiring of keys on a revoke (FIX 7907, 7958).
+  CHANGED AGAINST THE OLD RULE: old `is_guest_slice` asked the peer's half for at least one named place; one place
+  shared one way (the gate's sentence 2) leaves a half empty, so only "never base" is kept, on both halves.
+- `delivery_ledger` (68 code, 2 tests; its rule of a peer's delete is tested in `src/tests.rs`). Old: `crates/oneiron/src/federation/delivery_record.rs` 1-60;
   `courtesy_scope.rs` 1-118. Public: `Delivery<P, R, G>` with `covered_by_ask(&self, pact, epoch_cutoff,
   places: Option<&BTreeSet<P>>) -> bool`; `covered_records(ledger, pact, epoch_cutoff, places) -> BTreeSet<R>`;
-  `split_covered(records, covered) -> (Vec<R>, Vec<R>)`. NOT KEPT: the hex key and the row's digest (the core's
+  `split_covered(records, covered) -> (Vec<R>, Vec<R>)`; ADDED IN THE FIRST BUILD: `peer_delete_admitted(ledger, sender,
+  grant, record, only_own_delivery) -> Result<(), &str>` (old FED-I9, `crates/oneiron/src/federation/delete_authority.rs`). NOT KEPT: the hex key and the row's digest (the core's
   rows and fingerprint); the landing of a copied inquiry answer, not registered to the pact (a write: the spine's).
 - `relationship_label` (81 code, 3 tests). Old: `crates/oneiron/src/federation/relationships.rs` 26-91 and 333-339.
   Public: `LABEL_MAX_BYTES` (64); `is_label(&str) -> bool`; `Approval`; `Candidate<T, C>`; `MemberRelationship<P, C>`;

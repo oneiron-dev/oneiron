@@ -1,5 +1,5 @@
 //! The body: [`offer`] for offers and invites (rows of the pack's own tables), [`link`] for the link between one
-//! person in both vaults (a Claim of Memory's), and the read. Helpers every entry shares sit here once.
+//! person in both vaults (a table of the pack's own, written from the person's row), and the read. Helpers every entry shares sit here once.
 
 mod link;
 mod offer;

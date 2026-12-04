@@ -57,7 +57,7 @@ fn read(vault: &mut Vault) -> ReadAnswer {
 
 /// The offers a read shows, as (id, origin, state).
 fn offers(vault: &mut Vault) -> Vec<(Id, OfferOrigin, OfferState)> {
-    read(vault).offers.into_iter().map(|(id, offer)| (id, offer.origin, offer.state)).collect()
+    read(vault).offers.into_iter().map(|offer| (offer.offer, offer.origin, offer.state)).collect()
 }
 
 /// The word a call of `who` ends refused with: at once, or, when the Gate holds the act for its ask, after the
@@ -90,25 +90,55 @@ fn installed_with_no_step_by_hand_the_owner_prepares_an_offer_and_reads_it_open(
     let made = offer(&mut vault, &terms);
     assert_eq!((made.pact, made.epoch, made.state), (terms.pact_id(), 1, OfferState::Open));
     let shown = read(&mut vault);
-    assert_eq!(shown.offers.iter().map(|(id, offer)| (*id, offer.terms.clone(), offer.origin, offer.state)).collect::<Vec<_>>(), vec![(made.offer, terms, OfferOrigin::MadeHere, OfferState::Open)]);
+    assert_eq!(shown.offers.iter().map(|offer| (offer.offer, offer.terms.clone(), offer.origin, offer.state)).collect::<Vec<_>>(), vec![(made.offer, terms, OfferOrigin::MadeHere, OfferState::Open)]);
     assert_eq!(rows_of_the_pack(&mut vault), vec!["fed.offer (fed.offer)".to_string()], "one row, an offer: the pack wrote no state of a pact");
 }
 
-/// The offer's life, and the undo each verb declares: withdrawn, the offer reads withdrawn; made again by the same
-/// terms it is the SAME offer, open again, in one row; an id that names no offer here is refused.
+/// The offer's life, and the undo each verb declares: withdrawn, the offer reads withdrawn and its stored row names
+/// no place any more (the id of the shared project is found in the offer's stored row first, and in no stored row
+/// after); made again by the same terms it is the SAME offer, open again, in one row; an id that names no offer
+/// here is refused.
 #[test]
-fn an_offer_withdrawn_reads_withdrawn_and_the_same_terms_made_again_open_the_same_offer() {
+fn an_offer_withdrawn_names_no_place_any_more_and_the_same_terms_made_again_open_the_same_offer() {
     let mut vault = vault();
     let terms = terms("opening-1");
+    let garden = id("garden").to_stored();
     let made = offer(&mut vault, &terms);
+    let before = vault.tables_holding(&garden);
+    vault.reopen();
+    assert!(before.contains(&"fed.offer (fed.offer)".to_string()), "the shared project's id sits in the open offer: {before:?}");
     let withdrawn: OfferAnswer = vault.owner(verbs::OFFER_WITHDRAW, &OfferRef { offer: made.offer }, level());
-    assert_eq!((withdrawn.offer, withdrawn.state), (made.offer, OfferState::Withdrawn));
+    assert_eq!((withdrawn.offer, withdrawn.pact, withdrawn.state), (made.offer, made.pact, OfferState::Withdrawn));
     assert_eq!(offers(&mut vault), vec![(made.offer, OfferOrigin::MadeHere, OfferState::Withdrawn)]);
+    assert_eq!(vault.tables_holding(&garden), Vec::<String>::new(), "no stored row names the project after the withdrawal");
+    vault.reopen();
     let again = offer(&mut vault, &terms);
     assert_eq!((again.offer, again.state), (made.offer, OfferState::Open));
-    assert_eq!(offers(&mut vault), vec![(made.offer, OfferOrigin::MadeHere, OfferState::Open)]);
+    let shown = read(&mut vault).offers;
+    assert_eq!(shown.iter().map(|offer| (offer.offer, offer.terms.clone(), offer.state)).collect::<Vec<_>>(), vec![(made.offer, terms, OfferState::Open)]);
     let none = refused(vault.owner_answer(verbs::OFFER_WITHDRAW, &OfferRef { offer: id("no offer") }, level()));
     assert_eq!(none.word.as_str(), "fed.no_such_offer");
+    let longer = refused(vault.owner_answer(verbs::OFFER_WITHDRAW, &(OfferRef { offer: made.offer }, 7u8), level()));
+    assert_eq!(longer.word.as_str(), "fed.unreadable", "a frame with a byte past the form is refused whole");
+    assert_eq!(offers(&mut vault), vec![(made.offer, OfferOrigin::MadeHere, OfferState::Open)]);
+}
+
+/// An act stays where it was judged: an offer and an invite made at the vault's level are not read, withdrawn or
+/// revoked by a call at a place apart from it, and they stand at the level as they were.
+#[test]
+fn an_offer_and_an_invite_are_not_read_withdrawn_or_revoked_from_a_place_apart() {
+    let mut vault = vault();
+    let made = offer(&mut vault, &terms("opening-1"));
+    let invite = InviteRef { link: id("the hash of our link's token") };
+    let _: InviteAnswer = vault.owner(verbs::INVITE_MAKE, &invite, level());
+    let apart = Place::whole_world(id("another world"));
+    let there: ReadAnswer = vault.owner(verbs::READ, &(), apart);
+    assert_eq!((there.offers.len(), there.invites.len(), there.links.len()), (0, 0, 0));
+    assert_eq!(refused(vault.owner_answer(verbs::OFFER_WITHDRAW, &OfferRef { offer: made.offer }, apart)).word.as_str(), "fed.no_such_offer");
+    assert_eq!(refused(vault.owner_answer(verbs::INVITE_REVOKE, &invite, apart)).word.as_str(), "fed.no_such_invite");
+    let here = read(&mut vault);
+    assert_eq!(here.offers.iter().map(|offer| (offer.offer, offer.state)).collect::<Vec<_>>(), vec![(made.offer, OfferState::Open)]);
+    assert_eq!(here.invites.iter().map(|invite| (invite.link, invite.state)).collect::<Vec<_>>(), vec![(invite.link, InviteState::Open)]);
 }
 
 /// Terms that do not hold on their own are refused and nothing is kept: an epoch of 0, a vault with itself, and a
@@ -151,6 +181,8 @@ fn an_invite_is_made_revoked_and_made_again_and_only_another_vaults_link_is_rede
     let redeemed: OfferAnswer = vault.owner(verbs::INVITE_REDEEM, &RedeemArgs { link: theirs, terms: terms("opening-2") }, level());
     assert_eq!(redeemed.state, OfferState::Open);
     assert_eq!(offers(&mut vault), vec![(redeemed.offer, OfferOrigin::Invite(theirs), OfferState::Open)]);
+    assert_eq!(offer(&mut vault, &terms("opening-2")).offer, redeemed.offer);
+    assert_eq!(offers(&mut vault), vec![(redeemed.offer, OfferOrigin::Invite(theirs), OfferState::Open)], "a make of terms that stand open leaves their origin");
 }
 
 /// Owed 2: close, reopen and tick with the same result once. The offer, the invite and the link read the same

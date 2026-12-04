@@ -35,22 +35,23 @@ fn terms_kept(terms: &PactTerms) -> Result<(), Refusal> {
     })
 }
 
-fn offer_answer(offer: Id, row: &Offer) -> OfferAnswer {
-    OfferAnswer { offer, pact: row.terms.pact_id(), epoch: row.terms.epoch, state: row.state }
+fn offer_answer(row: &Offer) -> OfferAnswer {
+    OfferAnswer { offer: row.offer, pact: row.terms.pact_id(), epoch: row.terms.epoch, state: row.state }
 }
 
-/// Keeps `terms` as an open offer at the call's place. Offering the same terms again writes nothing when they
-/// stand open; withdrawn terms are opened again.
+/// Keeps `terms` as an open offer at the call's place. Withdrawn terms are opened again. Terms that stand open
+/// are not written again: a make leaves them as they are, and a redeem only names its invite as their origin.
 fn open(act: &Act, terms: PactTerms, origin: OfferOrigin) -> Result<Answer, Refusal> {
     terms_kept(&terms)?;
     let offer = offer_id(&terms);
     let key = key_here(act, &kinds::OFFER, offer);
-    if let Some(stands) = own_row::<Offer>(act, &key)?.filter(|row| row.state == OfferState::Open && row.origin == origin) {
-        return Ok(done(&offer_answer(offer, &stands), Batch::new()));
+    let stands = own_row::<Offer>(act, &key)?.filter(|row| row.state == OfferState::Open);
+    if let Some(stands) = stands.filter(|row| row.origin == origin || origin == OfferOrigin::MadeHere) {
+        return Ok(done(&offer_answer(&stands), Batch::new()));
     }
-    let row = Offer { terms, origin, state: OfferState::Open, changed_at: act.cx.at };
+    let row = Offer { offer, terms, origin, state: OfferState::Open, changed_at: act.cx.at };
     let batch = put(act, key, &kinds::OFFER, &row)?;
-    Ok(done(&offer_answer(offer, &row), batch))
+    Ok(done(&offer_answer(&row), batch))
 }
 
 /// `fed.offer.make`: the Owner prepares terms. Nothing is signed and nothing leaves.
@@ -59,7 +60,8 @@ pub fn make(act: &Act, args: OfferArgs) -> Result<Answer, Refusal> {
     open(act, args.terms, OfferOrigin::MadeHere)
 }
 
-/// `fed.offer.withdraw`: the Owner withdraws an offer of this place; withdrawing again writes nothing.
+/// `fed.offer.withdraw`: the Owner withdraws an offer of this place; withdrawing again writes nothing. The
+/// withdrawn row drops what each side shows: it keeps the offer's id and names no place any more.
 pub fn withdraw(act: &Act, args: OfferRef) -> Result<Answer, Refusal> {
     owner_decided(act)?;
     let key = key_here(act, &kinds::OFFER, args.offer);
@@ -67,11 +69,11 @@ pub fn withdraw(act: &Act, args: OfferRef) -> Result<Answer, Refusal> {
         return Err(Refusal::new(words::NO_SUCH_OFFER, "no offer by that id at this place"));
     };
     if row.state == OfferState::Withdrawn {
-        return Ok(done(&offer_answer(args.offer, &row), Batch::new()));
+        return Ok(done(&offer_answer(&row), Batch::new()));
     }
-    (row.state, row.changed_at) = (OfferState::Withdrawn, act.cx.at);
+    (row.state, row.changed_at, row.terms.shows) = (OfferState::Withdrawn, act.cx.at, Default::default());
     let batch = put(act, key, &kinds::OFFER, &row)?;
-    Ok(done(&offer_answer(args.offer, &row), batch))
+    Ok(done(&offer_answer(&row), batch))
 }
 
 /// The invite's row written in `state`, unless it stands so already.
@@ -119,9 +121,9 @@ fn rows_here<T: serde::de::DeserializeOwned + Serialize>(act: &Act, kind: &Name)
     inside.map(|(_, row)| row.read_in_form::<T>().map_err(|_| unreadable("a stored row of the fed pack"))).collect()
 }
 
-/// The offers inside the call's place, each with its id.
-pub fn offers(act: &Act) -> Result<Vec<(Id, Offer)>, Refusal> {
-    Ok(rows_here::<Offer>(act, &kinds::OFFER)?.into_iter().map(|row| (offer_id(&row.terms), row)).collect())
+/// The offers inside the call's place.
+pub fn offers(act: &Act) -> Result<Vec<Offer>, Refusal> {
+    rows_here(act, &kinds::OFFER)
 }
 
 /// The invites inside the call's place.
