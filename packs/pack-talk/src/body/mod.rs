@@ -95,9 +95,9 @@ impl CompiledBody for TalkBody {
         } else if is(&verbs::STREAM_APPEND) {
             stream::append(&call, self.args(name, cx, input)?)
         } else if is(&verbs::STREAM_FINISH) {
-            stream::end_by_its_writer(&call, self.args(name, cx, input)?, crate::forms::End::Complete)
+            stream::end_by_its_writer(&call, self.args(name, cx, input)?, crate::turn_plan::HandOver::Finish)
         } else if is(&verbs::STREAM_CANCEL) {
-            stream::end_by_its_writer(&call, self.args(name, cx, input)?, crate::forms::End::Incomplete)
+            stream::end_by_its_writer(&call, self.args(name, cx, input)?, crate::turn_plan::HandOver::Cancel)
         } else if is(&verbs::STREAM_END_IDLE) {
             stream::end_idle(&call, input)
         } else if is(&verbs::HEAD_MOVE) {

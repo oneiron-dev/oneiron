@@ -4,7 +4,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey};
-use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, End, PartArgs, PostArgs, ReadRoomArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, TurnPlacing};
+use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, End, HeadMoveArgs, PartArgs, PostArgs, ReadRoomArgs, SessionCloseArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, TurnPlacing};
 use core_pack_api::decls::setting::Value;
 use pack_talk::{body, declaration, keys, kinds, receipts, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
@@ -50,7 +50,11 @@ fn begun(vault: &mut Vault, who: Who) -> StreamSeen {
     decode(&done(begin(vault, who, home()), &verbs::STREAM_BEGIN).0)
 }
 fn append(vault: &mut Vault, who: Who, stream: Id, text: &str, place: Place) -> CallAnswer {
-    vault.call(who, verbs::STREAM_APPEND, frame(&StreamAppendArgs { stream, text: text.to_string() }), place)
+    vault.call(who, verbs::STREAM_APPEND, at_the_room(&StreamAppendArgs { stream, text: text.to_string() }, place), place)
+}
+/// `talk.stream.finish` or `talk.stream.cancel`, at the room's place its frame names.
+fn end(vault: &mut Vault, who: Who, verb: core_pack_api::base::register::Name, stream: Id, place: Place) -> CallAnswer {
+    vault.call(who, verb, at_the_room(&StreamEndArgs { stream }, place), place)
 }
 fn appended(vault: &mut Vault, who: Who, stream: Id, text: &str) -> StreamSeen {
     decode(&done(append(vault, who, stream, text, home()), &verbs::STREAM_APPEND).0)
@@ -127,11 +131,11 @@ fn a_stream_that_saved_no_text_ends_with_no_turn_its_row_is_dropped_and_its_dead
     let kept_alive = appended(&mut vault, None, stream.stream, "");
     assert!(kept_alive.parts == 0 && kept_alive.idle_at >= stream.idle_at, "an empty part saves nothing and moves the deadline");
     assert_eq!(in_table(&rows_of_the_pack(&mut vault), &kinds::STREAM).len(), 1);
-    let ended: StreamEnded = decode(&done(vault.call(None, verbs::STREAM_CANCEL, frame(&StreamEndArgs { stream: stream.stream }), home()), &verbs::STREAM_CANCEL).0);
+    let ended: StreamEnded = decode(&done(end(&mut vault, None, verbs::STREAM_CANCEL, stream.stream, home()), &verbs::STREAM_CANCEL).0);
     assert_eq!(ended, StreamEnded { posted: None }, "nothing arrived, so no turn is written");
     assert!(rows_of_the_pack(&mut vault).is_empty(), "the stream's row is dropped with its end");
     assert_eq!(idle_ends_at(&mut vault, kept_alive.idle_at), 0, "and no deadline fires for a stream that ended");
-    let gone = vault.call(None, verbs::STREAM_FINISH, frame(&StreamEndArgs { stream: stream.stream }), home());
+    let gone = end(&mut vault, None, verbs::STREAM_FINISH, stream.stream, home());
     assert_eq!(refused(gone).word, words::NO_SUCH_STREAM, "a stream ends once");
 }
 
@@ -163,7 +167,7 @@ fn nobody_but_its_writer_at_its_room_appends_to_or_ends_a_stream_and_a_person_wi
     let mine: StreamSeen = decode(&done(begin(&mut vault, Some(member.key), home()), &verbs::STREAM_BEGIN).0);
     assert_ne!(mine.stream, stream.stream, "a member with the power begins a stream of their own");
     for verb in [verbs::STREAM_FINISH, verbs::STREAM_CANCEL] {
-        let answer = vault.call(Some(member.key), verb, frame(&StreamEndArgs { stream: stream.stream }), home());
+        let answer = end(&mut vault, Some(member.key), verb, stream.stream, home());
         assert_eq!(refused(answer).word, words::NO_SUCH_STREAM, "another person's stream is not there for a member");
     }
     assert_eq!(refused(append(&mut vault, Some(member.key), stream.stream, "words of another", home())).word, words::NO_SUCH_STREAM);
@@ -171,7 +175,7 @@ fn nobody_but_its_writer_at_its_room_appends_to_or_ends_a_stream_and_a_person_wi
     // An end is cut to the stream row's own place as well: called at a place that does not hold the row, the
     // writer's own finish and cancel are answered as if there were no stream, and the row stands (counted below).
     for verb in [verbs::STREAM_FINISH, verbs::STREAM_CANCEL] {
-        let answer = vault.call(None, verb, frame(&StreamEndArgs { stream: stream.stream }), elsewhere());
+        let answer = end(&mut vault, None, verb, stream.stream, elsewhere());
         assert_eq!(refused(answer).word, words::NO_SUCH_STREAM, "an end from a place that does not hold the stream's row");
     }
     let neighbour = vault.let_in("neighbour-d", Some(elsewhere()));
@@ -306,19 +310,53 @@ fn an_agent_that_is_the_proved_actor_of_its_own_act_begins_a_stream_and_its_row_
     assert!(streams[0].0.key.starts_with(&agent.to_stored()), "and it is keyed under the agent that began it");
 }
 
-// The people of the room see a stream's turn: the Gate takes a person named in the frame of `talk.stream.begin`
-// (it binds the roster of the room at the act's place itself, and a named person is added to it), and it still
-// refuses an audience on a verb that shows only to its caller.
+// Every verb that can hand a stream's text to the room is declared as `talk.turn.post` is: judged at the room's
+// place its frame names, and shown to the people of the room. What today's Gate does with that, in a room with a
+// second member: it binds the room's roster itself and takes a person the frame names; the writer's own append,
+// cancel and finish still find the stream; a frame that names no place is refused before the body; and a verb that
+// shows only to its caller still refuses an audience.
 #[test]
-fn the_gate_takes_a_person_named_as_audience_on_a_streams_begin_and_refuses_one_on_an_append() {
+fn the_gate_judges_an_append_and_both_ends_at_the_room_their_frame_names_and_binds_the_rooms_audience() {
     let mut vault = vault();
     vault.never_ask_for_reversible_work();
     let reader: Id = vault.let_in("member-d", Some(home())).person.into();
     let audience = vec![core_pack_api::Audience::Person(reader)];
     let named = ActInput { audience: audience.clone(), ..at_the_room(&StreamBeginArgs { placing: placing(), quote: None }, home()) };
     let seen: StreamSeen = decode(&done(vault.call(None, verbs::STREAM_BEGIN, named, home()), &verbs::STREAM_BEGIN).0);
-    let part = ActInput { audience, ..frame(&StreamAppendArgs { stream: seen.stream, text: "a part".into() }) };
-    assert_eq!(refused(vault.call(None, verbs::STREAM_APPEND, part, home())).word.as_str(), "pack.input_frame");
+    let part = StreamAppendArgs { stream: seen.stream, text: "a part".into() };
+    let saved: StreamSeen = decode(&done(vault.call(None, verbs::STREAM_APPEND, ActInput { audience: audience.clone(), ..at_the_room(&part, home()) }, home()), &verbs::STREAM_APPEND).0);
+    assert_eq!((saved.parts, saved.bytes), (1, 6), "the writer's append is done with the room's audience bound and a member named");
+    assert_eq!(refused(vault.call(None, verbs::STREAM_APPEND, frame(&part), home())).word.as_str(), "pack.input_frame", "an append names the room's place in its frame");
+    for verb in [verbs::STREAM_FINISH, verbs::STREAM_CANCEL] {
+        let ends = StreamEndArgs { stream: seen.stream };
+        assert_eq!(refused(vault.call(None, verb.clone(), frame(&ends), home())).word.as_str(), "pack.input_frame", "an end names the room's place in its frame");
+        let answer = vault.call(None, verb, ActInput { audience: audience.clone(), ..at_the_room(&ends, home()) }, home());
+        assert_eq!(refused(answer).word, words::KEEPER_MISSING, "the end finds the stream and plans its post; the write is the keeper's");
+    }
+    let read = ActInput { audience, ..frame(&ReadRoomArgs { room: placing().room, after: None, rows: None }) };
+    assert_eq!(refused(vault.call(None, verbs::READ_ROOM, read, home())).word.as_str(), "pack.input_frame", "a read shows only to its caller");
+    let rows = rows_of_the_pack(&mut vault);
+    assert_eq!((in_table(&rows, &kinds::STREAM).len(), in_table(&rows, &kinds::STREAM_PART).len()), (1, 1), "the stream and its one part stand");
+}
+
+// `talk.session.close` and `talk.head.move` are judged at the ROOM's place their frame names, as a post is: a
+// person with the power at another place, who names the room's place, is stopped by the Gate before the body.
+#[test]
+fn a_rooms_session_is_closed_and_its_head_moved_only_by_an_act_judged_at_the_rooms_own_place() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let neighbour = vault.let_in("neighbour-e", Some(elsewhere()));
+    let close = SessionCloseArgs { room: placing().room };
+    let moved = HeadMoveArgs { room: placing().room, from: None, to: Id::of(TEST, &[b"a turn"]) };
+    let calls: [(core_pack_api::base::register::Name, Vec<u8>); 2] = [(verbs::SESSION_CLOSE, postcard::to_allocvec(&close).expect("plain data")), (verbs::HEAD_MOVE, postcard::to_allocvec(&moved).expect("plain data"))];
+    for (verb, args) in calls {
+        let at = |place: Option<Place>| ActInput { place, args: args.clone(), ..ActInput::default() };
+        assert_eq!(refused(vault.call(None, verb.clone(), at(None), home())).word.as_str(), "pack.input_frame", "{verb}: the frame names the room's place");
+        assert_eq!(refused(vault.call(None, verb.clone(), at(Some(home())), home())).word, words::KEEPER_MISSING, "{verb}: judged at the room, it reaches the body");
+        let from_next_door = refused(vault.call(Some(neighbour.key), verb.clone(), at(Some(home())), elsewhere()));
+        assert!(!from_next_door.word.as_str().starts_with("talk."), "{verb}: a person with the power elsewhere is stopped by the Gate at the room's place: {from_next_door:?}");
+        assert_eq!(refused(vault.call(Some(neighbour.key), verb.clone(), at(Some(elsewhere())), elsewhere())).word, words::KEEPER_MISSING, "{verb}: at their own place they reach the body, which reads only what that place holds");
+    }
 }
 
 // Sentence 9 is NOT PASSED (need G50). What holds today is its declaration half: no verb names money, a port, a

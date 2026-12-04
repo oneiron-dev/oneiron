@@ -113,13 +113,49 @@ pub struct Ceilings {
     pub parts_max: usize,
 }
 
-/// The stream whose saved text a post writes, as the act that ends it read its row.
+/// The stream whose saved text a post writes, as the act that hands it over read its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamRead {
     pub writer: Id,
     pub stream: Id,
     /// The version of the stream's row at that reading.
     pub version: Id,
+    /// The ONE turn the stream's row names from its begin on. A hand-over that writes the turn writes it under
+    /// this id, never under an id of its own act; every other hand-over goes on with it.
+    pub turn: Id,
+    pub by: HandOver,
+}
+
+/// Which act hands a stream's saved text over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandOver {
+    /// An append that brought the saved text past `talk.message.split_at`.
+    Flush,
+    Finish,
+    Cancel,
+    /// The firing of the stream's deadline: the pack's own act.
+    IdleFiring,
+}
+
+/// What the hand-over of a stream's saved text comes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandedOver {
+    Posted(Box<PostPlan>),
+    /// A cancel by a writer who is no longer of the room: every row of the stream is deleted, nothing is posted.
+    Dropped,
+    /// The idle firing found its writer off the roster: the same deadline is armed again at
+    /// `talk.stream.idle_after`, so the text is posted at the first firing after the writer is of the room again.
+    Waits,
+}
+
+/// The plan of a hand-over: `plan_post`, but a writer who is no longer of the room drops the text with a cancel
+/// and leaves it waiting at the idle firing. A finish and a flush are refused, and the text stays saved.
+pub fn plan_hand_over(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<HandedOver, PlanRefused> {
+    match (plan_post(standing, ask, limits), ask.from_stream.map(|read| read.by)) {
+        (Err(PlanRefused::WriterLeftRoom(_)), Some(HandOver::Cancel)) => Ok(HandedOver::Dropped),
+        (Err(PlanRefused::WriterLeftRoom(_)), Some(HandOver::IdleFiring)) => Ok(HandedOver::Waits),
+        (plan, _) => plan.map(|plan| HandedOver::Posted(Box::new(plan))),
+    }
 }
 
 /// A row the batch of a plan expects exactly as the plan read it: of two acts that planned from one reading, the
@@ -246,7 +282,7 @@ impl PlanRefused {
             PlanRefused::Link(why) | PlanRefused::Quote(why) => (*why).into(),
             PlanRefused::TooMany { key, most, what } => format!("{what} at most {most}: the Setting {key} holds that number"),
             PlanRefused::NotInRoom(person) => format!("a person addressed by id is not on the roster of the room: {}", person.to_hex()),
-            PlanRefused::WriterLeftRoom(person) => format!("the writer of a stream's saved text is no longer on the roster of the room, so the text is not posted; it stays saved under its writer: {}", person.to_hex()),
+            PlanRefused::WriterLeftRoom(person) => format!("the writer of a stream's saved text is no longer on the roster of the room, so the text is not posted; it stays saved under its writer, who drops it with talk.stream.cancel: {}", person.to_hex()),
             PlanRefused::AlreadyAnswered { first } => format!("the turn already has its one answer: {}", first.to_hex()),
             PlanRefused::Shape(refused) => refused.reason().into(),
             PlanRefused::Message(refused) => refused.reason().into(),
@@ -384,17 +420,18 @@ fn check_quotes(ask: &PostAsk, standing: &Standing, shape: &ConversationShape) -
 /// act's moment; the batch that carries the plan expects every row of `expects_rows` as it was read (the head it
 /// moves, the stream it ends or flushes, the tail of a turn it goes on with) and no row under `expects_no_answer`.
 pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<PostPlan, PlanRefused> {
-    check_ask(&ask.placing, &ask.parts, ask.may_be_empty, limits.ceilings)?;
     let placing = &ask.placing;
     // A post by hand: the plan judges no permission. The Gate judged the writer's power at the room's place, and
     // Scope narrows what the act reads; the roster is read for the people ADDRESSED alone.
-    // NEED[ROSTER]: a stream's saved text is different. `talk.stream.finish`, `cancel` and `append` are judged at
-    // the caller's place, which may be wider than the room, and `talk.stream.end_idle` is the pack's own act, where
-    // no writer is judged at all. So for these the roster is read as a value, and a writer who is no longer of
-    // the room posts nothing: the refusal leaves the stream's rows as they were, under their writer.
+    // NEED[ROSTER]: a stream's saved text is different. It was written down earlier, by a writer who may have left
+    // the room's roster since (the Gate judges the POWER of `finish`, `cancel` and `append` at the room's place,
+    // not the roster), and `talk.stream.end_idle` is the pack's own act, where no writer is judged at all. So for
+    // these the roster is read as a value, first of all checks, and a writer who is no longer of the room posts
+    // nothing (`plan_hand_over` says what becomes of the text).
     if ask.from_stream.is_some() && !standing.roster.iter().any(|member| member.person == ask.writer) {
         return Err(PlanRefused::WriterLeftRoom(ask.writer));
     }
+    check_ask(&ask.placing, &ask.parts, ask.may_be_empty, limits.ceilings)?;
     let mut expects_rows: Vec<ExpectedRow> = ask.from_stream.map(ExpectedRow::Stream).into_iter().collect();
     let addressed_to = resolve_addressed(&standing.roster, &placing.addressed)?;
     let shape = shape_of(standing)?;
@@ -454,7 +491,8 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
         }
     }
 
-    let turn = turn_id(ask.act);
+    // A stream's turn is the one its row names from the begin on; any other turn is named from its act.
+    let turn = ask.from_stream.map_or_else(|| turn_id(ask.act), |read| read.turn);
     let (session, session_opens) = match open_session(standing, ask.at, limits.session_idle_after_ms) {
         Some(session) => (session, false),
         None => (Id::of(PURPOSE_SESSION, &[turn.to_stored().as_slice()]), true),

@@ -58,11 +58,19 @@ pub fn split_text(text: &str, split_at: usize) -> Vec<&str> {
 
 /// Where an append that brings a stream's saved text past `split_at` cuts it: the text before the cut is posted in
 /// that act as the next messages of the stream's turn, and the rest stays saved as the stream's one part. The cut
-/// is the start of the LAST piece of `split_text`, so: nothing is cut while the text is one piece; what stays is
-/// never empty and never over the bound (the stream's end always has a message to carry the end); and the
-/// messages of a stream flushed along the way are exactly the pieces of its whole text split once.
-pub fn flush_cut(text: &str, split_at: usize) -> usize {
-    text.len() - split_text(text, split_at).last().map_or(0, |last| last.len())
+/// is the start of the LAST piece of `split_text`, so what stays is never empty and never over the bound (the
+/// stream's end always has a message to carry the end), and the messages of a stream flushed along the way are
+/// exactly the pieces of its whole text split once. `None` while the text is one piece (also one character longer
+/// than a `split_at` of 0 to 3): then nothing is posted, never an empty text, and the part is saved as before.
+pub fn flush_cut(text: &str, split_at: usize) -> Option<usize> {
+    let cut = text.len() - split_text(text, split_at).last().map_or(0, |last| last.len());
+    (cut > 0).then_some(cut)
+}
+
+/// The id of the turn a stream's first hand-over writes: made from the STREAM's id, so the stream's row names its
+/// turn from the begin on and every hand-over of one stream writes into that one turn.
+pub fn turn_of_stream(stream: Id) -> Id {
+    crate::turn_plan::turn_id(stream)
 }
 
 #[cfg(test)]
@@ -97,13 +105,15 @@ mod tests {
         // already posted, the one saved text), so a close and a reopen between two flushes loses nothing: every
         // step below is made from those two values alone.
         #[test]
-        fn a_stream_flushed_along_the_way_posts_every_byte_once_in_order_as_the_pieces_of_its_whole_text(parts in proptest::collection::vec("\\PC{0,24}", 0..12), split_at in 1usize..40) {
+        fn a_stream_flushed_along_the_way_posts_every_byte_once_in_order_as_the_pieces_of_its_whole_text(parts in proptest::collection::vec("\\PC{0,24}", 0..12), split_at in 0usize..40) {
             let (mut posted, mut saved): (Vec<String>, String) = (Vec::new(), String::new());
             for part in &parts {
                 let arrived = [saved.as_str(), part.as_str()].concat();
                 let cut = flush_cut(&arrived, split_at);
-                prop_assert_eq!(cut > 0, split_text(&arrived, split_at).len() > 1, "a flush is planned exactly when the saved text is past one piece");
-                let (posting, keeping) = arrived.split_at(cut);
+                prop_assert_eq!(cut.is_some(), split_text(&arrived, split_at).len() > 1, "a flush is planned exactly when the saved text is past one piece");
+                // A split of 0 to 3 and one character longer than it: no flush, so no empty text is handed over.
+                prop_assert!(cut.is_none_or(|cut| cut > 0 && cut < arrived.len() && arrived.len() > split_at), "a flush posts some text and keeps some");
+                let (posting, keeping) = arrived.split_at(cut.unwrap_or(0));
                 posted.extend(split_text(posting, split_at).into_iter().map(str::to_string));
                 prop_assert!(arrived.is_empty() || (!keeping.is_empty() && split_text(keeping, split_at).len() == 1), "what stays saved is one piece, never empty");
                 saved = keeping.to_string();

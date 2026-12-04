@@ -8,8 +8,8 @@
 use super::kept::{self, Ask};
 use super::{Call, done, refuse};
 use crate::forms::{End, PartArgs, QuoteArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, TurnPlacing};
-use crate::stream_text::{flush_cut, idle_at, part_key, stream_id, stream_key};
-use crate::turn_plan::{self, PostAsk, StreamRead};
+use crate::stream_text::{flush_cut, idle_at, part_key, stream_id, stream_key, turn_of_stream};
+use crate::turn_plan::{self, HandOver, PostAsk, StreamRead};
 use crate::{PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -32,10 +32,39 @@ pub(crate) struct StreamRow {
     pub bytes: u64,
     pub begun_at: Moment,
     pub idle_at: Moment,
-    /// The stream's turn, once a flush has written its first messages (incomplete): later flushes and the end go on
-    /// with it. ADDED, last.
-    #[serde(default)]
-    pub turn: Option<Id>,
+    /// The ONE turn the stream's text goes to, named from the begin on: the turn the stream goes on with
+    /// (`placing.continues`), else the turn its first hand-over writes (`stream_text::turn_of_stream`).
+    pub turn: Id,
+    /// A flush has posted the stream's first messages: the turn stands, and the quote sat on the first of them.
+    pub flushed: bool,
+}
+
+impl StreamRow {
+    fn begun(stream: Id, writer: Id, placing: TurnPlacing, quote: Option<QuoteArgs>, at: Moment, idle_at: Moment) -> StreamRow {
+        let turn = placing.continues.unwrap_or_else(|| turn_of_stream(stream));
+        StreamRow { stream, writer, placing, quote, parts: 0, bytes: 0, begun_at: at, idle_at, turn, flushed: false }
+    }
+
+    /// The post that hands saved text over: by the stream's writer, into the stream's ONE turn. While that turn
+    /// does not stand (no `continues` at the begin, no flush yet) the post writes it, at the stream's placing. From
+    /// then on the post goes on with it: a turn gone on with is neither answered once nor made again a second
+    /// time, and the people addressed at the begin are not resolved again (a post that goes on writes no turn's
+    /// row, so it addresses nobody). The quote sits on the first message the stream posts.
+    fn hand_over(&self, version: Id, at: Moment, act: Id, text: String, by: HandOver) -> PostAsk {
+        let placing = match self.flushed || self.placing.continues.is_some() {
+            true => TurnPlacing { continues: Some(self.turn), once_for: None, regenerates: None, addressed: Vec::new(), ..self.placing.clone() },
+            false => self.placing.clone(),
+        };
+        let end = if by == HandOver::Finish { End::Complete } else { End::Incomplete };
+        let from_stream = Some(StreamRead { writer: self.writer, stream: self.stream, version, turn: self.turn, by });
+        PostAsk { writer: self.writer, at, act, placing, parts: vec![PartArgs { text, quote: self.quote.filter(|_| !self.flushed) }], end, asks_again: None, may_be_empty: false, from_stream }
+    }
+
+    /// The row after a flush that kept `kept` bytes as the stream's one part.
+    fn after_a_flush(mut self, kept: usize, idle_at: Moment) -> StreamRow {
+        (self.parts, self.bytes, self.idle_at, self.flushed) = (1, kept as u64, idle_at, true);
+        self
+    }
 }
 
 /// One saved part (`talk.stream.part`).
@@ -52,10 +81,10 @@ fn no_such_stream() -> Refusal {
     refuse(words::NO_SUCH_STREAM, "no stream of this writer is open under that id at this place on this machine".into())
 }
 
-/// The open stream at `key`, cut to the call's place: a row out of reach reads as one that is not there. So a
-/// caller whose act's place does not hold the stream's row (`finish`, `cancel` and `append` are judged at the
-/// caller's place) is answered as if there were none; and what an end or a flush writes is written at the ROW's
-/// own place, the room's, never at the caller's wider one.
+/// The open stream at `key`, cut to the act's place: a row out of reach reads as one that is not there. So a
+/// caller whose frame names a place that does not hold the stream's row (`finish`, `cancel` and `append` are
+/// judged at the place their input names, the room's) is answered as if there were none; and what an end or a
+/// flush writes is written at the ROW's own place, the room's, never at a wider one a frame named.
 fn open_stream(call: &Call<'_>, key: &RowKey) -> Option<(Row, StreamRow)> {
     let row = call.view.get(key).filter(|row| row.kind == kinds::STREAM && row.place.is_inside(&call.cx.place))?;
     let stream = row.read_in_form::<StreamRow>().ok()?;
@@ -84,7 +113,7 @@ pub(crate) fn begin(call: &Call<'_>, args: StreamBeginArgs) -> Result<Answer, Re
     }
     let stream = stream_id(cx.act);
     let key = stream_key(cx.actor.id, stream);
-    let row = StreamRow { stream, writer: cx.actor.id, placing: args.placing, quote: args.quote, parts: 0, bytes: 0, begun_at: cx.at, idle_at: idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)?), turn: None };
+    let row = StreamRow::begun(stream, cx.actor.id, args.placing, args.quote, cx.at, idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)?));
     let batch = Batch::new().put(put(&key, cx.place, &row)?);
     Ok(done(&seen(&row), batch).arming(verbs::STREAM_END_IDLE, key, row.idle_at).ending_in(receipts::ARRIVING))
 }
@@ -102,7 +131,13 @@ pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, 
         // The flush comes first: it leaves the stream one saved part, so a part that flushes is never one too many.
         let split_at = usize::try_from(call.body.int(cx, &keys::MESSAGE_SPLIT_AT)?).unwrap_or(usize::MAX);
         if row.bytes.saturating_add(args.text.len() as u64) > split_at as u64 {
-            return flush(call, key, stored, row, &args.text, split_at);
+            let (mut text, dropping) = saved_text(call, &key, &row)?;
+            text.push_str(&args.text);
+            // A text that is still one piece (one character longer than a split of 0 to 3) has no cut: its part is
+            // saved as before, and no empty text is handed over.
+            if let Some(cut) = flush_cut(&text, split_at) {
+                return flush(call, key, stored, row, text.split_at(cut), dropping);
+            }
         }
         let most = call.body.most(cx, &keys::STREAM_PARTS_MAX)?;
         if usize::try_from(row.parts).unwrap_or(usize::MAX) >= most {
@@ -118,35 +153,19 @@ pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, 
 }
 
 /// An append that brings the stream's saved text past `talk.message.split_at`: the text up to the last piece is
-/// posted in this act as the next messages of the stream's turn (incomplete; the first flush writes the turn, each
-/// later one goes on with it), every saved part is dropped in that batch, and what is left (one piece, never empty)
-/// is saved again as the stream's one part. The stream goes on and its deadline moves.
+/// posted in this act as the next messages of the stream's ONE turn (incomplete), every saved part is dropped in
+/// that batch, and what is left (one piece, never empty) is saved again as the stream's one part. The stream goes
+/// on and its deadline moves.
 // NEED[G50]: the write of a flush is the keeper's. Until then an append past the split is refused
 // `talk.keeper_missing` and changes nothing: the parts saved before it stay as they were.
-fn flush(call: &Call<'_>, key: RowKey, stored: Row, mut row: StreamRow, arrived: &str, split_at: usize) -> Result<Answer, Refusal> {
+fn flush(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, (posting, keeping): (&str, &str), mut dropping: Vec<RowKey>) -> Result<Answer, Refusal> {
     let cx = call.cx;
-    let (mut text, mut dropping) = saved_text(call, &key, &row)?;
-    text.push_str(arrived);
-    let (posting, keeping) = text.split_at(flush_cut(&text, split_at));
-    let ask = hand_over(cx, &row, stored.version(), posting.to_string(), End::Incomplete);
-    row.turn = row.turn.or(Some(turn_plan::turn_id(cx.act)));
-    (row.parts, row.bytes, row.idle_at) = (1, keeping.len() as u64, idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)?));
+    let ask = row.hand_over(stored.version(), cx.at, cx.act, posting.to_string(), HandOver::Flush);
+    let row = row.after_a_flush(keeping.len(), idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)?));
     let kept_part = Draft::in_form(part_key(&key, 0), kinds::STREAM_PART, stored.place, &PartRow { text: keeping.to_string() }).map_err(|_| unreadable("the part's row"))?;
     dropping.retain(|dropped| *dropped != part_key(&key, 0));
-    let stream = kept::StreamRows { place: stored.place, dropping, putting: vec![put(&key, stored.place, &row)?, kept_part], disarming: None, arming: Some((key, row.idle_at)) };
+    let stream = kept::StreamRows { place: stored.place, dropping, putting: vec![put(&key, stored.place, &row)?, kept_part], disarming: None, arming: Some((key, row.idle_at)), writer_left: None };
     kept::keep(call, Ask::Post { ask: Box::new(ask), stream: Some(stream) })
-}
-
-/// The post that hands a stream's saved text over: by the stream's writer, at the stream's placing; once a flush
-/// has written the stream's turn, it goes on with that turn (the quote sat on the turn's first message, and a turn
-/// gone on with is neither answered once nor made again a second time).
-fn hand_over(cx: &core_pack_api::ActContext, row: &StreamRow, version: Id, text: String, end: End) -> PostAsk {
-    let placing = match row.turn {
-        Some(turn) => TurnPlacing { continues: Some(turn), once_for: None, regenerates: None, ..row.placing.clone() },
-        None => row.placing.clone(),
-    };
-    let quote = row.quote.filter(|_| row.turn.is_none());
-    PostAsk { writer: row.writer, at: cx.at, act: cx.act, placing, parts: vec![PartArgs { text, quote }], end, asks_again: None, may_be_empty: false, from_stream: Some(StreamRead { writer: row.writer, stream: row.stream, version }) }
 }
 
 /// The saved parts of a stream, in order, as one text, and the keys of their rows.
@@ -164,10 +183,10 @@ fn saved_text(call: &Call<'_>, key: &RowKey, row: &StreamRow) -> Result<(String,
 
 /// `talk.stream.finish` (complete) and `talk.stream.cancel` (incomplete): only the stream's own writer finds it,
 /// because the key begins with the caller's id.
-pub(crate) fn end_by_its_writer(call: &Call<'_>, args: StreamEndArgs, end: End) -> Result<Answer, Refusal> {
+pub(crate) fn end_by_its_writer(call: &Call<'_>, args: StreamEndArgs, by: HandOver) -> Result<Answer, Refusal> {
     let key = stream_key(call.cx.actor.id, args.stream);
     let (stored, row) = open_stream(call, &key).ok_or_else(no_such_stream)?;
-    end_stream(call, key, stored, row, end)
+    end_stream(call, key, stored, row, by)
 }
 
 /// `talk.stream.end_idle`, the firing of a stream's deadline: the turn from the saved text, incomplete. A stream
@@ -178,26 +197,121 @@ pub(crate) fn end_idle(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal>
     }
     let key = armed_about(input)?;
     match open_stream(call, &key) {
-        Some((stored, row)) if row.idle_at <= call.cx.at => end_stream(call, key, stored, row, End::Incomplete),
+        Some((stored, row)) if row.idle_at <= call.cx.at => end_stream(call, key, stored, row, HandOver::IdleFiring),
         _ => Ok(done(&StreamEnded { posted: None }, Batch::new())),
     }
 }
 
 /// The saved parts, in order, as the one text of the turn, and every row of the stream to drop with its write. A
-/// stream that saved no text writes no turn (old FIX 3152: a stream that never started leaves nothing): its row is
-/// dropped here, and its deadline ends with the row. Either way the batch expects the stream's row at the version
-/// this act read: of two ends of one stream (two finishes, a finish and the deadline's firing) one commits, and an
-/// end never drops a row that an append has since added a part under. The turn is written at the stream ROW's own
-/// place (where `talk.stream.begin` was judged), whatever wider place a `finish` or `cancel` was called at.
-fn end_stream(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, end: End) -> Result<Answer, Refusal> {
+/// stream that saved no text writes no turn (old FIX 3152: a stream that never started leaves nothing). Either way
+/// the batch expects the stream's row at the version this act read: of two ends of one stream (two finishes, a
+/// finish and the deadline's firing) one commits, and an end never drops a row that an append has since added a
+/// part under. The turn is written at the stream ROW's own place (where `talk.stream.begin` was judged).
+fn end_stream(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, by: HandOver) -> Result<Answer, Refusal> {
     let version = stored.version();
     let (text, mut dropping) = saved_text(call, &key, &row)?;
     if text.is_empty() {
-        return Ok(done(&StreamEnded { posted: None }, Batch::new().expect(key.clone(), Expected::Version(version)).delete(key)));
+        return Ok(ended_with_no_turn(&key, version, dropping));
     }
+    // What the keeper answers IN PLACE of the post when the plan finds the writer off the room's roster
+    // (`turn_plan::plan_hand_over`): a cancel drops the stream and posts nothing; the idle firing arms the same
+    // deadline again; a finish is refused, and the saved text stays under its writer.
+    let writer_left = match by {
+        HandOver::Cancel => Some(ended_with_no_turn(&key, version, dropping.clone())),
+        HandOver::IdleFiring => Some(waiting_on(call, &key, &stored, row.clone())?),
+        HandOver::Finish | HandOver::Flush => None,
+    };
     dropping.push(key.clone());
-    // The plan refuses a writer who is no longer of the room (`turn_plan::PlanRefused::WriterLeftRoom`): then no
-    // batch is answered, so no row of the stream is dropped. The saved text stays under its writer.
-    let stream = kept::StreamRows { place: stored.place, dropping, putting: Vec::new(), disarming: Some(key), arming: None };
-    kept::keep(call, Ask::Post { ask: Box::new(hand_over(call.cx, &row, version, text, end)), stream: Some(stream) })
+    let ask = row.hand_over(version, call.cx.at, call.cx.act, text, by);
+    let stream = kept::StreamRows { place: stored.place, dropping, putting: Vec::new(), disarming: Some(key), arming: None, writer_left };
+    kept::keep(call, Ask::Post { ask: Box::new(ask), stream: Some(stream) })
+}
+
+/// A stream ended with no turn: every row of it is deleted in a batch that expects the stream's row as this act
+/// read it, and nothing is posted. Its deadline ends with the row (a firing that finds no row does nothing).
+fn ended_with_no_turn(key: &RowKey, version: Id, parts: Vec<RowKey>) -> Answer {
+    let batch = parts.into_iter().fold(Batch::new().expect(key.clone(), Expected::Version(version)), Batch::delete);
+    done(&StreamEnded { posted: None }, batch.delete(key.clone()))
+}
+
+/// An idle stream waits on: its row with the deadline moved to `talk.stream.idle_after` after this act, and that
+/// same deadline armed again. No new key and no expiry: the text is posted at the first firing that finds its
+/// writer of the room again, and it goes with the writer's erase.
+fn waiting_on(call: &Call<'_>, key: &RowKey, stored: &Row, mut row: StreamRow) -> Result<Answer, Refusal> {
+    row.idle_at = idle_at(call.cx.at, call.body.int(call.cx, &keys::STREAM_IDLE_AFTER)?);
+    let batch = Batch::new().expect(key.clone(), Expected::Version(stored.version())).put(put(key, stored.place, &row)?);
+    Ok(done(&StreamEnded { posted: None }, batch).arming(verbs::STREAM_END_IDLE, key.clone(), row.idle_at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forms::Addressed;
+    use crate::stream_text::split_text;
+    use crate::tests::{LIMITS, ask, id, placing, posted, room, written};
+    use crate::turn_plan::{Limits, plan_post};
+    use core_pack_api::rows::store::Want;
+    use proptest::prelude::*;
+
+    proptest! {
+        // The stream's row names ONE turn from the begin on (the turn it goes on with, or the turn its first
+        // hand-over writes), and every flush and the end write into that turn. Over a begin with and without
+        // `continues`, any number of flushes and each way to end: every byte lands once, in order, in one turn
+        // that exists. A person addressed at the begin who leaves after it refuses no later hand-over.
+        #[test]
+        fn every_byte_of_a_stream_lands_once_in_order_in_the_one_turn_its_row_names_from_the_begin_on(goes_on in any::<bool>(), parts in proptest::collection::vec("\\PC{0,24}", 0..10), split_at in 0usize..24, ends_by in 0usize..3) {
+            let mut standing = room();
+            let limits = Limits { split_at, ..LIMITS };
+            let before = goes_on.then(|| posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(1, 0, 1, placing(None), "begun before") }).turn);
+            let begun = TurnPlacing { continues: before, addressed: vec![Addressed::Person(id(3))], ..placing(before) };
+            let mut row = StreamRow::begun(id(500), id(1), begun, None, Moment(5), Moment(35));
+            let turn = row.turn;
+            prop_assert_eq!(turn, before.unwrap_or(turn_of_stream(id(500))), "the turn is named at the begin");
+            let (mut plans, mut saved, mut act) = (Vec::new(), String::new(), 10u64);
+            let by = [HandOver::Finish, HandOver::Cancel, HandOver::IdleFiring][ends_by];
+            for step in 0..=parts.len() {
+                let (text, how) = match parts.get(step) {
+                    Some(part) => {
+                        saved.push_str(part);
+                        let Some(cut) = flush_cut(&saved, split_at) else { continue };
+                        (saved.drain(..cut).collect::<String>(), HandOver::Flush)
+                    }
+                    None if saved.is_empty() => break,
+                    None => (std::mem::take(&mut saved), by),
+                };
+                act += 1;
+                let handed = row.hand_over(id(act), Moment(act), id(1_000 + act), text, how);
+                let plan = plan_post(&standing, &handed, limits);
+                prop_assert!(plan.is_ok(), "the hand-over {} is refused: {:?}", act - 10, plan.err().map(|refused| refused.reason()));
+                let plan = plan.expect("checked");
+                written(&mut standing, &plan);
+                plans.push(plan);
+                row = row.after_a_flush(saved.len(), Moment(act + 30));
+                standing.roster.retain(|member| member.person != id(3));
+            }
+            prop_assert!(plans.iter().all(|plan| plan.turn == turn), "every hand-over writes into the turn the row named at the begin");
+            prop_assert_eq!(standing.turns.len(), usize::from(goes_on || !plans.is_empty()), "one turn and no second one");
+            prop_assert!(plans.is_empty() || standing.turns.iter().any(|held| held.id == turn && held.live), "and that turn stands");
+            let messages: Vec<_> = plans.iter().flat_map(|plan| plan.messages.iter()).collect();
+            let whole = parts.concat();
+            prop_assert_eq!(messages.iter().map(|message| message.text.as_str()).collect::<Vec<_>>(), split_text(&whole, split_at), "every byte once, in order: the pieces of the whole text split once");
+            let first = u32::from(goes_on);
+            prop_assert_eq!(messages.iter().map(|message| message.row.order).collect::<Vec<_>>(), (first..first + messages.len() as u32).collect::<Vec<_>>(), "each order of the turn once");
+            let end = if by == HandOver::Finish { End::Complete } else { End::Incomplete };
+            prop_assert!(messages.last().is_none_or(|last| last.row.end == Some(end)) && messages.iter().rev().skip(1).all(|message| message.row.end.is_none() || message.row.end == Some(End::Incomplete)));
+        }
+    }
+
+    // A cancel by a writer who is no longer of the room, and the end of a stream that saved no text: one batch.
+    #[test]
+    fn a_stream_ended_with_no_turn_deletes_every_row_of_it_expects_its_row_as_read_and_posts_nothing() {
+        let key = stream_key(id(1), id(500));
+        let parts = vec![part_key(&key, 0), part_key(&key, 1)];
+        let answer = ended_with_no_turn(&key, id(9), parts.clone());
+        assert_eq!(postcard::from_bytes::<StreamEnded>(&answer.output), Ok(StreamEnded { posted: None }));
+        let deleted: Vec<_> = answer.batch.wants.iter().map(|want| match want { Want::Delete(key) => Some(key.clone()), _ => None }).collect();
+        assert_eq!(deleted, [Some(parts[0].clone()), Some(parts[1].clone()), Some(key.clone())], "the parts and the stream's row are deleted, and nothing is put");
+        assert!(answer.batch.expects.iter().any(|expected| expected.key == key && expected.is == Expected::Version(id(9))), "the stream's row is expected as the cancel read it");
+        assert!(answer.arms.is_empty() && answer.ends_in.is_none());
+    }
 }

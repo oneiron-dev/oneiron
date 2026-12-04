@@ -4,7 +4,7 @@
 
 use crate::forms::{Addressed, AskAgain, AskHow, End, OnceFor, OnceScope, PartArgs, QuoteArgs, TurnPlacing};
 use crate::room_pages::{RoomCursor, rows_after};
-use crate::turn_plan::{Ceilings, ExpectedRow, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, StreamRead, TailRead, ask_again, plan_head_move, plan_post, resolve_addressed};
+use crate::turn_plan::{Ceilings, ExpectedRow, HandOver, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, StreamRead, TailRead, ask_again, plan_hand_over, plan_head_move, plan_post, resolve_addressed};
 use core_pack_api::rows::store::{Expected, RowKey};
 use std::collections::BTreeMap;
 use crate::{declaration, keys, kinds, receipts, verbs, words};
@@ -14,28 +14,28 @@ use proptest::prelude::*;
 
 const TEST: Purpose = Purpose::new("talk.plan_test");
 const CEILINGS: Ceilings = Ceilings { addressed_max: 4_096, parts_max: 4_096 };
-const LIMITS: Limits = Limits { split_at: 1_048_576, session_idle_after_ms: 1_200_000, ceilings: CEILINGS };
+pub(crate) const LIMITS: Limits = Limits { split_at: 1_048_576, session_idle_after_ms: 1_200_000, ceilings: CEILINGS };
 
-fn id(n: u64) -> Id {
+pub(crate) fn id(n: u64) -> Id {
     Id::of(TEST, &[&n.to_be_bytes()])
 }
 
 /// The people of the tests' room: 1, 2 and 3, each with one handle.
-fn room() -> Standing {
+pub(crate) fn room() -> Standing {
     let roster = (1..=3).map(|n| RosterMember { person: id(n), handles: vec![format!("person{n}")] }).collect();
     Standing { roster, ..Standing::default() }
 }
 
-fn placing(head: Option<Id>) -> TurnPlacing {
+pub(crate) fn placing(head: Option<Id>) -> TurnPlacing {
     TurnPlacing { room: id(100), thread: None, head, answers: None, addressed: Vec::new(), once_for: None, continues: None, regenerates: None, started_session: None }
 }
 
-fn ask(writer: u64, act: u64, at: u64, placing: TurnPlacing, text: &str) -> PostAsk {
+pub(crate) fn ask(writer: u64, act: u64, at: u64, placing: TurnPlacing, text: &str) -> PostAsk {
     PostAsk { writer: id(writer), at: Moment(at), act: id(1_000 + act), placing, parts: vec![PartArgs { text: text.to_string(), quote: None }], end: End::Complete, asks_again: None, may_be_empty: false, from_stream: None }
 }
 
 /// What stands after a plan is written: the test's stand-in for the commit, which the keeper's run makes real.
-fn written(standing: &mut Standing, plan: &PostPlan) {
+pub(crate) fn written(standing: &mut Standing, plan: &PostPlan) {
     let messages = plan.messages.iter().map(|message| message.id);
     match &plan.new_turn {
         Some(row) => standing.turns.push(StandingTurn { id: plan.turn, row: row.clone(), live: true, messages: messages.collect(), end: row.end, tail: None }),
@@ -56,7 +56,7 @@ fn written(standing: &mut Standing, plan: &PostPlan) {
     }
 }
 
-fn posted(standing: &mut Standing, ask: &PostAsk) -> PostPlan {
+pub(crate) fn posted(standing: &mut Standing, ask: &PostAsk) -> PostPlan {
     let plan = plan_post(standing, ask, LIMITS).expect("the post passes");
     written(standing, &plan);
     plan
@@ -85,10 +85,15 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
     // The four ceilings are keys at today's numbers (the old constants in code), and a smaller value is stricter.
     assert_eq!([keys::TURN_ADDRESSED_MAX, keys::TURN_PARTS_MAX, keys::STREAM_PARTS_MAX, keys::READ_ROOM_PAGE_MAX].map(int), [4_096, 4_096, 1_048_576, 256].map(|n| Some(Int(n))));
     assert_eq!((int(keys::STREAM_DEFAULT), d.keys.len()), (Some(Name(crate::STREAM_WHOLE)), 11));
-    // The people of the room see what a post, a stream and an origin link write; every other verb shows to its caller.
+    // The people of the room see what a post, an origin link and EVERY verb that can hand a stream's text to the
+    // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
     let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();
-    assert_eq!(shown, [verbs::TURN_POST, verbs::STREAM_BEGIN, verbs::ROOM_LINK_ORIGIN]);
-    assert_eq!(d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Caller).count(), d.verbs.len() - 3);
+    assert_eq!(shown, [verbs::TURN_POST, verbs::STREAM_BEGIN, verbs::STREAM_APPEND, verbs::STREAM_FINISH, verbs::STREAM_CANCEL, verbs::STREAM_END_IDLE, verbs::ROOM_LINK_ORIGIN]);
+    assert_eq!(d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Caller).count(), d.verbs.len() - 7);
+    // Every write that names a room is judged at the place its frame names, the room's; the idle firing is fired
+    // at its subject (the stream's row, at the room's place), and the reads are cut by Scope at the caller's place.
+    let at_the_room: Vec<_> = d.verbs.iter().filter(|verb| verb.place == core_pack_api::PlaceFrom::Input).map(|verb| verb.name.clone()).collect();
+    assert_eq!(at_the_room, d.verbs.iter().filter(|verb| verb.is_write() && verb.name != verbs::STREAM_END_IDLE).map(|verb| verb.name.clone()).collect::<Vec<_>>());
     assert_ne!(crate::STREAM_WHOLE, crate::STREAM_PARTS);
     // The one job is the deadline of one stream; only `talk.head.move` names an undo, itself.
     assert!(d.jobs.len() == 1 && d.jobs[0].name == verbs::STREAM_END_IDLE);
@@ -293,13 +298,14 @@ proptest! {
     fn every_plan_of_a_streams_end_expects_the_streams_row_at_the_version_that_end_read(version in any::<u64>(), finish_act in 1u64..50, idle_act in 50u64..100, goes_on in any::<bool>(), incomplete in any::<bool>()) {
         let mut standing = room();
         let first = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(1, 0, 1, placing(None), "cut short") });
-        let read = StreamRead { writer: id(1), stream: id(500), version: id(version) };
+        let named = if goes_on { first.turn } else { crate::stream_text::turn_of_stream(id(500)) };
+        let read = StreamRead { writer: id(1), stream: id(500), version: id(version), turn: named, by: HandOver::Finish };
         let placing_of = || if goes_on { TurnPlacing { continues: Some(first.turn), ..placing(Some(first.turn)) } } else { placing(Some(first.turn)) };
         let end_of = |act| PostAsk { from_stream: Some(read), end: if incomplete { End::Incomplete } else { End::Complete }, ..ask(1, act, 9, placing_of(), "the saved text") };
         let finish = plan_post(&standing, &end_of(finish_act), LIMITS).expect("the finish plans");
         let idle = plan_post(&standing, &end_of(idle_act), LIMITS).expect("the firing plans from the same reading");
         prop_assert!(finish.expects_rows.contains(&ExpectedRow::Stream(read)) && idle.expects_rows.contains(&ExpectedRow::Stream(read)));
-        prop_assert!(goes_on || finish.turn != idle.turn, "without the expectation these would be two turns of one text");
+        prop_assert_eq!((finish.turn, idle.turn), (named, named), "both ends name the stream's one turn, never a turn of their own act");
         let by_hand = plan_post(&standing, &ask(1, 200, 9, placing(Some(first.turn)), "typed"), LIMITS).expect("a post by hand");
         prop_assert_eq!(&by_hand.expects_rows, &vec![ExpectedRow::Head { room: id(100), version: Some(first.turn) }], "a post that ends no stream expects only the head it moves");
         prop_assert_eq!(ExpectedRow::Stream(read).in_the_store(), (crate::stream_text::stream_key(id(1), id(500)), Expected::Version(id(version))));
@@ -339,23 +345,31 @@ proptest! {
     // wider than the room; the idle firing: the pack's own act, where no writer is judged) or by a FLUSH. On each
     // of these paths the plan reads the roster as a value and a writer who is no longer of the room posts nothing.
     #[test]
-    fn a_streams_saved_text_is_posted_only_while_its_writer_is_of_the_room_on_every_path_that_hands_it_over(writer in 1u64..=5, by_the_idle_firing in any::<bool>(), goes_on in any::<bool>(), version in any::<u64>()) {
+    fn a_streams_saved_text_is_posted_only_while_its_writer_is_of_the_room_on_every_path_that_hands_it_over(writer in 1u64..=5, by in 0usize..4, goes_on in any::<bool>(), version in any::<u64>(), too_many_addressed in any::<bool>()) {
+        let by = [HandOver::Flush, HandOver::Finish, HandOver::Cancel, HandOver::IdleFiring][by];
         let mut standing = room();
         standing.roster.push(RosterMember { person: id(5), handles: Vec::new() });
         let first = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(writer, 0, 1, placing(None), "the flushed start of the turn") });
         standing.roster.retain(|member| member.person != id(5) && member.person != id(4));
         let of_the_room = writer <= 3;
         let placing_of = || if goes_on { TurnPlacing { continues: Some(first.turn), ..placing(Some(first.turn)) } } else { placing(Some(first.turn)) };
-        // The idle firing and a flush end the turn incomplete; a finish ends it complete.
-        let handed_over = PostAsk { from_stream: Some(StreamRead { writer: id(writer), stream: id(500), version: id(version) }), end: if by_the_idle_firing { End::Incomplete } else { End::Complete }, ..ask(writer, 1, 9, placing_of(), "the saved text") };
-        match plan_post(&standing, &handed_over, LIMITS) {
-            Ok(plan) => prop_assert!(of_the_room && plan.messages.iter().map(|message| message.text.as_str()).collect::<String>() == "the saved text"),
+        // A cancel, the idle firing and a flush end the turn incomplete; a finish ends it complete.
+        let named = if goes_on { first.turn } else { crate::stream_text::turn_of_stream(id(500)) };
+        let handed_over = PostAsk { from_stream: Some(StreamRead { writer: id(writer), stream: id(500), version: id(version), turn: named, by }), end: if by == HandOver::Finish { End::Complete } else { End::Incomplete }, ..ask(writer, 1, 9, placing_of(), "the saved text") };
+        // The writer's leaving is read before every other check: a ceiling lowered since the begin does not keep a
+        // writer who left from dropping their text.
+        let limits = if too_many_addressed && !of_the_room { Limits { ceilings: Ceilings { addressed_max: 0, parts_max: 0 }, ..LIMITS } } else { LIMITS };
+        match plan_hand_over(&standing, &handed_over, limits) {
+            Ok(HandedOver::Posted(plan)) => prop_assert!(of_the_room && plan.turn == named && plan.messages.iter().map(|message| message.text.as_str()).collect::<String>() == "the saved text"),
+            Ok(HandedOver::Dropped) => prop_assert!(!of_the_room && by == HandOver::Cancel, "only a cancel by a writer who left drops the text"),
+            Ok(HandedOver::Waits) => prop_assert!(!of_the_room && by == HandOver::IdleFiring, "only the idle firing leaves the text waiting for its writer"),
             Err(refused) => {
-                prop_assert!(!of_the_room, "a writer of the room is not refused: {}", refused.reason());
+                prop_assert!(!of_the_room && matches!(by, HandOver::Flush | HandOver::Finish), "a writer of the room is not refused: {}", refused.reason());
                 prop_assert_eq!((&refused, refused.word()), (&PlanRefused::WriterLeftRoom(id(writer)), words::NOT_IN_ROOM));
-                prop_assert!(refused.reason().contains("stays saved under its writer"), "the refusal says what becomes of the text");
+                prop_assert!(refused.reason().contains("stays saved under its writer") && refused.reason().contains("talk.stream.cancel"), "the refusal says what becomes of the text and how its writer drops it");
             }
         }
+        prop_assert_eq!(plan_post(&standing, &handed_over, limits).is_ok(), of_the_room, "the post itself never passes for a writer who left");
         // The same post BY HAND is not judged by the plan: the Gate judged that writer's power at the room's place.
         let by_hand = PostAsk { from_stream: None, ..handed_over };
         prop_assert!(plan_post(&standing, &by_hand, LIMITS).is_ok());

@@ -74,9 +74,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // `SecretLeaving` is the hand-over of a kept value (held back on a copy that has not joined) and `MoneyLeaving`
     // asks a quote and a payer; a post hands over no kept value and `talk.turn.ask_again` pays nothing itself. A
     // secret pasted into a turn or a part meets the core's scan at every put of the pack's.
-    // The people of the room see what these three verbs write. The Gate works the audience out itself, from the
-    // roster of the room (or private thread) whose place is the act's place; people a caller's frame names are
-    // added to it and can only narrow what the act reads. The pack reads no roster for it.
+    // The people of the room see what these verbs write: a post, an origin link, and every verb that can hand a
+    // stream's text to the room (its begin, an append that flushes, its two ends and the idle firing). The Gate
+    // works the audience out itself, from the roster of the room (or private thread) whose place is the act's
+    // place; people a caller's frame names are added to it and can only narrow what the act reads. The pack reads
+    // no roster for it.
     let shown_to_the_room = |verb: VerbDecl| VerbDecl { shows_to: ShownTo::Input { people: true, contacts: true }, ..verb };
     vec![
         // No verb of this pack takes a post back: Memory's delete by reason is the core's verb. So no undo is stated.
@@ -89,15 +91,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
         at_the_room(write(verbs::TURN_ASK_AGAIN, form::ASK_AGAIN_ARGS, form::POSTED, Undo::Unstated, powers::POST)),
         // NEED[TALK-N2]: as `talk.turn.post`.
         shown_to_the_room(at_the_room(write(verbs::STREAM_BEGIN, form::STREAM_BEGIN_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST))),
-        // NEED[TALK-N2]: as `talk.turn.post`.
-        write(verbs::STREAM_APPEND, form::STREAM_APPEND_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST),
-        write(verbs::STREAM_FINISH, form::STREAM_END_ARGS, form::STREAM_ENDED, Undo::Unstated, powers::POST),
-        write(verbs::STREAM_CANCEL, form::STREAM_END_ARGS, form::STREAM_ENDED, Undo::Unstated, powers::POST),
-        // The job's firing, and nothing else: a person ends a stream with `finish` or `cancel`.
-        write(verbs::STREAM_END_IDLE, form::ARMED, form::STREAM_ENDED, Undo::Unstated, verbs::STREAM_END_IDLE),
-        write(verbs::HEAD_MOVE, form::HEAD_MOVE_ARGS, form::HEAD_MOVED, Undo::ByVerb { verb: verbs::HEAD_MOVE }, powers::READ),
+        // NEED[TALK-N2]: as `talk.turn.post`, for each of the four below: an append that flushes and the three
+        // ends post the stream's text to the room.
+        shown_to_the_room(at_the_room(write(verbs::STREAM_APPEND, form::STREAM_APPEND_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST))),
+        shown_to_the_room(at_the_room(write(verbs::STREAM_FINISH, form::STREAM_END_ARGS, form::STREAM_ENDED, Undo::Unstated, powers::POST))),
+        shown_to_the_room(at_the_room(write(verbs::STREAM_CANCEL, form::STREAM_END_ARGS, form::STREAM_ENDED, Undo::Unstated, powers::POST))),
+        // The job's firing, and nothing else: a person ends a stream with `finish` or `cancel`. It is fired at its
+        // subject, the stream's row, which sits at the room's place: no frame names a place for it.
+        shown_to_the_room(write(verbs::STREAM_END_IDLE, form::ARMED, form::STREAM_ENDED, Undo::Unstated, verbs::STREAM_END_IDLE)),
+        // Judged at the room's place its frame names, as a post is: the head of a room and its session are the
+        // room's, never a wider place's.
+        at_the_room(write(verbs::HEAD_MOVE, form::HEAD_MOVE_ARGS, form::HEAD_MOVED, Undo::ByVerb { verb: verbs::HEAD_MOVE }, powers::READ)),
         // The next turn opens a new session: nothing brings the closed one back.
-        write(verbs::SESSION_CLOSE, form::SESSION_CLOSE_ARGS, form::SESSION_CLOSED, Undo::Unstated, powers::POST),
+        at_the_room(write(verbs::SESSION_CLOSE, form::SESSION_CLOSE_ARGS, form::SESSION_CLOSED, Undo::Unstated, powers::POST)),
         shown_to_the_room(at_the_room(write(verbs::ROOM_LINK_ORIGIN, form::LINK_ORIGIN_ARGS, form::LINKED, Undo::Unstated, powers::POST))),
         read(verbs::READ_ROOM, form::READ_ROOM_ARGS, form::ROOM_PAGE),
         read(verbs::READ_THREAD, form::READ_THREAD_ARGS, form::THREAD_PAGE),
