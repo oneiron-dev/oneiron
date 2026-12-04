@@ -147,21 +147,22 @@ impl CompiledBody for PagesBody {
                 answer(encode(&version), batch)
             }
             // Need G45: an accept by merge in ONE batch: the import, and the pack's row of the head's move, written
-            // from the page and holding both versions. `accept_half` answers the row without the import.
+            // from the revision the import just wrote and holding both versions. `accept_half` answers the row
+            // without the import.
             "accept" | "accept_half" => {
                 let from = DocumentId { entity: head.entity, fork: ask.from_fork };
                 let at = memory.read_at(view, from, None).ok_or_else(not_given)?.version;
                 let (version, moved) = memory.import(view, &page_kind(), &writer(cx), head, from, &at)?;
-                let cited = RowKey::by_id(core_rows::memory::TABLE_ENTITY, head.entity.0);
+                let cited = core_rows::memory::document_op_key(head.entity, *version.heads.first().ok_or_else(bad)?);
                 let row = Draft::of(RowKey::new(HEAD_MOVE, ask.name.clone().into_bytes()), HEAD_MOVE, cx.place, &(at, version.clone()));
                 let kind = KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table);
                 let row = memory.put_table_row_in_batch(view, &kind, &writer(cx), row, &[cited], &moved)?;
                 let batch = if name.as_str().ends_with("half") { row } else { moved.and(row) };
                 answer(encode(&version), batch)
             }
-            // A row written from a page no batch writes and no reader is shown.
+            // A row written from a revision no batch writes and no reader is shown.
             "cite_none" => {
-                let cited = RowKey::by_id(core_rows::memory::TABLE_ENTITY, page("nobody's").0);
+                let cited = core_rows::memory::document_op_key(head.entity, OpId::of(&[b"no such revision"]));
                 let row = Draft::of(RowKey::new(HEAD_MOVE, ask.name.clone().into_bytes()), HEAD_MOVE, cx.place, &"a move of nothing");
                 let row = memory.put_table_row_in_batch(view, &KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table), &writer(cx), row, &[cited], &Batch::new())?;
                 answer(Vec::new(), row)
@@ -382,10 +383,11 @@ fn j3_after_an_erase_purges_an_old_door_edit_a_packs_read_waits_on_nothing_and_n
 }
 
 /// Need G45: an accept by merge is ONE commit: the import's operation (the head's move), and the pack's row of that
-/// move, written from the page in the same batch. Half an accept (the row without the import) lands nothing, and a
-/// row written from a page no one is shown is refused. The pack's key of the import's operation is Memory's.
+/// move, whose lineage cites the revision the import just wrote in the same batch. Half an accept (the row without
+/// the import) lands nothing, and a row that cites a revision no one wrote is refused as one not shown. The pack's
+/// key of the import's operation is Memory's.
 #[test]
-fn j3_an_accept_lands_the_import_and_its_row_in_one_commit_and_half_an_accept_lands_nothing() {
+fn j3_an_accept_lands_the_import_and_the_row_citing_its_revision_in_one_commit_and_half_an_accept_lands_nothing() {
     let f = Folders::new();
     let mut gate = with_pages(&f);
     for (n, name) in ["p", "q"].into_iter().enumerate() {
@@ -404,7 +406,7 @@ fn j3_an_accept_lands_the_import_and_its_row_in_one_commit_and_half_an_accept_la
             assert_eq!(Some(cited.clone()), core_memory::text_ops::op_of_key(&cited).map(|(e, op)| core_memory::text_ops::op_key(e, op)), "the pack's key of an operation is Memory's");
             assert!(receipt.changed.contains(&cited) && receipt.changed.contains(&row), "the head's move and its row land in one commit: {:?}", receipt.changed);
             let lineage = core_memory::lineage_of(&gate.store.snapshot(), &row).expect("the row names its source");
-            assert!(lineage.sources.contains_key(&RowKey::by_id(core_rows::memory::TABLE_ENTITY, page(name).0)), "the row is written from the page");
+            assert!(lineage.sources.contains_key(&cited), "the row cites the revision the import wrote");
             assert_eq!(text(&mut gate), "big grey cat");
         } else {
             let (refusal, _) = refused(answered);
@@ -413,8 +415,14 @@ fn j3_an_accept_lands_the_import_and_its_row_in_one_commit_and_half_an_accept_la
             assert_eq!(text(&mut gate), "grey cat", "half an accept moved the head");
         }
     }
-    let (refusal, _) = refused(ask(&mut gate, "cite no page", "pages.cite_none", &named("p"), 7_000));
-    assert!([core_memory::words::SOURCE_NOT_SHOWN, core_memory::words::NOT_SHOWN].contains(&refusal.word), "{refusal}");
+    let (refusal, _) = refused(ask(&mut gate, "cite no revision", "pages.cite_none", &named("p"), 7_000));
+    assert_eq!(refusal.word, core_memory::words::SOURCE_NOT_SHOWN, "{refusal}");
+    // The erase of the page reaches the row that cites its revision.
+    let me = owner(&gate);
+    let (held_id, _) = held(call(&mut gate, me, "erase p", "memory.erase", &RowKey::by_id(core_rows::memory::TABLE_ENTITY, page("p").0), home(), at(7_100)));
+    confirm_own(&mut gate, me, "his own confirm", &held_id, at(7_200));
+    tick_quiet(&mut gate, 7_300, 8);
+    assert!(gate.store.snapshot().get(&RowKey::new(HEAD_MOVE, b"p".to_vec())).is_none(), "the row citing an erased revision stands");
 }
 
 /// The door of a pack's withdraw of a claim of a kind indexed by words: Memory's whole batch lands and the claim is

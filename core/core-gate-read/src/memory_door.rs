@@ -85,12 +85,13 @@ impl ActMemory<'_> {
 
     /// The kinds a move that reads its sources from the body's batch (`put_table_row_in_batch` and its kin) takes a
     /// source of: a kind the calling pack declared, never one read by its subject and the Owner (a source's reading
-    /// carries no subject, so a row written from it would be read more widely).
-    // NEED[G45]: a text operation the same batch puts (`core_memory::text_ops::KIND_DOCUMENT_OP`) joins here once Memory
-    // takes a `memory.document` row as a source (`core_memory::body_moves::sources_shown` refuses every one today).
+    /// carries no subject, so a row written from it would be read more widely); and need G45, a text operation, so a
+    /// row cites the revision this act's edit, fork or import just wrote in the same batch. Such an operation is of an
+    /// entity whose document this door let the pack write (`Self::writable_kind`), and the commit takes it only as
+    /// Memory's move made it in this act (`MadeByMemory::only_by_a_move`), with the handed batch whole.
     fn source_kind_in_batch(&self, name: &Name) -> bool {
         let kinds = &self.0.tables().kinds;
-        self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner)
+        (self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner)) || *name == core_memory::text_ops::KIND_DOCUMENT_OP
     }
 
     /// Need DOCED-KIND: [`Self::own_kind`], or a kind of ANOTHER pack whose `writer_admission` admits the power this
