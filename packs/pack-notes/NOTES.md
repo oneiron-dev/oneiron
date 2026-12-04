@@ -9,6 +9,10 @@ which 115 are tests (one door through the host, one property of the hook, one of
 mends stand for the old `note/archive_read.rs` (98 lines: every door to an archived note's words is recorded). On the
 builders' machine under a load of 45 to 88: `tools/test_change.py pack-notes` (44 tests) 15.2 s and 8.6 s warm,
 202 s with a first build. `tools/crate_seconds.sh` was not run again.**
+**After the second mend run: 4,599 lines of Rust by `wc -l` over `src/` and `tests/` (279 more; 1,077 of them in
+`src/tests.rs` and `tests/notes/`; `tools/check_budget.py` was run and its line for this pack was not read). On the
+builders' machine under a load of 44 to 105: `tools/test_change.py pack-notes` (48 tests) 84.0 s with a build of
+76.8 s, the tests themselves 7.2 s; `cargo test -p pack-notes` warm 36 s, of which 12 s build.**
 **Files opened outside the crate: about 61** (the guide, the brief, 6 pages of the core's news, 8 names files, the
 test client and the example packs, the contract's own files for each form, the two packs whose ports are filled, 3 old files).
 
@@ -23,7 +27,7 @@ Tests are in `tests/notes/` (one binary, a rooted vault through the base host an
 | --- | --- | --- | --- |
 | 1 | `notes.create` writes one `notes.note`, no model, no other pack; `notes.find` by a word of its body; a second and a third note in the same place | PASSED IN PART (this row) | `gate::notes_create_writes_one_note_with_its_text_and_calls_no_model_and_no_other_pack_and_notes_find_finds_it_by_a_word_of_its_body_and_a_second_and_a_third_note_in_the_same_place_land_too`: the text, the search, three notes in one place; and on the act's own receipt: no model made its words (`made_with` is none), it is a step of no other act (`outer` is none), and beside the Gate's own two rows of every call its commit changed one entity and its document, rows of Memory's, and no row of a pack. No verb of the pack declares a port it may call (`tests::the_declaration_pins_the_same_twice_and_every_undo_and_every_job_names_a_declared_verb`) |
 | 1 | ... with its text as the first version of its document | NOT PASSED | `G37-DOOR`: a body is given no read at a version today, so `BriefView::version` is none and nothing asserts it. When the door joins: assert that the view's version is the document's first |
-| 2 | After `notes.seal` a `documents.edit` lands on a new fork; after `documents.accept` the head has moved | NOT PASSED | G37 (its door for a body is not joined: `G37-DOOR`) and `document-editing`, which is not in this tree. The hook `notes.sealed_head` is declared and its rule proved on the forms of `document-editing` (`tests::fix_2401_an_edit_of_a_sealed_notes_head_is_stopped_and_an_edit_of_its_fork_and_of_an_unsealed_note_continue`); it STOPS an edit of a sealed head and names the fork verbs: a hook cannot open a fork (section 5) |
+| 2 | After `notes.seal` a `documents.edit` lands on a new fork; after `documents.accept` the head has moved | NOT PASSED | G37 (its door for a body is not joined: `G37-DOOR`) and `document-editing`, which is not in this tree. THE HOOK'S HALF IS PROVED BY REAL CALLS THROUGH THE GATE (`sealed_head::fix_2401_through_the_gate_an_edit_of_a_document_that_is_no_note_and_of_an_unsealed_note_reach_documents_and_an_edit_of_a_sealed_notes_head_is_skipped_with_notes_sealed_and_an_edit_of_its_fork_reaches_it`): the calls go to a stand-in pack named `documents` that carries the published names and forms of `document-editing` (third issue; `tests/notes/documents_stand_in.rs`, marked `// NAMES[document-editing]`), and the test reads whether each reached that pack's body. The hook STOPS an edit of a sealed head and names the fork verbs: a hook cannot open a fork (section 5). What the text layer's door answers after the hook is not proved |
 | 3 | A pad: open, three lines (keep, scratch, unmarked); `notes.review.next` gives the keep and the unmarked line, not the scratch line; the filler of `board.section` answers the newest lines whole | PASSED without the seal at the try's end | `gate::a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_section_answers_the_newest_lines_whole_and_after_its_seal_notes_review_next_gives_the_keep_line_and_the_unmarked_line_and_not_the_scratch_line`. The board's part can fail: with `notes.pad.newest_whole` set to 2 and three lines, the two newest come whole and the oldest as a title of its first words, before them, and not whole |
 | 3 | ... the pad is sealed in the commit that ends the try | NOT PASSED | G89. The test seals the pad with its writer's own `notes.seal` |
 | 4 | A diary: nobody but its writer is given it by the lists, the search and the view; with the Grant of `notes.diary.read` and a reason the read lands and the author reads the record; without a reason `notes.reason_missing` | PASSED FOR THIS PACK'S OWN READS ONLY | `gate::a_diary_is_given_to_nobody_but_its_writer_and_with_the_grant_notes_diary_read_and_a_reason_the_read_lands_and_the_author_reads_the_notes_read_record_and_without_a_reason_it_ends_in_notes_reason_missing`. WHO IS CUT BY WHOM: `notes.list`, `notes.find`, `notes.brief.view`, `notes.archived.view`, the pad's verbs and a note named as a source are cut to the writer by this pack's body (the row's stamp against the caller). The core cuts nothing here |
@@ -92,14 +96,38 @@ writer (FIX 9748); a pinned line is the section's floor (FIX 8146); a seal is se
   counts those rows with the diary's: a note read since its archive is not proposed
   (`gate::fix_2419_a_note_read_from_the_archive_with_notes_archived_view_is_recorded_and_is_not_proposed_for_deletion_and_a_read_of_a_live_note_is_not_recorded`).
   No read of a live note is recorded for this: `notes.archived.view` refuses a live note. The one other answer that
-  holds a word of an archived note is the TITLE in `notes.tombstone.proposed`: it is the Owner's reading of the
-  proposal itself, comes after the proposal was made, and is not recorded.
-- THE HOOK FAILS SHUT. A call of `documents.edit` or `documents.write_whole` that does not read as this pack's copy of
-  the form, to its last byte, is skipped with the declared word `notes.edit_unreadable`
-  (`tests::a_call_of_documents_edit_or_documents_write_whole_that_the_hook_cannot_read_is_skipped_with_notes_edit_unreadable_and_never_continued`).
-  The copies are the SECOND issue of `document-editing`'s names (`sources` last), marked `// NAMES[document-editing]`.
-  THE FIRST LINE OF THE NEXT RUN after `document-editing` lands: name it as a dev-dependency and compare the two
-  forms byte for byte with its own types (encode with its type, read with this copy, and back).
+  holds a word of an archived note is the TITLE in `notes.tombstone.proposed` (see WHO IS NAMED AN ARCHIVED NOTE'S TITLE).
+- THE HOOK READS THE FRAME, THEN THE LEADING ID, AND NOTHING ELSE. The Gate hands a hook the call's frame
+  (`ActInput`); the hook reads it, then the first field of the arguments (`DocumentId` of `documents.edit`,
+  `EntityId` of `documents.write_whole`). An entity with no seal row of this pack continues (a document that is no
+  note, an unsealed note, a fork); the head of a sealed note is skipped with `notes.sealed`; only a frame or an id
+  that does not read is skipped with `notes.edit_unreadable`. The pack holds NO copy of the two forms: a field
+  `document-editing` adds after the first changes nothing here; a change of the FIRST field is the one drift that
+  matters, and it shows as `notes.edit_unreadable` or as an id that carries no seal. The hook does not read the
+  edits: an edit of a sealed head that holds no change is skipped too (the old rule let it pass; nothing is lost).
+  (`tests::the_hook_reads_the_frame_and_the_leading_id_alone_so_no_later_byte_stops_an_edit_of_an_unsealed_entity_or_lets_a_sealed_head_move`.)
+  THE FIRST LINE OF THE NEXT RUN after `document-editing` lands: name it as a dev-dependency in place of the
+  stand-in pack and send the same calls to its own verbs.
+- WHO IS NAMED AN ARCHIVED NOTE'S TITLE. `notes.tombstone.proposed` is the one door that serves a word of an
+  archived note with no record: a record there would count as a read and end the proposal it lists. So it names
+  the title only where a list would name the note to the reader: a writer-only note to its writer alone, a note
+  read only by name (`explicit_only`) to nobody; for those the proposal holds the id, the two moments and the days
+  of the kind (`gate::notes_tombstone_proposed_gives_the_id_and_no_title_of_another_members_diary_and_of_an_explicit_only_note_and_gives_a_writer_the_title_of_their_own_diary`).
+- A FILL IS CUT BY THE PERSON THE ANSWER IS FOR. The Gate hands a port's entry the first holder of the chain as
+  `cx.actor` (the calling pack, when its job asked) and the person the outer act is for as `cx.for_whom`. The
+  entries of `artifacts.kind` and the board's filler cut a writer-only note by `for_whom`, through one helper
+  (`Act::answer_is_for`); the pack's own verbs, called by hand, cut by the proved actor. Proved by hand through
+  the port (`gate::through_the_port_artifacts_kind_a_writer_reads_her_own_diary_as_an_artifact_and_another_member_and_the_owner_are_given_no_such_note`);
+  an act FOR another person than its actor cannot be started through the test host, so that half is not proved.
+- A REVIEW IS BOUND TO THE TEXT AS IT STANDS. `notes.review.record` computes the text read again, as
+  `notes.review.next` does, and refuses another id (asserted in sentence 3's test).
+- A RECORD NOBODY CAN READ IS A READ. A row of `notes.read_record` that does not read as a read of one note counts
+  as a read of every note from its moment on, and a read in the millisecond of the archive counts
+  (`tests::a_read_record_that_does_not_decode_counts_as_a_read_of_every_note_from_its_moment_on_and_a_read_in_the_millisecond_of_the_archive_counts`).
+- NO NEW TEXT UNDER AN ARCHIVED NOTE. Memory takes a put at the id of an archived entity (seen through the base
+  host: without the guard the create was done). `notes.create` at the origin of an archived note and
+  `notes.pad.open` of an archived pad are refused with `notes.archived` before any put
+  (`gate::notes_create_at_the_origin_of_an_archived_note_and_notes_pad_open_of_an_archived_pad_are_refused_with_notes_archived_and_the_archived_text_stands`).
 - "HOW SURE" IS NEVER MADE UP. A citation shows the lowest sureness of its cited claims as read now
   (`brief_citation::lowest_sureness`, with its test of two claims of unlike sureness). Memory's claim row states
   belief and approval and no sureness, so the view answers no value today (NOTE-N10).

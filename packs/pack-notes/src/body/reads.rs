@@ -59,7 +59,8 @@ impl Act<'_> {
     /// Memory holds an archived row there (the row is not among the rows a plain read gives, so a put would land).
     pub(super) fn not_archived(&self, id: Id) -> Result<(), Refusal> {
         match self.memory().read_archived_row(self.view, &note_key(id)) {
-            Some(_) => Err(Refusal::new(words::ARCHIVED, format!("a note with this origin is archived: take it back with {} before you write under it", verbs::RESTORE))),
+            // The refusal names the note: a caller who holds only an origin or a run can take it back.
+            Some(_) => Err(Refusal::new(words::ARCHIVED, format!("the note {} at this origin is archived: take it back with {} before a new text is written under it", super::note::hex_of_id(&id), verbs::RESTORE))),
             None => Ok(()),
         }
     }

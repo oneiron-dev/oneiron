@@ -521,6 +521,7 @@ fn notes_create_at_the_origin_of_an_archived_note_and_notes_pad_open_of_an_archi
     let _: NoteState = vault.owner(verbs::ARCHIVE, &NoteNamed { note: pad.pad }, home());
     let opened_again = refused(vault.owner_answer(verbs::PAD_OPEN, &PadOpenArgs { run }, home()));
     assert_eq!(opened_again.word, words::ARCHIVED, "{opened_again}");
+    assert!(opened_again.why.contains(&pad.pad.to_hex()) && opened_again.why.contains(verbs::RESTORE.as_str()), "the refusal names the pad and the verb that takes it back: {opened_again}");
     let view: BriefView = vault.owner(verbs::ARCHIVED_VIEW, &NoteNamed { note: first.note }, home());
     assert_eq!(view.text, "the east bed drains well", "the archived note holds its own words");
 }
