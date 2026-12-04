@@ -197,3 +197,17 @@ fn an_owner_key_enrolled_beside_the_raise_flips_no_verdict_in_any_order() {
         (raised.id(), beside.id())
     });
 }
+
+/// The door of the pin's proof: a key's first act that carries pins proved by ANOTHER key (our host's, here, which
+/// signs the hosted vault's acts and could hand any device's pins) counts for nothing, and the key stays unpinned:
+/// only the key's own dual signature over the vault and its keys pins them.
+#[test]
+fn a_pin_proved_by_another_key_counts_for_nothing() {
+    let (mut m, mut a, device) = hosted();
+    let host = a.owner;
+    let others = core_vault::signer_pinned(&a.s.ks, &host, a.vault).expect("the host's keys and its proof");
+    let forged = a.s.next(&m, &device, a.vault, core_vault::part::KIND_SIGNER_PINNED, postcard::to_allocvec(&others).expect("a pin encodes"));
+    m.take(&forged);
+    assert_eq!(verdict_of(&m, &forged), Some(Verdict::CountsForNothing(core_vault::words::BAD_SIGNATURE)));
+    assert!(m.folded.vault.pins_of(&a.s.ks.public(&device).expect("a key of this test")).is_none(), "the device holds no pins");
+}
