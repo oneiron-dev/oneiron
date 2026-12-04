@@ -132,12 +132,13 @@ impl Fence {
     }
 
     /// The Landlock fence of Linux, when it is proved on this machine: the process fence, and the child reads and
-    /// runs only what lies beneath `readable` and its own program, writes no file, reaches no network, makes no Unix
-    /// socket, signals no process and reaches no abstract socket outside its own domain, leaves not its process
-    /// group, and gains no privilege (`child/linux.rs` says what it does not stop). Proved by starting `probe` (a build of the host's that waits on its input) behind it:
-    /// every step of the fence must succeed, and the probe must run in a network namespace of its own with no new
-    /// privileges. `None` where any of it fails: Landlock older than version 6 or absent, no user namespace, another
-    /// system or processor.
+    /// runs only what lies beneath `readable` and its own sealed program, writes no file, changes no file's metadata,
+    /// reaches no network, makes no Unix socket, signals no process and reaches no abstract socket outside its own
+    /// domain, leaves not its process group, and gains no privilege (`child/linux.rs` says what it does not stop).
+    /// Proved by starting `probe` (a build of the host's that waits on its input) behind it: every step of the fence
+    /// must succeed, and the probe must run in a network namespace of its own, with no new privileges and under the
+    /// system-call filter. `None` where any of it fails: Landlock older than version 6 or absent, no user namespace,
+    /// another system or processor.
     pub fn landlock(probe: &PinnedBuild, readable: Vec<PathBuf>) -> Option<Fence> {
         let fence = Fence { name: LANDLOCK_FENCE, readable: Some(readable) };
         let supervisor = Supervisor::new(vec![probe.clone()], vec![fence.clone()]);
@@ -148,9 +149,9 @@ impl Fence {
         let read = |pid: &str, what: &str| std::fs::read_link(format!("/proc/{pid}/ns/{what}")).ok();
         let pid = lease.process_id().to_string();
         let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-        let no_new_privileges = status.lines().any(|line| line.split_whitespace().eq(["NoNewPrivs:", "1"]));
+        let holds = |field: [&str; 2]| status.lines().any(|line| line.split_whitespace().eq(field));
         let own_network = read(&pid, "net").is_some_and(|net| Some(net) != read("self", "net"));
-        (no_new_privileges && own_network).then_some(fence)
+        (holds(["NoNewPrivs:", "1"]) && holds(["Seccomp:", "2"]) && own_network).then_some(fence)
     }
 
     /// The version of Landlock this machine's kernel gives (`None`: none). Where it is 6 or later and user namespaces

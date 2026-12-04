@@ -149,3 +149,41 @@ fn frames_that_carry_nothing_end_the_child_at_once() {
     assert_ne!(refusal.word, CHILD_OUT_OF_BUDGET, "ended at the first empty frame, not at the step's end: {refusal:?}");
     assert!(began.elapsed() < Duration::from_secs(2) && gone(pid));
 }
+
+/// The door of a revoke against starts on other threads, whatever order they meet in: once the revoke returns, every
+/// child of the Grant that was started is gone and its lease answers "revoked", and every other start was refused.
+/// Rounds run until both sides were met: a start before the revoke and one after it.
+#[test]
+fn a_revoke_wins_against_starts_on_other_threads() {
+    let cat = pinned("/bin/cat", &[]);
+    let supervisor = std::sync::Arc::new(Supervisor::new(vec![cat.clone()], vec![Fence::process()]));
+    let (mut started, mut refused) = (0, 0);
+    for round in 0.. {
+        assert!(round < 50, "both sides met within 50 rounds ({started} started, {refused} refused)");
+        let name = format!("raced {round}");
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let (supervisor, spec) = (supervisor.clone(), organ(&cat, &name, 10_000, 1 << 20));
+                std::thread::spawn(move || (0..4).map(|_| supervisor.start(&spec)).collect::<Vec<_>>())
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(3));
+        supervisor.revoke(&grant(&name));
+        for start in threads.into_iter().flat_map(|t| t.join().expect("the thread ends")) {
+            match start {
+                Ok(mut lease) => {
+                    assert!(gone(lease.process_id()), "a child started before the revoke is gone after it");
+                    assert_eq!(lease.step(REQUEST).expect_err("revoked").word, CHILD_REVOKED);
+                    started += 1;
+                }
+                Err(refusal) => {
+                    assert_eq!(refusal.word, CHILD_REVOKED);
+                    refused += 1;
+                }
+            }
+        }
+        if started > 0 && refused > 0 {
+            break;
+        }
+    }
+}
