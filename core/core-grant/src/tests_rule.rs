@@ -35,6 +35,12 @@ fn t2_each_kind_of_grant_says_which_standing_it_ends_and_agrees_with_the_act() {
         }
     }
     assert_eq!(GrantRule.ends(&act_kinds::TAKE_BACK), Some(standing::GRANT));
+    // The one exception: an end with the other Owner's proof ends the pact only once the pact is read under terms
+    // that name its key, so its payload alone ends nothing.
+    let proof = crate::pact::PactEndProof { proof: core_decls::grant::PactProof { vault: pact.0, signature: vec![0; 4] }, key: vec![0; 4] };
+    let ending = core_decls::grant::PactEnding { pact, kind: core_decls::grant::PactEndKind::Dissolve };
+    let theirs = payload(&crate::pact::PactEndV2 { peer_vault: pact.0, ending, proof: Some(proof) });
+    assert_eq!(ends_of(&act_kinds::PACT_END_V2, &theirs), None, "the other Owner's end is read with the pact");
 }
 
 #[test]

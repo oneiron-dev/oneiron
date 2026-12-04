@@ -44,7 +44,9 @@ pub enum Ends {
 /// a widening, a use of a pass, a make). An unreadable payload ends nothing: it counts for nothing.
 /// The seam says per KIND which standing a kind ends ([`crate::rule::GrantRule`]'s
 /// `FoldRule::ends`); this says which Grant, pass, guest Grant or pact one act ends, read from its
-/// payload. The two agree: `ends_of(kind, payload).map(|e| e.standing())` is the seam's answer.
+/// payload. The two agree: `ends_of(kind, payload).map(|e| e.standing())` is the seam's answer, but for one
+/// exception: a `grant.act.pact_end_v2` with the other Owner's proof gives `None`, because it ends the pact only
+/// once the pact is read under terms signed by both that name its key ([`crate::pact::view`]).
 pub fn ends_of(kind: &Name, payload: &[u8]) -> Option<Ends> {
     ENDING_KINDS.iter().find(|(k, ..)| k == kind).and_then(|(_, _, which)| which(payload))
 }

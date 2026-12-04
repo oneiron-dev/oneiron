@@ -2,7 +2,7 @@
 //! without both proofs of one epoch, and an end is final (a property test over interleavings); then the doors.
 
 use super::*;
-use crate::pact::{PactEndV2, PactNarrow, PactOffer, PactSignedTerms, view};
+use crate::pact::{PactEndProof, PactEndV2, PactNarrow, PactOffer, PactSignedTerms, view};
 use core_decls::grant::{
     PURPOSE_PACT_ENDING, PURPOSE_PACT_TERMS, PactEndKind, PactEnding, PactParty, PactProof, PactShare, PactState, PactTerms,
 };
@@ -71,9 +71,31 @@ impl Two {
     }
     fn end(&mut self, kind: PactEndKind, by_peer: bool) -> SignedAct {
         let ending = PactEnding { pact: self.pact(), kind };
-        let proof = by_peer.then(|| self.proof(self.peer, &self.peer_key, PURPOSE_PACT_ENDING, &ending.signed_bytes()));
-        let p = PactEndV2 { peer_vault: self.peer, ending, proof };
-        self.act("alice", act_kinds::PACT_END_V2, payload(&p))
+        if by_peer {
+            return self.peer_end(ending, "alice");
+        }
+        self.act("alice", act_kinds::PACT_END_V2, payload(&PactEndV2 { peer_vault: self.peer, ending, proof: None }))
+    }
+    /// An end carried in by `by` with a proof signed by `signs` that names the other vault and the key `names`.
+    fn end_proved(&mut self, ending: PactEnding, by: &'static str, signs: &KeyHandle, names: &KeyHandle) -> SignedAct {
+        let proof = self.proof(self.peer, signs, PURPOSE_PACT_ENDING, &ending.signed_bytes());
+        let key = self.party(self.peer, names).key;
+        self.act(by, act_kinds::PACT_END_V2, payload(&PactEndV2 { peer_vault: self.peer, ending, proof: Some(PactEndProof { proof, key }) }))
+    }
+    /// A made-up proof: signed by our Owner's key, naming the other Owner's key.
+    fn forged_end(&mut self, ending: PactEnding, by: &'static str) -> SignedAct {
+        let (alice, peer) = (self.alice_key(), self.peer_key);
+        self.end_proved(ending, by, &alice, &peer)
+    }
+    /// A foreign proof: signed by a key that no terms of the pact name, and naming that key.
+    fn foreign_end(&mut self, ending: PactEnding, by: &'static str) -> SignedAct {
+        let stranger = self.v.ks.generate();
+        self.end_proved(ending, by, &stranger, &stranger)
+    }
+    /// An end with the other Owner's own proof, carried in by `by`.
+    fn peer_end(&mut self, ending: PactEnding, by: &'static str) -> SignedAct {
+        let peer = self.peer_key;
+        self.end_proved(ending, by, &peer, &peer)
     }
     fn pact(&self) -> PactId {
         self.terms(1, &[], &[]).pact_id()
@@ -111,12 +133,16 @@ fn below(inner: &BTreeSet<PactShare>, outer: &BTreeSet<PactShare>) -> bool {
 }
 
 /// THE PROPERTY (need G52, the plan's item 3): over interleavings of the five moves from the two Owners (and
-/// moves that must not count: a half proof, a non-Owner's offer), the pact folds to the same record in every
-/// order of arrival; at every step a live pact stands under terms both Owners proved in one epoch, in force
-/// below them; once ended it stays ended.
+/// moves that must not count: a half proof, a non-Owner's offer, a member's end with a made-up or a foreign
+/// proof), the pact folds to the same record in every order of arrival; at every step a live pact stands under
+/// terms both Owners proved in one epoch, in force below them; once ended it stays ended; and the ends with a
+/// made-up or foreign proof change nothing the pact shows (folded beside them, the pact reads the same).
 #[test]
 fn a_pact_folds_the_same_in_every_order_never_widens_without_both_proofs_and_an_end_is_final() {
     let mut t = Two::new();
+    let make = t.act("alice", act_kinds::PACT_MAKE, payload(&PactMake { peer_vault: t.peer }));
+    t.fold(&make).unwrap();
+    let made = PactId::of(&[&make.id().0.to_stored()]);
     let places = ["north", "south", "east"];
     let mut draw = Draw(0x5eed_0052);
     let (mut saw_live, mut saw_ended, mut saw_suspended) = (false, false, false);
@@ -125,11 +151,12 @@ fn a_pact_folds_the_same_in_every_order_never_widens_without_both_proofs_and_an_
             (0..1 + d.next(3)).map(|_| (places[d.next(3)], if d.next(2) == 0 { R } else { RP })).collect()
         };
         let mut acts = Vec::new();
+        let mut bad = Vec::new();
         let mut proved: Vec<PactTerms> = Vec::new();
         for _ in 0..3 + draw.next(4) {
             let epoch = 1 + draw.next(3) as u64;
             let terms = t.terms(epoch, &shares(&mut draw), &shares(&mut draw));
-            match draw.next(8) {
+            match draw.next(9) {
                 0 => acts.push(t.offer(&terms)),
                 1 | 2 => {
                     proved.push(terms.clone());
@@ -144,20 +171,34 @@ fn a_pact_folds_the_same_in_every_order_never_widens_without_both_proofs_and_an_
                 }
                 4 | 5 => acts.push(t.narrow(&terms, draw.next(2) == 0)),
                 6 => acts.push(t.end(if draw.next(2) == 0 { PactEndKind::Disconnect } else { PactEndKind::Dissolve }, draw.next(2) == 0)),
-                _ => acts.push(t.act("bob", act_kinds::PACT_OFFER, payload(&PactOffer { peer_vault: t.peer, terms }))),
+                7 => acts.push(t.act("bob", act_kinds::PACT_OFFER, payload(&PactOffer { peer_vault: t.peer, terms }))),
+                _ => {
+                    let ending = PactEnding { pact: if draw.next(2) == 0 { t.pact() } else { made }, kind: PactEndKind::Dissolve };
+                    bad.push(if draw.next(2) == 0 { t.forged_end(ending, "bob") } else { t.foreign_end(ending, "bob") });
+                }
             }
         }
         let mut first: Option<Option<Pact>> = None;
         let orders = 60;
+        let shows = |part: &GrantPart| part.pact_view(&t.pact()).map(|v| (v.state == PactState::Live, v.state.is_ended(), v.ceiling, v.in_force));
         for _ in 0..orders {
-            let mut order: Vec<usize> = (0..acts.len()).collect();
+            let all: Vec<&SignedAct> = acts.iter().chain(bad.iter()).collect();
+            let mut order: Vec<usize> = (0..all.len()).collect();
             for i in (1..order.len()).rev() {
                 order.swap(i, draw.next(i + 1));
             }
             let mut part = t.v.part.clone();
+            let mut clean = t.v.part.clone();
             let mut ended = false;
             for &i in &order {
-                let _ = t.fold_into(&mut part, &acts[i]);
+                let _ = t.fold_into(&mut part, all[i]);
+                if i < acts.len() {
+                    let _ = t.fold_into(&mut clean, all[i]);
+                }
+                if clean.pact(&t.pact()).is_some() {
+                    assert_eq!(shows(&part), shows(&clean), "case {case}: an end with a made-up or foreign proof changed the pact");
+                }
+                assert!(part.pact(&made).is_some_and(|p| p.standing && p.moves.is_empty()), "case {case}: a pact made by pact_make was ended");
                 let Some(p) = part.pact(&t.pact()) else { continue };
                 let seen = view(p);
                 assert!(!ended || seen.state.is_ended(), "case {case}: an end was undone");
@@ -293,18 +334,17 @@ fn same_epoch_conflicting_terms_suspend_the_pact() {
 fn an_end_by_either_owner_is_final_and_takes_the_guests() {
     let mut t = Two::new();
     let e1 = t.terms(1, &[("north", R)], &[]);
-    let forged_end = {
-        let ending = PactEnding { pact: t.pact(), kind: PactEndKind::Dissolve };
-        let proof = t.proof(t.peer, &t.alice_key(), PURPOSE_PACT_ENDING, &ending.signed_bytes());
-        t.act("bob", act_kinds::PACT_END_V2, payload(&PactEndV2 { peer_vault: t.peer, ending, proof: Some(proof) }))
-    };
+    let dissolve = PactEnding { pact: t.pact(), kind: PactEndKind::Dissolve };
+    let forged_end = t.forged_end(dissolve.clone(), "bob");
+    assert_eq!(t.fold(&forged_end).unwrap_err().word, words::PACT_PROOF_INVALID, "a made-up proof is refused at fold");
+    let foreign_end = t.foreign_end(dissolve, "bob");
+    t.fold(&foreign_end).unwrap();
     let theirs = t.end(PactEndKind::Disconnect, true);
-    t.fold(&forged_end).unwrap();
     t.fold(&theirs).unwrap();
     assert_eq!(t.state(), PactState::Offered, "no key is known yet: neither end counts");
     let m = t.matched(&e1);
     t.fold(&m).unwrap();
-    assert_eq!(t.state(), PactState::Disconnected, "the forged dissolve never counts; the real disconnect does");
+    assert_eq!(t.state(), PactState::Disconnected, "the foreign dissolve never counts; the real disconnect does");
     let ours = t.end(PactEndKind::Dissolve, false);
     t.fold(&ours).unwrap();
     assert_eq!(t.state(), PactState::Dissolved);
@@ -316,6 +356,28 @@ fn an_end_by_either_owner_is_final_and_takes_the_guests() {
     let mut u = Two::new();
     let by_bob = u.act("bob", act_kinds::PACT_END_V2, payload(&PactEndV2 { peer_vault: u.peer, ending: PactEnding { pact: u.pact(), kind: PactEndKind::Dissolve }, proof: None }));
     assert_eq!(u.fold(&by_bob).unwrap_err().word, words::OWNER_ONLY);
+}
+
+/// Door (the HIGH of the second reading): an end that carries a proof is checked at fold, by its signer and its
+/// proof, on every kind of pact. A pact made by `grant.act.pact_make` has no key record to prove an end by: no
+/// end with a proof, made-up or signed, ends it, and its guests keep their Grant.
+#[test]
+fn an_end_with_a_proof_never_ends_a_pact_made_by_pact_make() {
+    let mut t = Two::new();
+    let make = t.act("alice", act_kinds::PACT_MAKE, payload(&PactMake { peer_vault: t.peer }));
+    t.fold(&make).unwrap();
+    let made = PactId::of(&[&make.id().0.to_stored()]);
+    let (guest, room) = (id("guest"), project("north"));
+    let gg = GuestGive { pact: made, guest, powers: [GuestPower::Read].into(), place: room };
+    let give = t.act("alice", act_kinds::GUEST_GIVE, payload(&gg));
+    t.fold(&give).unwrap();
+    let ending = PactEnding { pact: made, kind: PactEndKind::Dissolve };
+    let made_up = t.forged_end(ending.clone(), "bob");
+    let signed = t.peer_end(ending, "bob");
+    for end in [made_up, signed] {
+        assert_eq!(t.fold(&end).unwrap_err().word, words::PACT_PROOF_INVALID);
+        assert!(judge_guest(made, guest, GuestPower::Read, &room, &t.v.part).is_ok(), "the pact still stands");
+    }
 }
 
 /// Door: a guest Grant counts only inside what THIS vault shows under the terms in force; a narrowing takes a

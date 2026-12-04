@@ -9,7 +9,7 @@
 //! two different terms signed by both in the highest epoch suspend the pact; an end (by either Owner alone)
 //! outranks every live epoch and is final. No offer, invite, label or date makes a pact live.
 
-use crate::fold::{Decided, authority, signer};
+use crate::fold::{Decided, authority, refuse, signer};
 use crate::judge::owner_grant_of;
 use crate::types::{GrantState, GrantMove, Pact};
 use crate::{GRANT_LIFE, words};
@@ -58,7 +58,17 @@ pub struct PactNarrow {
 pub struct PactEndV2 {
     pub peer_vault: Id,
     pub ending: PactEnding,
-    pub proof: Option<PactProof>,
+    pub proof: Option<PactEndProof>,
+}
+
+/// The other Owner's proof over an ending, with the key record it is made by. The fold checks the proof by this
+/// key on what the act holds, so the same in every order; the end counts only once terms signed by both name
+/// this key for the other vault. It reaches no pact made by `grant.act.pact_make`: such a pact has no key record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PactEndProof {
+    pub proof: PactProof,
+    /// The stored public key of the other vault's Owner, as the terms name it.
+    pub key: Vec<u8>,
 }
 
 /// What the two-Owner moves of one pact folded, as sets. Empty for a pact made by `grant.act.pact_make`.
@@ -76,10 +86,6 @@ impl PactMoves {
     pub fn is_empty(&self) -> bool {
         self.offered.is_empty() && self.signed.is_empty() && self.narrowed.is_empty() && self.endings.is_empty()
     }
-}
-
-fn refuse(word: core_base::register::Name, why: &str) -> Refusal {
-    Refusal::new(word, why)
 }
 
 /// The signer, when an Owner of this vault: offering, accepting and ending are the Owner's (vault-federation §6.7).
@@ -105,8 +111,12 @@ fn check_terms(terms: &PactTerms, peer_vault: &Id) -> Result<(), Refusal> {
 
 /// Whether `proof` is the proof of the party it names, by that party's key record in `terms`, over `message`.
 fn proves(terms: &PactTerms, proof: &PactProof, purpose: core_base::fingerprint::Purpose, message: &[u8]) -> bool {
-    let Some(i) = terms.party_of(&proof.vault) else { return false };
-    let (Some(key), Some(signature)) = (PublicKey::from_stored(&terms.parties[i].key), Signature::from_stored(&proof.signature)) else {
+    terms.party_of(&proof.vault).is_some_and(|i| verifies(&terms.parties[i].key, proof, purpose, message))
+}
+
+/// Whether `proof`'s signature over `message` is made by the stored public key `key`.
+fn verifies(key: &[u8], proof: &PactProof, purpose: core_base::fingerprint::Purpose, message: &[u8]) -> bool {
+    let (Some(key), Some(signature)) = (PublicKey::from_stored(key), Signature::from_stored(&proof.signature)) else {
         return false;
     };
     core_secret::verify(&key, purpose, message, &signature)
@@ -125,7 +135,6 @@ fn record<'a>(part: &'a mut crate::GrantPart, id: PactId, peer_vault: Id, by: Op
     if pact.peer_vault != peer_vault {
         return Err(refuse(words::PACT_TERMS_MALFORMED, "the pact names another vault"));
     }
-    // Sorted by value, so the same in every order (the lead's ruling 6).
     // The least of this vault's Owners who moved it, sorted by value so the same in every order (the lead's
     // ruling 6); the other vault's id while only the other Owner has.
     if let Some(by) = by {
@@ -139,9 +148,15 @@ fn settle(pact: &mut Pact) -> Result<(), Refusal> {
     let state = view(pact).state;
     pact.standing = state == PactState::Live;
     if state.is_ended() {
-        for g in pact.guests.values_mut().filter(|g| g.state == GrantState::Standing) {
-            g.state = GRANT_LIFE.go(g.state, GrantMove::TakeBack, GrantState::Ended)?;
-        }
+        end_guests(pact)?;
+    }
+    Ok(())
+}
+
+/// Takes every standing guest Grant under an ended pact away.
+pub(crate) fn end_guests(pact: &mut Pact) -> Result<(), Refusal> {
+    for g in pact.guests.values_mut().filter(|g| g.state == GrantState::Standing) {
+        g.state = GRANT_LIFE.go(g.state, GrantMove::TakeBack, GrantState::Ended)?;
     }
     Ok(())
 }
@@ -183,16 +198,24 @@ pub(crate) fn narrow(part: &mut crate::GrantPart, p: PactNarrow, d: &Decided, pe
     settle(pact)
 }
 
-/// Either Owner ends a pact alone. The other Owner's proof is checked against the key records of the epochs
-/// signed by both when the pact is read, so an end that arrives first still counts once the terms arrive.
+/// Either Owner ends a pact alone. An end with the other Owner's proof is checked at fold, on every kind of pact:
+/// a known signer carries it, the proof is the other vault's by the key it carries, and the pact is not one made by
+/// `grant.act.pact_make` (no key record proves an end of it). When the pact is read, the end counts only once terms
+/// signed by both name that key, so an end that arrives first still counts once the terms arrive.
 pub(crate) fn end(part: &mut crate::GrantPart, p: PactEndV2, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {
     let by = match &p.proof {
         None => Some(owner_signs(part, d, people)?),
-        Some(proof) if proof.vault == p.peer_vault => None,
-        Some(_) => return Err(refuse(words::PACT_PROOF_INVALID, "an end carries the other Owner's proof over it")),
+        Some(e) => {
+            signer(d)?;
+            let made_by_pact_make = part.pacts.get(&p.ending.pact).is_some_and(|pact| pact.moves.is_empty());
+            if made_by_pact_make || e.proof.vault != p.peer_vault || !verifies(&e.key, &e.proof, PURPOSE_PACT_ENDING, &p.ending.signed_bytes()) {
+                return Err(refuse(words::PACT_PROOF_INVALID, "an end carries the other Owner's own proof over it, by a key of the pact's terms"));
+            }
+            None
+        }
     };
     let pact = record(part, p.ending.pact, p.peer_vault, by)?;
-    pact.moves.endings.insert((p.ending.kind, p.proof));
+    pact.moves.endings.insert((p.ending.kind, p.proof.map(|e| e.proof)));
     settle(pact)
 }
 

@@ -723,7 +723,7 @@ pub(crate) fn decode<T: for<'a> Deserialize<'a>>(payload: &[u8]) -> Result<T, Re
     postcard::from_bytes(payload).map_err(|_| Refusal::new(words::PAYLOAD_UNREADABLE, "the act's payload is not in its kind's form"))
 }
 
-fn refuse(word: Name, why: impl Into<String>) -> Refusal {
+pub(crate) fn refuse(word: Name, why: impl Into<String>) -> Refusal {
     Refusal::new(word, why)
 }
 
@@ -1533,10 +1533,7 @@ fn pact_end(part: &mut GrantPart, p: PactEnd, d: &Decided, people: &PeoplePart) 
         crate::pact::end_by_owner(pact);
     }
     pact.standing = false;
-    for g in pact.guests.values_mut().filter(|g| g.state == GrantState::Standing) {
-        g.state = GRANT_LIFE.go(g.state, GrantMove::TakeBack, GrantState::Ended)?;
-    }
-    Ok(())
+    crate::pact::end_guests(pact)
 }
 
 /// The check the Gate runs before it folds a People act that puts a person out: Grant alone cannot
