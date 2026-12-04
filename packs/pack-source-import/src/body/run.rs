@@ -134,7 +134,7 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
             let title = adapters::cut(&read.title, bounds.title_bytes);
             let mut given = match read.content {
                 ItemContent::Turns(turns) => adapters::given_turns(item.id, this, title, &turns),
-                ItemContent::Document { text, original } => Given { own_id: item.id, ordinal: this, title, text, original, of_turns: false, listed: None },
+                ItemContent::Document { text, original } => Given { own_id: item.id, ordinal: this, title, text, original, of_turns: false, listed: None, models: Vec::new() },
             };
             given.listed = Some(hash);
             // What another pack hands over meets the bounds a file handed in meets.
@@ -180,7 +180,7 @@ fn put_document(act: &Act, source: Id, item: Id, batch: Id, given: &Given, found
         written_from: vec![source_key(source)],
     };
     let (EntityId(id), put) = act.memory().put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
-    let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed, whole: Some(whole_of(given)) };
+    let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed, whole: Some(whole_of(given)), models: side_list(item, given) };
     let mut put = put.use_blob(document_key(id), original).put(act.row(landed_key(id), kinds::LANDED, &landed)?);
     // A tool call found in the history (a send, a run of a command) is a row and nothing else: which turn called
     // which tool. No argument of the call, and nothing that hears the row or arms a job for it.
@@ -188,6 +188,12 @@ fn put_document(act: &Act, source: Id, item: Id, batch: Id, given: &Given, found
         put = put.put(act.row(super::found_key(id, n as u32), kinds::FOUND_CALL, &super::FoundRow { turn: *turn, tool: tool.clone() })?);
     }
     Ok((id, put))
+}
+
+/// The side list of an item's turns: (segment id, model) for each turn whose source states its model.
+fn side_list(item: Id, given: &Given) -> Vec<(String, String)> {
+    let page = hex::encode(&item.to_stored());
+    given.models.iter().map(|(turn, model)| (super::turn_segment(&page, *turn), model.clone())).collect()
 }
 
 /// What the source gives for one run or one dry run: the items, the items its list named whose hash the ledger
@@ -377,8 +383,12 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             Some((row, Some(landed))) if same(&landed, hash, whole) && row.state == ItemState::Landed => {
                 counts.known += 1;
                 held.insert(row.document);
-                if given.listed.is_some() && given.listed != landed.listed {
-                    batch = batch.put(act.row(landed_key(row.document), kinds::LANDED, &LandedRow { hash, listed: given.listed, whole: landed.whole })?);
+                // The models a source states now (a history landed before the side list was) are kept beside the
+                // document: its version and its bytes stay.
+                let models = side_list(item, given);
+                if (given.listed.is_some() && given.listed != landed.listed) || (given.of_turns && models != landed.models) {
+                    let listed = given.listed.or(landed.listed);
+                    batch = batch.put(act.row(landed_key(row.document), kinds::LANDED, &LandedRow { hash, listed, whole: landed.whole, models })?);
                 }
                 continue;
             }

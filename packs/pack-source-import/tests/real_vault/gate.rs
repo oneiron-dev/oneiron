@@ -134,12 +134,10 @@ fn a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_car
     assert_eq!(ran.counts, Counts { seen: 1, landed: 1, ..Counts::default() });
     let thread = documents_of(&mut vault, ran.batch)[0];
     let seen = turns(&mut vault, thread);
+    let said: Vec<(&str, Option<i64>, &str)> = seen.turns.iter().map(|turn: &Turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect();
     assert_eq!(
-        seen.turns,
-        [
-            Turn { speaker: "user".into(), at_ms: Some(1_757_840_010_000), text: "Is the coast a good day trip?".into() },
-            Turn { speaker: "assistant".into(), at_ms: Some(1_757_840_015_000), text: "Yes, fifteen minutes by train.".into() },
-        ],
+        said,
+        [("user", Some(1_757_840_010_000), "Is the coast a good day trip?"), ("assistant", Some(1_757_840_015_000), "Yes, fifteen minutes by train.")],
         "each turn carries the speaker and the time the source stated"
     );
     // The stamp is the import's: the importer, at the moment of the run on the vault's own clock (which this

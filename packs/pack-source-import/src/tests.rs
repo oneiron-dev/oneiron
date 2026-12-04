@@ -231,7 +231,7 @@ proptest! {
     /// The bytes kept beside a document of turns read back as the same turns, and its text names each speaker.
     #[test]
     fn the_bytes_kept_beside_a_document_of_turns_read_back_as_the_same_turns(said in prop::collection::vec(("[A-Z][a-z]{1,6}", prop::option::of(0i64..4_000_000_000_000), "[a-z ]{1,30}"), 1..6)) {
-        let turns: Vec<Turn> = said.into_iter().map(|(speaker, at_ms, text)| Turn { speaker, at_ms, text }).collect();
+        let turns: Vec<Turn> = said.into_iter().map(|(speaker, at_ms, text)| Turn { speaker, at_ms, text, model: None, segment: String::new() }).collect();
         let given = given_turns("thread".into(), 0, "a title".into(), &turns);
         prop_assert_eq!(postcard::from_bytes::<Vec<Turn>>(&given.original).expect("turns"), turns.clone());
         prop_assert_eq!(&given.text, &turns_text(&turns));

@@ -113,6 +113,11 @@ pub(crate) struct LandedRow {
     /// run compares to call an item known. `hash`, of the text alone, stays the baseline of a person's edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole: Option<ContentHash>,
+    /// The side list of a document of turns: (segment id, model) for each turn whose source states its model. Kept
+    /// here and not in the document, so a run that states it keeps the document's version and bytes, and the
+    /// document's erase takes it with the row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<(String, String)>,
 }
 
 /// A tool call found in the history a document was landed from: the turn that made it and the tool's name. Keyed
@@ -127,6 +132,11 @@ pub(crate) const FOUND_UNDER: &[u8] = b"/call/";
 
 pub(crate) fn found_key(document: Id, n: u32) -> RowKey {
     RowKey::new(kinds::FOUND_CALL, [document.to_stored().as_slice(), FOUND_UNDER, &n.to_be_bytes()].concat())
+}
+
+/// The stable segment id of a document's turn: its item (the page of `Read::Document`'s ids) and its place.
+pub(crate) fn turn_segment(page: &str, turn: u32) -> String {
+    crate::normalized::docs_extraction_id("import", page, &format!("turn/{turn}"))
 }
 
 pub(crate) fn landed_key(document: Id) -> RowKey {

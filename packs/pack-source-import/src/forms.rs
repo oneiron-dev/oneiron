@@ -268,6 +268,9 @@ pub enum Read {
     Turns { document: Id },
     /// The tool calls found in the history a document was landed from: rows of the import's own, inert.
     Found { document: Id },
+    /// The exchanges of a document landed from turns: each owner's turn, the person's reply to it and the owner's next
+    /// turn (the reply's approval or correction), by the turns' segment ids.
+    Pairs { document: Id },
 }
 
 /// One tool call found in an imported history: the turn that made it (its place among the document's turns) and
@@ -351,6 +354,30 @@ pub struct Turn {
     /// The stated time, in UNIX milliseconds, when the source gives one.
     pub at_ms: Option<i64>,
     pub text: String,
+    /// The model that wrote the turn, when the source states one. Kept beside the document (its side list), never in
+    /// its text or its bytes: a document landed before keeps its version, and reads `None` until a run states it.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The turn's stable segment id: the item and the turn's place among its turns. A pair names turns by it.
+    #[serde(default)]
+    pub segment: String,
+}
+
+/// One exchange of a history: an owner's turn, the person's reply to it (the last turn of the person's before the
+/// owner speaks again) and the owner's next turn, by segment ids. `model` is the reply's, when the source stated it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pair {
+    pub asked: String,
+    pub said: String,
+    /// The owner's next turn after the reply: the signal of an approval or a correction. `None` at the end.
+    pub next: Option<String>,
+    pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairsSeen {
+    pub document: Id,
+    pub pairs: Vec<Pair>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +396,7 @@ pub enum ReadAnswer {
     Document(DocumentSeen),
     Turns(TurnsSeen),
     Found(Vec<FoundCall>),
+    Pairs(PairsSeen),
 }
 
 /// What `import.archive.check` answers for an archive that passed: how many entries may be read and how many the

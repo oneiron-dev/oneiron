@@ -14,6 +14,8 @@ use crate::{keys, words};
 use core_pack_api::ContentHash;
 use core_pack_api::base::register::Refusal;
 use std::collections::{BTreeMap, BTreeSet};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::io::Cursor;
 
 /// Ceilings in code on what one archive may hold (they keep the process alive; they are no policy): the folders
@@ -45,6 +47,8 @@ pub(crate) struct Given {
     pub of_turns: bool,
     /// The hash a filler listed for it.
     pub listed: Option<ContentHash>,
+    /// The model of each turn whose source states one, by the turn's place: the run keeps them in the side list.
+    pub models: Vec<(u32, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,8 +87,19 @@ pub(crate) fn turns_text(turns: &[Turn]) -> String {
     turns.iter().map(line).collect::<Vec<_>>().join("\n\n")
 }
 
+/// A turn as a document's original bytes hold it: the speaker, the time and the words, no more. The model and the
+/// segment id stay out, so a history landed before this form had them keeps its bytes and its version.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StoredTurn<'a> {
+    pub speaker: Cow<'a, str>,
+    pub at_ms: Option<i64>,
+    pub text: Cow<'a, str>,
+}
+
 pub(crate) fn given_turns(own_id: String, ordinal: u32, title: String, turns: &[Turn]) -> Given {
-    Given { own_id, ordinal, title, text: turns_text(turns), original: postcard::to_allocvec(turns).expect("turns encode: plain data"), of_turns: true, listed: None }
+    let stored: Vec<StoredTurn> = turns.iter().map(|turn| StoredTurn { speaker: Cow::Borrowed(&turn.speaker), at_ms: turn.at_ms, text: Cow::Borrowed(&turn.text) }).collect();
+    let models = turns.iter().enumerate().filter_map(|(n, turn)| Some((n as u32, turn.model.clone()?))).collect();
+    Given { own_id, ordinal, title, text: turns_text(turns), original: postcard::to_allocvec(&stored).expect("turns encode: plain data"), of_turns: true, listed: None, models }
 }
 
 /// A title of at most `max` bytes, cut at a character.
@@ -189,7 +204,7 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
             Ok(text) => {
                 let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
                 let title = cut(&note_title(&text).unwrap_or_else(|| stem.to_owned()), bounds.title_bytes);
-                gathered.items.push(Given { own_id, ordinal: this, title, original: text.clone().into_bytes(), text, of_turns: false, listed: None });
+                gathered.items.push(Given { own_id, ordinal: this, title, original: text.clone().into_bytes(), text, of_turns: false, listed: None, models: Vec::new() });
             }
         }
     }
@@ -287,7 +302,7 @@ fn threads(mut conversations: Vec<HistoryConversation>, bounds: &Bounds, named: 
             HistoryRole::Assistant => "assistant",
         };
         let speaker = message.said_by.as_ref().map_or_else(|| role.to_owned(), |said_by| named.get(said_by).unwrap_or(said_by).clone());
-        Turn { speaker, at_ms: message.at_ms.and_then(|at| i64::try_from(at).ok()), text: message.text.clone() }
+        Turn { speaker, at_ms: message.at_ms.and_then(|at| i64::try_from(at).ok()), text: message.text.clone(), model: message.model.clone(), segment: String::new() }
     };
     let mut gathered = Gathered { complete: true, ..Gathered::default() };
     for (ordinal, conversation) in conversations.into_iter().enumerate() {
@@ -368,10 +383,12 @@ fn transcript(text: &str, own_id: &str, bounds: &Bounds) -> Result<Gathered, Ref
                 speaker: turn.speaker_label.clone().unwrap_or_else(|| history::UNKNOWN_SPEAKER.to_owned()),
                 at_ms: turn.claimed_start_ms.and_then(|at| i64::try_from(at).ok()),
                 text: turn.text.clone(),
+                model: None,
+                segment: String::new(),
             };
             given_turns(own_id.to_owned(), 0, title, &parsed.turns.iter().map(turn).collect::<Vec<_>>())
         }
-        TranscriptParse::NoteFallback { text } => Given { own_id: own_id.to_owned(), ordinal: 0, title, original: text.clone().into_bytes(), text, of_turns: false, listed: None },
+        TranscriptParse::NoteFallback { text } => Given { own_id: own_id.to_owned(), ordinal: 0, title, original: text.clone().into_bytes(), text, of_turns: false, listed: None, models: Vec::new() },
     };
     Ok(Gathered { items: vec![given], complete: true, ..Gathered::default() })
 }
@@ -386,7 +403,7 @@ fn normalized(source: &dyn IngestSource, bytes: &[u8], stem: Option<&str>, bound
     let mut place_of: BTreeMap<String, usize> = BTreeMap::new();
     for record in batch.records {
         let thread = record.thread_id.unwrap_or_else(|| whole.to_owned());
-        let turn = Turn { speaker: record.speaker.unwrap_or_else(|| history::UNKNOWN_SPEAKER.to_owned()), at_ms: record.occurred_at.and_then(|at| i64::try_from(at).ok()), text: record.text };
+        let turn = Turn { speaker: record.speaker.unwrap_or_else(|| history::UNKNOWN_SPEAKER.to_owned()), at_ms: record.occurred_at.and_then(|at| i64::try_from(at).ok()), text: record.text, model: None, segment: String::new() };
         let at = *place_of.entry(thread.clone()).or_insert_with(|| {
             threads.push((thread, Vec::new()));
             threads.len() - 1
@@ -399,7 +416,7 @@ fn normalized(source: &dyn IngestSource, bytes: &[u8], stem: Option<&str>, bound
         gathered.items.push(given_turns(thread, ordinal as u32, title, &turns));
     }
     if let Some(note) = batch.note_fallback.filter(|_| gathered.items.is_empty()) {
-        gathered.items.push(Given { own_id: note.source_record_id, ordinal: 0, title: cut(&note.title, bounds.title_bytes), original: note.text.clone().into_bytes(), text: note.text, of_turns: false, listed: None });
+        gathered.items.push(Given { own_id: note.source_record_id, ordinal: 0, title: cut(&note.title, bounds.title_bytes), original: note.text.clone().into_bytes(), text: note.text, of_turns: false, listed: None, models: Vec::new() });
     }
     Ok(gathered)
 }
@@ -417,7 +434,7 @@ fn docs_export(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
         if page.text.len() > bounds.note_bytes {
             gathered.left_out.push((page.page_id, ordinal, LeftOutWhy::PastBound));
         } else {
-            gathered.items.push(Given { own_id: page.page_id, ordinal, title: cut(&page.path, bounds.title_bytes), original: page.text.clone().into_bytes(), text: page.text, of_turns: false, listed: None });
+            gathered.items.push(Given { own_id: page.page_id, ordinal, title: cut(&page.path, bounds.title_bytes), original: page.text.clone().into_bytes(), text: page.text, of_turns: false, listed: None, models: Vec::new() });
         }
     }
     Ok(gathered)

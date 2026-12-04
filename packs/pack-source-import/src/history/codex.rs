@@ -106,6 +106,8 @@ struct Rollout {
     cwd: Option<String>,
     /// Tool calls by line, to label the assistant message they belong to.
     tool_calls: Vec<(usize, String)>,
+    /// The model each `turn_context` line states, by line: a reply is the latest one's before it.
+    models: Vec<(usize, String)>,
     skipped: HistorySkips,
 }
 
@@ -318,6 +320,11 @@ impl Rollout {
             }
             "response_item" => self.response_item(payload, line, at),
             "event_msg" => self.event(payload, line, at),
+            // A turn context states the model of the turns after it; the rest of it is counted, not kept.
+            "turn_context" => {
+                self.models.extend(str_field(payload, "model").map(|model| (line, model.to_owned())));
+                self.skipped.other += 1;
+            }
             // Turn context, compaction (its replacement history is a copy),
             // world state, token usage.
             _ => self.skipped.other += 1,
@@ -592,7 +599,11 @@ impl Rollout {
                 said_by: None,
                 tools: Vec::new(),
                 alias,
+                model: None,
             };
+            if message.role == HistoryRole::Assistant {
+                message.model = self.models.iter().rev().find(|(at, _)| *at < line).map(|(_, model)| model.clone());
+            }
             match message.role {
                 HistoryRole::Assistant => message.tools = std::mem::take(&mut pending),
                 HistoryRole::User => {
