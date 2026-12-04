@@ -150,6 +150,34 @@ pub(crate) fn owners_pinned_for_a_raise(written: &[Value], before: &[Value], own
     }
 }
 
+/// THE CLOSE NAMES WHAT IT DROPS (the switch review's close MED; the chief's ruling on item 4 of c-switch-join-6): an
+/// act whose `written` values of the policy CLOSE a window (`closes` stated) is refused while a live registration
+/// stands at a point that leaves, [`not_under_read`] under the value written, unless `named` (the capsules the CALL
+/// names as dropped, the Owner's screen's list) holds each of them; a registration that does not read is named by its
+/// capsule's id, the key of its row. An act that closes nothing is not judged here. The SIGNED act carries no such
+/// list (nothing new on the wire, so every build of the landing before reads the act alike): the signed record does
+/// NOT yet name what was dropped; a `drops` entry in grammar 2 goes with the fence on old builds. What it can NOT
+/// reach: a capsule's bytes, a key, or any write.
+pub fn close_names_its_drops(view: &dyn View, written: &[Value], named: &[Id]) -> Result<(), core_base::register::Refusal> {
+    let catalogue = core_secret::rule::catalogue_facts();
+    let closes = |value: &&Value| core_secret::policy::Policy::read(value, &catalogue).is_ok_and(|policy| policy.closes.is_some());
+    for value in written.iter().filter(closes) {
+        let after = PolicyRead { value: value.clone(), standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() };
+        let left = not_under_read(view, &after);
+        let unnamed_live = left.live.iter().map(|registration| registration.capsule).find(|capsule| !named.contains(capsule));
+        let unnamed_unreadable = left.unreadable.iter().find(|row| !named.iter().any(|capsule| registration_key(*capsule) == **row)).map(|row| row.key.clone());
+        if let Some(capsule) = unnamed_live {
+            let why = format!("the close drops the live capsule {capsule:?}, which the call does not name: the close names every capsule it drops");
+            return Err(core_base::register::Refusal::new(core_secret::words::POLICY_CLOSE_DROPS_UNNAMED, why));
+        }
+        if let Some(row) = unnamed_unreadable {
+            let why = format!("the close drops a registration that does not read (row {row:?}), which the call does not name by its capsule's id");
+            return Err(core_base::register::Refusal::new(core_secret::words::POLICY_CLOSE_DROPS_UNNAMED, why));
+        }
+    }
+    Ok(())
+}
+
 /// The key of the row that holds the registration of the capsule `capsule` (the digest of the capsule's bytes).
 pub fn registration_key(capsule: Id) -> RowKey {
     RowKey::by_id(TABLE_CAPSULE_REGISTRATION, capsule)
