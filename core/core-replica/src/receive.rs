@@ -416,6 +416,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
     let rule = rule_for(kind, &c.key.table, c.merge);
     let mut taken = Taken::unchanged();
     let mut landed = false;
+    let mut standing = Stands::Arriving;
     let held = view.get(&c.key);
     match &held {
         None => {
@@ -424,8 +425,9 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
             landed = true;
         }
         Some(held) => match merge_arrival(rule, &c.key, held, &c.row) {
-            Ok(Merged::Keep) => {}
+            Ok(Merged::Keep) => standing = Stands::of(held, &c.row, held),
             Ok(Merged::Take(row)) => {
+                standing = Stands::of(&row, &c.row, held);
                 taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
                 taken.carried.push(Op::Put { key: c.key.clone(), row });
                 landed = true;
@@ -434,6 +436,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
                 ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::SetAside)?;
                 taken.outcome = Outcome::SetAside;
                 taken.batch = put_content_aside(view, taken.batch, &c.key, &aside);
+                let standing = Stands::of(&stands, &c.row, held);
                 if stands != *held {
                     taken.batch = taken.batch.expect(c.key.clone(), Expected::Version(held.version()));
                     taken.carried.push(Op::Put { key: c.key.clone(), row: stands });
@@ -443,8 +446,9 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
                     Ok(taken) => taken,
                     Err(lacks) => return waits_for_bytes(lacks, lacking),
                 };
+                let (taken, lineage_changed) = take_companions(view, taken, c, standing, cuts);
                 let taken = with_vector_node(taken, &c.key, Some(held), landed, h);
-                return Ok(with_index(view, taken, kind, &c.key, landed, h));
+                return Ok(with_index(view, taken, kind, &c.key, landed || lineage_changed, h));
             }
             // Two copies that do not merge by their own rule (a roster whose roles differ):
             // the arrival is set aside, the held row stays (RP-10).
@@ -455,12 +459,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
         Ok(taken) => taken,
         Err(lacks) => return waits_for_bytes(lacks, lacking),
     };
-    let mut lineage_changed = false;
-    for (k, r) in &c.with {
-        let before = taken.carried.len() + taken.batch.wants.len();
-        taken = take_companion(view, taken, k, r, landed, cuts)?;
-        lineage_changed |= taken.carried.len() + taken.batch.wants.len() != before;
-    }
+    let (mut taken, lineage_changed) = take_companions(view, taken, c, standing, cuts);
     if landed && c.key.table == TABLE_ERASE_CONFIRMATION
         && let Some(conf) = c.row.read_in_form::<EraseConfirmation>().ok()
     {
@@ -558,12 +557,12 @@ fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed
     keeps_out(view, key)
 }
 
-/// The lineage held sealed here, joined with one that arrived beside its row and is believed: two writes of one
-/// row, by Memory's rule for them (`Lineage::join` there). Every source and direct source of either stays; a
-/// source both read stands at the HIGHER of the two levels where both saw it at one place, and is unknown where
-/// they did not or where either reading is unknown; the stronger seal stands. Nothing held is dropped, lowered or
-/// unsealed by it, so once the Owner opens the seal no reader is admitted whom either reading refused.
-// TRIAL[fo-c-replica-2]: Memory's `Lineage::join` (with `SourceMark::after`) is not public; this is its rule by hand, with the held reading's moment kept.
+/// Two lineages of one row joined where neither machine can say which reading is the later write's (a lineage
+/// held sealed here, one write on both sides, a row merged from both): every source and direct source of either
+/// stays; a source both read stands at the HIGHER of the two levels where both saw it at one place, and is unknown
+/// where they did not or where either reading is unknown; the stronger seal stands. Stricter than Memory's
+/// `Lineage::join`, which keeps the later write's place: here no place stands for both, so once the Owner opens a
+/// seal no reader is admitted whom either reading refused. The held reading's moment is kept.
 fn grown(mut held: Lineage, arriving: Lineage) -> Lineage {
     held.written_from.extend(arriving.written_from);
     for (key, read) in arriving.sources {
@@ -577,58 +576,91 @@ fn grown(mut held: Lineage, arriving: Lineage) -> Lineage {
     held
 }
 
-/// A row that travels with its row, after [`may_ride`]: its lineage, sealed here when a source was
-/// erased, redacted or dropped here (ME-7). Where a lineage is held SEALED here, the arriving one
-/// never replaces it: the two are joined and the held seal stays ([`grown`]). A lineage that is NOT
-/// believed (a removed machine wrote it after the point its remover saw, RP-13) changes nothing of
-/// a lineage held here while the unit's own row did NOT land (`landed`): the held one is kept as it
-/// is and nothing is written, so it never seals a row whose own lineage is held. Where the row
-/// landed as a new version, or no lineage is held, the row is sealed (by the cause the lineage
-/// carries, else as by a redaction, the seal the Owner opens): the words that landed came from
-/// sources nobody here can prove, and the lineage held, grown by what it carried
-/// (`Lineage::grown_by`), stands sealed. A lineage sealed or joined here is this machine's own: it
-/// is written in the batch.
+/// Which write the row that stands after a unit is: what decides the lineage beside it, on every path of a
+/// unit's row (landed, kept, merged, set aside).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stands {
+    /// The unit's row, as it came.
+    Arriving,
+    /// The row held here, another write's than the unit's.
+    Held,
+    /// The row held here, which is the unit's own write (one row on both sides).
+    Same,
+    /// A row merged from both writes.
+    Both,
+}
+
+impl Stands {
+    /// Which write `stands` is, beside the unit's row `arriving` and the row `held` here before it.
+    fn of(stands: &Row, arriving: &Row, held: &Row) -> Stands {
+        match (stands == arriving, stands == held) {
+            (true, true) => Stands::Same,
+            (true, false) => Stands::Arriving,
+            (false, true) => Stands::Held,
+            (false, false) => Stands::Both,
+        }
+    }
+}
+
+/// Every row that rides beside a unit's own row ([`take_companion`]), and whether any of them changes what is
+/// held (its row's index entries then follow).
+fn take_companions(view: &dyn View, mut taken: Taken, c: &CarriedRow, standing: Stands, cuts: Cuts<'_>) -> (Taken, bool) {
+    let mut changed = false;
+    for (k, r) in &c.with {
+        let before = taken.carried.len() + taken.batch.wants.len();
+        taken = take_companion(view, taken, k, r, standing, cuts);
+        changed |= taken.carried.len() + taken.batch.wants.len() != before;
+    }
+    (taken, changed)
+}
+
+/// A row that travels with its row, after [`may_ride`]: its lineage. The lineage that stands beside a row is
+/// decided by WHICH WRITE that row is (`standing`), never by the lineage's own stamp: Memory's put again that adds
+/// nothing to a row's lineage writes the row under a new stamp and leaves the lineage under its older one (need
+/// HEALTH-PUT-AGAIN), so the stamps of a row and of its lineage may cross. So a row never stands beside another
+/// write's lineage alone, on every path:
+/// - the held row stands and is another write's ([`Stands::Held`]): the lineage held (or none) stays as it is, and
+///   nothing of the arriving one is written, sealed here or joined;
+/// - the unit's row stands ([`Stands::Arriving`]): its lineage, sealed here where a source was erased, redacted or
+///   dropped here (ME-7, `seal_arrival`); a lineage held unsealed was the replaced write's and goes, one held
+///   SEALED is joined to it ([`grown`]), so the seal stays;
+/// - one write on both sides ([`Stands::Same`]) or a row merged from both ([`Stands::Both`]): the two lineages
+///   joined ([`grown`]), so nothing either machine knew of the words' sources is dropped.
+/// A lineage that is NOT believed (a removed machine wrote it after the point its remover saw, RP-13) is sealed as
+/// by a redaction, the seal the Owner opens; it changes nothing held while the unit's row did not land, and where it
+/// did, the held readings stay, grown by what it carried (`Lineage::grown_by`). A lineage sealed or joined here is
+/// this machine's own and is written in the batch; one taken as it came keeps its stamp. It reaches no table but
+/// Memory's lineage, at the key the unit's own row names.
 // TRIAL[replica-17]: the lineage travels inside its row's unit; a lineage sealed on arrival is written under this machine's stamp, so lineage rows may differ by machine (ME-7).
-fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, landed: bool, cuts: Cuts<'_>) -> Result<Taken, Refusal> {
-    if let Some(carried) = row.read::<Lineage>() {
-        let believed = cuts.believes(&row.stamp);
-        let held = view.get(key).and_then(|r| r.read::<Lineage>());
-        if !believed && held.is_some() && !landed {
-            return Ok(taken);
-        }
-        let mut here = seal_arrival(view, &carried);
-        if !believed {
-            here.sealed = here.sealed.max(Some(SealCause::SourceRedacted));
-        }
-        // A lineage held sealed here is replaced by no row that arrives, whatever the stamps say:
-        // only this machine's own join writes it. One that is not believed never replaces the one
-        // held either: the held readings stay, grown by what it carried, under its seal.
-        let held_on = held.clone().filter(|h| !believed || h.sealed.is_some());
-        let joined = held_on.is_some();
-        if let Some(held_on) = held_on {
-            here = if believed { grown(held_on, here) } else { held_on.grown_by(here) };
-        }
-        if here != carried || !believed || joined {
-            // Written here at an earlier exchange: nothing more to write (no new stamp, no upkeep).
-            if held.as_ref() != Some(&here) {
-                taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &here));
-            }
-            return Ok(taken);
-        }
+fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, standing: Stands, cuts: Cuts<'_>) -> Taken {
+    // `may_ride` lets nothing through beside a row but a lineage that reads.
+    let Some(carried) = row.read::<Lineage>() else { return taken };
+    let believed = cuts.believes(&row.stamp);
+    let held_row = view.get(key);
+    let held = held_row.as_ref().and_then(|r| r.read::<Lineage>());
+    if standing == Stands::Held || (standing == Stands::Same && !believed && held.is_some()) {
+        return taken;
     }
-    match view.get(key) {
-        None => {
-            taken.batch = taken.batch.expect(key.clone(), Expected::Absent);
-            taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
-        }
-        Some(held) => {
-            if let Merged::Take(r) = merge_arrival(MergeRule::LaterStamp, key, &held, row)? {
-                taken.batch = taken.batch.expect(key.clone(), Expected::Version(held.version()));
-                taken.carried.push(Op::Put { key: key.clone(), row: r });
-            }
-        }
+    let mut here = seal_arrival(view, &carried);
+    if !believed {
+        here.sealed = here.sealed.max(Some(SealCause::SourceRedacted));
     }
-    Ok(taken)
+    let (here, joined) = match held.clone() {
+        None => (here, false),
+        Some(held) if !believed => (held.grown_by(here), true),
+        Some(held) if standing == Stands::Arriving && held.sealed.is_none() => (here, false),
+        Some(held) => (grown(held, here), true),
+    };
+    if held.as_ref() == Some(&here) {
+        return taken;
+    }
+    if here == carried && believed && !joined {
+        taken.batch = taken.batch.expect(key.clone(), held_row.map_or(Expected::Absent, |h| Expected::Version(h.version())));
+        taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
+    } else {
+        taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &here));
+    }
+    taken
 }
 
 /// True when this machine keeps indexes: its table of kinds declares Memory's index kinds.
