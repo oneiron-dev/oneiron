@@ -77,6 +77,16 @@ pub struct HandOverArgs {
     pub mark: SignedFullCopyMark,
 }
 
+/// The input of the hand-over by card T26: the machine the Owner picks as the next home, and the record of the
+/// compare between this home, frozen, and that machine, signed by both (`Gate::compare_with_home` on the copy,
+/// `Gate::countersign_compare` on the home). The home judges the record against its own rows as they stand at the
+/// act: it can NOT make a copy full that the record does not prove full.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandOverOnCompareArgs {
+    pub to: MachineId,
+    pub compare: core_replica::copies::CompareRecord,
+}
+
 /// `replica.import`: the archive's files, as `VaultArchive::from_files` takes them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportArgs {
