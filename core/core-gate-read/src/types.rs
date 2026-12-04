@@ -231,6 +231,14 @@ pub struct Receipt {
     /// stored form is the form with names, `core_rows::form`); a coder by position would read a wrong row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proved: Option<String>,
+    /// WHAT MADE THE WORDS of the act (need N4): the model that last answered in the try this act is a step of, the
+    /// model that answer named when it was another one, and the kit the model was handed. The Gate stamps it from
+    /// the try (`core_run::TryRow::made_with`); a body names a model only through `core_pack_api::Answer::served_by_model`
+    /// of a verb declared for it. `None`: no model answered in the act's try so far, the act is a step of no try
+    /// and no model answered it (a person's own act), or the receipt was stored before the field. Left out of the
+    /// bytes when `None`, so a receipt stored before it reads, and is written again, unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_with: Option<core_rows::act::MadeWith>,
 }
 
 /// The header of the act a commit belongs to. `commit.rs` makes the receipt and the stamp from it.

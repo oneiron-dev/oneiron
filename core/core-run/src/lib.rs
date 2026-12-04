@@ -100,11 +100,11 @@ pub use executor::{
     take_again_as, take_over, take_over_as,
 };
 pub use record::{
-    Served, ServedNeed, drop_served, line_of_tries, own_row, owned_rows, read_spawn_parent, record_served, renewals, served,
+    Served, ServedNeed, drop_served, keep_made_with, line_of_tries, own_row, owned_rows, read_spawn_parent, record_served, renewals, served,
 };
 pub use rows::{
     ClosedAs, EndHow, Executor, Holder, JournalEntry, NewWork, RunRecord, StartedUnder, TriedAgain, TryRef, TryRow,
-    TryStatus, WorkKind, WorkOutcome, WorkRow, read_try, read_work, try_id_of, try_key, work_body, work_key,
+    TryStatus, WorkKind, WorkOutcome, WorkRow, made_with_so_far, open_try_of, read_try, read_work, try_id_of, try_key, work_body, work_key,
 };
 pub use tree::{RunTree, children_of, run_tree};
 pub use tries::{

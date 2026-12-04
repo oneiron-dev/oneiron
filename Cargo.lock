@@ -1900,6 +1900,7 @@ dependencies = [
  "core-gate",
  "core-grant",
  "core-machine",
+ "core-pack",
  "core-pack-api",
  "core-people",
  "core-replica",
@@ -4157,6 +4158,7 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "pack-context-board",
+ "pack-source-import",
  "postcard",
  "proofs-host",
  "proptest",
@@ -4265,12 +4267,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-seat-attach"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-seat-endpoint"
 version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-pack-api",
  "pack-model-routing",
+ "pack-persona",
  "pack-tasks",
  "postcard",
  "proofs-host",
