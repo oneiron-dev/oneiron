@@ -1,6 +1,6 @@
 //! The declaration, and the adapters on their own values: bytes in, items out.
 
-use crate::body::adapters::{Bounds, Gathered, PATH_DEPTH_CEILING, cut, entries_read, gather, given_turns, left_out_archive, turns_text};
+use crate::body::adapters::{Bounds, Gathered, PATH_DEPTH_CEILING, StoredTurn, cut, entries_read, gather, given_turns, left_out_archive, turns_text};
 use crate::body::item_id;
 use crate::forms::{Format, LeftOutWhy, Turn};
 use crate::{declaration, purposes, receipts, words};
@@ -18,6 +18,12 @@ fn zip_of(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         writer.write_all(bytes).expect("write");
     }
     writer.finish().expect("finish").into_inner()
+}
+
+/// The turns a document's original bytes keep, in their stored form (no model, no segment id).
+fn kept_turns(original: &[u8]) -> Option<Vec<Turn>> {
+    let stored: Vec<StoredTurn> = postcard::from_bytes(original).ok()?;
+    Some(stored.into_iter().map(|turn| Turn { speaker: turn.speaker.into_owned(), at_ms: turn.at_ms, text: turn.text.into_owned(), model: None, segment: String::new() }).collect())
 }
 
 fn folder(files: &[(&str, &[u8])], bounds: &Bounds) -> Result<Gathered, core_pack_api::base::register::Refusal> {
@@ -71,7 +77,7 @@ fn a_providers_conversation_is_one_document_of_turns_and_a_documents_export_is_o
     assert_eq!(gathered.items.len(), 1);
     let given = &gathered.items[0];
     assert!(given.of_turns && given.own_id == "tides-chat");
-    let turns: Vec<Turn> = postcard::from_bytes(&given.original).expect("the kept turns");
+    let turns = kept_turns(&given.original).expect("the kept turns");
     assert_eq!(turns.iter().map(|turn| (turn.speaker.as_str(), turn.text.as_str())).collect::<Vec<_>>(), [("system", "Answer briefly."), ("user", "When is high water?"), ("assistant", "At noon.")]);
     assert_eq!(gather(Format::OpenaiConversation, b"{\"messages\": 7}", None, &BOUNDS).expect_err("no messages").word, words::EXPORT_UNREADABLE);
 
@@ -109,7 +115,7 @@ fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speak
     let gathered = gather(Format::SlackExport, &zip_of(&files), Some("Example"), &BOUNDS).expect("gathered");
     assert_eq!(gathered.items.len(), 1, "one conversation: the channel");
     assert_eq!(gathered.names_readers.iter().collect::<Vec<_>>(), [&gathered.items[0].own_id], "the channel's own members come with it: the run decides by them");
-    let turns: Vec<Turn> = postcard::from_bytes(&gathered.items[0].original).expect("turns");
+    let turns = kept_turns(&gathered.items[0].original).expect("turns");
     assert_eq!(turns.iter().map(|turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect::<Vec<_>>(), [("warden", Some(1_761_955_300_000), "is the venue booked?"), ("Ringer", Some(1_761_955_400_000), "the venue is booked")]);
     // A day's file that does not read: its conversation still comes, the snapshot is said not complete (a standing
     // source retracts nothing on it) and the file is counted. A LIST that does not read is no export at all: the
@@ -205,7 +211,7 @@ fn every_wired_format_of_a_history_or_a_transcript_reads_its_smallest_export_int
     for (format, export, words) in cases {
         let gathered = gather(format, export.as_bytes(), Some("s-1"), &BOUNDS).unwrap_or_else(|refusal| panic!("{format:?} reads its export: {refusal}"));
         assert_eq!((gathered.items.len(), gathered.left_out.len()), (1, 0), "{format:?} gives one item");
-        let turns: Vec<Turn> = postcard::from_bytes(&gathered.items[0].original).unwrap_or_else(|_| panic!("{format:?} keeps turns"));
+        let turns = kept_turns(&gathered.items[0].original).unwrap_or_else(|| panic!("{format:?} keeps turns"));
         assert!(gathered.items[0].of_turns && turns.iter().any(|turn| turn.text.contains(words)), "{format:?} keeps the words of a turn: {turns:?}");
     }
 }
@@ -228,12 +234,21 @@ proptest! {
         prop_assert!(cut.len() <= max);
     }
 
-    /// The bytes kept beside a document of turns read back as the same turns, and its text names each speaker.
+    /// The bytes kept beside a document of turns read back as the same turns, and its text names each speaker. They
+    /// are the bytes of the form before a turn had a model, whatever model each turn states: a history landed
+    /// before keeps its bytes (and its version) when a run states its models, and decodes as it was.
     #[test]
-    fn the_bytes_kept_beside_a_document_of_turns_read_back_as_the_same_turns(said in prop::collection::vec(("[A-Z][a-z]{1,6}", prop::option::of(0i64..4_000_000_000_000), "[a-z ]{1,30}"), 1..6)) {
-        let turns: Vec<Turn> = said.into_iter().map(|(speaker, at_ms, text)| Turn { speaker, at_ms, text }).collect();
+    fn the_bytes_kept_beside_a_document_of_turns_read_back_as_the_same_turns(said in prop::collection::vec(("[A-Z][a-z]{1,6}", prop::option::of(0i64..4_000_000_000_000), "[a-z ]{1,30}", prop::option::of("[a-z0-9.-]{1,12}")), 1..6)) {
+        /// A turn's form before it had a model or a segment.
+        #[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq)]
+        struct TurnBefore { speaker: String, at_ms: Option<i64>, text: String }
+        let turns: Vec<Turn> = said.into_iter().map(|(speaker, at_ms, text, model)| Turn { speaker, at_ms, text, model, segment: String::new() }).collect();
         let given = given_turns("thread".into(), 0, "a title".into(), &turns);
-        prop_assert_eq!(postcard::from_bytes::<Vec<Turn>>(&given.original).expect("turns"), turns.clone());
+        let before: Vec<TurnBefore> = turns.iter().map(|turn| TurnBefore { speaker: turn.speaker.clone(), at_ms: turn.at_ms, text: turn.text.clone() }).collect();
+        prop_assert_eq!(&given.original, &postcard::to_allocvec(&before).expect("encode"));
+        prop_assert_eq!(postcard::from_bytes::<Vec<TurnBefore>>(&given.original).expect("turns"), before);
+        let stated: Vec<(u32, String)> = turns.iter().enumerate().filter_map(|(n, turn)| Some((n as u32, turn.model.clone()?))).collect();
+        prop_assert_eq!(&given.models, &stated);
         prop_assert_eq!(&given.text, &turns_text(&turns));
         let names_every_turn = turns.iter().all(|turn| given.text.contains(turn.speaker.as_str()) && given.text.contains(turn.text.as_str()));
         prop_assert!(names_every_turn);

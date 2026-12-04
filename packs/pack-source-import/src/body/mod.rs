@@ -62,6 +62,9 @@ pub(crate) struct BatchRow {
 pub(crate) struct Earlier {
     pub document: Id,
     pub batch: Id,
+    /// The `grew` of the row it names: that batch grew the document (its undo cuts it), not landed it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grew: bool,
 }
 
 /// One item of a source, keyed by the source and the source's own id of it (as a fingerprint: the id itself, a
@@ -81,12 +84,21 @@ pub(crate) struct ItemRow {
     /// batches undone in order walk back one version at a time. Ids alone, as the rest of the row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub older: Vec<Earlier>,
+    /// The batch GREW the document (one version more of the same document): its undo cuts it back to the version
+    /// before. A fact kept when the batch writes the row, never read from the row's shape.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grew: bool,
 }
 
 impl ItemRow {
     /// Every earlier state of the item this row remembers, oldest first.
     pub fn chain(&self) -> Vec<Earlier> {
         self.older.iter().cloned().chain(self.before.clone()).collect()
+    }
+
+    /// This row as the version a later batch's undo brings back.
+    pub fn earlier(&self) -> Earlier {
+        Earlier { document: self.document, batch: self.batch, grew: self.grew }
     }
 }
 
@@ -113,6 +125,22 @@ pub(crate) struct LandedRow {
     /// run compares to call an item known. `hash`, of the text alone, stays the baseline of a person's edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole: Option<ContentHash>,
+    /// The side list of a document of turns: (segment id, model) for each turn whose source states its model. Kept
+    /// here and not in the document, so a run that states it keeps the document's version and bytes, and the
+    /// document's erase takes it with the row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<(String, String)>,
+    /// The versions of a document of turns, oldest first: the batch that landed each and how many turns it holds.
+    /// A run whose turns only grew adds one (`Ran::grown`); empty for a document landed before they were kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<VersionRow>,
+}
+
+/// One version of a document of turns: version N holds the first `turns` turns of every later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct VersionRow {
+    pub batch: Id,
+    pub turns: u32,
 }
 
 /// A tool call found in the history a document was landed from: the turn that made it and the tool's name. Keyed
@@ -127,6 +155,11 @@ pub(crate) const FOUND_UNDER: &[u8] = b"/call/";
 
 pub(crate) fn found_key(document: Id, n: u32) -> RowKey {
     RowKey::new(kinds::FOUND_CALL, [document.to_stored().as_slice(), FOUND_UNDER, &n.to_be_bytes()].concat())
+}
+
+/// The stable segment id of a document's turn: its item (the page of `Read::Document`'s ids) and its place.
+pub(crate) fn turn_segment(page: &str, turn: u32) -> String {
+    crate::normalized::docs_extraction_id("import", page, &format!("turn/{turn}"))
 }
 
 pub(crate) fn landed_key(document: Id) -> RowKey {

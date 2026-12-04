@@ -134,3 +134,42 @@ fn a_record_past_the_settings_bound_is_not_parsed() {
     assert!(decode_claude_export(export, MAX_RECORD_BYTES).is_ok());
     assert!(matches!(decode_claude_export(export, 16), Err(IngestError::InvalidDocument { .. })));
 }
+
+/// Each history whose source states the model that wrote a reply hands it on with the reply, and a switch of the
+/// model mid-session shows on the turns after it: Claude Code's `message.model`, a Codex rollout's latest
+/// `turn_context` before the reply, a ChatGPT export's `metadata.model_slug`. A user's turn states none, nor does a
+/// `<synthetic>` reply land.
+#[test]
+fn each_history_that_states_the_model_of_a_reply_hands_it_on_with_the_reply_and_a_switch_shows_on_the_turns_after_it() {
+    let models = |conversations: &[HistoryConversation]| -> Vec<(HistoryRole, Option<String>)> { conversations[0].messages.iter().map(|message| (message.role, message.model.clone())).collect() };
+    let claude_code = [
+        r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:00Z","message":{"role":"user","content":"Plan the move"}}"#,
+        r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:02Z","message":{"role":"assistant","model":"stand-in-model-a","content":[{"type":"text","text":"Here is a plan."}]}}"#,
+        r#"{"type":"user","uuid":"u-2","parentUuid":"a-1","sessionId":"s-1","timestamp":"2026-09-20T10:01:00Z","message":{"role":"user","content":"Shorter"}}"#,
+        r#"{"type":"assistant","uuid":"a-2","parentUuid":"u-2","sessionId":"s-1","timestamp":"2026-09-20T10:01:02Z","message":{"role":"assistant","model":"stand-in-model-b","content":[{"type":"text","text":"A plan."}]}}"#,
+    ]
+    .join("\n");
+    let a = || Some("stand-in-model-a".to_owned());
+    let b = || Some("stand-in-model-b".to_owned());
+    let (user, assistant) = (HistoryRole::User, HistoryRole::Assistant);
+    assert_eq!(models(&decode_claude_code_log(&claude_code, &file("s-1"), MAX_RECORD_BYTES)), [(user, None), (assistant, a()), (user, None), (assistant, b())]);
+    let codex = [
+        r#"{"timestamp":"2026-09-20T10:00:00.000Z","type":"session_meta","payload":{"id":"s-1","timestamp":"2026-09-20T10:00:00.000Z"}}"#,
+        r#"{"timestamp":"2026-09-20T10:00:00.500Z","type":"turn_context","payload":{"cwd":"/work","model":"stand-in-model-a"}}"#,
+        r#"{"timestamp":"2026-09-20T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Plan the move"}]}}"#,
+        r#"{"timestamp":"2026-09-20T10:00:05.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Here is a plan."}]}}"#,
+        r#"{"timestamp":"2026-09-20T10:00:59.000Z","type":"turn_context","payload":{"cwd":"/work","model":"stand-in-model-b"}}"#,
+        r#"{"timestamp":"2026-09-20T10:01:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Shorter"}]}}"#,
+        r#"{"timestamp":"2026-09-20T10:01:05.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"A plan."}]}}"#,
+    ]
+    .join("\n");
+    let rollout = decode_codex_rollout(&codex, &file("rollout-s-1"), MAX_RECORD_BYTES);
+    assert_eq!(models(&rollout), [(user, None), (assistant, a()), (user, None), (assistant, b())]);
+    let unstated = decode_codex_rollout(&codex.replace(r#","model":"stand-in-model-a""#, "").replace(r#","model":"stand-in-model-b""#, ""), &file("rollout-s-1"), MAX_RECORD_BYTES);
+    assert_eq!(rollout[0].skipped, unstated[0].skipped, "a turn context is counted as before: only its model is kept");
+    assert!(unstated[0].messages.iter().all(|message| message.model.is_none()));
+    let mut chatgpt: serde_json::Value = serde_json::from_str(&chatgpt_export(&[("root", None, "", 0.0, ""), ("u-1", Some("root"), "user", 1.0, "Plan the move"), ("a-1", Some("u-1"), "assistant", 2.0, "Here is a plan.")])).expect("json");
+    chatgpt[0]["mapping"]["a-1"]["message"]["metadata"] = serde_json::json!({"model_slug": "stand-in-model-a"});
+    chatgpt[0]["mapping"]["u-1"]["message"]["metadata"] = serde_json::json!({"model_slug": "stand-in-model-a"});
+    assert_eq!(models(&decode_chatgpt_export(&chatgpt.to_string(), MAX_RECORD_BYTES).expect("decode")), [(user, None), (assistant, a())]);
+}

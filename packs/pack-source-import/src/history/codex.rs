@@ -106,6 +106,8 @@ struct Rollout {
     cwd: Option<String>,
     /// Tool calls by line, to label the assistant message they belong to.
     tool_calls: Vec<(usize, String)>,
+    /// The model each `turn_context` line states, by line: a reply is the latest one's before it.
+    models: Vec<(usize, String)>,
     skipped: HistorySkips,
 }
 
@@ -318,6 +320,11 @@ impl Rollout {
             }
             "response_item" => self.response_item(payload, line, at),
             "event_msg" => self.event(payload, line, at),
+            // A turn context states the model of the turns after it; the rest of it is counted, not kept.
+            "turn_context" => {
+                self.models.extend(str_field(payload, "model").map(|model| (line, model.to_owned())));
+                self.skipped.other += 1;
+            }
             // Turn context, compaction (its replacement history is a copy),
             // world state, token usage.
             _ => self.skipped.other += 1,
@@ -556,6 +563,7 @@ impl Rollout {
             .find(|(line, _)| *line < first_line)
             .map_or_else(|| session.clone(), |(_, id)| id.clone());
         let mut own_chain = false;
+        let (mut models, mut model) = (self.models.iter().peekable(), None::<&String>);
         for candidate in messages {
             // A thread's own messages chain from its own session, so the same
             // words typed after the same copied history in two forks stay two
@@ -592,7 +600,16 @@ impl Rollout {
                 said_by: None,
                 tools: Vec::new(),
                 alias,
+                model: None,
             };
+            // The model of a reply is the one the latest turn context before it states, found by a cursor walked
+            // once with the messages, as the tool calls are.
+            while let Some((_, stated)) = models.next_if(|(at, _)| *at < line) {
+                model = Some(stated);
+            }
+            if message.role == HistoryRole::Assistant {
+                message.model = model.cloned();
+            }
             match message.role {
                 HistoryRole::Assistant => message.tools = std::mem::take(&mut pending),
                 HistoryRole::User => {
