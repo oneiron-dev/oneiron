@@ -6185,6 +6185,65 @@ dependencies = [
 ]
 
 [[package]]
+name = "workspace-hack"
+version = "0.0.1"
+dependencies = [
+ "base64ct",
+ "bit-set 0.8.0",
+ "bitflags 2.13.2",
+ "block-buffer 0.12.1",
+ "block2",
+ "chacha20",
+ "chrono",
+ "cipher",
+ "crc32fast",
+ "crypto-common 0.2.2",
+ "dom_query",
+ "fastrand",
+ "flate2",
+ "getrandom 0.4.3",
+ "hybrid-array",
+ "icu_collections",
+ "icu_locale_core",
+ "icu_provider",
+ "idna",
+ "inout",
+ "libc",
+ "litemap",
+ "memchr",
+ "num-traits",
+ "objc2",
+ "objc2-foundation",
+ "once_cell",
+ "phf 0.13.1",
+ "phf_shared 0.13.1",
+ "potential_utf",
+ "rand 0.10.4",
+ "rmpv",
+ "serde",
+ "serde_core",
+ "simd-adler32",
+ "similar",
+ "smallvec",
+ "stable_deref_trait",
+ "subtle",
+ "syn 2.0.119",
+ "syn 3.0.10",
+ "thiserror 2.0.21",
+ "time",
+ "tinystr",
+ "typenum",
+ "uuid",
+ "writeable",
+ "yoke",
+ "zerocopy",
+ "zerofrom",
+ "zeroize",
+ "zerotrie",
+ "zerovec",
+]
+
+[[package]]
 name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
