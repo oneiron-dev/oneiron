@@ -183,15 +183,17 @@ impl MadeByMemory {
     /// different row at the same key. The Store applies a change's steps in order and a later step stands, so a
     /// batch that holds a move whole and adds to it at the move's keys would land something no move made. A move
     /// is taken when the batch holds the claim or the edge it drafted. Two moves that write the SAME row at one
-    /// key are no fault: each step there is the other's too.
+    /// key are no fault: each step there is the other's too. One move's own steps at one key (Memory's withdraw of a
+    /// claim indexed by words deletes and puts each posting again: need CASE-INDEX-STRIKE) are no fault either: a step
+    /// is beside a move only where some taken move wrote its key and does not hold that very step.
     pub fn touched_beside<'b>(&self, batch: &'b Batch) -> Option<&'b Want> {
         let key_of = |want: &Want| match want {
             Want::Put(draft) => Some(draft.key.clone()),
             Want::Delete(key) => Some(key.clone()),
             Want::Owe { .. } => None,
         };
-        let made: Vec<(RowKey, &Want)> = self.taken(batch).flat_map(|made| made.wants.iter()).filter_map(|want| key_of(want).map(|key| (key, want))).collect();
-        batch.wants.iter().find(|step| key_of(step).is_some_and(|key| made.iter().any(|(at, want)| *at == key && want != step)))
+        let taken: Vec<&Batch> = self.taken(batch).collect();
+        batch.wants.iter().find(|step| key_of(step).is_some_and(|key| taken.iter().any(|made| made.wants.iter().any(|want| key_of(want).as_ref() == Some(&key)) && !made.wants.contains(step))))
     }
 
     /// The moves `batch` takes: those whose claim or edge, as drafted, it holds.

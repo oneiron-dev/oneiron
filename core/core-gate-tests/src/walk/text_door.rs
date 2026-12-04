@@ -19,6 +19,7 @@ const PAGES: Name = Name::new("pages");
 const PAGE: Name = Name::new("pages.page");
 const INKS: Name = Name::new("inks");
 const HEAD_MOVE: Name = Name::new("pages.head_move");
+const REMARK: Name = Name::new("pages.remark");
 
 /// What every verb of the two packs is handed; each reads its part.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -33,6 +34,8 @@ struct Ask {
     remove: u32,
     /// For an import: the fork brought into the head.
     from_fork: Option<OpId>,
+    /// For a withdraw: the claim's key.
+    key: Option<RowKey>,
 }
 
 /// What a read answers: the text, its version, and what waits or was skipped.
@@ -53,16 +56,21 @@ fn declaration(pack: Name) -> Declaration {
     d.body = BodyForm::Compiled;
     let of = |item: &str| Name::parse(&format!("{pack}.{item}")).expect("a name of a test pack");
     if pack == PAGES {
-        d.kinds = vec![page_kind(), KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table)];
+        d.kinds = vec![page_kind(), KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table), remark_kind()];
     }
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none"].into_iter().map(write).collect();
+    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
     d
+}
+
+/// A claim kind of the pack whose words the word index holds.
+fn remark_kind() -> KindDecl {
+    KindDecl { indexed: core_rows::store::Indexed { words: true, vector: false, graph: false }, ..KindDecl::new(REMARK, core_rows::memory::TABLE_CLAIM, Shape::Claim) }
 }
 
 fn page(name: &str) -> EntityId {
@@ -149,6 +157,14 @@ impl CompiledBody for PagesBody {
                 let row = memory.put_table_row_in_batch(view, &KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table), &writer(cx), row, &[cited], &Batch::new())?;
                 answer(Vec::new(), row)
             }
+            // A remark about the page (a claim of a kind indexed by words), and its withdraw through Memory's door.
+            "remark" => {
+                let origin = format!("remark {}", ask.offset).into_bytes();
+                let new = core_rows::memory::NewClaim { subject: head.entity, predicate: REMARK, value: ask.text.clone(), holds: core_rows::scope::Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: core_rows::memory::Stake::Ordinary, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin };
+                let (id, batch) = memory.state_claim(view, &remark_kind(), &writer(cx), new)?;
+                answer(encode(&core_rows::memory::claim_key(head.entity, id)), batch)
+            }
+            "unsay" => answer(Vec::new(), memory.withdraw_claim(view, &writer(cx), ask.key.as_ref().ok_or_else(bad)?)?),
             // Memory's own edit, and beside it a text operation drafted by hand: the made one's row with other words,
             // under another key.
             "forge_beside" => {
@@ -359,4 +375,35 @@ fn j3_an_accept_lands_the_import_and_its_row_in_one_commit_and_half_an_accept_la
     }
     let (refusal, _) = refused(ask(&mut gate, "cite no page", "pages.cite_none", &named("p"), 7_000));
     assert!([core_memory::words::SOURCE_NOT_SHOWN, core_memory::words::NOT_SHOWN].contains(&refusal.word), "{refusal}");
+}
+
+/// The door of a pack's withdraw of a claim of a kind indexed by words: Memory's whole batch lands and the claim is
+/// closed, with another claim that shares its words standing beside it.
+#[test]
+fn j3_a_pack_withdraws_a_claim_of_a_kind_indexed_by_words_with_memorys_own_batch() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    done(ask(&mut gate, "put", "pages.put", &Ask { text: "grey cat".into(), ..named("p") }, 4_000));
+    // Two remarks that share their words: the withdraw of one writes each shared word's entry again.
+    let key: RowKey = done_as(ask(&mut gate, "remark", "pages.remark", &Ask { text: "the cat naps by the stove all winter".into(), offset: 1, ..named("p") }, 4_100));
+    let _: RowKey = done_as(ask(&mut gate, "remark again", "pages.remark", &Ask { text: "the cat naps by the stove all spring".into(), offset: 2, ..named("p") }, 4_150));
+    done(ask(&mut gate, "unsay", "pages.unsay", &Ask { key: Some(key.clone()), ..named("p") }, 4_200));
+    let claim = gate.store.snapshot().get(&key).and_then(|row| row.read::<core_rows::memory::ClaimBody>()).expect("the claim stays as history");
+    assert!(!claim.believed_at(core_rows::scope::Moment(4_300)), "the withdrawn claim is no longer believed");
+}
+
+/// Need CASE-INDEX-STRIKE (the Gate's half; pack persona's reading): Memory's withdraw of a claim indexed by words may
+/// delete an entry and put it again at the same key in ONE move. The commit takes the move's own steps as the move's,
+/// and still finds a step a body added at a key the move wrote. Before the mend the move's own delete was "beside" it.
+#[test]
+fn j3_a_moves_own_delete_and_put_at_one_key_are_not_beside_it_and_a_step_by_hand_there_is() {
+    let place = home();
+    let claim = Draft::of(RowKey::new(core_rows::memory::TABLE_CLAIM, b"a claim".to_vec()), REMARK, place, &"closed");
+    let posting = RowKey::new(Name::new("memory.index.words.posting"), b"a word".to_vec());
+    let again = Draft::of(posting.clone(), Name::new("memory.index_entry"), place, &"the entry again");
+    let made = Batch::new().put(claim).delete(posting.clone()).put(again);
+    let memory = core_gate_read::view::MadeByMemory { moves: vec![made.clone()], ..Default::default() };
+    assert_eq!(memory.touched_beside(&made), None, "the move's own steps at one key");
+    let by_hand = made.put(Draft::of(posting, Name::new("memory.index_entry"), place, &"an entry by hand"));
+    assert!(memory.touched_beside(&by_hand).is_some(), "a step by hand at a key the move wrote");
 }
