@@ -77,9 +77,9 @@ pub fn done_as<T: DeserializeOwned>(answer: CallAnswer) -> T {
 /// notes pack's. Nothing here is a list kept by hand.
 pub fn declared_verbs() -> BTreeMap<Name, (Name, VerbDecl)> {
     let core = core_gate::tables::core_decl().unwrap_or_else(|r| panic!("the core's own declaration: {r}"));
-    let notes = pack_notes::declaration();
+    let notes = proofs_test_client::declaration();
     let of = |owner: &Name, verbs: Vec<VerbDecl>| verbs.into_iter().map(|v| (v.name.clone(), (owner.clone(), v))).collect::<Vec<_>>();
-    of(&core_pack::CORE, core.verbs).into_iter().chain(of(&pack_notes::PACK, notes.verbs)).collect()
+    of(&core_pack::CORE, core.verbs).into_iter().chain(of(&proofs_test_client::PACK, notes.verbs)).collect()
 }
 
 /// The numbers a vault draws at `open`, the same in every copy and every run (the bench hands randomness in, as a
@@ -120,9 +120,9 @@ impl Vault {
         let gate = open_in(dir.path(), at(1_000));
         let mut vault = Vault { dir, gate: Some(gate), verbs: declared_verbs(), now: 1_000, since: 0, shared_calls: 0, own_calls: 0 };
         let no_device = Keystore::in_memory();
-        done(vault.act(&no_device, Who::Owner, &core_pack::verbs::INSTALL, pack_notes::declaration().encode(), vault_place()));
+        done(vault.act(&no_device, Who::Owner, &core_pack::verbs::INSTALL, proofs_test_client::declaration().encode(), vault_place()));
         // A pack that carries code lands as a candidate; the Owner lifts its hold.
-        done(vault.act(&no_device, Who::Owner, &core_pack::verbs::LIFT_HOLD, encode(&pack_notes::PACK), vault_place()));
+        done(vault.act(&no_device, Who::Owner, &core_pack::verbs::LIFT_HOLD, encode(&proofs_test_client::PACK), vault_place()));
         // The bench's own small pack, for a Setting at a row.
         done(vault.act(&no_device, Who::Owner, &core_pack::verbs::INSTALL, crate::plots::declaration().encode(), vault_place()));
         done(vault.act(&no_device, Who::Owner, &core_pack::verbs::LIFT_HOLD, encode(&crate::plots::PACK), vault_place()));
@@ -283,9 +283,9 @@ pub fn line_spec(payer: PersonId, place: Place) -> LineSpec {
 
 fn open_in(dir: &Path, t: Times) -> Gate {
     let keystore = Keystore::open(&dir.join("keys")).expect("the machine's keystore");
-    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(pack_notes::body());
+    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(proofs_test_client::body());
     OpenArgs::new(StoreAt::Folder(dir.join("vault")), keystore, t)
-        .compiled(vec![pack_notes::declaration(), crate::plots::declaration()])
+        .compiled(vec![proofs_test_client::declaration(), crate::plots::declaration()])
         .bodies(vec![body, Arc::new(crate::plots::PlotsBody)])
         .start(Start::OwnersKey)
         .first_person("fixture-owner")

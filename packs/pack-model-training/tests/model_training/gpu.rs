@@ -16,11 +16,11 @@ use serde::de::DeserializeOwned;
 /// A vault with the notes pack, this pack and `gpu-jobs`, each installed by the core's verb and a tick.
 pub(crate) fn open_with_gpu() -> Vault {
     let build = Build::default()
-        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
         .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
         .with_pack(pack_model_training::declaration(), pack_model_training::body());
     let mut vault = Vault::open(build);
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     vault.install(&pack_gpu_jobs::declaration());
     vault.install(&pack_model_training::declaration());
     vault
@@ -153,12 +153,12 @@ fn stopped_in(mut vault: Vault, project: Option<&str>) -> Stopped {
     let place = project.map_or_else(home, |name| vault.start_project(name, home().world));
     let person = vault.let_in("a person", None);
     let holder = core_pack_api::decls::grant::Holder::person(person.person.0);
-    let powers = [pack_notes::verbs::PUT, core_pack_api::decls::grant::powers::READ, verbs::PREPARE, verbs::START, verbs::PIN_DISPATCH, gpu_names::WORKLOAD_PIN];
+    let powers = [proofs_test_client::verbs::PUT, core_pack_api::decls::grant::powers::READ, verbs::PREPARE, verbs::START, verbs::PIN_DISPATCH, gpu_names::WORKLOAD_PIN];
     vault.give(holder.clone(), None, &powers, core_grant::Reach::At(home()));
     // The Owner's own row "reversible work never asks": the place is refused for the power alone, not held.
     vault.never_ask_for_reversible_work();
-    let put = |i| pack_notes::forms::PutArgs { text: format!("a person's own words {i}") };
-    let rows: Vec<_> = (0..12).map(|i| core_pack_api::rows::memory::record_key(core_pack_api::rows::memory::RecordId(vault.done_by::<_, pack_notes::forms::PutOutput>(Some(person.key), pack_notes::verbs::PUT, &put(i), place).note))).collect();
+    let put = |i| proofs_test_client::forms::PutArgs { text: format!("a person's own words {i}") };
+    let rows: Vec<_> = (0..12).map(|i| core_pack_api::rows::memory::record_key(core_pack_api::rows::memory::RecordId(vault.done_by::<_, proofs_test_client::forms::PutOutput>(Some(person.key), proofs_test_client::verbs::PUT, &put(i), place).note))).collect();
     let prepare = pack_model_training::forms::PrepareArgs { seat: pack_model_training::forms::Seat::Role { role: "chat".into() }, rows, held_out_permille: 300 };
     as_person_at(&mut vault, &person.key, verbs::PREPARE, &prepare, place);
     let runs: pack_model_training::forms::Runs = vault.owner(verbs::LIST, &(), place);
@@ -416,12 +416,12 @@ fn open_with_a_trainer_scope() -> Vault {
     use crate::trainer_scope;
     let (scope, scope_body) = trainer_scope::filler();
     let build = Build::default()
-        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
         .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
         .with_pack(pack_model_training::declaration(), pack_model_training::body())
         .with_pack(scope.clone(), scope_body);
     let mut vault = Vault::open(build);
-    for d in [pack_notes::declaration(), pack_gpu_jobs::declaration(), pack_model_training::declaration(), scope] {
+    for d in [proofs_test_client::declaration(), pack_gpu_jobs::declaration(), pack_model_training::declaration(), scope] {
         vault.install(&d);
     }
     let set = |vault: &mut Vault, key: Name, value: core_pack_api::decls::setting::Value| {

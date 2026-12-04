@@ -9,6 +9,8 @@
 //! - [`outside`]: a request that leaves through a port (with the kept login it uses), the far side's answer, and
 //!   the ways a port call answers; a port between packs is filled by ONE pack a call names (`PortCall::filled_by`),
 //!   through the verb of that pack that says it fills the operation (`VerbDecl::fills`).
+//! - [`runner`]: the core's runner port (need G23): a guest started, resumed and dropped step by step, each of its
+//!   imports answered by the act that started it.
 //! - [`words`]: the words the contract itself refuses with.
 //! - [`base`], [`rows`], [`decls`]: the values the contract is made of, named again so that a pack needs no other
 //!   crate: ids and names, the place, rows, `Batch`, `View`, Memory's record values, and the declared forms of
@@ -22,6 +24,7 @@ pub mod agents;
 pub mod body;
 pub mod declaration;
 pub mod outside;
+pub mod runner;
 pub mod setting_read;
 
 pub use core_base as base;
@@ -35,6 +38,7 @@ pub use body::{
 };
 pub use agents::{ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, AdmitAgentArgs, AdmitOfActArgs, AgentBrought, AgentOnScreen};
 pub use setting_read::{SettingOrigin, SigningAct};
+pub use runner::{ImportAnswer, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
     Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
@@ -46,6 +50,8 @@ pub use declaration::{
 
 #[cfg(test)]
 mod filler_tests;
+#[cfg(test)]
+mod runner_tests;
 #[cfg(test)]
 mod tests;
 

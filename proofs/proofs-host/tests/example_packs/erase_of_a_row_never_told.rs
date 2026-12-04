@@ -14,7 +14,7 @@ use proofs_host::{Build, Vault};
 #[test]
 fn the_erase_of_a_note_from_before_the_hearing_packs_install_is_told_to_it_once() {
     let mut vault = Vault::open(build());
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     let (older, _stays) = (put(&mut vault, None, "an older note"), put(&mut vault, None, "another older note"));
     vault.install(&labels::declaration());
     assert_eq!(heard_in(&vault.ticks(8)), 0, "the pack is told nothing of the rows from before its install");

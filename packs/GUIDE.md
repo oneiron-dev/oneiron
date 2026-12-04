@@ -2,7 +2,7 @@
 
 You build ONE pack of the engine: one crate under `packs/`. This page is for a builder who has never seen this tree.
 It was written after the core and one pack (mail) were built, from what building them taught. Read it whole, then your
-pack's brief, then the examples: `packs/pack-notes/` (small), `packs/pack-mail/` (a wire, a job, a send, its outcome),
+pack's brief, then the examples: `proofs/proofs-test-client/` (small: the test client tests install), `packs/pack-mail/` (a wire, a job, a send, its outcome),
 `proofs/proofs-host/tests/example_packs/` (a port between packs, a heard change; `library.rs`: Memory's moves, large
 bytes, a Setting at a row). Where this page and the code differ, the code wins, and that is one line for your lead.
 

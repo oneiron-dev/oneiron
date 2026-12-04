@@ -31,7 +31,7 @@ pack-delivery-policy = { path = "../pack-delivery-policy" }
 pack-channels = { path = "../pack-channels" }
 # Landed: its forms of `identity.read.own` are compared byte for byte with this pack's spelling (`tests/`).
 pack-channel-identity = { path = "../pack-channel-identity" }
-pack-notes = { path = "../pack-notes" }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
 # Landed (landing 70): the box itself, in place of the stand-in, for the doors against the real box (`tests/`);
 # beside it the packs its asks are shown through and whose port it fills, as its own tests build it.
 pack-browser-automation = { path = "../pack-browser-automation" }

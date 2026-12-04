@@ -185,7 +185,7 @@ fn a_member_with_the_packs_powers_at_the_same_place_names_and_takes_back_no_seat
     assert_eq!(own_rows(&mut vault), before, "the Owner's mapping stands as it was");
     vault.reopen();
     let elsewhere = Place::whole_world(Id::of(Purpose::new("linkedin.test"), &[b"elsewhere"]));
-    let turn: pack_notes::forms::PutOutput = vault.owner(pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, elsewhere);
+    let turn: proofs_test_client::forms::PutOutput = vault.owner(proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: WORDS.to_string() }, elsewhere);
     let bound: Bound = vault.owner(pack_channels::verbs::THREAD_BIND, &BindArgs { thread: None, to: Some(Binding { platform: pack_linkedin::PACK, outside: the_box::THREAD.to_string() }), contacts: vec![CONTACT.to_string()] }, elsewhere);
     let mut frame = send_frame("send", &bound.thread, &record_key(RecordId(turn.note)));
     frame.place = Some(elsewhere);
