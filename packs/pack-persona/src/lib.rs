@@ -117,7 +117,7 @@ pub mod verbs {
     pub const SEAT_COMPARE: Name = Name::new("persona.seat.compare");
     /// The row a campaign names as its thing: the person's seat. A read; it writes nothing.
     pub const SEAT_THING: Name = Name::new("persona.seat.thing");
-    /// Authors one sealed probe of a person. Refused when its question is a case of the casebook.
+    /// An Owner authors one probe of a person (held out, not sealed: PERSON-BOOK-BAND). Refused when its question is a case of the casebook.
     pub const PROBE_ADD: Name = Name::new("persona.probe.add");
     /// The probes of a person: an Owner's read.
     pub const PROBE_LIST: Name = Name::new("persona.probe.list");
