@@ -213,7 +213,7 @@ pub fn claims_about(view: &dyn View, subject: EntityId) -> Vec<(ClaimId, ClaimBo
 /// no document, as a row never written.
 pub fn read_document(view: &dyn View, entity: EntityId) -> Option<String> {
     read_entity_seen(view, entity)?;
-    Some(crate::text_ops::head_text(view, entity))
+    crate::text_ops::read_at(view, DocumentId::head(entity), None).map(|read| read.text)
 }
 
 /// The one plain search over the index rows the view gives (`crate::index::search_narrowed`),
@@ -413,6 +413,7 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         opened(&self.reader).and_then(|scope| crate::read::read_document_at(view, scope, document, at))
     }
     /// Each write is made only where this door's reader is given the document whole.
+    #[allow(clippy::too_many_arguments)]
     fn edit(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
         self.read_at(view, document, None).ok_or_else(crate::body_moves::not_shown)?;
         if !written_from.iter().all(|key| self.shows(view, key)) {
@@ -489,6 +490,7 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
         read_entity_seen(view, document.entity)?;
         crate::text_ops::read_at(view, document, at)
     }
+    #[allow(clippy::too_many_arguments)]
     fn edit(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
         if !written_from.iter().all(|key| given(view, key)) {
             return Err(crate::body_moves::not_shown());

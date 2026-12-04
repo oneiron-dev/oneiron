@@ -248,7 +248,8 @@ fn document_where(view: &dyn View, entity: EntityId, given: Option<Row>, admitte
             return None;
         }
     }
-    Some(crate::text_ops::head_text(view, entity))
+    // An erased operation leaves the head missing: the old door answers that too, never an empty text.
+    crate::text_ops::read_at(view, core_rows::document::DocumentId::head(entity), None).map(|read| read.text)
 }
 
 /// Need G37: the document `document` at `at` (`None`: its line as it stands), through the reader's scope: given

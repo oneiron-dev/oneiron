@@ -670,6 +670,7 @@ pub trait MemoryCalls {
     /// (`memory.not_shown`), a fork that is not open, a kind whose shape is not an entity with a text document. It
     /// can NOT reach: another entity's document, a word an erase emptied, a row of another kind than `kind` (the Gate
     /// judges the kind). A Memory that does not make it: `memory.move_not_made`.
+    #[allow(clippy::too_many_arguments)]
     fn edit(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version, _changes: Vec<TextChange>, _source: Source, _written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
         move_not_made("edit")
     }

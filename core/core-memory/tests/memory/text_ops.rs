@@ -7,7 +7,7 @@ use super::body_moves::{Vault, everyone, human, id, page, page_kind};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::text_ops::{KIND_DOCUMENT_OP, OpRow, op_key, read_at};
 use core_memory::*;
-use core_rows::document::{Cursor, DocumentId, DocumentRead, TextChange, Version};
+use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::scope::{Place, Window, level};
 use core_rows::store::{Batch, View, Want};
 use core_scope::Sight;
@@ -199,6 +199,7 @@ fn an_old_version_a_fork_or_a_cursor_never_shows_an_erased_word() {
     v.handle.apply(core_rows::store::Change::from_batch(Batch::new().delete(key), &core_rows::store::Stamp { who: id("alder"), when: core_rows::scope::Moment(95), basis: id("act"), machine: id("machine") })).expect("the row goes");
     assert_eq!(read_at(&v.view(), head, Some(&with_word)), None, "an erased version answers missing, never in part");
     assert_eq!(read_at(&v.view(), head, None), None, "the head that holds it answers missing too");
+    assert_eq!(read_document(&v.view(), &everyone(), head.entity), None, "the old door's read answers missing too, never an empty text");
     assert!(fork_document(&v.view(), &page_kind(), &human(96), head, &with_word).is_err(), "no fork at a missing version");
     assert_eq!(read_at(&v.view(), head, Some(&r.version)).map(|r| r.text), Some("meet at noon".into()), "a version before it still reads");
 }
@@ -235,7 +236,6 @@ fn a_hidden_operation_withholds_every_version_and_a_forged_one_reads_as_none() {
     v.apply(&human(40), Batch::new().put(core_memory::stored::draft(key, KIND_DOCUMENT_OP, row.place, &forged)));
     assert_eq!(read_at(&v.view(), head, Some(&hidden)), None);
     assert_eq!(read_at(&v.view(), head, Some(&before)).map(|r| r.text), Some("the plan".into()));
-    let _ = Cursor { after: None };
 }
 
 #[test]
