@@ -5,8 +5,9 @@
   (backend.rs 373, backend_runtime.rs 249). Fewer than the old lines today; the brief expects about 1,400 when the
   guest runs, because the old code held no state, no Grant for an app and no verbs.
 - `tools/crate_seconds.sh pack-app-runtime` (three runs, median, loaded builders' machine): check after a one-line
-  edit 0.23 s, the workspace's check after it 1.84 s, tests 4.14 s. `test_change.py` after the mend: 19 tests, run
-  0.7 s (build 16.4 s after the merge of the core of the day).
+  edit 0.23 s, the workspace's check after it 1.84 s, tests 4.14 s (first build); after the mend run 0.23 s, 0.37 s
+  and 2.41 s. `test_change.py` after the mend: 19 tests, run 0.7 s (build 16.4 s after the merge of the core of the
+  day, 1.0 s warm).
 - Crate lines: 1344 with tests (budget 40,000).
 
 ## The gate (brief section 6), sentence by sentence
