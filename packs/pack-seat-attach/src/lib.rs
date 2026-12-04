@@ -25,9 +25,9 @@ pub mod verbs {
     pub const ATTACH: Name = Name::new("seatattach.attach");
     /// The attachment ends; a try it carries ends as "seat gone".
     pub const DETACH: Name = Name::new("seatattach.detach");
-    /// The carried try's wakes from a cursor on, one page at a time.
+    /// The carried try's wakes (ids) from a cursor on, one page at a time. A read: it renews no lease.
     pub const TAKE: Name = Name::new("seatattach.wakes.take");
-    /// The wakes the harness took, by id; a repeat changes nothing.
+    /// The wakes the harness took, by id; a repeat marks nothing. Every ack renews the lease (no ids: a keep-alive).
     pub const ACK: Name = Name::new("seatattach.wakes.ack");
     /// How the harness's try ended and the streams it left; a repeat changes nothing.
     pub const RESULT: Name = Name::new("seatattach.result");
@@ -35,7 +35,7 @@ pub mod verbs {
     pub const SEAT_DESCRIBE: Name = Name::new("seatattach.seat.describe");
     /// The entry of `dispatch.seat.run`: the try is handed to the attachment, and answered at a later try.
     pub const SEAT_RUN: Name = Name::new("seatattach.seat.run");
-    /// The entry of `dispatch.seat.note`.
+    /// The entry of `dispatch.seat.note`: a write of reversible work, as the port's names declare it; it writes nothing.
     pub const SEAT_NOTE: Name = Name::new("seatattach.seat.note");
 }
 
@@ -51,7 +51,8 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// Wakes in one take (`// CHOICE[DISP-8]`: the old bridge's 256 pending wakes are a page size, never a drop).
     pub const WAKES_PAGE: Name = Name::new("seatattach.wakes.page");
-    /// How long a carried try waits for the harness's next call before it ends as "seat gone", in milliseconds.
+    /// How long a carried try waits for the harness's next ack or result before it ends as "seat gone", in
+    /// milliseconds (`CHOICE[SEATATTACH-lease]`: no old wait stands behind it).
     pub const LEASE_MS: Name = Name::new("seatattach.lease_ms");
 }
 
@@ -69,7 +70,11 @@ pub mod words {
     pub const ATTACHED_BY_ANOTHER: Name = Name::new("seatattach.attached_by_another");
     /// An ack or a result names a try the attachment does not carry.
     pub const NOT_THIS_TRY: Name = Name::new("seatattach.not_this_try");
-    /// The try ended because its harness made no call within `seatattach.lease_ms`, or it was detached.
+    /// The attach names an id the act's view shows no person for at this place.
+    pub const NO_SUCH_AGENT: Name = Name::new("seatattach.no_such_agent");
+    /// A re-attach while the attachment still carries a try (the dispatcher's next try takes its end first).
+    pub const TRY_CARRIED: Name = Name::new("seatattach.try_carried");
+    /// The try ended because its harness made no ack or result within `seatattach.lease_ms`, or it was detached.
     pub const SEAT_GONE: Name = Name::new("seatattach.seat_gone");
     pub const UNREADABLE: Name = Name::new("seatattach.unreadable");
 }

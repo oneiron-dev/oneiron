@@ -1,16 +1,23 @@
 //! The sentences of the gate (the brief, part 6), each a door through the base host, named as its sentence. The
 //! "harness" of every test is the attaching person's (or the agent's) own calls of take, ack and result: no proof of
-//! a harness's identity is claimed (SEAT-1), and no harness's call of another verb is carried (G34).
+//! a harness's identity is claimed (SEAT-1), and no harness's call of another verb is carried (G34). A door that
+//! hands a try twice runs under `OutsidePark::StaysLiveUnderTheTryLease` and stays NOT PASSED (SEAT-PARK) until
+//! `agent-dispatch` lands that behaviour; one door shows the run failing against the names as published.
 
 use crate::stand_ins::*;
+use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::rows::store::{Row, RowKey};
 use pack_seat_attach::body::attachment_key;
 use pack_seat_attach::forms::*;
 use pack_seat_attach::{declaration, keys, kinds, verbs, words};
-use core_pack_api::decls::setting::Value as SettingValue;
-use proofs_host::{Vault, decode, done, refused};
+use proofs_host::{LetIn, Vault, decode, done, refused};
+use serde::Serialize;
+
+const LIVE: OutsidePark = OutsidePark::StaysLiveUnderTheTryLease;
 
 fn attach(vault: &mut Vault, agent: Id) -> Attached {
     vault.owner(verbs::ATTACH, &AttachArgs { agent, harness: "a coding tool".to_string() }, home())
@@ -24,8 +31,28 @@ fn ack(vault: &mut Vault, agent: Id, run: Id, wakes: Vec<Id>) -> Acked {
     vault.owner(verbs::ACK, &AckArgs { agent, run, wakes }, home())
 }
 
-fn result(vault: &mut Vault, agent: Id, run: Id, streams: Vec<StreamLeft>) -> ResultTaken {
-    vault.owner(verbs::RESULT, &ResultArgs { agent, run, end: HarnessEnd::Ended, streams }, home())
+/// Who makes the harness's calls in a door.
+enum By<'a> {
+    Owner,
+    /// The agent's own key: its take is a read and is done at once; its ack and result are one-way writes, held for
+    /// the Owner's ask on silence (ASK-ON-SILENCE) and confirmed the real way, through the core's ask.
+    Agent(&'a LetIn),
+}
+
+/// A call of the harness by `by`; the output when the act was done at once, None when it was held and confirmed.
+fn harness<T: Serialize>(vault: &mut Vault, by: &By, verb: Name, args: &T) -> Option<Vec<u8>> {
+    match by {
+        By::Owner => Some(done(vault.owner_answer(verb.clone(), args, home()), &verb).0),
+        By::Agent(agent) => {
+            let answer = vault.call_as(&agent.key, verb.clone(), args, home());
+            if verb == verbs::TAKE {
+                return Some(done(answer, &verb).0);
+            }
+            assert!(matches!(answer, CallAnswer::Held { .. }), "the agent's {verb} asks the Owner on silence: {answer:?}");
+            vault.done_or_confirmed(answer, &verb);
+            None
+        }
+    }
 }
 
 /// Every stored row of the pack's one table, after a close (the vault is reopened).
@@ -40,11 +67,18 @@ fn stored_attachment(vault: &mut Vault, agent: Id) -> Option<AttachmentRow> {
     attachment_rows(vault).into_iter().find(|(k, _)| k == &attachment_key(&agent)).map(|(_, r)| r.read_in_form().expect("the stored form"))
 }
 
-/// The four every pack owes, the first: installed and used with no step by hand.
+fn carried(vault: &mut Vault, agent: Id) -> CarriedTry {
+    stored_attachment(vault, agent).expect("stored").carried.expect("carried")
+}
+
+/// The four every pack owes, the first: installed and used with no step by hand. An id the view shows no person
+/// for is refused.
 #[test]
 fn the_pack_is_installed_and_used_with_no_step_by_hand() {
-    let mut vault = installed();
+    let mut vault = installed(LIVE);
     let agent: Id = vault.let_in_agent("an agent", Some(home())).person.into();
+    let nobody = AttachArgs { agent: id("no person"), harness: "a coding tool".to_string() };
+    assert_eq!(refused(vault.owner_answer(verbs::ATTACH, &nobody, home())).word, words::NO_SUCH_AGENT, "an id that is no person here is refused");
     let attached = attach(&mut vault, agent);
     assert_eq!(attached.agent, agent);
     let row = stored_attachment(&mut vault, agent).expect("the attachment is stored");
@@ -52,41 +86,82 @@ fn the_pack_is_installed_and_used_with_no_step_by_hand() {
     assert_eq!(row.by, Id::from(vault.owner_person()), "the attacher is the proved actor, not a name of the input");
 }
 
-/// Sentence 2: a take before the deliver deadline returns nothing; an ack marks the wakes taken in the try's first
-/// commit; a repeated ack and a repeated result change nothing.
+/// Sentence 2 against the names of `agent-dispatch` as published: this outside seat parks its first try, and the
+/// run fails at that first hand-over (`dispatch.outside_seat_parked`). The reason sentences 2, 3, 4 and 6 (detach)
+/// are NOT PASSED (SEAT-PARK).
 #[test]
-fn s2_a_take_before_the_deliver_deadline_returns_nothing_an_ack_marks_the_wakes_and_a_repeat_changes_nothing() {
-    let mut vault = installed();
+fn s2_against_the_names_as_published_the_run_fails_at_its_first_hand_over() {
+    let mut vault = installed(OutsidePark::FailsTheRunAsTheNamesPublish);
     let agent: Id = vault.let_in_agent("an agent", Some(home())).person.into();
     attach(&mut vault, agent);
+    let ended = hand(&mut vault, &the_try(agent, 1, 0, vec![wake("first", agent)]));
+    assert_eq!(ended.end, SeatEnd::Failed { word: OUTSIDE_SEAT_PARKED }, "the published names fail a parked outside run");
+}
+
+/// Sentence 2: a take before the deliver deadline returns nothing; an ack marks the wakes taken in its own commit;
+/// a repeated ack and a repeated result change nothing; the dispatcher's next try is answered once.
+fn s2_door(vault: &mut Vault, agent: &LetIn, by: By) {
+    let a: Id = agent.person.into();
+    attach(vault, a);
     // Before the dispatcher's delivery hands a try to the seat: nothing to take.
-    let early = take(&mut vault, agent, 0);
+    let early: WakesTaken = decode(&harness(vault, &by, verbs::TAKE, &TakeArgs { agent: a, cursor: 0 }).expect("a take is done"));
     assert_eq!((early.run, early.wakes.len(), early.cursor), (None, 0, 0), "a take before the deliver deadline returns nothing");
-    let the_try = the_try(agent, 1, 0, vec![wake("first", agent), wake("second", agent)]);
-    let parked = hand(&mut vault, &the_try);
+    let the_try = the_try(a, 1, 0, vec![wake("first", a), wake("second", a)]);
+    let parked = hand(vault, &the_try);
     assert!(matches!(parked.end, SeatEnd::Parked { .. }), "the try waits for the harness: {parked:?}");
-    let taken = take(&mut vault, agent, 0);
-    assert_eq!((taken.run, taken.wakes.iter().map(|w| w.wake).collect::<Vec<_>>(), taken.cursor), (Some(the_try.id), vec![id("first"), id("second")], 2), "the two wakes, oldest first");
-    let acked = ack(&mut vault, agent, the_try.id, vec![id("first"), id("second")]);
-    assert_eq!((acked.marked, acked.taken), (2, 2));
-    let marked = stored_attachment(&mut vault, agent).expect("stored").carried.expect("carried").taken;
-    assert_eq!(marked, vec![id("first"), id("second")], "the marks are in the ack's own commit");
-    let before = attachment_rows(&mut vault);
-    let again = ack(&mut vault, agent, the_try.id, vec![id("second"), id("first")]);
-    assert_eq!((again.marked, again.taken), (0, 2), "a repeated ack marks nothing");
-    assert_eq!(attachment_rows(&mut vault), before, "a repeated ack writes nothing");
-    let first = result(&mut vault, agent, the_try.id, vec![StreamLeft { label: Name::new("seatattach.harness_label"), bytes: b"the harness's answer".to_vec(), used_a_secret: false }]);
-    assert!(first.first);
-    let after_first = attachment_rows(&mut vault);
-    let second = result(&mut vault, agent, the_try.id, vec![StreamLeft { label: Name::new("seatattach.harness_label"), bytes: b"another answer".to_vec(), used_a_secret: false }]);
-    assert!(!second.first, "a repeated result is told so");
-    assert_eq!(attachment_rows(&mut vault), after_first, "a repeated result changes nothing");
-    // The dispatcher's next try is answered with the harness's end and the first result's stream, once.
-    let ended = hand(&mut vault, &the_try_after(&the_try));
+    let taken: WakesTaken = decode(&harness(vault, &by, verbs::TAKE, &TakeArgs { agent: a, cursor: 0 }).expect("a take is done"));
+    assert_eq!((taken.run, taken.wakes, taken.cursor), (Some(the_try.id), vec![id("first"), id("second")], 2), "the two wakes by id, oldest first");
+    let acked = harness(vault, &by, verbs::ACK, &AckArgs { agent: a, run: the_try.id, wakes: vec![id("first"), id("second")] });
+    if let Some(out) = acked {
+        let out: Acked = decode(&out);
+        assert_eq!((out.marked, out.taken), (2, 2));
+    }
+    let marked = carried(vault, a).taken;
+    assert_eq!(marked, [id("first"), id("second")].into_iter().collect(), "the marks are in the ack's own commit");
+    let again = harness(vault, &by, verbs::ACK, &AckArgs { agent: a, run: the_try.id, wakes: vec![id("second"), id("first")] });
+    if let Some(out) = again {
+        let out: Acked = decode(&out);
+        assert_eq!((out.marked, out.taken), (0, 2), "a repeated ack marks nothing");
+    }
+    assert_eq!(carried(vault, a).taken, marked, "a repeated ack changes no mark (it renews the lease alone)");
+    let stream = |bytes: &[u8]| vec![StreamLeft { label: Name::new("seatattach.harness_label"), bytes: bytes.to_vec(), used_a_secret: false }];
+    let args = ResultArgs { agent: a, run: the_try.id, end: HarnessEnd::Ended, streams: stream(b"the harness's answer") };
+    if let Some(out) = harness(vault, &by, verbs::RESULT, &args) {
+        assert!(decode::<ResultTaken>(&out).first);
+    }
+    let after_first = attachment_rows(vault);
+    let args = ResultArgs { streams: stream(b"another answer"), ..args };
+    if let Some(out) = harness(vault, &by, verbs::RESULT, &args) {
+        assert!(!decode::<ResultTaken>(&out).first, "a repeated result is told so");
+    }
+    assert_eq!(attachment_rows(vault), after_first, "a repeated result changes nothing");
+    // The dispatcher's next try is answered with the harness's end and the stream's mark (no byte), once.
+    let next = the_try_after(&the_try);
+    let ended = hand(vault, &next);
     assert_eq!(ended.end, SeatEnd::Ended);
-    assert_eq!((ended.undone.len(), ended.streams.len()), (0, 1));
-    assert_eq!((ended.streams[0].label.clone(), ended.streams[0].bytes.clone()), (pack_seat_attach::STREAM_OUTSIDE_TOOL, b"the harness's answer".to_vec()), "the stream lands under the outside tool's label");
-    assert!(stored_attachment(&mut vault, agent).expect("stored").carried.is_none(), "the try is handed back and carried no more");
+    assert_eq!(ended.undone.len(), 0);
+    assert_eq!(ended.streams, vec![StreamLeft { label: pack_seat_attach::STREAM_OUTSIDE_TOOL, bytes: Vec::new(), used_a_secret: false }], "the stream's mark, under the outside tool's label");
+    let row = stored_attachment(vault, a).expect("stored");
+    assert!(row.carried.is_none(), "the try is handed back and carried no more");
+    // The try's own commit lost: the same hand-over again is the same answer, one end, and no carry.
+    assert_eq!(hand(vault, &next), ended, "a repeat of the ended try is answered the same");
+    assert_eq!(stored_attachment(vault, a).expect("stored"), row, "the repeat changes nothing");
+    assert!(take(vault, a, 0).wakes.is_empty(), "no wake is carried again");
+}
+
+#[test]
+fn s2_for_the_owner_a_take_before_the_deadline_returns_nothing_an_ack_marks_the_wakes_and_a_repeat_changes_nothing() {
+    let mut vault = installed(LIVE);
+    let agent = vault.let_in_agent("an agent", Some(home()));
+    s2_door(&mut vault, &agent, By::Owner);
+}
+
+/// The agent's own key, through its asks (ASK-ON-SILENCE: its ack and result ask the Owner, who confirms).
+#[test]
+fn s2_for_the_agent_through_its_asks_a_take_before_the_deadline_returns_nothing_an_ack_marks_the_wakes_and_a_repeat_changes_nothing() {
+    let mut vault = installed(LIVE);
+    let agent = vault.let_in_agent("an agent", Some(home()));
+    s2_door(&mut vault, &agent, By::Agent(&agent));
 }
 
 /// The same run's next try, after one more landed.
@@ -98,20 +173,20 @@ fn the_try_after(earlier: &SeatRun) -> SeatRun {
 /// the harness reads on from its cursor and takes no wake twice.
 #[test]
 fn s3_after_a_close_a_reopen_and_a_tick_the_attachment_is_there_on_this_machine_alone_and_the_harness_reads_on_from_its_cursor() {
-    let mut vault = installed();
+    let mut vault = installed(LIVE);
     let agent: Id = vault.let_in_agent("an agent", Some(home())).person.into();
     done(vault.set(None, keys::WAKES_PAGE, SettingValue::Int(2)), &Name::new("setting.set"));
     attach(&mut vault, agent);
     let the_try = the_try(agent, 1, 0, vec![wake("one", agent), wake("two", agent), wake("three", agent)]);
     hand(&mut vault, &the_try);
     let page = take(&mut vault, agent, 0);
-    assert_eq!((page.wakes.iter().map(|w| w.wake).collect::<Vec<_>>(), page.cursor), (vec![id("one"), id("two")], 2), "one page of two");
+    assert_eq!((page.wakes.clone(), page.cursor), (vec![id("one"), id("two")], 2), "one page of two");
     vault.close();
     vault.reopen();
     let _ = vault.tick_after(1_000);
     assert!(stored_attachment(&mut vault, agent).is_some_and(|a| a.attached), "the attachment row is there after the reopen");
     let rest = take(&mut vault, agent, page.cursor);
-    assert_eq!((rest.wakes.iter().map(|w| w.wake).collect::<Vec<_>>(), rest.cursor), (vec![id("three")], 3), "read on from the cursor: the third wake alone");
+    assert_eq!((rest.wakes.clone(), rest.cursor), (vec![id("three")], 3), "read on from the cursor: the third wake alone");
     let none = take(&mut vault, agent, rest.cursor);
     assert!(none.wakes.is_empty(), "no wake is taken twice");
     // On no other machine: a second machine paired and exchanged with holds no attachment row.
@@ -131,7 +206,7 @@ fn s3_after_a_close_a_reopen_and_a_tick_the_attachment_is_there_on_this_machine_
 /// `agent-dispatch`'s, which has not landed.
 #[test]
 fn s4_the_harness_goes_away_and_the_lease_ends_the_try_as_seat_gone() {
-    let mut vault = installed();
+    let mut vault = installed(LIVE);
     let agent: Id = vault.let_in_agent("an agent", Some(home())).person.into();
     attach(&mut vault, agent);
     let the_try = the_try(agent, 1, 0, vec![wake("lost", agent), wake("kept", agent)]);
@@ -157,11 +232,35 @@ fn s4_the_harness_goes_away_and_the_lease_ends_the_try_as_seat_gone() {
     assert_eq!(refused(vault.owner_answer(verbs::ACK, &AckArgs { agent, run: the_try.id, wakes: vec![id("lost")] }, home())).word, words::NOT_THIS_TRY, "the ended try takes no late ack");
 }
 
+/// Sentence 4, the lease: every ack renews it in a write (an ack with no ids is the harness's keep-alive); a take is
+/// a read and renews nothing.
+#[test]
+fn s4_an_ack_with_no_ids_renews_the_lease_and_a_take_renews_nothing() {
+    let mut vault = installed(LIVE);
+    let agent: Id = vault.let_in_agent("an agent", Some(home())).person.into();
+    attach(&mut vault, agent);
+    let first = the_try(agent, 1, 0, vec![wake("a wake", agent)]);
+    hand(&mut vault, &first);
+    let three_quarters = pack_seat_attach::declaration::LEASE_MS as u64 * 3 / 4;
+    let _ = vault.tick_after(three_quarters);
+    let kept = ack(&mut vault, agent, first.id, Vec::new());
+    assert_eq!((kept.marked, kept.taken), (0, 0), "a keep-alive marks nothing");
+    let _ = vault.tick_after(three_quarters);
+    let next = the_try_after(&first);
+    assert!(matches!(hand(&mut vault, &next).end, SeatEnd::Parked { .. }), "the keep-alive renewed the lease: the try still waits");
+    // Takes alone, past the lease: the try ends as seat gone.
+    let _ = vault.tick_after(three_quarters);
+    assert_eq!(take(&mut vault, agent, 0).wakes, vec![id("a wake")]);
+    let _ = vault.tick_after(three_quarters);
+    assert_eq!(hand(&mut vault, &the_try_after(&next)).end, SeatEnd::Failed { word: words::SEAT_GONE }, "a take renews nothing");
+}
+
 /// Sentence 5: a Member who does not hold the agent can neither attach nor take its wakes; another agent's harness
-/// takes none of them.
+/// takes none of them, its ack answered the real way and refused; an attacher who is no Owner any more is bound to
+/// nothing. Run under `LIVE`: what it proves (the seat's refusals) reads none of the dispatcher's answer.
 #[test]
 fn s5_a_member_who_does_not_hold_the_agent_can_neither_attach_nor_take_and_another_agents_harness_takes_none() {
-    let mut vault = installed();
+    let mut vault = installed(LIVE);
     let agent = vault.let_in_agent("an agent", Some(home()));
     let other = vault.let_in_agent("another agent", Some(home()));
     let member = vault.let_in("a member", Some(home()));
@@ -174,24 +273,38 @@ fn s5_a_member_who_does_not_hold_the_agent_can_neither_attach_nor_take_and_anoth
     let take_args = TakeArgs { agent: a, cursor: 0 };
     assert_eq!(refused(vault.call_as(&member.key, verbs::TAKE, &take_args, home())).word, words::NOT_ATTACHED, "a member who holds the power to take still takes no wake of an agent it did not attach");
     assert_eq!(refused(vault.call_as(&other.key, verbs::TAKE, &take_args, home())).word, words::NOT_ATTACHED, "another agent takes none");
-    // Another agent's ack (a one-way write: held for the Owner's ask on silence, or refused) marks nothing.
+    // Another agent's ack: a one-way write, held for the Owner's ask; the Owner confirms, and the body refuses it.
     let before = attachment_rows(&mut vault);
     let ack_args = AckArgs { agent: a, run: the_try(a, 1, 0, Vec::new()).id, wakes: vec![id("private")] };
-    let _ = vault.call_as(&other.key, verbs::ACK, &ack_args, home());
+    let answer = vault.call_as(&other.key, verbs::ACK, &ack_args, home());
+    let CallAnswer::Held { held, .. } = answer else { panic!("another agent's ack asks on silence: {answer:?}") };
+    // Its ask reaches the Owner at its next rung, a day on (the agent's own ack reaches him at once: s2).
+    assert!(vault.open_asks().is_empty(), "the ask has not reached the Owner yet");
+    let _ = vault.tick_after(86_400_001);
+    vault.answer_the_ask_of(held);
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(refusals.iter().any(|r| r.word == words::NOT_ATTACHED), "the confirmed ack is refused by the seat: {refusals:?}");
     assert_eq!(attachment_rows(&mut vault), before, "another agent's ack marks no wake");
     // A reader in another place, with every power: the attachment is not there for him.
     let elsewhere = core_pack_api::rows::scope::Place::whole_world(id("another world"));
     assert_eq!(refused(vault.owner_answer(verbs::TAKE, &take_args, elsewhere)).word, words::NOT_ATTACHED, "another place shows no attachment");
     // The agent itself takes its own wakes.
     let own: WakesTaken = decode(&done(vault.call_as(&agent.key, verbs::TAKE, &take_args, home()), &verbs::TAKE).0);
-    assert_eq!(own.wakes.iter().map(|w| w.wake).collect::<Vec<_>>(), vec![id("private")]);
+    assert_eq!(own.wakes, vec![id("private")]);
+    // A member given the power to attach by a Grant: the member's view shows no agent's person row, and the attach
+    // is refused. (An attacher who stops being an Owner is bound to nothing, as detach checks; no door of the base
+    // host ends an Owner's standing, so that half is the body's check alone.)
+    let unseen: Id = vault.let_in_agent("an agent the member names", Some(home())).person.into();
+    vault.give(Holder::person(member.person), None, &[verbs::ATTACH], Reach::At(home()));
+    let named = vault.call_as(&member.key, verbs::ATTACH, &AttachArgs { agent: unseen, harness: "a tool of the member's".to_string() }, home());
+    assert_eq!(refused(named).word, words::NO_SUCH_AGENT, "a person the caller's view does not show is no agent to attach");
 }
 
 /// Sentence 6, its first half, and the fourth of the four every pack owes: erasing the agent removes its
 /// attachments, with the pack's body switched off.
 #[test]
 fn s6_erasing_the_agent_removes_its_attachments_with_the_body_switched_off() {
-    let mut vault = installed();
+    let mut vault = installed(LIVE);
     let agent: Id = vault.let_in_agent("an agent", Some(home())).person.into();
     let stays: Id = vault.let_in_agent("an agent that stays", Some(home())).person.into();
     attach(&mut vault, agent);
@@ -208,33 +321,33 @@ fn s6_erasing_the_agent_removes_its_attachments_with_the_body_switched_off() {
     assert!(stored_attachment(&mut vault, stays).is_some(), "another agent's attachment stays");
 }
 
-/// Sentence 7, as far as the pack's own rows go: what a harness returns lands under the core's write-time scan (a
-/// planted secret is refused and nothing of the act is stored); the pack spends nothing and deletes no row of
-/// another pack.
+/// Sentence 7, as far as the pack's own rows go: what a harness returns keeps no byte in a row of the pack (its
+/// marks alone, whether a secret was used); the pack spends nothing and deletes no row of another pack.
 #[test]
-fn s7_what_a_harness_returns_lands_under_the_write_time_scan_and_the_pack_spends_and_deletes_nothing() {
-    let mut vault = installed();
+fn s7_what_a_harness_returns_keeps_no_byte_in_the_packs_rows_and_the_pack_spends_and_deletes_nothing() {
+    let mut vault = installed(LIVE);
     let agent: Id = vault.let_in_agent("an agent", Some(home())).person.into();
     attach(&mut vault, agent);
     let the_try = the_try(agent, 1, 0, vec![wake("asked", agent)]);
     hand(&mut vault, &the_try);
     // A made-up value of the shape of an access key id, put together here so no file holds it whole.
     let planted = ["AKIA", "STANDIN", "000000001"].concat();
-    let streams = vec![StreamLeft { label: Name::new("seatattach.harness_label"), bytes: format!("the answer holds {planted}").into_bytes(), used_a_secret: false }];
+    let marker = b"bytes-of-a-stream-that-used-a-secret-3c9e";
+    let streams = vec![
+        StreamLeft { label: Name::new("seatattach.harness_label"), bytes: format!("the answer holds {planted}").into_bytes(), used_a_secret: false },
+        StreamLeft { label: Name::new("seatattach.harness_label"), bytes: marker.to_vec(), used_a_secret: true },
+    ];
     let answer = vault.owner_answer(verbs::RESULT, &ResultArgs { agent, run: the_try.id, end: HarnessEnd::Ended, streams }, home());
-    assert_eq!(refused(answer).word, Name::new("secret.content_holds_a_secret"), "the write-time scan refuses the planted value");
+    let (output, _) = done(answer, &verbs::RESULT);
+    assert!(decode::<ResultTaken>(&output).first);
     let rows = vault.stored_rows();
     vault.reopen();
-    assert!(!rows.iter().any(|(_, r)| r.body.windows(planted.len()).any(|w| w == planted.as_bytes())), "no stored row holds it");
-    assert!(stored_attachment(&mut vault, agent).expect("stored").carried.expect("carried").end.is_none(), "the refused result left the try open");
-    // A stream the harness marks as having used a secret keeps no byte in the pack's row.
-    let marker = b"bytes-of-a-stream-that-used-a-secret-3c9e";
-    let used = vec![StreamLeft { label: Name::new("seatattach.harness_label"), bytes: marker.to_vec(), used_a_secret: true }];
-    let _: ResultTaken = vault.owner(verbs::RESULT, &ResultArgs { agent, run: the_try.id, end: HarnessEnd::Ended, streams: used }, home());
-    let rows = attachment_rows(&mut vault);
-    assert!(!rows.iter().any(|(_, r)| r.body.windows(marker.len()).any(|w| w == marker)), "no byte of it is stored");
-    let ended = hand(&mut vault, &SeatRun { landed: 1, left: Some(Vec::new()), ..the_try.clone() });
-    assert_eq!((ended.streams.len(), ended.streams[0].bytes.len(), ended.streams[0].used_a_secret), (1, 0, true), "the dispatcher is told of it, with no byte");
+    for needle in [planted.as_bytes(), marker.as_slice()] {
+        assert!(!rows.iter().any(|(_, r)| r.body.windows(needle.len()).any(|w| w == needle)), "no stored row holds a byte of a stream");
+    }
+    let ended = hand(&mut vault, &the_try_after(&the_try));
+    let marks: Vec<(usize, bool)> = ended.streams.iter().map(|s| (s.bytes.len(), s.used_a_secret)).collect();
+    assert_eq!(marks, vec![(0, false), (0, true)], "the dispatcher is told of each stream and whether it used a secret, with no byte");
     let d = declaration();
     assert!(d.verbs.iter().all(|v| v.money.is_none() && v.effects.iter().all(|e| e == &pack_seat_attach::ATTACHMENT_ROWS) && v.ports.is_empty()), "no verb spends, reaches an effect but its own rows, or calls a port");
     assert!(d.effects.iter().all(|e| !e.guarded), "the pack's one effect is unguarded");
@@ -242,11 +355,12 @@ fn s7_what_a_harness_returns_lands_under_the_write_time_scan_and_the_pack_spends
 }
 
 /// Sentence 6, its second half as far as this seat goes: detaching ends the try the attachment carries ("seat gone"
-/// at the dispatcher's next try), and the detached seat takes no new try and no take. The end of a CARRIED CALL of the
-/// harness waits for G34. Also: another person's attachment stands until it is detached, and an Owner detaches it.
+/// at the dispatcher's next try), and the detached seat takes no new try and no take; a re-attach waits until the
+/// dispatcher took that end. The end of a CARRIED CALL of the harness waits for G34. Also: another person's
+/// attachment stands until it is detached, and an Owner detaches it.
 #[test]
 fn s6_detaching_ends_the_try_the_attachment_carries() {
-    let mut vault = installed();
+    let mut vault = installed(LIVE);
     let agent = vault.let_in_agent("an agent", Some(home()));
     let a: Id = agent.person.into();
     attach(&mut vault, a);
@@ -257,6 +371,8 @@ fn s6_detaching_ends_the_try_the_attachment_carries() {
     vault.done_or_confirmed(answer, &verbs::DETACH);
     let row = stored_attachment(&mut vault, a).expect("stored");
     assert!(!row.attached && row.carried.as_ref().is_some_and(|c| c.id == first.id && c.end == Some(HarnessEnd::Failed { word: words::SEAT_GONE })), "{row:?}");
+    let again = vault.owner_answer(verbs::ATTACH, &AttachArgs { agent: a, harness: "a coding tool".to_string() }, home());
+    assert_eq!(refused(again).word, words::TRY_CARRIED, "a re-attach waits until the dispatcher took the carried try's end");
     let gone = hand(&mut vault, &the_try_after(&first));
     assert_eq!((gone.end, gone.undone), (SeatEnd::Failed { word: words::SEAT_GONE }, vec![id("waiting")]), "the dispatcher's next try is told seat gone");
     assert_eq!(hand(&mut vault, &the_try(a, 2, 0, vec![wake("later", a)])).end, SeatEnd::Failed { word: words::AGENT_NOT_NAMED_HERE }, "a detached seat takes no new try");

@@ -14,8 +14,10 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// The old bridge kept 256 pending wakes per connection (`CHOICE[DISP-8]`: a page size now, never a drop).
 pub const WAKES_PAGE: i64 = 256;
-/// Five minutes without a take, an ack or a result, and a carried try ends as "seat gone". No old constant stands
-/// behind it (the old bridge kept a connection's wakes until it closed): a default of this build, a NORMAL key.
+/// Five minutes without an ack or a result (a take is a read and renews nothing), and a carried try ends as "seat
+/// gone". No old wait stands behind it: the old delivery kept a connection's wakes until it closed, and its only
+/// waits are a helper's 5 s and a poll's 8 s (`wake_adapters/delivery.rs`, `mcp_bridge/wake.rs`). A NORMAL key.
+// CHOICE[SEATATTACH-lease]
 pub const LEASE_MS: i64 = 300_000;
 
 pub fn declaration() -> Declaration {
@@ -41,17 +43,27 @@ pub fn declaration() -> Declaration {
         VerbDecl::write(verbs::RESULT, form::RESULT_ARGS, form::RESULT_TAKEN, REVERSIBLE_WORK, Undo::OneWay, &[ATTACHMENT_ROWS]),
         VerbDecl::read(verbs::SEAT_DESCRIBE, form::SEAT_NOTHING, form::SEAT_DESCRIBED).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_DESCRIBE),
         run_entry(),
-        // A note between two tries: the harness takes wakes, not notes; nothing is written.
-        VerbDecl::read(verbs::SEAT_NOTE, form::SEAT_NOTE, form::SEAT_NOTED).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
+        // A note between two tries, declared as the port's names say (a WRITE of reversible work); the harness takes
+        // wakes, not notes, so nothing is written.
+        VerbDecl::write(verbs::SEAT_NOTE, form::SEAT_NOTE, form::SEAT_NOTED, REVERSIBLE_WORK, Undo::Unstated, &[ATTACHMENT_ROWS]).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
     ];
     d.ports_filled = vec![outside::DISPATCH_SEAT];
     d.keys = vec![int(keys::WAKES_PAGE, WAKES_PAGE), int(keys::LEASE_MS, LEASE_MS)];
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: vec![words::ATTACHED, words::DETACHED, words::TAKEN, words::ENDED],
-        error_words: vec![words::NOT_ATTACHED, words::AGENT_NOT_NAMED_HERE, words::ATTACHED_BY_ANOTHER, words::NOT_THIS_TRY, words::SEAT_GONE, words::UNREADABLE],
+        error_words: vec![
+            words::NOT_ATTACHED,
+            words::AGENT_NOT_NAMED_HERE,
+            words::ATTACHED_BY_ANOTHER,
+            words::NOT_THIS_TRY,
+            words::SEAT_GONE,
+            words::UNREADABLE,
+            words::NO_SUCH_AGENT,
+            words::TRY_CARRIED,
+        ],
         // Detach, take, ack and result: an agent's Grant and a member's, and the body binds each call to the
-        // attachment's attacher or the agent itself (detach also to an Owner). Attach: the Owner (every power); "the
+        // agent itself or its attacher while an Owner (detach also to any Owner). Attach: the Owner (every power); "the
         // holder of an agent, for it" names no role a preset can give (see NOTES.md).
         role_presets: [DELEGATE, MEMBER].into_iter().map(|role| RolePreset { role, powers: vec![verbs::DETACH, verbs::TAKE, verbs::ACK, verbs::RESULT] }).collect(),
     };

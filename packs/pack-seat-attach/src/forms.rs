@@ -7,6 +7,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -65,16 +66,19 @@ pub struct TakeArgs {
     pub cursor: u64,
 }
 
-/// The carried try (its run id), its wakes from the cursor on (at most `seatattach.wakes.page`), oldest first, and
-/// the cursor to read on from. No try carried, or none past the cursor: no wakes, the cursor unchanged.
+/// The carried try (its run id), the ids of its wakes from the cursor on (at most `seatattach.wakes.page`), oldest
+/// first, and the cursor to read on from. No try carried, or none past the cursor: no wakes, the cursor unchanged.
+/// A wake's cause and class are read with `dispatch.inbox`, under its own rules of who reads: the seat keeps ids.
+/// A take is a READ: it renews no lease.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakesTaken {
     pub run: Option<Id>,
-    pub wakes: Vec<WakeCarried>,
+    pub wakes: Vec<Id>,
     pub cursor: u64,
 }
 
-/// `seatattach.wakes.ack`: the try (its run id) and the wakes the harness took.
+/// `seatattach.wakes.ack`: the try (its run id) and the wakes the harness took. Every ack is a write that renews
+/// the lease (`last_call`), a repeat included; an ack with no ids is the harness's keep-alive.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AckArgs {
     pub agent: Id,
@@ -98,6 +102,8 @@ pub enum HarnessEnd {
 }
 
 /// `seatattach.result`: the try, how it ended, and what it left (each stream's bytes, and whether a secret was used).
+/// The first result is a write that ends the try (the lease runs no more); the seat keeps each stream's mark, no
+/// byte of it, until the dispatcher keeps streams (`dispatch.exhaust`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultArgs {
     pub agent: Id,
@@ -115,9 +121,10 @@ pub struct ResultTaken {
 
 // ---- the stored row ----
 
-/// One attachment. `by`: the person who attached (the "harness" today is that person's own calls); `handed`: wakes
-/// of tries before the carried one (the cursor's base); `last_call`: the harness's last take, ack or result, or the
-/// hand-over of the try (the lease runs from it).
+/// One attachment. `by`: the person who attached (the "harness" today is that person's own calls), bound while an
+/// Owner; `handed`: wakes of tries before the carried one (the cursor's base); `ended`: the last try this seat
+/// answered with an end, so a repeat of it is answered the same (its own commit was lost). The form is new with this
+/// pack: no stored row of an earlier form exists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRow {
     pub agent: Id,
@@ -128,18 +135,36 @@ pub struct AttachmentRow {
     pub at: Moment,
     pub handed: u64,
     pub carried: Option<CarriedTry>,
+    pub ended: Option<EndedTry>,
 }
 
-/// The try the attachment carries: the dispatcher's request, the wakes marked taken, the harness's end and streams.
+/// The try the attachment carries: the dispatcher's request (its wakes by id alone: no cause, no waker), the wakes
+/// marked taken, the harness's end and its streams' marks. `last_call`: the harness's last ack or result, or the
+/// hand-over of the try; the lease runs from it (a take renews nothing).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarriedTry {
     pub run: RunRef,
     pub id: Id,
-    pub wakes: Vec<WakeCarried>,
-    pub taken: Vec<Id>,
+    pub wakes: Vec<Id>,
+    pub taken: BTreeSet<Id>,
     pub last_call: Moment,
     pub end: Option<HarnessEnd>,
-    pub streams: Vec<StreamLeft>,
+    pub streams: Vec<StreamMark>,
+}
+
+/// What stays of one stream the harness handed in: whether it used a secret. No byte: the dispatcher keeps no
+/// stream until `dispatch.exhaust` is built, and a row of this table holds no word of content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamMark {
+    pub used_a_secret: bool,
+}
+
+/// The try (run id and its `landed` mark) this seat answered with an end, and that answer (ids and marks alone).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndedTry {
+    pub id: Id,
+    pub landed: u32,
+    pub answer: SeatEnded,
 }
 
 // ---- NAMES[agent-dispatch]: the port `dispatch.seat` ----

@@ -1,6 +1,7 @@
 //! The stand-in of `agent-dispatch`'s try (`agent-dispatch` has not landed): a pack that offers the port
 //! `dispatch.seat` exactly as its names file writes it, and whose one verb hands a try's request to this seat and
 //! reads its answer, as the dispatcher's work does (a refused `run` entry is a failed try with the refusal's word).
+//! How it reads a `Parked` from this OUTSIDE seat is an argument of each test (`OutsidePark`), named for what it is.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -25,6 +26,20 @@ pub fn id(label: &str) -> Id {
 
 pub const TRY: Name = Name::new("dispatch.try");
 
+/// The word of a run whose outside seat parked, as `agent-dispatch`'s names publish it (CHANGED-5).
+pub const OUTSIDE_SEAT_PARKED: Name = Name::new("dispatch.outside_seat_parked");
+
+/// How the dispatcher reads a `Parked` from an outside seat (this seat's `describe` answers `outside: true`).
+// NAMES[agent-dispatch]
+#[derive(Clone, Copy, Debug)]
+pub enum OutsidePark {
+    /// The names as published today: the run ends `Failed` with `dispatch.outside_seat_parked`.
+    FailsTheRunAsTheNamesPublish,
+    /// The mend `agent-dispatch` is to land: an outside seat's park stays live under the try's lease, and the next
+    /// try is handed to the seat again. Every door run so is NOT PASSED (SEAT-PARK) until that mend lands.
+    StaysLiveUnderTheTryLease,
+}
+
 pub fn dispatch() -> Declaration {
     let mut d = Declaration::new(Name::new("dispatch"), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
@@ -42,7 +57,7 @@ pub fn dispatch() -> Declaration {
     d
 }
 
-pub struct Dispatch(Declaration);
+pub struct Dispatch(Declaration, OutsidePark);
 
 impl CompiledBody for Dispatch {
     fn pin(&self) -> Pin {
@@ -58,7 +73,17 @@ impl CompiledBody for Dispatch {
                 let failed = SeatEnded { end: SeatEnd::Failed { word: refusal.word }, undone: Vec::new(), streams: Vec::new() };
                 Ok(Answer { output: postcard::to_allocvec(&failed).expect("plain data"), ..Answer::default() })
             }
-            other => Ok(Answer { output: other.answered()?, ..Answer::default() }),
+            other => {
+                let output = other.answered()?;
+                let ended: SeatEnded = postcard::from_bytes(&output).map_err(|_| Refusal::new(Name::new("dispatch.unreadable"), "the seat's answer does not read"))?;
+                let output = match (self.1, ended.end) {
+                    (OutsidePark::FailsTheRunAsTheNamesPublish, SeatEnd::Parked { .. }) => {
+                        postcard::to_allocvec(&SeatEnded { end: SeatEnd::Failed { word: OUTSIDE_SEAT_PARKED }, ..ended }).expect("plain data")
+                    }
+                    _ => output,
+                };
+                Ok(Answer { output, ..Answer::default() })
+            }
         }
     }
 
@@ -69,8 +94,8 @@ impl CompiledBody for Dispatch {
 
 /// A rooted vault with this pack and the stand-in dispatcher installed (the core's verb and one tick each), and the
 /// Owner's row "reversible work never asks".
-pub fn installed() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), pack_seat_attach::body()).with_pack(dispatch(), Dispatch(dispatch())));
+pub fn installed(park: OutsidePark) -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), pack_seat_attach::body()).with_pack(dispatch(), Dispatch(dispatch(), park)));
     vault.install(&declaration());
     vault.install(&dispatch());
     vault.never_ask_for_reversible_work();

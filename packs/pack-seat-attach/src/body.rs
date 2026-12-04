@@ -1,12 +1,12 @@
 //! The compiled body. It writes only its own attachment rows, calls no verb of another pack, and judges no power:
-//! it binds take, ack and result to the attachment (its attacher or the agent itself) and the port's entries to the
-//! attachment of the try's agent on this machine.
+//! it binds take, ack and result to the attachment (the agent itself, or its attacher while an Owner, as detach
+//! checks) and the port's entries to the attachment of the try's agent on this machine.
 
 use crate::forms::{
-    AckArgs, Acked, AgentArgs, AttachArgs, Attached, AttachmentRow, CarriedTry, Detached, HarnessEnd, ResultArgs, ResultTaken, SeatDescribed, SeatEnd,
-    SeatEnded, SeatNote, SeatNoted, SeatRun, StreamLeft, TakeArgs, WakesTaken,
+    AckArgs, Acked, AgentArgs, AttachArgs, Attached, AttachmentRow, CarriedTry, Detached, HarnessEnd, ResultArgs, ResultTaken, SeatDescribed, SeatNote,
+    SeatNoted, SeatRun, StreamMark, TakeArgs, WakesTaken,
 };
-use crate::{STREAM_OUTSIDE_TOOL, declaration, keys, kinds, lease, verbs, words};
+use crate::{declaration, keys, kinds, lease, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
@@ -64,25 +64,37 @@ impl SeatAttach {
         cx.settings.get(key).and_then(|v| v.as_int()).or_else(|| decl.and_then(|k| k.default.as_int())).unwrap_or(0)
     }
 
-    /// The attachment a call of take, ack or result names: inside the call's place, attached, and the caller is its
-    /// attacher or the agent itself. Anything else reads as no attachment.
-    fn bound(&self, cx: &ActContext, view: &dyn View, agent: &Id) -> Result<(Row, AttachmentRow), Refusal> {
+    /// The attachment a call of take, ack or result names: inside the call's place, attached, and the caller is the
+    /// agent itself, or its attacher while that person still holds what attach asked (an Owner: the one holder of
+    /// attach a body can tell, SEATATTACH-N1). Anything else reads as no attachment.
+    fn bound(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, agent: &Id) -> Result<(Row, AttachmentRow), Refusal> {
         let caller = cx.actor.person_id();
         match attachment(view, agent)? {
-            Some((row, a)) if a.attached && row.place.is_inside(&cx.place) && (caller == Some(a.by) || caller == Some(a.agent)) => Ok((row, a)),
+            Some((row, a)) if a.attached && row.place.is_inside(&cx.place) && caller.is_some() => {
+                if caller == Some(a.agent) || (caller == Some(a.by) && cx.actor_is_owner(&core.owners()?)) { Ok((row, a)) } else { Err(not_attached()) }
+            }
             _ => Err(not_attached()),
         }
     }
 
+    /// The agent must be a person the act's view gives at its place (whether that person is an agent and not a human
+    /// is People's form, which no pack reads: SEATATTACH-N2). A carried try stays with its attachment until the
+    /// dispatcher's next try takes its end: a re-attach waits for it.
     fn attach(&self, cx: &ActContext, view: &dyn View, args: AttachArgs) -> Result<Answer, Refusal> {
         let by = cx.actor.person_id().ok_or_else(not_attached)?;
+        if !view.get(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, args.agent)).is_some_and(|r| r.kind == kinds::PERSON) {
+            return Err(Refusal::new(words::NO_SUCH_AGENT, "no person of that id is shown at this place"));
+        }
         let read = attachment(view, &args.agent)?;
         let row = match &read {
             Some((_, a)) if a.attached && a.by != by => {
                 return Err(Refusal::new(words::ATTACHED_BY_ANOTHER, "another person's attachment of that agent stands here: it detaches first"));
             }
+            Some((_, a)) if a.carried.is_some() => {
+                return Err(Refusal::new(words::TRY_CARRIED, "the attachment still carries a try: the dispatcher's next try takes its end first"));
+            }
             Some((_, a)) => AttachmentRow { by, harness: args.harness, place: cx.place.clone(), attached: true, at: cx.at, ..a.clone() },
-            None => AttachmentRow { agent: args.agent, by, harness: args.harness, place: cx.place.clone(), attached: true, at: cx.at, handed: 0, carried: None },
+            None => AttachmentRow { agent: args.agent, by, harness: args.harness, place: cx.place.clone(), attached: true, at: cx.at, handed: 0, carried: None, ended: None },
         };
         let batch = put(read.as_ref().map(|(r, _)| r), &row)?;
         Ok(Answer { output: encode(&Attached { agent: args.agent, at: cx.at }), batch, ..Answer::default() }.ending_in(words::ATTACHED))
@@ -108,8 +120,9 @@ impl SeatAttach {
         Ok(Answer { output: encode(&Detached { agent: args.agent, ended }), batch, ..Answer::default() }.ending_in(words::DETACHED))
     }
 
-    fn take(&self, cx: &ActContext, view: &dyn View, args: TakeArgs) -> Result<Answer, Refusal> {
-        let (_, a) = self.bound(cx, view, &args.agent)?;
+    /// A read: it renews no lease.
+    fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TakeArgs) -> Result<Answer, Refusal> {
+        let (_, a) = self.bound(cx, view, core, &args.agent)?;
         let taken = match a.carried.as_ref().filter(|c| c.end.is_none()) {
             Some(c) => {
                 let (wakes, cursor) = lease::page_from(a.handed, &c.wakes, args.cursor, self.int(cx, &keys::WAKES_PAGE));
@@ -124,69 +137,44 @@ impl SeatAttach {
         a.carried.as_mut().filter(|c| &c.id == run).ok_or_else(|| Refusal::new(words::NOT_THIS_TRY, "the attachment carries no such try"))
     }
 
-    fn ack(&self, cx: &ActContext, view: &dyn View, args: AckArgs) -> Result<Answer, Refusal> {
-        let (read, mut a) = self.bound(cx, view, &args.agent)?;
+    /// Every ack renews the lease in a write, a repeat and an ack with no ids (the keep-alive) included; the marks
+    /// change only for wakes of the try not marked before.
+    fn ack(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AckArgs) -> Result<Answer, Refusal> {
+        let (read, mut a) = self.bound(cx, view, core, &args.agent)?;
         let c = Self::carried_try(&mut a, &args.run)?;
         let marked = lease::mark(&mut c.taken, &c.wakes, &args.wakes);
         let out = Acked { run: args.run, marked, taken: c.taken.len() as u32 };
-        if marked == 0 {
-            return Ok(Answer { output: encode(&out), ..Answer::default() }.ending_in(words::TAKEN));
-        }
         c.last_call = cx.at;
         let batch = put(Some(&read), &a)?;
         Ok(Answer { output: encode(&out), batch, ..Answer::default() }.ending_in(words::TAKEN))
     }
 
-    fn result(&self, cx: &ActContext, view: &dyn View, args: ResultArgs) -> Result<Answer, Refusal> {
-        let (read, mut a) = self.bound(cx, view, &args.agent)?;
+    /// The first result ends the try in a write (the lease runs no more); a repeat changes nothing.
+    fn result(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ResultArgs) -> Result<Answer, Refusal> {
+        let (read, mut a) = self.bound(cx, view, core, &args.agent)?;
         let c = Self::carried_try(&mut a, &args.run)?;
         if c.end.is_some() {
             return Ok(Answer { output: encode(&ResultTaken { run: args.run, first: false }), ..Answer::default() }.ending_in(words::ENDED));
         }
         c.end = Some(args.end);
-        // A stream that used a secret keeps no byte (the dispatcher keeps none of it either, DISP-N2): its mark stays.
-        c.streams = args.streams.into_iter().map(|s| StreamLeft { label: STREAM_OUTSIDE_TOOL, bytes: if s.used_a_secret { Vec::new() } else { s.bytes }, used_a_secret: s.used_a_secret }).collect();
+        // A stream keeps its mark and no byte: the dispatcher keeps none until `dispatch.exhaust`, and a row of the
+        // pack's own table holds no word of content (DISP-N2 for one that used a secret).
+        c.streams = args.streams.iter().map(|s| StreamMark { used_a_secret: s.used_a_secret }).collect();
         c.last_call = cx.at;
         let batch = put(Some(&read), &a)?;
         Ok(Answer { output: encode(&ResultTaken { run: args.run, first: true }), batch, ..Answer::default() }.ending_in(words::ENDED))
     }
 
-    /// The entry of `dispatch.seat.run`. A new try is handed to the attachment and parked for the lease; a later try
-    /// of the same run answers the harness's end, "seat gone" once the lease lapsed or the seat detached, or parks
-    /// again. The try's place must lie inside the attachment's.
+    /// The entry of `dispatch.seat.run` (`lease::hand_over`); the try's place must lie inside the attachment's.
     fn seat_run(&self, cx: &ActContext, view: &dyn View, request: SeatRun) -> Result<Answer, Refusal> {
-        let lease_ms = self.int(cx, &keys::LEASE_MS);
-        let parked = || encode(&SeatEnded { end: SeatEnd::Parked { after_ms: lease_ms.max(1) as u64, left: Vec::new() }, undone: Vec::new(), streams: Vec::new() });
         let Some((read, mut a)) = attachment(view, &request.agent)?.filter(|(row, _)| cx.place.is_inside(&row.place)) else {
             return Err(Refusal::new(words::AGENT_NOT_NAMED_HERE, "no harness is attached for that agent on this machine"));
         };
-        match a.carried.clone() {
-            Some(c) if c.id == request.id => {
-                let end = match c.end.clone() {
-                    Some(HarnessEnd::Ended) => SeatEnd::Ended,
-                    Some(HarnessEnd::Failed { word }) => SeatEnd::Failed { word },
-                    None if !a.attached || lease::gone(c.last_call, cx.at, lease_ms) => SeatEnd::Failed { word: words::SEAT_GONE },
-                    None => return Ok(Answer { output: parked(), ..Answer::default() }),
-                };
-                let ended = SeatEnded { end, undone: lease::undone(&c.wakes, &c.taken), streams: c.streams.clone() };
-                a.handed += c.wakes.len() as u64;
-                a.carried = None;
-                let batch = put(Some(&read), &a)?;
-                Ok(Answer { output: encode(&ended), batch, ..Answer::default() }.ending_in(words::ENDED))
-            }
-            _ if !a.attached => Err(Refusal::new(words::AGENT_NOT_NAMED_HERE, "the harness of that agent was detached on this machine")),
-            Some(c) if c.end.is_none() && !lease::gone(c.last_call, cx.at, lease_ms) => {
-                Err(Refusal::new(words::NOT_THIS_TRY, "the attachment carries another live try of that agent"))
-            }
-            old => {
-                if let Some(c) = old {
-                    a.handed += c.wakes.len() as u64;
-                }
-                a.carried = Some(CarriedTry { run: request.run, id: request.id, wakes: request.wakes, taken: Vec::new(), last_call: cx.at, end: None, streams: Vec::new() });
-                let batch = put(Some(&read), &a)?;
-                Ok(Answer { output: parked(), batch, ..Answer::default() })
-            }
-        }
+        let (answer, changed) = lease::hand_over(&mut a, request, cx.at, self.int(cx, &keys::LEASE_MS))?;
+        let batch = if changed { put(Some(&read), &a)? } else { Batch::new() };
+        let ended = !matches!(answer.end, crate::forms::SeatEnd::Parked { .. });
+        let answer = Answer { output: encode(&answer), batch, ..Answer::default() };
+        Ok(if ended { answer.ending_in(words::ENDED) } else { answer })
     }
 }
 
@@ -201,13 +189,13 @@ impl CompiledBody for SeatAttach {
         match name {
             n if n == &verbs::ATTACH => self.attach(cx, view, decode(&args)?),
             n if n == &verbs::DETACH => self.detach(cx, view, core, decode(&args)?),
-            n if n == &verbs::TAKE => self.take(cx, view, decode(&args)?),
-            n if n == &verbs::ACK => self.ack(cx, view, decode(&args)?),
-            n if n == &verbs::RESULT => self.result(cx, view, decode(&args)?),
+            n if n == &verbs::TAKE => self.take(cx, view, core, decode(&args)?),
+            n if n == &verbs::ACK => self.ack(cx, view, core, decode(&args)?),
+            n if n == &verbs::RESULT => self.result(cx, view, core, decode(&args)?),
             n if n == &verbs::SEAT_DESCRIBE => Ok(Answer { output: encode(&SeatDescribed { outside: true }), ..Answer::default() }),
             n if n == &verbs::SEAT_NOTE => {
                 let _: SeatNote = decode(&args)?;
-                // The harness takes wakes, not notes: the wake waits for the agent's next run.
+                // The harness takes wakes, not notes: the wake waits for the agent's next run. Nothing is written.
                 Ok(Answer { output: encode(&SeatNoted { taken: false }), ..Answer::default() })
             }
             _ => self.seat_run(cx, view, decode(&args)?),
