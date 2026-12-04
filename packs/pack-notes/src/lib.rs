@@ -1,6 +1,19 @@
-//! The **notes** pack: which kinds of note the vault keeps, and what each kind owes through its life.
+//! The **notes** pack: which kinds of note the vault keeps, and what each kind owes through its life: how it is
+//! written, what is taken from it, who reads it, how long it stays. A note is the working text of a person or an
+//! agent: an Entity of Memory's with a text document, kept apart from claims, summaries and deliverables.
 //!
-//! The pure rules, ported ahead of the build (see `PORTED.md`): values in, values out.
+//! A host adds the pack with two calls: [`declaration`] (the data the core carries it by) and [`body`] (the
+//! compiled body). Every name the pack declares is a constant of this file. The rules ported from the old code
+//! are pure modules (values in, values out; `PORTED.md` names each old file); the body under `body/` reads rows
+//! through the view it is handed, calls those rules and answers a batch.
+// CHOICE[NOTE-1] the scratchpad is a note of this pack and a section of the board, no second store.
+// CHOICE[NOTE-2] a share to a named reader is the core's Grant; no table of shares.
+// CHOICE[NOTE-3] the classing of notes is the Dreamer's job: this pack calls no model.
+// CHOICE[NOTE-4] a note is edited with `documents.edit`; this pack adds no `notes.edit`.
+
+mod body;
+mod declaration;
+pub mod forms;
 
 pub mod brief_citation;
 pub mod diary_read_reason;
@@ -11,3 +24,162 @@ pub mod note_kinds;
 pub mod note_lifecycle;
 pub mod note_write_floor;
 pub mod pad_lines;
+
+#[cfg(test)]
+mod tests;
+
+pub use body::NotesBody;
+pub use declaration::{VERSION, declaration};
+
+use core_pack_api::base::register::Name;
+
+/// The pack's own name: every name it declares sits under it.
+pub const PACK: Name = Name::new("notes");
+
+/// The compiled body.
+pub fn body() -> NotesBody {
+    NotesBody::new()
+}
+
+/// Its kinds of row.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    /// A note: an Entity of Memory's with a text document (in `memory.entity`), found by its words.
+    pub const NOTE: Name = Name::new("notes.note");
+    /// A kind of note somebody registered: a row of the pack's own table, keyed by the kind's name. Its three
+    /// defaults are Settings at this row.
+    pub const KIND: Name = Name::new("notes.kind");
+    /// The seal of a note: `<the note's id>/seal`. It goes with its note.
+    pub const SEAL: Name = Name::new("notes.seal");
+    /// A citation: `<the note's id>/cite/<the citation's id>`: an anchor in the note's document and the claims
+    /// cited there. Read by the readers of its note; it goes with its note.
+    pub const CITATION: Name = Name::new("notes.citation");
+    /// One read of a private note with its reason: the Gate's own row of the recorded read `notes.diary.read`.
+    pub const READ_RECORD: Name = Name::new("notes.read_record");
+    /// Whose note a recorded read was of: `<the note's id>/read/<the act>`, beside the Gate's row, so the author
+    /// finds the reads of the note. It goes with its note.
+    pub const READ_OF: Name = Name::new("notes.read_of");
+    /// The Dreamer's verdict on one note at one text: `<the note's id>/review`. It goes with its note.
+    pub const REVIEW: Name = Name::new("notes.review");
+    /// An ask left with the Owner by the monthly review: `<the note's id>/proposal`. It goes with its note.
+    pub const PROPOSAL: Name = Name::new("notes.tombstone_proposal");
+}
+
+/// Its verbs. Each is also the power a caller's Grant must name.
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    pub const CREATE: Name = Name::new("notes.create");
+    pub const SEAL: Name = Name::new("notes.seal");
+    pub const ARCHIVE: Name = Name::new("notes.archive");
+    pub const RESTORE: Name = Name::new("notes.restore");
+    pub const CITE: Name = Name::new("notes.cite");
+    pub const UNCITE: Name = Name::new("notes.uncite");
+    pub const BRIEF_VIEW: Name = Name::new("notes.brief.view");
+    pub const SHARE: Name = Name::new("notes.share");
+    pub const UNSHARE: Name = Name::new("notes.unshare");
+    pub const DIARY_READ: Name = Name::new("notes.diary.read");
+    pub const DIARY_READS: Name = Name::new("notes.diary.reads");
+    pub const REVIEW_NEXT: Name = Name::new("notes.review.next");
+    pub const REVIEW_RECORD: Name = Name::new("notes.review.record");
+    pub const PAD_OPEN: Name = Name::new("notes.pad.open");
+    pub const PAD_LINE: Name = Name::new("notes.pad.line");
+    pub const PAD_MARK: Name = Name::new("notes.pad.mark");
+    pub const PAD_RECALL: Name = Name::new("notes.pad.recall");
+    pub const KIND_REGISTER: Name = Name::new("notes.kind.register");
+    pub const KIND_ARCHIVE: Name = Name::new("notes.kind.archive");
+    pub const KIND_LIST: Name = Name::new("notes.kind.list");
+    pub const LIST: Name = Name::new("notes.list");
+    pub const FIND: Name = Name::new("notes.find");
+    /// The entry that hears Secret's ruling on a found value; only the core calls it.
+    pub const UNMASK: Name = Name::new("notes.unmask");
+    /// The entry that fills `board.section.fill` of the port `board.section`; only the core calls it.
+    pub const BOARD_SECTION: Name = Name::new("notes.board.section");
+    /// The entries that fill the five operations of the port `artifacts.kind`; only the core calls them.
+    pub const ARTIFACT_VERSIONS: Name = Name::new("notes.artifact.versions");
+    pub const ARTIFACT_UNITS: Name = Name::new("notes.artifact.units");
+    pub const ARTIFACT_CARRY: Name = Name::new("notes.artifact.carry");
+    pub const ARTIFACT_FILE: Name = Name::new("notes.artifact.file");
+    pub const ARTIFACT_PIN: Name = Name::new("notes.artifact.pin");
+}
+
+/// Its jobs; each is also a write verb of its name.
+pub mod jobs {
+    use core_pack_api::base::register::Name;
+    /// Archives each note that is past its kind's time. It deletes nothing.
+    pub const AGE: Name = Name::new("notes.age");
+    /// Proposes to the Owner the notes long archived. It deletes nothing.
+    pub const TOMBSTONE_REVIEW: Name = Name::new("notes.tombstone.review");
+}
+
+/// Its Setting keys. Every one is NORMAL.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// When the Dreamer may extract from a note of a kind: `allowed`, `after_seal`, `private_only`, `disabled`.
+    pub const KIND_EXTRACTION: Name = Name::new("notes.kind.extraction");
+    /// Where a note of a kind is put: `writer_only`, `relationship`, `vault`, `explicit_only`.
+    pub const KIND_LEVEL: Name = Name::new("notes.kind.level");
+    /// The days after which a note of a kind is archived; unset: not archived by time.
+    pub const KIND_ARCHIVE_AFTER: Name = Name::new("notes.kind.archive_after");
+    /// The shortest text of an agent's own note at its birth, in characters.
+    pub const AUTO_MIN_CHARS: Name = Name::new("notes.auto.min_chars");
+    /// On: the author is asked before a read of their diary.
+    pub const DIARY_READ_REVIEW: Name = Name::new("notes.diary.read_review");
+    /// The cadence of `notes.age`.
+    pub const AGE_EVERY: Name = Name::new("notes.age.every");
+    /// The cadence of `notes.tombstone.review`.
+    pub const TOMBSTONE_REVIEW_EVERY: Name = Name::new("notes.tombstone.review.every");
+    /// How many times its kind's archive time a note stays archived before it is proposed.
+    pub const TOMBSTONE_PROPOSE_AFTER: Name = Name::new("notes.tombstone.propose_after");
+    /// The most bytes a note's text may have; unset: no cap.
+    pub const NOTE_MAX_BYTES: Name = Name::new("notes.note.max_bytes");
+    /// The newest lines of the pad shown whole on the board.
+    pub const PAD_NEWEST_WHOLE: Name = Name::new("notes.pad.newest_whole");
+    /// The older lines of the pad shown as titles.
+    pub const PAD_FOLDED_SHOWN: Name = Name::new("notes.pad.folded_shown");
+    /// The words of a folded line's title.
+    pub const PAD_FOLD_WORDS: Name = Name::new("notes.pad.fold_words");
+    /// The lines a recall over the pad answers.
+    pub const PAD_RECALL_LINES: Name = Name::new("notes.pad.recall_lines");
+}
+
+/// The names of other packs and of the core that this pack leans on. A port and a kind are names, not Rust items.
+pub mod leans_on {
+    use core_pack_api::base::register::Name;
+    /// The port of `context-board` this pack fills, and its one operation.
+    pub const BOARD_SECTION: Name = Name::new("board.section");
+    pub const BOARD_SECTION_FILL: Name = Name::new("board.section.fill");
+    /// The port of `artifacts` this pack fills for the kind `notes.note`, and its five operations.
+    pub const ARTIFACTS_KIND: Name = Name::new("artifacts.kind");
+    pub const ARTIFACTS_VERSIONS: Name = Name::new("artifacts.kind.versions");
+    pub const ARTIFACTS_UNITS: Name = Name::new("artifacts.kind.units");
+    pub const ARTIFACTS_CARRY: Name = Name::new("artifacts.kind.carry");
+    pub const ARTIFACTS_FILE: Name = Name::new("artifacts.kind.file");
+    pub const ARTIFACTS_PIN: Name = Name::new("artifacts.kind.pin");
+}
+
+/// The one effect its writes reach: rows of notes change. Unguarded.
+pub const EFFECT_ROWS: Name = Name::new("notes.rows");
+
+/// The words a refusal of this pack ends in.
+pub mod words {
+    use core_pack_api::base::register::Name;
+    /// The kind of note is neither shipped nor registered, or its name is no kind's name.
+    pub const KIND_UNKNOWN: Name = Name::new("notes.kind_unknown");
+    /// An agent's own note is under the floor of `notes.auto.min_chars` at its birth.
+    pub const TOO_SHORT: Name = Name::new("notes.too_short");
+    /// The note is sealed: its head does not move.
+    pub const SEALED: Name = Name::new("notes.sealed");
+    /// A read of a private note states no reason in one line.
+    pub const REASON_MISSING: Name = Name::new("notes.reason_missing");
+    /// The text is longer than `notes.note.max_bytes` in force.
+    pub const TOO_LONG: Name = Name::new("notes.too_long");
+    /// No note with that id is shown at this place.
+    pub const NO_SUCH_NOTE: Name = Name::new("notes.no_such_note");
+    /// A kind's registration, a note's overrides or a pad's line is refused by its rule.
+    pub const REFUSED_BY_RULE: Name = Name::new("notes.refused_by_rule");
+    /// The arguments do not read as the verb's input form.
+    pub const UNREADABLE: Name = Name::new("notes.unreadable");
+    /// The pack has no verb, job or hook of that name.
+    pub const NO_SUCH_ENTRY: Name = Name::new("notes.no_such_entry");
+    pub const ALL: [Name; 9] = [KIND_UNKNOWN, TOO_SHORT, SEALED, REASON_MISSING, TOO_LONG, NO_SUCH_NOTE, REFUSED_BY_RULE, UNREADABLE, NO_SUCH_ENTRY];
+}

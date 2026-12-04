@@ -1,0 +1,150 @@
+//! The declaration of the notes pack: everything the core carries it by. Data only.
+
+use crate::forms::names as form;
+use crate::note_write_floor::AUTO_NOTE_MIN_CHARS_DEFAULT;
+use crate::{EFFECT_ROWS, PACK, jobs, keys, kinds, leans_on, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes;
+use core_pack_api::decls::grant::{powers, roles};
+use core_pack_api::decls::schedule::{DAY_MS, JobDecl, Trigger, When};
+use core_pack_api::decls::setting::{AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Sync, Value, ValueType};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
+use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 2, 0);
+
+/// The text for models that says what the pack is for and what each kind of note is. The core stores and hashes it.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The word a Setting by kind holds while nobody set it: the kind's own default stands.
+pub const AS_THE_KIND_SAYS: &str = "kind";
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = declared_kinds();
+    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    // Each runs once per vault: on the home machine, and a run whose lease ran out may be taken again.
+    d.jobs = vec![
+        JobDecl::new(jobs::AGE, When::Setting(keys::AGE_EVERY)).on_the_home_machine().may_be_taken_again(),
+        JobDecl::new(jobs::TOMBSTONE_REVIEW, When::Setting(keys::TOMBSTONE_REVIEW_EVERY)).on_the_home_machine().may_be_taken_again(),
+    ];
+    d.ports_filled = vec![leans_on::BOARD_SECTION, leans_on::ARTIFACTS_KIND];
+    d.words.error_words = words::ALL.to_vec();
+    d.words.role_presets = role_presets();
+    // The Grant the pack asks for itself: its two jobs, the entries only the core calls, and the core's read power
+    // (an entry's view is narrowed by the pack's own Grant; without it a job and a filler are shown no row of Memory's).
+    d.grant_asked = GrantAsked {
+        powers: [jobs::AGE, jobs::TOMBSTONE_REVIEW, verbs::BOARD_SECTION, verbs::ARTIFACT_VERSIONS, verbs::ARTIFACT_UNITS, verbs::ARTIFACT_CARRY, verbs::ARTIFACT_FILE, verbs::ARTIFACT_PIN, powers::READ].into_iter().collect(),
+    };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// The kinds. A note is an Entity with a text document, found by its words; what hangs on a note is a row of the
+/// pack's own table keyed by the note's stored id, read by the readers of its note, and it goes with the note.
+fn declared_kinds() -> Vec<KindDecl> {
+    let mut note = KindDecl::new(kinds::NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
+    note.indexed.words = true;
+    note.erased_with = vec![kinds::SEAL, kinds::CITATION, kinds::REVIEW, kinds::PROPOSAL, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    let hangs_on_its_note = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources);
+    vec![
+        note,
+        KindDecl::new(kinds::KIND, kinds::KIND, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
+        hangs_on_its_note(kinds::SEAL),
+        hangs_on_its_note(kinds::CITATION),
+        hangs_on_its_note(kinds::REVIEW),
+        hangs_on_its_note(kinds::PROPOSAL),
+        // The Gate's own row of a recorded read: a plain table, keyed by the act.
+        KindDecl::new(kinds::READ_RECORD, kinds::READ_RECORD, Shape::Table),
+    ]
+}
+
+/// The verbs. Each acts at the call's place and shows only to the caller.
+fn declared_verbs() -> Vec<VerbDecl> {
+    let fx = [EFFECT_ROWS];
+    let work = |name: Name, input: Name, output: Name, undo: Undo| VerbDecl::write(name, input, output, classes::REVERSIBLE_WORK, undo, &fx);
+    let by = |verb: Name| Undo::ByVerb { verb };
+    // An entry only the core calls: its job's firing or the entry that hears.
+    let core_only = |name: Name, undo: Undo, class: Name| VerbDecl { callers: Callers::HoldersOfPower, ..VerbDecl::write(name, form::CORE_FRAME, form::COUNTED, class, undo, &fx) };
+    let artifact = |name: Name, operation: Name| VerbDecl::read(name, form::NOTHING, form::NOTHING).filling(leans_on::ARTIFACTS_KIND, operation);
+    vec![
+        work(verbs::CREATE, form::CREATE_ARGS, form::CREATED, by(verbs::ARCHIVE)),
+        // A seal is set once and is not taken off: a later change of the text is a fork.
+        work(verbs::SEAL, form::NOTE_NAMED, form::NOTE_STATE, Undo::OneWay),
+        work(verbs::ARCHIVE, form::NOTE_NAMED, form::NOTE_STATE, by(verbs::RESTORE)),
+        work(verbs::RESTORE, form::NOTE_NAMED, form::NOTE_STATE, by(verbs::ARCHIVE)),
+        work(verbs::CITE, form::CITE_ARGS, form::CITED, by(verbs::UNCITE)),
+        work(verbs::UNCITE, form::UNCITE_ARGS, form::NOTE_NAMED, by(verbs::CITE)),
+        VerbDecl::read(verbs::BRIEF_VIEW, form::NOTE_NAMED, form::BRIEF_VIEW),
+        // A read that is recorded: the Gate leaves one row per answered call, with the reason asked.
+        VerbDecl::read(verbs::DIARY_READ, form::DIARY_READ_ARGS, form::DIARY_READ).logged_in(kinds::READ_RECORD),
+        VerbDecl::read(verbs::DIARY_READS, form::NOTE_NAMED, form::READ_RECORDS),
+        VerbDecl::read(verbs::REVIEW_NEXT, form::REVIEW_NEXT_ARGS, form::NOTES_FOR_REVIEW),
+        // A newer review replaces the one before it.
+        work(verbs::REVIEW_RECORD, form::REVIEW_ARGS, form::NOTE_NAMED, by(verbs::REVIEW_RECORD)),
+        work(verbs::PAD_OPEN, form::PAD_OPEN_ARGS, form::PAD_STATE, by(verbs::ARCHIVE)),
+        // A line is taken back by marking it scratch.
+        work(verbs::PAD_LINE, form::PAD_LINE_ARGS, form::PAD_STATE, by(verbs::PAD_MARK)),
+        work(verbs::PAD_MARK, form::PAD_MARK_ARGS, form::PAD_STATE, by(verbs::PAD_MARK)),
+        VerbDecl::read(verbs::PAD_RECALL, form::PAD_RECALL_ARGS, form::PAD_RECALLED),
+        work(verbs::KIND_REGISTER, form::KIND_ARGS, form::KIND_NAMED, by(verbs::KIND_ARCHIVE)),
+        work(verbs::KIND_ARCHIVE, form::KIND_NAMED, form::KIND_NAMED, by(verbs::KIND_REGISTER)),
+        VerbDecl::read(verbs::KIND_LIST, form::NOTHING, form::KINDS),
+        VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::NOTES),
+        VerbDecl::read(verbs::FIND, form::FIND_ARGS, form::FOUND),
+        // The jobs' verbs. An archive by time is undone note by note with `notes.restore`; a proposal names no way back.
+        core_only(jobs::AGE, by(verbs::RESTORE), classes::REVERSIBLE_WORK),
+        core_only(jobs::TOMBSTONE_REVIEW, Undo::Unstated, classes::REVERSIBLE_WORK),
+        VerbDecl::read(verbs::BOARD_SECTION, form::NOTHING, form::NOTHING).filling(leans_on::BOARD_SECTION, leans_on::BOARD_SECTION_FILL),
+        artifact(verbs::ARTIFACT_VERSIONS, leans_on::ARTIFACTS_VERSIONS),
+        artifact(verbs::ARTIFACT_UNITS, leans_on::ARTIFACTS_UNITS),
+        artifact(verbs::ARTIFACT_CARRY, leans_on::ARTIFACTS_CARRY),
+        artifact(verbs::ARTIFACT_FILE, leans_on::ARTIFACTS_FILE),
+        artifact(verbs::ARTIFACT_PIN, leans_on::ARTIFACTS_PIN),
+    ]
+}
+
+/// The Setting keys: every number the old code held as a constant, with today's value as its default. All NORMAL.
+fn declared_keys() -> Vec<KeyDecl> {
+    let int = |name: Name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(default), CompareRule::NotComparable);
+    // CHOICE[NOTE-G1]: the three keys of a kind are Settings at the kind's row; the vault's value stands for a kind with none.
+    let by_kind = |key: KeyDecl| key.at(&[PlaceKind::Vault, PlaceKind::Row]).rows_of(&[kinds::KIND]).sync(Sync::Install);
+    let word = |name: Name| KeyDecl::new(name, Value::Text(AS_THE_KIND_SAYS.into()), Value::Text(AS_THE_KIND_SAYS.into()), CompareRule::NotComparable);
+    let cadence = |name: Name, job: Name, days: u64| {
+        let every = Trigger::Every { period_ms: days * DAY_MS, first: None }.to_value();
+        KeyDecl::new(name, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![job], waits_cleared: Vec::new() })
+    };
+    let pad = [PlaceKind::Vault, PlaceKind::Person];
+    vec![
+        by_kind(word(keys::KIND_EXTRACTION)),
+        by_kind(word(keys::KIND_LEVEL)),
+        // Days; unset: the kind's own time, and a kind with none is not archived by time.
+        by_kind(KeyDecl::new(keys::KIND_ARCHIVE_AFTER, Value::Absent, Value::Int(1), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int)),
+        KeyDecl::new(keys::AUTO_MIN_CHARS, Value::Int(AUTO_NOTE_MIN_CHARS_DEFAULT as i64), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        KeyDecl::new(keys::DIARY_READ_REVIEW, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        cadence(keys::AGE_EVERY, jobs::AGE, 7),
+        // The old review ran once a calendar month; a cadence is a period here: 30 days.
+        cadence(keys::TOMBSTONE_REVIEW_EVERY, jobs::TOMBSTONE_REVIEW, 30),
+        int(keys::TOMBSTONE_PROPOSE_AFTER, 2),
+        // No cap: a cap on a note's length stands before no loss. A holder of the key may set one.
+        KeyDecl::new(keys::NOTE_MAX_BYTES, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
+        int(keys::PAD_NEWEST_WHOLE, 8).at(&pad),
+        int(keys::PAD_FOLDED_SHOWN, 16).at(&pad),
+        int(keys::PAD_FOLD_WORDS, 6).at(&pad),
+        int(keys::PAD_RECALL_LINES, 16).at(&pad),
+    ]
+}
+
+/// A member writes and reads notes and pads; an admin also registers kinds. `notes.diary.read` and the Dreamer's
+/// two verbs are in no preset: each is given by a Grant that names it.
+fn role_presets() -> Vec<RolePreset> {
+    let member = [verbs::CREATE, verbs::SEAL, verbs::ARCHIVE, verbs::RESTORE, verbs::CITE, verbs::UNCITE, verbs::BRIEF_VIEW, verbs::DIARY_READS, verbs::PAD_OPEN, verbs::PAD_LINE, verbs::PAD_MARK, verbs::PAD_RECALL, verbs::KIND_LIST, verbs::LIST, verbs::FIND];
+    let admin = member.iter().cloned().chain([verbs::KIND_REGISTER, verbs::KIND_ARCHIVE]).collect();
+    vec![RolePreset { role: roles::MEMBER, powers: member.to_vec() }, RolePreset { role: roles::ADMIN, powers: admin }]
+}
