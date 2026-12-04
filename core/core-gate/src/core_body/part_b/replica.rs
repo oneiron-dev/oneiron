@@ -124,21 +124,29 @@ impl Gate {
         core_replica::copies::countersign_compare(point, record, &self.folded.machine, &self.keystore, &key)
     }
 
-    /// This machine states the key it receives sealed things with (card T26): the signed act `machine.receiving_key`
-    /// of its own key, through the commit door. Until it has, nothing can be sealed for it, the hand-over's image
-    /// included. The key's private half never leaves this machine's keystore; the act carries the public half.
-    pub fn state_receiving_key(&mut self, times: Times) -> Result<(), Refusal> {
+    /// This machine states its keys to the vault, each in a signed act of its own key, through the commit door: the
+    /// key it receives sealed things with (`machine.receiving_key`, card T26: until then nothing can be sealed for
+    /// it, the hand-over's image included) and the ML-DSA-87 key its receipts are signed with
+    /// (`machine.signing_key_pinned`: until then another machine judges its receipts by the classical key alone).
+    /// The private halves never leave this machine's keystore. Stated twice, the second statement is refused by
+    /// Machine's fold (neither key is replaced by a statement) and the first stands.
+    pub fn state_this_machines_keys(&mut self, times: Times) -> Result<(), Refusal> {
         let me = MachineId(self.machine);
+        let key = machine_key_here(&self.keystore, &self.folded.machine, me)?;
+        let vault = self.folded.vault.vault().ok_or_else(|| Refusal::new(crate::core_body::part_b::words::NEEDS_ROOT, "the vault has no id"))?;
         let receives = self.keystore.receiving_key()?;
         if !self.keystore.is_saved() {
             self.keystore.save()?;
         }
+        let pin = core_machine::signing_pin::signing_pin_draft(&self.keystore, &key, vault).ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "this machine's own key is not in the keystore here"))?;
+        let drafts = [core_machine::pairing::receiving_key_draft(me, receives), pin].map(crate::core_body::part_b::act);
         let read = self.read_state(times);
-        let actor = crate::judge::ProvedActor::Machine(me);
-        let draft = crate::core_body::part_b::act(core_machine::pairing::receiving_key_draft(me, receives));
-        let acts = crate::call::sign::sign_drafts(self, &read, &actor, &[draft], times)?;
-        let call = crate::CallId::of(&[b"this machine states its receiving key", &me.0.to_stored()]);
-        let mut plan = crate::open::plan_of(call, crate::open::VERB_RECEIVING_KEY_STATED, core_decls::grant::Holder::machine(me.0), crate::types::Origin::Host, crate::types::ReceiptEnd::Applied, core_rows::store::Batch::new());
+        // Signed with THIS MACHINE's own key, whatever key this machine signs people's acts with (on the machine that
+        // made the vault that is the Owner's): Machine's fold counts both statements only from the machine itself.
+        let public = self.keystore.public(&key).ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "this machine's own key is not in the keystore here"))?;
+        let acts = crate::call::sign::sign_drafts_with(self, &read, &crate::judge::ProvedActor::Machine(me), (key, public), &drafts, times)?;
+        let call = crate::CallId::of(&[b"this machine states its keys", &me.0.to_stored()]);
+        let mut plan = crate::open::plan_of(call, crate::open::VERB_MACHINE_KEYS_STATED, core_decls::grant::Holder::machine(me.0), crate::types::Origin::Host, crate::types::ReceiptEnd::Applied, core_rows::store::Batch::new());
         plan.acts = acts;
         crate::commit::commit_at(self, plan, times).map(|_| ())
     }

@@ -89,6 +89,34 @@ pub fn read_receipt_signature(view: &dyn View, id: &ReceiptId) -> Option<Receipt
     view.get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, id.0))?.read_in_form().ok()
 }
 
+/// What a reader learns of a stored receipt's signature ([`receipt_verdict`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiptJudged {
+    /// The view holds no signature for this receipt: a receipt of an arrival, or one made before receipts were signed.
+    NotSigned,
+    /// The receipt is signed, and this machine's fold holds no trusted pin of the machine its head names (the
+    /// machine has not pinned its key, or pinned two apart): nothing is proved, and nothing is shown as verified.
+    NoTrustedPin,
+    /// Judged against the trusted pins: `Dual` for a new receipt, `Refused` for a head, a signer or a signature
+    /// that is not that machine's.
+    By(SignatureVerdict),
+}
+
+/// THE READER'S JUDGEMENT of a stored receipt (the owner's ruling ENC-SWITCH-SIGNATURES): the verdict of its
+/// signature row against the TRUSTED pins of the machine its head names, as this machine's fold holds them: the
+/// pins of the first act when that machine signs with the vault's root key, else the key the machine pinned itself
+/// (`machine.signing_key_pinned`). It never trusts a key the signature row itself names, and with no trusted pin
+/// it says so instead of a verdict. It reads and can NOT change a receipt.
+pub fn receipt_verdict(view: &dyn View, folded: &core_gate_read::folded::Folded, receipt: &Receipt) -> ReceiptJudged {
+    let Some(signed) = read_receipt_signature(view, &receipt.id) else { return ReceiptJudged::NotSigned };
+    let machine = core_machine::MachineId(receipt.machine);
+    let of_the_root = folded.machine.record(&machine).and_then(|record| folded.vault.pins_of(&record.key));
+    match of_the_root.or_else(|| folded.machine.signing_keys_of(&machine)) {
+        Some(trusted) => ReceiptJudged::By(verify_receipt(receipt, &signed, &trusted)),
+        None => ReceiptJudged::NoTrustedPin,
+    }
+}
+
 /// Judges a receipt's signature against the signer's PINNED keys: `Dual` for a new receipt, `LegacyClassicalOnly`
 /// for an Ed25519-only one, `Refused` for another receipt, another signer, a changed head or a bad signature.
 /// Refused too when the pins are not of the machine the head names, and for a dual record that does not meet the

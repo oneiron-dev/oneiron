@@ -66,7 +66,7 @@ pub(crate) use check::check_batch;
 pub(crate) use check::{Within, check_side_rows_over};
 pub(crate) use hook::hook_rows;
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
-pub use receipt::{KIND_RECEIPT_SIGNATURE, ReceiptSignature, TABLE_RECEIPT_SIGNATURE, read_receipt_signature, sign_receipt, verify_receipt};
+pub use receipt::{KIND_RECEIPT_SIGNATURE, ReceiptJudged, ReceiptSignature, TABLE_RECEIPT_SIGNATURE, read_receipt_signature, receipt_verdict, sign_receipt, verify_receipt};
 
 use crate::fold::{FoldOutcome, FoldStep};
 use crate::life::{ActMove, ActState, GATE_LIFE};
@@ -394,7 +394,10 @@ fn land_with_outcomes(
         ops.extend(rows.into_iter().map(|(key, row)| Op::Put { key, row }));
         // The owner's ruling ENC-SWITCH-SIGNATURES: the machine signs the receipt's head with its own key, Ed25519 +
         // ML-DSA-87 (a receipt names the machine; `receipt::sign_receipt` signs only with that machine's key).
-        let machine_key = crate::open::read_machine_key(&before).map(|key| core_secret::KeyHandle(key.id())).filter(|key| gate.keystore.holds(key));
+        // The key is the one this machine made before its first commit, and on a machine that joined later (it has
+        // no such row: it made its key when it answered its pairing) the key Machine's record names for it.
+        let of_the_record = || gate.folded.machine.record(&core_machine::MachineId(gate.machine)).map(|record| record.key);
+        let machine_key = crate::open::read_machine_key(&before).or_else(of_the_record).map(|key| core_secret::KeyHandle(key.id())).filter(|key| gate.keystore.holds(key));
         if let Some((key, row)) = machine_key.and_then(|key| receipt::signature_row(&receipt, &gate.keystore, &key, &stamp)) {
             ops.push(Op::Put { key, row });
         }

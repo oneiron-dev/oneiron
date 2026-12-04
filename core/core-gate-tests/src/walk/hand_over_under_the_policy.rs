@@ -55,7 +55,7 @@ fn the_owners_hand_over_seals_under_the_policy_parks_while_it_must_wait_and_name
     // B stated no receiving key yet: nothing is sealed for it, and the home is not frozen.
     let args = compared(&a, &b.gate, m, 4_200);
     assert_eq!(word(hand_over(&mut a, "hand over, no key stated", &args, 4_210)), core_machine::words::NO_RECEIVING_KEY);
-    b.gate.state_receiving_key(at(4_300)).unwrap_or_else(|r| panic!("B states its receiving key: {r}"));
+    b.gate.state_this_machines_keys(at(4_300)).unwrap_or_else(|r| panic!("B states its keys: {r}"));
     in_step(&mut a, &mut b.gate, 4_400);
     let active = |a: &Gate, algorithm| a.folded.machine.active_key_record(&Recipient::machine(m), &PURPOSE_RECEIVES_SEALED, algorithm).expect("B's active record").id;
     let records = vec![active(&a, X25519).0, active(&a, ML_KEM).0];
