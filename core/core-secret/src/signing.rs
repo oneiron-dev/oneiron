@@ -162,6 +162,13 @@ impl fmt::Debug for SignerKeys {
 }
 
 impl SignerKeys {
+    /// Whether every post-quantum key it holds reads as a key of its suite, as the leaf reads one: checked before a pin
+    /// stands, since a rule cannot repair a pin. An absent key reads.
+    pub fn well_formed(&self) -> bool {
+        let reads = |dual: DualSuite, key: &Option<Vec<u8>>| key.as_ref().is_none_or(|key| leaf_crypto::VerifyingKey::from_bytes(dual.post_quantum_suite(), key).is_ok());
+        reads(DualSuite::Ed25519SlhDsa, &self.hash_based) && reads(DualSuite::Ed25519MlDsa87, &self.lattice)
+    }
+
     /// Only the classical key: a signer pinned before format 2. Every format-2 signature of it is refused.
     pub fn classical_only(classical: PublicKey) -> Self {
         Self { classical, hash_based: None, lattice: None }

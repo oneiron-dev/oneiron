@@ -56,3 +56,21 @@ fn a_legacy_vaults_pins_count_in_live_append_and_in_an_archives_order() {
         assert_eq!(fold(&all, None).1.iter().all(|(_, r)| r.is_ok()), counts, "and as the fold does");
     }
 }
+
+/// The door (outside reading of run 2, MED lib.rs:241): a first act whose dual signature its hash-based pin proves, but
+/// whose lattice pin is no ML-DSA-87 key, is refused by every frame and by an archive's count: a rule cannot repair a
+/// pin, so none stands that this build cannot read.
+#[test]
+fn a_first_act_that_pins_a_malformed_lattice_key_is_refused() {
+    use crate::part::{FirstAct, PinnedFirstAct, PostQuantumPins};
+    let mut ks = Keystore::in_memory();
+    let (k, kp) = key(&mut ks);
+    let mut pins = PostQuantumPins::of(&ks.signer_keys(&k).unwrap()).unwrap();
+    pins.lattice.truncate(100);
+    let mut body = start::first_act_body(kp, [9; 32], RootedBy::OwnerKey, Moment(1));
+    body.payload = postcard::to_allocvec(&PinnedFirstAct { first: FirstAct { nonce: [9; 32], rooted_by: RootedBy::OwnerKey }, pins }).unwrap();
+    let act = SignedAct::sign_for_use(body, &ks, &k, SignatureUse::Root).unwrap();
+    assert_eq!(log::append(&Machine::new().view(), &act).unwrap_err().word, words::BAD_SIGNATURE);
+    assert_eq!(fold_frame(&mut VaultPart::made(), &act).unwrap_err().word, words::BAD_SIGNATURE);
+    assert!(!count_in_order(&[act]));
+}

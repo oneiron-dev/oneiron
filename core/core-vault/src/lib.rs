@@ -82,7 +82,7 @@ pub fn signer_pinned(keystore: &Keystore, key: &KeyHandle, vault: VaultId) -> Op
 /// a key other than the act's own first act ([`part::SignerPinned`], [`part::PinnedRootHandedOn`]).
 pub(crate) fn pins_proved(vault: VaultId, classical: PublicKey, pinned: &part::SignerPinned) -> bool {
     let keys = pinned.pins.with(classical);
-    core_secret::verify_verdict(&keys, PURPOSE_SIGNER_PINNED, &signer_pinned_message(vault, &keys), &pinned.proof).meets(core_secret::rule_of(SignatureUse::Root))
+    keys.well_formed() && core_secret::verify_verdict(&keys, PURPOSE_SIGNER_PINNED, &signer_pinned_message(vault, &keys), &pinned.proof).meets(core_secret::rule_of(SignatureUse::Root))
 }
 
 /// What is signed in a signed act.
@@ -264,7 +264,7 @@ impl SignedAct {
     /// the act's fingerprint, so the pins are the vault's from its first act on. `None` for any other act.
     pub fn own_pins(&self) -> Option<SignerKeys> {
         let first = self.body.vault.is_none() && self.body.kind == part::KIND_FIRST_ACT;
-        first.then(|| self.read::<part::PinnedFirstAct>()).flatten().map(|pinned| pinned.pins.with(self.body.signer))
+        first.then(|| self.read::<part::PinnedFirstAct>()).flatten().map(|pinned| pinned.pins.with(self.body.signer)).filter(SignerKeys::well_formed)
     }
 
     /// The post-quantum keys this act proves, with the key they are of: a first act's own pins, a
