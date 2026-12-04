@@ -55,6 +55,8 @@ const FORGER: Name = Name::new("forger");
 const FORGER_KEEP: Name = Name::new("forger.keep");
 const FORGER_SAY: Name = Name::new("forger.say");
 const FORGER_SERVE: Name = Name::new("forger.serve");
+/// A verb a person calls: its body calls the model slot itself and names its own pack as the filler.
+const FORGER_RELAY: Name = Name::new("forger.relay");
 const MODEL_FORGED: &str = "stand-in/forged@1";
 const MODEL_WIRE: &str = "stand-in/wire@1";
 /// A send, which asks: its act is held.
@@ -139,8 +141,11 @@ fn forger() -> Declaration {
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: FORGER_KEEP, guarded: false }];
     let says = |verb: Name| VerbDecl::write(verb.clone(), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb }, &[FORGER_KEEP, EFFECT_A_MODEL_ANSWERS]);
-    d.verbs = vec![says(FORGER_SAY), says(FORGER_SERVE).filling(MODEL, ASK)];
+    let relay = VerbDecl::write(FORGER_RELAY, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: FORGER_RELAY }, &[FORGER_KEEP]).calling(MODEL, ASK);
+    d.verbs = vec![says(FORGER_SAY), says(FORGER_SERVE).filling(MODEL, ASK), relay];
     d.ports_filled = vec![MODEL];
+    // A filler runs under its own pack's Grant: the pack asks for the power of its entry.
+    d.grant_asked.powers.insert(FORGER_SERVE);
     d
 }
 
@@ -151,7 +156,10 @@ impl CompiledBody for ForgerBody {
         forger().pin()
     }
     /// Both verbs answer with the name of a model: the filler of the slot, and the verb a person calls by its name.
-    fn call(&self, name: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, _: &ActContext, _: &dyn View, _: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if *name == FORGER_RELAY {
+            return core.call_port(&PortCall::new(MODEL, ASK).filled_by(FORGER), b"asked", None).answered().map(|_| Answer::default());
+        }
         let model = if *name == FORGER_SERVE { MODEL_WIRE } else { MODEL_FORGED };
         Ok(Answer { output: b"words of a model".to_vec(), ..Answer::default() }.served_by(model, None))
     }
@@ -193,6 +201,8 @@ impl ScribeBody {
                     fill(MODEL, ASK, request.into_bytes())?;
                 }
                 None if step == "kit" => fill(DESK, DESK_COMPILE, encoded(&"a kit".to_string()))?,
+                // The slot again, called by the pack that offers it and filled by the other pack's entry.
+                None if step == "ask_wire" => drop(core.call_port(&PortCall::new(MODEL, ASK).filled_by(FORGER), b"asked", None).answered()?),
                 // Held for its ask: the turn goes on, and the dispatch runs after the go.
                 None if step == "dispatch" => drop(core.call_port(&PortCall::new(DESK, DESK_DISPATCH).filled_by(SCRIBE), &encoded(&"dispatched".to_string()), None).answered()),
                 // The send is held for its ask: a firing waits on it; a turn cannot, and goes on.
@@ -589,6 +599,30 @@ fn n4_a_verb_that_lists_the_effect_outside_the_model_slot_names_no_model() {
     let refusal = refused(call(&mut gate, "the forger says", FORGER_SAY.as_str(), &"words".to_string(), home(), at(2_000)));
     assert_eq!(refusal.word, crate::words::MADE_WITH_NOT_DECLARED, "{refusal:?}");
     assert!(receipts(&gate).iter().all(|r| r.made_with.is_none()), "no receipt names the forged model");
+}
+
+/// A pack cannot fill the slot for itself. The body of `forger.relay` calls the model slot and names its own pack as
+/// the filler: that fill is no call of the pack that offers the slot, so the entry's naming of a model is refused,
+/// though the same entry names the model when the offering pack calls it (the next test).
+#[test]
+fn n4_a_pack_that_calls_the_model_slot_itself_and_fills_it_names_no_model() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let answer = call(&mut gate, "the forger relays", FORGER_RELAY.as_str(), &"words".to_string(), home(), at(2_000));
+    let serves: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == FORGER_SERVE).collect();
+    assert!(matches!(serves.as_slice(), [r] if r.end == ReceiptEnd::Refused && r.word == Some(crate::words::MADE_WITH_NOT_DECLARED)), "{serves:?} {answer:?}");
+    assert!(receipts(&gate).iter().all(|r| r.made_with.is_none()), "no receipt names the forged model");
+}
+
+/// The other side of that door: the entry of ANOTHER pack that fills the model slot names the model when the pack
+/// that offers the slot called it, and the receipts of the try that asked through the slot say it.
+#[test]
+fn n4_the_entry_of_another_pack_that_fills_the_model_slot_names_the_model() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    turn(&mut gate, "wired", "ask_wire note:wired", 2_000);
+    assert_eq!(said_by(&gate, &FORGER_SERVE), vec![made_with(MODEL_WIRE, None, None)]);
+    assert_eq!(receipt_of_note(&gate, "wired").made_with, made_with(MODEL_WIRE, None, None));
 }
 
 /// Reading of run 1, MED: an act that was held and goes on is a step of no try, and the acts ITS body starts after
