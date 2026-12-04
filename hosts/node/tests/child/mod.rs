@@ -13,6 +13,8 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod landlock;
+
 const BUDGET_SETTING: Name = Name::new("test.child_step_budget");
 
 fn pinned(program: &str, args: &[&str]) -> PinnedBuild {

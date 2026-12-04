@@ -20,7 +20,7 @@
 //! that left the child's process group is not killed with it (on Linux the host kills the whole group; elsewhere
 //! only the child). A descriptor that the host's own process was handed open by
 //! whatever started it is not closed. A start resolves the build through `/proc/self/fd`: on a machine without it,
-//! every start is refused.
+//! every start is refused. The Landlock fence of Linux ([`Fence::landlock`]) confines a child: it holds a guest.
 
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -29,7 +29,7 @@ use core_pack_api::ContentHash;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
@@ -55,15 +55,11 @@ pub const CHILD_REVOKED: Name = Name::new("host.child_revoked");
 
 /// The name of the process fence ([`Fence::process`]).
 pub const PROCESS_FENCE: Name = Name::new("host.fence.process");
+/// The name of the Landlock fence of Linux ([`Fence::landlock`]).
+pub const LANDLOCK_FENCE: Name = Name::new("host.fence.linux_landlock");
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod linux;
-#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-use linux::kill_group;
-
-/// Elsewhere the host kills the process it started, not a process that one started in turn.
-#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-fn kill_group(_: u32) {}
 
 /// One build this host may start: the program's path on this machine, pinned by the plain hash of its bytes (an
 /// organ's `OrganBuild::hash`), and the host's own arguments for it. Declared when the supervisor is made; a call
@@ -80,9 +76,9 @@ pub struct PinnedBuild {
 #[derive(Clone, Debug)]
 pub struct Fence {
     name: Name,
-    /// Whether it keeps a child from what the host's user may reach (files, network, other processes): only such a
-    /// fence may hold a guest.
-    confines: bool,
+    /// The folders a child may read and run programs from, for a fence that confines it; `None` for one that does
+    /// not. Only a fence that confines a child may hold a guest.
+    readable: Option<Vec<PathBuf>>,
 }
 
 impl Fence {
@@ -90,15 +86,69 @@ impl Fence {
     /// folder `/`, standard error to nowhere, and none of the host's handles. It confines nothing (the module's
     /// doc says what it does not do), so it holds an organ and never a guest.
     pub fn process() -> Fence {
-        Fence { name: PROCESS_FENCE, confines: false }
+        Fence { name: PROCESS_FENCE, readable: None }
     }
+
+    /// The Landlock fence of Linux, when it is proved on this machine: the process fence, and the child reads and
+    /// runs only what lies beneath `readable` and its own program, writes no file, reaches no network, makes no Unix
+    /// socket, signals no process and reaches no abstract socket outside its own domain, leaves not its process
+    /// group, and gains no privilege (`child/linux.rs` says what it does not stop). Proved by starting `probe` (a build of the host's that waits on its input) behind it:
+    /// every step of the fence must succeed, and the probe must run in a network namespace of its own with no new
+    /// privileges. `None` where any of it fails: Landlock older than version 6 or absent, no user namespace, another
+    /// system or processor.
+    pub fn landlock(probe: &PinnedBuild, readable: Vec<PathBuf>) -> Option<Fence> {
+        let fence = Fence { name: LANDLOCK_FENCE, readable: Some(readable) };
+        let supervisor = Supervisor::new(vec![probe.clone()], vec![fence.clone()]);
+        let budget = ChildBudget { step: Duration::from_secs(5), answer_bytes: 0, frame_bytes: 1, setting: LANDLOCK_FENCE };
+        let grant = Id::of(core_base::fingerprint::Purpose::new("host.fence_proof"), &[]);
+        let spec = ChildSpec { policy: ChildPolicy::Guest, build: probe.hash, fence: LANDLOCK_FENCE, grant, budget };
+        let lease = supervisor.start(&spec).ok()?;
+        let read = |pid: &str, what: &str| std::fs::read_link(format!("/proc/{pid}/ns/{what}")).ok();
+        let pid = lease.process_id().to_string();
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let no_new_privileges = status.lines().any(|line| line.split_whitespace().eq(["NoNewPrivs:", "1"]));
+        let own_network = read(&pid, "net").is_some_and(|net| Some(net) != read("self", "net"));
+        (no_new_privileges && own_network).then_some(fence)
+    }
+
     pub fn name(&self) -> &Name {
         &self.name
     }
+
+    /// Whether it keeps a child from what the host's user may reach: only such a fence holds a guest.
     pub fn confines(&self) -> bool {
-        self.confines
+        self.readable.is_some()
+    }
+
+    /// Puts this fence's steps into `command`, for `program`; gives what must stay open until the child started.
+    fn confine(&self, command: &mut Command, program: &File) -> std::io::Result<Option<OwnedFd>> {
+        self.readable.as_ref().map(|readable| confine(command, readable, program)).transpose()
     }
 }
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn confine(command: &mut Command, readable: &[PathBuf], program: &File) -> std::io::Result<OwnedFd> {
+    let ruleset = linux::ruleset(readable, program)?;
+    let raw = ruleset.as_raw_fd();
+    #[allow(unsafe_code)] // the step runs in the child between its fork and its exec
+    // SAFETY: `linux::enter` makes system calls only: it allocates nothing and takes no lock.
+    unsafe {
+        command.pre_exec(move || linux::enter(raw));
+    }
+    Ok(ruleset)
+}
+
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+fn confine(_: &mut Command, _: &[PathBuf], _: &File) -> std::io::Result<OwnedFd> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+use linux::kill_group;
+
+/// Elsewhere the host kills the process it started, not a process that one started in turn.
+#[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+fn kill_group(_: u32) {}
 
 /// Which of the two policies a child runs under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,7 +240,7 @@ impl Supervisor {
     /// Starts the child `spec` names. Refused, with nothing started: a fence not proved here, a guest behind a fence
     /// that does not confine it, a build not declared, a program whose bytes are not its pin's.
     pub fn start(&self, spec: &ChildSpec) -> Result<ChildLease, Refusal> {
-        self.fences.get(&spec.fence).filter(|f| f.confines || spec.policy == ChildPolicy::Organ).ok_or_else(|| {
+        let fence = self.fences.get(&spec.fence).filter(|f| f.confines() || spec.policy == ChildPolicy::Organ).ok_or_else(|| {
             Refusal::new(FENCE_NOT_PROVED, format!("the fence {} is not proved on this machine for a {:?}", spec.fence, spec.policy))
         })?;
         let build = self.builds.get(&spec.build).ok_or_else(|| Refusal::new(CHILD_BUILD_NOT_DECLARED, format!("this host declared no build {}", spec.build.short())))?;
@@ -209,8 +259,9 @@ impl Supervisor {
         if let Some(name) = build.program.file_name() {
             command.arg0(name);
         }
+        let ruleset = fence.confine(&mut command, &program).map_err(not_started)?;
         let mut child = command.spawn().map_err(not_started)?;
-        drop(program);
+        drop((program, ruleset));
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         let running = Arc::new(Running { child: Mutex::new(child), grant: spec.grant, revoked: AtomicBool::new(false), reaped: AtomicBool::new(false) });
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
