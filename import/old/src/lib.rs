@@ -22,6 +22,7 @@ mod identity;
 #[allow(dead_code)]
 mod legacy;
 mod refusal;
+mod signed_log;
 
 /// The length of an old digest (`DIGEST_LEN` of crates/oneiron-fingerprint/src/lib.rs).
 const DIGEST_LEN: usize = 32;
@@ -40,6 +41,7 @@ pub use grant_body::{
 };
 pub use identity::{OldVaultId, check_identity};
 pub use refusal::ImportRefusal;
+pub use signed_log::{OLD_LOG_KINDS, decode_old_log_entry, old_log_entry_hash};
 
 #[cfg(test)]
 mod archive_tests;
@@ -47,5 +49,7 @@ mod archive_tests;
 mod claim_body_tests;
 #[cfg(test)]
 mod grant_body_tests;
+#[cfg(test)]
+mod signed_log_tests;
 #[cfg(test)]
 mod legacy_tests;

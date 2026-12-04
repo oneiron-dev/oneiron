@@ -390,7 +390,7 @@ fn an_intent_inside_an_old_archive_stays_bytes_and_nothing_here_can_act_on_it() 
     assert_eq!(written["records/entity/owner_work_request.jsonl"], fixture.records.last().unwrap().2);
     assert_eq!(written.len(), fixture.members().len(), "the read wrote the members and nothing else");
     // Nothing here can act: the crate names no crate of the core, a pack, a host or a proof, and no outside crate
-    // but the seven it reads and writes bytes with.
+    // but the eight it reads, checks and writes bytes with.
     let manifest = include_str!("../Cargo.toml");
     let dependencies = manifest.split("[dependencies]").nth(1).unwrap().split("\n[").next().unwrap();
     let named: Vec<&str> = dependencies
@@ -398,5 +398,22 @@ fn an_intent_inside_an_old_archive_stays_bytes_and_nothing_here_can_act_on_it() 
         .filter(|line| !line.trim_start().starts_with('#') && line.contains('='))
         .map(|line| line.split('=').next().unwrap().trim())
         .collect();
-    assert_eq!(named, ["blake3", "rmpv", "sha2", "serde", "serde_json", "thiserror", "zip"]);
+    assert_eq!(named, ["blake3", "ed25519-dalek", "rmpv", "sha2", "serde", "serde_json", "thiserror", "zip"]);
+}
+
+#[test]
+fn the_identity_check_refuses_another_vault_and_never_passes_on_the_manifests_word() {
+    use crate::{OldVaultId, check_identity};
+    let at = place(&zip_of(&Fixture::standard().members()));
+    let read = read_archive_into_new_folder(&at.source, &at.destination).unwrap();
+    let other = OldVaultId([0x11; 32]);
+    assert_eq!(
+        check_identity(&read, &other),
+        Err(ImportRefusal::IdentityDisagrees { claimed: VAULT.to_owned(), expected: other.to_hex() })
+    );
+    assert!(matches!(check_identity(&read, &OldVaultId::from_hex(VAULT).unwrap()), Err(ImportRefusal::NotCheckedYet(_))));
+    let unnamed = crate::VerifiedArchive { source_vault: None, ..read.clone() };
+    assert!(matches!(check_identity(&unnamed, &other), Err(ImportRefusal::IdentityUnreadable(_))));
+    let upper = crate::VerifiedArchive { source_vault: Some(VAULT.to_uppercase()), ..read };
+    assert!(matches!(check_identity(&upper, &other), Err(ImportRefusal::IdentityUnreadable(_))));
 }

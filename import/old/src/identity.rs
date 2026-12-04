@@ -33,12 +33,21 @@ impl OldVaultId {
     }
 }
 
-/// Holds that `archive` names the vault `expected` as its source.
+/// Holds that `archive` is the vault `expected`.
 ///
-/// What it proves today: the manifest the archive's members were checked against names `expected`. What it can
-/// NOT prove yet: that the archive's signed log has that genesis (the old log's reader, piece 5 of brief 25, derives
-/// the id from the genesis entry and this check then compares both).
+/// Two facts make it: the manifest the archive's members were checked against names `expected`, and the archive's
+/// signed genesis hashes to it. The first is checked here: a manifest that names no vault, or another one, is
+/// refused. The second needs the genesis entry's payload checked (the old signed log's reader holds every kind's
+/// payload as not checked yet), so an archive whose manifest agrees is still refused by that name: this check never
+/// passes on the manifest's word alone.
 pub fn check_identity(archive: &VerifiedArchive, expected: &OldVaultId) -> Result<(), ImportRefusal> {
-    let _ = (archive, expected);
-    Err(ImportRefusal::NotCheckedYet("the identity check".to_owned()))
+    let claimed = archive
+        .source_vault
+        .as_deref()
+        .ok_or_else(|| ImportRefusal::IdentityUnreadable("the manifest names no source vault".to_owned()))?;
+    let claimed = OldVaultId::from_hex(claimed)?;
+    if claimed != *expected {
+        return Err(ImportRefusal::IdentityDisagrees { claimed: claimed.to_hex(), expected: expected.to_hex() });
+    }
+    Err(ImportRefusal::NotCheckedYet("the vault id derived from the archive's signed genesis".to_owned()))
 }
