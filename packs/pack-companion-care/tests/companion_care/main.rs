@@ -14,6 +14,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, HolderKind, pack_holder, powers};
 use core_pack_api::decls::people::PersonId;
 use core_pack_api::decls::setting::Value;
+use core_memory::shapes::TABLE_DOCUMENT;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Source, Stake, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::RowKey;
@@ -154,10 +155,12 @@ fn the_owner_sets_his_own_profile_on_once_after_the_install_and_it_is_on_for_him
     assert_eq!(person_reads(&mut vault, &member, &keys::ON).value, Value::Bool(false), "and still off for a member");
 }
 
-/// The sentence 6.5, the pack's own part: after values are set (the person's own switch, the Owner's cadence and a
-/// size), a close and a reopen, a tick owes nothing of this pack, and every key reads as before.
+/// The sentence 6.5, its first two clauses: after values are set (the person's own switch, the Owner's cadence and a
+/// size) and a profile is written as the writer owes it (the writer is the Owner, not the Dreamer:
+/// CORE-WRITES-PACK-ROWS), a close and a reopen, a tick owes nothing of this pack, every key reads as before, and the
+/// profile's row and its document read equal to what they were. The replay clause waits for the Dreamer.
 #[test]
-fn after_a_close_and_a_reopen_a_tick_owes_nothing_of_this_pack_and_every_key_reads_as_before() {
+fn after_a_close_and_a_reopen_a_tick_owes_nothing_of_this_pack_and_every_key_and_the_profile_read_as_before() {
     let mut vault = vault();
     let (first, second) = two_members_who_may_set(&mut vault);
     let on = vault.set_signed_at(Some(first.key), keys::ON, SettingPlace::Person(first.person.0), Value::Bool(true));
@@ -168,6 +171,11 @@ fn after_a_close_and_a_reopen_a_tick_owes_nothing_of_this_pack_and_every_key_rea
     }
     let before: Vec<ValueInForce> = defaults().map(|(key, _)| owner_reads(&mut vault, &key)).into();
     assert_eq!((before[1].value.clone(), before[5].value.clone()), (Value::Int(2 * DAY_MS), Value::Int(800)), "the Owner's values are in force");
+    let claim = owner_states_claim(&mut vault, first.person, (b"claim/7", "avocet-claim"), home());
+    let (profile, entity) = owner_writes_profile(&mut vault, b"read-as-before", "avocet", vec![claim]);
+    let row_before = read_entity(&mut vault, &profile);
+    let document_before: Option<String> = vault.owner(READ_DOCUMENT, &entity, home());
+    assert_eq!(document_before.as_deref(), Some("avocet-narrative reading"), "the profile is written before the close");
 
     vault.reopen();
     let ticks = vault.tick_reports(4);
@@ -177,6 +185,9 @@ fn after_a_close_and_a_reopen_a_tick_owes_nothing_of_this_pack_and_every_key_rea
     assert_eq!(after.iter().map(|r| (&r.value, r.mark)).collect::<Vec<_>>(), before.iter().map(|r| (&r.value, r.mark)).collect::<Vec<_>>(), "every key reads as before");
     assert_eq!(person_reads(&mut vault, &first, &keys::ON).value, Value::Bool(true), "the person's own switch holds");
     assert_eq!(person_reads(&mut vault, &second, &keys::ON).value, Value::Bool(false), "and is theirs alone");
+    assert_eq!(read_entity(&mut vault, &profile), row_before, "the profile's row reads as before");
+    let document_after: Option<String> = vault.owner(READ_DOCUMENT, &entity, home());
+    assert_eq!(document_after, document_before, "and its document");
 }
 
 /// The sentence 6.7: the pack declares no verb, no port and no outside request, so it reaches none of the four
@@ -274,6 +285,18 @@ fn member_sees(vault: &mut Vault, member: &LetIn, key: &RowKey) -> Option<SeenRo
     decode(&done(vault.call_signed(&member.key, READ_ROW, key, home()), &READ_ROW).0)
 }
 
+/// Where the three readings written with `words` sit before an erase (the guide's part 6: assert first where the
+/// bytes sit, so that the scan after it is not blind): the two short readings in the profile's entity row, the long
+/// one in its document's row.
+fn assert_words_sit(vault: &mut Vault, words: &str) {
+    for (reading, table) in [("compact", TABLE_ENTITY), ("text", TABLE_ENTITY), ("narrative", TABLE_DOCUMENT)] {
+        let word = format!("{words}-{reading}");
+        let tables = vault.tables_holding(word.as_bytes());
+        vault.reopen();
+        assert!(!tables.is_empty() && tables.iter().all(|t| t.starts_with(&format!("{table} "))), "{word} sits in {table} alone before the erase: {tables:?}");
+    }
+}
+
 /// No table holds any of the three readings written with `words`: the scan of every stored row (the guide's part 6).
 fn assert_no_word_of(vault: &mut Vault, words: &str) {
     for reading in ["compact", "text", "narrative"] {
@@ -317,10 +340,7 @@ fn prototype_of_a_profile_put_and_its_reading_written_in_the_cores_two_memory_ve
     let document: Option<String> = vault.owner(READ_DOCUMENT, &entity, home());
     assert_eq!(document.as_deref(), Some("kestrel-narrative reading"), "the long reading is its document");
 
-    for word in [&b"kestrel-compact"[..], b"kestrel-narrative"] {
-        assert!(!vault.tables_holding(word).is_empty(), "the words are stored before the erase");
-        vault.reopen();
-    }
+    assert_words_sit(&mut vault, "kestrel");
     vault.erase(&profile, home());
     assert_no_word_of(&mut vault, "kestrel");
 }
@@ -337,6 +357,7 @@ fn an_erase_of_a_claim_a_profile_was_written_from_leaves_the_profile_read_by_no_
     let claim = owner_states_claim(&mut vault, about.person, (b"claim/2", "plover-claim"), home());
     let (profile, entity) = owner_writes_profile(&mut vault, b"seal", "plover", vec![claim.clone()]);
     assert!(owner_sees(&mut vault, &profile).is_some() && member_sees(&mut vault, &reader, &profile).is_some(), "both read it before the erase");
+    assert_words_sit(&mut vault, "plover");
 
     vault.erase(&claim, home());
     assert!(owner_sees(&mut vault, &profile).is_none(), "the Owner reads no profile");
@@ -346,47 +367,52 @@ fn an_erase_of_a_claim_a_profile_was_written_from_leaves_the_profile_read_by_no_
     assert_no_word_of(&mut vault, "plover");
 }
 
-/// The sentence 6, its person half, for a profile written as the writer owes it (the writer is the Owner, not the
-/// Dreamer: CORE-WRITES-PACK-ROWS): the profile names the PERSON's row beside the claim in `written_from` and stands
-/// where that row is shown (the vault's place); the Owner's erase of that person takes the profile (no row at its
-/// key, no word of it in any table), and another person's profile stands. A profile that names the person in its
-/// `person` field alone, and no source, outlives the erase: the rule is the writer's.
+/// The sentence 6, its person half, split into the cases that tell the claims about the person from the person's row
+/// (Memory's entity under the person's id; the writer is the Owner, not the Dreamer: CORE-WRITES-PACK-ROWS). Four
+/// profiles of one person each cite ONE kind of source: only a claim about the person, or only the person's row, each
+/// at the vault's place and at a content place (`home`). A fifth names the person in its `person` field alone; a
+/// sixth is another person's, citing a claim about them. Before the erase every reading sits in a stored row, and the
+/// profile citing only the person's row at `home` is read by no one, at its place or at the vault's. The Owner erases
+/// the person: the four citing profiles go (no row at their keys, no word of them in any table), whichever source
+/// and place; the fifth and the sixth stand. So citing the claims about the person is enough, at any place; citing
+/// the person's row adds nothing to the erase and, away from the vault's place, hides the profile from every reader.
 #[test]
-fn an_erase_of_the_person_named_in_a_profiles_written_from_takes_the_profile_and_leaves_no_word_of_it() {
+fn an_erase_of_the_person_takes_every_profile_citing_a_claim_about_them_at_any_place_and_leaves_the_rest() {
     let mut vault = vault();
     let (about, other) = (vault.let_in("a person", None), vault.let_in("another person", None));
-    let at = log_place();
-    let claim = owner_states_claim(&mut vault, about.person, (b"claim/3", "heron-claim"), at);
-    let (profile, _) = owner_writes_profile_at(&mut vault, at, b"of-the-person", "heron", vec![person_row(about.person), claim]);
-    let other_claim = owner_states_claim(&mut vault, other.person, (b"claim/4", "ibis-claim"), at);
-    let (kept, _) = owner_writes_profile_at(&mut vault, at, b"of-another", "ibis", vec![person_row(other.person), other_claim]);
+    let at_the_vault = log_place();
+    let sees = |vault: &mut Vault, key: &RowKey, place: Place| -> bool { vault.owner::<_, Option<SeenRow>>(READ_ROW, key, place).is_some() };
+    let mut citing: Vec<(RowKey, &str)> = Vec::new();
+    for (place, words) in [(at_the_vault, "heron"), (home(), "curlew")] {
+        let claim = owner_states_claim(&mut vault, about.person, (format!("claim/{words}").as_bytes(), &format!("{words}-claim")), place);
+        let (profile, _) = owner_writes_profile_at(&mut vault, place, format!("claims-only/{words}").as_bytes(), words, vec![claim]);
+        assert!(sees(&mut vault, &profile, place), "{words}: a profile citing a claim about the person is read at its place");
+        citing.push((profile, words));
+    }
+    for (place, words) in [(at_the_vault, "dunlin"), (home(), "stilt")] {
+        let (profile, _) = owner_writes_profile_at(&mut vault, place, format!("row-only/{words}").as_bytes(), words, vec![person_row(about.person)]);
+        let shown = (sees(&mut vault, &profile, place), sees(&mut vault, &profile, at_the_vault));
+        assert_eq!(shown, if place == at_the_vault { (true, true) } else { (false, false) }, "{words}: the person's row alone is shown where that row is shown, and away from it to no one");
+        citing.push((profile, words));
+    }
+    let other_claim = owner_states_claim(&mut vault, other.person, (b"claim/ibis", "ibis-claim"), home());
+    let (kept, _) = owner_writes_profile(&mut vault, b"of-another", "ibis", vec![other_claim]);
     let named_in_a_field = PutEntityInput { written_from: Vec::new(), ..put(b"named-in-a-field", [(fields::PERSON.to_string(), about.person.0.to_string()), (fields::COMPACT.into(), "egret-compact".into())].into()) };
-    let unsourced: RowKey = owner_memory_at(&mut vault, at, PUT_ENTITY, &named_in_a_field);
-    let sees = |vault: &mut Vault, key: &RowKey| -> bool { vault.owner::<_, Option<SeenRow>>(READ_ROW, key, at).is_some() };
-    assert_eq!((sees(&mut vault, &profile), sees(&mut vault, &kept), sees(&mut vault, &unsourced)), (true, true, true), "the three profiles read before the erase");
+    let unsourced: RowKey = owner_memory_at(&mut vault, at_the_vault, PUT_ENTITY, &named_in_a_field);
+    assert!(sees(&mut vault, &kept, home()) && sees(&mut vault, &unsourced, at_the_vault), "the two others read before the erase");
+    for (_, words) in &citing {
+        assert_words_sit(&mut vault, words);
+    }
 
-    vault.erase(&person_row(about.person), at);
-    assert!(!sees(&mut vault, &profile), "the person's profile reads as nothing");
-    let left: Vec<RowKey> = vault.stored_rows().into_iter().filter(|(key, row)| *key == profile && !row.body.is_empty()).map(|(key, _)| key).collect();
+    vault.erase(&person_row(about.person), at_the_vault);
+    let stored = vault.stored_rows();
     vault.reopen();
-    assert_eq!(left, Vec::<RowKey>::new(), "no row stands at the profile's key");
-    assert_no_word_of(&mut vault, "heron");
-    assert!(sees(&mut vault, &kept), "another person's profile stands");
-    assert!(sees(&mut vault, &unsourced), "a profile naming the person in a field alone outlives the erase");
-}
-
-/// What the writer owes beside the person's row: the profile stands where that row is shown (the vault's place, where
-/// People keeps it). Written at another place, a profile naming the person's row is shown to no reader at all, the
-/// Owner included, neither at its own place nor at the vault's.
-#[test]
-fn a_profile_naming_the_persons_row_written_away_from_where_that_row_is_shown_is_read_by_no_one() {
-    let mut vault = vault();
-    let about = vault.let_in("a person", None);
-    let (profile, _) = owner_writes_profile(&mut vault, b"away", "stilt", vec![person_row(about.person)]);
-    let at_its_place = owner_sees(&mut vault, &profile).is_some();
-    let at_the_vault: Option<SeenRow> = vault.owner(READ_ROW, &profile, log_place());
-    let the_person_at_the_vault: Option<SeenRow> = vault.owner(READ_ROW, &person_row(about.person), log_place());
-    assert_eq!((at_its_place, at_the_vault.is_some(), the_person_at_the_vault.is_some()), (false, false, true));
+    for (profile, words) in &citing {
+        assert!(!stored.iter().any(|(key, row)| key == profile && !row.body.is_empty()), "{words}: no row stands at the profile's key");
+        assert_no_word_of(&mut vault, words);
+    }
+    assert!(sees(&mut vault, &kept, home()), "another person's profile stands");
+    assert!(sees(&mut vault, &unsourced, at_the_vault), "a profile naming the person in a field alone outlives the erase");
 }
 
 /// The sentence 3, its second half: a member who holds `memory.read` at a profile's place reads a profile whose every
@@ -403,15 +429,17 @@ fn a_member_who_holds_memory_read_at_the_place_and_is_not_shown_one_of_the_sourc
     let shown = owner_states_claim(&mut vault, about.person, (b"claim/5", "wren-shown"), home());
     let hidden = owner_states_claim(&mut vault, about.person, (b"claim/6", "wren-hidden"), elsewhere());
     let (open, _) = owner_writes_profile(&mut vault, b"every-source-shown", "wren", vec![shown.clone()]);
-    let (narrowed, _) = owner_writes_profile(&mut vault, b"one-source-elsewhere", "finch", vec![shown, hidden]);
+    let (narrowed, narrowed_entity) = owner_writes_profile(&mut vault, b"one-source-elsewhere", "finch", vec![shown, hidden]);
 
     for member in [&reader, &by_role] {
         assert!(member_sees(&mut vault, member, &open).is_some(), "every source shown: the member reads the profile");
         assert!(member_sees(&mut vault, member, &narrowed).is_none(), "one source not shown: the member reads no profile");
+        let document: Option<String> = decode(&done(vault.call_signed(&member.key, READ_DOCUMENT, &narrowed_entity, home()), &READ_DOCUMENT).0);
+        assert_eq!(document, None, "nor its document, the long reading");
     }
     assert!(owner_sees(&mut vault, &open).is_some(), "the Owner reads a profile at its place (the first half waits for G82)");
     for profile in [&open, &narrowed] {
         let refusal = refused(vault.call_signed(&without.key, READ_ROW, profile, home()));
-        assert_eq!(refusal.word, Name::new("grant.missing_power"), "without the power, no read at all");
+        assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "without the power, no read at all");
     }
 }
