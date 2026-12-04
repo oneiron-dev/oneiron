@@ -75,9 +75,14 @@ impl ClaimWrite<'_> {
     }
 
     /// `persona.standing.propose` and `persona.standing.set`.
-    pub fn standing(&self, verb: &Name, kind: &KindDecl, args: StandingClaimArgs) -> Result<Answer, Refusal> {
+    pub fn standing(&self, verb: &Name, kind: &KindDecl, args: StandingClaimArgs, owner: bool) -> Result<Answer, Refusal> {
         if args.text.trim().is_empty() {
             return Err(Refusal::new(words::VALUE_REFUSED, "a standing claim has words"));
+        }
+        // A standing fact about a person is that person's word or an Owner's: no Admin sets words into another's
+        // facts (an agent's kit serves them as what it is).
+        if verb == &verbs::STANDING_SET && !owner && args.agent != self.write_context().writer.id {
+            return Err(Refusal::new(words::NOT_THE_SUBJECT, "a standing fact is set by the person it is about or by an Owner; another proposes nothing into it"));
         }
         if verb == &verbs::STANDING_PROPOSE && args.agent != self.cx.actor.id {
             return Err(Refusal::new(words::VALUE_REFUSED, "an agent proposes a standing claim about itself only"));

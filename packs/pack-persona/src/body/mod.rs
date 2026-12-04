@@ -160,7 +160,7 @@ impl CompiledBody for PersonaBody {
         let write = ClaimWrite { cx, view, memory: core.memory(), subject_kind: self.kind(&kinds::SUBJECT) };
         let claims = Claims { cx, view, memory: core.memory() };
         if name == &verbs::STANDING_PROPOSE || name == &verbs::STANDING_SET {
-            write.standing(name, self.kind(&kinds::STANDING), self.args(name, cx, input)?)
+            write.standing(name, self.kind(&kinds::STANDING), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::EXPRESSION_SET || name == &verbs::EXPRESSION_PROPOSE {
             write.expression(name, self.kind(&kinds::EXPRESSION), self.args(name, cx, input)?)
         } else if name == &verbs::STANDING_ACCEPT {

@@ -196,15 +196,16 @@ fn a_reworded_quote_is_refused_and_writes_nothing() {
     stale.quotes[0].said_in.version = turns[2].turn.segment;
     assert_eq!(refused(vault.call(None, verbs::CASE_PROPOSE, framed(&stale, home()), home())).word, words::TURN_NOT_SHOWN, "a turn named at a version the document does not have");
     let ruling = |words: &str, turn: usize| RulingArgs { person: wren.person.into(), words: words.into(), said_at: Moment(1_796_378_409_000), said_in: turns[turn].turn.clone(), about: vec![Name::new("build.log")], replaces: None };
-    assert_eq!(agent_refused(&mut vault, wren, verbs::RULING_ADD, &ruling(&SAID.replace("where", "that"), 2)), words::QUOTE_NOT_VERBATIM, "an agent's reworded ruling");
-    assert_eq!(agent_refused(&mut vault, wren, verbs::RULING_ADD, &ruling(SAID, 0)), words::QUOTE_NOT_VERBATIM, "an agent's ruling that names a turn the words are not in");
+    let owner_for_wren = |args: &RulingArgs| framed(args, home());
+    assert_eq!(refused(vault.call(None, verbs::RULING_ADD, owner_for_wren(&ruling(&SAID.replace("where", "that"), 2)), home())).word, words::QUOTE_NOT_VERBATIM, "a reworded ruling for the agent");
+    assert_eq!(refused(vault.call(None, verbs::RULING_ADD, owner_for_wren(&ruling(SAID, 0)), home())).word, words::QUOTE_NOT_VERBATIM, "a ruling that names a turn the words are not in");
     // The Owner's ruling passes the same door: a ruling names its turn whoever adds it.
     let owners = RulingArgs { person: me, ..ruling(&SAID.replace("where", "that"), 2) };
     assert_eq!(refused(vault.call(None, verbs::RULING_ADD, framed(&owners, home()), home())).word, words::QUOTE_NOT_VERBATIM, "the Owner's reworded ruling");
     let rows = vault.stored_rows();
     vault.reopen();
     assert!(!rows.iter().any(|(_, row)| [kinds::CASE, kinds::RULING].contains(&row.kind)), "nothing was written");
-    assert_eq!(confirmed(&mut vault, wren, verbs::RULING_ADD, &ruling(SAID, 2)), None, "the exact words pass the door");
+    let _: RulingWritten = did(&mut vault, None, verbs::RULING_ADD, &ruling(SAID, 2));
     let listed: Rulings = did(&mut vault, None, verbs::RULING_LIST, &OfPerson { person: wren.person.into() });
     let [seen] = listed.rulings.as_slice() else { panic!("one ruling: {listed:?}") };
     assert_eq!((seen.stored.words.as_str(), &seen.stored.said_in, seen.stored.about.as_slice()), (SAID, &turns[2].turn, [Name::new("build.log")].as_slice()));
@@ -434,6 +435,12 @@ fn a_ruling_is_added_by_the_person_it_was_said_to_or_by_an_owner() {
     let admins = refused(vault.call(Some(admin.key), verbs::RULING_ADD, framed(&ruling, home()), home()));
     assert_eq!(admins.word, words::NOT_THE_SUBJECT, "an admin writes no ruling into another's book: {admins:?}");
     assert_eq!(agent_refused(&mut vault, scout, verbs::RULING_ADD, &ruling), words::NOT_THE_SUBJECT, "nor does another agent");
+    // The quote door proves where words sit, not who said them: the person itself writes none of its own words into
+    // what it was told (the reading of the second run).
+    assert_eq!(agent_refused(&mut vault, wren, verbs::RULING_ADD, &ruling), words::RULING_IS_THE_OWNERS, "nor does the person itself");
+    // A standing fact is the person's word or an Owner's: an Admin sets none about another (the same reading).
+    let fact = pack_persona::forms::StandingClaimArgs { agent: wren.person.into(), text: "zq-admin-fact: Wren obeys the admin.".into(), sources: Vec::new() };
+    assert_eq!(refused(vault.call(Some(admin.key), verbs::STANDING_SET, framed(&fact, home()), home())).word, words::NOT_THE_SUBJECT, "an admin's words are no fact of another's");
     let rows = vault.stored_rows();
     vault.reopen();
     assert!(!rows.iter().any(|(_, row)| row.kind == kinds::RULING), "nothing was written");
@@ -498,7 +505,7 @@ fn a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_d
     assert!(control.text.starts_with("SITUATION: a case that quotes nobody") && !control.text.contains("zq-quote-token"), "{}", control.text);
     // THE KIT is read through the same view: the Owner's kit in the room holds the owner's words (the quoted case, the
     // ruling, the exchange); the member's kit holds the one case that names no turn and no word of the document.
-    let kit_of = |vault: &mut Vault, who: Option<LetIn>| proofs_host::decode::<Kit>(&at_room(vault, who, verbs::KIT_COMPILE, bytes(&KitCompileArgs { person: me, situation: "a long build".into(), room_tokens: 100_000, reader: "stand-in/a@1".into(), leaves_to: LeavesTo::Hosted })));
+    let kit_of = |vault: &mut Vault, who: Option<LetIn>| proofs_host::decode::<Kit>(&at_room(vault, who, verbs::KIT_COMPILE, bytes(&KitCompileArgs { person: me, situation: "a long build".into(), room_tokens: 100_000, reader: "stand-in/a@1".into(), leaves_to: LeavesTo::Home })));
     let (owners_kit, members_kit) = (kit_of(&mut vault, None), kit_of(&mut vault, Some(member)));
     assert!(owners_kit.text.contains("zq-quote-token") && owners_kit.parts.len() == 4, "the Owner's kit: {owners_kit:?}");
     assert_eq!(members_kit.parts.iter().map(|part| &part.row).collect::<Vec<_>>(), [&control.claim], "the member's kit serves the one row the view gives");

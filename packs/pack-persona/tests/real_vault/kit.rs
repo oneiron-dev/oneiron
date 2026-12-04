@@ -176,8 +176,12 @@ fn a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_w
     }
 
     assert_eq!(compiled(&mut vault, None, person, situation, 100_000, "stand-in/a@1", LeavesTo::Home), kit, "nothing changed: the same text and the same kit");
-    let elsewhere = compiled(&mut vault, None, person, situation, 100_000, "stand-in/b@1", LeavesTo::Hosted);
-    assert_eq!((&elsewhere.text, elsewhere.kit), (&kit.text, kit.kit), "another reader is handed the same bytes under the same kit");
+    let elsewhere = compiled(&mut vault, None, person, situation, 100_000, "stand-in/b@1", LeavesTo::OwnMachines);
+    assert_eq!((&elsewhere.text, elsewhere.kit), (&kit.text, kit.kit), "another reader on the Owner's machines is handed the same bytes under the same kit");
+    // FAIL CLOSED until the may-leave rule: a reader with a host is served no row, and every row is named in `cut`.
+    let hosted = compiled(&mut vault, None, person, situation, 100_000, "stand-in/b@1", LeavesTo::Hosted);
+    assert!(hosted.text.is_empty() && hosted.parts.is_empty(), "{hosted:?}");
+    assert!(hosted.cut.len() >= kit.parts.len() && hosted.cut.iter().all(|cut| cut.why == words::MAY_LEAVE_NOT_BUILT), "{:?}", hosted.cut);
     assert_eq!(compiled(&mut vault, Some(wren), person, situation, 100_000, "stand-in/a@1", LeavesTo::Home), kit, "the agent reads the kit the Owner reads");
 
     let room = 60;

@@ -37,7 +37,7 @@ pub const EXCHANGES_MAX: usize = 1 << 16;
 struct Adding<'a> {
     shelf: Shelf<'a>,
     standing: BTreeMap<Id, Vec<(RowKey, ExchangeArgs)>>,
-    added: Vec<(RowKey, ExchangeArgs)>,
+    added: BTreeMap<Id, (RowKey, ExchangeArgs)>,
 }
 
 fn enc<T: Serialize>(value: &T) -> String {
@@ -146,7 +146,7 @@ impl ClaimWrite<'_> {
     /// that message named. The asked and said turns of a person are ONE record, written once: the same add again
     /// answers it, and an add that differs in `next` or in the signal is refused and changes nothing.
     pub fn exchange_add(&self, kind: &KindDecl, args: ExchangeArgs, owner: bool) -> Result<Answer, Refusal> {
-        let (exchange, batch) = self.exchange_one(kind, &args, owner, &mut Adding { shelf: self.shelf(), standing: BTreeMap::new(), added: Vec::new() })?;
+        let (exchange, batch) = self.exchange_one(kind, &args, owner, &mut Adding { shelf: self.shelf(), standing: BTreeMap::new(), added: BTreeMap::new() })?;
         done(&ExchangeWritten { exchange }, batch)
     }
 
@@ -157,7 +157,7 @@ impl ClaimWrite<'_> {
         if args.exchanges.len() > EXCHANGES_MAX {
             return Err(Refusal::new(words::VALUE_REFUSED, format!("one call adds at most {EXCHANGES_MAX} exchanges (the ceiling EXCHANGES_MAX)")));
         }
-        let mut adding = Adding { shelf: self.shelf(), standing: BTreeMap::new(), added: Vec::new() };
+        let mut adding = Adding { shelf: self.shelf(), standing: BTreeMap::new(), added: BTreeMap::new() };
         let (mut exchanges, mut batch) = (Vec::with_capacity(args.exchanges.len()), Batch::default());
         for one in &args.exchanges {
             let (exchange, put) = self.exchange_one(kind, one, owner, &mut adding)?;
@@ -189,17 +189,18 @@ impl ClaimWrite<'_> {
             Some((exchange, stored)) if as_added(stored) => Ok((exchange.clone(), Batch::default())),
             _ => Err(Refusal::new(words::EXCHANGE_STANDS, "an exchange of these two turns stands with another `next` or another signal: an exchange is written once")),
         };
-        if let Some(earlier) = adding.added.iter().find(|(_, stored)| the_one(stored)) {
+        // The origin is (person, asked, said) by their bytes: the exchanges this call added are found by it, not by a scan.
+        let named = |turn: &TurnRef| enc(&(&turn.document, &turn.segment));
+        let origin = Id::of(EXCHANGE_ID, &[&args.person.to_stored(), named(&args.asked).as_bytes(), named(&args.said).as_bytes()]);
+        if let Some(earlier) = adding.added.get(&origin) {
             return stands(Some(earlier));
         }
         let stored = fields(&args.person, &[("asked", Some(enc(&args.asked))), ("said", Some(enc(&args.said))), ("next", args.next.as_ref().map(enc)), ("signal", Some(enc(&args.signal))), ("model", Some(args.model.clone())), ("session", Some(args.session.clone())), ("at", Some(args.at.0.to_string()))]);
-        let named = |turn: &TurnRef| enc(&(&turn.document, &turn.segment));
-        let origin = Id::of(EXCHANGE_ID, &[&args.person.to_stored(), named(&args.asked).as_bytes(), named(&args.said).as_bytes()]);
         // Memory refuses a second record of one origin: the add of a new exchange reads no other exchange, and only
         // an add that meets a standing one reads the person's exchanges, once for the call.
         match self.record(kind, String::new(), stored, &turns, origin) {
             Ok((exchange, batch)) => {
-                adding.added.push((exchange.clone(), args.clone()));
+                adding.added.insert(origin, (exchange.clone(), args.clone()));
                 Ok((exchange, batch))
             }
             Err(refusal) if refusal.word.as_str() == "memory.row_exists" => stands(adding.standing.entry(args.person).or_insert_with(|| self.exchanges(&args.person)).iter().find(|(_, stored)| the_one(stored))),
@@ -223,6 +224,11 @@ impl ClaimWrite<'_> {
     /// names the one it stands in for, and the older row is not touched.
     pub fn ruling_add(&self, kind: &KindDecl, args: RulingArgs, owner: bool) -> Result<Answer, Refusal> {
         self.own_book(&args.person, owner, "a ruling")?;
+        // The quote door proves that words sit in a turn, not who said them: a ruling is an Owner's to add, so the
+        // person never writes its own words into what it was told.
+        if !owner {
+            return Err(Refusal::new(words::RULING_IS_THE_OWNERS, "a ruling is what an Owner said: an Owner adds it, quoting his turn"));
+        }
         if args.words.trim().is_empty() {
             return Err(Refusal::new(words::VALUE_REFUSED, "a ruling has words"));
         }

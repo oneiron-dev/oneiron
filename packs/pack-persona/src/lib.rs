@@ -124,9 +124,6 @@ pub mod keys {
     pub const KIT_CASES: Name = Name::new("persona.kit.cases");
     /// The most exchanges a kit serves: the approved ones first, then the nearest to the situation.
     pub const KIT_EXCHANGES: Name = Name::new("persona.kit.exchanges");
-    /// Who reads a person's exchanges, cases and rulings besides the person and an Owner: the persons the Owner
-    /// names, their ids in hex, one space between. Empty (the default): nobody else. A risky key: the Owner's alone.
-    pub const BOOKS_READERS: Name = Name::new("persona.books.readers");
 }
 
 /// The effects its writes reach: Memory's rows of this pack change. Unguarded.
