@@ -5,7 +5,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::JobDecl;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{Carrier, CompareRule, KeyDecl, PlaceKind, Value, WorkBound};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, GrantAsked, PlaceFrom, RolePreset, Undo, VerbDecl, Version, Words};
@@ -77,14 +77,17 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
-    // Ruling (a) of the brief: every key is NORMAL; none stands before one of the four losses. Only the chain's
-    // ceiling refuses, with a word of its own that names it.
-    let key = |name: Name, default: Value, strictest: Value| KeyDecl::new(name, default, strictest, CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]);
+    // Ruling (a) of the brief: every key is NORMAL; none stands before one of the four losses. A key is offered
+    // where its reader reads it: a verb's act at a project reads the first and the last; the ingest is a job that
+    // hears at the vault and reads the values of its one act, so the key it reads sits at the vault ALONE.
+    let key = |name: Name, default: i64, strictest: i64| KeyDecl::new(name, Value::Int(default), Value::Int(strictest), CompareRule::NotComparable);
+    let verbs_place = [PlaceKind::Vault, PlaceKind::Project];
+    // The chain's ceiling is the one bound that refuses work, and only when the Owner sets one: its default sets none.
+    let walk = Carrier::ProofOrFact { what: "a walk's own bound: the commits one act reads of a chain; the default sets none".to_owned() };
     d.keys = vec![
-        key(keys::SNAPSHOT_FILES, Value::Int(keys::SNAPSHOT_FILES_DEFAULT), Value::Int(1)),
-        key(keys::FILE_DOCUMENT_BYTES, Value::Int(keys::FILE_DOCUMENT_BYTES_DEFAULT), Value::Int(keys::FILE_DOCUMENT_BYTES_DEFAULT)),
-        key(keys::INDEX_AT, Value::Name(keys::INDEX_AT_DEFAULT), Value::Name(keys::INDEX_AT_DEFAULT)),
-        key(keys::CHAIN_COMMITS, Value::Int(keys::CHAIN_COMMITS_DEFAULT), Value::Int(keys::CHAIN_COMMITS_DEFAULT)),
+        key(keys::SNAPSHOT_FILES, keys::SNAPSHOT_FILES_DEFAULT, 1).at(&verbs_place),
+        key(keys::FILE_DOCUMENT_BYTES, keys::FILE_DOCUMENT_BYTES_DEFAULT, keys::FILE_DOCUMENT_BYTES_DEFAULT),
+        key(keys::CHAIN_COMMITS, keys::CHAIN_COMMITS_DEFAULT, 1).at(&verbs_place).refuses_work(WorkBound::Count, Some(walk)),
     ];
     d.hears = vec![kinds::POINTER];
     d.jobs = vec![JobDecl::hearing(verbs::SYMBOLS_INGEST).under_power(verbs::SYMBOLS_INGEST)];

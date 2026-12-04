@@ -95,19 +95,20 @@ pub mod keys {
     /// Today's value (old `CODEBASE_SNAPSHOT_MAX_FILES`).
     pub const SNAPSHOT_FILES_DEFAULT: i64 = 100_000;
     /// The most bytes of one file that the ingest, the diff and the blame read as text; a longer file stays bytes
-    /// (one unit, no symbol) and no byte of it is read. 0: no ceiling. Refuses nothing.
+    /// (one unit, no symbol) and no byte of it is read. 0: no ceiling. Refuses nothing. Offered at the vault alone:
+    /// the ingest is a job that hears at the vault and reads the values of its one act.
     pub const FILE_DOCUMENT_BYTES: Name = Name::new("code.file.document_bytes");
     /// Today's value (old `MAX_FILE_BYTES`): 64 MiB.
     pub const FILE_DOCUMENT_BYTES_DEFAULT: i64 = 64 << 20;
-    /// Which version of a file the index reads: `tested` (the tree green names) or `each_edit`.
-    // NEED[G37]: `each_edit` reads a file's document; until then the ingest reads the tested tree whatever stands here.
-    pub const INDEX_AT: Name = Name::new("code.index.at");
-    pub const INDEX_AT_DEFAULT: Name = Name::new("tested");
-    /// The most commits one walk of a chain reads (a verify, an advance's fold, a blame, a revert's ancestor
-    /// rule, the versions of a repository); a longer walk answers `code.chain_too_long` and names this key.
+    // NEED[G37]: the brief's key `code.index.at` (which version of a file the index reads: the tested tree or each
+    // edit) is declared when a file is a document; until then no code would read it, and the ingest reads the tree
+    // green names.
+    /// The Owner's own ceiling on the commits one walk of a chain reads (a verify, an advance's fold, a blame, a
+    /// revert's ancestor rule, the versions of a repository): with a value over 0 a longer walk answers
+    /// `code.chain_too_long` and names this key. 0: no ceiling.
     pub const CHAIN_COMMITS: Name = Name::new("code.chain.commits");
-    /// Today's value (the ceiling the walks had in code).
-    pub const CHAIN_COMMITS_DEFAULT: i64 = 4_000_000;
+    /// The old rule: a walk is never refused past a step count.
+    pub const CHAIN_COMMITS_DEFAULT: i64 = 0;
 }
 
 pub mod words {
@@ -122,7 +123,7 @@ pub mod words {
     pub const NOT_THERE: Name = Name::new("code.not_there");
     /// An input that breaks a rule of its form; the text names the rule.
     pub const INVALID: Name = Name::new("code.invalid");
-    /// A walk of a chain met more commits than the Setting `code.chain.commits` lets it read; the chain itself may fold.
+    /// A walk of a chain met more commits than the ceiling the Owner set in `code.chain.commits`; the chain itself may fold.
     pub const CHAIN_TOO_LONG: Name = Name::new("code.chain_too_long");
     pub const ERROR_WORDS: &[Name] = &[POINTER_MOVED, VERSION_MISSING, FOLD_DIFFERS, NOT_THERE, INVALID, CHAIN_TOO_LONG];
 

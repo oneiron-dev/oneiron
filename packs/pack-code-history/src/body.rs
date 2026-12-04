@@ -115,15 +115,19 @@ impl Act<'_> {
         self.cx.settings.get(key).and_then(Value::as_int).unwrap_or(default).max(0) as u64
     }
 
-    /// The most commits one walk of a chain reads in this act (the key `code.chain.commits`).
+    /// The most commits one walk of a chain reads in this act (the key `code.chain.commits`; 0, its default, is no
+    /// ceiling: the old rule, a walk is never refused past a step count).
     fn chain_ceiling(&self) -> usize {
-        self.int(&keys::CHAIN_COMMITS, keys::CHAIN_COMMITS_DEFAULT) as usize
+        match self.int(&keys::CHAIN_COMMITS, keys::CHAIN_COMMITS_DEFAULT) {
+            0 => usize::MAX,
+            ceiling => ceiling as usize,
+        }
     }
 
     /// The answer of a walk that met more commits than its ceiling: a word of its own, never the word of a chain
     /// that does not fold, and it names the Setting that would let the walk through.
     fn chain_too_long(&self) -> Refusal {
-        Refusal::new(words::CHAIN_TOO_LONG, format!("the chain holds more commits than one walk reads; the Setting {} would let it through", keys::CHAIN_COMMITS))
+        Refusal::new(words::CHAIN_TOO_LONG, format!("the chain holds more commits than the ceiling the Setting {} sets for one walk; a larger value, or 0 for no ceiling, would let it through", keys::CHAIN_COMMITS))
     }
 
     /// The most bytes of one file read as text in this act (the key `code.file.document_bytes`; 0 is no ceiling).

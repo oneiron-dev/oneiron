@@ -55,20 +55,26 @@ fn an_erase_of_the_repository_takes_its_commits_trees_pointers_changes_conflicts
     assert!(bytes.is_empty(), "large bytes that still hold a file's words: {bytes:?}");
 }
 
+/// A rooted vault with this pack and the pack `artifacts`, where the Owner has named this pack the filler of the
+/// kind `code.repository`: one entry more in the map of the artifacts pack's risky key.
+pub fn vault_with_artifacts() -> Vault {
+    use core_pack_api::decls::setting::Value;
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(pack_artifacts::declaration(), pack_artifacts::body()));
+    vault.install(&declaration());
+    vault.install(&pack_artifacts::declaration());
+    let fillers = Value::Map([(pack_artifacts::kinds::FILE, pack_artifacts::PACK), (kinds::REPOSITORY, PACK)].into_iter().map(|(kind, pack)| (kind.as_str().to_owned(), Value::Name(pack))).collect());
+    proofs_host::done(vault.set(None, pack_artifacts::keys::KIND_FILLERS, fillers), &Name::new("setting.set"));
+    vault
+}
+
 /// The port `artifacts.kind`, one call: the pack `artifacts` asks this pack, the filler the Owner named for the
 /// kind `code.repository`, for a repository's versions, and is answered its commits under head, oldest first.
 #[test]
 fn the_pack_artifacts_is_answered_a_repositorys_commits_under_head_as_its_versions_in_the_ports_published_forms() {
-    use core_pack_api::decls::setting::Value;
     use core_pack_api::rows::store::BlobHash;
     use pack_artifacts::forms as published;
     use pack_code_history::body::reads as mine;
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(pack_artifacts::declaration(), pack_artifacts::body()));
-    vault.install(&declaration());
-    vault.install(&pack_artifacts::declaration());
-    // The Owner names the filler of the kind: one entry more in the map of the artifacts pack's risky key.
-    let fillers = Value::Map([(pack_artifacts::kinds::FILE, pack_artifacts::PACK), (kinds::REPOSITORY, PACK)].into_iter().map(|(kind, pack)| (kind.as_str().to_owned(), Value::Name(pack))).collect());
-    proofs_host::done(vault.set(None, pack_artifacts::keys::KIND_FILLERS, fillers), &Name::new("setting.set"));
+    let mut vault = vault_with_artifacts();
 
     let repository = repository(&mut vault);
     let first = commit(&mut vault, repository, None, "first", &[("a.txt", "one")]);

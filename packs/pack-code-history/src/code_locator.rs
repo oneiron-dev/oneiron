@@ -11,11 +11,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::code_refusal::CodeRefusal;
+use crate::rows::VAULT_TREE_HASH_HEX_LEN;
 
 /// The length of a commit hash in lowercase hex.
 pub const COMMIT_HASH_HEX_LEN: usize = 40;
-/// The length of a vault tree's hash (32 bytes) in lowercase hex: a locator may name a vault's tree by it.
-pub const VAULT_TREE_HASH_HEX_LEN: usize = 64;
 /// The longest path a locator names, in bytes (a locator's text bound, shorter than a tree's path bound).
 pub const LOCATOR_PATH_MAX_BYTES: usize = 1024;
 /// The text a reader whose sight is refused a sealed file reads in its place: it holds no offset of the file.

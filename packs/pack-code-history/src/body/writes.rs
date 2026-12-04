@@ -29,6 +29,32 @@ const PLACE_TEXT_MAX_BYTES: usize = 4_096;
 const LEXICAL_EDGE_WEIGHT: f32 = 1.0;
 /// The symbols a place holds, by the text of the repository's id each names: its row's key and its id.
 type SymbolsStood = BTreeMap<String, Vec<(RowKey, Id)>>;
+/// How many edges one read of a symbol's edges asks for: more than a definition's edges in most files, and the
+/// most rows a read is handed past the symbol's own.
+pub(crate) const EDGE_PAGE_ROWS: usize = 32;
+
+/// The keys of the edges that leave each of `symbols`. `page(prefix, after)` is one read of at most
+/// [`EDGE_PAGE_ROWS`] rows whose key starts with `prefix` and sorts after `after`; it stops at the first key
+/// outside the prefix. A page that comes back full is followed by the one after its last key; a shorter one ends
+/// the symbol. Never a read with no limit: that one runs from the symbol's key to the END of the table.
+/// THE COST: for each symbol its own edges and at most one page more, `edges + symbols x EDGE_PAGE_ROWS` rows
+/// at most, whatever else the table holds (other repositories, other places, other packs).
+pub(crate) fn edge_keys_leaving<'a>(symbols: impl Iterator<Item = &'a Id>, mut page: impl FnMut(&[u8], Option<&[u8]>) -> Vec<RowKey>) -> Vec<RowKey> {
+    let mut keys: Vec<RowKey> = Vec::new();
+    for symbol in symbols {
+        let (prefix, mut after) = (symbol.to_stored(), None::<Vec<u8>>);
+        loop {
+            let read = page(&prefix, after.as_deref());
+            let full = read.len() >= EDGE_PAGE_ROWS;
+            after = read.last().map(|key| key.key.clone());
+            keys.extend(read);
+            if !full {
+                break;
+            }
+        }
+    }
+    keys
+}
 
 impl Act<'_> {
     pub(super) fn register(&self, args: RegisterArgs) -> Result<Answer, Refusal> {
@@ -169,13 +195,18 @@ impl Act<'_> {
         if fold != commit.stored.fold { Err(differs("the fold")) } else { Ok(()) }
     }
 
-    /// The old rule: only a commit whose chain folds is advanced to. Every link from `to` back to the commit the
-    /// pointer stands on now is computed again (that commit was advanced to under this same rule); a first
-    /// advance, or one to a commit that is no descendant of it, folds back to the root. What it does not see: a
-    /// row changed below the commit the pointer stands on (`code.verify` folds the whole chain and finds it).
-    fn chain_folds(&self, to: Commit, stands: Option<Id>) -> Result<(), Refusal> {
-        let (ceiling, repository, mut links, mut next) = (self.chain_ceiling(), to.stored.repository, 0, Some(to));
-        while let Some(commit) = next.filter(|commit| Some(commit.id) != stands) {
+    /// The old rule: only a commit whose chain folds is advanced to. Every link from `to` back to the nearest
+    /// commit that a pointer of the repository stands on (the moved pointer or another: head, green, a branch) is
+    /// computed again: that commit was advanced to under this same rule. With no such commit below `to` the chain
+    /// folds back to the root. The pointers are read under the repository's own prefix of the pack's own table: its
+    /// pointers and no other row. What it does not see: a row changed below a commit a pointer stands on
+    /// (`code.verify` folds the whole chain and finds it).
+    fn chain_folds(&self, to: Commit) -> Result<(), Refusal> {
+        let (ceiling, repository, mut links) = (self.chain_ceiling(), to.stored.repository, 0);
+        let pointers = self.view.scan(&kinds::POINTER, &[&repository.to_stored()[..], b"/"].concat());
+        let stood_on: BTreeSet<Id> = pointers.into_iter().filter(|(_, row)| row.kind == kinds::POINTER && row.place.is_inside(&self.place)).filter_map(|(_, row)| row.read_in_form::<PointerSeen>().ok()).map(|seen| seen.to).collect();
+        let mut next = Some(to);
+        while let Some(commit) = next.filter(|commit| !stood_on.contains(&commit.id)) {
             if links >= ceiling {
                 return Err(self.chain_too_long());
             }
@@ -197,7 +228,7 @@ impl Act<'_> {
         let stands = at.pointer(args.repository, &args.pointer);
         let from = stands.as_ref().map(|(_, seen)| seen.to);
         // Only a commit whose chain folds is advanced to.
-        at.chain_folds(to, from)?;
+        at.chain_folds(to)?;
         if from != args.expected {
             return Err(Refusal::new(words::POINTER_MOVED, "the pointer does not name the expected commit"));
         }
@@ -369,22 +400,23 @@ impl Act<'_> {
         }
         // Each edge once, by its key; a unit is not related to itself.
         let edges: BTreeMap<RowKey, (usize, usize, Name, f32)> = related.into_iter().filter(|(from, to, ..)| ids[*from] != ids[*to]).map(|edge| (edge_key(ids[edge.0], ids[edge.1], &edge.2), edge)).collect();
-        for (from, to, relation, weight) in edges.values().cloned() {
+        // An edge that stands is not put again: Memory refuses a second row under one key (`memory.row_exists`), and
+        // an edge's key says all of it (its two ends and its relation).
+        for (from, to, relation, weight) in edges.iter().filter(|(key, _)| self.view.get(key).is_none()).map(|(_, edge)| edge.clone()) {
             let new = NewEdge { from: ids[from], to: ids[to], relation, weight, place: self.place, level: level::PRIVATE, written_from: Vec::new() };
             let with = memory.put_edge_in_batch(self.view, self.kind(&kinds::EDGE), &writer, new, &batch)?;
             batch = batch.and(with);
         }
         // What the tree no longer gives: the symbols of this repository that were not put again, and every edge
         // that leaves a symbol of this repository and was not put again. An edge's key starts with the symbol it
-        // leaves: the edges are read by that prefix, this repository's and no other's.
+        // leaves: the edges are read by that prefix in pages ([`edge_keys_leaving`]), this repository's and no other's.
         let kept: BTreeSet<Id> = ids.iter().map(|id| id.0).collect();
         let edges_of_my_kind = Filter { kinds: vec![kinds::EDGE], inside: Some(self.place), ..Filter::default() };
         let gone: Vec<&(RowKey, Id)> = stood.iter().filter(|(_, id)| !kept.contains(id)).collect();
-        for from in kept.iter().chain(gone.iter().map(|(_, id)| id)) {
-            for seen in memory.read_rows_after(self.view, &TABLE_EDGE, &edges_of_my_kind, &from.to_stored(), None, 0) {
-                if !edges.contains_key(&seen.key) {
-                    batch = batch.and(memory.delete_own_kind(self.view, &writer, &seen.key)?);
-                }
+        let page = |prefix: &[u8], after: Option<&[u8]>| memory.read_rows_after(self.view, &TABLE_EDGE, &edges_of_my_kind, prefix, after, EDGE_PAGE_ROWS).into_iter().map(|seen| seen.key).collect();
+        for key in edge_keys_leaving(kept.iter().chain(gone.iter().map(|(_, id)| id)), page) {
+            if !edges.contains_key(&key) {
+                batch = batch.and(memory.delete_own_kind(self.view, &writer, &key)?);
             }
         }
         for (key, _) in gone {
@@ -406,5 +438,87 @@ impl Act<'_> {
             }
         }
         stood
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// A stand-in for the table of edges that reads as Memory's paged read does: `limit` rows from the first key
+    /// of the page (0: to the END of the table), cut at the first key outside the prefix. It counts every row a
+    /// read is handed.
+    struct EdgeTable {
+        keys: BTreeSet<Vec<u8>>,
+        handed: Cell<usize>,
+    }
+
+    impl EdgeTable {
+        fn of(repositories: &[(&[Id], usize)]) -> EdgeTable {
+            EdgeTable { keys: repositories.iter().flat_map(|(symbols, each)| edges(symbols, *each)).collect(), handed: Cell::new(0) }
+        }
+
+        fn read(&self, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<RowKey> {
+            let from = after.map(|key| [key, &[0]].concat()).filter(|past| past.as_slice() > prefix).unwrap_or_else(|| prefix.to_vec());
+            let read: Vec<&Vec<u8>> = self.keys.range(from..).take(if limit == 0 { usize::MAX } else { limit }).collect();
+            self.handed.set(self.handed.get() + read.len());
+            read.into_iter().take_while(|key| key.starts_with(prefix)).map(|key| RowKey::new(TABLE_EDGE, key.clone())).collect()
+        }
+
+        /// The paged read of the edges that leave `symbols`: how many it found, and the rows it was handed.
+        fn paged(&self, symbols: &[Id]) -> (usize, usize) {
+            self.handed.set(0);
+            let found = edge_keys_leaving(symbols.iter(), |prefix, after| self.read(prefix, after, EDGE_PAGE_ROWS)).len();
+            (found, self.handed.get())
+        }
+    }
+
+    fn symbols(repository: &str, count: usize) -> Vec<Id> {
+        (0..count as u64).map(|number| Id::of(SYMBOL_ID, &[repository.as_bytes(), &number.to_le_bytes()])).collect()
+    }
+
+    /// Each symbol is related to the next `each` symbols of its repository.
+    fn edges(symbols: &[Id], each: usize) -> Vec<Vec<u8>> {
+        let key = |from: usize, step: usize| edge_key(EntityId(symbols[from]), EntityId(symbols[(from + step) % symbols.len()]), &relations::MENTIONS).key;
+        (0..symbols.len()).flat_map(|from| (1..=each).map(move |step| key(from, step))).collect()
+    }
+
+    /// The cost the comment of [`edge_keys_leaving`] names: a repository's own edges and one page for each of its
+    /// symbols, whatever stands beside it in the table.
+    #[test]
+    fn the_edges_of_a_repository_are_read_in_its_own_edges_and_one_page_for_each_symbol_however_large_the_repository_beside_it() {
+        let bound = |symbols: usize, edges: usize| edges + symbols * EDGE_PAGE_ROWS;
+        let (small, large, larger) = (symbols("small", 4), symbols("large", 300), symbols("larger", 3_000));
+        let (beside_large, beside_larger) = (EdgeTable::of(&[(&small, 2), (&large, 3)]), EdgeTable::of(&[(&small, 2), (&larger, 3)]));
+        for table in [&beside_large, &beside_larger] {
+            let (found, handed) = table.paged(&small);
+            assert_eq!(found, 8, "every edge of the small repository and no other");
+            assert!(handed <= bound(4, 8), "{handed} rows for the small repository beside {} rows", table.keys.len());
+        }
+        // Each repository's own read grows with its own size alone.
+        assert_eq!(beside_large.paged(&large).0, 900);
+        let (found, handed) = beside_larger.paged(&larger);
+        assert_eq!(found, 9_000);
+        assert!(handed <= bound(3_000, 9_000), "{handed} rows for the larger repository");
+
+        // The read this replaces asked with no limit: each symbol's read ran on to the END of the table.
+        beside_larger.handed.set(0);
+        small.iter().for_each(|symbol| drop(beside_larger.read(&symbol.to_stored(), None, 0)));
+        assert!(beside_larger.handed.get() > 10 * bound(4, 8), "a read with no limit is handed the table: {} rows", beside_larger.handed.get());
+    }
+
+    /// A page that comes back full is followed by the next: no edge of a symbol with many is left unread.
+    #[test]
+    fn a_symbol_with_more_edges_than_one_page_or_exactly_a_pages_worth_gives_every_one_of_them() {
+        let others = symbols("others", 200);
+        for many in [EDGE_PAGE_ROWS - 1, EDGE_PAGE_ROWS, EDGE_PAGE_ROWS + 1, 2 * EDGE_PAGE_ROWS, 70] {
+            let hub = symbols("hub", many + 1);
+            let from_hub: Vec<Vec<u8>> = hub[1..].iter().map(|to| edge_key(EntityId(hub[0]), EntityId(*to), &relations::MENTIONS).key).collect();
+            let table = EdgeTable { keys: from_hub.iter().cloned().chain(edges(&others, 3)).collect(), handed: Cell::new(0) };
+            let (found, handed) = table.paged(&hub[..1]);
+            assert_eq!(found, many, "every edge that leaves the symbol");
+            assert!(handed <= many + EDGE_PAGE_ROWS, "{handed} rows for {many} edges");
+        }
     }
 }

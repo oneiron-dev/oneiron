@@ -325,6 +325,31 @@ fn the_ingest_writes_the_symbols_of_the_green_tree_and_the_edges_between_them_in
     assert_eq!(ingested(&mut vault).map(|kept| (kept.commit, kept.files, kept.symbols)), Some((second, 1, 2)));
 }
 
+/// The ingest reads the edges that leave a symbol in pages of 32: a symbol with more edges than one page loses
+/// every one the tree no longer gives, and no other symbol's edge goes with them.
+#[test]
+fn a_symbol_with_more_edges_than_one_read_asks_for_loses_every_edge_its_tree_no_longer_gives_and_the_other_edges_stay() {
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let names: Vec<String> = (0..40).map(|number| format!("leaf_{number:02}")).collect();
+    let leaves: String = names.iter().map(|name| format!("pub fn {name}() {{}}\n")).collect();
+    let hub = format!("pub fn hub() {{ {} }}\n", names.iter().map(|name| format!("{name}();")).collect::<Vec<_>>().join(" "));
+    let first = commit(&mut vault, repository, None, "first", &[("src/hub.rs", &hub), ("src/leaves.rs", &leaves)]);
+    advance(&mut vault, repository, POINTER_GREEN, None, first);
+    assert_eq!(ingests(&vault.ticks(3)), 1);
+    let edges = |vault: &mut Vault| {
+        let (from_hub, others): (Vec<_>, Vec<_>) = symbols_and_edges(vault).1.into_iter().partition(|(from, ..)| from == "hub");
+        (from_hub.len(), others)
+    };
+    let (from_hub, others) = edges(&mut vault);
+    assert_eq!(from_hub, 40, "the hub mentions every leaf: more edges than one page");
+    assert!(!others.is_empty(), "the leaves are neighbours in their file");
+    let second = commit(&mut vault, repository, Some(first), "second", &[("src/hub.rs", "pub fn hub() {}\n"), ("src/leaves.rs", &leaves)]);
+    advance(&mut vault, repository, POINTER_GREEN, Some(first), second);
+    assert_eq!(ingests(&vault.ticks(3)), 1);
+    assert_eq!(edges(&mut vault), (0, others), "every edge that left the hub is deleted, and no other");
+}
+
 /// The second grammar the old code read: a CommonJS file's declarations are symbols, and a file that requires
 /// another captured file imports that file's module.
 #[test]

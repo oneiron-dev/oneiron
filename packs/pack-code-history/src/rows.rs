@@ -12,6 +12,10 @@ use crate::forms::{TreeMap, TreePath};
 use crate::repository_path::check_repository_path;
 use crate::tree_partition::TreeBlob;
 
+/// The length of a vault tree's hash ([`tree_hash`]: 32 bytes) in hex. A vault writes it in lower case, and a
+/// conflict and a locator read it in lower case only: one tree has one spelling.
+pub const VAULT_TREE_HASH_HEX_LEN: usize = 64;
+
 /// Lowercase hex of bytes.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()

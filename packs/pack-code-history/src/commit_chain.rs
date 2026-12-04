@@ -1,7 +1,8 @@
 // PORTED FROM crates/oneiron/src/code_revision/integrity.rs @ fc850abbb26
 //! The fold of a chain of commits, and its proof (old `integrity.rs` lines 357 to 493 and `integrity/walk.rs`):
 //! every fold of a chain is computed again and compared; the walk is on an explicit stack, so a long chain
-//! completes, never refused past a step count; a parent belongs to the child's repository; a revert names an
+//! completes, never refused past a step count (the body's walks keep that rule: the key `code.chain.commits`
+//! is 0, no ceiling, until the Owner sets one of their own); a parent belongs to the child's repository; a revert names an
 //! ancestor of its parent; a cycle is refused. The fold is the core's fingerprint under the purpose
 //! `code.commit.fold`, not a hasher with a domain string of the pack's own. The commits are values the
 //! caller read (one moment, G37); what a commit's tree hashes to is the caller's too.

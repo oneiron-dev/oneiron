@@ -1,5 +1,5 @@
-//! An example pack of this test set-up, named `listening`, that lists `code.pointer` AND `code.blob` in `hears`,
-//! as a pack that wanted a file's bytes would. For each change it is told, it keeps one row of its own, keyed by
+//! An example pack of this test set-up, named `listening`, that lists `code.pointer`, `code.blob` AND `code.ingest`
+//! in `hears`, as a pack that wanted a file's bytes or what the ingest made would. For each change it is told, it keeps one row of its own, keyed by
 //! the heard kind and key, that says whether its view gave it the heard row.
 
 use core_pack_api::base::register::{Name, Refusal};
@@ -28,7 +28,7 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(TOLD, TOLD, Shape::Table)];
     d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-    d.hears = vec![pack_code_history::kinds::POINTER, pack_code_history::kinds::BLOB];
+    d.hears = vec![pack_code_history::kinds::POINTER, pack_code_history::kinds::BLOB, pack_code_history::kinds::INGEST];
     d.jobs = vec![JobDecl::hearing(HEARD).under_power(HEARD)];
     d.verbs = vec![VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(HEARD, FORM, FORM, classes::STANDING_GRANT_WORK, Undo::Unstated, &[ROWS]) }];
     d.grant_asked.powers = [HEARD, powers::READ].into_iter().collect();

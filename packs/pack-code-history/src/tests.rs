@@ -54,14 +54,24 @@ fn the_stretch_read_as_text_is_the_whole_file_or_nothing_by_the_lengths_alone() 
 
 /// The keys are today's numbers, and the ceiling of a chain's walk has a word of its own.
 #[test]
-fn the_keys_hold_todays_numbers_and_the_file_kinds_declare_no_reader_rule() {
+fn the_keys_hold_todays_numbers_each_is_offered_where_its_reader_reads_it_and_the_file_kinds_declare_no_reader_rule() {
     use core_pack_api::decls::setting::Value;
     let decl = declaration();
     let default = |name: &Name| decl.keys.iter().find(|key| &key.name == name).map(|key| key.default.clone());
     assert_eq!(default(&keys::FILE_DOCUMENT_BYTES), Some(Value::Int(64 << 20)));
-    assert_eq!(default(&keys::CHAIN_COMMITS), Some(Value::Int(4_000_000)));
-    assert_eq!(default(&keys::INDEX_AT), Some(Value::Name(Name::new("tested"))));
     assert!(words::ERROR_WORDS.contains(&words::CHAIN_TOO_LONG));
+    // The old rule "a walk is never refused past a step count": the chain's ceiling is 0, none, until the Owner sets
+    // one; it is the one key that refuses work, and it says so with a carrier that names something.
+    use core_pack_api::decls::setting::{Carrier, PlaceKind, WorkBound};
+    let key = |name: &Name| decl.keys.iter().find(|key| &key.name == name).expect("a declared key");
+    let chain = key(&keys::CHAIN_COMMITS).refuses_work.as_ref().expect("the chain's ceiling refuses work when set");
+    assert_eq!((default(&keys::CHAIN_COMMITS), chain.bound, chain.carrier.as_ref().is_some_and(Carrier::is_named)), (Some(Value::Int(0)), WorkBound::Count, true));
+    assert!(decl.keys.iter().all(|key| (key.name == keys::CHAIN_COMMITS) == key.refuses_work.is_some()), "no other key refuses work");
+    // A key is offered where its reader reads it: the ingest is a job that hears at the vault, so the key it reads
+    // sits at the vault ALONE; the keys only a verb's act reads sit at a project too. No key that no code reads.
+    let places: Vec<(&str, &[PlaceKind])> = decl.keys.iter().map(|key| (key.name.as_str(), key.places.as_slice())).collect();
+    let verbs_place = [PlaceKind::Vault, PlaceKind::Project];
+    assert_eq!(places, [("code.snapshot.files", &verbs_place[..]), ("code.file.document_bytes", &[PlaceKind::Vault][..]), ("code.chain.commits", &verbs_place[..])]);
     // A reader rule on a kind hands its rows to any pack that hears it: only the pointer, the kind others hear, has one.
     let with_a_rule: Vec<&Name> = decl.kinds.iter().filter(|kind| !kind.readers.is_undeclared()).map(|kind| &kind.name).collect();
     assert_eq!(with_a_rule, [&kinds::POINTER]);
