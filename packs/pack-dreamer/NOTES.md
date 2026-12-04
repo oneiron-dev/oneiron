@@ -1,8 +1,8 @@
 # Notes of the dreamer pack (first build, and the mend run after its second reading)
 
 ## The three numbers
-- Lines of Rust: 653 of code (`src/lib.rs` 360, `src/declaration.rs` 176, `src/model.rs` 117) and 770 of tests
-  (`src/tests.rs` 347, `tests/dreamer/main.rs` 423). Beside them 660 lines of text in twelve files (the Dreamer's
+- Lines of Rust: 655 of code (`src/lib.rs` 361, `src/declaration.rs` 177, `src/model.rs` 117) and 773 of tests
+  (`src/tests.rs` 350, `tests/dreamer/main.rs` 423). Beside them 662 lines of text in twelve files (the Dreamer's
   definition, nine recipes, two programs). They stand for 23,303 old lines marked REWRITE (the table below); none is
   carried as a body.
 - `cargo check -p pack-dreamer` after a one-line edit, on the builders' machine under load: 0.32 s and 0.43 s (a
