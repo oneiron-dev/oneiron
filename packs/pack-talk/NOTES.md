@@ -12,9 +12,9 @@
 3. Then the two hooks (`talk.save_notice`, `talk.link_new_room`) and the content of the board's section.
 
 ## The three numbers (on the builders' machine, shared with other builds)
-- Lines of Rust: 2,636 of code, tests apart (1,018 of them the six modules ported before this build, `PORTED.md`),
-  and 1,145 of tests. This build added 1,618 lines of code and 667 of tests. The old code the whole crate stands for
-  so far: about 8,900 lines (the table below); the brief's row is 25,015 lines, of which 9,902 are dropped.
+- Lines of Rust: 2,655 of code, tests apart (1,018 of them the six modules ported before this build, `PORTED.md`),
+  and 1,159 of tests. This build added 1,637 lines of code and 681 of tests. The old code the whole crate
+  stands for so far: about 8,900 lines (the table below); the brief's row is 25,015 lines, of which 9,902 are dropped.
 - The check after a one-line edit, three runs: 0.97, 0.39, 0.39 s. The tests after a one-line edit
   (`tools/test_change.py pack-talk`), three runs: 61.1 s (the first, which built the test programs again), 7.1 s, 5.5 s.
   58 tests: 46 in the crate (properties and the declaration), 12 through the base host in ONE binary.
@@ -41,7 +41,8 @@ The four every pack owes, for the rows this build writes (a stream's):
 1. Installed and used with no step by hand: `installed_with_no_step_by_hand_a_stream_is_begun_and_each_part_is_saved_in_order_before_it_is_shown`.
 2. Close, reopen, tick: `after_a_close_and_a_reopen_the_three_saved_parts_stand_and_the_streams_deadline_still_fires` (it fires once).
 3. A second reader: `nobody_but_its_writer_at_its_room_appends_to_or_ends_a_stream_and_a_person_without_the_power_begins_none`
-   (a member with the power in the same place, a person without it, the writer in another place).
+   (a member with the power in the same place, a person without it, another person and the writer in another
+   place, and the job's verb called by hand with the stream's own key).
 4. An erase: `an_erase_of_the_person_whose_turn_arrives_takes_the_stream_and_its_saved_text`. The body was not
    switched off in the test; no entry of the pack runs in an erase (it hears nothing and declares no hook).
 
@@ -82,6 +83,14 @@ Rules of the old stream code, case by case:
 - CHANGED by the design: a text over 1 MiB is split, not refused (`MAX_MESSAGE_STREAM_BYTES`); the idle end is one
   armed deadline, not a pump every second; the text is saved part by part in rows, not kept in memory with a
   checkpoint.
+- KEPT from the old turn actions (`conversation/turn_actions.rs`), in `turn_plan::ask_again` and `plan_post`: a
+  reply that is complete is not gone on with, only made again ("the reply is complete; only Retry acts on it"); the
+  turn asked about holds a reply; only a retry makes a new turn (a post that `continues` writes none); the source of
+  a turn made again is a live turn of the room. NOT KEPT there, with the reason: "no user turn comes before this
+  turn" and the agent's definition being readable (the answering seat's own checks, in its own act); "the room no
+  longer lets its agent answer this turn again" (the pack of a room's participation); "the reply is being generated
+  now" (a turn exists only once its stream has ended); the queue of attempts, its worker and its hook wait (the
+  design: a request turn, and the Gate's held act).
 - NOT KEPT here, with the reason: the finish reason of a model (FIX 8617): the caller ends a reply cut by its
   length or a filter with `talk.stream.cancel`, a full one with `finish`. The evidence a model's stream read
   (FIX 3416): it is the step row of the pack that runs the model. The refusal of a recovery kept for the owner to
@@ -118,7 +127,29 @@ Rules of the old stream code, case by case:
 - `PACK.md` (text for models): not written; the brief lists no file.
 - `CHOICE` marks carried: `CHOICE[S1-Q1]` A, `CHOICE[TALK-Q1]` A, `CHOICE[TALK-split]`, `CHOICE[TALK-session-age]`.
 
+- The reads' pages: the rules are ported (`room_pages`, `quote_strips`, `conversation_shape`, `turn_preview`); the
+  code that turns stored turns into a page is NOT STARTED. Which ported rule binds which of the six reads is read
+  from `workspace_roster/rooms/history/pages.rs` with turns to read; it is the keeper's run's.
+- Where `talk.read.turn_models` reads a model's name from is not settled (a line for the lead): a turn's row holds
+  none.
+- The guard of `talk.stream.begin` against an actor that is no person is NOT proved through the base host: the
+  set-up's calling pack names no place in its inner call, so it cannot reach a verb whose place is read from the
+  input.
+
 ## Doubts for the second reader
+- NO verb declares a loss, against the brief (a secret leaving on the post and the stream; money leaving, by one
+  step, on `talk.turn.ask_again`). The core as built reads `SecretLeaving` as "this verb hands a kept value over"
+  and refuses such a verb on a copy that has not joined, where a post must go on; and a verb that can make money
+  leave must name a quote and a payer, while sentence 9 says this one takes no hold. A pasted secret meets the scan
+  at the put (proved on a part); the paid run is the answering seat's own act.
+- `talk.stream.begin` refuses an act whose proved actor is no person (a machine's call, a pack's own job) with
+  `talk.not_in_room`: its saved text would be keyed under an id that no person's erase reaches. So a pack that
+  streams an agent's reply from its OWN job cannot begin a stream today; how such an act proves the agent it writes
+  as is open (a line for the lead).
+- The room named in the arguments (`TurnPlacing::room`) is not yet compared with the place the Gate judged the act
+  at. The keeper's run reads the roster AT THE ACT'S PLACE and refuses a room that is not that place's.
+- The verb's arguments are positional: a field added to a form changes the bytes a caller sends. Three changes were
+  published as NAMES lines during this build (the powers; the stream's begin and ends).
 - The saved text of a stream is content in a plain table with NO reader rule (TALK-N1 in
   `CORE-CHANGE-REQUESTS.md`). No verb of this pack answers it, and only its writer's own call or the pack's own
   deadline finds the row; whether another door of the core gives such a row to another reader was not checked.

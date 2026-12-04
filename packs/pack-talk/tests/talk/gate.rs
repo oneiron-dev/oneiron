@@ -171,7 +171,12 @@ fn nobody_but_its_writer_at_its_room_appends_to_or_ends_a_stream_and_a_person_wi
     assert_eq!(refused(append(&mut vault, Some(neighbour.key), stream.stream, "from next door", elsewhere())).word, words::NO_SUCH_STREAM, "another person in another place, with the power there, reaches no stream of the room");
     let no_power = refused(begin(&mut vault, Some(outsider.key), home()));
     assert!(!no_power.word.as_str().starts_with("talk."), "a person with no power there is stopped by the Gate, before the body: {no_power:?}");
+    // The job's verb called by hand, by the Owner himself, with the stream's own key: only the deadline's firing ends
+    // an idle stream.
+    let key = pack_talk::stream_text::stream_key(vault.owner_person().into(), stream.stream);
+    assert_eq!(refused(vault.call(None, verbs::STREAM_END_IDLE, frame(&key), home())).word, words::NO_SUCH_STREAM);
     let rows = rows_of_the_pack(&mut vault);
+    assert!(rows.iter().any(|(stored, _)| *stored == key), "the key named by hand is the stream's own, and its row stands");
     assert_eq!((in_table(&rows, &kinds::STREAM).len(), in_table(&rows, &kinds::STREAM_PART).len()), (2, 1), "two streams, and the one part its own writer saved");
 }
 
@@ -251,6 +256,7 @@ fn the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at
 fn talk_turn_ask_again_takes_no_hold_and_makes_no_paid_call_and_no_verb_touches_a_grant_a_key_or_a_roster() {
     let d = declaration();
     assert!(d.verbs.iter().all(|verb| verb.money.is_none() && !verb.can_make_money_leave()), "no verb can make money leave");
+    assert!(d.verbs.iter().all(|verb| verb.losses.is_empty()), "no verb declares a loss: none hands a kept value over, and a pasted secret meets the scan at the put");
     assert!(d.verbs.iter().all(|verb| verb.ports.is_empty() && verb.on_outcome.is_none()) && d.requests.shapes.is_empty() && d.ports_offered.is_empty(), "no verb calls a port or leaves the vault");
     assert!(d.effects.iter().all(|effect| !effect.guarded) && d.sealed_formats.is_empty() && d.keys.iter().all(|key| key.set_by != core_pack_api::decls::setting::SetBy::Risky));
     let own = |name: &str| name.starts_with("talk.");

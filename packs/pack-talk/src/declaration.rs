@@ -65,10 +65,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // The room is read from the input: the act is judged at the room's place.
     let at_the_room = |verb: VerbDecl| VerbDecl { place: PlaceFrom::Input, ..verb };
     let read = |name: Name, input: Name, output: Name| VerbDecl { power: powers::READ, ..VerbDecl::read(name, input, output) };
+    // NO verb declares a loss. A secret pasted into a turn or a part meets the core's scan at every put of the
+    // pack's; the loss `SecretLeaving` is read by the Gate as "this verb hands a kept value over" and holds such a
+    // verb back on a copy that has not joined, where a post, a write inside the Store, must go on.
     vec![
         // No verb of this pack takes a post back: Memory's delete by reason is the core's verb. So no undo is stated.
         at_the_room(write(verbs::TURN_POST, form::POST_ARGS, form::POSTED, Undo::Unstated, powers::POST)),
-        // It posts a request turn and calls nobody: the author's seat hears the turn and answers in an act of its own.
+        // It posts a request turn and calls nobody: the author's seat hears the turn and answers in an act of its
+        // own. The paid run is that act's, judged there with its own quote and hold: this verb declares no money
+        // (a verb that can make money leave names a quote and a payer, and this one takes no hold).
         at_the_room(write(verbs::TURN_ASK_AGAIN, form::ASK_AGAIN_ARGS, form::POSTED, Undo::Unstated, powers::POST)),
         at_the_room(write(verbs::STREAM_BEGIN, form::STREAM_BEGIN_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST)),
         write(verbs::STREAM_APPEND, form::STREAM_APPEND_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST),

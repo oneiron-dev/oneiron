@@ -11,6 +11,7 @@ use crate::turn_plan::{self, PostAsk};
 use crate::{PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use core_pack_api::{Answer, armed_about};
@@ -65,6 +66,11 @@ pub(crate) fn begin(call: &Call<'_>, args: StreamBeginArgs) -> Result<Answer, Re
     let quoting = PartArgs { text: String::new(), quote: args.quote };
     turn_plan::check_ask(&args.placing, std::slice::from_ref(&quoting), true).map_err(kept::refused)?;
     let cx = call.cx;
+    // The saved text is keyed under its writer and goes with an erase of that person. A machine's or a pack's own
+    // act has no such person: its saved text would be reached by no erase. Neither is on a room's roster.
+    if cx.actor.kind != HolderKind::Person {
+        return Err(refuse(words::NOT_IN_ROOM, "a stream is begun by a person or an agent of the room's roster; this act's proved actor is neither".into()));
+    }
     let stream = stream_id(cx.act);
     let key = stream_key(cx.actor.id, stream);
     let row = StreamRow { stream, writer: cx.actor.id, placing: args.placing, quote: args.quote, parts: 0, bytes: 0, begun_at: cx.at, idle_at: idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)) };
