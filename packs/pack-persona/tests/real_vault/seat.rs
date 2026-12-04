@@ -27,6 +27,8 @@ const TEST: Purpose = Purpose::new("persona.seat_test");
 const MODEL_A: &str = "stand-in/a@1";
 const MODEL_B: &str = "stand-in/b@1";
 const MODEL_C: &str = "stand-in/c@1";
+/// An offer of model C paid by use (the catalogue of [`campaign_vault`]).
+const OFFER_PAID: &str = "offer-paid";
 /// The line a probe's answer must hold, which only the stand-in model B says.
 const MUST: &str = "zq-must-line: started it detached and said where the log is";
 
@@ -218,6 +220,38 @@ fn an_agents_check_of_an_answer_against_another_person_is_refused_and_writes_no_
     assert!(told.answers.is_empty(), "no mark against the Owner, the forged one included: {told:?}");
 }
 
+/// TODAY'S LIMIT, pinned by name (need PACK-RECORD-KIND-GUARD: the core's guard on a pack's Record kinds, the
+/// writer admission of a kind's declaration): a mark forged AT THE PACK'S OWN KEY with the core's `memory.put_record`
+/// shadows the true one. The core keys a record by its kind and origin alone, and the origin of a mark is the person
+/// and the act, so a holder of the core's verb who writes there first leaves the honest check no room: it answers
+/// "not admitted" with no mark and no word that tells it, and the person's list shows nothing (the forged row is no
+/// mark: its writer is neither the person nor an Owner). When the guard lands, the forge is refused and this test
+/// turns round.
+#[test]
+fn todays_limit_a_mark_forged_at_the_packs_own_key_shadows_the_true_mark() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let wren = super::continuity::agent(&mut vault, "Wren");
+    use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
+    vault.give(Holder::person(wren.person), None, &[memory_verbs::PUT_RECORD], Reach::At(home()));
+    let act = Id::of(TEST, &[b"an act of the owner's, shadowed"]);
+    let hex = |id: Id| core_pack_api::base::hex::encode(&id.to_stored());
+    let fields = BTreeMap::from([("person".to_string(), hex(me)), ("act".to_string(), hex(act)), ("at".to_string(), "1".to_string())]);
+    let origin = Id::of(Purpose::new("persona.unadmitted.id"), &[&me.to_stored(), &act.to_stored()]).to_stored().to_vec();
+    let put = PutRecordInput { kind: kinds::UNADMITTED, text: MODEL_C.into(), fields, source: core_pack_api::rows::memory::Source::Observed, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&put).expect("plain data"), ..Default::default() };
+    let answer = vault.call(Some(wren.key), memory_verbs::PUT_RECORD, frame, home());
+    vault.done_or_confirmed(answer, &memory_verbs::PUT_RECORD);
+    let check = AnswerCheckArgs { person: me, act, model: MODEL_C.into(), answered: None };
+    let (output, receipt) = done(vault.call(None, verbs::ANSWER_CHECK, framed(&check, home()), home()), &verbs::ANSWER_CHECK);
+    let checked: AnswerChecked = decode(&output);
+    assert_eq!((checked.admitted, checked.mark), (false, None), "today: not admitted, and no mark of the person's own");
+    assert_ne!(receipt.word, Some(words::UNADMITTED_ANSWER), "today: the check's ending does not tell it");
+    assert_eq!(rows_of_kind(&mut vault, &kinds::UNADMITTED), 1, "the forged row alone stands at the key");
+    let told: Unadmitted = did(&mut vault, None, verbs::UNADMITTED_LIST, &OfPerson { person: me });
+    assert!(told.answers.is_empty(), "today: the person's list shows nothing: {told:?}");
+}
+
 /// The four a pack owes, for the seat's rows, BY THE PACK'S THREE READS: used with no step by hand; the same after a
 /// close, a reopen and ticks; a member of the same world who is not the person is refused by `seat.list`,
 /// `seat.thing` and `unadmitted.list` though the preset gives him the verbs, and a member of another world sees no
@@ -369,6 +403,10 @@ fn campaign_vault() -> Vault {
         put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &offer);
         offers.push(offer.name);
     }
+    // An offer paid by use: no free attempt may try it.
+    let paid = mr::OfferRow { name: OFFER_PAID.to_string(), model: MODEL_C.to_string(), provider: WIRE.to_string(), wire_model: "c".to_string(), kinds: vec![mr::CallKind::Generate], paid: mr::PaidBy::Use, outside_agent: false };
+    put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &paid);
+    offers.push(paid.name);
     let hosted = mr::OfferRow { name: "offer-far".to_string(), model: MODEL_B.to_string(), provider: "far".to_string(), wire_model: "far".to_string(), kinds: vec![mr::CallKind::Generate], paid: mr::PaidBy::Free, outside_agent: false };
     put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &hosted);
     offers.push(hosted.name);
@@ -488,32 +526,57 @@ impl Campaign {
     }
 }
 
-/// TODAY'S LIMIT, pinned by name (need PERSONA-N5-RUN-GRANT): as installed, a probe's run inside a campaign cannot
-/// ask the model. The experiment loop's own Grant is a holder on the way of the run's act and names no verb of the
-/// model pack, so the run's first call of it is refused; the measure ends refused and no answer is kept. Everything
-/// before it is real: the campaign opened for the seat, the probes cut as its cases, the candidate made by the fork.
+/// THE LOOP'S OWN GRANT CARRIES A PROBE'S RUN, as installed and with no step by hand: the experiment loop's Grant
+/// asks for the offers and the free attempt whose answer is not kept, so a measure of a candidate asks each probe of
+/// the cohort at the candidate's offer and keeps one answer each. A candidate at an offer PAID BY USE is still refused:
+/// the model pack shows no such offer as able, the run asks nothing of it, and no answer of it is kept.
 #[test]
-fn todays_limit_as_installed_a_probes_run_in_a_campaign_is_refused_the_loops_grant_names_no_model_verb() {
+fn as_installed_a_probes_run_in_a_campaign_passes_the_loops_grant_and_a_paid_offer_is_refused() {
     let mut vault = campaign_vault();
     let bed = campaign(&mut vault);
-    let (_, candidate) = bed.fork(&mut vault, MODEL_B, "offer-b");
-    let refusal = refused(vault.owner_answer(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home()));
-    assert_eq!(refusal.word, words::PROBE_NOT_ASKED);
-    assert!(refusal.why.contains("grant.missing_power"), "the run says what stopped it: {refusal:?}");
-    assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE_ANSWER), 0, "no answer was kept");
+    let (version, candidate) = bed.fork(&mut vault, MODEL_B, "offer-b");
+    let measured: xp::Measured = vault.owner(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home());
+    let hex = |hash: &[u8; 32]| core_pack_api::base::hex::encode(hash);
+    let said: Vec<String> = answers_by_version(&mut vault).into_iter().filter(|(by, _)| by == &hex(&version.hash)).map(|(_, text)| text).collect();
+    assert_eq!(said.len(), 2, "one answer for each development probe, under the loop's own Grant: {measured:?} {said:?}");
+    let kept = rows_of_kind(&mut vault, &kinds::PROBE_ANSWER);
+
+    let (paid_version, paid) = bed.fork(&mut vault, MODEL_C, OFFER_PAID);
+    let refusal = refused(vault.owner_answer(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate: paid, cohort: bed.development }, home()));
+    assert_eq!(refusal.word, words::PROBE_NOT_ASKED, "{refusal:?}");
+    assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE_ANSWER), kept, "no answer of the paid candidate was kept");
+    assert!(answers_by_version(&mut vault).iter().all(|(by, _)| by != &hex(&paid_version.hash)));
 }
 
-/// The whole gate through the real loop, WITH ONE STEP OF THE OWNER'S that install does not make (need
-/// PERSONA-N5-RUN-GRANT): he gives the experiment loop the two verbs of the model pack a probe's run calls, with the
-/// core's own verb. Then: each probe is asked at the candidate's offer with the kit, the loop writes its verdict from
+/// A PROBE'S ATTEMPT IS ONE-WAY (the request leaves for the model's filler), yet an Owner's own measure waits on no
+/// yes for it: with the Owner's check-in row "reversible work never asks" cleared (every campaign door above writes
+/// it at its set-up), the measure is done at once, each probe is asked and its answer kept, and no ask is open.
+/// Nothing is confirmed by hand.
+#[test]
+fn an_owners_measure_asks_no_yes_per_attempt_without_the_never_ask_row() {
+    let mut vault = campaign_vault();
+    let bed = campaign(&mut vault);
+    let (version, candidate) = bed.fork(&mut vault, MODEL_B, "offer-b");
+    let owner = vault.owner_person();
+    let (about, whom, author) = (core_checkin::Subject::Class(REVERSIBLE_WORK), core_checkin::Whom::Everyone, core_checkin::Author::PolicyHolder(owner));
+    let row = core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author);
+    let clear = core_gate::core_body::part_b::checkin::ModeChange::Clear(row);
+    let (_, cleared) = done(vault.owner_answer(core_gate::core_body::part_b::checkin::WRITE_MODE_ROW, &clear, core_vault::log::log_place()), &core_gate::core_body::part_b::checkin::WRITE_MODE_ROW);
+    assert!(!cleared.changed.is_empty(), "the row stood and is cleared: {cleared:?}");
+    let _: xp::Measured = vault.owner(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home());
+    let hex = core_pack_api::base::hex::encode(&version.hash);
+    assert_eq!(answers_by_version(&mut vault).iter().filter(|(by, _)| by == &hex).count(), 2, "each development probe was asked and its answer kept");
+    assert_eq!(vault.open_asks().len(), 0, "no ask is open");
+}
+
+/// The whole gate through the real loop as installed, with no step by hand: each probe is asked at the candidate's offer with the kit, the loop writes its verdict from
 /// what the runs measured, a verdict that is not `better` admits nothing, and `better` admits the person on the
 /// model with a receipt that names the verdict.
 #[test]
-fn with_the_owners_give_of_the_model_verbs_to_the_loop_a_pass_verdict_admits_and_a_fail_verdict_is_refused() {
+fn through_the_installed_loop_a_pass_verdict_admits_and_a_fail_verdict_is_refused() {
     let mut vault = campaign_vault();
     let bed = campaign(&mut vault);
     let me = bed.me;
-    vault.give(core_pack_api::decls::grant::pack_holder(&pack_experiment_loop::PACK), None, &[pack_model_routing::verbs::OFFERS, pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT], Reach::Vault);
     let campaign = bed.campaign;
 
     // A FAIL: C answers as the incumbent does, so its verdict is not `better`: the admit is refused, names the
@@ -576,11 +639,6 @@ fn with_the_owners_give_of_the_model_verbs_to_the_loop_a_pass_verdict_admits_and
     assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE_ANSWER), answers - 2, "the incumbent's and the candidate's answer to the erased probe are gone");
 }
 
-/// The loop is given the model pack's two verbs, as in the test above (need PERSONA-N5-RUN-GRANT).
-fn give_the_loop_the_model_verbs(vault: &mut Vault) {
-    vault.give(core_pack_api::decls::grant::pack_holder(&pack_experiment_loop::PACK), None, &[pack_model_routing::verbs::OFFERS, pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT], Reach::Vault);
-}
-
 /// The Owner's sealed question leaves to no host: a candidate at an offer with a host is refused BY THE OFFER,
 /// before any row is read for a kit, though the person's book is empty (a new person, the usual first seat) and the
 /// offer is paid Free. No call reaches the slot for it, and no answer is kept.
@@ -588,7 +646,6 @@ fn give_the_loop_the_model_verbs(vault: &mut Vault) {
 fn a_probe_is_not_asked_of_an_offer_with_a_host_when_the_persons_book_is_empty() {
     let mut vault = campaign_vault();
     let bed = campaign_with_book(&mut vault, false);
-    give_the_loop_the_model_verbs(&mut vault);
     let shown: mr::OffersShown = vault.owner(pack_model_routing::verbs::OFFERS, &mr::OffersAsked { bind: mr::Bind::Role("chat".into()), kind: mr::CallKind::Generate }, home());
     assert!(shown.able.iter().any(|offer| offer.offer == "offer-far" && offer.locality == mr::Locality::ThirdParty), "the hosted offer is able, at a third party: {shown:?}");
     let (version, candidate) = bed.fork(&mut vault, MODEL_B, "offer-far");
@@ -606,7 +663,6 @@ fn a_probe_is_not_asked_of_an_offer_with_a_host_when_the_persons_book_is_empty()
 fn a_case_written_after_a_probe_with_its_situation_is_in_no_kit_of_a_run() {
     let mut vault = campaign_vault();
     let bed = campaign(&mut vault);
-    give_the_loop_the_model_verbs(&mut vault);
     let probes: Probes = did(&mut vault, None, verbs::PROBE_LIST, &OfPerson { person: bed.me });
     let asks = probes.probes.iter().find(|probe| probe.stored.asks.starts_with("probe dev 0")).expect("a development probe").stored.asks.clone();
     let leaked = CaseArgs { call: format!("{LEAKED_ANSWER}: started it detached and said where the log is"), ..case_about(bed.me, &asks) };
@@ -625,7 +681,6 @@ fn a_case_written_after_a_probe_with_its_situation_is_in_no_kit_of_a_run() {
 fn a_versions_choice_of_cases_is_capped_by_the_owners_setting() {
     let mut vault = campaign_vault();
     let bed = campaign(&mut vault);
-    give_the_loop_the_model_verbs(&mut vault);
     owner_sets(&mut vault, keys::KIT_CASES, Value::Int(0));
     let wide = KitChoice { cases: 8, exchanges: 0, room_tokens: 8_000 };
     let (version, candidate) = bed.fork_with(&mut vault, MODEL_B, "offer-b", Some(wide));

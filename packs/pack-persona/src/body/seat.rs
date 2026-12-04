@@ -344,7 +344,8 @@ impl ClaimWrite<'_> {
         let answered: AttemptAnswered = match self.core.call_verb(&model_forms::ATTEMPT_FREE_UNKEPT, &frame(&asked)) {
             InnerCall::Done(bytes) => decode(&bytes, "the answer of the attempt")?,
             InnerCall::Refused(refusal) => return Err(not_asked(format!("the attempt at the offer was refused ({}: {})", refusal.word, refusal.why))),
-            InnerCall::Held(_) => return Err(not_asked("the attempt was held for an ask")),
+            // A yes would run the attempt alone, and its answer is not kept: the run cannot wait on it.
+            InnerCall::Held(_) => return Err(not_asked("the attempt was held for a yes: its answer is not kept, so a run waits on none (an Owner's own measure asks none)")),
             InnerCall::DoneNotAtHand(_) => return Err(not_asked("the attempt ran before and its answer is not kept")),
         };
         let (parts, said_by_the_far_side) = match answered.answer {
