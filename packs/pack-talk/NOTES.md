@@ -132,6 +132,10 @@ Rules of the old stream code, case by case:
   `talk.message.split_at` (the plan takes both as `turn_plan::Limits`), `talk.thread.fresh_for`,
   `talk.reply_strips.page_max`, `talk.read.turn_models_max`, `talk.stream.default`. They are declared now because
   other packs build against the seven names.
+- Receipt words: `talk.arriving` is the one word an act ends in today. `talk.posted`, `talk.incomplete`,
+  `talk.continued`, `talk.regenerated` and `talk.asked_again` are chosen by the plan and written by the keeper's
+  run; `talk.complete` (a stream finished) and `talk.head_moved` are ended in by no code yet. All eight are declared
+  because other packs read receipts by these names.
 - The board's section holds no row: its rows are turns (G50).
 - One act that stays open while parts pass (G42): not built in the core.
 - A refused idle end is not tried again: the deadline fires once. The stream's rows stay until its writer ends it.
