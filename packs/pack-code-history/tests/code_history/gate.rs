@@ -301,6 +301,11 @@ fn the_ingest_writes_the_symbols_of_the_green_tree_and_the_edges_between_them_in
     let related: Vec<(&str, Vec<(&str, &str)>)> = related.into_iter().map(|(name, mut neighbours)| (name, { neighbours.sort(); neighbours })).collect();
     assert_eq!(related, [("one", vec![("code.adjacent", "two"), ("code.mentions", "in another file"), ("code.mentions", "two")]), ("two", vec![("code.adjacent", "one")])]);
 
+    // A branch whose label ends in `/green` is not the green pointer: its move is heard and makes nothing again.
+    advance(&mut vault, repository, "feature/green", None, first);
+    assert_eq!(ingests(&vault.ticks(3)), 1, "the entry ran for the stretch");
+    assert_eq!(ingested(&mut vault).map(|kept| (kept.commit, kept.runs)), Some((first, 1)), "and kept nothing new");
+
     // Green moves to a tree where `two` is gone and `one` mentions nothing: what the tree no longer gives is deleted.
     let second = commit(&mut vault, repository, Some(first), "second", &[("src/lib.rs", "pub fn one() {}\n"), ("src/other.rs", "pub fn three() {}\n")]);
     advance(&mut vault, repository, POINTER_GREEN, Some(first), second);

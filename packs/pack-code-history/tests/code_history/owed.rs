@@ -201,6 +201,10 @@ fn a_diff_names_the_paths_and_the_unit_that_changed_a_read_answers_a_stretch_and
     let stretch = ReadArgs { repository, at: At::Commit(second), what: ReadWhat::File { path: "came.txt".into(), from: 2, len: 3 } };
     let ReadAnswer::File { bytes, total, mode, .. } = call(&mut vault, verbs::READ, &stretch) else { panic!("a file was asked for") };
     assert_eq!((bytes.as_slice(), total, mode), (b"min".as_slice(), 6, 0o100_644));
+    // A file with no bytes is a file: kept, named by the tree and read as nothing.
+    let third = commit(&mut vault, repository, Some(second), "an empty file", &[("empty/.keep", ""), ("same.txt", "same")]);
+    assert_eq!(file_at(&mut vault, repository, third, "empty/.keep"), b"");
+    assert_eq!(tree_at(&mut vault, repository, At::Commit(third)).1, hashes(&[("empty/.keep", ""), ("same.txt", "same")]));
     let no_path = ReadArgs { repository, at: At::Commit(second), what: ReadWhat::File { path: "gone.txt".into(), from: 0, len: 1 } };
     assert_eq!(word(asked(&mut vault, verbs::READ, &no_path)), words::NOT_THERE);
 

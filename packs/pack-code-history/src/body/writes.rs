@@ -246,7 +246,8 @@ impl Act<'_> {
     pub(super) fn ingest(&self, input: &[u8]) -> Result<Answer, Refusal> {
         let heard = HeardChanges::read(input)?;
         let (mut batch, mut seen, mut ran) = (Batch::new(), BTreeSet::new(), 0u64);
-        for change in heard.changes.iter().filter(|change| change.kind == kinds::POINTER && change.key.key.ends_with(b"/green")) {
+        // A pointer's key is the repository's stored id (33 bytes), `/`, and its name: a branch `x/green` is not green.
+        for change in heard.changes.iter().filter(|change| change.kind == kinds::POINTER && change.key.key.get(33..) == Some(b"/green".as_slice())) {
             let Some(repository) = change.key.key.get(..33).and_then(Id::from_stored).filter(|_| seen.insert(change.key.clone())) else { continue };
             // The row as it stands now: a late run runs once, at the newest. A row that is gone is not read.
             let Some(row) = self.view.get(&change.key) else { continue };
