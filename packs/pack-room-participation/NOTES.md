@@ -2,10 +2,10 @@
 
 The three numbers, on the builders' machine, three runs each while other builds ran:
 - `cargo check -p pack-room-participation` after a one-line edit: 0.35 s (0.34 to 0.40).
-- its tests (`python3 -I tools/test_change.py pack-room-participation`): 2.6 s (2.5 to 2.7), 57 tests (48 in
-  `src/`, 9 doors through the base host in one binary); 60.5 s once under a load of 226.
-- lines of Rust: 4,579 (code 2,753: 1,108 ported before this build, 1,645 of this build; tests 1,826: 1,123 beside the
-  ported modules, 703 of this build).
+- its tests (`python3 -I tools/test_change.py pack-room-participation`): 2.6 s (2.5 to 2.7), 59 tests (48 in
+  `src/`, 11 doors through the base host in one binary); 60.5 s once under a load of 226.
+- lines of Rust: 4,621 (code 2,753: 1,108 ported before this build, 1,645 of this build; tests 1,868: 1,123 beside the
+  ported modules, 745 of this build).
 
 What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`). It builds
 everything that needs neither the core's scoped roster read (ROSTER), nor a pack's close hook of a try (G89), nor a
@@ -58,6 +58,15 @@ never reopens it; the same ballot again changes nothing; a changed ballot is sta
 deadline and never the old one, and a second click renews nothing; an answer of a replaced epoch is refused (FIX
 3322); an answer "the other way" by the same person is refused. Rules of the old claim kept: a claim is told its
 holder; of two live claims the higher generation, then the lower row; an answer seals its claim (`claim_settle`).
+
+Numbered fixes of the REWRITE files that fall away with the code they guarded, one line each: FIX 1794 (a row
+reaches its room's live window: no live window, no cache); FIX 3149 and the claim a Retry takes (`retry_claim.rs`: a
+regeneration is `talk`'s `regenerates`, and this pack takes no claim for it); FIX 2027, 2028, 5636, 9771 (quotes:
+`talk`'s); FIX 2951, 5545, 5653, 3123 (a turn's thread and its audience: `talk`'s and Scope's); FIX 6543 and 5639
+(an erased actor's name out of turn rows: Memory's erase); FIX 3520 and 4870 (an erased actor's name out of claims:
+NOT kept for an agent's claim rows, need ROOM-N1). FIX 15647 (only the write that mints a turn stages its wakes) is
+kept in the entry, which wakes for a row told as newly written and for no change of it; no door can drive the entry
+before G50.
 
 ## What stays after an erase, and why
 

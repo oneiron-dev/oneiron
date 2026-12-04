@@ -112,3 +112,23 @@ fn erasing_a_turn_erases_its_claim_rows_with_the_packs_body_switched_off() {
     vault.erase(&erased, home());
     assert_eq!((under(&mut vault, &erased), under(&mut vault, &kept)), (0, 1), "the erased turn's claim rows are gone; the other turn's claim stands");
 }
+
+/// A check that refuses names the Setting that would let the act through: with `room.posture` at `silent` an agent
+/// takes no line, the refusal names the key, and no claim is written; back at `chime` the same claim is taken.
+#[test]
+fn an_agent_whose_posture_is_silent_takes_no_line_and_the_refusal_names_the_key() {
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::setting::Value;
+    use pack_room_participation::keys;
+    let mut vault = vault();
+    let agent = vault.let_in_agent("an agent", Some(home())).person.0;
+    let turn = turn(&mut vault, "who can look at the pump");
+    proofs_host::done(vault.set(None, keys::POSTURE, Value::Name(Name::new("silent"))), &Name::new("setting.set"));
+    let held_back = refused(answer_of(&mut vault, verbs::CLAIM, &claim(&turn, agent)));
+    assert_eq!(held_back.word.as_str(), "room.posture_holds");
+    assert!(held_back.why.contains(keys::POSTURE.as_str()), "the refusal names the key: {}", held_back.why);
+    assert_eq!(rows_of_the_pack(&mut vault)[0], 0, "no claim was written");
+    proofs_host::done(vault.set(None, keys::POSTURE, Value::Name(Name::new("chime"))), &Name::new("setting.set"));
+    let claimed: Claimed = owner(&mut vault, verbs::CLAIM, &claim(&turn, agent));
+    assert_eq!(claimed.generation, 1);
+}

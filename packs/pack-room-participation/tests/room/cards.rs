@@ -95,6 +95,28 @@ fn a_card_takes_one_line_a_future_deadline_on_a_room_wide_card_only_and_one_answ
     assert_eq!(own_acts(&vault.tick_after(IDLE_MS).receipts, &verbs::OFFER_AGE), 0, "an answered card has no age");
 }
 
+/// The declared undos are true: a posted card is taken back by its withdrawal, and a withdrawn card is posted again,
+/// at its next epoch. A withdrawn card takes no ballot, and its age no longer fires.
+#[test]
+fn a_withdrawn_card_reads_withdrawn_takes_no_ballot_and_is_posted_again_at_its_next_epoch() {
+    let mut vault = vault();
+    let agent = vault.let_in_agent("an agent", Some(home())).person.0;
+    let source = turn(&mut vault, "a thread's trunk turn");
+    post(&mut vault, agent, &source, "offers the tide tables");
+    let withdrawn: CardMoved = owner(&mut vault, verbs::OFFER_WITHDRAW, &card(agent));
+    assert_eq!((withdrawn.epoch, withdrawn.state), (1, CardState::Withdrawn));
+    let again: CardMoved = owner(&mut vault, verbs::OFFER_WITHDRAW, &card(agent));
+    assert_eq!(again, withdrawn, "a second withdrawal changes nothing");
+    let voted: CardMoved = owner(&mut vault, verbs::OFFER_VOTE, &OfferVoteArgs { card: card(agent), epoch: 1, ballot: Ballot::For });
+    assert_eq!(voted.state, CardState::Withdrawn, "a withdrawn card takes no ballot");
+    assert_eq!(own_acts(&vault.tick_after(IDLE_MS).receipts, &verbs::OFFER_AGE), 0, "a withdrawn card has no age");
+    let posted_again = post(&mut vault, agent, &source, "offers the ferry times");
+    assert_eq!(posted_again.epoch, 2, "the same card, at its next epoch");
+    let seen = who(&mut vault, &[]).cards;
+    assert_eq!((seen.len(), seen[0].state, seen[0].offers.as_str(), seen[0].votes_for), (1, CardState::Open, "offers the ferry times", 0));
+    assert_eq!(rows_of_the_pack(&mut vault)[1..], [1, 0, 0], "one card row, no answer, no vote");
+}
+
 /// Sentence 4, its last clause: a card's age deadline is armed for its one row and fires once, after a close and a
 /// reopen too. The card then reads "aged out", a reopen opens its next epoch, and that epoch ages once again.
 #[test]
