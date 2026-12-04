@@ -8,7 +8,7 @@ use super::*;
 use core_pack_api::{ModelOfAct, READ_MODELS_OF_ACTS};
 use core_rows::scope::Moment;
 
-const MADE_WITH_OF: Name = Name::new("model.made_with_of");
+pub(crate) const MADE_WITH_OF: Name = Name::new("model.made_with_of");
 const MODELS_OF: Name = Name::new("model.models_of");
 const SCAN: Name = Name::new("model.scan");
 const DROP_NOTE: Name = Name::new("model.drop_note");
@@ -17,7 +17,7 @@ const ASK_NOW: Name = Name::new("model.ask_now");
 const FORGER_MADE_WITH_OF: Name = Name::new("forger.made_with_of");
 const FORGER_MODELS_OF: Name = Name::new("forger.models_of");
 
-fn reading_scribe() -> Declaration {
+pub(crate) fn reading_scribe() -> Declaration {
     let mut d = scribe();
     let read = |verb: Name| VerbDecl::read(verb, FORM, FORM);
     d.verbs.extend([read(MADE_WITH_OF), read(MODELS_OF), read(SCAN)]);
@@ -26,7 +26,7 @@ fn reading_scribe() -> Declaration {
     d
 }
 
-fn reading_forger() -> Declaration {
+pub(crate) fn reading_forger() -> Declaration {
     let mut d = forger();
     d.verbs.extend([VerbDecl::read(FORGER_MADE_WITH_OF, FORM, FORM), VerbDecl::read(FORGER_MODELS_OF, FORM, FORM)]);
     d.grant_asked.powers.insert(MODELS_OF);
@@ -38,7 +38,7 @@ fn answered<T: serde::Serialize>(value: &T) -> Result<Answer, Refusal> {
     Ok(Answer { output: core_rows::form::encode(value).expect("a door's answer encodes"), ..Answer::default() })
 }
 
-struct ReadingScribe;
+pub(crate) struct ReadingScribe;
 
 impl CompiledBody for ReadingScribe {
     fn pin(&self) -> Pin {
@@ -65,7 +65,7 @@ impl CompiledBody for ReadingScribe {
     }
 }
 
-struct ReadingForger;
+pub(crate) struct ReadingForger;
 
 impl CompiledBody for ReadingForger {
     fn pin(&self) -> Pin {

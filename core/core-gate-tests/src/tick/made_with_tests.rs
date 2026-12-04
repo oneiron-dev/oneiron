@@ -30,7 +30,7 @@ use core_secret::Keystore;
 use std::sync::Arc;
 
 #[cfg(test)]
-mod model_reads;
+pub(crate) mod model_reads;
 
 const SCRIBE: Name = Name::new("model");
 const NOTE: Name = Name::new("model.note");
