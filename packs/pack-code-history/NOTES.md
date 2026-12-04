@@ -79,7 +79,9 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 
 - A file as a document: the kind `code.file`, a live read, forks under a change, blame and diff by operation, a
   path's mode and presence as operations, the keys `code.file.document_bytes` and `code.index.at`. G37 (and G192).
-- A pointer moved on two machines. G86: one machine writes a repository's pointers.
+- A pointer moved on two machines. G86. The design's way until then (one machine writes a repository's pointers and
+  the move is refused elsewhere) is NOT built either: a body is not told which machine it runs on. Two machines that
+  move one pointer while apart meet by the core's rule for a plain row, and the write that gives way is not kept.
 - A Grant narrowed to a repository with paths. G20: one project for each repository.
 - The port `artifacts.kind`: ONE operation is filled (`versions`). `units`, `carry`, `file` and `pin` are not: the
   locator's rebind is ported (`code_locator`) and not wired; a tree as one exported file has no form yet.
