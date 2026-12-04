@@ -196,12 +196,15 @@ impl SeatEndpoint {
                 let asked = KitCompileArgs { person: run.agent, situation: situation(&run), room_tokens: u32::MAX, reader: slug.clone(), leaves_to: leaves_to(&shown, slug) };
                 let framed = ActInput { place: Some(place), args: encode(&asked), ..ActInput::default() }.encode();
                 match done_bytes(core.call_verb(&outside::PERSONA_KIT_COMPILE, &framed))? {
-                    Ok(bytes) => Some(decode::<Kit>(&bytes, "the answer of persona.kit.compile")?.text),
+                    Ok(bytes) => Some(decode::<Kit>(&bytes, "the answer of persona.kit.compile")?),
                     Err(word) => return Ok(failed(word)),
                 }
             }
         };
-        let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run, kit.as_deref()), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
+        // A hole the kit filled with no row is never dropped silently: the try runs, and its receipt says it ran
+        // without its person (a reader with a host is served none; a view may give none of the person's rows).
+        let answered_as = if kit.as_ref().is_some_and(|kit| kit.parts.is_empty()) { words::ANSWERED_WITHOUT_PERSON } else { words::ANSWERED };
+        let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run, kit.as_ref().map(|kit| kit.text.as_str())), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
         let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };
         let bytes = match done_bytes(core.call_verb(&outside::MODEL_ATTEMPT_FREE_UNKEPT, &frame(&asked)))? {
             Ok(bytes) => bytes,
@@ -228,7 +231,7 @@ impl SeatEndpoint {
         // The answer is data: its bytes as model-routing handed them, for the try's exhaust. A provider with a host
         // is reached with the login the broker places (the seat cannot see whether its row names one: the safe side).
         let stream = StreamLeft { label: STREAM_ANSWER, used_a_secret: answered.locality != Locality::OnDevice, bytes };
-        Ok(Answer { output: encode(&SeatEnded { end: SeatEnd::Ended, undone: Vec::new(), streams: vec![stream] }), ..Answer::default() }.ending_in(words::ANSWERED))
+        Ok(Answer { output: encode(&SeatEnded { end: SeatEnd::Ended, undone: Vec::new(), streams: vec![stream] }), ..Answer::default() }.ending_in(answered_as))
     }
 }
 

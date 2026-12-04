@@ -221,10 +221,12 @@ pub struct Setup {
     pub marked: bool,
     /// The real `persona` is installed beside the seat: it compiles the kit that fills a definition's persona hole.
     pub persona: bool,
+    /// Where the endpoint's provider runs: at a provider with a host unless a test says `OnDevice` (no host).
+    pub locality: Locality,
 }
 
 pub fn setup(script: Script) -> Setup {
-    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false, keeps_its_answer: false, marked: false, persona: false }
+    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false, keeps_its_answer: false, marked: false, persona: false, locality: Locality::ThirdParty }
 }
 
 /// A rooted vault with model-routing, the endpoint's filler, the two stand-ins, tasks and this pack, each installed
@@ -247,7 +249,11 @@ pub fn vault(setup: Setup) -> Vault {
     if setup.persona {
         vault.install(&pack_persona::declaration());
     }
-    let provider = provider("endpoint.example.com");
+    // An endpoint on this machine is a provider with no host: model-routing derives that locality from the host alone.
+    let provider = match setup.locality {
+        Locality::OnDevice => Provider { locality: Locality::OnDevice, host: None, ..provider("endpoint.example.com") },
+        _ => provider("endpoint.example.com"),
+    };
     let model = Model { id: "family/wire".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: Prices::default(), descriptions: ["an endpoint".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
     let offer = OfferRow { name: SLUG.to_string(), model: model.id.clone(), provider: WIRE.to_string(), wire_model: "wire-model".to_string(), kinds: vec![CallKind::Generate], paid: setup.paid, outside_agent: setup.marked };
     let of_another_role = OfferRow { name: SLUG_OF_ANOTHER_ROLE.to_string(), paid: PaidBy::Free, outside_agent: false, ..offer.clone() };

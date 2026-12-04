@@ -5,7 +5,7 @@
 use super::continuity::{exchange_of, ruling_of};
 use super::read;
 use super::writes::ClaimWrite;
-use crate::forms::{Kit, KitCompileArgs, KitCut, KitPart, KitSection, Signal};
+use crate::forms::{Kit, KitCompileArgs, KitCut, KitPart, KitSection, LeavesTo, Signal};
 use crate::kit::{self, Chosen};
 use crate::{case, declaration, keys, kinds, standing, turn, words};
 use core_pack_api::Answer;
@@ -40,7 +40,9 @@ impl ClaimWrite<'_> {
     /// never (it is a case to be, not an example). A case that waits is not served: a live claim is an approved one. Then the room cuts: the smaller of
     /// the caller's `room_tokens` and the Setting `persona.kit.room`.
     ///
-    /// `reader` and `leaves_to` change no byte today: no row carries a mark of where it may go until the plan's N7.
+    /// `reader` changes no byte. `leaves_to`: `Home` and `OwnMachines` are served the whole kit; `Hosted` (a reader
+    /// at a provider with a host, or of a locality the caller does not know) is served NO row until the plan's N7
+    /// marks which rows may leave: every row is in `cut` with `persona.may_leave_not_built`.
     pub fn kit_compile(&self, args: KitCompileArgs) -> Result<Answer, Refusal> {
         let (shelf, claims, person) = (self.shelf(), self.claims(), args.person);
         let mut chosen: Vec<Chosen<Row>> = Vec::new();
@@ -93,12 +95,19 @@ impl ClaimWrite<'_> {
             put(KitSection::Exchange, row, text);
         }
 
-        let room = args.room_tokens.min(u32::try_from(self.most(&keys::KIT_ROOM, declaration::KIT_ROOM)).unwrap_or(u32::MAX));
-        let (text, taken) = kit::lay_out(&chosen, room);
+        // FAIL CLOSED until the may-leave rule (the plan's N7): a reader with a host is served no row of the person,
+        // every chosen row is named in `cut` with the word that says why, and the text is empty.
+        let (why, (text, taken)) = match args.leaves_to {
+            LeavesTo::Hosted => (words::MAY_LEAVE_NOT_BUILT, (String::new(), vec![false; chosen.len()])),
+            LeavesTo::Home | LeavesTo::OwnMachines => {
+                let room = args.room_tokens.min(u32::try_from(self.most(&keys::KIT_ROOM, declaration::KIT_ROOM)).unwrap_or(u32::MAX));
+                (words::KIT_CUT_ROOM, kit::lay_out(&chosen, room))
+            }
+        };
         let (mut parts, mut cut) = (Vec::new(), Vec::new());
         for (row, taken) in chosen.into_iter().zip(taken) {
             let (section, (row, version)) = (row.section, row.row);
-            if taken { parts.push(KitPart { section, row, version }) } else { cut.push(KitCut { section, row, why: words::KIT_CUT_ROOM }) }
+            if taken { parts.push(KitPart { section, row, version }) } else { cut.push(KitCut { section, row, why: why.clone() }) }
         }
         // The kit's version: every row served, at the version it was read at, and the text they were served as.
         let served: Vec<Vec<u8>> = parts.iter().map(|part| postcard::to_allocvec(part).expect("plain data encodes")).collect();
