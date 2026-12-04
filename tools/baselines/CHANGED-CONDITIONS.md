@@ -483,3 +483,6 @@ another hash under them is refused at install, for a removed pack too.
   builds by hand is asked of `Loaded::folded_at`, not of `closure` over the operation rows alone: a version now names
   the old door's edits it was read on (each a link of the head's line, need G37, the HALF of the second reading of
   run 2), so the rows alone are no closed set. Its assertions are as they were. The name is kept as the rule asks.
+- core-grant `tests::tests_second::tests_rule::t2_each_kind_of_grant_says_which_standing_it_ends_and_agrees_with_the_act`:
+  the new kind `grant.act.pact_end_v2` (need G52) ends a pact's standing, so it joins the list of ending kinds the
+  test checks (with an end by this vault's Owner); before, every kind outside the list ended nothing. The name is kept.
