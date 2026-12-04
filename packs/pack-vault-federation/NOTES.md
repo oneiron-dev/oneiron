@@ -1,13 +1,13 @@
 # pack-vault-federation (`fed`): notes of the first build
 
 Three numbers, on the builders' machine: 2,054 lines of Rust, tests apart (714 of them written in this build, and 98 of `pact_terms.rs` written again: the
-declaration, the forms, the body; the rest are the pure rules ported ahead, `PORTED.md`), and 941 lines of tests,
+declaration, the forms, the body; the rest are the pure rules ported ahead, `PORTED.md`), and 969 lines of tests,
 against 9,795 old lines of the rows this pack carries (the PORT and REWRITE rows of the brief's section 3, summed
 in the table below; the brief counts 40,476 for the whole map row, of which 29,428 are the core's). `cargo check -p pack-vault-federation` after a one-line edit: 0.87 s (the
 median of three in ONE run of `tools/crate_seconds.sh`; the workspace's check after such an edit 1.71 s; the tool was
 not run three times: one run took 7 minutes on the loaded machine).
 Its tests: `cargo test -p` 13.76 s, build and run (the same run of the tool); `tools/test_change.py` after an edit took
-between 2.7 s and 25.0 s over seven runs of this build, the machine's load between 16 and 154. 49 tests pass: 39 unit
+between 2.7 s and 25.0 s over seven runs of this build, the machine's load between 16 and 154. 50 tests pass: 40 unit
 (5 of them properties) and 10 in the one binary under `tests/`, each of which opens ONE rooted vault through the base host and the real Gate.
 
 THE PACK PREPARES AND SHOWS; IT AUTHORIZES NOTHING. A pact with another vault is Grant's: its terms, its id, its
@@ -45,7 +45,8 @@ reader who must not see does not see (sentence 7's two tests: in the same place 
 power by name over the whole vault); an erase reaches everything with the body switched off (sentence 8's test, for
 the link; an offer and an invite are reached by no erase, see below).
 
-Also proved through the Gate: the life of an offer and the undo each verb declares
+Also proved through the Gate: the life of an offer, whose withdrawal is declared one-way with the loss of data
+with no copy (the row forgets what it showed; the same terms made again open the same offer)
 (`an_offer_withdrawn_keeps_no_place_and_no_key_record_and_the_same_terms_made_again_open_it_again`), an act that stays
 where it was judged (`an_offer_and_an_invite_are_not_read_withdrawn_or_revoked_from_a_place_apart`), terms that do
 not hold

@@ -73,6 +73,24 @@ fn refusal_word<T: Serialize>(vault: &mut Vault, who: &LetIn, verb: Name, args: 
     }
 }
 
+/// The Owner withdraws an offer: done at once, or held for his own confirm and then confirmed.
+fn withdraw(vault: &mut Vault, offer: Id) {
+    let answer = vault.owner_answer(verbs::OFFER_WITHDRAW, &OfferRef { offer }, level());
+    vault.done_or_confirmed(answer, &verbs::OFFER_WITHDRAW);
+}
+
+/// The word a call of the Owner's ends refused with: at once, or after his own confirm of the act.
+fn owner_refusal<T: Serialize>(vault: &mut Vault, verb: Name, args: &T, place: Place) -> String {
+    match vault.owner_answer(verb.clone(), args, place) {
+        CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            let refusals = vault.ticks_and_refusals(8).1;
+            refusals.last().unwrap_or_else(|| panic!("the confirmed {verb} ends refused")).word.to_string()
+        }
+        other => refused(other).word.to_string(),
+    }
+}
+
 /// The stored rows of the pack's own kinds that still hold a body, as "table (kind)".
 fn rows_of_the_pack(vault: &mut Vault) -> Vec<String> {
     let rows = vault.stored_rows().into_iter().filter(|(_, row)| row.kind.as_str().starts_with("fed.") && !row.body.is_empty());
@@ -94,7 +112,7 @@ fn installed_with_no_step_by_hand_the_owner_prepares_an_offer_and_reads_it_open(
     assert_eq!(rows_of_the_pack(&mut vault), vec!["fed.offer (fed.offer)".to_string()], "one row, an offer: the pack wrote no state of a pact");
 }
 
-/// The offer's life, and the undo each verb declares: withdrawn, the offer reads withdrawn and its stored row names
+/// The offer's life: withdrawn (one-way: the row forgets what it showed), the offer reads withdrawn and its stored row names
 /// no place and holds no key record any more (the id of the shared project and a party's key record are found in
 /// the offer's stored row first, and in no stored row after); made again by the same terms it is the SAME offer, open again, in one row; an id that names no offer
 /// here is refused.
@@ -109,8 +127,7 @@ fn an_offer_withdrawn_keeps_no_place_and_no_key_record_and_the_same_terms_made_a
     vault.reopen();
     assert!(before.contains(&"fed.offer (fed.offer)".to_string()), "the shared project's id sits in the open offer: {before:?}");
     assert!(key_before.contains(&"fed.offer (fed.offer)".to_string()), "a party's key record sits in the open offer: {key_before:?}");
-    let withdrawn: OfferAnswer = vault.owner(verbs::OFFER_WITHDRAW, &OfferRef { offer: made.offer }, level());
-    assert_eq!((withdrawn.offer, withdrawn.pact, withdrawn.state), (made.offer, made.pact, OfferState::Withdrawn));
+    withdraw(&mut vault, made.offer);
     assert_eq!(offers(&mut vault), vec![(made.offer, OfferOrigin::MadeHere, OfferState::Withdrawn)]);
     assert_eq!(vault.tables_holding(&garden), Vec::<String>::new(), "no stored row names the project after the withdrawal");
     assert_eq!(vault.tables_holding(key_record), Vec::<String>::new(), "no stored row holds a party's key record after the withdrawal");
@@ -119,10 +136,9 @@ fn an_offer_withdrawn_keeps_no_place_and_no_key_record_and_the_same_terms_made_a
     assert_eq!((again.offer, again.state), (made.offer, OfferState::Open));
     let shown = read(&mut vault).offers;
     assert_eq!(shown.iter().map(|offer| (offer.offer, offer.terms.clone(), offer.state)).collect::<Vec<_>>(), vec![(made.offer, terms, OfferState::Open)]);
-    let none = refused(vault.owner_answer(verbs::OFFER_WITHDRAW, &OfferRef { offer: id("no offer") }, level()));
-    assert_eq!(none.word.as_str(), "fed.no_such_offer");
-    let longer = refused(vault.owner_answer(verbs::OFFER_WITHDRAW, &(OfferRef { offer: made.offer }, 7u8), level()));
-    assert_eq!(longer.word.as_str(), "fed.unreadable", "a frame with a byte past the form is refused whole");
+    assert_eq!(owner_refusal(&mut vault, verbs::OFFER_WITHDRAW, &OfferRef { offer: id("no offer") }, level()), "fed.no_such_offer");
+    let longer = owner_refusal(&mut vault, verbs::OFFER_WITHDRAW, &(OfferRef { offer: made.offer }, 7u8), level());
+    assert_eq!(longer, "fed.unreadable", "a frame with a byte past the form is refused whole");
     assert_eq!(offers(&mut vault), vec![(made.offer, OfferOrigin::MadeHere, OfferState::Open)]);
 }
 
@@ -137,7 +153,7 @@ fn an_offer_and_an_invite_are_not_read_withdrawn_or_revoked_from_a_place_apart()
     let apart = Place::whole_world(id("another world"));
     let there: ReadAnswer = vault.owner(verbs::READ, &(), apart);
     assert_eq!((there.offers.len(), there.invites.len(), there.links.len()), (0, 0, 0));
-    assert_eq!(refused(vault.owner_answer(verbs::OFFER_WITHDRAW, &OfferRef { offer: made.offer }, apart)).word.as_str(), "fed.no_such_offer");
+    assert_eq!(owner_refusal(&mut vault, verbs::OFFER_WITHDRAW, &OfferRef { offer: made.offer }, apart), "fed.no_such_offer");
     assert_eq!(refused(vault.owner_answer(verbs::INVITE_REVOKE, &invite, apart)).word.as_str(), "fed.no_such_invite");
     let here = read(&mut vault);
     assert_eq!(here.offers.iter().map(|offer| (offer.offer, offer.state)).collect::<Vec<_>>(), vec![(made.offer, OfferState::Open)]);

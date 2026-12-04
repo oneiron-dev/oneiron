@@ -4,7 +4,7 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, keys, kinds, others, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, Undo, VerbDecl, Version, Words};
 
@@ -35,11 +35,13 @@ pub fn declaration() -> Declaration {
 
 fn declared_verbs() -> Vec<VerbDecl> {
     // Every write of this build changes rows of the pack's own and nothing else: nothing leaves the vault, so no
-    // write is a send. Each pair below really undoes the other (an offer withdrawn and made again is open again).
+    // write is a send. A verb names an undo only where that verb really takes it back.
     let write = |name: Name, input: Name, output: Name, undo: Name| VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::ByVerb { verb: undo }, &[EFFECT_ROWS]);
     vec![
         write(verbs::OFFER_MAKE, form::OFFER_ARGS, form::OFFER_ANSWER, verbs::OFFER_WITHDRAW),
-        write(verbs::OFFER_WITHDRAW, form::OFFER_REF, form::OFFER_ANSWER, verbs::OFFER_MAKE),
+        // A withdrawal drops what each side shows and both key records from the offer's row: the only copy the vault
+        // keeps. The same terms made again open the same offer, but only a caller who still has them can: one-way.
+        VerbDecl { losses: vec![Loss::DataWithNoCopy], ..VerbDecl::write(verbs::OFFER_WITHDRAW, form::OFFER_REF, form::OFFER_ANSWER, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]) },
         write(verbs::INVITE_MAKE, form::INVITE_REF, form::INVITE_ANSWER, verbs::INVITE_REVOKE),
         write(verbs::INVITE_REVOKE, form::INVITE_REF, form::INVITE_ANSWER, verbs::INVITE_MAKE),
         write(verbs::INVITE_REDEEM, form::REDEEM_ARGS, form::OFFER_ANSWER, verbs::OFFER_WITHDRAW),

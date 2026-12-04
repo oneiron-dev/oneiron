@@ -70,6 +70,17 @@ fn the_three_keys_that_guard_a_loss_are_risky_and_on_and_the_other_four_are_norm
     assert_eq!(d.keys.len(), 7);
 }
 
+/// A withdrawal drops the only stored copy of what an offer shows: the verb says it is one-way and names the loss.
+#[test]
+fn the_withdrawal_of_an_offer_declares_that_it_is_one_way_and_loses_data_with_no_copy() {
+    use core_pack_api::decls::setting::Loss;
+    use core_pack_api::{Access, Undo};
+    let d = declaration();
+    let withdraw = d.verbs.iter().find(|verb| verb.name == crate::verbs::OFFER_WITHDRAW).expect("declared");
+    assert!(matches!(&withdraw.access, Access::Write { undo: Undo::OneWay, .. }), "{:?}", withdraw.access);
+    assert_eq!(withdraw.losses, vec![Loss::DataWithNoCopy]);
+}
+
 proptest! {
     /// Old FIX 7933: a narrowing is free within the signed ceiling. Dropping shares, going deeper into a shared
     /// place and dropping powers never leaves the ceiling, on either side.
