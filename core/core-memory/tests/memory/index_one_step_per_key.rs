@@ -4,11 +4,11 @@
 
 use super::body_moves::{Vault, human, page_kind, whole};
 use core_base::register::Name;
-use core_memory::index::{TABLE_DOCUMENT, TABLE_POSTING};
+use core_memory::index::{Posting, TABLE_DOCUMENT, TABLE_POSTING, WordDocument};
 use core_memory::shapes::KIND_CLAIM;
 use core_memory::*;
-use core_rows::scope::Window;
-use core_rows::store::{Batch, KindDecl, RowKey, View, Want};
+use core_rows::scope::{Moment, Window};
+use core_rows::store::{Batch, KindDecl, Row, RowKey, View, Want};
 use std::collections::BTreeSet;
 
 fn claim_kind() -> KindDecl {
@@ -23,8 +23,14 @@ fn twice(batch: &Batch) -> Vec<RowKey> {
         Want::Owe { .. } => None,
     }).filter(|key| !seen.insert(key.clone())).collect()
 }
-fn index_rows(v: &Vault) -> BTreeSet<RowKey> {
-    [TABLE_POSTING, TABLE_DOCUMENT].into_iter().flat_map(|table| v.view().scan(&table, b"").into_iter().map(move |(key, _)| RowKey::new(table.clone(), key))).collect()
+/// The index's rows, each with what it says of the indexed row, the moment of that row's own write apart (a withdraw
+/// writes the claim again): an entry put back with other marks, another frequency or another length differs.
+fn index_rows(v: &Vault) -> BTreeSet<(RowKey, String)> {
+    let said = |table: &Name, row: &Row| match *table == TABLE_POSTING {
+        true => row.read::<Posting>().map(|mut posting| { posting.of.written = Moment(0); format!("{posting:?}") }),
+        false => row.read::<WordDocument>().map(|mut document| { document.of.written = Moment(0); format!("{document:?}") }),
+    };
+    [TABLE_POSTING, TABLE_DOCUMENT].into_iter().flat_map(|table| v.view().scan(&table, b"").into_iter().map(move |(key, row)| (RowKey::new(table.clone(), key), said(&table, &row).expect("an index entry reads")))).collect()
 }
 
 /// The door: the withdraw of a live claim indexed by words, and a page put again with the same words, each answer a
@@ -39,7 +45,7 @@ fn a_row_indexed_again_answers_one_step_at_each_key_and_keeps_its_entries() {
     let (id, stated) = state_claim(&v.view(), &claim_kind(), &human(2), new).expect("the claim");
     v.apply(&human(2), stated);
     let before = index_rows(&v);
-    assert!(before.iter().any(|key| key.table == TABLE_POSTING), "the claim is indexed by its words");
+    assert!(before.iter().any(|(key, _)| key.table == TABLE_POSTING), "the claim is indexed by its words");
 
     let withdrawn = withdraw_claim(&v.view(), &human(3), subject, id).expect("the withdraw");
     assert_eq!(twice(&withdrawn), Vec::<RowKey>::new(), "one step at each key");
