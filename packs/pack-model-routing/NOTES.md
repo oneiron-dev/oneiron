@@ -999,17 +999,35 @@ this pack and `pack-correction-record`: 189 passed, 0 failed (build 94 s on a lo
   (a 60-character said name; it fails on the nineteenth run's bodies) and, pinned as TODAY'S,
   `made_with::a_filler_that_says_a_key_shaped_name_answered_still_has_its_call_refused_whole_today_by_the_scan_of_the_kept_answer`:
   the Gate ALSO scans the answer the act keeps, and `AttemptAnswered` carries the said name, so a key-shaped name
-  still refuses the attempt whole (as it did before the nineteenth run). Leaving the name out of the answer would
-  drop a rule of old `models/served.rs`; the core's drop (MR-SAID-DROP, or N7's `first_secret_pattern`) mends both.
+  still refuses the attempt whole (as it did before the nineteenth run). That holds on the KEPT path alone; on the
+  unkept twins the Gate scans no answer and the call is served (twenty-first run). The old `models/served.rs` rule
+  put the said name on the RECEIPT ("reported_model"): that rule is NOT PASSED until MR-SAID-DROP, and only the
+  call's answer (`ServedBy::model_answered`) carries the name; an unkept call's said name is kept nowhere.
 - ONE BOUND FOR THE PROVIDER'S NAME (reading LOW mod.rs:105-112): the attempt's cut to 50 characters stands; the
   second cut, the blank check and `*said != model` in `served_by` went with the said name. The unit test keeps the
   one guard left: a catalogue id a receipt cannot carry names nothing (reading LOW tests.rs:345, folded into the door
   above as its 60-character case).
-- THE TRY WHERE REVERSIBLE WORK ASKS (reading MED made_with.rs:77). The reading said the note's receipt would name no
-  model; the code does less: the try's model call is held for the Owner's yes, and the Gate refuses a try's entry
-  that would wait on a held inner act (`gate.work_entry_guarded`, "a try ends in one commit"). No note is written and
-  no receipt names a model. Pinned as TODAY'S by
-  `made_with::a_try_whose_model_call_would_wait_for_the_owners_yes_is_refused_whole_today_writes_no_note_and_names_no_model`;
-  the first sentence is PASSED with reversible work never asking; the gap is MR-HELD-MADE-WITH.
+- THE TRY WHERE REVERSIBLE WORK ASKS (reading MED made_with.rs:77). The try's model call is held for the Owner's
+  yes, and the Gate refuses a try's entry that would wait on a held inner act (`gate.work_entry_guarded`). That held
+  call and its ask stand (core-gate call.rs, CHOICE[held-inner-of-a-told-entry]). What happens after his yes is the
+  twenty-first run's door (below); the first sentence is PASSED with reversible work never asking.
 - `pack-correction-record`: the nineteenth run's removal of `CaptureArgs.model_pin` is reverted (the tally by model
   counted every new draft under the empty pin); the pin goes, read from the receipt, after CORR-MADE-WITH lands.
+
+## The twenty-first run (a mend run of the second reading of the twentieth run): what changed and why
+
+Tests and words only; no body changed.
+- THE HELD TRY FOLLOWED PAST THE OWNER'S YES (reading MED made_with.rs:138-150). The door now goes on after the
+  refusal: the held model call's ask stands (class `checkin.class.reversible_work`); the Owner's first yes runs the
+  try again and its model call is held again (a second ask); his second yes applies the model call ALONE: the
+  request is sent once, the filler serves, the call's receipt names `family/filler-a`; the try never runs again (no
+  note, no refusal, no ask, an hour of ticks later too). The served answer is lost. The reading expected the yes to
+  lead to the note ("that next run finds the inner act"); the door shows it does not today. Pinned as TODAY'S by
+  `made_with::a_try_whose_model_call_waits_for_the_owners_yes_has_its_request_sent_after_his_second_yes_and_today_writes_no_note_and_loses_the_served_answer`;
+  new need MR-HELD-TRY-RESUME; MR-HELD-MADE-WITH is cut to its second half (the held call's model reaches the
+  receipts of the try's later acts).
+- THE UNKEPT PATH, WHERE THE RECEIPT MEND MATTERS (reading MED made_with.rs:194-199):
+  `made_with::an_unkept_call_whose_filler_says_a_key_shaped_name_answered_is_done_its_receipt_names_the_catalogues_model_alone_and_its_answer_carries_the_said_name`.
+  The twentieth run's "cannot pass in the pack" held on the kept `model.generate` alone.
+- WORDS: src/tests.rs names the real doors; the old served.rs receipt rule is NOT PASSED until MR-SAID-DROP (above);
+  MR-SAID-DROP's blocked line names the kept path.

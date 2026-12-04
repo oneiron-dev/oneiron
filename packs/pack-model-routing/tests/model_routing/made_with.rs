@@ -128,25 +128,46 @@ fn a_try_that_asks_model_a_and_writes_a_note_names_a_on_the_notes_receipt_and_af
     }
 }
 
-// The plan's test, R5, first sentence, where reversible work ASKS (no row of the Owner's lifts it): the try's model
-// call is held for his yes, and TODAY the try's entry may not wait on it ("a try ends in one commit"): the Gate
-// refuses the entry whole (`gate.work_entry_guarded`), nothing is sent, no note is written, and no receipt of the
-// try names a model. So the sentence holds only where reversible work never asks. Pinned as today's: the need
-// MR-HELD-MADE-WITH (a try whose model call waits for a person's yes goes on after it, and the model reaches the
-// receipts of the try's later acts).
+// The plan's test, R5, first sentence, where reversible work ASKS (no row of the Owner's lifts it), followed past
+// the Owner's yes. Before it: the try's model call is held, and the try's entry may not wait on it ("a try ends in
+// one commit"): the Gate refuses the entry (`gate.work_entry_guarded`); nothing is sent, no note is written. The held
+// model call's ask stands for the Owner. TODAY, after his first yes the core runs the try again and its model call
+// is held again (a second ask); after his second yes the call is applied ALONE: the request is sent once, the filler
+// serves, the call's receipt names the catalogue's model, and the try never runs again: no note, no refusal, no
+// ask, an hour later too. The served answer is lost. Pinned as today's: the needs MR-HELD-TRY-RESUME (the try runs
+// again after its held model call is applied, and finds its answer) and MR-HELD-MADE-WITH (the held call's model
+// reaches the receipts of the try's later acts).
 #[test]
-fn a_try_whose_model_call_would_wait_for_the_owners_yes_is_refused_whole_today_writes_no_note_and_names_no_model() {
+fn a_try_whose_model_call_waits_for_the_owners_yes_has_its_request_sent_after_his_second_yes_and_today_writes_no_note_and_loses_the_served_answer() {
+    use core_gate::types::{Receipt, ReceiptEnd};
     let mut vault = vault_asking(&[("filler-a", serves)]);
     let ordered = vault.owner_answer(ORDER, &b"held".to_vec(), home());
     vault.done_or_confirmed(ordered, &ORDER);
     let note = RowKey::new(NOTE, b"held".to_vec());
+    let writes_the_note = |receipts: &[Receipt]| receipts.iter().any(|receipt| receipt.changed.contains(&note));
+    let of = |receipts: &[Receipt], verb: &Name, end: ReceiptEnd| receipts.iter().filter(|receipt| &receipt.verb == verb && receipt.end == end).count();
     let (receipts, refused) = vault.ticks_and_refusals(3);
     assert!(refused.iter().any(|refusal| refusal.word.as_str() == "gate.work_entry_guarded"), "the try's entry may not wait on the held model call: {refused:?}");
-    assert!(!receipts.iter().any(|receipt| receipt.changed.contains(&note)), "no note is written: {receipts:?}");
-    assert!(receipts.iter().all(|receipt| receipt.made_with.is_none()), "no receipt names a model: {receipts:?}");
+    assert!(!writes_the_note(&receipts), "no note is written before the yes: {receipts:?}");
+    assert!(receipts.iter().all(|receipt| receipt.made_with.is_none()), "no receipt names a model before the yes: {receipts:?}");
+    let asks = vault.open_asks();
+    assert!(matches!(asks.as_slice(), [ask] if ask.class == REVERSIBLE_WORK), "the held model call's ask stands for the Owner: {asks:?}");
+    // His first yes: the try runs again, and its model call is held again.
+    let (receipts, refused) = vault.confirm_every_open_ask();
+    assert_eq!((of(&receipts, &verbs::GENERATE, ReceiptEnd::Held), of(&receipts, &verbs::GENERATE, ReceiptEnd::Applied), writes_the_note(&receipts)), (1, 0, false), "TODAY's: held again, nothing sent: {receipts:?} {refused:?}");
+    assert_eq!(vault.open_asks().len(), 1, "TODAY's: a second ask");
+    // His second yes: the model call alone is applied, and the request is sent once.
+    let (receipts, refused) = vault.confirm_every_open_ask();
+    let served: Vec<&Receipt> = receipts.iter().filter(|receipt| receipt.verb == verbs::GENERATE && receipt.end == ReceiptEnd::Applied).collect();
+    assert!(matches!(served.as_slice(), [call] if call.made_with == made_with("family/filler-a", None)), "the call is served once and its receipt names the catalogue's model: {receipts:?}");
+    assert_eq!(of(&receipts, &Name::new("filler-a.serve"), ReceiptEnd::Applied), 1, "the request is sent once: {receipts:?}");
+    assert!(refused.is_empty() && vault.open_asks().is_empty(), "nothing refused, nothing asked: {refused:?}");
+    // TODAY's: the try never runs again.
+    let later = vault.tick_after(3_600_000);
+    assert!(!writes_the_note(&receipts) && !writes_the_note(&later.receipts) && later.refused.is_empty(), "TODAY's: no note, an hour later too: {receipts:?} {later:?}");
     let stored = vault.stored_rows();
     vault.reopen();
-    assert!(!stored.iter().any(|(key, _)| key == &note), "no note stands");
+    assert!(!stored.iter().any(|(key, _)| key == &note), "TODAY's: no note stands (MR-HELD-TRY-RESUME)");
 }
 
 /// A name a provider says answered: 60 characters, longer than the 50 an attempt keeps of it.
@@ -197,4 +218,24 @@ fn a_filler_that_says_a_key_shaped_name_answered_still_has_its_call_refused_whol
     let CallAnswer::Refused { refusal, .. } = vault.owner_answer(verbs::GENERATE, &chat(), home()) else { panic!("the call is refused whole today") };
     assert_eq!(refusal.word.as_str(), "secret.content_holds_a_secret", "{refusal:?}");
     assert!(refusal.why.contains("the answer the act keeps"), "the scan of the kept answer refuses it, not the receipt's names: {refusal:?}");
+}
+
+// What the receipt mend of the twentieth run is for: on the UNKEPT call (`model.generate.unkept`, which walks with
+// unkept attempts) the Gate scans no answer of an act nothing waits on, so a receipt that named the said name would
+// be the only place a key-shaped value could refuse a call whose request has left. The call is Done, its receipt and
+// every stored receipt name the catalogue's model alone, and the call's answer carries the said name. A later run
+// that puts the said name back on a receipt fails here (the nineteenth run's bodies fail it).
+#[test]
+fn an_unkept_call_whose_filler_says_a_key_shaped_name_answered_is_done_its_receipt_names_the_catalogues_model_alone_and_its_answer_carries_the_said_name() {
+    let mut vault = vault_of(&[("filler-a", says_a_key_shaped_name_answered)]);
+    // The filler's report: it says of its own entry that the Gate keeps no answer of it.
+    assert!(vault.tick_after(24 * 3_600_000).refused.is_empty());
+    let (output, receipt) = done(vault.owner_answer(verbs::GENERATE_UNKEPT, &chat(), home()), &verbs::GENERATE_UNKEPT);
+    assert_eq!(receipt.made_with, made_with("family/filler-a", None), "the receipt names the catalogue's model alone");
+    let answered: CallAnswered = postcard::from_bytes(&output).expect("the call's answer reads");
+    let said = format!("stand-in/{}{}/m", "AKIA", "0123456789ABCDEF");
+    assert_eq!((answered.served.model.as_str(), answered.served.model_answered.as_deref()), ("family/filler-a", Some(said.as_str())), "the call's answer carries the said name");
+    let holds = |body: &[u8]| body.windows(said.len()).any(|window| window == said.as_bytes());
+    let receipts = receipt_rows(&mut vault);
+    assert!(!receipts.is_empty() && !receipts.values().any(|row| holds(&row.body)), "no stored receipt carries the said name");
 }
