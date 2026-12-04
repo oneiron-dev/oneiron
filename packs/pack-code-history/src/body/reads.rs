@@ -30,7 +30,7 @@ impl Act<'_> {
         if len == 0 { Ok(Vec::new()) } else { self.core.read_blob(self.view, &key, &BlobHash(*hash), ByteRange { from, len }) }
     }
 
-    fn commit_at(&self, repository: Id, at: At) -> Result<Commit, Refusal> {
+    fn commit_named(&self, repository: Id, at: At) -> Result<Commit, Refusal> {
         let commit = match at {
             At::Commit(commit) => commit,
             At::Pointer(pointer) => self.pointer(repository, &pointer).ok_or_else(|| not_there("the pointer"))?.1.to,
@@ -50,7 +50,7 @@ impl Act<'_> {
             ReadWhat::Symbols { path } => return answer(&ReadAnswer::Symbols(at.symbols_seen(args.repository, path.as_deref()))),
             _ => {}
         }
-        let commit = at.commit_at(args.repository, args.at)?;
+        let commit = at.commit_named(args.repository, args.at)?;
         let tree = at.tree(&commit.stored)?;
         match args.what {
             ReadWhat::File { path, from, len } => {
