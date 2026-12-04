@@ -123,6 +123,12 @@ impl Lineage {
     pub(crate) fn reads_as(&self, other: &Lineage, key: &RowKey) -> bool {
         self.sources.get(key) == other.sources.get(key) && self.kept_levels.get(key) == other.kept_levels.get(key)
     }
+    /// Whether this write read `key` again, by its key, at a band no lower than `older` holds it: its place and
+    /// moment may be later (the source saved again since). [`Lineage::join_named`] then keeps this write's own
+    /// reading of it, with no byte of `older`'s. Need HEALTH-PUT-AGAIN.
+    pub(crate) fn reads_again(&self, older: &Lineage, key: &RowKey) -> bool {
+        self.sources.contains_key(key) && self.level_read(key) >= older.level_read(key)
+    }
     /// Whether `older`, left as it stands, already says all this lineage would: every direct source of this one is
     /// one of `older`'s, every reading is `older`'s own, and this one is not sealed. Need HEALTH-PUT-AGAIN.
     pub(crate) fn adds_nothing_to(&self, older: &Lineage) -> bool {

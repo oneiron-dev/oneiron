@@ -484,7 +484,8 @@ fn delete_of_own_kind_by(side: SideRows<'_>, shown: IsShown<'_>, own_kind: &dyn 
 /// view is the body's to hand in: a row of its own making at the key is not that row) is not written over; and
 /// a row whose lineage is sealed or does not read is not rewritten. A row whose lineage names a row the reader is
 /// not shown is rewritten only where that source stays on it with no byte of it in the batch: this write reads it
-/// again exactly as the lineage holds it, or adds nothing to the lineage, which then stands unwritten (need
+/// again by its key at a band no lower than the lineage holds (a source saved again since is read at its new moment),
+/// or adds nothing to the lineage, which then stands unwritten, where the row stands at the draft's own place (need
 /// HEALTH-PUT-AGAIN); so the batch answered holds no byte of a lineage its reader was not shown. A source
 /// that is ARCHIVED is not shown either: the row is not rewritten while one of the sources it ever
 /// named is archived, and is again when that source comes back.
@@ -556,12 +557,16 @@ pub(crate) fn put_table_row_read(view: &dyn View, side: SideRows<'_>, shown: IsS
     if let Some(old) = old {
         // Need HEALTH-PUT-AGAIN: a source of the old lineage the act is not shown is never dropped (its erase still
         // reaches the row) and never handed to the body (the batch names no reading the act did not make itself).
-        // Either this write reads every such source again, exactly as the old lineage holds it (an imported
-        // document's own source, carried by the document), and the lineage is joined as above; or this write adds
-        // nothing to the old lineage, which then stands as it is, unwritten; else the one word, as before.
-        let unseen_read_again = old.sources.keys().chain(&old.written_from).filter(|source| !shown(source)).all(|source| lineage.sources.contains_key(source) && lineage.reads_as(&old, source));
+        // Either this write reads every such source again, by its key at a band no lower than the old lineage holds
+        // (an imported document's own source, carried by the document, also after it was saved again), and the
+        // lineage is joined as above, so it holds this write's own readings of them; or this write adds nothing to
+        // the old lineage, which then stands as it is, unwritten, beside a row that stands at the draft's own place
+        // (the row and its lineage never sit at two places, and a bare delete's lineage is no row's); else the one
+        // word, as before.
+        let unseen_read_again = old.sources.keys().chain(&old.written_from).filter(|source| !shown(source)).all(|source| lineage.reads_again(&old, source));
         if !unseen_read_again {
-            return if lineage.adds_nothing_to(&old) { Ok(batch) } else { Err(cannot_be_made()) };
+            let stands_here = side.0.get(&key).is_some_and(|stands| stands.place == place);
+            return if stands_here && lineage.adds_nothing_to(&old) { Ok(batch) } else { Err(cannot_be_made()) };
         }
         lineage.join_named(old);
     }

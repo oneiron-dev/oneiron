@@ -79,3 +79,48 @@ fn a_row_written_again_with_a_new_source_beside_an_old_one_the_act_is_not_shown_
     assert_eq!(word(put(&v, 11, &|key: &RowKey| *key != unseen, &[seen.clone(), new])), w::NOT_SHOWN);
     assert!(erase_takes(&v, &unseen, &card(10).key));
 }
+
+/// The door (reading of run 1, HIGH and LOW): the "adds nothing" answer leaves the old lineage where it stands, so it
+/// is answered only where the row stands at the draft's own place. A card put again at another project, or at a key
+/// where only a bare delete's lineage is left, by an act not shown one source, is refused with the one word, and the
+/// row and its lineage never sit at two places.
+#[test]
+fn a_row_put_again_elsewhere_or_after_a_bare_delete_by_an_act_not_shown_a_source_is_refused_with_the_one_word() {
+    let mut v = Vault::new();
+    let (seen, unseen) = (record(&mut v, 1, "a reply shown", "act-1/a"), record(&mut v, 2, "a reply withheld", "act-1/b"));
+    v.apply(&human(10), put(&v, 10, &|_| true, &[seen.clone(), unseen.clone()]).expect("the card, from both"));
+    let not_unseen = |key: &RowKey| *key != unseen;
+    let project = core_rows::scope::Place { project: core_rows::scope::Axis::One(super::body_moves::id("another project")), ..whole() };
+    let view = v.view();
+    let elsewhere = Draft::of(card(11).key, card_kind().name, project, &"numbers at 11".to_string());
+    assert_eq!(word(put_table_row(&view, SideRows(&view), &not_unseen, &card_kind(), &human(11), elsewhere, std::slice::from_ref(&seen))), w::NOT_SHOWN);
+    v.apply(&human(12), Batch::new().delete(card(12).key));
+    assert_eq!(word(put(&v, 13, &not_unseen, std::slice::from_ref(&seen))), w::NOT_SHOWN, "no row stands: the dead lineage is no row's");
+}
+
+/// The promise (reading of run 1, MED): the unseen source is SAVED AGAIN, and the history written again from it, so
+/// the history now carries a later reading of it. The card written again from the history by an act not shown that
+/// source is made: the source is read again by its key at a band no lower, and the lineage written is this act's own
+/// reading, with no byte of the old one; the source's erase still takes the card.
+#[test]
+fn a_row_written_again_after_its_unseen_source_was_saved_again_keeps_it_with_the_act_s_own_reading() {
+    let mut v = Vault::new();
+    let page = super::body_moves::page_kind();
+    let (file_id, history_id) = (entity_id(&page.name, b"act-1/f"), entity_id(&page.name, b"act-1/h"));
+    let (file, history) = (shapes::entity_key(file_id), shapes::entity_key(history_id));
+    let write = |v: &mut Vault, at: u64, subject: EntityId, from: &[RowKey]| {
+        let batch = put_entity(&v.view(), &page, &human(at), subject, whole(), &EntityBody::new(page.name.clone(), &format!("words at {at}")), from).expect("the entity");
+        v.apply(&human(at), batch);
+    };
+    write(&mut v, 1, file_id, &[]);
+    write(&mut v, 2, history_id, std::slice::from_ref(&file));
+    v.apply(&human(10), put(&v, 10, &|_| true, std::slice::from_ref(&history)).expect("the card, from the history"));
+    write(&mut v, 20, file_id, &[]);
+    write(&mut v, 21, history_id, std::slice::from_ref(&file));
+    let not_the_file = |key: &RowKey| *key != file;
+    let again = put(&v, 22, &not_the_file, std::slice::from_ref(&history)).expect("the card again, after the file was saved again");
+    let read = lineage_for(&v.view(), std::slice::from_ref(&history)).expect("the history's reading");
+    v.apply(&human(22), again);
+    assert_eq!(lineage_of(&v.view(), &card(22).key).expect("the card's lineage").sources, read.sources, "the act's own reading, no byte of the old one");
+    assert!(erase_takes(&v, &file, &card(22).key), "the erase of the source the act was not shown takes the card");
+}
