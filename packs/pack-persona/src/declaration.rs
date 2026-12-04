@@ -165,7 +165,9 @@ fn role_presets() -> Vec<RolePreset> {
     // holds every power by his own proof.
     // The strike is the undo `case.propose` names: the proposer takes back its own case while it waits (the body
     // refuses every other strike of an agent's).
-    let keeps = [verbs::EXCHANGE_ADD, verbs::EXCHANGE_ADD_ALL, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD, verbs::SEAT_PROPOSE, verbs::ANSWER_CHECK];
+    let keeps = [verbs::EXCHANGE_ADD, verbs::EXCHANGE_ADD_ALL, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD, verbs::SEAT_PROPOSE];
+    // `answer.check` is in no preset: until the core-side reader of receipts writes the mark (need
+    // PERSONA-N5-RECEIPT-READ), the receipt is the caller's word, so the person checks their own or an Owner does.
     // `expression.propose` is in no preset: the pack that measures corrections calls it under its own Grant.
     let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_ACCEPT, verbs::EXPRESSION_RETRACT, verbs::SNAPSHOT_EXPORT];
     vec![

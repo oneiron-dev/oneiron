@@ -48,14 +48,18 @@ impl ClaimWrite<'_> {
     /// at a provider with a host, or of a locality the caller does not know) is served NO row until the plan's N7
     /// marks which rows may leave: every row is in `cut` with `persona.may_leave_not_built`.
     pub fn kit_compile(&self, args: KitCompileArgs) -> Result<Answer, Refusal> {
-        self.kit_compile_by(args, None)
+        self.kit_compile_by(args, None, &[])
     }
 
-    /// [`ClaimWrite::kit_compile`] by a CHOICE (a version of a seat names one): the choice's counts stand in for the
-    /// Settings `persona.kit.cases` and `persona.kit.exchanges`, and its room narrows the room; the Setting
-    /// `persona.kit.room` bounds every kit. Which rows are chosen changes; no word of a row and no order does.
-    pub(super) fn kit_compile_by(&self, args: KitCompileArgs, choice: Option<KitChoice>) -> Result<Answer, Refusal> {
-        let count = |chosen: Option<u32>, key: &Name, default: i64| chosen.map_or_else(|| self.most(key, default), |n| n as usize);
+    /// [`ClaimWrite::kit_compile`] by a CHOICE (a version of a seat names one): the choice's counts and room narrow
+    /// the Owner's Settings `persona.kit.cases`, `persona.kit.exchanges` and `persona.kit.room`, never widen them.
+    /// Which rows are chosen changes; no word of a row and no order does. A live case that is the situation of one of
+    /// `held_out` (a probe's question) is cut with `persona.kit.cut.a_probe`.
+    pub(super) fn kit_compile_by(&self, args: KitCompileArgs, choice: Option<KitChoice>, held_out: &[String]) -> Result<Answer, Refusal> {
+        let count = |chosen: Option<u32>, key: &Name, default: i64| {
+            let setting = self.most(key, default);
+            chosen.map_or(setting, |n| usize::try_from(n).unwrap_or(usize::MAX).min(setting))
+        };
         let (most_cases, most_exchanges) = (count(choice.map(|c| c.cases), &keys::KIT_CASES, declaration::KIT_CASES), count(choice.map(|c| c.exchanges), &keys::KIT_EXCHANGES, declaration::KIT_EXCHANGES));
         let (shelf, claims, person) = (self.shelf(), self.claims(), args.person);
         let mut chosen: Vec<Chosen<Row>> = Vec::new();
@@ -88,8 +92,9 @@ impl ClaimWrite<'_> {
             put(KitSection::Ruling, (key.clone(), *version), format!("[{}] \"{}\"", ruling.said_at.0, ruling.words));
         }
 
-        let cases: Vec<(Row, std::cmp::Reverse<Option<_>>, String)> = claims
-            .live_about(&kinds::CASE, &person)
+        let (probes, live) = claims.live_about(&kinds::CASE, &person).into_iter().partition::<Vec<_>, _>(|live| held_out.iter().any(|asks| crate::seat::is_the_case(asks, &live.claim.value)));
+        probes.into_iter().for_each(|live| leave(KitSection::Case, live.key, words::KIT_CUT_A_PROBE));
+        let cases: Vec<(Row, std::cmp::Reverse<Option<_>>, String)> = live
             .into_iter()
             .map(|live| {
                 let (text, _) = case::rendered(&live.claim.value, &mut |quote| turn::at_span(&shelf.turn(&quote.said_in)?, quote.start, quote.len).map(str::to_owned));

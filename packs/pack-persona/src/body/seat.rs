@@ -218,7 +218,9 @@ impl ClaimWrite<'_> {
         }
         let stored = fields(&args.person, &[("must", Some(enc(&args.must))), ("must_not", Some(enc(&args.must_not)))]);
         let origin = Id::of(PROBE_ID, &[&args.person.to_stored(), args.asks.as_bytes()]).to_stored().to_vec();
-        match self.seat_record(kind, args.asks.clone(), stored, Vec::new(), origin, level::PRIVATE)? {
+        // RESTRICTED, the most closed band the loop's run still reads; NOT sealed against the core's reads: a member's
+        // sight clears it (need PERSON-BOOK-BAND), and a sealed row reaches no run inside the loop (PERSONA-SEALED-RUN-READ).
+        match self.seat_record(kind, args.asks.clone(), stored, Vec::new(), origin, level::RESTRICTED)? {
             Some((probe, batch)) => Ok(done(&ProbeWritten { probe }, batch)),
             None => {
                 let stands = self.probes(&args.person).into_iter().find(|probe| probe.stored.asks == args.asks);
@@ -235,10 +237,12 @@ impl ClaimWrite<'_> {
         read(&Probes { probes: self.probes(&person) })
     }
 
-    /// The marks of `person`'s unadmitted answers, the oldest first.
+    /// The marks of `person`'s unadmitted answers that `persona.answer.check` wrote (by the person or an Owner),
+    /// the oldest first.
     fn unadmitted(&self, person: &Id) -> Vec<UnadmittedSeen> {
+        let own = |body: &RecordBody| body.writer.id == *person || self.is_an_owner(&body.writer.id);
         let read = |(key, _, body): (RowKey, Id, RecordBody)| Some(UnadmittedSeen { mark: key, act: Id::from_stored(&unhex(body.fields.get("act")?)?)?, at: Moment(body.fields.get("at")?.parse().ok()?), model: body.text });
-        let mut marks: Vec<UnadmittedSeen> = self.records(&kinds::UNADMITTED, person).into_iter().filter_map(read).collect();
+        let mut marks: Vec<UnadmittedSeen> = self.records(&kinds::UNADMITTED, person).into_iter().filter(|(_, _, body)| own(body)).filter_map(read).collect();
         marks.sort_by(|a, b| (a.at, &a.mark).cmp(&(b.at, &b.mark)));
         marks
     }
@@ -247,8 +251,11 @@ impl ClaimWrite<'_> {
     /// side said answered (`made_with.answered`) against the models the person is admitted on. Whichever route put
     /// another model under the person, the answer is UNADMITTED: one mark for the act, written once, and the
     /// receipt of this check ends in `persona.unadmitted_answer`. The person goes on: nothing is held or refused
-    /// (the Setting `persona.seat.unadmitted_answer`, whose one built value is `tell`).
-    pub fn answer_check(&self, kind: &KindDecl, args: AnswerCheckArgs) -> Result<Answer, Refusal> {
+    /// (the Setting `persona.seat.unadmitted_answer`, whose one built value is `tell`). The check is the person's own
+    /// or an Owner's: the receipt is the caller's word until the core-side reader of receipts writes the mark (need
+    /// PERSONA-N5-RECEIPT-READ), so no agent marks another person's answers.
+    pub fn answer_check(&self, kind: &KindDecl, args: AnswerCheckArgs, owner: bool) -> Result<Answer, Refusal> {
+        self.own_book(&args.person, owner, "a check of an answer")?;
         if !seat::named(&args.model) || args.answered.as_ref().is_some_and(|answered| !seat::named(answered)) {
             return Err(Refusal::new(words::VALUE_REFUSED, format!("a receipt names a model, at most {} bytes", seat::NAME_BYTES)));
         }
@@ -288,11 +295,11 @@ impl ClaimWrite<'_> {
     }
 
     /// `persona.seat.run`, the entry of `experiment.target.run`: ONE probe asked of ONE version. The probe is read
-    /// under the entry's own view; the kit is compiled for the probe's question, by the version's choice of a kit
-    /// when it names one, and for where the offer runs (an
-    /// offer whose place the model pack does not show is a hosted one, and a hosted offer is not probed: the kit
-    /// serves it no row today); the version's offer is asked once, off the record, with the kit and the question; an
-    /// offer that served another model than the version names is no run of this version. The answer is kept as a record written from the probe, and what fixed code measures of it
+    /// under the entry's own view; an offer with a host (or one the model pack does not show) is refused BY THE
+    /// OFFER, before a row is read for a kit; the kit is compiled for the probe's question, by the version's choice
+    /// of a kit when it names one, with every case that is a probe's situation cut; the version's offer is asked
+    /// once, off the record, with the kit and the question; an offer that served another model than the version
+    /// names is no run of this version. The answer is kept as a record written from the probe, and what fixed code measures of it
     /// is reported by the names of a goal's axes.
     pub fn seat_run(&self, kind: &KindDecl, request: RunRequest) -> Result<Answer, Refusal> {
         let person = self.person_of(&request.thing)?;
@@ -314,13 +321,17 @@ impl ClaimWrite<'_> {
             Some(Locality::OwnServer) => LeavesTo::OwnMachines,
             Some(Locality::ThirdParty) | None => LeavesTo::Hosted,
         };
-        let compiled = self.kit_compile_by(KitCompileArgs { person, situation: probe.text.clone(), room_tokens: u32::MAX, reader: version.offer.clone(), leaves_to }, version.choice)?;
-        let kit: Kit = decode(&compiled.output, "the kit")?;
-        // A verdict is for (model, kit): a candidate with a host is served no row of the person until the may-leave
-        // rule (the plan's N7), and a probe asked without the kit would be a verdict on another candidate.
-        if kit.cut.iter().any(|cut| cut.why == words::MAY_LEAVE_NOT_BUILT) {
-            return Err(not_asked(format!("the offer runs at a provider with a host, which is served no row of a kit yet ({})", words::MAY_LEAVE_NOT_BUILT)));
+        // THE OFFER DECIDES, before any row is read for a kit: the probe is the Owner's sealed question, and an offer
+        // with a host (or one the model pack does not show) is asked nothing until the may-leave rule (the plan's N7)
+        // says what may leave. An empty book makes no difference: the question itself would leave.
+        if leaves_to == LeavesTo::Hosted {
+            return Err(not_asked(format!("the offer runs at a provider with a host or is not shown here; a probe leaves to no host yet ({})", words::MAY_LEAVE_NOT_BUILT)));
         }
+        // A case of the casebook that is the situation of a probe of this person is cut from the kit: a kit never
+        // hands a candidate the answer of the question it is asked.
+        let held_out: Vec<String> = self.probes(&person).into_iter().map(|probe| probe.stored.asks).chain([probe.text.clone()]).collect();
+        let compiled = self.kit_compile_by(KitCompileArgs { person, situation: probe.text.clone(), room_tokens: u32::MAX, reader: version.offer.clone(), leaves_to }, version.choice, &held_out)?;
+        let kit: Kit = decode(&compiled.output, "the kit")?;
 
         let text = |text: &str| vec![Part::Text { text: text.to_string(), signature: None }];
         let mut messages = Vec::new();
@@ -349,7 +360,8 @@ impl ClaimWrite<'_> {
         let origin = Id::of(ANSWER_ID, &[&request.campaign.to_stored(), &version.hash, &postcard::to_allocvec(&request.case).expect("plain data encodes")]).to_stored().to_vec();
         let measures = seat::measures(&words, &must, &must_not);
         let digest = seat::output_digest(&words);
-        let (output, batch) = self.seat_record(kind, words, stored, vec![request.case.clone()], origin, level::PRIVATE)?.ok_or_else(|| not_asked("an answer of this version to this probe stands in this campaign"))?;
+        // At the probe's band: an answer to a probe tells what the probe asked.
+        let (output, batch) = self.seat_record(kind, words, stored, vec![request.case.clone()], origin, level::RESTRICTED)?.ok_or_else(|| not_asked("an answer of this version to this probe stands in this campaign"))?;
         Ok(done(&Ran { output, digest, measures }, batch))
     }
 }

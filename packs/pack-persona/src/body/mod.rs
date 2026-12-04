@@ -243,7 +243,7 @@ impl CompiledBody for PersonaBody {
         } else if name == &verbs::PROBE_LIST {
             write.probe_list(self.args::<OfPerson>(name, cx, input)?.person, of_a_live_owner(cx, core))
         } else if name == &verbs::ANSWER_CHECK {
-            write.answer_check(self.kind(&kinds::UNADMITTED), self.args(name, cx, input)?)
+            write.answer_check(self.kind(&kinds::UNADMITTED), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::SEAT_MAKE {
             write.seat_make(self.args(name, cx, input)?)
         } else if name == &verbs::SEAT_COMPARE {

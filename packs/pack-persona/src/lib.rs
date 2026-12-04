@@ -52,7 +52,9 @@ pub mod kinds {
     /// that is NOT in use; it admits nothing.
     pub const SEAT_VERSION: Name = Name::new("persona.seat.version");
     /// One probe of a person: what the candidate is asked, and the lines its answer must and must not hold. A
-    /// record at the sealed level: held out of the casebook and of every kit, shown to nobody but an Owner.
+    /// record at the restricted band: the pack's reads give it to an Owner alone, but the CORE's reads show it to a
+    /// member of the world until a band for a person's book lands (need PERSON-BOOK-BAND); NOT sealed. Held out of
+    /// every kit, and a case of the same situation is cut from a run's kit.
     pub const PROBE: Name = Name::new("persona.probe");
     /// What one version of a seat said to one probe, with the blind judgment of it: a record, the output of a run.
     pub const PROBE_ANSWER: Name = Name::new("persona.probe.answer");
@@ -260,6 +262,8 @@ pub mod words {
     pub const KIT_CUT_REPLACED: Name = Name::new("persona.kit.cut.replaced");
     /// Why a ruling is not in a kit: it is about subjects the situation does not name.
     pub const KIT_CUT_NOT_NAMED: Name = Name::new("persona.kit.cut.not_named");
+    /// Why a case is not in a run's kit: its situation is the question of a probe of the person.
+    pub const KIT_CUT_A_PROBE: Name = Name::new("persona.kit.cut.a_probe");
     /// Why a case or an exchange is not in a kit: past the count of `persona.kit.cases` or `persona.kit.exchanges`.
     pub const KIT_CUT_MOST: Name = Name::new("persona.kit.cut.most");
     /// Why an exchange is not in a kit: its signal is `Corrected` (a case to be, not an example), or its turns are
@@ -280,7 +284,8 @@ pub mod words {
     pub const SEAT_IS_THE_OWNERS: Name = Name::new("persona.seat_is_the_owners");
     /// A probe whose question is a case of the casebook: the probes are held out of it. Nothing is written.
     pub const PROBE_IS_A_CASE: Name = Name::new("persona.probe_is_a_case");
-    /// A probe is sealed: an Owner authors and reads the probes; anyone else is refused.
+    /// The probes are an Owner's: an Owner authors and reads them by this pack's verbs; anyone else is refused. (The
+    /// core's own reads still show them to a member: need PERSON-BOOK-BAND.)
     pub const PROBE_IS_SEALED: Name = Name::new("persona.probe_is_sealed");
     /// The version named is no version of this person's seat: not made by `persona.seat.make`, and not a model the
     /// person is admitted on.

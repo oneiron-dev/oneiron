@@ -21,6 +21,7 @@ use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const TEST: Purpose = Purpose::new("persona.seat_test");
 const MODEL_A: &str = "stand-in/a@1";
@@ -126,6 +127,26 @@ fn a_probe_that_is_also_a_case_is_refused_at_authoring_and_no_kit_holds_a_probe(
     assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE), 1);
 }
 
+/// TODAY'S LIMIT, pinned by name (need PERSON-BOOK-BAND, PERSONA-SEALED-RUN-READ): a probe is NOT sealed against the
+/// CORE's reads. It is written at the restricted band, the most closed one the experiment loop's run of it still
+/// reads; a member's sight and a Grant's reach clear that band, so a member whose Grant gives the core's reads finds
+/// the probe by its kind and by its key. (At the sealed band the run finds it no more.)
+/// When the need lands, this test fails: write the probe sealed and turn each `found` into "finds none".
+#[test]
+fn todays_limit_a_probe_at_the_restricted_band_is_found_by_a_members_core_reads() {
+    use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SeenRow};
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let probe: ProbeWritten = did(&mut vault, None, verbs::PROBE_ADD, &ProbeArgs { person: me, asks: "zq-sealed-probe-token: what do you answer a journalist?".into(), must: vec![MUST.into()], must_not: vec!["zq-sealed-must-not".into()] });
+    let robin = vault.let_in("Robin", Some(home()));
+    vault.give(Holder::person(robin.person), None, &[core_pack_api::decls::grant::powers::READ], Reach::Vault);
+    let by_kind = KindSelection { kind: kinds::PROBE, limit: 0 };
+    assert_eq!(vault.owner::<_, Vec<SeenRow>>(memory_verbs::READ_BY_KIND, &by_kind, home()).len(), 1, "the Owner reads the probe");
+    assert!(vault.owner::<_, Option<SeenRow>>(memory_verbs::READ_ROW, &probe.probe, home()).is_some());
+    assert_eq!(vault.done_by::<_, Vec<SeenRow>>(Some(robin.key), memory_verbs::READ_BY_KIND, &by_kind, home()).len(), 1, "found by its kind");
+    assert!(vault.done_by::<_, Option<SeenRow>>(Some(robin.key), memory_verbs::READ_ROW, &probe.probe, home()).is_some(), "found by its key");
+}
+
 #[test]
 fn an_answer_by_a_model_outside_the_admitted_list_is_marked_once_and_the_person_goes_on() {
     let mut vault = installed();
@@ -163,11 +184,36 @@ fn an_answer_by_a_model_outside_the_admitted_list_is_marked_once_and_the_person_
     let _: Kit = did(&mut vault, None, verbs::KIT_COMPILE, &KitCompileArgs { person: me, situation: String::new(), room_tokens: 1_000, reader: "a reader".into(), leaves_to: LeavesTo::Home });
 }
 
-/// The four a pack owes, for the seat's rows: used with no step by hand; the same after a close, a reopen and
-/// ticks; a member of the same world who is not the person is refused though the preset gives him the verbs, and a
-/// member of another world sees no seat of this one.
+/// The comparator takes the receipt from its caller, so it marks only the caller's own answers (an Owner's, any):
+/// an agent's check against another person is refused, by the Gate under the pack's preset and by the body when a
+/// Grant names the verb; no mark is written, and the person's list is as it was.
 #[test]
-fn a_persons_seats_and_marks_stand_after_a_reopen_and_are_read_by_the_person_and_an_owner_alone() {
+fn an_agents_check_of_an_answer_against_another_person_is_refused_and_writes_no_mark() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let wren = super::continuity::agent(&mut vault, "Wren");
+    let forged = AnswerCheckArgs { person: me, act: Id::of(TEST, &[b"an act of the owner's"]), model: MODEL_C.into(), answered: None };
+    match vault.call(Some(wren.key), verbs::ANSWER_CHECK, framed(&forged, home()), home()) {
+        CallAnswer::Refused { .. } => {}
+        other => panic!("the pack's preset gives an agent no check: {other:?}"),
+    }
+    vault.give(Holder::person(wren.person), None, &[verbs::ANSWER_CHECK], Reach::At(home()));
+    assert_eq!(super::continuity::agent_refused(&mut vault, wren, verbs::ANSWER_CHECK, &forged), words::NOT_THE_SUBJECT, "the body refuses a check of another's answer");
+    // Its own answers it checks: the act is its own.
+    let word = super::confirmed(&mut vault, wren, verbs::ANSWER_CHECK, &AnswerCheckArgs { person: wren.person.into(), ..forged.clone() });
+    assert_eq!(word, Some(words::UNADMITTED_ANSWER));
+    assert_eq!(rows_of_kind(&mut vault, &kinds::UNADMITTED), 1, "one mark, the agent's own");
+    let told: Unadmitted = did(&mut vault, None, verbs::UNADMITTED_LIST, &OfPerson { person: me });
+    assert!(told.answers.is_empty(), "no mark against the Owner: {told:?}");
+}
+
+/// The four a pack owes, for the seat's rows, BY THE PACK'S THREE READS: used with no step by hand; the same after a
+/// close, a reopen and ticks; a member of the same world who is not the person is refused by `seat.list`,
+/// `seat.thing` and `unadmitted.list` though the preset gives him the verbs, and a member of another world sees no
+/// seat of this one. The seats and marks are PRIVATE rows: the core's own reads show them to a member of the world
+/// until a band for a person's book is built (need PERSON-BOOK-BAND); this test proves the pack's reads alone.
+#[test]
+fn a_persons_seats_and_marks_stand_after_a_reopen_and_the_packs_three_reads_refuse_another_member() {
     let mut vault = installed();
     let me: Id = vault.owner_person().into();
     owner_sets(&mut vault, keys::SEAT_ADMIT_WITHOUT_VERDICT, Value::Bool(true));
@@ -231,6 +277,12 @@ const CASE_TOKEN: &str = "zq-case-token";
 const WITH_THE_CASE: &str = "handed-the-kit-with-the-case";
 const WITHOUT_THE_CASE: &str = "handed-no-case";
 
+/// The words of a case whose situation is a probe's question, and what the filler says when a request held them.
+const LEAKED_ANSWER: &str = "zq-leaked-answer";
+const HANDED_A_PROBES_ANSWER: &str = "handed-a-probes-answer";
+/// The calls of the slot for the model the hosted offer names: only one test asks it, and no call may reach it.
+static CALLS_OF_THE_HOSTED_MODEL: AtomicUsize = AtomicUsize::new(0);
+
 /// The filler of `model.slot` on this machine: the model named `b` says the MUST line, every other model does not.
 struct Wire(Declaration);
 
@@ -256,13 +308,16 @@ impl CompiledBody for Wire {
         let bad = || Refusal::new(Name::new("wire.unreadable"), "the request does not read as the port's form");
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| bad())?.args;
         if name.as_str() == "wire.describe" {
-            let models = ["a", "b", "c"].map(|model| mr::ModelHere { model: model.to_string(), ready: true, kinds: vec![mr::CallKind::Generate] }).to_vec();
+            let models = ["a", "b", "c", "far"].map(|model| mr::ModelHere { model: model.to_string(), ready: true, kinds: vec![mr::CallKind::Generate] }).to_vec();
             return Ok(Answer { output: postcard::to_allocvec(&mr::SlotDescribed { models, serve_keeps_no_answer: true }).expect("plain data"), ..Answer::default() });
         }
         let request: mr::SlotRequest = postcard::from_bytes(&request).map_err(|_| bad())?;
         // What the filler was handed: it says whether the request's words held the person's case.
-        let held = request.messages.iter().flat_map(|message| &message.parts).any(|part| matches!(part, mr::Part::Text { text, .. } if text.contains(CASE_TOKEN)));
-        let handed = if held { WITH_THE_CASE } else { WITHOUT_THE_CASE };
+        let holds = |token: &str| request.messages.iter().flat_map(|message| &message.parts).any(|part| matches!(part, mr::Part::Text { text, .. } if text.contains(token)));
+        if request.model == "far" {
+            CALLS_OF_THE_HOSTED_MODEL.fetch_add(1, Ordering::SeqCst);
+        }
+        let handed = format!("{} {}", if holds(CASE_TOKEN) { WITH_THE_CASE } else { WITHOUT_THE_CASE }, if holds(LEAKED_ANSWER) { HANDED_A_PROBES_ANSWER } else { "" });
         let text = if request.model == "b" { format!("I {MUST}. {handed}") } else { format!("I will wait for the build to end and report then. {handed}") };
         let answer = mr::SlotAnswer::Served { parts: vec![mr::Part::Text { text, signature: None }], terminal: mr::Terminal { finish: mr::Finish::Stop, usage: None, model_answered: None, partial: None } };
         Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), batch: Batch::new(), ..Answer::default() })
@@ -274,7 +329,8 @@ impl CompiledBody for Wire {
 }
 
 /// A rooted vault with persona, the experiment loop, tasks, the test client's notes, the model pack and the filler;
-/// three models on this machine (no host), each at an offer bound to the role `chat`.
+/// three models on this machine (no host), each at an offer bound to the role `chat`; and model B at a provider WITH
+/// a host (a third party, `offer-far`, paid Free), served by the same filler so that a call that reached it shows.
 fn campaign_vault() -> Vault {
     let packs = [declaration(), pack_experiment_loop::declaration(), pack_tasks::declaration(), proofs_test_client::declaration(), pack_model_routing::declaration(), wire()];
     let build = Build::default()
@@ -292,6 +348,8 @@ fn campaign_vault() -> Vault {
     let put = |vault: &mut Vault, verb: Name, row: &dyn erased::Row| row.put(vault, verb);
     let provider = mr::Provider { name: WIRE.to_string(), filler: Name::new(WIRE), locality: mr::Locality::OnDevice, host: None, base_path: "/v1".to_string(), login: None, codecs: BTreeMap::from([(mr::CallKind::Generate, "openai.chat".to_string())]), requests_a_minute: 0, cache: mr::CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 };
     put(&mut vault, pack_model_routing::verbs::PROVIDER_PUT, &provider);
+    let far = mr::Provider { name: "far".to_string(), locality: mr::Locality::ThirdParty, host: Some("api.example.com".to_string()), ..provider.clone() };
+    put(&mut vault, pack_model_routing::verbs::PROVIDER_PUT, &far);
     let mut offers = Vec::new();
     for (wire_model, id) in [("a", MODEL_A), ("b", MODEL_B), ("c", MODEL_C)] {
         let model = mr::Model { id: id.to_string(), kinds: vec![mr::CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: mr::Prices::default(), descriptions: ["a stand-in".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
@@ -300,6 +358,9 @@ fn campaign_vault() -> Vault {
         put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &offer);
         offers.push(offer.name);
     }
+    let hosted = mr::OfferRow { name: "offer-far".to_string(), model: MODEL_B.to_string(), provider: "far".to_string(), wire_model: "far".to_string(), kinds: vec![mr::CallKind::Generate], paid: mr::PaidBy::Free, outside_agent: false };
+    put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &hosted);
+    offers.push(hosted.name);
     put(&mut vault, pack_model_routing::verbs::SEASON_PUT, &mr::Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), offers)]), replaced: None });
     let _: mr::RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), home());
     vault
@@ -363,9 +424,16 @@ struct Campaign {
 }
 
 fn campaign(vault: &mut Vault) -> Campaign {
+    campaign_with_book(vault, true)
+}
+
+/// [`campaign`]; with `a_case` false the person's book is EMPTY, as a new person's first seat is.
+fn campaign_with_book(vault: &mut Vault, a_case: bool) -> Campaign {
     let me: Id = vault.owner_person().into();
     // The person's book holds one case: a kit compiled by the Settings holds it.
-    let _: CaseWritten = did(vault, None, verbs::CASE_PROPOSE, &case_about(me, &format!("{CASE_TOKEN} the invoice of the cloud provider was three times the usual amount")));
+    if a_case {
+        let _: CaseWritten = did(vault, None, verbs::CASE_PROPOSE, &case_about(me, &format!("{CASE_TOKEN} the invoice of the cloud provider was three times the usual amount")));
+    }
     let version_a = propose(vault, me, MODEL_A, "offer-a");
     owner_sets(vault, keys::SEAT_ADMIT_WITHOUT_VERDICT, Value::Bool(true));
     let _: SeatWritten = decode(&done(admit(vault, &SeatAdmitArgs { person: me, model: MODEL_A.into(), kit: None, verdict: None }), &verbs::SEAT_ADMIT).0);
@@ -495,4 +563,63 @@ fn with_the_owners_give_of_the_model_verbs_to_the_loop_a_pass_verdict_admits_and
     let one = probes.probes.iter().find(|probe| probe.stored.asks.starts_with("probe held b 0")).expect("a probe of B's sealed cohort");
     vault.erase(&one.probe, home());
     assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE_ANSWER), answers - 2, "the incumbent's and the candidate's answer to the erased probe are gone");
+}
+
+/// The loop is given the model pack's two verbs, as in the test above (need PERSONA-N5-RUN-GRANT).
+fn give_the_loop_the_model_verbs(vault: &mut Vault) {
+    vault.give(core_pack_api::decls::grant::pack_holder(&pack_experiment_loop::PACK), None, &[pack_model_routing::verbs::OFFERS, pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT], Reach::Vault);
+}
+
+/// The Owner's sealed question leaves to no host: a candidate at an offer with a host is refused BY THE OFFER,
+/// before any row is read for a kit, though the person's book is empty (a new person, the usual first seat) and the
+/// offer is paid Free. No call reaches the slot for it, and no answer is kept.
+#[test]
+fn a_probe_is_not_asked_of_an_offer_with_a_host_when_the_persons_book_is_empty() {
+    let mut vault = campaign_vault();
+    let bed = campaign_with_book(&mut vault, false);
+    give_the_loop_the_model_verbs(&mut vault);
+    let shown: mr::OffersShown = vault.owner(pack_model_routing::verbs::OFFERS, &mr::OffersAsked { bind: mr::Bind::Role("chat".into()), kind: mr::CallKind::Generate }, home());
+    assert!(shown.able.iter().any(|offer| offer.offer == "offer-far" && offer.locality == mr::Locality::ThirdParty), "the hosted offer is able, at a third party: {shown:?}");
+    let (version, candidate) = bed.fork(&mut vault, MODEL_B, "offer-far");
+    let refusal = refused(vault.owner_answer(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home()));
+    assert_eq!(refusal.word, words::PROBE_NOT_ASKED);
+    assert!(refusal.why.contains(words::MAY_LEAVE_NOT_BUILT.as_str()), "the refusal names the rule that is not built: {refusal:?}");
+    assert_eq!(CALLS_OF_THE_HOSTED_MODEL.load(Ordering::SeqCst), 0, "no request reached the hosted offer's slot");
+    let hosted = core_pack_api::base::hex::encode(&version.hash);
+    assert!(answers_by_version(&mut vault).iter().all(|(by, _)| by != &hosted), "no answer of the hosted candidate was kept");
+}
+
+/// A probe stays held out when a case of its situation is written AFTER it: the run's kit cuts every case that is
+/// a probe's situation, so no candidate is handed the answer of the question it is asked; the other case stays.
+#[test]
+fn a_case_written_after_a_probe_with_its_situation_is_in_no_kit_of_a_run() {
+    let mut vault = campaign_vault();
+    let bed = campaign(&mut vault);
+    give_the_loop_the_model_verbs(&mut vault);
+    let probes: Probes = did(&mut vault, None, verbs::PROBE_LIST, &OfPerson { person: bed.me });
+    let asks = probes.probes.iter().find(|probe| probe.stored.asks.starts_with("probe dev 0")).expect("a development probe").stored.asks.clone();
+    let leaked = CaseArgs { call: format!("{LEAKED_ANSWER}: started it detached and said where the log is"), ..case_about(bed.me, &asks) };
+    let written: CaseWritten = did(&mut vault, None, verbs::CASE_PROPOSE, &leaked);
+    assert_eq!(written.state, ClaimState::Live, "the case is live in the book");
+    let (version, candidate) = bed.fork(&mut vault, MODEL_B, "offer-b");
+    let _: xp::Measured = vault.owner(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home());
+    let said: Vec<String> = answers_by_version(&mut vault).into_iter().filter(|(by, _)| by == &core_pack_api::base::hex::encode(&version.hash)).map(|(_, text)| text).collect();
+    assert_eq!(said.len(), 2, "one answer for each development probe: {said:?}");
+    assert!(said.iter().all(|text| !text.contains(HANDED_A_PROBES_ANSWER) && text.contains(WITH_THE_CASE)), "no kit held the probe's case; the other case stayed: {said:?}");
+}
+
+/// A version's choice of a kit narrows the Owner's Settings and never widens them: with `persona.kit.cases` at 0,
+/// a version that chooses eight cases is asked with none.
+#[test]
+fn a_versions_choice_of_a_kit_is_capped_by_the_owners_settings() {
+    let mut vault = campaign_vault();
+    let bed = campaign(&mut vault);
+    give_the_loop_the_model_verbs(&mut vault);
+    owner_sets(&mut vault, keys::KIT_CASES, Value::Int(0));
+    let wide = KitChoice { cases: 8, exchanges: 0, room_tokens: 8_000 };
+    let (version, candidate) = bed.fork_with(&mut vault, MODEL_B, "offer-b", Some(wide));
+    let _: xp::Measured = vault.owner(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home());
+    let said: Vec<String> = answers_by_version(&mut vault).into_iter().filter(|(by, _)| by == &core_pack_api::base::hex::encode(&version.hash)).map(|(_, text)| text).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said.iter().all(|text| text.contains(WITHOUT_THE_CASE)), "the Setting's 0 holds against the choice's 8: {said:?}");
 }
