@@ -1,0 +1,34 @@
+[package]
+name = "pack-talk"
+description = "Conversations, rooms and threads: turns that follow one another, the main line, a turn that arrives in parts."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core: the declaration, the body's contract and the values
+# they are made of. The Gate is reached only at run time, through the contract.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+# The pack's tests: the declaration and the pure rules (`src/tests.rs`), and the pack in a rooted vault through the
+# base host (`tests/talk/`), on the machine and with the calls of `proofs-host`. Only the tests see these crates.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+pack-context-board = { path = "../pack-context-board" }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+
+[[test]]
+name = "talk"
+path = "tests/talk/main.rs"
+
