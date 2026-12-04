@@ -998,6 +998,14 @@ pub(crate) mod tests {
 
     const P: Purpose = Purpose::new("test.gate.tables");
 
+    /// The promise (need G23): the Gate offers the runner port exactly as the contract declares it, under the
+    /// contract's name, so the two can never drift apart.
+    #[test]
+    fn the_gate_offers_the_runner_port_the_contract_declares() {
+        assert_eq!(gate_part().part.ports_offered, vec![core_pack_api::runner::port_decl()]);
+        assert_eq!(ports::SANDBOX_RUNNER, core_pack_api::runner::PORT);
+    }
+
     pub(crate) fn n(s: &'static str) -> Name {
         Name::new(s)
     }

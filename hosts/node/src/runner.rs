@@ -164,3 +164,23 @@ impl Runner {
         }
     }
 }
+
+/// The runner the host fills the Gate's runner port with (`core_gate::types::Ports::runner`): this program's
+/// [`Runner`] and the bounds of every step, which the host sets. The Gate checks the act, the instance, the step, the
+/// code and the imports before it hands this runner anything; `act` is its binding of the act that calls.
+pub struct BoundedRunner {
+    pub runner: Runner,
+    pub budget: RunnerBudget,
+}
+
+impl core_gate::types::LocalRunner for BoundedRunner {
+    fn start(&mut self, act: [u8; 32], instance: RunnerInstance, start: &RunnerStart, code: &[u8]) -> RunnerStep {
+        self.runner.start(Caller(act), instance, start, code, &self.budget)
+    }
+    fn resume(&mut self, act: [u8; 32], resume: &RunnerResume) -> RunnerStep {
+        self.runner.resume(Caller(act), resume, &self.budget)
+    }
+    fn drop_guest(&mut self, act: [u8; 32], drop: &RunnerDrop) {
+        self.runner.drop_guest(Caller(act), drop)
+    }
+}

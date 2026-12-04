@@ -21,7 +21,8 @@ use core_pack_api::{PortAnswer, PortCall};
 use core_rows::store::BlobHash;
 use std::collections::BTreeMap;
 
-/// The purpose of a guest's handle and of its instances: the act's seed, the START's slot, the generation.
+/// The purpose of a guest's handle (the act's seed and the START's slot) and of its instances (the handle, the open
+/// and the generation).
 pub(crate) const PURPOSE_RUNNER_HANDLE: Purpose = Purpose::new("gate.runner_handle");
 /// The purpose of the binding of a guest to the act that started it.
 pub(crate) const PURPOSE_RUNNER_ACT: Purpose = Purpose::new("gate.runner_act");
@@ -79,7 +80,7 @@ impl GateCalls<'_> {
             return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("a guest of the port {} runs at the place of the act that starts it, and the call names another", call.port)));
         }
         self.route_through(gate, &call.port, None)?;
-        let act = self.runner_act(gate);
+        let (act, boot) = (self.runner_act(gate), *gate.boot.as_bytes());
         let unreadable = || Refusal::new(crate::words::INPUT_UNREADABLE, format!("the request of {} is not its form", call.operation));
         let Gate { ports, runner, .. } = gate;
         let Some(local) = ports.runner.as_deref_mut() else {
@@ -104,7 +105,7 @@ impl GateCalls<'_> {
             }
             binding.generation = binding.generation.saturating_add(1);
             (binding.act, binding.start, binding.imports) = (act, begun, start.imports.clone());
-            binding.instance = RunnerInstance::new(*digest(&[&handle, &binding.generation.to_le_bytes()]).as_bytes());
+            binding.instance = RunnerInstance::new(*digest(&[&handle, &boot, &binding.generation.to_le_bytes()]).as_bytes());
             (handle, local.start(act, binding.instance, &start, &code))
         } else if call.operation == runner::RESUME {
             let resume = RunnerResume::read(request).ok_or_else(unreadable)?;
