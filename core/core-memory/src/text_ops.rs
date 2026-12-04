@@ -99,21 +99,35 @@ fn link_id(key: &[u8]) -> OpId {
     OpId::of(&[b"legacy", key])
 }
 
-/// The edits of the old door that read, in their order, each with its id ([`link_id`]); and every edit key that
-/// stands, in the same order, as a link: its id and the link of the same writer's edit before it (each writer's
-/// edits are one chain, so an edit another writer made behind this machine, which sorts in the middle of the order,
-/// joins no version read before it). An edit key stands when its edit reads, and when an erase or a delete took it
-/// (its mark keeps the key out, whether its row stands emptied or was purged): an erase of one edit never cuts the
-/// line that an operation's cause names, and the operations stay, without the erased words.
-fn legacy_edits(view: &dyn View, entity: EntityId) -> (Vec<(OpId, DocumentEdit)>, Vec<(OpId, Option<OpId>)>) {
-    let edits = document_edits(view, entity);
+/// Every edit key of the old door that stands for `entity`, in their order: its edit reads, or an erase or a delete
+/// took it (its mark keeps the key out, whether its row stands emptied or was purged).
+pub(crate) fn edit_keys(view: &dyn View, entity: EntityId) -> BTreeSet<Vec<u8>> {
     let probe = crate::shapes::key_bytes(&crate::shapes::document_key(entity, 0, entity.0));
     let marked = view.scan(&crate::shapes::TABLE_MARK, &probe[..probe.len() - 8 - ID_LEN]).into_iter();
     let marked = marked.filter(|(_, mark)| mark.body::<crate::marks::Mark>().is_some_and(|mark| mark.keeps_out())).filter_map(|(k, _)| crate::shapes::key_from_bytes(&k));
     let marked = marked.filter(|key| crate::keys::document_key_parts(key).is_some_and(|(of, _, _)| of == entity));
-    let keys: BTreeSet<Vec<u8>> = edits.iter().map(|(key, _, _)| key.key.clone()).chain(marked.map(|key| key.key)).collect();
+    document_edits(view, entity).into_iter().map(|(key, _, _)| key.key).chain(marked.map(|key| key.key)).collect()
+}
+
+/// The edits of the old door that read, in their order, each with its id ([`link_id`]); and every edit key that
+/// stands ([`edit_keys`]), in the same order, as a link: its id and the link of the same writer's edit before it.
+/// That is the edit its row names (`DocumentEdit::follows`: the writer's last edit on the machine that wrote it, so
+/// one writer's late edit from a second machine joins no version read before it), else, for an edit written before
+/// the field, an erased one or one whose named edit is not here, the same writer's key before it among those that
+/// stand (each writer's edits are one chain, so an edit another writer made behind this machine, which sorts in the
+/// middle of the order, joins no version read before it). An erase of one edit never cuts the line that an
+/// operation's cause names, and the operations stay, without the erased words.
+fn legacy_edits(view: &dyn View, entity: EntityId) -> (Vec<(OpId, DocumentEdit)>, Vec<(OpId, Option<OpId>)>) {
+    let edits = document_edits(view, entity);
+    let keys = edit_keys(view, entity);
+    let named: BTreeMap<&[u8], u64> = edits.iter().filter_map(|(key, _, edit)| Some((key.key.as_slice(), edit.follows?))).collect();
+    let stored = |key: &[u8]| {
+        let (of, number, writer) = crate::keys::document_key_parts(&RowKey::new(TABLE_DOCUMENT, key.to_vec()))?;
+        let before = named.get(key).filter(|n| **n < number)?;
+        Some(crate::shapes::document_key(of, *before, writer).key).filter(|k| keys.contains(k)).map(|k| link_id(&k))
+    };
     let mut last_of_writer: BTreeMap<&[u8], OpId> = BTreeMap::new();
-    let links = keys.iter().map(|key| (link_id(key), last_of_writer.insert(&key[key.len() - ID_LEN..], link_id(key)))).collect();
+    let links = keys.iter().map(|key| (link_id(key), stored(key).or(last_of_writer.insert(&key[key.len() - ID_LEN..], link_id(key))))).collect();
     (edits.into_iter().map(|(key, _, edit)| (link_id(&key.key), edit)).collect(), links)
 }
 

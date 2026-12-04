@@ -53,6 +53,7 @@ mod taken_id;
 mod text_cost;
 mod text_ops;
 mod text_ops_erase;
+mod text_ops_reading_4;
 mod text_ops_interleaved;
 mod text_ops_mend;
 mod third_pass;

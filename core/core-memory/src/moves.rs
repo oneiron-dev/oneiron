@@ -350,6 +350,8 @@ fn with_edit(batch: Batch, view: &dyn View, cx: &WriteContext, place: Place, edi
         return Ok(with_ops(batch, edit.entity, place, &made, lineage));
     }
     let key = next_edit_key(view, edit.entity, cx.writer.id);
+    let follows = crate::text_ops::edit_keys(view, edit.entity).iter().filter_map(|k| crate::keys::document_key_parts(&RowKey::new(TABLE_DOCUMENT, k.clone()))).filter(|(_, _, writer)| *writer == cx.writer.id).map(|(_, number, _)| number).max();
+    let edit = &DocumentEdit { follows, ..edit.clone() };
     let batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_DOCUMENT_EDIT, place, edit));
     Ok(with_lineage(batch, &key, place, lineage))
 }
@@ -454,7 +456,7 @@ pub fn edit_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, entity
     if presence(view, &ekey) != Some(PS::Shown) {
         return Err(not_shown());
     }
-    let edit = DocumentEdit { entity, offset: change.offset, remove: change.remove, insert: change.insert, writer: cx.writer, source: change.source };
+    let edit = DocumentEdit { entity, offset: change.offset, remove: change.remove, insert: change.insert, writer: cx.writer, source: change.source, follows: None };
     let lineage = lineage_for(view, &change.written_from)?;
     let batch = with_edit(Batch::new(), view, cx, row.place, &edit, &lineage)?;
     // The entity's row is not rewritten, so its entry keeps the entity's own moment; the new edit

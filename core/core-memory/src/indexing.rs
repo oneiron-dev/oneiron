@@ -53,18 +53,41 @@ pub(crate) fn reindex_in_place(view: &dyn View, ix: &mut Upkeep<'_>, doc: &Index
     }
 }
 
-/// The vault as it reads once a batch has taken some rows out: the view without them.
+/// The vault as it reads once a batch has taken some rows out: the view without them, each under a mark that keeps
+/// it out, as the batch writes one for every row it takes out (a delete's or an erase's). So a document folds as it
+/// will read after the commit: an old-door edit that goes stays a link of the head's line, and the operations made on
+/// it keep their words in the entry this batch writes (the fourth reading of the text layer, MED).
 struct Without<'a> {
     view: &'a dyn View,
     gone: &'a BTreeSet<RowKey>,
 }
 
+impl Without<'_> {
+    /// The mark a row the batch takes out reads under until the batch's own mark lands.
+    fn kept_out(&self, row: &RowKey) -> Option<Row> {
+        let was = self.view.get(row)?;
+        let mark = crate::marks::Mark::Deleted { at: Moment(0), by_retention: false, parts: Vec::new(), kind: None };
+        Some(Row::new(crate::shapes::KIND_DELETE_MARK, was.place, was.stamp, crate::stored::bytes(&mark)))
+    }
+}
+
 impl View for Without<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
-        if self.gone.contains(key) { None } else { self.view.get(key) }
+        if self.gone.contains(key) {
+            return None;
+        }
+        let marked = crate::keys::row_of_mark_key(key).filter(|row| self.gone.contains(row));
+        marked.and_then(|row| self.kept_out(&row)).or_else(|| self.view.get(key))
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.view.scan(table, prefix).into_iter().filter(|(key, _)| !self.gone.contains(&RowKey::new(table.clone(), key.clone()))).collect()
+        let mut rows: std::collections::BTreeMap<Vec<u8>, Row> = self.view.scan(table, prefix).into_iter().filter(|(key, _)| !self.gone.contains(&RowKey::new(table.clone(), key.clone()))).collect();
+        for row in self.gone {
+            let mark = crate::marks::mark_key_of(row);
+            if mark.table == *table && mark.key.starts_with(prefix) && let Some(kept) = self.kept_out(row) {
+                rows.insert(mark.key, kept);
+            }
+        }
+        rows.into_iter().collect()
     }
     fn seq(&self) -> u64 {
         self.view.seq()
