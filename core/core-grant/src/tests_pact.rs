@@ -136,7 +136,8 @@ fn below(inner: &BTreeSet<PactShare>, outer: &BTreeSet<PactShare>) -> bool {
 /// moves that must not count: a half proof, a non-Owner's offer, a member's end with a made-up or a foreign
 /// proof), the pact folds to the same record in every order of arrival; at every step a live pact stands under
 /// terms both Owners proved in one epoch, in force below them; once ended it stays ended; and the ends with a
-/// made-up or foreign proof change nothing the pact shows (folded beside them, the pact reads the same).
+/// made-up or foreign proof change nothing the pact shows (folded beside them, the pact reads the same). A guest
+/// give that knows the case's matches folds at any point after them, and the record is still the same.
 #[test]
 fn a_pact_folds_the_same_in_every_order_never_widens_without_both_proofs_and_an_end_is_final() {
     let mut t = Two::new();
@@ -152,6 +153,7 @@ fn a_pact_folds_the_same_in_every_order_never_widens_without_both_proofs_and_an_
         };
         let mut acts = Vec::new();
         let mut bad = Vec::new();
+        let mut matched = Vec::new();
         let mut proved: Vec<PactTerms> = Vec::new();
         for _ in 0..3 + draw.next(4) {
             let epoch = 1 + draw.next(3) as u64;
@@ -160,6 +162,7 @@ fn a_pact_folds_the_same_in_every_order_never_widens_without_both_proofs_and_an_
                 0 => acts.push(t.offer(&terms)),
                 1 | 2 => {
                     proved.push(terms.clone());
+                    matched.push(acts.len());
                     acts.push(t.matched(&terms));
                 }
                 3 => {
@@ -180,6 +183,9 @@ fn a_pact_folds_the_same_in_every_order_never_widens_without_both_proofs_and_an_
         }
         let mut first: Option<Option<Pact>> = None;
         let orders = 60;
+        let gg = GuestGive { pact: t.pact(), guest: id("guest"), powers: [GuestPower::Read].into(), place: project("north") };
+        let give = t.act("alice", act_kinds::GUEST_GIVE, payload(&gg));
+        let knows: BTreeSet<ActId> = matched.iter().map(|&i| acts[i].id()).chain([t.first]).collect();
         let shows = |part: &GrantPart| part.pact_view(&t.pact()).map(|v| (v.state == PactState::Live, v.state.is_ended(), v.ceiling, v.in_force));
         for _ in 0..orders {
             let all: Vec<&SignedAct> = acts.iter().chain(bad.iter()).collect();
@@ -187,13 +193,22 @@ fn a_pact_folds_the_same_in_every_order_never_widens_without_both_proofs_and_an_
             for i in (1..order.len()).rev() {
                 order.swap(i, draw.next(i + 1));
             }
+            let after = order.iter().rposition(|i| matched.contains(i)).map_or(0, |p| p + 1);
+            let at = after + draw.next(order.len() + 1 - after);
+            order.insert(at, usize::MAX);
             let mut part = t.v.part.clone();
             let mut clean = t.v.part.clone();
             let mut ended = false;
             for &i in &order {
-                let _ = t.fold_into(&mut part, all[i]);
-                if i < acts.len() {
-                    let _ = t.fold_into(&mut clean, all[i]);
+                if i == usize::MAX {
+                    for p in [&mut part, &mut clean] {
+                        let _ = fold_act(p, &give, &t.v.people, &t.v.table, &no_chain(), &knows);
+                    }
+                } else {
+                    let _ = t.fold_into(&mut part, all[i]);
+                    if i < acts.len() {
+                        let _ = t.fold_into(&mut clean, all[i]);
+                    }
                 }
                 if clean.pact(&t.pact()).is_some() {
                     assert_eq!(shows(&part), shows(&clean), "case {case}: an end with a made-up or foreign proof changed the pact");
@@ -206,6 +221,7 @@ fn a_pact_folds_the_same_in_every_order_never_widens_without_both_proofs_and_an_
                 saw_ended |= ended;
                 saw_suspended |= seen.state == PactState::Suspended;
                 assert_eq!(p.standing, seen.state == PactState::Live, "case {case}: standing is the live state");
+                assert!(!ended || p.guests.values().all(|g| g.state == GrantState::Ended), "case {case}: a guest outlived the end");
                 if let (Some(c), Some(f)) = (&seen.ceiling, &seen.in_force) {
                     saw_live = true;
                     assert!(proved.contains(c), "case {case}: live under terms that lack both proofs");
@@ -327,6 +343,45 @@ fn same_epoch_conflicting_terms_suspend_the_pact() {
     assert_eq!(t.state(), PactState::Live);
 }
 
+/// Door (the MED of the second reading): a guest give is judged on the pact as the give's own ancestors knew
+/// it, so a give and a suspending match fold to the same record in either order; the guest counts again once a
+/// higher epoch signed by both makes the pact live.
+#[test]
+fn a_guest_give_folds_alike_before_or_after_a_suspending_match() {
+    let mut t = Two::new();
+    let (a, b) = (t.terms(1, &[("north", R)], &[]), t.terms(1, &[("south", R)], &[]));
+    let (first, second) = (t.matched(&a), t.matched(&b));
+    let (guest, room) = (id("guest"), project("north"));
+    let gg = GuestGive { pact: t.pact(), guest, powers: [GuestPower::Read].into(), place: room };
+    let give = t.act("alice", act_kinds::GUEST_GIVE, payload(&gg));
+    let knows_first: BTreeSet<ActId> = [t.first, first.id()].into();
+    let mut records = Vec::new();
+    for give_before_second in [true, false] {
+        let mut part = t.v.part.clone();
+        t.fold_into(&mut part, &first).unwrap();
+        if give_before_second {
+            fold_act(&mut part, &give, &t.v.people, &t.v.table, &no_chain(), &knows_first).unwrap();
+            t.fold_into(&mut part, &second).unwrap();
+        } else {
+            t.fold_into(&mut part, &second).unwrap();
+            fold_act(&mut part, &give, &t.v.people, &t.v.table, &no_chain(), &knows_first).unwrap();
+        }
+        assert_eq!(view(part.pact(&t.pact()).unwrap()).state, PactState::Suspended);
+        assert_eq!(judge_guest(t.pact(), guest, GuestPower::Read, &room, &part).unwrap_err().word, words::PACT_NOT_STANDING);
+        records.push(part.pact(&t.pact()).cloned());
+    }
+    assert_eq!(records[0], records[1], "the give folds alike in either order");
+    let c = t.matched(&t.terms(2, &[("north", R)], &[]));
+    t.fold(&first).unwrap();
+    t.fold(&second).unwrap();
+    fold_act(&mut t.v.part, &give, &t.v.people, &t.v.table, &no_chain(), &knows_first).unwrap();
+    t.fold(&c).unwrap();
+    assert!(judge_guest(t.pact(), guest, GuestPower::Read, &room, &t.v.part).is_ok(), "live again under epoch 2");
+    // A give whose ancestors know no terms signed by both is refused, whatever was folded before it.
+    let blind = t.act("alice", act_kinds::GUEST_GIVE, payload(&gg));
+    assert_eq!(t.fold(&blind).unwrap_err().word, words::PACT_NOT_STANDING);
+}
+
 /// Door: either Owner ends a pact alone; the end outranks every epoch, dissolved outranks disconnected, and a
 /// guest Grant under it ends with it. The other Owner's end counts once its key is known, in either order, and
 /// never with a proof by another key.
@@ -389,10 +444,11 @@ fn a_guest_counts_only_inside_the_terms_in_force() {
     let m = t.matched(&e1);
     t.fold(&m).unwrap();
     let guest = id("guest");
+    let knows_match: BTreeSet<ActId> = [t.first, m.id()].into();
     for place in ["north", "south", "east"] {
         let gg = GuestGive { pact: t.pact(), guest, powers: [GuestPower::Read, GuestPower::Propose].into(), place: project(place) };
         let give = t.act("alice", act_kinds::GUEST_GIVE, payload(&gg));
-        t.fold(&give).unwrap();
+        fold_act(&mut t.v.part, &give, &t.v.people, &t.v.table, &no_chain(), &knows_match).unwrap();
     }
     let judge = |t: &Two, power, place| judge_guest(t.pact(), guest, power, &project(place), &t.v.part).map_err(|r| r.word);
     assert!(judge(&t, GuestPower::Read, "north").is_ok());

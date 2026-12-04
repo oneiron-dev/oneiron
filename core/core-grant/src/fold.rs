@@ -453,7 +453,7 @@ pub(crate) enum History<'a> {
 }
 
 impl History<'_> {
-    fn knows(&self, act: &ActId) -> bool {
+    pub(crate) fn knows(&self, act: &ActId) -> bool {
         match self {
             History::Linear => true,
             History::Ancestors(known) => known.contains(act),
@@ -1498,13 +1498,14 @@ fn guest_give(part: &mut GrantPart, p: GuestGive, d: &Decided, people: &PeoplePa
         return Err(refuse(words::EMPTY_GIVE, "a guest Grant reads or proposes"));
     }
     let pact = part.pacts.get_mut(&p.pact).ok_or_else(|| refuse(words::UNKNOWN_PACT, "no such pact"))?;
-    if !pact.standing {
-        return Err(refuse(words::PACT_NOT_STANDING, "the pact has ended"));
+    if !crate::pact::gives_under(pact, d) {
+        return Err(refuse(words::PACT_NOT_STANDING, "the pact has ended, or the act knows no terms both Owners signed"));
     }
     let state = GRANT_LIFE.go(GrantState::None, GrantMove::Give, GrantState::Standing)?;
     let id = GrantId::of(&[&d.seed.to_stored()]);
     pact.guests.insert(id, GuestGrant { id, guest: p.guest, powers: p.powers, place: p.place, state });
-    Ok(())
+    // A give that meets an end folded before it ends at once, as it would had the end come after it.
+    if pact.moves.is_empty() { Ok(()) } else { crate::pact::settle(pact) }
 }
 
 fn guest_take_back(part: &mut GrantPart, p: GuestTakeBack, d: &Decided, people: &PeoplePart) -> Result<(), Refusal> {

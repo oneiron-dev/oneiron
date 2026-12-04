@@ -9,7 +9,7 @@
 //! two different terms signed by both in the highest epoch suspend the pact; an end (by either Owner alone)
 //! outranks every live epoch and is final. No offer, invite, label or date makes a pact live.
 
-use crate::fold::{Decided, authority, refuse, signer};
+use crate::fold::{Decided, History, authority, refuse, signer};
 use crate::judge::owner_grant_of;
 use crate::types::{GrantState, GrantMove, Pact};
 use crate::{GRANT_LIFE, words};
@@ -80,6 +80,9 @@ pub struct PactMoves {
     /// Narrowed terms, each with the other Owner's proof or `None` for this vault's Owner.
     narrowed: BTreeSet<(PactTerms, Option<PactProof>)>,
     endings: BTreeSet<(PactEndKind, Option<PactProof>)>,
+    /// The acts that brought terms signed by both: a guest Grant is given only by an act that knows one of them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    signed_in: BTreeSet<core_vault::ActId>,
 }
 
 impl PactMoves {
@@ -144,7 +147,7 @@ fn record<'a>(part: &'a mut crate::GrantPart, id: PactId, peer_vault: Id, by: Op
 }
 
 /// After every move: the pact stands only when live; an end takes every guest Grant under it away.
-fn settle(pact: &mut Pact) -> Result<(), Refusal> {
+pub(crate) fn settle(pact: &mut Pact) -> Result<(), Refusal> {
     let state = view(pact).state;
     pact.standing = state == PactState::Live;
     if state.is_ended() {
@@ -183,6 +186,7 @@ pub(crate) fn sign(part: &mut crate::GrantPart, p: PactSignedTerms, d: &Decided,
     }
     let pact = record(part, p.terms.pact_id(), p.peer_vault, Some(by))?;
     pact.moves.signed.insert(p.terms);
+    pact.moves.signed_in.extend(d.act_id);
     settle(pact)
 }
 
@@ -277,6 +281,18 @@ pub fn view(pact: &Pact) -> PactView {
         ceiling,
         offered: m.offered.iter().filter(|t| !m.signed.contains(t)).cloned().collect(),
     }
+}
+
+/// Whether act `d` may give a guest Grant under `pact`, judged on the pact as the act's own ancestors knew it, so
+/// the same in every order of arrival: a pact made by `grant.act.pact_make` while it stands; a pact of two Owners
+/// once the act knows terms signed by both. A suspension can be undone, so it refuses no give: the guest counts
+/// only while the pact stands, inside the terms in force ([`lets_guest`]).
+pub(crate) fn gives_under(pact: &Pact, d: &Decided) -> bool {
+    if pact.moves.is_empty() {
+        return pact.standing;
+    }
+    let m = &pact.moves;
+    !m.signed.is_empty() && (matches!(d.history, History::Linear) || m.signed_in.iter().any(|a| d.history.knows(a)))
 }
 
 /// Whether a STANDING pact's terms in force let the other vault's guests use `power` at `place`: inside what THIS
