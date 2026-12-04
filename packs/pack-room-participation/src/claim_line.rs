@@ -1,6 +1,7 @@
-//! The claim line of one turn, read from its rows (the design's part 4.2). A row takes the line at a generation or
-//! frees it; rows are never changed and meet as a set, so every reader settles the same way from the same rows
-//! ([`crate::claim_settle`]). Values in, values out: the body reads the rows and writes the move.
+//! The claim line of one turn, read from its rows (the design's part 4.2). The line holds ONE row for each agent:
+//! the generation that agent last took the line at, and whether it freed it since. The rows of different agents
+//! meet as a set, so every reader settles the same way from the same rows ([`crate::claim_settle`]). Values in,
+//! values out: the body reads the rows and writes the move.
 
 use crate::claim_settle::{ClaimRow, SettleRefusal, claim_that_holds};
 use crate::forms::OnceScope;
@@ -11,7 +12,7 @@ use std::collections::BTreeSet;
 pub struct LineRow<A> {
     pub agent: A,
     pub generation: u64,
-    /// True for the row that frees the line.
+    /// True once the agent freed the line at that generation.
     pub frees: bool,
 }
 
@@ -64,7 +65,7 @@ pub fn claim_move<A: Ord + Clone>(line: &Line<A>, agent: &A, holder_released: bo
 /// What a release of `agent`'s claim of `generation` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseMove {
-    /// Write the row that frees it.
+    /// Write the agent's row again as freed.
     Free,
     /// It is freed already: answer the same, write nothing.
     FreeAlready,
@@ -74,10 +75,10 @@ pub enum ReleaseMove {
 
 pub fn release_move<A: Ord>(rows: &[LineRow<A>], agent: &A, generation: u64) -> ReleaseMove {
     let mine = |frees: bool| rows.iter().any(|row| &row.agent == agent && row.generation == generation && row.frees == frees);
-    match (mine(false), mine(true)) {
-        (false, _) => ReleaseMove::NotTaken,
-        (true, true) => ReleaseMove::FreeAlready,
-        (true, false) => ReleaseMove::Free,
+    match (mine(true), mine(false)) {
+        (true, _) => ReleaseMove::FreeAlready,
+        (false, true) => ReleaseMove::Free,
+        (false, false) => ReleaseMove::NotTaken,
     }
 }
 
@@ -87,13 +88,17 @@ pub fn slot_scope<A: PartialEq>(addressed: &[A], agent: &A) -> OnceScope {
     if addressed.contains(agent) { OnceScope::Author } else { OnceScope::All }
 }
 
-/// Whether a turn admits a claim of `agent` (the old claim door's "not addressed", old
-/// `crates/oneiron/src/workspace_roster/rooms/mod.rs`): a turn that names nobody admits anybody; a turn that names
-/// others admits those it names, and an agent that holds an open task of its thread.
-// NEED[ROSTER]: the old door's third ground, "it leads the room", and which of the named are agents, are the
-// roster's to say; until its read is there a turn that names anybody admits only the named and a task's holder.
-pub fn addressed_admits<A: PartialEq>(addressed: &[A], agent: &A, holds_open_task: impl FnOnce() -> bool) -> bool {
-    addressed.is_empty() || addressed.contains(agent) || holds_open_task()
+/// Whether a turn admits a claim of `claimant` (the old claim door's "not addressed", old
+/// `crates/oneiron/src/workspace_roster/rooms/mod.rs`, ARCH-0006a): an agent speaks only when the turn names it or
+/// it holds an open task of the turn's thread, so it claims no turn that names others and none that names nobody
+/// either. A person still may claim a turn that names nobody; on a turn that names others a person stands as an
+/// agent does. `is_a_person` is the PROVED class of the act's actor: a caller whose class is not proved is no person.
+// NEED[ROSTER]: the old door's third ground, "it leads the room" (a project's leader answers a person's turn that
+// names no agent), and which of the named are agents, are the roster's to say. Until its read is there an agent
+// with no name in the turn and no task is refused on EVERY turn, the unnamed one too, and a turn that names
+// anybody admits only the named and a task's holder.
+pub fn addressed_admits<A: PartialEq>(addressed: &[A], claimant: &A, is_a_person: bool, holds_open_task: impl FnOnce() -> bool) -> bool {
+    addressed.contains(claimant) || (is_a_person && addressed.is_empty()) || holds_open_task()
 }
 
 /// What the hook reads of one agent's post that says which turn it answers.

@@ -1,7 +1,8 @@
 //! The room pack in a real, rooted vault through the base host: what of its gate (the brief, section 6) holds
 //! before the core's scoped roster read and `talk`'s real turns exist. Every row is written through a verb; nothing
 //! is given or lifted by hand. Where a turn of `talk` will stand (the row a claim or a card is written from), a
-//! note of the test client stands: a record of Memory's, as a turn is.
+//! note of the test client stands: a record of Memory's, as a turn is. Such a row names nobody, so an agent claims
+//! it on the door's second ground: it holds an open task made from that turn, a real task of the pack `tasks`.
 
 mod cards;
 mod line;
@@ -41,10 +42,23 @@ pub fn room() -> Id {
 /// A rooted vault with the test client (for the rows that stand where turns will) and this pack, each installed
 /// by the core's verb and one tick.
 pub fn vault() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(declaration(), body()));
+    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(pack_tasks::declaration(), pack_tasks::body()).with_pack(declaration(), body()));
     vault.install(&proofs_test_client::declaration());
+    vault.install(&pack_tasks::declaration());
     vault.install(&declaration());
     vault
+}
+
+/// The id a turn's key begins with: the origin of a task made from that turn.
+pub fn id_of(turn: &RowKey) -> Id {
+    Id::from_stored(&turn.key[..33]).expect("a turn's key begins with its id")
+}
+
+/// The Owner makes a task from `turn` and assigns it to `holder`: the holder's ground to claim that turn.
+pub fn task_from(vault: &mut Vault, turn: &RowKey, holder: &LetIn) -> Id {
+    use pack_tasks::forms::{CreateArgs, Created};
+    let made: Created = vault.owner(pack_tasks::verbs::CREATE, &CreateArgs { assignee: Some(holder.person.0), origin: Some(id_of(turn)), ..CreateArgs::line("look at the pump") }, home());
+    made.task
 }
 
 /// A row that stands where a turn of `talk` will: a note written by the Owner at `place`.
@@ -72,11 +86,11 @@ pub fn owner<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, a
     decode(&done(answer_of(vault, verb.clone(), args), &verb).0)
 }
 
-/// An agent of the room: let in at the room's place, holding there the two powers a resident agent's Grant holds
-/// (the role preset of `delegate`): the line and a card.
+/// An agent of the room: let in at the room's place, holding there the powers a resident agent's Grant holds
+/// (the role preset of `delegate`): the line, a card, and the read of the tasks it is shown.
 pub fn agent(vault: &mut Vault, label: &str) -> LetIn {
     let agent = vault.let_in_agent(label, Some(home()));
-    vault.give(Holder::person(agent.person), None, &[verbs::CLAIM, verbs::OFFER_POST], Reach::At(home()));
+    vault.give(Holder::person(agent.person), None, &[verbs::CLAIM, verbs::OFFER_POST, pack_tasks::verbs::LIST], Reach::At(home()));
     agent
 }
 

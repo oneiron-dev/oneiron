@@ -25,4 +25,6 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
+# `tasks` gives the test agents the ground the claim door asks for (an open task of the turn's thread).
+pack-tasks = { path = "../pack-tasks" }
 proptest = { workspace = true }

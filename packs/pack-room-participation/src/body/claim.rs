@@ -1,16 +1,18 @@
-//! The claim line (the design's part 4.2): `room.claim` and `room.release`. A row takes the line of a turn at a
-//! generation, or frees it; no row is ever changed. Each row is written FROM the turn it is about: the turn's
-//! readers read it and the turn's erase takes it.
+//! The claim line (the design's part 4.2): `room.claim` and `room.release`. The line of a turn holds ONE row for
+//! each agent: the generation it last took the line at, and whether it freed it since. A claim or a release writes
+//! that row again, so a line grows with the agents that took it and never with how often one did. Each row is
+//! written FROM the turn it is about: the turn's readers read it and the turn's erase takes it.
 
 use super::{RoomBody, acts_for, encode, id_of_key, over_bound, unreadable, within_ceiling, write_context};
 use crate::claim_line::{ClaimMove, Line, LineRow, ReleaseMove, addressed_admits, claim_move, read_line, release_move, slot_scope};
-use crate::forms::{ClaimArgs, ClaimStored, Claimed, OnceFor, OnceScope, ReleaseArgs, Released, TasksListArgs, Turn};
+use crate::forms::{ClaimArgs, ClaimStored, Claimed, OnceFor, OnceScope, ReleaseArgs, Released, TASKS_ROLE_TASK, TasksListArgs, Turn};
 use crate::posture::PostureMode;
 use crate::{keys, kinds, leans_on, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Draft, Expected, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use std::collections::BTreeSet;
 
@@ -19,10 +21,19 @@ pub(crate) fn line_prefix(turn: &Id) -> Vec<u8> {
     [turn.to_stored().as_slice(), b"/claim/"].concat()
 }
 
-/// The key of one row of the line: the agent's id and the generation as hex, then `h` (holds) or `f` (frees).
-pub(crate) fn claim_key(turn: &Id, agent: &Id, generation: u64, frees: bool) -> RowKey {
-    let part = format!("{}/{generation:016x}/{}", agent.to_hex(), if frees { 'f' } else { 'h' });
-    RowKey::new(kinds::CLAIM, [line_prefix(turn), part.into_bytes()].concat())
+/// The key of an agent's one row of the line: the agent's id as hex.
+pub(crate) fn claim_key(turn: &Id, agent: &Id) -> RowKey {
+    RowKey::new(kinds::CLAIM, [line_prefix(turn), agent.to_hex().into_bytes()].concat())
+}
+
+/// The agent's one row of the line written again from the turn, expecting the row this act read (`None`: no row):
+/// of two writes of one agent that read the same line one commits (GA-6).
+fn put_claim(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, stored: &ClaimStored) -> Result<Batch, Refusal> {
+    let key = claim_key(&stored.turn, &stored.agent);
+    let read = view.get(&key);
+    let draft = Draft::in_form(key.clone(), kinds::CLAIM, read.as_ref().map_or(cx.place, |row| row.place), stored).map_err(|_| unreadable("the claim does not encode"))?;
+    let batch = core.memory().put_table_row(view, body.kind(&kinds::CLAIM), &write_context(cx), draft, std::slice::from_ref(turn))?;
+    Ok(batch.expect(key, read.map_or(Expected::Absent, |row| Expected::Version(row.version()))))
 }
 
 /// The rows of one turn's line as the act's view gives them, cut to `place` where one is handed in (a call by a
@@ -55,12 +66,16 @@ fn turn_of(turn_row: &Row) -> Option<Turn> {
     (turn_row.kind == leans_on::TALK_TURN).then(|| turn_row.read_in_form::<Turn>().ok()).flatten()
 }
 
-/// Whether the actor holds an open task made from the turn's thread, as `tasks.list` answers the actor's own call
-/// (the tasks it is shown at the act's place). Anything but a done answer with a task in it is "none": a refused
-/// or held read admits nobody.
-fn holds_open_task(core: &dyn CoreCalls, turn: &Turn, agent: Id) -> bool {
+/// Whether the actor HOLDS an open task made from `origin` (the turn's thread; the turn itself where it opens
+/// one), as `tasks.list` answers the actor's own call (the tasks it is shown at the act's place): a task assigned
+/// to it, never an open ask that names it (the old door's holder was the assignee alone, old
+/// `crates/oneiron/src/workspace_roster/participation.rs`). Anything but a done answer with a task in it is
+/// "none": a refused or held read admits nobody. `tasks.list` acts at the call's place, the place this claim was
+/// judged at (its frame names none), and the Gate lets the read through only where BOTH the actor's Grant and
+/// this pack's own give `tasks.list` (the declaration asks for it).
+fn holds_open_task(core: &dyn CoreCalls, origin: Id, agent: Id) -> bool {
     // NAMES[tasks]: `ListArgs` spelt again; `TasksSeen` begins with its list of tasks, whose length is all that is read.
-    let asked = TasksListArgs { asked: Some(agent), origin: Some(turn.thread.unwrap_or(turn.room)), role: None, live_only: true, count: 1, after: None };
+    let asked = TasksListArgs { asked: Some(agent), origin: Some(origin), role: Some(TASKS_ROLE_TASK), live_only: true, count: 1, after: None };
     match core.call_verb(&leans_on::TASKS_LIST, &ActInput { args: encode(&asked), ..ActInput::default() }.encode()) {
         InnerCall::Done(seen) => postcard::take_from_bytes::<u32>(&seen).is_ok_and(|(tasks, _)| tasks > 0),
         _ => false,
@@ -68,7 +83,7 @@ fn holds_open_task(core: &dyn CoreCalls, turn: &Turn, agent: Id) -> bool {
 }
 
 fn not_addressed() -> Refusal {
-    Refusal::new(words::NOT_ADDRESSED, "the turn names others: this agent is not named and holds no open task of its thread")
+    Refusal::new(words::NOT_ADDRESSED, "the turn does not name this agent, and it holds no open task of the turn's thread: an agent claims no turn that names others, and none that names nobody")
 }
 
 fn not_in_thread() -> Refusal {
@@ -82,7 +97,11 @@ pub(crate) fn claim(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dy
     let turn = id_of_key(&args.turn).ok_or_else(|| unreadable("the key of the turn begins with no id"))?;
     let stands = turn_of(&turn_row);
     let addressed = stands.as_ref().map_or(&[][..], |turn| turn.addressed_to.as_slice());
-    if !addressed_admits(addressed, &agent, || stands.as_ref().is_some_and(|turn| holds_open_task(core, turn, agent))) {
+    // The class of the act's proved actor, as the Gate read it from the vault's own row of that person: a caller
+    // whose class is not proved is no person. A task's origin is the thread the turn stands in, or the turn itself.
+    let is_a_person = core.memory().writer().is_some_and(|writer| writer.class == WriterClass::Human);
+    let origin = stands.as_ref().and_then(|turn| turn.thread).unwrap_or(turn);
+    if !addressed_admits(addressed, &agent, is_a_person, || holds_open_task(core, origin, agent)) {
         return Err(not_addressed());
     }
     if body.posture(cx, core, agent).mode == PostureMode::Silent {
@@ -97,11 +116,7 @@ pub(crate) fn claim(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dy
     match claim_move(&line_of(&rows)?, &agent, holder_released) {
         ClaimMove::Take { generation } => {
             let scope = slot_scope(addressed, &agent);
-            let key = claim_key(&turn, &agent, generation, false);
-            let stored = ClaimStored { turn, agent, generation, frees: false, at: cx.at, scope };
-            let draft = Draft::in_form(key.clone(), kinds::CLAIM, cx.place, &stored).map_err(|_| unreadable("the claim does not encode"))?;
-            // Expecting the row absent: of two claims of one agent and generation one commits (GA-6).
-            let batch = core.memory().put_table_row(view, body.kind(&kinds::CLAIM), &write_context(cx), draft, std::slice::from_ref(&args.turn))?.expect(key, Expected::Absent);
+            let batch = put_claim(body, cx, view, core, &args.turn, &ClaimStored { turn, agent, generation, frees: false, at: cx.at, scope })?;
             Ok(Answer { output: encode(&claimed(scope, generation)), batch, ends_in: Some(receipts::CLAIMED), ..Answer::default() })
         }
         ClaimMove::HoldsAlready { generation } => {
@@ -125,11 +140,8 @@ pub(crate) fn release(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &
         ReleaseMove::NotTaken => Err(Refusal::new(words::SLOT_SCOPE, "the agent took no claim of that generation on that turn")),
         ReleaseMove::FreeAlready => Ok(released),
         ReleaseMove::Free => {
-            let key = claim_key(&turn, &agent, args.generation, true);
             let scope = stored_rows.iter().find(|row| !row.frees && row.agent == agent && row.generation == args.generation).map_or(OnceScope::All, |row| row.scope);
-            let stored = ClaimStored { turn, agent, generation: args.generation, frees: true, at: cx.at, scope };
-            let draft = Draft::in_form(key.clone(), kinds::CLAIM, cx.place, &stored).map_err(|_| unreadable("the release does not encode"))?;
-            let batch = core.memory().put_table_row(view, body.kind(&kinds::CLAIM), &write_context(cx), draft, std::slice::from_ref(&args.turn))?.expect(key, Expected::Absent);
+            let batch = put_claim(body, cx, view, core, &args.turn, &ClaimStored { turn, agent, generation: args.generation, frees: true, at: cx.at, scope })?;
             Ok(Answer { batch, ..released })
         }
     }

@@ -216,6 +216,8 @@ fn a_yes_on_a_card_and_the_packs_own_job_write_no_grant_and_no_row_of_people_set
         vault.reopen();
         rows
     };
+    // The agent's ground to claim the source row, made before the scan: a task of `tasks` is no row of this pack.
+    crate::task_from(&mut vault, &source, &resident);
     let before = others(&mut vault);
     let tables: std::collections::BTreeSet<String> = before.iter().map(|(key, _)| key.table.to_string()).collect();
     assert!(tables.iter().any(|table| table.starts_with("grant.")) && tables.iter().any(|table| table.starts_with("people.")), "the scan sees Grants and people: {tables:?}");

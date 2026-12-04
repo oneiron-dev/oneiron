@@ -89,14 +89,14 @@ pub struct Released {
     pub generation: u64,
 }
 
-/// The stored form of one row of the claim line: who took (or freed) the line of which turn, at which generation.
-/// Ids and numbers: no word. (The try a claim belongs to joins it with the core's close hook of a try, need G89.)
+/// The stored form of an agent's one row of a turn's claim line: the generation it last took the line at, and
+/// whether it freed it since. Ids and numbers: no word. (The try a claim belongs to joins it with the core's close hook of a try, need G89.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimStored {
     pub turn: Id,
     pub agent: Id,
     pub generation: u64,
-    /// True for the row that frees the line.
+    /// True once the agent freed the line at that generation.
     pub frees: bool,
     pub at: Moment,
     /// The scope of the slot the claim answered with.
@@ -285,6 +285,9 @@ pub struct Who {
     pub taking_part: Option<Vec<Id>>,
     pub awaiting: Vec<AwaitedSeen>,
     pub cards: Vec<CardSeen>,
+    /// `Some`: the refusal word of the cards part alone (`room.over_bound`: more cards than one read takes); then
+    /// `cards` is empty and says nothing of the room, and the rest of the answer stands. (Added at the end.)
+    pub cards_refused: Option<core_pack_api::base::register::Name>,
 }
 
 /// The answer of the entry that hears: how many turns of the stretch it read and how many wakes it asked for.
@@ -353,8 +356,8 @@ pub struct PlacingHead {
     pub once_for: Option<OnceFor>,
 }
 
-/// `tasks`' `ListArgs`: the open tasks of one person made from one thread. `role` is left `None` (its form is that
-/// pack's; `None` is one byte whatever the form). NAMES[tasks]
+/// `tasks`' `ListArgs`: the open tasks of one person made from one thread. `role` is that pack's `Role` by its
+/// number in the form ([`TASKS_ROLE_TASK`]). NAMES[tasks]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TasksListArgs {
     pub asked: Option<Id>,
@@ -364,6 +367,9 @@ pub struct TasksListArgs {
     pub count: u32,
     pub after: Option<Id>,
 }
+
+/// `tasks`' `Role::Task`, the first of its roles: a task someone holds, which an ask is not. NAMES[tasks]
+pub const TASKS_ROLE_TASK: u8 = 0;
 
 /// `agent-dispatch`'s `Cause` and `WakeArgs`. This pack names the agent and the cause; the line, the class, the
 /// job and `from` are left `None` (their forms are that pack's; `None` is one byte whatever the form).

@@ -1,6 +1,6 @@
 //! The claim line through the Gate, and what every pack owes on it.
 
-use crate::{agent, answer_of, elsewhere, home, room, rows_of_the_pack, turn, turn_at, vault, who, write_as};
+use crate::{agent, answer_of, elsewhere, home, id_of, room, rows_of_the_pack, task_from, turn, turn_at, vault, who, write_as};
 use pack_room_participation::forms::{AwaitedSeen, ClaimArgs, OfferPostArgs, ReleaseArgs, Who, WhoArgs};
 use pack_room_participation::verbs;
 use proofs_host::refused;
@@ -13,20 +13,21 @@ fn release(turn: &core_pack_api::rows::store::RowKey, agent: core_pack_api::base
     ReleaseArgs { room: room(), thread: None, turn: turn.clone(), agent, generation }
 }
 
-fn id_of(turn: &core_pack_api::rows::store::RowKey) -> core_pack_api::base::fingerprint::Id {
-    core_pack_api::base::fingerprint::Id::from_stored(&turn.key[..33]).expect("a turn's key begins with its id")
-}
-
 /// Installed and used with no step by hand, and the door of sentence 2 (two agents answer one after the other).
 /// Each agent calls AS ITSELF: the first takes the line of a turn; the second finds it held; the holder's second
 /// claim writes nothing. Nobody frees another agent's claim: the second agent, as itself, names the first agent's
 /// live claim and is refused, and so is the Owner; the line stays held. Nobody takes the line in another's name.
-/// After the holder's own release the second takes the line at the next generation.
+/// After the holder's own release the second takes the line at the next generation. Each agent holds an open task
+/// made from the turn: its ground to claim a turn that does not name it. The line keeps ONE row for each agent:
+/// claiming and releasing again writes that row again, so a line cannot grow by repeating.
 #[test]
 fn an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_cannot_free_it_and_takes_it_after_the_release() {
     let mut vault = vault();
     let (first, second) = (agent(&mut vault, "a first agent"), agent(&mut vault, "a second agent"));
     let turn = turn(&mut vault, "who can look at the pump");
+    for holder in [&first, &second] {
+        task_from(&mut vault, &turn, holder);
+    }
     let held_by = |vault: &mut proofs_host::Vault, holder| assert_eq!(who(vault, std::slice::from_ref(&turn)).awaiting, vec![AwaitedSeen { turn: id_of(&turn), holder: Some(holder) }]);
     write_as(&mut vault, &first, verbs::CLAIM, &claim(&turn, first.person.0)).expect("the first agent takes the line as itself");
     held_by(&mut vault, first.person.0);
@@ -54,8 +55,55 @@ fn an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_cannot_free_it_and_t
     write_as(&mut vault, &first, verbs::RELEASE, &release(&turn, first.person.0, 1)).expect("the holder frees its own claim");
     write_as(&mut vault, &second, verbs::CLAIM, &claim(&turn, second.person.0)).expect("silence is a valid end: the line is free");
     held_by(&mut vault, second.person.0);
-    assert_eq!(rows_of_the_pack(&mut vault)[0], 3, "rows are never changed: a claim, the row that frees it, a claim");
+    assert_eq!(rows_of_the_pack(&mut vault)[0], 2, "one row for each agent: the first's, freed, and the second's");
     write_as(&mut vault, &second, verbs::RELEASE, &release(&turn, second.person.0, 2)).expect("the next claim was a new generation, the second");
+    write_as(&mut vault, &second, verbs::RELEASE, &release(&turn, second.person.0, 2)).expect("a second release is answered the same");
+    assert_eq!(write_as(&mut vault, &second, verbs::RELEASE, &release(&turn, second.person.0, 1)).expect_err("the first agent's generation").word.as_str(), "room.slot_scope");
+    write_as(&mut vault, &second, verbs::CLAIM, &claim(&turn, second.person.0)).expect("it takes the free line again");
+    write_as(&mut vault, &second, verbs::RELEASE, &release(&turn, second.person.0, 3)).expect("at the third generation");
+    write_as(&mut vault, &first, verbs::CLAIM, &claim(&turn, first.person.0)).expect("and the first again");
+    held_by(&mut vault, first.person.0);
+    write_as(&mut vault, &first, verbs::RELEASE, &release(&turn, first.person.0, 4)).expect("at the fourth generation");
+    assert_eq!(rows_of_the_pack(&mut vault)[0], 2, "a line does not grow by repeating: still one row for each agent");
+}
+
+/// The old claim door, whole (ARCH-0006a), through the Gate. An agent that the turn does not name and that holds
+/// no open task of its thread claims no turn, the one that names nobody included: `room.not_addressed`, and no
+/// row. A task made from ANOTHER turn is no ground. A person still may claim a turn that names nobody. An agent
+/// that holds an open task made from the turn is admitted: the door asks `tasks.list` as the agent's own call,
+/// with the turn's own id as the origin and for a task it holds (the role `Task`), in the form `tasks` reads.
+#[test]
+fn an_agent_with_no_task_claims_no_turn_that_names_nobody_a_person_may_and_the_holder_of_its_task_may() {
+    use pack_room_participation::forms::{TASKS_ROLE_TASK, TasksListArgs};
+    use pack_tasks::forms::{ListArgs, Role};
+    let mut vault = vault();
+    let resident = agent(&mut vault, "an agent");
+    let agent = resident.person.0;
+    let (turn, other) = (turn(&mut vault, "who can look at the pump"), turn(&mut vault, "another turn"));
+    let held_by = |vault: &mut proofs_host::Vault, holder| assert_eq!(who(vault, std::slice::from_ref(&turn)).awaiting, vec![AwaitedSeen { turn: id_of(&turn), holder: Some(holder) }]);
+
+    let unasked = write_as(&mut vault, &resident, verbs::CLAIM, &claim(&turn, agent)).expect_err("an agent claims no turn that names nobody");
+    assert_eq!(unasked.word.as_str(), "room.not_addressed", "{}", unasked.why);
+    task_from(&mut vault, &other, &resident);
+    let elsewhere_only = write_as(&mut vault, &resident, verbs::CLAIM, &claim(&turn, agent)).expect_err("a task made from another turn is no ground");
+    assert_eq!(elsewhere_only.word.as_str(), "room.not_addressed", "{}", elsewhere_only.why);
+    assert_eq!(rows_of_the_pack(&mut vault)[0], 0, "no refused claim wrote a row");
+
+    // A person still may: the Owner, as himself, takes the line of the turn that names nobody, and frees it.
+    let owner_id = vault.owner_person().0;
+    proofs_host::done(answer_of(&mut vault, verbs::CLAIM, &claim(&turn, owner_id)), &verbs::CLAIM);
+    held_by(&mut vault, owner_id);
+    proofs_host::done(answer_of(&mut vault, verbs::RELEASE, &release(&turn, owner_id, 1)), &verbs::RELEASE);
+
+    // The holder of an open task made from the turn is admitted.
+    task_from(&mut vault, &turn, &resident);
+    write_as(&mut vault, &resident, verbs::CLAIM, &claim(&turn, agent)).expect("the holder of the turn's task takes its line");
+    held_by(&mut vault, agent);
+
+    // The door's question is spelt as `tasks` reads it: the same bytes as that pack's own form.
+    let ours = TasksListArgs { asked: Some(agent), origin: Some(id_of(&turn)), role: Some(TASKS_ROLE_TASK), live_only: true, count: 1, after: None };
+    let theirs = ListArgs { asked: Some(agent), origin: Some(id_of(&turn)), role: Some(Role::Task), live_only: true, count: 1, after: None };
+    assert_eq!(postcard::to_allocvec(&ours).expect("plain data"), postcard::to_allocvec(&theirs).expect("plain data"));
 }
 
 /// Sentence 4, its second half: after a close, a reopen and a tick no claim comes back held. And what every pack
@@ -65,6 +113,9 @@ fn after_a_close_a_reopen_and_a_tick_no_released_claim_comes_back_held_and_a_hel
     let mut vault = vault();
     let (first, second) = (agent(&mut vault, "a first agent"), agent(&mut vault, "a second agent"));
     let (freed, kept) = (turn(&mut vault, "a turn whose line is freed"), turn(&mut vault, "a turn whose line stays held"));
+    for (turn, holder) in [(&freed, &first), (&kept, &first), (&freed, &second), (&kept, &second)] {
+        task_from(&mut vault, turn, holder);
+    }
     write_as(&mut vault, &first, verbs::CLAIM, &claim(&freed, first.person.0)).expect("claimed");
     write_as(&mut vault, &first, verbs::RELEASE, &release(&freed, first.person.0, 1)).expect("released");
     write_as(&mut vault, &first, verbs::CLAIM, &claim(&kept, first.person.0)).expect("claimed");
@@ -87,6 +138,7 @@ fn a_reader_with_no_power_is_refused_and_a_member_of_another_place_is_told_nothi
     let resident = agent(&mut vault, "an agent");
     let agent = resident.person.0;
     let turn = turn(&mut vault, "who can look at the pump");
+    task_from(&mut vault, &turn, &resident);
     write_as(&mut vault, &resident, verbs::CLAIM, &claim(&turn, agent)).expect("claimed");
     let card = OfferPostArgs { room: room(), thread: None, source: turn.clone(), agent, offers: "offers the tide tables".to_string(), artifact: None, share: 0, deadline: None };
     write_as(&mut vault, &resident, verbs::OFFER_POST, &card).expect("a card stands in the room before the outsider reads");
@@ -116,6 +168,7 @@ fn erasing_a_turn_erases_its_claim_rows_with_the_packs_body_switched_off() {
     let agent = resident.person.0;
     let (erased, kept) = (turn(&mut vault, "a turn that is erased"), turn(&mut vault, "a turn that stays"));
     for turn in [&erased, &kept] {
+        task_from(&mut vault, turn, &resident);
         write_as(&mut vault, &resident, verbs::CLAIM, &claim(turn, agent)).expect("claimed");
     }
     write_as(&mut vault, &resident, verbs::RELEASE, &release(&erased, agent, 1)).expect("released");
@@ -124,7 +177,7 @@ fn erasing_a_turn_erases_its_claim_rows_with_the_packs_body_switched_off() {
         vault.reopen();
         rows
     };
-    assert_eq!((under(&mut vault, &erased), under(&mut vault, &kept)), (2, 1), "before the erase: a claim and its release, and a claim");
+    assert_eq!((under(&mut vault, &erased), under(&mut vault, &kept)), (1, 1), "before the erase: a claim that was freed, and a claim");
 
     proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_room_participation::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&erased, home());
@@ -142,6 +195,7 @@ fn an_agent_whose_posture_is_silent_takes_no_line_and_the_refusal_names_the_key(
     let resident = agent(&mut vault, "an agent");
     let agent = resident.person.0;
     let turn = turn(&mut vault, "who can look at the pump");
+    task_from(&mut vault, &turn, &resident);
     proofs_host::done(vault.set(None, keys::POSTURE, Value::Name(Name::new("silent"))), &Name::new("setting.set"));
     let held_back = write_as(&mut vault, &resident, verbs::CLAIM, &claim(&turn, agent)).expect_err("a silent agent takes no line");
     assert_eq!(held_back.word.as_str(), "room.posture_holds");
@@ -162,6 +216,9 @@ fn after_an_agents_erase_no_answer_names_it_as_the_holder_of_a_line() {
     let (leaves, stays) = (agent(&mut vault, "an agent that is erased"), agent(&mut vault, "a second agent"));
     let (erased, second) = (leaves.person.0, stays.person.0);
     let turn = turn(&mut vault, "who can look at the pump");
+    for holder in [&leaves, &stays] {
+        task_from(&mut vault, &turn, holder);
+    }
     write_as(&mut vault, &leaves, verbs::CLAIM, &claim(&turn, erased)).expect("claimed");
     assert_eq!(who(&mut vault, std::slice::from_ref(&turn)).awaiting, vec![AwaitedSeen { turn: id_of(&turn), holder: Some(erased) }], "before the erase the holder is named");
     // The Owner is shown an agent's own row: his own claim (as himself) is refused with the holder's name while that

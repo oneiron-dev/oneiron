@@ -12,7 +12,7 @@
 mod claim;
 mod hear;
 mod offer;
-mod who;
+pub(crate) mod who;
 
 pub use offer::{card_id, card_key};
 

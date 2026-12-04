@@ -3,13 +3,13 @@
 
 use super::claim::{line_of, line_rows};
 use super::offer::{counts, engagement, state_of};
-use super::{RoomBody, encode, id_of_key, within_ceiling};
+use super::{RoomBody, encode, id_of_key};
 use crate::claim_line::Line;
 use crate::declaration::WHO_TURNS_MAX;
 use crate::forms::{AwaitedSeen, CardRef, CardSeen, OfferStored, ROWS_READ_CEILING, Turn, Who, WhoArgs};
 use crate::turns_awaiting_answer::{ClaimHolder, RecentTurn, TURNS_READ_CEILING, turns_awaiting_answer};
-use crate::{keys, kinds, leans_on};
-use core_pack_api::base::register::Refusal;
+use crate::{keys, kinds, leans_on, words};
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer};
 
@@ -35,10 +35,10 @@ pub(crate) fn who(body: &RoomBody, cx: &ActContext, view: &dyn View, args: WhoAr
     // The cards of the room the view gives, in key order. The table is keyed under each card's agent (an erase of
     // the agent takes its cards by that key), so the room's cards are found by reading it, at most one read's rows.
     // NEED[ROOM-N1]: cards keyed by room would be read by the room's prefix. A table with more cards than one read
-    // takes is refused, never cut in silence: a room whose cards sort late would read as holding none.
+    // takes is never cut in silence (a room whose cards sort late would read as holding none): the cards part
+    // alone carries the refusal word, and the line part above still answers.
     let mut cards = Vec::new();
-    let stored_cards = view.scan_range(&kinds::OFFER, &[], None, ROWS_READ_CEILING + 1);
-    within_ceiling(stored_cards.len(), "the vault holds more cards than one read of room.who takes (4096); cards are read by room once need ROOM-N1 is built")?;
+    let (stored_cards, cards_refused) = cards_part(view.scan_range(&kinds::OFFER, &[], None, ROWS_READ_CEILING + 1));
     for (_, row) in stored_cards {
         let Some(stored) = Some(&row).filter(|row| row.kind == kinds::OFFER && row.place.is_inside(&cx.place)).and_then(|row| row.read_in_form::<OfferStored>().ok()) else { continue };
         if stored.room != args.room || args.thread.is_some_and(|thread| stored.thread != Some(thread)) {
@@ -51,5 +51,11 @@ pub(crate) fn who(body: &RoomBody, cx: &ActContext, view: &dyn View, args: WhoAr
     }
     // NEED[ROSTER]: the host (`host_walk::room_host`) and who takes part (`speech_grounds::participants`) are worked
     // out from the roster's read; until it is there the answer says `None` for both, never a guess.
-    Ok(Answer { output: encode(&Who { host: None, taking_part: None, awaiting, cards }), ..Answer::default() })
+    Ok(Answer { output: encode(&Who { host: None, taking_part: None, awaiting, cards, cards_refused }), ..Answer::default() })
+}
+
+/// The cards part of the answer from what a read of one more than the ceiling gave: the rows, or none of them
+/// with the word `room.over_bound` when the table holds more cards than one read takes.
+pub(crate) fn cards_part<T>(read: Vec<T>) -> (Vec<T>, Option<Name>) {
+    if read.len() > ROWS_READ_CEILING { (Vec::new(), Some(words::OVER_BOUND)) } else { (read, None) }
 }

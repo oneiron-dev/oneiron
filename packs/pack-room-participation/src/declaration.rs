@@ -49,12 +49,15 @@ pub fn declaration() -> Declaration {
     // The Grant the pack asks for itself. THE PACK'S OWN GRANT READS EVERY TURN OF THE VAULT: the entry that hears
     // runs at the vault's level and reads each new turn's stamped fields, in every room and private thread. It
     // shows nothing of them and sends nothing. Beside that read: the entry itself, the wake it asks of
-    // `agent-dispatch`, the age-out of its own cards, and the run of its hook before `talk`'s two post verbs.
+    // `agent-dispatch`, the read of `tasks` the claim door asks inside a claimant's own act (who holds an open task
+    // of the turn's thread: the claimant's limits and the pack's both hold), the age-out of its own cards, and the
+    // run of its hook before `talk`'s two post verbs.
     d.grant_asked.powers = [
         verbs::HEARD,
         verbs::OFFER_AGE,
         powers::READ,
         leans_on::DISPATCH_WAKE,
+        leans_on::TASKS_LIST,
         run_before(&leans_on::TALK_TURN_POST),
         run_before(&leans_on::TALK_STREAM_BEGIN),
     ]
