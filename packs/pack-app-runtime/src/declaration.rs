@@ -38,7 +38,7 @@ pub fn declaration() -> Declaration {
         purposes: Vec::new(),
         receipt_words: Vec::new(),
         error_words: words::ERROR_ALL.to_vec(),
-        // `app.admin` is given by name, in no preset; a caller of the app needs `app.handle`.
+        // `app.enable`, the power of every verb but `app.handle` (the brief's `app.admin`), is given by name, in no preset; a caller of the app needs `app.handle`.
         role_presets: vec![RolePreset { role: MEMBER, powers: [verbs::HANDLE].into_iter().collect() }],
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];

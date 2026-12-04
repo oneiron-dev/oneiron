@@ -55,8 +55,9 @@ pub mod verbs {
     pub const STATE_CLEAR: Name = Name::new("app.state.clear");
 }
 
-/// The power of every verb but `app.handle`: given by name, in no role preset.
-pub const POWER_ADMIN: Name = Name::new("app.admin");
+/// The power of every verb but `app.handle`: given by name, in no role preset. The brief's `app.admin`: the core
+/// resolves a power only to a verb's name, so it is `app.enable`'s.
+pub const POWER_ADMIN: Name = verbs::ENABLE;
 
 /// The one effect its writes reach: the rows of apps change. Unguarded.
 pub const EFFECT_APP_ROWS: Name = Name::new("app.rows");
