@@ -125,6 +125,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::KIT_ROOM, KIT_ROOM),
         int(keys::KIT_CASES, KIT_CASES),
         int(keys::KIT_EXCHANGES, KIT_EXCHANGES),
+        KeyDecl::new(keys::BOOKS_READERS, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).risky(),
     ]
 }
 

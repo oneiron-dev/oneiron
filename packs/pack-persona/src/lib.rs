@@ -124,6 +124,9 @@ pub mod keys {
     pub const KIT_CASES: Name = Name::new("persona.kit.cases");
     /// The most exchanges a kit serves: the approved ones first, then the nearest to the situation.
     pub const KIT_EXCHANGES: Name = Name::new("persona.kit.exchanges");
+    /// Who reads a person's exchanges, cases and rulings besides the person and an Owner: the persons the Owner
+    /// names, their ids in hex, one space between. Empty (the default): nobody else. A risky key: the Owner's alone.
+    pub const BOOKS_READERS: Name = Name::new("persona.books.readers");
 }
 
 /// The effects its writes reach: Memory's rows of this pack change. Unguarded.
@@ -179,9 +182,15 @@ pub mod words {
     /// Why a row chosen for a kit is not in it: it did not fit the room the caller named. Carried in the kit's
     /// `cut`; no call is refused with it.
     pub const KIT_CUT_ROOM: Name = Name::new("persona.kit.cut.room");
+    /// Why no row of a kit is served to a reader with a host (`LeavesTo::Hosted`): the rule that says which rows
+    /// may leave the Owner's machines is not built (the continuity plan, N7). Carried in the kit's `cut`.
+    pub const MAY_LEAVE_NOT_BUILT: Name = Name::new("persona.may_leave_not_built");
+    /// A ruling is what an Owner said to a person: an Owner adds it, quoting the Owner's turn. The person's own add
+    /// is refused: the quote door proves that words sit in a turn, not who said them.
+    pub const RULING_IS_THE_OWNERS: Name = Name::new("persona.ruling_is_the_owners");
 
     pub const RECEIPTS: &[Name] = &[PROPOSED, EXPORTED];
-    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT, QUOTE_NOT_VERBATIM, TURN_NOT_SHOWN, ACCEPT_IS_THE_OWNERS, AGENT_ACCEPT_NOT_BUILT, EXCHANGE_STANDS, SIGNAL_IS_THE_OWNERS];
+    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT, QUOTE_NOT_VERBATIM, TURN_NOT_SHOWN, ACCEPT_IS_THE_OWNERS, AGENT_ACCEPT_NOT_BUILT, EXCHANGE_STANDS, SIGNAL_IS_THE_OWNERS, RULING_IS_THE_OWNERS];
 }
 
 /// The compiled body a host adds beside [`declaration`].

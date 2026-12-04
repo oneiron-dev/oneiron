@@ -27,7 +27,7 @@ pub fn declaration() -> Declaration {
     d.ports_filled = vec![outside::DISPATCH_SEAT];
     d.words = Words {
         purposes: Vec::new(),
-        receipt_words: vec![words::ANSWERED, words::REFUSED_BY_ENDPOINT, words::END_NOT_KNOWN],
+        receipt_words: vec![words::ANSWERED, words::ANSWERED_WITHOUT_PERSON, words::REFUSED_BY_ENDPOINT, words::END_NOT_KNOWN],
         error_words: vec![words::UNREADABLE, words::NOT_THIS_SEAT, words::AGENT_OFF, words::NO_ENDPOINT_NAMED, words::SLUG_NOT_BOUND, words::ANSWER_NOT_AT_HAND, words::CALL_HELD_FOR_AN_ASK],
         role_presets: Vec::new(),
     };
