@@ -21,6 +21,17 @@ pub const SNAPSHOT_PER_RELATION: i64 = 4;
 /// Thirty days, in seconds: a card older than this carries a hint (old `persona_snapshot/copy.rs`).
 pub const SNAPSHOT_STALE_AFTER: i64 = 2_592_000;
 
+/// The tokens a kit takes at most: a caller that knows no window of its reader (a seat that sends one request) names
+/// none, and this bounds the kit.
+pub const KIT_ROOM: i64 = 8_000;
+/// How many cases and exchanges a kit chooses before the room cuts.
+pub const KIT_CASES: i64 = 8;
+pub const KIT_EXCHANGES: i64 = 20;
+
+/// The two values of `persona.case.accept_by`.
+pub const ACCEPT_BY_PERSON: &str = "person";
+pub const ACCEPT_BY_OWNER: &str = "owner";
+
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
@@ -46,7 +57,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     let claim = |name: Name| KindDecl { erased_with: vec![KIND_LINEAGE], ..KindDecl::new(name, TABLE_CLAIM, Shape::Claim) };
     let snapshot = KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(kinds::SNAPSHOT, TABLE_RECORD, Shape::Record) };
     let subject = KindDecl::new(kinds::SUBJECT, TABLE_ENTITY, Shape::Entity { document: None });
-    vec![claim(kinds::STANDING), claim(kinds::EXPRESSION), snapshot, subject]
+    // An exchange and a ruling are records written from the document their turns sit in; a case is a claim.
+    let record = |name: Name| KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(name, TABLE_RECORD, Shape::Record) };
+    vec![claim(kinds::STANDING), claim(kinds::EXPRESSION), snapshot, subject, record(kinds::EXCHANGE), claim(kinds::CASE), record(kinds::RULING)]
 }
 
 /// The verbs. A write acts at the place its input's frame names (the world, the person's place).
@@ -72,6 +85,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // `persona.snapshot.edit` is declared when its body is built.
         // The board calls the entry at the caller's place: the place is the call's.
         VerbDecl::read(verbs::BOARD_SECTION, board_port::SECTION_REQUEST, board_port::SECTION_ANSWER).filling(board_port::PORT, board_port::FILL),
+        // An exchange and a ruling are written once and no verb takes one back: the core's delete and erase do.
+        read(verbs::TURN_LIST, form::TURN_LIST_ARGS, form::TURNS),
+        write(verbs::EXCHANGE_ADD, form::EXCHANGE_ARGS, form::EXCHANGE_WRITTEN, Undo::Unstated),
+        write(verbs::EXCHANGE_ADD_ALL, form::EXCHANGES_ARGS, form::EXCHANGES_WRITTEN, Undo::Unstated),
+        read(verbs::EXCHANGE_LIST, form::OF_PERSON, form::EXCHANGES),
+        write(verbs::CASE_PROPOSE, form::CASE_ARGS, form::CASE_WRITTEN, Undo::ByVerb { verb: verbs::CASE_STRIKE }),
+        // A strike withdraws the case; it does not return an accepted case to waiting: the accept names no undo.
+        write(verbs::CASE_ACCEPT, form::CASE_REF, form::CASE_WRITTEN, Undo::Unstated),
+        write(verbs::CASE_STRIKE, form::CASE_REF, form::CASE_REF, Undo::Unstated),
+        read(verbs::CASE_LIST, form::OF_PERSON, form::CASES),
+        write(verbs::RULING_ADD, form::RULING_ARGS, form::RULING_WRITTEN, Undo::Unstated),
+        read(verbs::RULING_LIST, form::OF_PERSON, form::RULINGS),
+        read(verbs::KIT_COMPILE, form::KIT_COMPILE_ARGS, form::KIT),
     ]
 }
 
@@ -91,6 +117,16 @@ fn declared_keys() -> Vec<KeyDecl> {
         // CHOICE[persona-top-band]: the clamp on the top band is a key that is off; only the Owner turns it on.
         off(keys::SNAPSHOT_RESTRICTED).risky(),
         off(keys::SNAPSHOT_TOP_BAND).risky(),
+        // The owner's open card WHO-PROMOTES-A-CASE: his answer changes this default and no code. A normal key. The
+        // default is what the core carries whole today: `owner`.
+        KeyDecl::new(keys::CASE_ACCEPT_BY, Value::Text(ACCEPT_BY_OWNER.into()), Value::Text(ACCEPT_BY_OWNER.into()), CompareRule::NotComparable),
+        // CHOICE[persona-kit-counts]: the study's kit held 20 to 40 exchanges and a casebook of worked cases; the room
+        // cuts first, these two say how many of the nearest are chosen.
+        int(keys::KIT_ROOM, KIT_ROOM),
+        int(keys::KIT_CASES, KIT_CASES),
+        int(keys::KIT_EXCHANGES, KIT_EXCHANGES),
+        // The person's book is the person's and the Owner's: this key names the other readers, and only he sets it.
+        KeyDecl::new(keys::BOOKS_READERS, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).risky(),
     ]
 }
 
@@ -98,12 +134,19 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// preferences (states, accepts a proposed one, retracts); an admin also sets and accepts standing claims. The Owner
 /// holds every power by his own proof.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET];
+    let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET, verbs::TURN_LIST, verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST, verbs::KIT_COMPILE];
+    // An agent keeps its own exchanges and cases, and accepts a case where the Setting lets it; whose book a write
+    // lands in is the body's rule (`own_book`). `ruling.add` stays in the preset so that an agent's add is refused by
+    // the body with the word that says why (`persona.ruling_is_the_owners`): a ruling is an Owner's alone. The Owner
+    // holds every power by his own proof.
+    // The strike is the undo `case.propose` names: the proposer takes back its own case while it waits (the body
+    // refuses every other strike of an agent's).
+    let keeps = [verbs::EXCHANGE_ADD, verbs::EXCHANGE_ADD_ALL, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD];
     // `expression.propose` is in no preset: the pack that measures corrections calls it under its own Grant.
     let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_ACCEPT, verbs::EXPRESSION_RETRACT, verbs::SNAPSHOT_EXPORT];
     vec![
-        RolePreset { role: DELEGATE, powers: [verbs::STANDING_PROPOSE, verbs::EXPRESSION_SET, verbs::EXPRESSION_RETRACT].into_iter().chain(reads.clone()).collect() },
+        RolePreset { role: DELEGATE, powers: [verbs::STANDING_PROPOSE, verbs::EXPRESSION_SET, verbs::EXPRESSION_RETRACT].into_iter().chain(keeps.clone()).chain(reads.clone()).collect() },
         RolePreset { role: MEMBER, powers: member.clone().into_iter().chain(reads.clone()).collect() },
-        RolePreset { role: ADMIN, powers: member.into_iter().chain([verbs::STANDING_SET, verbs::STANDING_ACCEPT]).chain(reads).collect() },
+        RolePreset { role: ADMIN, powers: member.into_iter().chain([verbs::STANDING_SET, verbs::STANDING_ACCEPT]).chain(keeps).chain(reads).collect() },
     ]
 }

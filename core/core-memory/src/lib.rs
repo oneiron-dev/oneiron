@@ -72,6 +72,7 @@ pub mod read;
 pub mod shapes;
 mod source_in_batch;
 pub mod stored;
+pub mod text_ops;
 pub mod words;
 
 #[cfg(test)]
@@ -105,7 +106,8 @@ pub use marks::{EraseCase, Mark, SweptHere, archive_key_of, case_kept, erase_cas
 pub use narrowed::{ReaderScope, ScopeSeal};
 pub use moves::{
     AdmitsImport, DeleteCause, DocumentChange, NewClaim, NewEdge, NewEntity, NewRecord, WayIn, accept_claim, admit_way_in, archive,
-    close_erase_case, confirm_erase, delete, delete_with, document_text, drop_by_retention, edit_document, erase_begin, erase_taken,
+    close_erase_case, confirm_erase, delete, delete_with, document_text, drop_by_retention, edit_document, edit_text, erase_begin, erase_taken,
+    fork_document, import_document,
     erase_taken_with, purge,
     put_edge, put_entity, put_record, redact, reject_claim, restore, set_edge_weight, state_claim, supersede_claim,
     sweep_done, withdraw_claim,
@@ -113,7 +115,7 @@ pub use moves::{
 pub use read::{
     ChainEnd, Cursor, Filter, Found, Seen, believed_about, claims_about, count_rows, narrow_hits, plain_search, read_by_kind, read_by_place, read_by_time,
     read_page, succession,
-    read_claim, read_document, read_document_by_one_reader, read_entity_seen, read_record, read_row, read_row_by_one_reader, read_row_ignoring_archive, read_rows,
+    read_claim, read_document, read_document_at, read_document_by_one_reader, read_entity_seen, read_record, read_row, read_row_by_one_reader, read_row_ignoring_archive, read_rows,
 };
 pub use source_in_batch::{SeesReading, put_edge_in_batch, put_entity_with_claims_from_own_rows, put_record_in_batch, put_table_row_in_batch, put_table_row_in_batch_for, put_table_row_in_batch_judged, sources_read_as_the_batch_writes};
 pub use stored::Body;
