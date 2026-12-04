@@ -47,6 +47,14 @@ fn turns(act: &Act, id: Id) -> Result<(Row, Vec<Turn>), Refusal> {
     Ok((row, turns.collect()))
 }
 
+/// A slash command the owner typed with its arguments (`/model <name>`, `/compact <words>`), which a history's
+/// decoder lands as an owner's turn (`history/claude_code.rs`, `typed_command`): no answer to a reply, so an exchange
+/// passes over it. A path (`/etc/hosts is wrong`) is words.
+fn typed_command(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or("");
+    first.len() > 1 && first.starts_with('/') && first[1..].chars().all(|c| c.is_ascii_alphanumeric() || "-_:".contains(c))
+}
+
 /// The exchanges of a history: an owner's turn (`user`), the person's reply (the last `assistant` turn before the
 /// owner speaks again) and the owner's next turn. A turn of anyone else (a delegating agent, a member) ends an
 /// exchange without a next turn: the person's reply was not answered by the owner.
@@ -55,6 +63,7 @@ fn pairs(turns: &[Turn]) -> Vec<Pair> {
     let pair = |asked: &Turn, said: &Turn, next: Option<&Turn>| Pair { asked: asked.segment.clone(), said: said.segment.clone(), next: next.map(|next| next.segment.clone()), model: said.model.clone() };
     for turn in turns {
         match turn.speaker.as_str() {
+            "user" if typed_command(&turn.text) => {}
             "user" => {
                 pairs.extend(asked.zip(said).map(|(asked, said)| pair(asked, said, Some(turn))));
                 (asked, said) = (Some(turn), None);

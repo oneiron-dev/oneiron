@@ -259,6 +259,18 @@ fn shrink(act: &Act, source: Id, item: Id, document: Id) -> Option<Batch> {
     put_document(act, source, item, origin, &given, &[], versions).ok().map(|(_, put)| put)
 }
 
+/// The landed row of a document whose words stand as the source gives them, put again when the source now states
+/// other models for its turns or (a filler) a new listed hash: the document's version and bytes stay. The side list
+/// is outside the batch's undo: an undo leaves the models a run stated (PACK.md). `None` when nothing changed.
+fn restated(act: &Act, item: Id, document: Id, landed: &LandedRow, given: &Given) -> Result<Option<core_pack_api::rows::store::Draft>, Refusal> {
+    let models = if given.of_turns { side_list(item, given) } else { landed.models.clone() };
+    let listed = given.listed.or(landed.listed);
+    if listed == landed.listed && models == landed.models {
+        return Ok(None);
+    }
+    Ok(Some(act.row(landed_key(document), kinds::LANDED, &LandedRow { listed, models, ..landed.clone() })?))
+}
+
 /// The side list of an item's turns: (segment id, model) for each turn whose source states its model.
 fn side_list(item: Id, given: &Given) -> Vec<(String, String)> {
     let page = hex::encode(&item.to_stored());
@@ -455,10 +467,8 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 held.insert(row.document);
                 // The models a source states now (a history landed before the side list was) are kept beside the
                 // document: its version and its bytes stay.
-                let models = side_list(item, given);
-                if (given.listed.is_some() && given.listed != landed.listed) || (given.of_turns && models != landed.models) {
-                    let listed = given.listed.or(landed.listed);
-                    batch = batch.put(act.row(landed_key(row.document), kinds::LANDED, &LandedRow { hash, listed, whole: landed.whole, models, versions: landed.versions })?);
+                if let Some(restated) = restated(act, item, row.document, &landed, given)? {
+                    batch = batch.put(restated);
                 }
                 continue;
             }
@@ -466,6 +476,9 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
             Some((row, Some(landed))) if same(&landed, hash, whole) => match act.memory().restore(act.view, &writer, &document_key(row.document)) {
                 Ok(restored) => {
                     batch = batch.and(restored);
+                    if let Some(restated) = restated(act, item, row.document, &landed, given)? {
+                        batch = batch.put(restated);
+                    }
                     counts.landed += 1;
                     held.insert(row.document);
                     ItemRow { document: row.document, state: ItemState::Landed, batch: batch_id, before: None, older: row.chain() }
@@ -485,6 +498,14 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 let same_words = |earlier: &Earlier| act.landed(earlier.document).is_some_and(|landed| same(&landed, hash, whole));
                 let again = read.and_then(|row| row.chain().into_iter().rev().find(|earlier| earlier.document != row.document && same_words(earlier)));
                 let back = again.and_then(|earlier| Some((earlier.document, act.memory().restore(act.view, &writer, &document_key(earlier.document)).ok()?)));
+                // A version brought back states the models the source states now, as one that stood does.
+                let back = match back {
+                    Some((document, put)) => match act.landed(document).map(|landed| restated(act, item, document, &landed, given)).transpose()?.flatten() {
+                        Some(restated) => Some((document, put.put(restated))),
+                        None => Some((document, put)),
+                    },
+                    None => None,
+                };
                 // Turns that only grew: the one document is put again with them, one version more.
                 let grow = if back.is_none() { earlier.as_ref().and_then(|(row, landed)| grows(act, item, row, landed.as_ref()?, given)) } else { None };
                 let grew = grow.is_some();
