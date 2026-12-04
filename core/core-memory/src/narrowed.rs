@@ -431,6 +431,15 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         self.read_at(view, document, Some(at)).ok_or_else(crate::text_ops::missing)?;
         crate::moves::fork_document(view, kind, cx, document, at)
     }
+    /// Made only where this door's reader is given `at` whole and every source named.
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_and_edit(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(DocumentId, Version, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, Some(at)).ok_or_else(crate::text_ops::missing)?;
+        if !written_from.iter().all(|key| self.shows(view, key)) {
+            return Err(crate::body_moves::not_shown());
+        }
+        crate::moves::fork_and_edit(view, kind, cx, document, at, changes, source, written_from)
+    }
     fn import(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
         self.read_at(view, from, Some(at)).ok_or_else(crate::text_ops::missing)?;
         self.read_at(view, into, None).ok_or_else(crate::text_ops::missing)?;

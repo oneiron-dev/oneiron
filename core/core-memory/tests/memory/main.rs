@@ -19,6 +19,7 @@ mod entity_from_own_row;
 mod erase_word_by_place;
 mod erased_with;
 mod fifth_mend;
+mod fork_with_first_change;
 mod fourth_pass;
 mod fourth_reading;
 mod goes_with;

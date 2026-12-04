@@ -682,6 +682,14 @@ pub trait MemoryCalls {
     fn fork_at(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version) -> Result<(DocumentId, Batch), Refusal> {
         move_not_made("fork_at")
     }
+    /// Need G37 (DOCED-FORK-TEXT): [`MemoryCalls::fork_at`] and a first [`MemoryCalls::edit`] of the new fork in ONE
+    /// batch, made on the text at `at`: the answer names the fork and its version after the changes. A body cannot edit a
+    /// fork its own batch opens otherwise (the fork's line is not in the view until the batch lands). Refused as
+    /// `fork_at` and `edit` are; it can NOT reach more than a read at `at`, and the head is left as it is.
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_and_edit(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version, _changes: Vec<TextChange>, _source: Source, _written_from: &[RowKey]) -> Result<(DocumentId, Version, Batch), Refusal> {
+        move_not_made("fork_at_and_edit")
+    }
     /// Need G37: brings the version `at` of the line `from` into the line `into` of the SAME entity (an accept by
     /// merge): one operation on `into` whose cause names `into`'s version now and `at`; the ONE fold joins both. Checked
     /// on the source itself, never on who holds a handle: `at` must be a version of `from` that the reader is given

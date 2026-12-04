@@ -350,7 +350,9 @@ fn with_edit(batch: Batch, view: &dyn View, cx: &WriteContext, place: Place, edi
         return Ok(with_ops(batch, edit.entity, place, &made, lineage));
     }
     let key = next_edit_key(view, edit.entity, cx.writer.id);
-    let follows = crate::text_ops::edit_keys(view, edit.entity).iter().filter_map(|k| crate::keys::document_key_parts(&RowKey::new(TABLE_DOCUMENT, k.clone()))).filter(|(_, _, writer)| *writer == cx.writer.id).map(|(_, number, _)| number).max();
+    // The writer's last edit below this key's number (a purged key of the writer's may stand above it).
+    let own = crate::keys::document_key_parts(&key).map_or(0, |(_, number, _)| number);
+    let follows = crate::text_ops::edit_keys(view, edit.entity).iter().filter_map(|k| crate::keys::document_key_parts(&RowKey::new(TABLE_DOCUMENT, k.clone()))).filter(|(_, number, writer)| *writer == cx.writer.id && *number < own).map(|(_, number, _)| number).max();
     let edit = &DocumentEdit { follows, ..edit.clone() };
     let batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_DOCUMENT_EDIT, place, edit));
     Ok(with_lineage(batch, &key, place, lineage))
@@ -419,6 +421,24 @@ pub fn fork_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, docume
     let (fork, id, op) = crate::text_ops::fork_op(document, at, cx);
     let (_, batch) = write_ops(view, kind, cx, fork, (&row, &body, &doc), &[(id, op)], &Lineage::default())?;
     Ok((fork, batch))
+}
+
+/// Need G37 (the lead's line DOCED-FORK-TEXT): opens a fork of `document` at `at` and makes `changes` on it in ONE
+/// batch (see `MemoryCalls::fork_at_and_edit`): the fork's operation, then one operation per change caused by it, made
+/// on the text at `at` (the fork's own text before its first change). Refused as [`fork_document`] and [`edit_text`] are.
+#[allow(clippy::too_many_arguments)]
+pub fn fork_and_edit(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: Source, written_from: &[RowKey]) -> Result<(DocumentId, Version, Batch), Refusal> {
+    source_fits_writer(cx.writer.class, source)?;
+    let (row, body) = document_entity(view, kind, document.entity)?;
+    let doc = crate::text_ops::Loaded::of(view, document.entity);
+    doc.line_now(view, document).ok_or_else(no_such_row)?;
+    let folded = doc.folded_for(view, document, at, &changes)?;
+    let (fork, id, op) = crate::text_ops::fork_op(document, at, cx);
+    let mut made = vec![(id, op)];
+    made.extend(crate::text_ops::ops_for(fork, &Version::of([id]), &folded, &changes, cx, source)?);
+    let lineage = lineage_for(view, written_from)?;
+    let (version, batch) = write_ops(view, kind, cx, fork, (&row, &body, &doc), &made, &lineage)?;
+    Ok((fork, version, batch))
 }
 
 /// Need G37: brings `at` of the line `from` into the line `into` of the same entity (see `MemoryCalls::import`).
