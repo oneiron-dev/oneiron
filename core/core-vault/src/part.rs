@@ -14,7 +14,7 @@ use crate::{ActId, SignedAct, VaultId};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::act::{ActParts, FoldRule};
-use core_secret::PublicKey;
+use core_secret::{PublicKey, Signature, SignatureVerdict, SignerKeys};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -26,12 +26,14 @@ pub const KIND_ROOT_HANDED_ON: Name = Name::new("vault.root_handed_on");
 pub const KIND_ROOT_APPOINTED: Name = Name::new("vault.root_appointed");
 /// A join of branches: an act whose parents are several heads, that changes nothing else.
 pub const KIND_BRANCHES_JOINED: Name = Name::new("vault.branches_joined");
+/// The root's post-quantum keys pinned in a vault rooted before format 2: the root's one act signed both ways.
+pub const KIND_SIGNER_PINNED: Name = Name::new("vault.signer_pinned");
 
 /// Vault's own kinds of signed act. None of the four is an end of standing (card T2): each makes, moves or keeps the
 /// root, or joins branches; a hand-over takes the root from one key only to give it to another.
 // CHOICE[C7]: Vault holds the frame and these four kinds; every other kind's rule is its notion's, and the Gate folds.
 // CHOICE[C24]: Vault does not answer "is this an owner's proof"; Grant does, with People.
-pub const ACT_KINDS: &[Name] = &[KIND_FIRST_ACT, KIND_ROOT_HANDED_ON, KIND_ROOT_APPOINTED, KIND_BRANCHES_JOINED];
+pub const ACT_KINDS: &[Name] = &[KIND_FIRST_ACT, KIND_ROOT_HANDED_ON, KIND_ROOT_APPOINTED, KIND_BRANCHES_JOINED, KIND_SIGNER_PINNED];
 
 /// How the vault is rooted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,10 +53,57 @@ pub struct FirstAct {
     pub rooted_by: RootedBy,
 }
 
+/// The public keys of a signer's post-quantum parts as a vault pins them (the switch's piece 11; design part 12, "a
+/// rule cannot repair a pin"): the classical key is the act's signer. Both are whole, so the payload stays positional.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostQuantumPins {
+    /// SLH-DSA-SHA2-256s, 64 bytes.
+    pub hash_based: Vec<u8>,
+    /// ML-DSA-87, 2,592 bytes.
+    pub lattice: Vec<u8>,
+}
+
+impl PostQuantumPins {
+    /// The post-quantum keys of `keys`; `None` unless it holds both.
+    pub fn of(keys: &SignerKeys) -> Option<PostQuantumPins> {
+        Some(PostQuantumPins { hash_based: keys.hash_based.clone()?, lattice: keys.lattice.clone()? })
+    }
+    /// The signer's keys of every part: `classical` with these.
+    pub fn with(&self, classical: PublicKey) -> SignerKeys {
+        SignerKeys { classical, hash_based: Some(self.hash_based.clone()), lattice: Some(self.lattice.clone()) }
+    }
+}
+
+/// The payload of a first act made since format 2: the first act's fields, then the root's post-quantum pins. A reader
+/// of [`FirstAct`] reads the leading fields of it as before; the vault's id, the fingerprint of the act, binds the pins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedFirstAct {
+    pub first: FirstAct,
+    pub pins: PostQuantumPins,
+}
+
+/// The payload of [`KIND_SIGNER_PINNED`]: the act is signed in format 1, which every machine already counts, and
+/// `proof` is the same key's format-2 signature, under the root's rule, over the vault and the keys pinned
+/// ([`crate::signer_pinned_message`]): the act is signed both ways.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignerPinned {
+    pub pins: PostQuantumPins,
+    pub proof: Signature,
+}
+
 /// The payload of a hand-over of the root.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootHandedOn {
     pub to: PublicKey,
+}
+
+/// The payload of a hand-over by a root whose keys are pinned (the switch's piece 11): the hand-over's fields, then the
+/// incoming root's post-quantum pins with that root's own proof over them ([`SignerPinned`], under the vault's id). A
+/// reader of [`RootHandedOn`] reads the leading fields as before; the outgoing root's dual signature binds the whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedRootHandedOn {
+    pub handed: RootHandedOn,
+    pub pinned: SignerPinned,
 }
 
 /// The payload of an appointed root.
@@ -109,6 +158,18 @@ pub struct VaultPart {
     /// The first act's signer, by its id (TRIAL[join-b07-9]: kept for [`VaultPart::root`] alone).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     keys: BTreeMap<Id, PublicKey>,
+    /// The post-quantum keys pinned for a signer, by its key's id: by the first act made since format 2, or by the
+    /// root's [`KIND_SIGNER_PINNED`]. A pin is made once and never replaced.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pins: BTreeMap<Id, PostQuantumPins>,
+    /// The act that made each pin, by the signer's key id: an act is judged by the pins among its own ancestors
+    /// ([`VaultPart::verdict_among`]). A pin with no act here was made before this field and stands for every act.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pinned_by: BTreeMap<Id, ActId>,
+    /// The hand-over of the root the frame verified last as a dual signature under the root's rule ([`fold_frame`]),
+    /// for the rule that reads an act's parts alone ([`VaultRule`]). Never stored: the frame runs before every fold.
+    #[serde(skip)]
+    root_dual_framed: Option<ActId>,
 }
 
 /// What the Gate hands to Vault's rule (step 2, 4.1 rule 2).
@@ -137,6 +198,9 @@ impl VaultPart {
             fenced: Vec::new(),
             seqs: BTreeMap::new(),
             keys: BTreeMap::new(),
+            pins: BTreeMap::new(),
+            pinned_by: BTreeMap::new(),
+            root_dual_framed: None,
         }
     }
 
@@ -185,6 +249,24 @@ impl VaultPart {
     pub fn is_rooted(&self) -> bool {
         self.vault.is_some()
     }
+    /// The keys of every part pinned for `signer`; `None` for a signer pinned before format 2 (its acts read legacy).
+    pub fn pins_of(&self, signer: &PublicKey) -> Option<SignerKeys> {
+        self.pins.get(&signer.id()).map(|pins| pins.with(*signer))
+    }
+    /// The verdict of an act's signature against its signer's pins: a vault rooted before format 2 and not pinned
+    /// since judges by the classical key alone, so every verdict of it says legacy.
+    pub fn verdict_of(&self, act: &SignedAct) -> SignatureVerdict {
+        act.verify_verdict(&self.pins_of(&act.body.signer).unwrap_or_else(|| SignerKeys::classical_only(act.body.signer)))
+    }
+    /// The same verdict against the signer's pins made AMONG THE ACT'S OWN ANCESTORS (`ancestry`, the whole log's): a
+    /// pin made by an act it did not see is not its pin, so the verdict, and the line it meets, are a function of the
+    /// act's ancestry alone and alike in every order of arrival.
+    pub fn verdict_among(&self, act: &SignedAct, ancestry: &crate::Ancestry) -> SignatureVerdict {
+        let signer = act.body.signer.id();
+        let seen = self.pinned_by.get(&signer).is_none_or(|by| ancestry.is_ancestor(by, &act.id()));
+        let pins = self.pins_of(&act.body.signer).filter(|_| seen);
+        act.verify_verdict(&pins.unwrap_or_else(|| SignerKeys::classical_only(act.body.signer)))
+    }
     /// The signer's last sequence number in the fold, and its act.
     pub fn seq_of(&self, signer: &PublicKey) -> Option<(u64, ActId)> {
         self.seqs.get(signer).copied()
@@ -216,7 +298,7 @@ impl VaultPart {
 /// answers with the act's parts, verified here, for every notion's `FoldRule` (card T2: each
 /// signature is checked once in the fold).
 pub fn fold_frame(part: &mut VaultPart, act: &SignedAct) -> Result<ActParts, Refusal> {
-    if !act.verify() {
+    if !act.counts(part.pins_of(&act.body.signer).as_ref()) {
         return Err(Refusal::new(words::BAD_SIGNATURE, "the signature is not the signer's over this act"));
     }
     match act.body.vault {
@@ -240,6 +322,7 @@ pub fn fold_frame(part: &mut VaultPart, act: &SignedAct) -> Result<ActParts, Ref
         return Err(Refusal::new(word, format!("the signer's next number is {expected}, not {}", act.body.seq)));
     }
     part.seqs.insert(act.body.signer, (act.body.seq, act.id()));
+    part.root_dual_framed = root_dual(part, act).then(|| act.id());
     Ok(act.parts_as_framed())
 }
 
@@ -254,7 +337,8 @@ impl FoldRule for VaultRule {
         ACT_KINDS
     }
     fn fold_act(&self, part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>) -> Result<(), Refusal> {
-        fold_parts(part, act, handed)
+        let root_dual = part.root_dual_framed == Some(ActId(act.id));
+        fold_parts(part, act, handed, root_dual)
     }
 }
 
@@ -262,14 +346,21 @@ impl FoldRule for VaultRule {
 /// and its replica body still hand a whole signed act; they move to [`VaultRule`] with `SignedAct::parts`.
 pub fn fold_act(part: &mut VaultPart, act: &SignedAct, handed: &Handed<'_>) -> Result<(), Refusal> {
     let parts = act.parts_as_framed();
-    fold_parts(part, &parts, handed)?;
+    fold_parts(part, &parts, handed, root_dual(part, act))?;
     if parts.kind == KIND_FIRST_ACT {
         part.keys.insert(parts.signer, act.body.signer);
     }
     Ok(())
 }
 
-fn fold_parts(part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>) -> Result<(), Refusal> {
+/// Whether `act` is a hand-over of the root whose own signature, against its signer's pins, is a dual record under the
+/// root's rule. Only a hand-over is judged by its verdict in the fold: the frame counted every act already.
+fn root_dual(part: &VaultPart, act: &SignedAct) -> bool {
+    act.body.kind == KIND_ROOT_HANDED_ON && part.verdict_of(act).meets(core_secret::rule_of(core_secret::SignatureUse::Root))
+}
+
+/// `root_dual`: [`root_dual`] of the act, judged where the signed act is held.
+fn fold_parts(part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>, root_dual: bool) -> Result<(), Refusal> {
     let id = ActId(act.id);
     let kind = &act.kind;
     if *kind == KIND_FIRST_ACT {
@@ -286,10 +377,45 @@ fn fold_parts(part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>) -> Resu
         part.first = Some(id);
         part.rooted_by = Some(first.rooted_by);
         part.root = Some(RootKey { key: act.signer, since: id });
+        if let Ok(pinned) = read::<PinnedFirstAct>(act) {
+            part.pins.insert(act.signer, pinned.pins);
+            part.pinned_by.insert(act.signer, id);
+        }
+        Ok(())
+    } else if *kind == KIND_SIGNER_PINNED {
+        let pinned: SignerPinned = read(act)?;
+        let root = root_signs(part, act, handed.ancestry)?;
+        let (Some(vault), Some(classical)) = (part.vault, part.public_key_of(&root.key)) else {
+            return Err(Refusal::new(words::NOT_THE_ROOT, "the vault has no root key now"));
+        };
+        if part.pins.contains_key(&root.key) {
+            return Err(Refusal::new(words::SIGNER_ALREADY_PINNED, "the root's post-quantum keys are pinned already; a pin is never replaced"));
+        }
+        if !crate::pins_proved(vault, classical, &pinned) {
+            return Err(Refusal::new(words::BAD_SIGNATURE, "the proof is not the root's dual signature over the vault and the keys it pins"));
+        }
+        part.pins.insert(root.key, pinned.pins);
+        part.pinned_by.insert(root.key, id);
         Ok(())
     } else if *kind == KIND_ROOT_HANDED_ON {
         let handed_on: RootHandedOn = read(act)?;
         let root = root_signs(part, act, handed.ancestry)?;
+        // The switch's piece 11: a root whose keys are pinned hands over by its dual signature under them, and the act
+        // names the incoming root's pins with that root's own proof; a pin stands proved or not at all.
+        let incoming = read::<PinnedRootHandedOn>(act).ok();
+        if part.pins.contains_key(&root.key) && (!root_dual || incoming.is_none()) {
+            let why = "the root's keys are pinned: it hands the root on only by its dual signature under them, naming the incoming root's pins and their proof";
+            return Err(Refusal::new(words::ROOT_HAND_OVER_UNPROVEN, why));
+        }
+        if let Some(incoming) = &incoming {
+            let vault = part.vault.ok_or_else(|| Refusal::new(words::NOT_ROOTED, "the vault has no first act yet"))?;
+            if !crate::pins_proved(vault, handed_on.to, &incoming.pinned) {
+                return Err(Refusal::new(words::BAD_SIGNATURE, "the incoming root's pins are not proved by its own dual signature over this vault"));
+            }
+            if part.pins.get(&handed_on.to.id()).is_some_and(|pins| *pins != incoming.pinned.pins) {
+                return Err(Refusal::new(words::SIGNER_ALREADY_PINNED, "the incoming root's keys are pinned already; a pin is never replaced"));
+            }
+        }
         // VA-6: another hand-over by the same root that this machine holds and that neither
         // builds on this one nor is built on by it fences this one.
         let rivals: Vec<ActId> = handed
@@ -312,6 +438,10 @@ fn fold_parts(part: &mut VaultPart, act: &ActParts, handed: &Handed<'_>) -> Resu
         part.state = ROOT_LIFE.go(part.state, RootMove::HandRootOn, RootState::Rooted)?;
         part.succession.push(Succession { act: id, from, to: handed_on.to });
         part.root = Some(RootKey { key: handed_on.to.id(), since: id });
+        if let Some(incoming) = incoming {
+            part.pins.insert(handed_on.to.id(), incoming.pinned.pins);
+            part.pinned_by.entry(handed_on.to.id()).or_insert(id);
+        }
         Ok(())
     } else if *kind == KIND_ROOT_APPOINTED {
         let appointed: RootAppointed = read(act)?;

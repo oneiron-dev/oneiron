@@ -193,6 +193,9 @@ pub(crate) struct SettingAct<'a> {
     pub id: Id,
     pub kind: &'a Name,
     pub payload: &'a [u8],
+    /// The line the act's own signature meets, as the Gate's fold judged it (`SuppliedRule::check_signed`); `None`
+    /// where it was not judged.
+    pub line: Option<u8>,
 }
 
 /// Doubt about an entry whose decider and power are proved (ARCH-0086 1.6, "What an act counts for").
@@ -282,6 +285,11 @@ struct SlotAct {
     /// rooting. Left out of the bytes when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rooting: bool,
+    /// The line the act's own signature meets, as the Gate's fold judged it ([`crate::SettingFold::fold_act_at_line`]):
+    /// handed to the check its key's notion supplies for a judged signature (`SuppliedRule::check_signed`) every time
+    /// the slot is judged. Kept for a key that names a supplied rule. Left out of the bytes when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -354,7 +362,7 @@ impl SettingPart {
                 Some(v) => ActValue::Bytes(encode_value(&v)),
                 None => ActValue::Unreadable,
             };
-            let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full, signer: None, also_saw: Vec::new(), rooting: false };
+            let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full, signer: None, also_saw: Vec::new(), rooting: false, line: None };
             part.slots.entry(slot).or_default().acts.insert(row.stamp.basis, act);
         }
         crate::mark::marks_from_rows(view, &mut part);
@@ -517,7 +525,10 @@ impl Judging<'_> {
             let counts = !self.overruled.contains(&id) && (act.rooting || act.signer.is_none_or(|signer| {
                 let (before, reading) = self.kept.replaced_by(self.decl, &seen);
                 let after = reading.own(act).as_value(self.decl);
-                (self.rule.check)(&before, after.as_ref(), signer).is_ok()
+                match (act.line, self.rule.check_signed) {
+                    (Some(line), Some(check_signed)) => check_signed(&before, after.as_ref(), signer.signed_in(line)).is_ok(),
+                    _ => (self.rule.check)(&before, after.as_ref(), signer).is_ok(),
+                }
             }));
             if counts {
                 self.refused.remove(&id);
@@ -805,7 +816,8 @@ pub(crate) fn fold_act_per_key(
         // write goes unchecked only when the Gate proved the act, it is a batch act, and it is the first act on its
         // place (it names none as seen and was written after none). Kept as the signer is, so two builds hold one act alike.
         let rooting = rootings_batch && checked && *act.kind == ACT_BATCH && w.seen.is_empty() && also_saw.is_empty();
-        slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw, rooting });
+        let line = act.line.filter(|_| decl.is_none_or(|d| d.supplied_rule.is_some()));
+        slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw, rooting, line });
         if let (Some(decl), Some((from, heads, counting))) = (decl, before) {
             let counted = slot.counted(decl, rule);
             let by = match counted.acts.get(&act.id) {

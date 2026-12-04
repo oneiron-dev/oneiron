@@ -249,6 +249,22 @@ pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &
         return report;
     }
     let mut pass = Pass { times, budget: budget.max_steps, used: 0, core_jobs, report: &mut report, stop_after, stopped: false };
+    // The encryption switch: once after an open and once after this copy joined by receiving, every act parked for
+    // the policy is owed its next run (`gate.inner_decided`, drained below). A change of the policy's row owes it in
+    // its own commit (`commit/hook.rs`); nothing here looks again until one of the two happens.
+    if std::mem::take(&mut gate.parked_seals_owed) {
+        let owed = crate::call::wake_parked(&gate.store.snapshot(), Batch::new());
+        if !owed.is_empty() {
+            let woken = CoreCommit::new(gate, crate::kinds::WORK_INNER_DECIDED, b"acts parked for the encryption policy").batch(owed);
+            match land(gate, woken, pass.times) {
+                Ok(done) => pass.landed(done),
+                Err(r) => {
+                    gate.parked_seals_owed = true;
+                    pass.refuse(r);
+                }
+            }
+        }
+    }
     // Secret's pending deposits are settled first (card T27): no row is written and no step is spent.
     if let Err(r) = deposits::sweep(gate) {
         pass.refuse(r);

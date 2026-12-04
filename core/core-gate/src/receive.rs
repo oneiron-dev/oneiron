@@ -168,6 +168,8 @@ impl Gate {
                 // GA-10b: a copy that joins has joined once the vault's log is in.
                 if !self.copy.joined {
                     self.copy = crate::open::copy_state_here(&self.store.snapshot());
+                    // A copy that has joined may seal to a public key again: its parked seals are owed their next run.
+                    self.parked_seals_owed |= self.copy.joined;
                 }
                 i += n;
             } else {

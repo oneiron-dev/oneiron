@@ -165,9 +165,15 @@ fn scope_kind(k: core_scope::ScopeKind) -> KindDecl {
     decl
 }
 
-/// Secret cannot name `KindDecl` (TRIAL[secret-1]): every kind of Secret stays on one machine (SE-2).
+/// Secret cannot name `KindDecl` (TRIAL[secret-1]): the custody's kinds stay on one machine (SE-2) and a capsule's
+/// registration travels (Secret's `kinds()` says which, by the reason it gives or leaves empty). At a restore over a
+/// live vault the LIVE vault's rows stand for every kind of Secret's: for the inventory too, since an image's rows
+/// would bring back the registration of a capsule that ended since and drop the one of a capsule sealed since.
 fn secret_kind(k: core_secret::KindOfRow) -> KindDecl {
-    let mut decl = KindDecl::new(k.name, k.table, Shape::Table).stays_on_one_machine(k.stays_on_one_machine);
+    let mut decl = KindDecl::new(k.name, k.table, Shape::Table);
+    if !k.stays_on_one_machine.is_empty() {
+        decl = decl.stays_on_one_machine(k.stays_on_one_machine);
+    }
     decl.over_live = OverLive::Live;
     decl
 }
@@ -271,7 +277,9 @@ pub(crate) fn large_bytes_keys() -> [KeyDecl; 2] {
 /// declarations at every build of the Gate's tables. Today one: Secret's order and check of the encryption policy
 /// (`vault.crypto_policy`, the encryption switch's join line C1). A key of a pack cannot name one.
 pub(crate) fn supplied_rules() -> Vec<(Name, Name, core_decls::setting::SuppliedRule)> {
-    core_secret::policy::supplied_rules()
+    // The switch's piece 11: the policy's line is judged by each act's own signature in the fold (`fold.rs`).
+    // Secret's one call for it, in the same build as the fold's check and the policy act's signing (`call/sign.rs`).
+    core_secret::policy::supplied_rules_by_verdict()
 }
 
 /// Pack's build of the tables with the supplied rules of the core's notions: the Gate's one way to put tables
