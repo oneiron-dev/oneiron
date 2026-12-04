@@ -74,7 +74,9 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
     }
     drop(view);
     // Need C-3: a page of the Gate's own receipts moves a cursor idle for longer than the feed is kept.
-    let only_own = page.items.iter().all(|i| i.entry.kind == crate::kinds::KIND_RECEIPT) && !super::upkeep::idle_past_retention(gate, FEED_READER, pass.times.recording);
+    // A receipt's signature row is the Gate's own too: it comes with every receipt that travels.
+    let own = [crate::kinds::KIND_RECEIPT, crate::commit::KIND_RECEIPT_SIGNATURE];
+    let only_own = page.items.iter().all(|i| own.contains(&i.entry.kind)) && !super::upkeep::idle_past_retention(gate, FEED_READER, pass.times.recording);
     if woke == 0 && (!whole || only_own) {
         return;
     }

@@ -99,7 +99,7 @@ fn the_loop_and_the_combine_copy_no_parts_secret_to_the_stack() {
     };
     let mut written = Box::new(Zeroizing::new([0u8; 32]));
     let after = stack_probe::run(64 * 1024, &mut || {
-        run_inner(3, &bound, Error::OpenFailed, &mut step, &mut written).expect("combine");
+        run_inner(3, &bound, Error::OpenFailed, &mut step, &mut written, false).expect("combine");
     });
     assert_eq!(**written, wrap_secret);
     eprintln!(
@@ -241,6 +241,134 @@ fn every_input_of_the_combine_changes_the_wrap_secret() {
             seen.push((what.clone(), secret));
         }
         assert!(seen.len() > 12 * ids.len(), "{}", seen.len());
+    }
+}
+
+/// F4 of the combiner's review: an explicit failure of a part's step after the
+/// preflight runs the same transcript, key schedule and payload cipher as an open that
+/// holds, and the reject flag refuses and wipes whatever plaintext the cipher gave.
+mod rejection {
+    use crate::catalogue::{
+        Algorithm, AlgorithmFacts, AlgorithmId, CombinerKey, Draw, Family, PartEncapsulation,
+        PartKeyPair, PartKind, PartProvider, PartSizes,
+    };
+    use crate::envelope::parts::{Bound, open, rejection_value};
+    use crate::envelope::{
+        CapsuleClass, OpenKey, OpenPolicy, PartKey, PartRecipient, Purpose, SealKey, SealParams,
+        WrapParams, WrapType, seal,
+    };
+    use crate::envelope::CapsuleList;
+    use crate::error::{Error, Result};
+    use crate::keys::{Argon2Cost, PartSecret};
+    use crate::suite::SuiteId;
+
+    const SIZES: PartSizes = PartSizes { public_key: 32, secret_key: 32, encapsulation: 32, shared_secret: 32 };
+    const ENCAPSULATION: [u8; 32] = [0x45; 32];
+
+    /// The value R a capsule of this part was sealed with: the part's own rejection value
+    /// for the key, so the one part that FAILS at the open still meets the seal's secret.
+    fn sealed_value(key: &[u8]) -> [u8; 32] {
+        let mut value = [0u8; 32];
+        rejection_value(key, &ENCAPSULATION, &mut value);
+        value
+    }
+
+    /// A stand-in part: its seal yields R; its open yields R (`fails: false`) or fails
+    /// explicitly (`fails: true`). Both opens absorb the same bytes into the transcript.
+    struct Gives {
+        fails: bool,
+    }
+
+    impl PartProvider for Gives {
+        fn sizes(&self) -> PartSizes {
+            SIZES
+        }
+        fn generate_key(&self, _: &mut Draw<'_>) -> Result<PartKeyPair> {
+            Err(Error::Rng)
+        }
+        fn encapsulate(&self, public_key: &[u8], _: &mut Draw<'_>) -> Result<PartEncapsulation> {
+            Ok(PartEncapsulation { encapsulation: ENCAPSULATION.to_vec(), shared_secret: PartSecret::from_slice(&sealed_value(public_key)) })
+        }
+        fn decapsulate(&self, secret_key: &[u8], _: &[u8]) -> Result<PartSecret> {
+            if self.fails { Err(Error::OpenFailed) } else { Ok(PartSecret::from_slice(&sealed_value(secret_key))) }
+        }
+        fn self_test(&self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Zeros;
+
+    impl rand_core::TryRng for Zeros {
+        type Error = core::convert::Infallible;
+        fn try_next_u32(&mut self) -> core::result::Result<u32, Self::Error> {
+            Ok(0)
+        }
+        fn try_next_u64(&mut self) -> core::result::Result<u64, Self::Error> {
+            Ok(0)
+        }
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> core::result::Result<(), Self::Error> {
+            dst.fill(0);
+            Ok(())
+        }
+    }
+
+    impl rand_core::TryCryptoRng for Zeros {}
+
+    fn part(provider: &Gives) -> Algorithm<'_> {
+        let facts = AlgorithmFacts {
+            id: AlgorithmId(0x7f01),
+            name: "test-gives-its-rejection-value",
+            kind: PartKind::SharedSecret,
+            family: Family::SharedSecret,
+            sizes: SIZES,
+            combiner_key: CombinerKey::Whole,
+        };
+        Algorithm::stand_in(facts, provider)
+    }
+
+    /// The promise: a failing open and a passing open of one capsule write the SAME wrap
+    /// secret (the transcript ran whole, the failing part's rejection value in its
+    /// secret's place) and derive the same payload key, which opens the payload; only
+    /// the reject flag tells them apart, and it refuses with the word of a wrong key and
+    /// leaves the caller's plaintext buffer wiped.
+    #[test]
+    fn a_failing_and_a_passing_open_take_the_same_steps() {
+        let (holds, fails) = (Gives { fails: false }, Gives { fails: true });
+        let (holding, failing) = (part(&holds), part(&fails));
+        let key: [u8; 32] = core::array::from_fn(|i| (i * 29 + 3) as u8);
+        let private = PartSecret::from_slice(&key);
+        let class = CapsuleClass::BetweenYourMachines;
+        let suite = SuiteId::XCHACHA20POLY1305_V1;
+        let params = SealParams { suite, purpose: Purpose::EscrowRecipient, epoch: 2, key_id: b"key-1", recipient: b"escrow-e", vault_id: b"vault-1" };
+        let policy = OpenPolicy {
+            purpose: params.purpose,
+            vault_id: params.vault_id,
+            recipient: params.recipient,
+            key_id: params.key_id,
+            wraps: &[WrapType::HybridCapsule],
+            aead_suites: &[suite],
+            kem_suites: &[CapsuleList::EXCHANGE],
+            min_epoch: 1,
+            argon2_max: Argon2Cost::RFC9106_SECOND,
+        };
+        let to = [PartRecipient { part: &holding, public_key: &key, key_record: [9; 16] }];
+        let sealed = seal(&params, SealKey::Parts { class, recipients: &to }, b"payload", &mut Zeros).expect("seal");
+        let with = |part| [PartKey { part, secret_key: &private, public_key: &key }];
+        let (with_holding, with_failing) = (with(&holding), with(&failing));
+
+        let WrapParams::Parts(list) = &sealed.header().wrap_params else { panic!("a list") };
+        let bound = Bound { class, purpose: params.purpose, vault_id: params.vault_id, recipient: params.recipient, epoch: params.epoch };
+        let (mut passed, mut failed) = ([0u8; 32], [0u8; 32]);
+        assert_eq!(open(list, &with_holding, &bound, &mut passed), Ok(false));
+        assert_eq!(open(list, &with_failing, &bound, &mut failed), Ok(true), "the reject flag");
+        assert!(failed == passed && failed != [0; 32], "the failing open finished the same transcript");
+
+        assert_eq!(&sealed.open(OpenKey::Parts { class, keys: &with_holding }, &policy).expect("open")[..], b"payload");
+        assert_eq!(sealed.open(OpenKey::Parts { class, keys: &with_failing }, &policy).err(), Some(Error::OpenFailed), "the cipher opened it; the flag refused");
+        let mut buffer = [0xaa; 7];
+        let into = sealed.open_with_aad_into(OpenKey::Parts { class, keys: &with_failing }, &policy, &[], &mut buffer);
+        assert_eq!((into, buffer), (Err(Error::OpenFailed), [0; 7]), "and the plaintext it wrote is wiped");
     }
 }
 
@@ -494,7 +622,7 @@ fn a_step_that_unwinds_leaves_no_parts_secret_on_the_stack() {
     };
     let mut written = Box::new(Zeroizing::new([0u8; 32]));
     let after = stack_probe::run(COMBINE_STACK_WIPE + 64 * 1024, &mut || {
-        let combined = AssertUnwindSafe(|| run(1, &bound, Error::OpenFailed, &mut step, &mut written));
+        let combined = AssertUnwindSafe(|| run(1, &bound, Error::OpenFailed, &mut step, &mut written, false));
         assert!(catch_unwind(combined).is_err(), "the step unwinds");
     });
     assert_eq!(after.depth_of(secret), None, "the part's secret");

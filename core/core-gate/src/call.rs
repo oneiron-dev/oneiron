@@ -81,7 +81,9 @@ pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
 pub(crate) use held::owed_by_a_redaction;
 pub(crate) use measurement::drop_kept_of_rows_read;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
-pub use waiting::{WaitingAct, read_waiting, waiting_key};
+pub use waiting::{WaitingAct, parked_of, read_waiting, waiting_key};
+pub use sign::signature_use_of; // the use a caller's own device signs a frame for ("sign this first")
+pub(crate) use waiting::wake_parked;
 
 use crate::commit::{self, KeptCall};
 use core_pack_api::{AnswerNotAtHand, AskedToRead};
@@ -567,9 +569,12 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     let mut asked = Vec::new();
     let answer = match origin {
         Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),
-        origin => match admit(gate, req, origin, FirstProof::default(), times) {
-            Ok(flight) => through_the_door(gate, flight, times, &mut asked),
-            Err(turned) => turned.answer,
+        origin => match (req.call, admit(gate, req, origin, FirstProof::default(), times)) {
+            (_, Ok(flight)) => through_the_door(gate, flight, times, &mut asked),
+            // A repeat of a hand-over whose offer's commit did not land, by the host and the first call's actor (`repeat`
+            // judged both): that word is committed now, as after the first commit, and only then is the image handed.
+            (call, Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. })) if refusal.word == hands::OFFER_NOT_LEFT => hands::offer_leaves_again(gate, call, times).unwrap_or_else(unstored),
+            (_, Err(turned)) => turned.answer,
         },
     };
     (answer, asked)
@@ -835,6 +840,18 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
     let Some(receipt) = commit::read_receipt(&read.snapshot, &kept.receipt) else {
         return unstored(Refusal::new(words::KEPT_RECEIPT_MISSING, "the first answer's receipt is not on this machine")).into();
     };
+    // Card T26: the image a hand-over sealed is kept in a row of its call; a repeat hands it again only to a host, only
+    // to the actor the kept receipt names, and only once the old home's word that the offer left has landed
+    // (`run_step` commits that word first when the first call's offer did not land).
+    if let Some(image) = hands::sealed_image(&read.snapshot, kept.call) {
+        if !matches!(f.origin, Origin::Host) || f.actor.holder() != receipt.actor {
+            return unstored(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "a hand-over's sealed image is handed again to the host, for the actor of the first call, alone")).into();
+        }
+        return match hands::offer_left_with(&read.snapshot, &image) {
+            Some(true) => CallAnswer::Done { output: image, receipt }.into(),
+            _ => unstored(Refusal::new(hands::OFFER_NOT_LEFT, "the old home's word that the offer leaves has not landed: the image is not handed before it")).into(),
+        };
+    }
     match kept.end {
         ReceiptEnd::Held => CallAnswer::Held { held: judge::held_of(kept.call), receipt }.into(),
         // CHOICE[C74]: a verb whose answer is not kept gives an empty output on a repeat; so does a
@@ -1276,6 +1293,8 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
             return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
         }
         Ok(Ran::WaitsOn(inner, random)) => return waiting::keep(gate, &f, &judged, inner, random, times),
+        // The encryption switch: a seal that must wait for the policy parks its act; it is never refused for good.
+        Err(r) if waiting::parks_for_policy(&f, &judged, &r) => return waiting::park_for_policy(gate, &f, &judged, times),
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
     };
     if let Some(cover) = f.from_outer.cover.as_ref().filter(|_| f.from_outer.covered.get() && !out.outside.is_empty()) {
@@ -1411,8 +1430,9 @@ pub(crate) struct BodyOut {
     /// core verb made (a secret's use).
     outside: Vec<crate::effect::OutsideRequest>,
     /// The expectations that bind a pack's port calls to the catalogue rows they were admitted on
-    /// (`nested::GateCalls::finish`); joined to the act's commit apart from the body's batch, so
-    /// the check of a pack's side rows does not read them as the pack's own.
+    /// (`nested::GateCalls::finish`), and a row of the Gate's own that a core step keeps (the sealed image of a
+    /// hand-over); joined to the act's commit apart from the body's batch, so the check of a body's rows does not
+    /// read them as the body's own.
     bound: Batch,
     shown: Vec<core_scope::audience::Shown>,
     /// What the view proved of the rows it served and of every source of their words (SC26): the
@@ -1483,6 +1503,10 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 crate::core_body::part_b::checkin::answer_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
             } else if *verb == crate::core_body::part_b::checkin::OPEN_SUDO {
                 crate::core_body::part_b::checkin::open_sudo_proved(hands::strength_of(&judged.actor), &cx, &view, &f.input, &facts)?
+            } else if *verb == crate::core_body::part_b::machine::RETIRE_KEY_RECORD {
+                // The door of a retirement reads every registration of the vault, whatever the caller's view shows:
+                // "no live capsule names the record" is a fact of the whole inventory.
+                crate::core_body::part_b::machine::retire_key_record(&cx, &read.snapshot, &f.input, &facts)?
             } else {
                 body(&cx, &view, &f.input, &facts)?
             };
@@ -1756,7 +1780,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     };
     // Need G3: an act that read large bytes keeps no answer either. A kept answer is a stored row, and the erase of
     // the row the bytes went with frees their file and no kept answer.
-    let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_));
+    let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_));
     // Need SKILL-N4: a put a pack caused (the act's pack, or one that wrote its input) whose content holds a value of a
     // pattern of Secret's scan is refused, naming the pattern and the put, before any byte reaches the Store; the core's
     // own acts are not scanned. The answer is read when the act keeps it or an act waits on it (c-gate-18b's MED 3).
@@ -1869,7 +1893,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Ok(done) => {
             after_commit(gate, &done, times);
             // SE-7, SE-1: a ticket is spent only now, against the proof of this commit.
-            match hands::after_commit(gate, after, output) {
+            match hands::after_commit(gate, after, output, times) {
                 Ok(output) => CallAnswer::Done { output, receipt: done.receipt },
                 // The act stands; its bytes did not leave (an open lend ends at its cutoff).
                 Err(refusal) => CallAnswer::Refused { refusal, receipt: Some(done.receipt) },

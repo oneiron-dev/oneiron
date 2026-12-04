@@ -16,5 +16,7 @@ pub mod judge; // G3: fetching values and judging one call
 pub mod view; // G3: the narrowed view and the list of rows served
 pub mod memory_door; // the door to Memory a pack's body is handed for one act
 
+pub mod crypto_policy; // the encryption switch: the one read of the policy, and the inventory's rows
+
 pub mod fold; // G4: the fold step
 pub mod folded; // G4: the folded state as one value
