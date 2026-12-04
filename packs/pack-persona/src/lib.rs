@@ -11,6 +11,7 @@ pub mod card;
 pub mod case;
 pub mod expression;
 pub mod forms;
+pub mod kit;
 pub mod standing;
 pub mod turn;
 
@@ -169,6 +170,10 @@ pub mod words {
     /// A signal other than `Unmarked` is an Owner's own word about the owner's next message: it needs `next`, and an
     /// Owner decides the call.
     pub const SIGNAL_IS_THE_OWNERS: Name = Name::new("persona.signal_is_the_owners");
+
+    /// Why a row chosen for a kit is not in it: it did not fit the room the caller named. Carried in the kit's
+    /// `cut`; no call is refused with it.
+    pub const KIT_CUT_ROOM: Name = Name::new("persona.kit.cut.room");
 
     pub const RECEIPTS: &[Name] = &[PROPOSED, EXPORTED];
     pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT, QUOTE_NOT_VERBATIM, TURN_NOT_SHOWN, ACCEPT_IS_THE_OWNERS, AGENT_ACCEPT_NOT_BUILT, EXCHANGE_STANDS, SIGNAL_IS_THE_OWNERS];

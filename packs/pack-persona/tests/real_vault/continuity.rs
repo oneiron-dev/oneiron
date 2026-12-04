@@ -24,7 +24,7 @@ const TOKEN: &[u8] = b"zq-quote-token";
 const SAID: &str = "zq-quote-token start it, then tell me where the log is";
 
 /// A vault with this pack and the import, both installed by the core's verb.
-fn installed() -> Vault {
+pub(super) fn installed() -> Vault {
     let import = pack_source_import::declaration();
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(import.clone(), pack_source_import::body()));
     vault.install(&declaration());
@@ -40,14 +40,14 @@ const LOG: [&str; 3] = [
 ];
 
 /// One run of the import over a session log handed in: the key of the document it stands as.
-fn imported(vault: &mut Vault, source: Id, lines: &[&str]) -> Option<RowKey> {
+pub(super) fn imported(vault: &mut Vault, source: Id, lines: &[&str]) -> Option<RowKey> {
     let upload = vault.owner::<_, Uploaded>(pack_source_import::verbs::UPLOAD_PUT, &UploadPut { bytes: lines.join("\n").into_bytes() }, home()).upload;
     let ran: Ran = vault.owner(pack_source_import::verbs::RUN, &Run { source, upload: Some(upload), file_stem: Some("s-1".into()), lose_unlanded: false }, home());
     let ReadAnswer::Items(items) = vault.owner(pack_source_import::verbs::READ, &Read::Items { batch: ran.batch }, home()) else { panic!("items were asked for") };
     items.first().map(|item| RowKey::by_id(TABLE_ENTITY, item.document.expect("the session stands as one document")))
 }
 
-fn attached(vault: &mut Vault) -> Id {
+pub(super) fn attached(vault: &mut Vault) -> Id {
     vault.owner::<_, SourceStated>(pack_source_import::verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Shipped(Format::ClaudeCodeLog), standing: false }, home()).source
 }
 
@@ -79,12 +79,12 @@ fn case_of(person: Id, situation: &str, said: &str, turns: &[TurnSeen]) -> CaseA
     }
 }
 
-fn cases(vault: &mut Vault, person: Id) -> Vec<pack_persona::forms::CaseSeen> {
+pub(super) fn cases(vault: &mut Vault, person: Id) -> Vec<pack_persona::forms::CaseSeen> {
     did::<Cases>(vault, None, verbs::CASE_LIST, &OfPerson { person }).cases
 }
 
 /// An agent of the vault at the home world, holding what this pack's preset gives a delegate (the Owner's own give).
-fn agent(vault: &mut Vault, label: &str) -> LetIn {
+pub(super) fn agent(vault: &mut Vault, label: &str) -> LetIn {
     let agent = vault.let_in_agent(label, Some(home()));
     vault.give(Holder::person(agent.person), Some(DELEGATE), &[], core_grant::Reach::At(home()));
     agent

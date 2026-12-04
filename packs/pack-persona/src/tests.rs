@@ -521,3 +521,70 @@ mod continuity {
         assert_eq!(case::refused(&case("a situation", "", "a rule")), None);
     }
 }
+
+// ---- The kit ------------------------------------------------------------------------------------------------------
+
+mod kit {
+    use crate::forms::KitSection;
+    use crate::kit::{self, Chosen};
+    use crate::standing::tokens;
+    use proptest::prelude::*;
+
+    fn section() -> impl Strategy<Value = KitSection> {
+        prop_oneof![Just(KitSection::Persona), Just(KitSection::Ruling), Just(KitSection::Case), Just(KitSection::Exchange)]
+    }
+
+    proptest! {
+        /// A kit laid out is inside its room, holds its rows in the order persona, rulings, casebook, exchanges, and
+        /// is made of the rows' own words and the four headings ALONE: with every taken row and every heading taken
+        /// out of the text, only line breaks are left. No adjective and no label can come from the compile.
+        #[test]
+        fn a_kit_is_inside_its_room_in_the_studys_order_and_holds_only_its_rows_and_the_headings(rows in proptest::collection::vec((section(), "[a-z]{2,9}( [a-z]{2,9}){0,6}"), 0..14), room in 0u32..160) {
+            let mut chosen: Vec<Chosen<usize>> = rows.iter().enumerate().map(|(n, (section, text))| Chosen { section: *section, row: n, text: format!("{text} r{n}") }).collect();
+            chosen.sort_by_key(|row| row.section);
+            let (text, taken) = kit::lay_out(&chosen, room);
+            prop_assert!(tokens(&text) <= room, "{} tokens in a room of {room}", tokens(&text));
+            prop_assert_eq!(taken.len(), chosen.len());
+            let mut rest = text.clone();
+            let mut at = 0;
+            for (row, _) in chosen.iter().zip(&taken).filter(|(_, taken)| **taken) {
+                let found = text[at..].find(&row.text).expect("a taken row is in the text, after the one before it");
+                at += found + row.text.len();
+                rest = rest.replacen(&row.text, "", 1);
+            }
+            for (row, _) in chosen.iter().zip(&taken).filter(|(_, taken)| !**taken) {
+                prop_assert!(!text.contains(&row.text), "a row left out is in the text");
+            }
+            for heading in [kit::PERSONA, kit::RULINGS, kit::CASEBOOK, kit::EXCHANGES] {
+                prop_assert!(rest.matches(heading).count() <= 1, "a heading stands once at most");
+                rest = rest.replacen(heading, "", 1);
+            }
+            prop_assert!(rest.chars().all(|c| c == '\n'), "the compile wrote words of its own: {rest:?}");
+            // Whatever fits is taken whole: a row left out did not fit the room that was left when its turn came.
+            prop_assert!(room < 4 || chosen.is_empty() || taken.iter().any(|taken| *taken) || chosen.iter().all(|row| tokens(&row.text) + 2 > room));
+        }
+
+        /// Nearness is by the stems two texts share, the rarer among the candidates the heavier: the one candidate
+        /// that holds a word of the situation no other holds is the nearest, whatever its place; a candidate that
+        /// shares no stem scores nothing; the same question gives the same numbers.
+        #[test]
+        fn the_candidate_that_alone_shares_a_word_with_the_situation_is_the_nearest(fillers in proptest::collection::vec("[a-d]{3,6}( [a-d]{3,6}){0,5}", 1..9), at in 0usize..9) {
+            let at = at % fillers.len();
+            let candidates: Vec<String> = fillers.iter().enumerate().map(|(n, text)| if n == at { format!("{text} the certificates expired") } else { text.clone() }).collect();
+            let texts: Vec<&str> = candidates.iter().map(String::as_str).collect();
+            let near = kit::nearness("a certificate is expiring tonight", &texts);
+            prop_assert_eq!(&near, &kit::nearness("a certificate is expiring tonight", &texts));
+            prop_assert!(near.iter().enumerate().all(|(n, score)| (n == at) == (*score > 0)), "{near:?}");
+        }
+    }
+
+    /// One stem for the forms of a word; words of fewer than three characters are no stem.
+    #[test]
+    fn the_forms_of_a_word_are_one_stem() {
+        for forms in [["measure", "measured", "measuring", "measures"], ["delete", "deleted", "deleting", "deletes"], ["backup", "backups", "Backup", "BACKUPS"], ["invoice", "invoices", "invoiced", "invoicing"]] {
+            let stems: std::collections::BTreeSet<String> = forms.iter().flat_map(|word| kit::stems(word)).collect();
+            assert_eq!(stems.len(), 1, "{forms:?}: {stems:?}");
+        }
+        assert!(kit::stems("it is on an ox").is_empty());
+    }
+}

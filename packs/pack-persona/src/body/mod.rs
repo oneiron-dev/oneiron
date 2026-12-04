@@ -3,6 +3,7 @@
 mod cards;
 mod claims;
 mod continuity;
+mod kit;
 mod writes;
 
 use crate::expression::{self, Candidate};
@@ -201,7 +202,7 @@ impl CompiledBody for PersonaBody {
         } else if name == &verbs::RULING_LIST {
             write.ruling_list(self.args::<OfPerson>(name, cx, input)?.person)
         } else if name == &verbs::KIT_COMPILE {
-            write.kit_compile(self.args(name, cx, input)?, of_a_live_owner(cx, core))
+            write.kit_compile(self.args(name, cx, input)?)
         } else if name == &verbs::BOARD_SECTION {
             self.board_section(&claims, self.args(name, cx, input)?)
         } else {

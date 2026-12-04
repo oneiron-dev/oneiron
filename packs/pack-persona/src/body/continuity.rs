@@ -43,12 +43,12 @@ fn fields(person: &Id, rest: &[(&str, Option<String>)]) -> Fields {
 }
 
 /// A stored exchange. A field a later version adds is a new key: a row stored before it reads without it.
-fn exchange_of(person: Id, fields: &Fields) -> Option<ExchangeArgs> {
+pub(super) fn exchange_of(person: Id, fields: &Fields) -> Option<ExchangeArgs> {
     let text = |name: &str| fields.get(name).cloned().unwrap_or_default();
     Some(ExchangeArgs { person, asked: dec(fields, "asked")?, said: dec(fields, "said")?, next: dec(fields, "next"), signal: dec(fields, "signal")?, model: text("model"), session: text("session"), at: Moment(fields.get("at")?.parse().ok()?) })
 }
 
-fn ruling_of(person: Id, body: &RecordBody) -> Option<RulingArgs> {
+pub(super) fn ruling_of(person: Id, body: &RecordBody) -> Option<RulingArgs> {
     let about = body.fields.get("about").map(|names| names.split(' ').filter_map(|name| Name::parse(name).ok()).collect()).unwrap_or_default();
     Some(RulingArgs { person, words: body.text.clone(), said_at: Moment(body.fields.get("said_at")?.parse().ok()?), said_in: dec(&body.fields, "said_in")?, about, replaces: dec(&body.fields, "replaces") })
 }
@@ -91,19 +91,19 @@ impl ClaimWrite<'_> {
         if owner || &self.write_context().writer.id == person { Ok(()) } else { Err(Refusal::new(words::NOT_THE_SUBJECT, format!("{what} is written by the person it is of, or by an Owner"))) }
     }
 
-    /// The records of `kind` about `person` that the view gives at the place of the act.
-    fn records(&self, kind: &Name, person: &Id) -> Vec<(RowKey, RecordBody)> {
+    /// The records of `kind` about `person` that the view gives at the place of the act, each with its row's version.
+    pub(super) fn records(&self, kind: &Name, person: &Id) -> Vec<(RowKey, Id, RecordBody)> {
         let filter = Filter { kinds: vec![kind.clone()], inside: Some(self.cx.place), ..Filter::default() };
-        let rows = self.memory.read_rows(self.view, &TABLE_RECORD, &filter, 0).into_iter().filter_map(|seen| Some((seen.key, seen.row.read::<RecordBody>()?)));
-        rows.filter(|(_, body)| body.fields.get(PERSON) == Some(&subject_field(person))).collect()
+        let rows = self.memory.read_rows(self.view, &TABLE_RECORD, &filter, 0).into_iter().filter_map(|seen| Some((seen.key, seen.row.version(), seen.row.read::<RecordBody>()?)));
+        rows.filter(|(_, _, body)| body.fields.get(PERSON) == Some(&subject_field(person))).collect()
     }
 
     fn exchanges(&self, person: &Id) -> Vec<(RowKey, ExchangeArgs)> {
-        self.records(&kinds::EXCHANGE, person).into_iter().filter_map(|(key, body)| Some((key, exchange_of(*person, &body.fields)?))).collect()
+        self.records(&kinds::EXCHANGE, person).into_iter().filter_map(|(key, _, body)| Some((key, exchange_of(*person, &body.fields)?))).collect()
     }
 
     fn rulings(&self, person: &Id) -> Vec<(RowKey, RulingArgs)> {
-        self.records(&kinds::RULING, person).into_iter().filter_map(|(key, body)| Some((key, ruling_of(*person, &body)?))).collect()
+        self.records(&kinds::RULING, person).into_iter().filter_map(|(key, _, body)| Some((key, ruling_of(*person, &body)?))).collect()
     }
 
     /// Puts one record, written from the documents its turns sit in: the erase of such a document reaches it. A
@@ -309,12 +309,5 @@ impl ClaimWrite<'_> {
         };
         let rows = self.memory.read_rows(self.view, &TABLE_CLAIM, &filter, 0).into_iter();
         read(&Cases { cases: rows.filter_map(|row| seen(row.key, row.row.read::<ClaimBody>()?)).collect() })
-    }
-}
-
-impl ClaimWrite<'_> {
-    /// `persona.kit.compile`: declared; the body is built in the next commit.
-    pub fn kit_compile(&self, _args: crate::forms::KitCompileArgs, _owner: bool) -> Result<Answer, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, "persona.kit.compile is declared and not built yet"))
     }
 }

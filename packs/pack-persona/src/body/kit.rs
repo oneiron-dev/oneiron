@@ -1,0 +1,107 @@
+//! `persona.kit.compile`: the text the next model is handed so that a person stays the same person on other weights.
+//! It reads four kinds through the act's view and no other: the standing claims, the rulings, the live cases and
+//! the exchanges of the person at the place of the call.
+
+use super::continuity::{exchange_of, ruling_of};
+use super::read;
+use super::writes::ClaimWrite;
+use crate::forms::{Kit, KitCompileArgs, KitCut, KitPart, KitSection, Signal};
+use crate::kit::{self, Chosen};
+use crate::{case, declaration, keys, kinds, standing, turn, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{ApprovalState, WriterClass};
+use core_pack_api::rows::store::RowKey;
+use std::collections::{BTreeMap, BTreeSet};
+
+const KIT_ID: Purpose = Purpose::new("persona.kit.id");
+
+type Row = (RowKey, Id);
+
+/// `rows` in the order of `rank` (the first is served first), cut to `most`.
+fn first<T, R: Ord>(mut rows: Vec<T>, rank: impl Fn(&T) -> R, most: usize) -> Vec<T> {
+    rows.sort_by_key(rank);
+    rows.truncate(most);
+    rows
+}
+
+impl ClaimWrite<'_> {
+    /// How many of a part a kit chooses: the Setting, never below zero.
+    fn most(&self, key: &Name, default: i64) -> usize {
+        usize::try_from(self.cx.settings.get(key).and_then(Value::as_int).unwrap_or(default).max(0)).unwrap_or(usize::MAX)
+    }
+
+    /// The kit of `args.person` for `args.situation`. In the study's order: every live standing claim (a person's
+    /// own word first, as the standing block ranks them); the rulings that stand (not replaced) and are about
+    /// nothing in particular or about a subject the situation names; the live cases nearest the situation; the
+    /// exchanges whose words the reader is shown, the approved ones first and then the nearest, a corrected one
+    /// never (it is a case to be, not an example). A case that waits is not served. Then the room cuts.
+    ///
+    /// `reader` and `leaves_to` change no byte today: no row carries a mark of where it may go until the plan's N7.
+    pub fn kit_compile(&self, args: KitCompileArgs) -> Result<Answer, Refusal> {
+        let (shelf, claims, person) = (self.shelf(), self.claims(), args.person);
+        let mut chosen: Vec<Chosen<Row>> = Vec::new();
+        let mut put = |section: KitSection, row: Row, text: String| chosen.push(Chosen { section, row, text });
+
+        let facts = claims.live_about(&kinds::STANDING, &person);
+        let versions: BTreeMap<RowKey, Id> = facts.iter().map(|fact| (fact.key.clone(), fact.version)).collect();
+        let ranked = standing::rank(facts.into_iter().map(|fact| standing::Ranked { persons_own: fact.claim.writer.class == WriterClass::Human, believed_from: fact.claim.believed.from, line: fact.claim.value, key: fact.key }).collect());
+        for (key, line) in ranked {
+            let version = versions[&key];
+            put(KitSection::Persona, (key, version), line);
+        }
+
+        let asked = kit::stems(&args.situation);
+        let rulings: Vec<_> = self.records(&kinds::RULING, &person).into_iter().filter_map(|(key, version, body)| Some((key, version, ruling_of(person, &body)?))).collect();
+        let replaced: BTreeSet<&RowKey> = rulings.iter().filter_map(|(_, _, ruling)| ruling.replaces.as_ref()).collect();
+        let named = |about: &[Name]| about.is_empty() || about.iter().any(|name| !kit::stems(name.as_str()).is_disjoint(&asked));
+        let stand = rulings.iter().filter(|(key, _, ruling)| !replaced.contains(key) && named(&ruling.about));
+        for (key, version, ruling) in first(stand.collect(), |(key, _, ruling)| (ruling.said_at, key.clone()), usize::MAX) {
+            put(KitSection::Ruling, (key.clone(), *version), format!("[{}] \"{}\"", ruling.said_at.0, ruling.words));
+        }
+
+        let cases: Vec<(Row, std::cmp::Reverse<Option<_>>, String)> = claims
+            .live_about(&kinds::CASE, &person)
+            .into_iter()
+            .filter(|case| case.claim.approval == ApprovalState::Approved)
+            .map(|live| {
+                let (text, _) = case::rendered(&live.claim.value, &mut |quote| turn::at_span(&shelf.turn(&quote.said_in)?, quote.start, quote.len).map(str::to_owned));
+                ((live.key, live.version), std::cmp::Reverse(live.claim.believed.from), text)
+            })
+            .collect();
+        let near = kit::nearness(&args.situation, &cases.iter().map(|(_, _, text)| text.as_str()).collect::<Vec<_>>());
+        let cases: Vec<_> = cases.into_iter().zip(near).collect();
+        for ((row, _, text), _) in first(cases, |((row, newest, _), near)| (std::cmp::Reverse(*near), *newest, row.0.clone()), self.most(&keys::KIT_CASES, declaration::KIT_CASES)) {
+            put(KitSection::Case, row, text);
+        }
+
+        let mut said_before = BTreeSet::new();
+        let exchanges: Vec<_> = self
+            .records(&kinds::EXCHANGE, &person)
+            .into_iter()
+            .filter_map(|(key, version, body)| {
+                let stored = exchange_of(person, &body.fields).filter(|stored| stored.signal != Signal::Corrected)?;
+                let text = format!("{}\n{}\n{}", kit::EXCHANGE_START, shelf.turn(&stored.asked)?, shelf.turn(&stored.said)?);
+                said_before.insert(text.clone()).then_some(((key, version), stored.signal, std::cmp::Reverse(stored.at), text))
+            })
+            .collect();
+        let near = kit::nearness(&args.situation, &exchanges.iter().map(|(_, _, _, text)| text.as_str()).collect::<Vec<_>>());
+        let exchanges: Vec<_> = exchanges.into_iter().zip(near).collect();
+        for ((row, _, _, text), _) in first(exchanges, |((row, signal, newest, _), near)| (*signal, std::cmp::Reverse(*near), *newest, row.0.clone()), self.most(&keys::KIT_EXCHANGES, declaration::KIT_EXCHANGES)) {
+            put(KitSection::Exchange, row, text);
+        }
+
+        let (text, taken) = kit::lay_out(&chosen, args.room_tokens);
+        let (mut parts, mut cut) = (Vec::new(), Vec::new());
+        for (row, taken) in chosen.into_iter().zip(taken) {
+            let (section, (row, version)) = (row.section, row.row);
+            if taken { parts.push(KitPart { section, row, version }) } else { cut.push(KitCut { section, row, why: words::KIT_CUT_ROOM }) }
+        }
+        // The kit's version: every row served, at the version it was read at, and the text they were served as.
+        let served: Vec<Vec<u8>> = parts.iter().map(|part| postcard::to_allocvec(part).expect("plain data encodes")).collect();
+        let kit = Id::of(KIT_ID, &served.iter().map(Vec::as_slice).chain([text.as_bytes()]).collect::<Vec<_>>());
+        read(&Kit { text, kit, parts, cut })
+    }
+}
