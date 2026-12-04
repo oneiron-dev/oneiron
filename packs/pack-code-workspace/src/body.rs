@@ -195,16 +195,20 @@ impl Act<'_> {
 
     fn open(&self, a: OpenArgs) -> Result<Answer, Refusal> {
         let Some(repository) = self.repository(a.repository) else { return Err(not_there()) };
-        // The job reads the task's try at the row's place, the repository's (the Gate refuses its act any other:
-        // `gate.outside_the_place`). A task read here is inside this place: so this place is inside the repository's.
+        // An area opens AT its repository's place (the brief: the place from the input, the repository's project):
+        // `repository()` shows the row only inside the call's place, and this check keeps the call's place inside the
+        // row's, so the two are one place. The job reads the task's try at the row's place (the Gate refuses its act
+        // any other: `gate.outside_the_place`), and a task read here is at that place too.
         if !self.cx.place.is_inside(&repository.place) {
-            return Err(Refusal::new(words::OUTSIDE_THE_REPOSITORY, "an area is opened at its repository's place or inside it, so that its task is inside it too"));
+            return Err(Refusal::new(words::OUTSIDE_THE_REPOSITORY, "an area is opened at its repository's place, so that its task is read at that place too"));
         }
         let Some(Some((holder, attempt))) = self.open_try(a.task, None) else { return Err(Refusal::new(words::NO_OPEN_TRY, "an area is opened for an open try of the task, by its holder: the task has none here")) };
         if holder != self.cx.actor.id {
             return Err(Refusal::new(words::NO_OPEN_TRY, "an area is opened by the holder of the task's open try: the caller does not hold it"));
         }
-        // The commit is one of the repository's and the caller may read it: `code` reads its tree in THIS act.
+        // The commit is one of the repository's and the caller may read it: `code` reads its tree in THIS act. `code`
+        // offers no read of a commit alone (`ReadWhat` is a tree, a file, conflicts or symbols): this reads every
+        // manifest of the commit's tree and carries the tree as the inner answer (its cost: NOTES.md).
         let tree = ActInput { place: Some(self.cx.place), args: encode(&CodeReadArgs { repository: a.repository, at: CodeAt::Commit(a.commit), what: CodeReadWhat::Tree }), ..ActInput::default() };
         if !matches!(self.core.call_verb(&CODE_READ, &encode(&tree)), InnerCall::Done(_)) {
             return Err(Refusal::new(words::NOT_THERE, "no such commit of this repository is shown to this caller"));
@@ -303,7 +307,10 @@ impl Act<'_> {
             area.unsaved = None;
             return SaveEnd::Saved;
         }
-        // The ONE change every save of this area writes under: a repeat names the same change.
+        // The ONE change every save of this area writes under: a repeat names the same change once the area's row
+        // holds it. NEED[CWS-N3]: the change is opened by an inner act the Gate applies apart from the area's row; when
+        // the outer batch fails, the next save opens a second change for the same area, and a save after the change
+        // was withdrawn goes on under it (no read of a change's state).
         if area.change.is_none() {
             let frame = ActInput { place: Some(self.cx.place), args: encode(&ChangeOpenArgs { repository: area.repository, base: area.commit, intent: CHANGE_INTENT.to_owned() }), ..ActInput::default() };
             match self.core.call_verb(&CODE_CHANGE_OPEN, &encode(&frame)) {

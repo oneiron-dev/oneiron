@@ -234,6 +234,42 @@ fn sentence_6_an_area_whose_task_is_outside_the_repositorys_project_is_never_ope
     assert_eq!(refused_word(&call(&mut vault, None, verbs::DROP, &AreaRef { area: named_area.area }, project)), words::INVALID.to_string());
 }
 
+/// THE GAP of CWS-N2, recorded: one person holds two tries, and a run of the SECOND try names the FIRST try in
+/// `acting_as`. The act's context names no try, so its save is let through today. NEED[CWS-N2]: when the core names
+/// the caller's try, this save is refused `workspace.held_by_another` and this test turns round.
+#[test]
+fn need_cws_n2_one_persons_second_try_that_names_the_first_try_in_acting_as_saves_today() {
+    let mut vault = vault();
+    let (repository, commit) = repository(&mut vault);
+    let member = vault.let_in("a member", Some(home()));
+    let (task, first_try) = a_try(&mut vault, Some(&member.key), "the first work");
+    let (_, _second_try) = a_try(&mut vault, Some(&member.key), "the second work");
+    let area = open(&mut vault, Some(&member.key), repository, commit, task);
+    // The second try's run: the same key, the first try's id as its word.
+    assert!(matches!(call(&mut vault, Some(&member.key), verbs::SAVE, &HeldAreaRef { area, acting_as: first_try }, home()), CallAnswer::Done { .. }));
+}
+
+/// A holder names a commit of ANOTHER repository that they CAN read: `code` refuses a commit of another repository,
+/// so the open is `workspace.not_there` and writes no area (the view alone does not refuse it).
+#[test]
+fn sentence_4_an_open_that_names_a_commit_of_another_repository_the_holder_can_read_is_refused_and_writes_no_area() {
+    use pack_code_history::forms::{At, CommitRecordArgs, CommitRecorded, FileBytes, Kept, ReadArgs, ReadWhat, RegisterArgs, RepositoryNamed, TreeHanded};
+    let mut vault = vault();
+    let (repository, _) = repository(&mut vault);
+    let other: RepositoryNamed = owner(&mut vault, pack_code_history::verbs::REPO_REGISTER, &RegisterArgs { name: "another repository".into(), kept: Kept::InVault, came_from: String::new() });
+    let files = vec![FileBytes { path: "other.md".into(), mode: 0o100644, bytes: b"of the other repository\n".to_vec() }];
+    let theirs: CommitRecorded = owner(&mut vault, pack_code_history::verbs::COMMIT_RECORD, &CommitRecordArgs { repository: other.repository, parent: None, message: "other".into(), tree: TreeHanded::Files(files), evidence: Vec::new() });
+    let member = vault.let_in("a member", Some(home()));
+    // The member CAN read that commit in its own repository.
+    let read = call(&mut vault, Some(&member.key), pack_code_history::verbs::READ, &ReadArgs { repository: other.repository, at: At::Commit(theirs.commit), what: ReadWhat::Tree }, home());
+    assert!(matches!(read, CallAnswer::Done { .. }), "the member reads the other repository's commit: {read:?}");
+    let (task, _) = a_try(&mut vault, Some(&member.key), "the member's work");
+    let refused = call(&mut vault, Some(&member.key), verbs::OPEN, &OpenArgs { repository, commit: theirs.commit, task }, home());
+    assert_eq!(refused_word(&refused), words::NOT_THERE.to_string());
+    let none: Vec<AreaRow> = done_as(list(&mut vault, None, repository, home()));
+    assert!(none.is_empty(), "the refused open wrote no area: {none:?}");
+}
+
 /// A holder who may read the repository names a commit of a repository they may not read: the open is refused and
 /// writes no area.
 #[test]

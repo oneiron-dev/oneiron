@@ -14,7 +14,8 @@ pub struct LayRequest {
     pub area: Id,
     pub repository: Id,
     pub commit: Id,
-    /// The holder who opened the area: a filler reads the commit through THEIR view, never the pack's own.
+    /// The holder who opened the area. It names the holder only: no door reads the commit through their view yet, and
+    /// the fill runs as the pack's own act (NEED[G38]).
     pub holder: Id,
 }
 
