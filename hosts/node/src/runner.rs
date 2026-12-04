@@ -4,17 +4,17 @@
 //!
 //! What the [`Runner`] holds for the act, whatever the interpreter does: a fence that is not registered here is
 //! refused before anything runs ([`FENCE_NOT_PROVED`]: never a weaker fence in its place); the code run is the code
-//! the start pins; an import the start did not admit traps the guest; every import goes back, as
+//! the start pins; an import the start does not name traps the guest ([`IMPORT_NOT_NAMED`]); every import goes back, as
 //! [`RunnerStep::Import`], to the caller that started the guest, and only that caller resumes or drops it (another's
-//! instance answers as an unknown one, [`NO_SUCH_GUEST`]); a resume answers only the import the guest waits on, by
-//! its number ([`ImportStep`]); a step past its fuel or its time answers [`RunnerStep::OutOfBudget`] with the Setting
-//! the caller named. After `Done`, `Trapped` or `OutOfBudget` the instance is gone. Instances live in this program
+//! instance answers as one that waits on nothing, [`STEP_NOT_WAITING`]); a resume answers only the import the guest
+//! waits on, by its step ([`RunnerResume::answers`]); a step past its fuel or its time answers
+//! [`RunnerStep::OutOfBudget`] with the Setting the caller named. After `Done`, `Trapped` or `OutOfBudget` the instance is gone. Instances live in this program
 //! only: a runner made at a reopen holds none.
 //!
 //! The instance is the handle the act drew (the Gate's join draws it from the act's random bytes), so a re-run of the
 //! act draws the same one: a start on a handle of the same caller's waiting guest drops that guest first, and the
 //! re-run answers the new guest's imports again from what it journalled. A held import is no answer: the caller
-//! waits on it and resumes when it is decided, never with `Refused`.
+//! waits on it and resumes when it is decided, never with `Refused` (`ImportAnswer::from_inner_call`).
 //!
 //! What it can NOT do: judge an import, call a verb or reach a row (the caller answers the import inside its own act),
 //! stop an interpreter in the middle of a step (a step that returns past its time is not accepted; the interpreter
@@ -22,6 +22,7 @@
 
 use crate::child::FENCE_NOT_PROVED;
 use core_base::register::Name;
+use core_pack_api::runner::{IMPORT_NOT_NAMED, STEP_NOT_WAITING};
 use core_pack_api::{ContentHash, ImportAnswer, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,16 +30,8 @@ use std::time::{Duration, Instant};
 
 /// The code handed for a start is not the code its `guest` hash names: nothing ran.
 pub const GUEST_NOT_PINNED: Name = Name::new("host.guest_not_pinned");
-/// No guest of this caller waits under that instance: it ended, it never was, or another act started it.
-pub const NO_SUCH_GUEST: Name = Name::new("host.no_such_guest");
-/// The guest asked an import its start did not admit; the guest is ended.
-pub const IMPORT_NOT_ADMITTED: Name = Name::new("host.import_not_admitted");
-/// The resume answers another import than the one the guest waits on; the guest waits on as it was.
-pub const IMPORT_STEP_NOT_WAITING: Name = Name::new("host.import_step_not_waiting");
-
-/// The number of the import a guest waits on: its first import is 1, and each later one the next number.
-// TRIAL[cw-c-host-runner-1]: beside the forms until the mend of the runner's forms (run c-runner-forms-2) adds this number as `step` to `RunnerStep::Import` and `RunnerResume`; then the pairs below become those fields.
-pub type ImportStep = u32;
+/// A start names a handle under which another act's guest waits: refused, that guest untouched.
+pub const HANDLE_NOT_YOURS: Name = Name::new("host.runner_handle_not_yours");
 
 /// The act a guest belongs to, as the Gate binds it (its caller, pin, place and try): opaque to the runner, which
 /// only compares it. Only the act that started a guest resumes or drops it.
@@ -81,12 +74,16 @@ pub trait InProgramFence: Send + Sync {
     fn load(&self, code: &[u8], input: &[u8]) -> Result<Box<dyn InProgramGuest>, Name>;
 }
 
-/// A guest that waits on its import number `step`.
+/// A guest that waits on an import.
 struct Waiting {
     caller: Caller,
     imports: Vec<Name>,
     guest: Box<dyn InProgramGuest>,
-    step: ImportStep,
+    /// The import it waits on, as its last step gave it (the arguments, which the caller holds, are not kept); none
+    /// before its first step.
+    waits: Option<RunnerStep>,
+    /// The number of imports it asked since its start.
+    asked: u32,
 }
 
 /// The runner of this program: its interpreters by fence name, and the guests that wait on an import.
@@ -103,33 +100,35 @@ impl Runner {
 
     /// The first step of a guest under `instance`, the handle the act drew; `code` is the code the act read, and
     /// must be the code `start.guest` names. A guest of the same caller that waits under the handle is dropped
-    /// first (a re-run of the act); a handle another act's guest holds is refused ([`NO_SUCH_GUEST`]), that guest
-    /// untouched. With an import, the number it waits on.
-    pub fn start(&mut self, caller: Caller, instance: RunnerInstance, start: &RunnerStart, code: &[u8], budget: &RunnerBudget) -> (RunnerStep, ImportStep) {
+    /// first (a re-run of the act replays its guest); a handle another act's guest holds is refused
+    /// ([`HANDLE_NOT_YOURS`]), that guest untouched.
+    pub fn start(&mut self, caller: Caller, instance: RunnerInstance, start: &RunnerStart, code: &[u8], budget: &RunnerBudget) -> RunnerStep {
         if self.waiting.get(&instance).is_some_and(|w| w.caller != caller) {
-            return (RunnerStep::Trapped { word: NO_SUCH_GUEST }, 0);
+            return RunnerStep::Trapped { word: HANDLE_NOT_YOURS };
         }
         self.waiting.remove(&instance);
-        let Some(fence) = self.fences.get(&start.fence) else { return (RunnerStep::Trapped { word: FENCE_NOT_PROVED }, 0) };
+        let Some(fence) = self.fences.get(&start.fence) else { return RunnerStep::Trapped { word: FENCE_NOT_PROVED } };
         if ContentHash::of(code) != start.guest {
-            return (RunnerStep::Trapped { word: GUEST_NOT_PINNED }, 0);
+            return RunnerStep::Trapped { word: GUEST_NOT_PINNED };
         }
         match fence.load(code, &start.input) {
-            Ok(guest) => self.run(instance, Waiting { caller, imports: start.imports.clone(), guest, step: 0 }, None, budget),
-            Err(word) => (RunnerStep::Trapped { word }, 0),
+            Ok(guest) => self.run(instance, Waiting { caller, imports: start.imports.clone(), guest, waits: None, asked: 0 }, None, budget),
+            Err(word) => RunnerStep::Trapped { word },
         }
     }
 
-    /// The next step of the caller's guest, with the caller's answer to its import number `step`. An answer to
-    /// another import is refused ([`IMPORT_STEP_NOT_WAITING`]) and the guest waits on.
-    pub fn resume(&mut self, caller: Caller, resume: &RunnerResume, step: ImportStep, budget: &RunnerBudget) -> (RunnerStep, ImportStep) {
-        match self.waiting.get(&resume.instance) {
-            Some(w) if w.caller == caller && w.step != step => (RunnerStep::Trapped { word: IMPORT_STEP_NOT_WAITING }, 0),
-            Some(w) if w.caller == caller => match self.waiting.remove(&resume.instance) {
-                Some(waiting) => self.run(resume.instance, waiting, Some(resume.import_answer.clone()), budget),
-                None => (RunnerStep::Trapped { word: NO_SUCH_GUEST }, 0),
-            },
-            _ => (RunnerStep::Trapped { word: NO_SUCH_GUEST }, 0),
+    /// The next step of the caller's guest, with the caller's answer to the import it waits on. A resume of another
+    /// step, of an instance that is gone or never was, or of another act's guest is refused ([`STEP_NOT_WAITING`]),
+    /// and a guest that waits, waits on.
+    pub fn resume(&mut self, caller: Caller, resume: &RunnerResume, budget: &RunnerBudget) -> RunnerStep {
+        let answers = |w: &Waiting| w.caller == caller && w.waits.as_ref().is_some_and(|waits| resume.answers(waits));
+        match self.waiting.remove(&resume.instance) {
+            Some(waiting) if answers(&waiting) => self.run(resume.instance, waiting, Some(resume.import_answer.clone()), budget),
+            Some(waiting) => {
+                self.waiting.insert(resume.instance, waiting);
+                RunnerStep::Trapped { word: STEP_NOT_WAITING }
+            }
+            None => RunnerStep::Trapped { word: STEP_NOT_WAITING },
         }
     }
 
@@ -145,23 +144,24 @@ impl Runner {
         self.waiting.len()
     }
 
-    fn run(&mut self, instance: RunnerInstance, mut waiting: Waiting, answer: Option<ImportAnswer>, budget: &RunnerBudget) -> (RunnerStep, ImportStep) {
+    fn run(&mut self, instance: RunnerInstance, mut waiting: Waiting, answer: Option<ImportAnswer>, budget: &RunnerBudget) -> RunnerStep {
         let (started, mut fuel) = (Instant::now(), budget.fuel);
         let step = waiting.guest.step(answer, &mut fuel);
         let out_of_budget = RunnerStep::OutOfBudget { setting: budget.setting.clone() };
         if started.elapsed() > budget.step {
-            return (out_of_budget, 0);
+            return out_of_budget;
         }
         match step {
-            GuestStep::Done { output } => (RunnerStep::Done { output }, 0),
-            GuestStep::Trapped { word } => (RunnerStep::Trapped { word }, 0),
-            GuestStep::OutOfFuel => (out_of_budget, 0),
-            GuestStep::Import { import, .. } if !waiting.imports.contains(&import) => (RunnerStep::Trapped { word: IMPORT_NOT_ADMITTED }, 0),
+            GuestStep::Done { output } => RunnerStep::Done { output },
+            GuestStep::Trapped { word } => RunnerStep::Trapped { word },
+            GuestStep::OutOfFuel => out_of_budget,
+            GuestStep::Import { import, .. } if !waiting.imports.contains(&import) => RunnerStep::Trapped { word: IMPORT_NOT_NAMED },
             GuestStep::Import { import, args } => {
-                waiting.step += 1;
-                let step = waiting.step;
+                waiting.asked += 1;
+                let step = waiting.asked;
+                waiting.waits = Some(RunnerStep::Import { instance, step, import: import.clone(), args: Vec::new() });
                 self.waiting.insert(instance, waiting);
-                (RunnerStep::Import { instance, import, args }, step)
+                RunnerStep::Import { instance, step, import, args }
             }
         }
     }
