@@ -6,6 +6,7 @@
 //! policy are the host's (brief 3, PORT row: "replace").
 
 use crate::forms::{AppRequest, AppResponse, GuestRequest, Header};
+use core_pack_api::base::hex::nibble_any_case;
 
 /// The host the guest is told it is reached at (old: `HOST: artifact.invalid`).
 pub const GUEST_HOST: &str = "artifact.invalid";
@@ -88,7 +89,7 @@ fn decode_component(raw: &str) -> Option<String> {
     while pos < bytes.len() {
         if bytes[pos] == b'%' {
             let digits = bytes.get(pos + 1..pos + 3)?;
-            let (high, low) = (nibble(digits[0])?, nibble(digits[1])?);
+            let (high, low) = (nibble_any_case(digits[0])?, nibble_any_case(digits[1])?);
             decoded.push((high << 4) | low);
             pos += 3;
         } else {
@@ -97,8 +98,4 @@ fn decode_component(raw: &str) -> Option<String> {
         }
     }
     String::from_utf8(decoded).ok()
-}
-
-fn nibble(byte: u8) -> Option<u8> {
-    (byte as char).to_digit(16).map(|digit| digit as u8)
 }

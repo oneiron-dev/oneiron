@@ -9,8 +9,8 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_app_runtime::forms::{AppNamed, BackendState, Enable, Handler, StateSeen, StateSwap, StateSwapAsked, StateWritten};
-use pack_app_runtime::verbs;
+use pack_app_runtime::forms::{AppNamed, BackendRow, BackendState, Enable, Handler, StateSeen};
+use pack_app_runtime::{app_prefix, kinds, verbs};
 use proofs_host::{Build, Vault};
 
 const TEST: Purpose = Purpose::new("app.gate_tests");
@@ -56,21 +56,18 @@ pub fn enable(vault: &mut Vault, artifact: &RowKey, path: &str, code: &[u8]) -> 
     vault.owner(verbs::ENABLE, &Enable { artifact: artifact.clone(), handler: Some(handler) }, home())
 }
 
-/// The Owner's compare-and-set of one key.
-pub fn swap(vault: &mut Vault, artifact: &RowKey, key: &str, expected: u64, value: &[u8]) -> CallAnswer {
-    let swap = StateSwap { key: key.into(), expected, value: value.to_vec() };
-    vault.owner_answer(verbs::STATE_COMPARE_AND_SET, &StateSwapAsked { artifact: artifact.clone(), swap }, home())
-}
-
 /// The app's state as the Owner reads it.
 pub fn state(vault: &mut Vault, artifact: &RowKey) -> Vec<StateSeen> {
     vault.owner(verbs::STATE_READ, &AppNamed { artifact: artifact.clone() }, home())
 }
 
-/// What a done write answered.
-pub fn written(answer: CallAnswer) -> StateWritten {
-    let (output, _) = proofs_host::done(answer, &verbs::STATE_COMPARE_AND_SET);
-    pack_app_runtime::forms::read(&output).expect("a compare-and-set answers its form")
+/// The `app.backend` row of `artifact` as it is STORED in the closed vault (no verb writes or reads it on the way),
+/// then the vault opened again.
+pub fn stored_backend(vault: &mut Vault, artifact: &RowKey) -> Option<BackendRow> {
+    let key = RowKey::new(kinds::BACKEND, [app_prefix(artifact), b"/backend".to_vec()].concat());
+    let row = vault.stored_rows().into_iter().find(|(stored, _)| stored == &key).map(|(_, row)| row);
+    vault.reopen();
+    row.map(|row| row.read_in_form::<BackendRow>().expect("a stored app.backend row reads in its form"))
 }
 
 /// The word a call was refused with.

@@ -22,50 +22,65 @@ pub enum Next {
     Failed(String),
 }
 
-/// One app's state as the act sees it: every key read at the start, and the keys this act wrote.
+/// One app's state as the act sees it: each key read from the vault when the guest first names it (never the whole
+/// app at the start), and the keys this act wrote. Every key looked at is guarded at the commit by the version it
+/// was read at ([`AppState::looked`]), so a handler that reads A and writes B commits on no stale A.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppState {
-    rows: BTreeMap<String, StateRow>,
+    /// Each key looked at: its row as read (`None`: no row) or as this act wrote it.
+    rows: BTreeMap<String, Option<StateRow>>,
     written: BTreeSet<String>,
 }
 
+/// Reads one key's row of the app's state from the vault (`None`: no row shown).
+pub type Load<'a> = dyn FnMut(&str) -> Option<StateRow> + 'a;
+
 impl AppState {
-    /// The state with these rows, as read at the start of the act.
-    pub fn new(rows: BTreeMap<String, StateRow>) -> AppState {
-        AppState { rows, written: BTreeSet::new() }
+    /// The key's row, read once through `load` and kept for the rest of the act.
+    pub fn look(&mut self, key: &str, load: &mut Load<'_>) -> Option<&StateRow> {
+        if !self.rows.contains_key(key) {
+            self.rows.insert(key.to_owned(), load(key));
+        }
+        self.rows.get(key).and_then(Option::as_ref)
     }
     /// The key's revision: 0 when it has no row.
-    pub fn revision(&self, key: &str) -> u64 {
-        self.rows.get(key).map_or(0, |row| row.revision)
+    pub fn revision(&mut self, key: &str, load: &mut Load<'_>) -> u64 {
+        self.look(key, load).map_or(0, |row| row.revision)
     }
-    pub fn read(&self, key: &str) -> Option<StateSeen> {
-        self.rows.get(key).map(|row| StateSeen { key: key.to_owned(), revision: row.revision, value: row.value.clone() })
+    pub fn read(&mut self, key: &str, load: &mut Load<'_>) -> Option<StateSeen> {
+        self.look(key, load).map(|row| StateSeen { key: key.to_owned(), revision: row.revision, value: row.value.clone() })
     }
     /// Write the key whatever its revision; its new revision.
-    pub fn write(&mut self, key: &str, value: Vec<u8>) -> Option<u64> {
-        self.swap(&StateSwap { key: key.to_owned(), expected: self.revision(key), value })
+    pub fn write(&mut self, key: &str, value: Vec<u8>, load: &mut Load<'_>) -> Option<u64> {
+        let expected = self.revision(key, load);
+        self.swap(&StateSwap { key: key.to_owned(), expected, value }, load)
     }
     /// Compare-and-set: write only when the key's revision is `expected`; the new revision, or `None` (the swap
     /// lost: `app.state_changed`). A revision at its end writes nothing.
-    pub fn swap(&mut self, swap: &StateSwap) -> Option<u64> {
-        let current = self.revision(&swap.key);
+    pub fn swap(&mut self, swap: &StateSwap, load: &mut Load<'_>) -> Option<u64> {
+        let current = self.revision(&swap.key, load);
         let revision = (current == swap.expected).then(|| current.checked_add(1)).flatten()?;
-        self.rows.insert(swap.key.clone(), StateRow { revision, value: swap.value.clone() });
+        self.rows.insert(swap.key.clone(), Some(StateRow { revision, value: swap.value.clone() }));
         self.written.insert(swap.key.clone());
         Some(revision)
     }
+    /// Every key this act looked at (read or written), in key order: each is guarded at the commit.
+    pub fn looked(&self) -> impl Iterator<Item = &String> {
+        self.rows.keys()
+    }
     /// The keys this act wrote, with their rows, in key order.
     pub fn written(&self) -> impl Iterator<Item = (&String, &StateRow)> {
-        self.written.iter().filter_map(|key| self.rows.get(key).map(|row| (key, row)))
+        self.written.iter().filter_map(|key| self.rows.get(key).and_then(Option::as_ref).map(|row| (key, row)))
     }
 }
 
-/// The next move after `step`. `named` are the imports the start named; an import outside them is refused
+/// The next move after `step`. `load` reads a key of the app's state the first time the guest names it. `named`
+/// are the imports the start named; an import outside them is refused
 /// [`IMPORT_NOT_NAMED`]. `app.import.call_verb` is refused `app.no_app_grant`: the app holds no Grant of its own
 /// until G39, and no nested call is made for it.
 // J1: when the Gate's join of the runner port lands, only `call_verb` changes: it calls the verb under the app's
 // own Grant (G39) with `ImportAnswer::from_inner_call`, and a held inner act ends the exchange in a wait.
-pub fn next(step: RunnerStep, named: &[Name], state: &mut AppState) -> Next {
+pub fn next(step: RunnerStep, named: &[Name], state: &mut AppState, load: &mut Load<'_>) -> Next {
     match step {
         RunnerStep::Done { output } => match forms::read::<AppResponse>(&output) {
             Some(response) => Next::Answer(request::caller_response(response)),
@@ -74,7 +89,7 @@ pub fn next(step: RunnerStep, named: &[Name], state: &mut AppState) -> Next {
         RunnerStep::Trapped { word } => Next::Failed(format!("the handler stopped: {word}")),
         RunnerStep::OutOfBudget { setting } => Next::Failed(format!("the handler ran past a budget: {setting}")),
         RunnerStep::Import { ref import, ref args, .. } => {
-            let answer = if named.contains(import) { answer_import(import, args, state) } else { refused(IMPORT_NOT_NAMED) };
+            let answer = if named.contains(import) { answer_import(import, args, state, load) } else { refused(IMPORT_NOT_NAMED) };
             match step.resume_with(answer) {
                 Some(resume) => Next::Resume(resume),
                 None => Next::Failed("an import step that waits on nothing".to_owned()),
@@ -83,18 +98,18 @@ pub fn next(step: RunnerStep, named: &[Name], state: &mut AppState) -> Next {
     }
 }
 
-fn answer_import(import: &Name, args: &[u8], state: &mut AppState) -> ImportAnswer {
+fn answer_import(import: &Name, args: &[u8], state: &mut AppState, load: &mut Load<'_>) -> ImportAnswer {
     let answered = |output: Vec<u8>| ImportAnswer::Answered { output };
     if import == &imports::STATE_READ {
-        forms::read::<StateKeyed>(args).map_or_else(unreadable, |asked| answered(forms::encode(&state.read(&asked.key))))
+        forms::read::<StateKeyed>(args).map_or_else(unreadable, |asked| answered(forms::encode(&state.read(&asked.key, load))))
     } else if import == &imports::STATE_WRITE {
         match forms::read::<StateWrite>(args) {
-            Some(write) => state.write(&write.key, write.value).map_or_else(|| refused(words::STATE_CHANGED), |revision| answered(forms::encode(&StateWritten { revision }))),
+            Some(write) => state.write(&write.key, write.value, load).map_or_else(|| refused(words::STATE_CHANGED), |revision| answered(forms::encode(&StateWritten { revision }))),
             None => unreadable(),
         }
     } else if import == &imports::STATE_COMPARE_AND_SET {
         match forms::read::<StateSwap>(args) {
-            Some(swap) => state.swap(&swap).map_or_else(|| refused(words::STATE_CHANGED), |revision| answered(forms::encode(&StateWritten { revision }))),
+            Some(swap) => state.swap(&swap, load).map_or_else(|| refused(words::STATE_CHANGED), |revision| answered(forms::encode(&StateWritten { revision }))),
             None => unreadable(),
         }
     } else if import == &imports::CALL_VERB {

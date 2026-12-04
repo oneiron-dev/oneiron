@@ -3,11 +3,9 @@
 //! erase; every read is cut to the call's place.
 
 use crate::exchange::{self, AppState, Next};
-use crate::forms::{self, AppNamed, AppRequest, BackendRow, BackendState, Enable, StateCleared, StateRow, StateSwapAsked, StateWritten};
-use crate::{PACK, declaration, imports, keys, kinds, request, verbs, words};
-use crate::declaration::{RUNNER_DEFAULT, RUNNER_FENCE_DEFAULT};
+use crate::forms::{self, AppNamed, AppRequest, BackendRow, BackendState, Enable, StateCleared, StateRow, StateSeen};
+use crate::{PACK, declaration, imports, kinds, request, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::setting::Value;
 use core_pack_api::declaration::ContentHash;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, ByteRange, Draft, Expected, KindDecl, Row, RowKey, View};
@@ -50,11 +48,16 @@ impl AppBody {
 
     /// A row of the app, written from the artifact's row.
     fn put(&self, view: &dyn View, core: &dyn CoreCalls, cx: &ActContext, kind: &Name, draft: Draft, artifact: &RowKey) -> Result<Batch, Refusal> {
-        core.memory().put_table_row(view, self.kind(kind), &write_context(cx), draft, std::slice::from_ref(artifact))
+        core.memory().put_table_row(view, self.kind(kind), &write_context(cx, core), draft, std::slice::from_ref(artifact))
     }
 
+    /// Refused `app.backend_on` while the server side is on, with a handler or without: so its undo `app.disable`
+    /// turns off only what this enable turned on, and no handler is lost by a replace.
     fn enable(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: Enable) -> Result<Answer, Refusal> {
         let artifact_row = shown(cx, view, &args.artifact)?;
+        if backend(cx, view, &args.artifact).is_ok_and(|(_, row)| row.on) {
+            return Err(Refusal::new(words::BACKEND_ON, "the server side is on: app.disable it first"));
+        }
         let key = backend_key(&args.artifact);
         let (row, mut batch) = match args.handler {
             Some(handler) => {
@@ -83,35 +86,45 @@ impl AppBody {
         Ok(Answer { output: forms::encode(&state), batch, ..Answer::default() })
     }
 
-    /// One request: the handler's code staged in this act, started through the runner port with the request the
-    /// guest may see, each import answered here, the state it wrote put in this act's batch.
+    /// One request: the caller admitted as the pointer's tier lets, the handler's code staged in this act, started
+    /// through the runner port with the request the guest may see, each import answered here (a key of the state
+    /// read when the guest names it), the state it wrote put in this act's batch, every key it read or wrote guarded
+    /// by the version it was read at.
     fn handle(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AppRequest) -> Result<Answer, Refusal> {
         let artifact_row = shown(cx, view, &args.artifact)?;
+        admitted(cx, &artifact_row)?;
         let (key, backend) = backend(cx, view, &args.artifact)?;
         if !backend.on {
             return Err(no_backend());
         }
         let code = core.read_blob(view, &key, &backend.code, ByteRange { from: 0, len: backend.bytes })?;
         let guest = ContentHash(core.stage_blob(&code)?.0);
-        let fence = name_setting(cx, &keys::RUNNER_FENCE, RUNNER_FENCE_DEFAULT);
+        // NEED[G23-JOIN]: the runner port takes a fence from its caller; the contract names the in-program one only
+        // in its example, and which runner and fence serve the port is the core's and the host's.
+        let fence = Name::new("sandbox.fence.in_program");
         let start = RunnerStart::new(guest, forms::encode(&request::guest_request(&args)), fence, imports::ALL.to_vec());
-        let runner_pack = name_setting(cx, &keys::RUNNER, RUNNER_DEFAULT);
         // A runner's entry that is held is no refusal: the act waits on it, and its re-run replays the guest.
         let call = |operation: Name, bytes: Vec<u8>| -> Result<Result<Vec<u8>, HeldAct>, Refusal> {
-            match core.call_port(&PortCall::new(runner::PORT, operation).filled_by(runner_pack.clone()), &bytes, None) {
+            match core.call_port(&PortCall::new(runner::PORT, operation), &bytes, None) {
                 PortAnswer::Held(held) => Ok(Err(held)),
                 other => other.answered().map(Ok),
             }
         };
-        let (rows, versions) = state_rows(view, &args.artifact);
-        let mut state = AppState::new(rows);
+        let mut state = AppState::default();
+        // Each key the guest names: read once, cut to the call's place, its version kept for the commit's guard.
+        let mut versions: BTreeMap<String, Expected> = BTreeMap::new();
+        let mut load = |name: &str| -> Option<StateRow> {
+            let row = view.get(&state_key(&args.artifact, name)).filter(|row| row.place.is_inside(&cx.place));
+            versions.insert(name.to_owned(), row.as_ref().map_or(Expected::Absent, |row| Expected::Version(row.version())));
+            row.and_then(|row| row.read_in_form::<StateRow>().ok())
+        };
         // G23-JOIN: until the Gate's join of the runner port lands, this call is refused and the act ends here.
         let mut step = match call(runner::START, start.encode())? {
             Ok(bytes) => read_step(&bytes)?,
             Err(held) => return Ok(Answer::waiting_on(held)),
         };
         let response = loop {
-            match exchange::next(step, &start.imports, &mut state) {
+            match exchange::next(step, &start.imports, &mut state, &mut load) {
                 Next::Resume(resume) => {
                     let instance = resume.instance;
                     let answered = match call(runner::RESUME, resume.encode()) {
@@ -132,43 +145,24 @@ impl AppBody {
                 Next::Failed(detail) => return Err(Refusal::new(words::HANDLER_FAILED, detail)),
             }
         };
+        // J1: the commit guard of the guest's state, run for real once the Gate's join of the runner port lands.
         let mut batch = Batch::new();
         for (key, row) in state.written() {
-            let row_key = state_key(&args.artifact, key);
-            let expected = versions.get(key).map_or(Expected::Absent, |version| Expected::Version(*version));
-            let draft = Draft::in_form(row_key.clone(), kinds::STATE, artifact_row.place, row).map_err(unwritable)?;
-            batch = batch.and(self.put(view, core, cx, &kinds::STATE, draft, &args.artifact)?).expect(row_key, expected);
+            let draft = Draft::in_form(state_key(&args.artifact, key), kinds::STATE, artifact_row.place, row).map_err(unwritable)?;
+            batch = batch.and(self.put(view, core, cx, &kinds::STATE, draft, &args.artifact)?);
+        }
+        for key in state.looked() {
+            let expected = versions.get(key).cloned().unwrap_or(Expected::Absent);
+            batch = batch.expect(state_key(&args.artifact, key), expected);
         }
         Ok(Answer { output: forms::encode(&response), batch, ..Answer::default() })
     }
 
     fn state_read(&self, cx: &ActContext, view: &dyn View, args: AppNamed) -> Result<Answer, Refusal> {
         shown(cx, view, &args.artifact)?;
-        let (rows, _) = state_rows(view, &args.artifact);
-        let state = AppState::new(rows.clone());
-        let seen: Vec<_> = rows.keys().filter_map(|key| state.read(key)).collect();
+        let seen: Vec<StateSeen> =
+            state_rows(view, &args.artifact).into_iter().map(|(key, row)| StateSeen { key, revision: row.revision, value: row.value }).collect();
         Ok(Answer { output: forms::encode(&seen), ..Answer::default() })
-    }
-
-    /// The same compare-and-set as the guest's import ([`AppState::swap`]), on one key, guarded in the batch by
-    /// the version it read.
-    fn compare_and_set(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StateSwapAsked) -> Result<Answer, Refusal> {
-        let artifact_row = shown(cx, view, &args.artifact)?;
-        let key = state_key(&args.artifact, &args.swap.key);
-        let before = view.get(&key).filter(|row| row.place.is_inside(&cx.place));
-        let current = match &before {
-            Some(row) => Some(row.read_in_form::<StateRow>().map_err(unwritable)?),
-            None => None,
-        };
-        let mut state = AppState::new(current.map(|row| (args.swap.key.clone(), row)).into_iter().collect());
-        let revision = state.swap(&args.swap).ok_or_else(|| {
-            Refusal::new(words::STATE_CHANGED, format!("the key is at revision {}, not {}", state.revision(&args.swap.key), args.swap.expected))
-        })?;
-        let row = StateRow { revision, value: args.swap.value };
-        let draft = Draft::in_form(key.clone(), kinds::STATE, artifact_row.place, &row).map_err(unwritable)?;
-        let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let batch = self.put(view, core, cx, &kinds::STATE, draft, &args.artifact)?.expect(key, expected);
-        Ok(Answer { output: forms::encode(&StateWritten { revision }), batch, ..Answer::default() })
     }
 
     fn state_clear(&self, cx: &ActContext, view: &dyn View, args: AppNamed) -> Result<Answer, Refusal> {
@@ -198,6 +192,15 @@ fn shown(cx: &ActContext, view: &dyn View, artifact: &RowKey) -> Result<Row, Ref
         .ok_or_else(|| Refusal::new(words::NO_SUCH_ARTIFACT, "no artifact by that key is shown here"))
 }
 
+/// The caller is one the app answers. The rule is the pointer's tier of `artifacts`; while `artifacts` decides no tier
+/// (G16, G8) every app is PRIVATE and answers its artifact's writer alone (the proved person whose act wrote the
+/// artifact's row), as the old route answered only a reader authorized for the artifact. Anyone else gets
+/// `app.no_backend`, the same word as for an artifact with no server side: no word tells a stranger a private app
+/// is there (old: 404).
+fn admitted(cx: &ActContext, artifact_row: &Row) -> Result<(), Refusal> {
+    if cx.actor.id == artifact_row.stamp.who { Ok(()) } else { Err(no_backend()) }
+}
+
 /// The app's backend row; `app.no_backend` when there is none here.
 fn backend(cx: &ActContext, view: &dyn View, artifact: &RowKey) -> Result<(RowKey, BackendRow), Refusal> {
     let key = backend_key(artifact);
@@ -205,29 +208,21 @@ fn backend(cx: &ActContext, view: &dyn View, artifact: &RowKey) -> Result<(RowKe
     Ok((key, row.read_in_form::<BackendRow>().map_err(unwritable)?))
 }
 
-/// Every key of the app's state shown here, with the version of each row read.
-fn state_rows(view: &dyn View, artifact: &RowKey) -> (BTreeMap<String, StateRow>, BTreeMap<String, core_pack_api::base::fingerprint::Id>) {
+/// Every key of the app's state shown here (`app.state.read`).
+fn state_rows(view: &dyn View, artifact: &RowKey) -> BTreeMap<String, StateRow> {
     let prefix = state_prefix(artifact);
-    let (mut rows, mut versions) = (BTreeMap::new(), BTreeMap::new());
+    let mut rows = BTreeMap::new();
     for (key, row) in view.scan(&kinds::STATE, &prefix) {
         let (Some(name), Ok(state)) = (key.strip_prefix(prefix.as_slice()).and_then(|k| String::from_utf8(k.to_vec()).ok()), row.read_in_form::<StateRow>()) else {
             continue;
         };
-        versions.insert(name.clone(), row.version());
         rows.insert(name, state);
     }
-    (rows, versions)
+    rows
 }
 
 fn read_step(bytes: &[u8]) -> Result<RunnerStep, Refusal> {
     RunnerStep::read(bytes).ok_or_else(|| Refusal::new(words::HANDLER_FAILED, "the runner's answer does not read as a step"))
-}
-
-fn name_setting(cx: &ActContext, key: &Name, default: Name) -> Name {
-    match cx.settings.get(key) {
-        Some(Value::Name(name)) => name.clone(),
-        _ => default,
-    }
 }
 
 fn no_backend() -> Refusal {
@@ -238,8 +233,10 @@ fn unwritable(error: impl std::fmt::Debug) -> Refusal {
     Refusal::new(words::INPUT_UNREADABLE, format!("a row of the app does not read or write in its form: {error:?}"))
 }
 
-fn write_context(cx: &ActContext) -> WriteContext {
-    WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Agent }, at: cx.at }
+/// The writer is the Gate's, from the proved caller (a body hands in none of its own choosing); outside the vault's
+/// people only where the Memory was made for no act.
+fn write_context(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at }
 }
 
 fn no_such_entry(name: &Name) -> Refusal {
@@ -266,8 +263,6 @@ impl CompiledBody for AppBody {
             self.handle(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::STATE_READ {
             self.state_read(cx, view, self.args_of(name, cx, input)?)
-        } else if name == &verbs::STATE_COMPARE_AND_SET {
-            self.compare_and_set(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::STATE_CLEAR {
             self.state_clear(cx, view, self.args_of(name, cx, input)?)
         } else {

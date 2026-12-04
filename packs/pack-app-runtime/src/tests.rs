@@ -2,7 +2,7 @@
 //! property can produce) and the loop over the guest's imports.
 
 use crate::exchange::{AppState, Next, next};
-use crate::forms::{self, AppRequest, AppResponse, Header, StateSeen, StateSwap, StateWritten, VerbCalled};
+use crate::forms::{self, AppRequest, AppResponse, Header, StateRow, StateSeen, StateSwap, StateWritten, VerbCalled};
 use crate::request::{GUEST_HOST, application_query, caller_response, guest_request};
 use crate::{declaration, imports, words};
 use core_pack_api::base::register::Name;
@@ -11,12 +11,17 @@ use core_pack_api::runner::{IMPORT_NOT_NAMED, ImportAnswer, RunnerInstance, Runn
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
+/// The runner and its fence are the core's and the host's: no Setting of this pack names a pack to run code.
 #[test]
-fn the_declaration_pin_is_stable_and_every_error_word_is_under_the_packs_name() {
+fn every_error_word_is_under_the_packs_name_and_no_setting_of_the_pack_names_a_runner() {
     let d = declaration();
-    assert_eq!(d.pin(), declaration().pin());
     assert!(d.words.error_words.iter().all(|word| word.is_under(&crate::PACK)));
-    assert!(d.keys.iter().all(|key| key.set_by == core_pack_api::decls::setting::SetBy::Risky), "both runner keys guard what a guest reaches");
+    assert!(d.keys.is_empty(), "{:?}", d.keys.iter().map(|key| &key.name).collect::<Vec<_>>());
+}
+
+/// No state in the vault: every key reads as absent.
+fn none(_: &str) -> Option<StateRow> {
+    None
 }
 
 const PRIVATE: [&str; 9] =
@@ -98,15 +103,51 @@ proptest! {
         for (key, expected, value) in swaps {
             let key = format!("k{key}");
             let current = model.get(&key).map_or(0, |(revision, _)| *revision);
-            let got = state.swap(&StateSwap { key: key.clone(), expected, value: vec![value] });
+            let got = state.swap(&StateSwap { key: key.clone(), expected, value: vec![value] }, &mut none);
             if expected == current {
                 prop_assert_eq!(got, Some(current + 1));
                 model.insert(key.clone(), (current + 1, vec![value]));
             } else {
                 prop_assert_eq!(got, None);
             }
-            prop_assert_eq!(state.read(&key).map(|seen| (seen.revision, seen.value)), model.get(&key).cloned());
+            prop_assert_eq!(state.read(&key, &mut none).map(|seen| (seen.revision, seen.value)), model.get(&key).cloned());
         }
+    }
+
+    /// Two compare-and-sets of the guest from one expected value, on a key the vault holds at any revision: the
+    /// first lands, the second ends in `app.state_changed`.
+    #[test]
+    fn two_swaps_from_one_expected_value_one_lands_and_the_other_ends_in_state_changed(stored in 0..u64::MAX, a in any::<u8>(), b in any::<u8>()) {
+        let mut load = |_: &str| (stored > 0).then(|| StateRow { revision: stored, value: b"stored".to_vec() });
+        let mut state = AppState::default();
+        let swap = |value: u8| forms::encode(&StateSwap { key: "k".into(), expected: stored, value: vec![value] });
+        let first = answer_of(next(import(1, imports::STATE_COMPARE_AND_SET, swap(a)), &imports::ALL, &mut state, &mut load));
+        prop_assert_eq!(first, ImportAnswer::Answered { output: forms::encode(&StateWritten { revision: stored + 1 }) });
+        let second = answer_of(next(import(2, imports::STATE_COMPARE_AND_SET, swap(b)), &imports::ALL, &mut state, &mut load));
+        prop_assert_eq!(second, ImportAnswer::Refused { word: words::STATE_CHANGED });
+        prop_assert_eq!(state.written().map(|(_, row)| row.value.clone()).collect::<Vec<_>>(), vec![vec![a]]);
+    }
+
+    /// The commit guards every key the guest read as well as every key it wrote, and each key is read from the
+    /// vault once, when the guest first names it: a handler that reads A and writes B commits on no stale A.
+    #[test]
+    fn every_key_the_guest_read_or_wrote_is_guarded_and_read_once(steps in prop::collection::vec((0..4usize, any::<bool>()), 0..16)) {
+        let mut asked: Vec<String> = Vec::new();
+        let mut load = |key: &str| { asked.push(key.to_owned()); None };
+        let mut state = AppState::default();
+        let mut named = std::collections::BTreeSet::new();
+        for (n, (key, writes)) in steps.into_iter().enumerate() {
+            let key = format!("k{key}");
+            named.insert(key.clone());
+            let (import_name, args) = if writes {
+                (imports::STATE_WRITE, forms::encode(&forms::StateWrite { key, value: b"v".to_vec() }))
+            } else {
+                (imports::STATE_READ, forms::encode(&forms::StateKeyed { key }))
+            };
+            answer_of(next(import(n as u32, import_name, args), &imports::ALL, &mut state, &mut load));
+        }
+        prop_assert_eq!(state.looked().cloned().collect::<std::collections::BTreeSet<_>>(), named.clone());
+        prop_assert_eq!(asked.len(), named.len(), "each key read from the vault once");
     }
 }
 
@@ -132,11 +173,11 @@ fn answer_of(next: Next) -> ImportAnswer {
 fn the_guests_state_imports_read_write_and_compare_and_set_its_own_state() {
     let named = imports::ALL.to_vec();
     let mut state = AppState::default();
-    let wrote = answer_of(next(import(1, imports::STATE_WRITE, forms::encode(&forms::StateWrite { key: "k".into(), value: b"v".to_vec() })), &named, &mut state));
+    let wrote = answer_of(next(import(1, imports::STATE_WRITE, forms::encode(&forms::StateWrite { key: "k".into(), value: b"v".to_vec() })), &named, &mut state, &mut none));
     assert_eq!(wrote, ImportAnswer::Answered { output: forms::encode(&StateWritten { revision: 1 }) });
-    let lost = answer_of(next(import(2, imports::STATE_COMPARE_AND_SET, forms::encode(&StateSwap { key: "k".into(), expected: 0, value: b"w".to_vec() })), &named, &mut state));
+    let lost = answer_of(next(import(2, imports::STATE_COMPARE_AND_SET, forms::encode(&StateSwap { key: "k".into(), expected: 0, value: b"w".to_vec() })), &named, &mut state, &mut none));
     assert_eq!(lost, ImportAnswer::Refused { word: words::STATE_CHANGED });
-    let read = answer_of(next(import(3, imports::STATE_READ, forms::encode(&forms::StateKeyed { key: "k".into() })), &named, &mut state));
+    let read = answer_of(next(import(3, imports::STATE_READ, forms::encode(&forms::StateKeyed { key: "k".into() })), &named, &mut state, &mut none));
     let seen = Some(StateSeen { key: "k".into(), revision: 1, value: b"v".to_vec() });
     assert_eq!(read, ImportAnswer::Answered { output: forms::encode(&seen) });
     assert_eq!(state.written().count(), 1);
@@ -148,7 +189,7 @@ fn the_guests_state_imports_read_write_and_compare_and_set_its_own_state() {
 fn a_verb_the_guest_asks_for_is_refused_while_the_app_holds_no_grant() {
     let mut state = AppState::default();
     let args = forms::encode(&VerbCalled { verb: Name::new("memory.delete"), args: Vec::new() });
-    let answer = answer_of(next(import(1, imports::CALL_VERB, args), &imports::ALL, &mut state));
+    let answer = answer_of(next(import(1, imports::CALL_VERB, args), &imports::ALL, &mut state, &mut none));
     assert_eq!(answer, ImportAnswer::Refused { word: words::NO_APP_GRANT });
 }
 
@@ -156,9 +197,9 @@ fn a_verb_the_guest_asks_for_is_refused_while_the_app_holds_no_grant() {
 fn an_import_the_start_did_not_name_is_refused_and_unreadable_args_are_refused() {
     let mut state = AppState::default();
     let named = vec![imports::STATE_READ];
-    assert_eq!(answer_of(next(import(1, imports::STATE_WRITE, Vec::new()), &named, &mut state)), ImportAnswer::Refused { word: IMPORT_NOT_NAMED });
-    assert_eq!(answer_of(next(import(2, Name::new("net.fetch"), Vec::new()), &imports::ALL, &mut state)), ImportAnswer::Refused { word: IMPORT_NOT_NAMED });
-    assert_eq!(answer_of(next(import(3, imports::STATE_READ, vec![0xff]), &named, &mut state)), ImportAnswer::Refused { word: words::INPUT_UNREADABLE });
+    assert_eq!(answer_of(next(import(1, imports::STATE_WRITE, Vec::new()), &named, &mut state, &mut none)), ImportAnswer::Refused { word: IMPORT_NOT_NAMED });
+    assert_eq!(answer_of(next(import(2, Name::new("net.fetch"), Vec::new()), &imports::ALL, &mut state, &mut none)), ImportAnswer::Refused { word: IMPORT_NOT_NAMED });
+    assert_eq!(answer_of(next(import(3, imports::STATE_READ, vec![0xff]), &named, &mut state, &mut none)), ImportAnswer::Refused { word: words::INPUT_UNREADABLE });
     assert_eq!(state, AppState::default(), "nothing was written");
 }
 
@@ -166,9 +207,9 @@ fn an_import_the_start_did_not_name_is_refused_and_unreadable_args_are_refused()
 fn a_guest_that_ends_answers_its_response_and_one_that_traps_fails() {
     let mut state = AppState::default();
     let response = AppResponse { status: 201, headers: vec![Header { name: "Set-Cookie".into(), value: b"a=b".to_vec() }], body: b"made".to_vec() };
-    let done = next(RunnerStep::Done { output: forms::encode(&response) }, &imports::ALL, &mut state);
+    let done = next(RunnerStep::Done { output: forms::encode(&response) }, &imports::ALL, &mut state, &mut none);
     assert_eq!(done, Next::Answer(AppResponse { headers: Vec::new(), ..response }));
-    assert!(matches!(next(RunnerStep::Done { output: vec![1, 2, 3] }, &imports::ALL, &mut state), Next::Failed(_)));
-    assert!(matches!(next(RunnerStep::Trapped { word: Name::new("sandbox.trap") }, &imports::ALL, &mut state), Next::Failed(_)));
-    assert!(matches!(next(RunnerStep::OutOfBudget { setting: Name::new("sandbox.fuel") }, &imports::ALL, &mut state), Next::Failed(_)));
+    assert!(matches!(next(RunnerStep::Done { output: vec![1, 2, 3] }, &imports::ALL, &mut state, &mut none), Next::Failed(_)));
+    assert!(matches!(next(RunnerStep::Trapped { word: Name::new("sandbox.trap") }, &imports::ALL, &mut state, &mut none), Next::Failed(_)));
+    assert!(matches!(next(RunnerStep::OutOfBudget { setting: Name::new("sandbox.fuel") }, &imports::ALL, &mut state, &mut none), Next::Failed(_)));
 }

@@ -15,8 +15,6 @@ pub mod names {
     pub const REQUEST: Name = Name::new("app.form.request");
     pub const RESPONSE: Name = Name::new("app.form.response");
     pub const STATES: Name = Name::new("app.form.states");
-    pub const STATE_SWAP_ASKED: Name = Name::new("app.form.state_swap_asked");
-    pub const STATE_WRITTEN: Name = Name::new("app.form.state_written");
     pub const STATE_CLEARED: Name = Name::new("app.form.state_cleared");
 }
 
@@ -110,14 +108,7 @@ pub struct StateRow {
     pub value: Vec<u8>,
 }
 
-/// `app.state.compare_and_set`: the app, and the swap.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StateSwapAsked {
-    pub artifact: RowKey,
-    pub swap: StateSwap,
-}
-
-/// A compare-and-set of one key: written only when the key's revision is `expected` (0: the key has no row).
+/// The compare-and-set import's args: one key, written only when the key's revision is `expected` (0: the key has no row).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateSwap {
     pub key: String,

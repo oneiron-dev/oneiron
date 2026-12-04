@@ -22,9 +22,10 @@ use core_pack_api::base::register::Name;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("app");
 
-/// The file in an app's pinned tree that names its handler (old `BACKEND_MANIFEST_PATH`).
+/// The file in an app's pinned tree that names its handler (old `BACKEND_MANIFEST_PATH`). Read by `app.enable`
+/// once `artifacts` serves a pinned tree (lead's line APP-3).
 // NAMES[artifacts]: a pinned tree is not read today (`Pinned::Tree` answers `artifacts.form_refused`), so
-// `app.enable` is handed the handler's path and code; the name of the manifest stays the old one.
+// `app.enable` is handed the handler's path and code; nothing reads this name until then.
 pub const MANIFEST_PATH: &str = "oneiron.backend.json";
 
 /// Its two kinds of row, each in a table of its own. Both are read by the readers of the artifact they were written
@@ -42,15 +43,15 @@ pub mod kinds {
 pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Turn on the server side of one artifact (with a handler: set it; without: turn the one there back on).
+    /// Refused `app.backend_on` while it is on: the caller disables first, so `app.disable` undoes it whole.
     pub const ENABLE: Name = Name::new("app.enable");
-    /// Turn it off; the handler and the state stay.
+    /// Turn it off; the handler row and the state stay.
     pub const DISABLE: Name = Name::new("app.disable");
-    /// One request to the app, answered by its handler run as a guest.
+    /// One request to the app, answered by its handler run as a guest. Answered only as the pointer's tier lets;
+    /// while `artifacts` decides no tier (G16, G8) the app is private: its artifact's writer alone is answered.
     pub const HANDLE: Name = Name::new("app.handle");
     /// The app's state, every key.
     pub const STATE_READ: Name = Name::new("app.state.read");
-    /// Write one key if its revision is the one expected (the same rule as the guest's import).
-    pub const STATE_COMPARE_AND_SET: Name = Name::new("app.state.compare_and_set");
     /// Delete every key of the app's state.
     pub const STATE_CLEAR: Name = Name::new("app.state.clear");
 }
@@ -78,21 +79,14 @@ pub mod imports {
     pub const ALL: [Name; 4] = [STATE_READ, STATE_WRITE, STATE_COMPARE_AND_SET, CALL_VERB];
 }
 
-/// Its Setting keys.
-pub mod keys {
-    use core_pack_api::base::register::Name;
-    /// RISKY. The pack that fills the core's runner port for an app's handler (default `sandbox`): the core keeps
-    /// no default filler, the caller names it from a Setting of its own.
-    pub const RUNNER: Name = Name::new("app.runner");
-    /// RISKY. The fence an app's handler is asked to run behind, a name of the runner pack's.
-    pub const RUNNER_FENCE: Name = Name::new("app.runner.fence");
-}
-
 /// The words of its refusals.
 pub mod words {
     use core_pack_api::base::register::Name;
-    /// The artifact has no server side, or it is off.
+    /// The artifact has no server side, it is off, or the caller is not one the app answers (no word tells a
+    /// stranger a private app is there).
     pub const NO_BACKEND: Name = Name::new("app.no_backend");
+    /// `app.enable` while the server side is on: disable it first.
+    pub const BACKEND_ON: Name = Name::new("app.backend_on");
     /// The handler trapped, ran out of budget, or answered no response.
     pub const HANDLER_FAILED: Name = Name::new("app.handler_failed");
     /// A compare-and-set that lost: the key's revision is not the one expected.
@@ -106,7 +100,7 @@ pub mod words {
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("app.no_such_entry");
     pub const ERROR_ALL: &[Name] =
-        &[NO_BACKEND, HANDLER_FAILED, STATE_CHANGED, NO_APP_GRANT, NO_SUCH_ARTIFACT, INPUT_UNREADABLE, NO_SUCH_ENTRY];
+        &[NO_BACKEND, BACKEND_ON, HANDLER_FAILED, STATE_CHANGED, NO_APP_GRANT, NO_SUCH_ARTIFACT, INPUT_UNREADABLE, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].
