@@ -33,6 +33,19 @@ pub fn vault() -> Vault {
     vault
 }
 
+/// The same vault with the context board installed beside the pack: the offerer of the port `board.section`.
+pub fn vault_with_the_board() -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(pack_context_board::declaration(), pack_context_board::body()));
+    vault.install(&declaration());
+    vault.install(&pack_context_board::declaration());
+    vault
+}
+
+/// A call of a person on the device that is done: its output, read as its form.
+pub fn done_as<T: serde::Serialize, O: serde::de::DeserializeOwned>(vault: &mut Vault, who: &proofs_host::LetIn, verb: Name, args: &T, place: Place) -> O {
+    vault.done_by(Some(who.key), verb, args, place)
+}
+
 /// The arguments of a plain note of `kind`.
 pub fn a_note(kind: &str, title: &str, text: &str) -> CreateArgs {
     CreateArgs { kind: kind.into(), title: title.into(), text: text.into(), tags: Vec::new(), about: Vec::new(), overrides: Overrides::default(), source: Source::UserStated, written_from: Vec::new(), origin: None }

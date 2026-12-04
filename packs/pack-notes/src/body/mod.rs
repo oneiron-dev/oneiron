@@ -4,10 +4,11 @@
 //! keeps a writer-only note (a diary, a pad, a reflection) from every reader but its writer.
 
 mod fills;
+mod hooks;
 mod jobs;
 mod kinds;
 mod note;
-mod pad;
+pub(crate) mod pad;
 mod reads;
 mod writes;
 
@@ -136,8 +137,11 @@ impl CompiledBody for NotesBody {
         }
     }
 
-    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Err(no_such_entry(hook))
+    fn hook(&self, hook: &Name, _cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        if hook != &crate::HOOK_SEALED_HEAD {
+            return Err(no_such_entry(hook));
+        }
+        Ok(vec![hooks::sealed_head(view, point)])
     }
 }
 

@@ -2,6 +2,7 @@
 //! ids, counts and states, never words: the Gate keeps a write's answer.
 // PORTED FROM crates/oneiron/src/note/verbs.rs, birth.rs and saved.rs (the cases; the transaction is the batch).
 
+use super::jobs::AgedRow;
 use super::note::{Note, fields_of, hangs_on, note_key};
 use super::{Act, by_rule, no_such_note, wrote};
 use crate::forms::{CiteArgs, Cited, ClaimNamed, CreateArgs, Created, NoteNamed, NoteState, ReviewArgs, Status, UnciteArgs, Verdict};
@@ -138,7 +139,11 @@ pub fn restore(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     if act.writer_only(&note) && note.row.stamp.who != act.cx.actor.id {
         return Err(no_such_note());
     }
-    let batch = act.memory().restore(act.view, &act.write_context(), &key)?;
+    let mut batch = act.memory().restore(act.view, &act.write_context(), &key)?;
+    // A note the job archived: its time counts from this restore, so the next run does not archive it at once.
+    if let Some(aged) = act.view.get(&hangs_on(kinds::AGED, note.id, "/aged")).and_then(|row| row.read_in_form::<AgedRow>().ok()) {
+        batch = batch.put(act.aged_draft(&note, &AgedRow { restored_at: Some(act.cx.at), proposed_at: None, proposed_days: None, ..aged })?);
+    }
     wrote(&NoteState { note: note.id, status: act.status(note.id) }, batch)
 }
 

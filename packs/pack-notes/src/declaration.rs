@@ -2,7 +2,7 @@
 
 use crate::forms::names as form;
 use crate::note_write_floor::AUTO_NOTE_MIN_CHARS_DEFAULT;
-use crate::{EFFECT_ROWS, PACK, jobs, keys, kinds, leans_on, verbs, words};
+use crate::{EFFECT_ROWS, HOOK_SEALED_HEAD, PACK, jobs, keys, kinds, leans_on, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{powers, roles};
@@ -10,7 +10,8 @@ use core_pack_api::decls::schedule::{DAY_MS, JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Sync, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version};
+use core_pack_api::declaration::run_before;
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 2, 0);
@@ -34,13 +35,17 @@ pub fn declaration() -> Declaration {
         JobDecl::new(jobs::AGE, When::Setting(keys::AGE_EVERY)).on_the_home_machine().may_be_taken_again(),
         JobDecl::new(jobs::TOMBSTONE_REVIEW, When::Setting(keys::TOMBSTONE_REVIEW_EVERY)).on_the_home_machine().may_be_taken_again(),
     ];
+    // The head of a sealed note does not move: the hook runs before the two verbs of `document-editing` that move it.
+    // (The second hook of the design, on an edit across a cited span, is not declared: see `brief_citation`.)
+    let moves_the_head = VerbSelector { verbs: vec![VerbPattern::Exact(leans_on::DOCUMENTS_EDIT), VerbPattern::Exact(leans_on::DOCUMENTS_WRITE_WHOLE)], keys: Vec::new() };
+    d.hooks = vec![HookDecl { name: HOOK_SEALED_HEAD, at: HookAt::Before(moves_the_head), actors: Vec::new(), priority: 0, outcomes: vec![OutcomeKind::Continue, OutcomeKind::Skip] }];
     d.ports_filled = vec![leans_on::BOARD_SECTION, leans_on::ARTIFACTS_KIND];
     d.words.error_words = words::ALL.to_vec();
     d.words.role_presets = role_presets();
     // The Grant the pack asks for itself: its two jobs, the entries only the core calls, and the core's read power
     // (an entry's view is narrowed by the pack's own Grant; without it a job and a filler are shown no row of Memory's).
     d.grant_asked = GrantAsked {
-        powers: [jobs::AGE, jobs::TOMBSTONE_REVIEW, verbs::BOARD_SECTION, verbs::ARTIFACT_VERSIONS, verbs::ARTIFACT_UNITS, verbs::ARTIFACT_CARRY, verbs::ARTIFACT_FILE, verbs::ARTIFACT_PIN, powers::READ].into_iter().collect(),
+        powers: [jobs::AGE, jobs::TOMBSTONE_REVIEW, verbs::BOARD_SECTION, verbs::ARTIFACT_VERSIONS, verbs::ARTIFACT_UNITS, verbs::ARTIFACT_CARRY, verbs::ARTIFACT_FILE, verbs::ARTIFACT_PIN, powers::READ, run_before(&leans_on::DOCUMENTS_EDIT), run_before(&leans_on::DOCUMENTS_WRITE_WHOLE)].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -128,7 +133,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         // Days; unset: the kind's own time, and a kind with none is not archived by time.
         by_kind(KeyDecl::new(keys::KIND_ARCHIVE_AFTER, Value::Absent, Value::Int(1), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int)),
         KeyDecl::new(keys::AUTO_MIN_CHARS, Value::Int(AUTO_NOTE_MIN_CHARS_DEFAULT as i64), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Project]),
-        KeyDecl::new(keys::DIARY_READ_REVIEW, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).at(&[PlaceKind::Vault, PlaceKind::Person]),
         cadence(keys::AGE_EVERY, jobs::AGE, 7),
         // The old review ran once a calendar month; a cadence is a period here: 30 days.
         cadence(keys::TOMBSTONE_REVIEW_EVERY, jobs::TOMBSTONE_REVIEW, 30),

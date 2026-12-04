@@ -7,7 +7,7 @@
 //! are pure modules (values in, values out; `PORTED.md` names each old file); the body under `body/` reads rows
 //! through the view it is handed, calls those rules and answers a batch.
 // CHOICE[NOTE-1] the scratchpad is a note of this pack and a section of the board, no second store.
-// CHOICE[NOTE-2] a share to a named reader is the core's Grant; no table of shares.
+// CHOICE[NOTE-2] a share to a named reader is the core's Grant; no table of shares. (Not built: a Grant reaches a place, not one note.)
 // CHOICE[NOTE-3] the classing of notes is the Dreamer's job: this pack calls no model.
 // CHOICE[NOTE-4] a note is edited with `documents.edit`; this pack adds no `notes.edit`.
 
@@ -29,6 +29,11 @@ pub mod pad_lines;
 mod tests;
 
 pub use body::NotesBody;
+
+/// The forms of the port `board.section` as this pack spells them: a test compares them with the offerer's.
+pub mod board_section_forms {
+    pub use crate::body::pad::{Cell, CellValue, Count, Part, SectionAnswer, SectionLayoutState, SectionRequest, TypedRow};
+}
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
@@ -73,8 +78,6 @@ pub mod verbs {
     pub const CITE: Name = Name::new("notes.cite");
     pub const UNCITE: Name = Name::new("notes.uncite");
     pub const BRIEF_VIEW: Name = Name::new("notes.brief.view");
-    pub const SHARE: Name = Name::new("notes.share");
-    pub const UNSHARE: Name = Name::new("notes.unshare");
     pub const DIARY_READ: Name = Name::new("notes.diary.read");
     pub const DIARY_READS: Name = Name::new("notes.diary.reads");
     pub const REVIEW_NEXT: Name = Name::new("notes.review.next");
@@ -88,8 +91,6 @@ pub mod verbs {
     pub const KIND_LIST: Name = Name::new("notes.kind.list");
     pub const LIST: Name = Name::new("notes.list");
     pub const FIND: Name = Name::new("notes.find");
-    /// The entry that hears Secret's ruling on a found value; only the core calls it.
-    pub const UNMASK: Name = Name::new("notes.unmask");
     /// The entry that fills `board.section.fill` of the port `board.section`; only the core calls it.
     pub const BOARD_SECTION: Name = Name::new("notes.board.section");
     /// The entries that fill the five operations of the port `artifacts.kind`; only the core calls them.
@@ -120,8 +121,6 @@ pub mod keys {
     pub const KIND_ARCHIVE_AFTER: Name = Name::new("notes.kind.archive_after");
     /// The shortest text of an agent's own note at its birth, in characters.
     pub const AUTO_MIN_CHARS: Name = Name::new("notes.auto.min_chars");
-    /// On: the author is asked before a read of their diary.
-    pub const DIARY_READ_REVIEW: Name = Name::new("notes.diary.read_review");
     /// The cadence of `notes.age`.
     pub const AGE_EVERY: Name = Name::new("notes.age.every");
     /// The cadence of `notes.tombstone.review`.
@@ -153,7 +152,13 @@ pub mod leans_on {
     pub const ARTIFACTS_CARRY: Name = Name::new("artifacts.kind.carry");
     pub const ARTIFACTS_FILE: Name = Name::new("artifacts.kind.file");
     pub const ARTIFACTS_PIN: Name = Name::new("artifacts.kind.pin");
+    /// The two verbs of `document-editing` that move a document's head: the hook `notes.sealed_head` runs before them.
+    pub const DOCUMENTS_EDIT: Name = Name::new("documents.edit");
+    pub const DOCUMENTS_WRITE_WHOLE: Name = Name::new("documents.write_whole");
 }
+
+/// The hook before `documents.edit` and `documents.write_whole`: the head of a sealed note does not move.
+pub const HOOK_SEALED_HEAD: Name = Name::new("notes.sealed_head");
 
 /// The one effect its writes reach: rows of notes change. Unguarded.
 pub const EFFECT_ROWS: Name = Name::new("notes.rows");
@@ -177,9 +182,7 @@ pub mod words {
     pub const REFUSED_BY_RULE: Name = Name::new("notes.refused_by_rule");
     /// The arguments do not read as the verb's input form.
     pub const UNREADABLE: Name = Name::new("notes.unreadable");
-    /// The author reviews each read of their private notes (`notes.diary.read_review` is on).
-    pub const AUTHOR_REVIEWS: Name = Name::new("notes.author_reviews");
     /// The pack has no verb, job or hook of that name.
     pub const NO_SUCH_ENTRY: Name = Name::new("notes.no_such_entry");
-    pub const ALL: [Name; 10] = [KIND_UNKNOWN, TOO_SHORT, SEALED, REASON_MISSING, TOO_LONG, NO_SUCH_NOTE, REFUSED_BY_RULE, UNREADABLE, AUTHOR_REVIEWS, NO_SUCH_ENTRY];
+    pub const ALL: [Name; 9] = [KIND_UNKNOWN, TOO_SHORT, SEALED, REASON_MISSING, TOO_LONG, NO_SUCH_NOTE, REFUSED_BY_RULE, UNREADABLE, NO_SUCH_ENTRY];
 }

@@ -5,14 +5,15 @@
 
 use super::note::{Note, hangs_on, note_key};
 use super::{Act, by_rule, wrote};
-use crate::note_aging::{ArchivedNote, DAY_SECS, note_past_its_time, tombstone_proposal_days};
+use crate::forms::DiaryReadArgs;
+use crate::note_aging::{ArchivedNote, note_past_its_time, tombstone_proposal_days};
 use crate::{PACK, keys, kinds};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{Filter, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::{Batch, Draft};
-use core_pack_api::Answer;
+use core_pack_api::{Answer, ReadLogged};
 use serde::{Deserialize, Serialize};
 
 /// What stands beside a note that `notes.age` archived: when, and when its deletion was proposed to the Owner for
@@ -20,6 +21,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgedRow {
     pub archived_at: Moment,
+    /// When a person took the note back: its time counts from then, and it is archived no more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_at: Option<Moment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposed_at: Option<Moment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,7 +42,7 @@ impl Act<'_> {
         Filter { kinds: vec![kinds::NOTE], inside, written: Window::ALWAYS }
     }
 
-    fn aged_draft(&self, note: &Note, row: &AgedRow) -> Result<Draft, Refusal> {
+    pub fn aged_draft(&self, note: &Note, row: &AgedRow) -> Result<Draft, Refusal> {
         Draft::in_form(hangs_on(kinds::AGED, note.id, "/aged"), kinds::AGED, note.row.place, row).map_err(|_| by_rule("the row does not encode"))
     }
 }
@@ -56,10 +60,13 @@ pub fn age(act: &Act) -> Result<Answer, Refusal> {
         if !own && act.note(note.id).is_err() {
             continue;
         }
-        if !note_past_its_time(&act.defaults_of(&note), secs(note.row.stamp.when), secs(act.cx.at)) {
+        // A note a person took back out of the archive counts its time from then.
+        let restored = act.view.get(&hangs_on(kinds::AGED, note.id, "/aged")).and_then(|row| row.read_in_form::<AgedRow>().ok()).and_then(|aged| aged.restored_at);
+        let born = note.row.stamp.when.max(restored.unwrap_or(Moment(0)));
+        if !note_past_its_time(&act.defaults_of(&note), secs(born), secs(act.cx.at)) {
             continue;
         }
-        batch = batch.and(act.memory().archive(act.view, &act.write_context(), &note_key(note.id))?).put(act.aged_draft(&note, &AgedRow { archived_at: act.cx.at, proposed_at: None, proposed_days: None })?);
+        batch = batch.and(act.memory().archive(act.view, &act.write_context(), &note_key(note.id))?).put(act.aged_draft(&note, &AgedRow { archived_at: act.cx.at, restored_at: None, proposed_at: None, proposed_days: None })?);
         archived += 1;
     }
     wrote(&archived, batch)
@@ -73,6 +80,11 @@ pub fn tombstone_review(act: &Act) -> Result<Answer, Refusal> {
     let propose_after = u64::try_from(act.setting_int(&keys::TOMBSTONE_PROPOSE_AFTER).unwrap_or(2)).unwrap_or(0);
     let mut batch = Batch::new();
     let mut proposed = 0u64;
+    // The recorded reads: a note somebody read since its archive is not proposed.
+    let reads: Vec<(Id, Moment)> = act.view.scan(&kinds::READ_RECORD, b"").into_iter().filter_map(|(_, row)| {
+        let logged = ReadLogged::read(&row)?;
+        Some((postcard::from_bytes::<DiaryReadArgs>(&logged.asked).ok()?.note, logged.at))
+    }).collect();
     for (key, row) in act.view.scan(&kinds::AGED, b"") {
         let (Some(id), Ok(aged)) = (key.get(..33).and_then(Id::from_stored), row.read_in_form::<AgedRow>()) else { continue };
         if row.kind != kinds::AGED || (!own && !row.place.is_inside(&act.cx.place)) {
@@ -82,12 +94,14 @@ pub fn tombstone_review(act: &Act) -> Result<Answer, Refusal> {
         let Some(archived) = act.memory().read_archived_row(act.view, &note_key(id)) else { continue };
         let Some(body) = archived.read() else { continue };
         let note = Note { id, row: archived, body };
-        let linked = !act.memory().rows_written_from(act.view, &note_key(id)).is_empty();
-        let seen = ArchivedNote { archived_by_age: true, archived_at: secs(aged.archived_at), defaults: act.defaults_of(&note), linked, read_since_archive: false, asked_in_this_archive: aged.proposed_at.is_some() };
+        // Linked: another row of this pack's was written from it (a note made from it). What hangs on the note itself is no link.
+        let own = [kinds::SEAL, kinds::CITATION, kinds::REVIEW, kinds::AGED];
+        let linked = act.memory().rows_written_from(act.view, &note_key(id)).iter().any(|from| !own.contains(&from.table));
+        let read_since_archive = reads.iter().any(|(read, at)| *read == id && *at > aged.archived_at);
+        let seen = ArchivedNote { archived_by_age: true, archived_at: secs(aged.archived_at), defaults: act.defaults_of(&note), linked, read_since_archive, asked_in_this_archive: aged.proposed_at.is_some() };
         let Some(days) = tombstone_proposal_days(&seen, secs(act.cx.at), propose_after) else { continue };
         batch = batch.put(act.aged_draft(&note, &AgedRow { proposed_at: Some(act.cx.at), proposed_days: Some(days), ..aged })?);
         proposed += 1;
     }
-    let _ = DAY_SECS;
     wrote(&proposed, batch)
 }

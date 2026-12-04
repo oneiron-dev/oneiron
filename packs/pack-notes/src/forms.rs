@@ -25,8 +25,6 @@ pub mod names {
     pub const CITED: Name = Name::new("notes.form.cited");
     pub const UNCITE_ARGS: Name = Name::new("notes.form.uncite_args");
     pub const BRIEF_VIEW: Name = Name::new("notes.form.brief_view");
-    pub const SHARE_ARGS: Name = Name::new("notes.form.share_args");
-    pub const SHARED: Name = Name::new("notes.form.shared");
     pub const DIARY_READ_ARGS: Name = Name::new("notes.form.diary_read_args");
     pub const DIARY_READ: Name = Name::new("notes.form.diary_read");
     pub const READ_RECORDS: Name = Name::new("notes.form.read_records");
@@ -232,20 +230,6 @@ pub struct BriefView {
     /// door gives a body no read at a version.
     pub version: Option<Version>,
     pub citations: Vec<CitationView>,
-}
-
-/// `notes.share` and `notes.unshare`: one note shown to one reader, a person of the vault or a contact.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShareArgs {
-    pub note: Id,
-    pub reader: Id,
-}
-
-/// What a share and its taking back answer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Shared {
-    pub note: Id,
-    pub reader: Id,
 }
 
 /// `notes.diary.read`: a private note of another, read with a stated reason in one line.

@@ -82,3 +82,269 @@ fn an_archived_note_is_out_of_the_lists_and_the_search_and_back_after_notes_rest
     let listed: Vec<NoteSeen> = vault.owner(verbs::LIST, &ListArgs::default(), home());
     assert_eq!(listed.iter().map(|n| (n.note, n.status)).collect::<Vec<_>>(), vec![(note, Status::Sealed)]);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Sentence 3 (without the seal in the commit that ends the try: need G89), the kinds, the diary, the aging.
+// ---------------------------------------------------------------------------------------------------------------
+
+use crate::set_up::{an_id, done_as, vault_with_the_board};
+use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
+use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::decls::schedule::DAY_MS;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::store::RowKey;
+use pack_context_board::forms::{BuildArgs, Frame, Part};
+use pack_notes::forms::{Created, DiaryRead, DiaryReadArgs, KindArgs, KindNamed, KindSeen, Mark, NoteForReview, Nothing, PadLineArgs, PadMarkArgs, PadOpenArgs, PadRecallArgs, PadRecalled, PadState, ReadMode, ReadRecord, ReviewArgs, ReviewNextArgs, Verdict};
+use pack_notes::note_kinds::{Extraction, Level, Retention};
+use pack_notes::{jobs, keys, kinds};
+use proofs_host::done;
+
+const KEEP: &str = "remember the frost date in april";
+const SCRATCH: &str = "maybe ask about mulch";
+const PLAIN: &str = "the beans need a taller fence";
+
+/// Sentence 3, as far as the core carries it: the pad is sealed here by its writer's own `notes.seal`; the seal in
+/// the commit that ends the try is need G89.
+#[test]
+fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_section_answers_the_newest_lines_whole_and_after_its_seal_notes_review_next_gives_the_keep_line_and_the_unmarked_line_and_not_the_scratch_line() {
+    let mut vault = vault_with_the_board();
+    let run = an_id("run one");
+    let pad: PadState = vault.owner(verbs::PAD_OPEN, &PadOpenArgs { run }, home());
+    let again: PadState = vault.owner(verbs::PAD_OPEN, &PadOpenArgs { run }, home());
+    assert_eq!((pad.pad, pad.lines), (again.pad, 0), "one pad for each run");
+    let line = |text: &str, mark| PadLineArgs { pad: pad.pad, text: text.into(), mark, pin: false };
+    let _: PadState = vault.owner(verbs::PAD_LINE, &line(KEEP, Some(Mark::Keep)), home());
+    let _: PadState = vault.owner(verbs::PAD_LINE, &line(SCRATCH, None), home());
+    let third: PadState = vault.owner(verbs::PAD_LINE, &line(PLAIN, None), home());
+    assert_eq!(third.lines, 3);
+    // The mark of a line is changed in place: the second line becomes scratch.
+    let marked: PadState = vault.owner(verbs::PAD_MARK, &PadMarkArgs { pad: pad.pad, line: 1, mark: Some(Mark::Scratch), pin: false }, home());
+    assert_eq!(marked.lines, 3);
+    let recalled: PadRecalled = vault.owner(verbs::PAD_RECALL, &PadRecallArgs { pad: pad.pad, query: "fence beans".into() }, home());
+    assert_eq!(recalled.lines, vec![(2, PLAIN.to_string())]);
+
+    // The board's frame, built by the board's own verb, asks this pack's entry through the port.
+    let build = BuildArgs { run, step: an_id("step one"), turn: None, part: Part::State, message: None, budget_tokens: None, base: None, filler: Some(pack_notes::PACK) };
+    let frame: Frame = vault.owner(pack_context_board::verbs::FRAME_PEEK, &build, home());
+    let section = frame.sections.iter().find(|section| section.key == "notes").unwrap_or_else(|| panic!("the frame holds the pad's section: {frame:?}"));
+    let shown: Vec<&str> = section.lines.iter().map(|line| line.text.as_str()).collect();
+    for whole in [KEEP, SCRATCH, PLAIN] {
+        assert!(shown.iter().any(|line| line.contains(whole)), "the newest lines are shown whole: {whole:?} in {shown:?}");
+    }
+    assert_eq!(section.total, 3);
+
+    // Another person's call does not reach the pad: it is its writer's alone.
+    let bea = vault.let_in("Bea", Some(home()));
+    let not_hers = refused(vault.call_as(&bea.key, verbs::PAD_RECALL, &PadRecallArgs { pad: pad.pad, query: "fence".into() }, home()));
+    assert_eq!(not_hers.word, words::NO_SUCH_NOTE, "{not_hers}");
+
+    let before_the_seal: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
+    assert!(before_the_seal.is_empty(), "a pad is read for a review only after its seal: {before_the_seal:?}");
+    let _: NoteState = vault.owner(verbs::SEAL, &NoteNamed { note: pad.pad }, home());
+    let sealed = refused(vault.owner_answer(verbs::PAD_LINE, &line("one more", None), home()));
+    assert_eq!(sealed.word, words::SEALED, "{sealed}");
+    let next: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
+    let [review] = next.as_slice() else { panic!("the sealed pad is the one note for a review: {next:?}") };
+    let text = review.parts.concat();
+    assert_eq!((review.note, review.mode), (pad.pad, ReadMode::SealedPad));
+    assert!(text.contains(KEEP) && text.contains(PLAIN) && !text.contains(SCRATCH), "the keep line and the unmarked line, not the scratch line: {text:?}");
+    let kept: Vec<&str> = review.keep.iter().map(|(from, to)| &text[*from as usize..*to as usize]).collect();
+    assert_eq!(kept, vec![KEEP], "the keep line is named");
+    // The verdict is recorded at that text: the pad is not given a second time.
+    let _: NoteNamed = vault.owner(verbs::REVIEW_RECORD, &ReviewArgs { note: pad.pad, text_read: review.text_read, verdict: Verdict::Extract, importance: 3, topic: Some("garden".into()) }, home());
+    let after: Vec<NoteForReview> = vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
+    assert!(after.is_empty(), "{after:?}");
+}
+
+/// How a call ends that may be held first: an agent's write waits for the Owner's yes before the body runs, so
+/// the body's refusal comes with the tick after his confirm. `None`: it was applied.
+fn ends_refused(vault: &mut proofs_host::Vault, answer: core_gate::types::CallAnswer) -> Option<core_pack_api::base::register::Refusal> {
+    match answer {
+        core_gate::types::CallAnswer::Done { .. } => None,
+        core_gate::types::CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.into_iter().next(),
+        refused @ core_gate::types::CallAnswer::Refused { .. } => Some(proofs_host::refused(refused)),
+    }
+}
+
+fn diary_read(note: core_pack_api::base::fingerprint::Id, reason: &str) -> DiaryReadArgs {
+    DiaryReadArgs { note, reason: reason.into() }
+}
+
+/// Sentence 4, without its last clause (the author asked first: needs NOTE-N4).
+#[test]
+fn a_diary_is_given_to_nobody_but_its_writer_and_with_the_grant_notes_diary_read_and_a_reason_the_read_lands_and_the_author_reads_the_notes_read_record_and_without_a_reason_it_ends_in_notes_reason_missing() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let bea = vault.let_in("Bea", Some(home()));
+    let cal = vault.let_in("Cal", Some(home()));
+    let created: Created = done_as(&mut vault, &bea, verbs::CREATE, &a_note("diary", "Tuesday", "i doubt the frost forecast"), home());
+    let hers: Vec<NoteSeen> = done_as(&mut vault, &bea, verbs::LIST, &ListArgs::default(), home());
+    assert_eq!(hers.iter().map(|n| n.note).collect::<Vec<_>>(), vec![created.note], "the writer lists her own diary");
+
+    // The vault's Owner, and a member of the same place: the lists, the search and the view give them nothing.
+    let listed: Vec<NoteSeen> = vault.owner(verbs::LIST, &ListArgs { kind: Some("diary".into()), ..ListArgs::default() }, home());
+    let found: Vec<NoteFound> = vault.owner(verbs::FIND, &find("frost"), home());
+    assert!(listed.is_empty() && found.is_empty(), "owning the vault is no way round: {listed:?} {found:?}");
+    let by_owner = refused(vault.owner_answer(verbs::BRIEF_VIEW, &NoteNamed { note: created.note }, home()));
+    assert_eq!(by_owner.word, words::NO_SUCH_NOTE, "{by_owner}");
+    let cals: Vec<NoteFound> = done_as(&mut vault, &cal, verbs::FIND, &find("frost"), home());
+    assert!(cals.is_empty(), "{cals:?}");
+
+    // The read with a reason is in no role preset: without the Grant that names it the Gate refuses a member.
+    let no_grant = refused(vault.call_as(&cal.key, verbs::DIARY_READ, &diary_read(created.note, "checking on her mood"), home()));
+    assert_eq!(no_grant.word.as_str(), "grant.missing_power", "{no_grant}");
+    vault.give(Holder::person(cal.person), None, &[verbs::DIARY_READ], Reach::At(home()));
+    let no_reason = refused(vault.call_as(&cal.key, verbs::DIARY_READ, &diary_read(created.note, "  \t "), home()));
+    assert_eq!(no_reason.word, words::REASON_MISSING, "{no_reason}");
+    let two_lines = refused(vault.call_as(&cal.key, verbs::DIARY_READ, &diary_read(created.note, "one\ntwo"), home()));
+    assert_eq!(two_lines.word, words::REASON_MISSING, "{two_lines}");
+    let read: DiaryRead = done_as(&mut vault, &cal, verbs::DIARY_READ, &diary_read(created.note, " checking on her mood "), home());
+    assert_eq!((read.text.as_str(), read.note.note), ("i doubt the frost forecast", created.note));
+
+    // The author reads the record: who, and the reason. The refused reads left none.
+    let records: Vec<ReadRecord> = done_as(&mut vault, &bea, verbs::DIARY_READS, &NoteNamed { note: created.note }, home());
+    assert_eq!(records.iter().map(|r| (r.note, r.reader, r.reason.as_str())).collect::<Vec<_>>(), vec![(created.note, cal.person.0, "checking on her mood")]);
+    // Nobody else is given the records of her note.
+    let not_his = refused(vault.call_as(&cal.key, verbs::DIARY_READS, &NoteNamed { note: created.note }, home()));
+    assert_eq!(not_his.word, words::NO_SUCH_NOTE, "{not_his}");
+
+    // The Owner holds every power by his role, so his own read with a reason lands without a Grant that names the
+    // verb (need NOTE-N6), and it is recorded like every other: owning the vault is no way round the record.
+    let _: DiaryRead = vault.owner(verbs::DIARY_READ, &diary_read(created.note, "the owner looks"), home());
+    let owner = vault.owner_person();
+    let records: Vec<ReadRecord> = done_as(&mut vault, &bea, verbs::DIARY_READS, &NoteNamed { note: created.note }, home());
+    assert_eq!(records.iter().map(|r| (r.reader, r.reason.as_str())).collect::<Vec<_>>(), vec![(cal.person.0, "checking on her mood"), (owner.0, "the owner looks")], "the author reads the Owner's read too");
+}
+
+/// The kinds registry: `notes.kind.register`, `.archive`, and the three keys by kind at the kind's row.
+#[test]
+fn a_person_registers_a_kind_once_and_its_three_keys_are_set_at_its_row_and_an_agent_registers_none_and_an_archived_kind_takes_no_new_note() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    register_brief(&mut vault, home());
+    register_brief(&mut vault, home());
+    let other = KindArgs { kind: "brief".into(), name: "Brief".into(), extraction: Extraction::Allowed, level: Level::Vault, retention: Retention::Durable, archive_after_days: None };
+    let changed = refused(vault.owner_answer(verbs::KIND_REGISTER, &other, home()));
+    assert_eq!(changed.word, words::REFUSED_BY_RULE, "the first registration stands: {changed}");
+    let shipped_changed = refused(vault.owner_answer(verbs::KIND_REGISTER, &KindArgs { kind: "diary".into(), ..other.clone() }, home()));
+    assert_eq!(shipped_changed.word, words::REFUSED_BY_RULE, "a shipped kind is registered only as it ships: {shipped_changed}");
+    let days_without_the_retention = refused(vault.owner_answer(verbs::KIND_REGISTER, &KindArgs { kind: "memo".into(), archive_after_days: Some(9), ..other.clone() }, home()));
+    assert_eq!(days_without_the_retention.word, words::REFUSED_BY_RULE, "{days_without_the_retention}");
+
+    let brief = |vault: &mut proofs_host::Vault| -> KindSeen {
+        let kinds: Vec<KindSeen> = vault.owner(verbs::KIND_LIST, &Nothing {}, home());
+        assert_eq!(kinds.iter().filter(|kind| kind.shipped).count(), 6, "six kinds ship: {kinds:?}");
+        kinds.into_iter().find(|kind| kind.kind == "brief").expect("the registered kind is listed")
+    };
+    let as_registered = brief(&mut vault);
+    assert_eq!((as_registered.extraction, as_registered.level, as_registered.retention, as_registered.archive_after_days), (Extraction::AfterSeal, Level::Vault, Retention::Durable, None));
+    let at_the_row = |key| RowSlot { key, kind: kinds::KIND, row: RowKey::new(kinds::KIND, b"brief".to_vec()), person: None };
+    for (key, value) in [(keys::KIND_EXTRACTION, Value::Text("allowed".into())), (keys::KIND_LEVEL, Value::Text("relationship".into())), (keys::KIND_ARCHIVE_AFTER, Value::Int(30))] {
+        done(vault.owner_answer(SET_AT_ROW, &RowSlotValue { at: at_the_row(key), value }, home()), &SET_AT_ROW);
+    }
+    let as_set = brief(&mut vault);
+    assert_eq!((as_set.extraction, as_set.level, as_set.retention, as_set.archive_after_days), (Extraction::Allowed, Level::Relationship, Retention::ArchiveAfterDays, Some(30)), "each key at the kind's row replaces the kind's default");
+
+    // An agent blesses no kind, with the power or without.
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    vault.give(Holder::person(scout.person), None, &[verbs::KIND_REGISTER], Reach::At(home()));
+    let memo = KindArgs { kind: "memo".into(), name: "Memo".into(), extraction: Extraction::Disabled, level: Level::Relationship, retention: Retention::Durable, archive_after_days: None };
+    let asked = vault.call_as(&scout.key, verbs::KIND_REGISTER, &memo, home());
+    let by_agent = ends_refused(&mut vault, asked).expect("an agent's registration is refused by the body");
+    assert_eq!(by_agent.word, words::REFUSED_BY_RULE, "{by_agent}");
+    let kinds_after: Vec<KindSeen> = vault.owner(verbs::KIND_LIST, &Nothing {}, home());
+    assert!(kinds_after.iter().all(|kind| kind.kind != "memo"), "no kind was registered: {kinds_after:?}");
+
+    // An archived kind takes no new note, its notes stay, and registering it again takes it back in.
+    let plan = create(&mut vault, "brief", "Plan", "a brief of the registered kind", home());
+    let _: KindNamed = vault.owner(verbs::KIND_ARCHIVE, &KindNamed { kind: "brief".into() }, home());
+    let unknown = refused(vault.owner_answer(verbs::CREATE, &a_note("brief", "Plan two", "a brief of an archived kind"), home()));
+    assert_eq!(unknown.word, words::KIND_UNKNOWN, "{unknown}");
+    let stays: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: plan }, home());
+    assert_eq!(stays.text, "a brief of the registered kind");
+    register_brief(&mut vault, home());
+    create(&mut vault, "brief", "Plan two", "a brief after the kind came back", home());
+}
+
+/// The cheap write gate (NOTE-I1): only an agent's own note has a shortest length, and only at its birth.
+#[test]
+fn an_agents_own_note_under_notes_auto_min_chars_is_refused_at_its_birth_and_a_persons_note_and_an_agents_diary_are_not() {
+    let mut vault = vault();
+    vault.never_ask_for_reversible_work();
+    let scout = vault.let_in_agent("Scout", Some(home()));
+    // What an agent writes is a model's output: Memory refuses it under a person's label.
+    let a_note = |kind: &str, title: &str, text: &str| pack_notes::forms::CreateArgs { source: core_pack_api::rows::memory::Source::Generated, ..a_note(kind, title, text) };
+    let asked = vault.call_as(&scout.key, verbs::CREATE, &a_note("observation", "Seen", "too short"), home());
+    let short = ends_refused(&mut vault, asked).expect("an agent's short note is refused by the body");
+    assert_eq!(short.word, words::TOO_SHORT, "{short}");
+    assert!(short.why.contains(keys::AUTO_MIN_CHARS.as_str()), "the refusal names the key that would let it through: {short}");
+    let asked = vault.call_as(&scout.key, verbs::CREATE, &a_note("observation", "Seen", "the owner waters the beds at dawn"), home());
+    assert_eq!(ends_refused(&mut vault, asked), None, "an agent's note at the floor or over it lands");
+    let asked = vault.call_as(&scout.key, verbs::CREATE, &a_note("diary", "Me", "tired"), home());
+    assert_eq!(ends_refused(&mut vault, asked), None, "a kind that never feeds extraction sets no floor");
+    let by_the_agent: Vec<NoteSeen> = vault.owner(verbs::LIST, &ListArgs { kind: Some("observation".into()), ..ListArgs::default() }, home());
+    assert_eq!(by_the_agent.iter().map(|n| n.writer).collect::<Vec<_>>(), vec![scout.person.0], "one observation stands, the agent's");
+    create(&mut vault, "research", "Seen", "ok", home());
+    // The cap on a note's length is unset: no text is too long until somebody sets one.
+    create(&mut vault, "research", "Long", &"compost ".repeat(20_000), home());
+    done(vault.set(None, keys::NOTE_MAX_BYTES, Value::Int(64)), &core_pack_api::base::register::Name::new("setting.set"));
+    let long = refused(vault.owner_answer(verbs::CREATE, &a_note("research", "Long", &"compost ".repeat(20)), home()));
+    assert_eq!(long.word, words::TOO_LONG, "{long}");
+}
+
+/// Sentence 6, on ONE machine (Memory's archive mark stays on the machine that set it), and the second half of
+/// sentence 9: no job deletes.
+#[test]
+fn after_a_close_a_reopen_and_a_tick_notes_age_archives_a_handoff_past_60_days_once_and_it_is_out_of_notes_find_and_back_in_the_lists_after_notes_restore_and_notes_tombstone_review_marks_its_proposal_once_and_deletes_nothing() {
+    let mut vault = vault();
+    let handoff = create(&mut vault, "handoff", "Shift", "water the seedlings before noon", home());
+    let lasting = create(&mut vault, "observation", "Garden", "the seedlings like the east window", home());
+    let found = |vault: &mut proofs_host::Vault| -> Vec<core_pack_api::base::fingerprint::Id> {
+        let found: Vec<NoteFound> = vault.owner(verbs::FIND, &find("seedlings"), home());
+        let mut ids: Vec<_> = found.into_iter().map(|f| f.note.note).collect();
+        ids.sort();
+        ids
+    };
+    let mut both = vec![handoff, lasting];
+    both.sort();
+    vault.tick_after(59 * DAY_MS);
+    vault.ticks(2);
+    assert_eq!(found(&mut vault), both, "the job ran, and before its 60 days the handoff stands");
+    vault.reopen();
+    // The job's cadence is a week: its next run is the first tick a week after the last.
+    vault.tick_after(8 * DAY_MS);
+    vault.ticks(2);
+    assert_eq!(found(&mut vault), vec![lasting], "past its kind's time the handoff is archived; a durable note stays");
+    vault.tick_after(8 * DAY_MS);
+    vault.ticks(2);
+    assert_eq!(crate::set_up::rows_in(&mut vault, &kinds::AGED), 1, "archived once: one aged row after a second run of the job");
+    let view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: handoff }, home());
+    assert_eq!(view.note.status, Status::Archived);
+
+    // Long archived (more than twice its kind's time), linked from nothing, read by nobody: proposed once, and it stands.
+    vault.tick_after(125 * DAY_MS);
+    vault.ticks(2);
+    let by_hand: u64 = vault.owner(jobs::TOMBSTONE_REVIEW, &Nothing {}, home());
+    assert_eq!(by_hand, 0, "the job's own run proposed it already: a second review of the same archive proposes nothing");
+    let proposed = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::AGED).filter(|(_, row)| proofs_host::holds(&row.body, b"proposed_at")).count();
+    vault.reopen();
+    assert_eq!(proposed, 1, "the proposal is marked on the note's aged row");
+    let view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: handoff }, home());
+    assert_eq!(view.text, "water the seedlings before noon", "no job deletes: the note stands, archived");
+
+    // Back after `notes.restore`: in the lists and the view. (Back in `notes.find` is NOT proved: Memory's restore
+    // owes the index entries, the core's needs ENTRES-N5 and LENS-N5.)
+    let listed = |vault: &mut proofs_host::Vault| -> Vec<core_pack_api::base::fingerprint::Id> {
+        let listed: Vec<NoteSeen> = vault.owner(verbs::LIST, &ListArgs::default(), home());
+        let mut ids: Vec<_> = listed.into_iter().map(|n| n.note).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(listed(&mut vault), vec![lasting], "while archived it is in no list");
+    let restored: NoteState = vault.owner(verbs::RESTORE, &NoteNamed { note: handoff }, home());
+    assert_eq!(restored.status, Status::Active);
+    assert_eq!(listed(&mut vault), both, "back after notes.restore");
+    vault.tick_after(8 * DAY_MS);
+    vault.ticks(2);
+    assert_eq!(listed(&mut vault), both, "its time counts from the restore: the next run does not archive it again");
+}

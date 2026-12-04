@@ -23,12 +23,6 @@ use core_pack_api::{Answer, ReadLogged};
 const TEXT_READ: Purpose = Purpose::new("notes.text_read");
 
 impl Act<'_> {
-    /// Every note the view gives inside the call's place, a writer-only one to its writer alone.
-    fn notes(&self) -> Vec<Note> {
-        let filter = Filter { kinds: vec![kinds::NOTE], inside: Some(self.cx.place), written: Window::ALWAYS };
-        self.memory().read_rows(self.view, &TABLE_ENTITY, &filter, 0).into_iter().filter_map(|seen| self.note_from(&seen.key, seen.row)).filter(|note| self.for_this_reader(note, None)).collect()
-    }
-
     /// Whether a list or a search gives the note to this reader: a writer-only note to its writer alone; a note
     /// that is read only when asked for by name (`explicit_only`) only when its kind is named.
     fn for_this_reader(&self, note: &Note, kind_named: Option<&str>) -> bool {
@@ -138,10 +132,6 @@ pub fn brief_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
 pub fn diary_read(act: &Act, args: DiaryReadArgs) -> Result<Answer, Refusal> {
     diary_read_reason(&args.reason).map_err(|_| Refusal::new(words::REASON_MISSING, "a read of a private note states its reason in one line"))?;
     let note = act.note_whoever_wrote_it(args.note)?;
-    // With the author's review on, the read does not land: a read never waits, so it cannot ask the author first.
-    if act.core.setting_of_person(&keys::DIARY_READ_REVIEW, note.row.stamp.who).ok().and_then(|value| value.as_bool()).unwrap_or(false) && note.row.stamp.who != act.cx.actor.id {
-        return Err(Refusal::new(words::AUTHOR_REVIEWS, format!("the author reviews each read of their private notes: {} is on for them", keys::DIARY_READ_REVIEW)));
-    }
     read(&DiaryRead { note: note.seen(act.status(note.id)), text: act.text_of(note.id) })
 }
 
