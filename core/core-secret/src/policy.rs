@@ -478,9 +478,11 @@ impl Policy {
     }
 
     /// Conditions 5 to 8 of part 8, against the head this record keeps. `heads` are all the heads the act saw (one,
-    /// or the two or more of a fork it ends): a point that any of them covers may stay.
+    /// or the two or more of a fork it ends): a point that any of them covers may stay. In the act that ends a fork,
+    /// whatever ANY head counted as nothing or withdrew and this act does not is lifted, and conditions 7 and 8 are
+    /// judged against EVERY head (the switch review's fork-end MED): keeping the looser head drops no stricter one.
     fn follows(&self, kept: &Policy, heads: &[Policy], by_owner: bool) -> Result<(), Refusal> {
-        let lifts = !is_superset(&self.counted_as_nothing, &kept.counted_as_nothing) || !is_superset(&self.withdrawn, &kept.withdrawn);
+        let lifts = heads.iter().any(|head| !is_superset(&self.counted_as_nothing, &head.counted_as_nothing) || !is_superset(&self.withdrawn, &head.withdrawn));
         for (at, class) in CapsuleClass::ALL.into_iter().enumerate() {
             let (new, old, name) = (&self.classes[at], &kept.classes[at], class.name());
             // 5. Apart from the one new point (the written list at this revision), the coverage is a subset of the
@@ -500,18 +502,20 @@ impl Policy {
             if !old.read.iter().all(stays) || (self.closes != Some(Close::Anyway) && !old.leaving.iter().all(stays)) {
                 return Err(refused(words::POLICY_LEAVES_WITHOUT_CLOSE, format!("{name}: a point leaves the coverage only from \"leaving\", in an act that closes the window; the machines' acknowledgements cannot be proved to this build yet, so the close that counts is the Owner's \"closes: anyway\"")));
             }
-            // 7. An act that lifts is made for that purpose.
-            if lifts && (new.rule != old.rule || new.written != old.written || new.leaving != old.leaving) {
+            // 7. An act that lifts is made for that purpose: against every head it saw.
+            let changes = |head: &Policy| new.rule != head.classes[at].rule || new.written != head.classes[at].written || new.leaving != head.classes[at].leaving;
+            if lifts && heads.iter().any(changes) {
                 return Err(refused(words::POLICY_LIFT_NOT_THE_OWNERS_ALONE, format!("{name}: an act that takes an algorithm off \"counted as nothing\" or \"withdrawn\" changes nothing else")));
             }
-            // 8. Under a Grant a rule only becomes stricter and a written list only gains parts.
-            if !by_owner && !(new.rule.at_least_as_strict_as(&old.rule) && is_superset(&new.written, &old.written)) {
+            // 8. Under a Grant a rule only becomes stricter and a written list only gains parts: against every head it saw.
+            let tightens = |head: &Policy| new.rule.at_least_as_strict_as(&head.classes[at].rule) && is_superset(&new.written, &head.classes[at].written);
+            if !by_owner && !heads.iter().all(tightens) {
                 return Err(refused(words::POLICY_GRANT_ONLY_TIGHTENS, format!("{name}: under a Grant a rule only becomes stricter and no part leaves a written list; the Owner's own act may do either")));
             }
         }
-        let same_lines = self.payload_cipher == kept.payload_cipher && self.signed_as == kept.signed_as;
+        let same_lines = heads.iter().all(|head| self.payload_cipher == head.payload_cipher && self.signed_as == head.signed_as);
         if lifts {
-            let only_lifts = is_superset(&kept.counted_as_nothing, &self.counted_as_nothing) && is_superset(&kept.withdrawn, &self.withdrawn) && same_lines && self.closes.is_none();
+            let only_lifts = heads.iter().all(|head| is_superset(&head.counted_as_nothing, &self.counted_as_nothing) && is_superset(&head.withdrawn, &self.withdrawn)) && same_lines && self.closes.is_none();
             if !by_owner || !only_lifts {
                 return Err(refused(words::POLICY_LIFT_NOT_THE_OWNERS_ALONE, "an algorithm leaves \"counted as nothing\" or \"withdrawn\" only in an act of the Owner alone that changes nothing else"));
             }
@@ -519,7 +523,7 @@ impl Policy {
         // A close under a Grant is one "whose conditions hold": the acknowledgements of every machine. They are acts
         // among the close's ancestors, which a function of two values is not handed (the switch's piece 9 hands
         // them). Until then no close counts under a Grant, acknowledged or anyway.
-        if !by_owner && !(self.withdrawn == kept.withdrawn && same_lines && self.closes.is_none()) {
+        if !by_owner && !(heads.iter().all(|head| self.withdrawn == head.withdrawn) && same_lines && self.closes.is_none()) {
             return Err(refused(words::POLICY_GRANT_ONLY_TIGHTENS, "under a Grant an act withdraws nothing, changes neither the payload cipher nor the signature line, and closes no window; the Owner's own act may"));
         }
         Ok(())
