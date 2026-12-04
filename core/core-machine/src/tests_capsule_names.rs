@@ -168,3 +168,51 @@ fn two_namings_of_one_capsule_that_did_not_see_each_other_both_guard_in_every_or
     assert_eq!(refused, [3].into(), "only the release that saw no naming is refused, in every order");
     assert_eq!(part.live_capsules_now().records, [one.id()].into(), "the sealer's naming guards; the one beside it ended with its own release");
 }
+
+/// The promise (the second readings of the switch's join 4, LOW key_records.rs:729): the machine that sealed a capsule
+/// and names it again with the same records, having seen its first naming, states nothing new; its own release ends
+/// the capsule, and the retirement the capsule held back then counts.
+#[test]
+fn a_sealer_that_names_its_capsule_again_still_ends_it_with_its_own_release() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let (_, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let one = stated(&w, escrow(), THIRD_PART, 1, b"key one");
+    for draft in [key_record_draft(&one), key_activation_draft(one.id())] {
+        let act = w.sign_next(&owner, draft);
+        w.fold(&act, PLAIN).unwrap();
+    }
+    let sealed = capsule(b"sealed by the laptop");
+    for _ in 0..2 {
+        let naming = w.sign_next(&laptop_key, key_records_named_draft(sealed, &[one.id().0]));
+        w.fold(&naming, PLAIN).unwrap();
+    }
+    let release = w.sign_next(&laptop_key, key_records_released_draft(sealed));
+    w.fold(&release, PLAIN).unwrap();
+    assert!(w.part.live_capsules_now().records.is_empty(), "the sealer's release ends what it named, twice or once");
+    let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
+    fold_by_the_log(&mut w, &retire).unwrap();
+}
+
+/// The promise (the same readings, LOW key_records.rs:742): a machine's release proves "it opens the capsule" only by
+/// key records stated among the release's OWN ancestors, so the answer does not hang on whether the statement of its
+/// records happened to be folded first. A release that did not see the statement is refused; one that saw it counts.
+#[test]
+fn a_release_proves_it_opens_a_capsule_only_by_the_key_records_it_saw_stated() {
+    let mut w = World::start_a();
+    let (_, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let (phone, phone_key, _) = w.pair(2, Reach::Vault, None, None);
+    let before_the_statement: Vec<_> = w.head.into_iter().collect();
+    let said = w.sign_next(&phone_key, receiving_key_draft(phone, core_secret::Keystore::in_memory().receiving_key().unwrap()));
+    w.fold(&said, PLAIN).unwrap();
+    let phones: Vec<Id> = w.part.key_records_of(&Recipient::machine(phone)).iter().map(|r| r.id.0).collect();
+    // The laptop names the phone's records without having seen them stated; the phone releases, seeing that naming alone.
+    let to_the_phone = capsule(b"sealed to the phone");
+    let naming = w.sign(&laptop_key, key_records_named_draft(to_the_phone, &phones), before_the_statement, 20);
+    w.fold(&naming, PLAIN).unwrap();
+    let blind = w.sign(&phone_key, key_records_released_draft(to_the_phone), vec![naming.id()], 30);
+    assert_eq!(word(w.fold(&blind, PLAIN)), words::KEY_SIGNER_NOT_ON_TRUST_PATH, "the statement folded here first proves nothing the release did not see");
+    let seeing = w.sign(&phone_key, key_records_released_draft(to_the_phone), vec![naming.id(), said.id()], 40);
+    w.fold(&seeing, PLAIN).unwrap();
+    assert!(w.part.live_capsules_now().records.is_empty(), "a release that saw the statement ends the capsule");
+}
