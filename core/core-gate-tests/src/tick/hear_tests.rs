@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 mod mend;
 mod page_end;
+mod retry;
 
 const EAR: Name = Name::new("ear");
 const NOTE: Name = Name::new("ear.note");
