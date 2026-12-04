@@ -49,6 +49,10 @@ The four every pack owes: `the_pack_is_installed_and_used_with_no_step_by_hand`,
 second reader), s6 (an erase with the body off). Pure parts: four properties and three fixed tests in `src/tests.rs`,
 among them `the_same_hand_over_twice_gives_one_carry_and_one_end`.
 
+SEATATTACH-N2 bears on sentences 2 and 5 where they name "the agent": attach refuses an id the act's view shows no
+person for (`seatattach.no_such_agent`), but cannot tell an agent from a human (`// NEED[SEATATTACH-N2]` in
+`src/body.rs`). `agent-definitions`' published names give no read from a person id to its definition.
+
 ASK-ON-SILENCE, proved: the agent's own ack and result (one-way writes) are held and ask the Owner at once (s2 for
 the agent); another agent's ack on this agent's attachment asks too, and reaches the Owner at the ask's next rung, a
 day on (s5); the agent's detach asks (s6). The Owner's check-in row for the class lets them go; no test writes one.

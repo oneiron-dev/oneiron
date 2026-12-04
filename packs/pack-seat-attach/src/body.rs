@@ -82,6 +82,7 @@ impl SeatAttach {
     /// dispatcher's next try takes its end: a re-attach waits for it.
     fn attach(&self, cx: &ActContext, view: &dyn View, args: AttachArgs) -> Result<Answer, Refusal> {
         let by = cx.actor.person_id().ok_or_else(not_attached)?;
+        // NEED[SEATATTACH-N2]: "an agent, not a human" waits for a read of People's person kind.
         if !view.get(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, args.agent)).is_some_and(|r| r.kind == kinds::PERSON) {
             return Err(Refusal::new(words::NO_SUCH_AGENT, "no person of that id is shown at this place"));
         }
