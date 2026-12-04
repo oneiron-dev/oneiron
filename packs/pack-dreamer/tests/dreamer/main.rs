@@ -128,7 +128,7 @@ fn the_pack_installs_with_no_body_its_kinds_keys_and_files_are_in_force_pinned_b
         assert_eq!(in_force.mark.map(|m| m.is_normal()), Some(true), "{} is NORMAL", key.name);
     }
     assert_eq!(owner_reads(&mut vault, &model_switch::KEY).value, Value::Name(model_switch::FIRST), "the model's switch stands at its first position");
-    assert_eq!(declaration().keys.len(), 21);
+    assert_eq!(declaration().keys.len(), 22);
 
     for name in declaration().kinds.iter().map(|k| k.name.clone()).chain(jobs_when_a_job_names_its_verb().0.into_iter().map(|j| j.name)).chain([keys::WAKE_WRAP_AFTER_MS, pack_dreamer::agent::DREAMER]) {
         let called = vault.owner_answer(name.clone(), &(), log_place());
@@ -169,12 +169,12 @@ fn todays_build_refuses_the_ten_jobs_of_a_bodyless_pack_need_g22() {
     assert_eq!(refusal.word, core_pack::words::NOTHING_RUNS_IT, "{refusal}");
 }
 
-/// The sentence 6.3, its key part (the wake that reads the key waits for G22, G30 and `dispatch.wake`), with the
-/// close, reopen and tick every pack owes: `dreamer.wake.wrap_after_ms` set to 1 by the Owner, and the model's switch
+/// NOT a part of the sentence 6.3 (that sentence needs a wake: G22, G30 and `dispatch.wake`). One of the four every
+/// pack owes, the close, reopen and tick, shown on the declaration's keys: `dreamer.wake.wrap_after_ms` set to 1 by the Owner, and the model's switch
 /// moved to its second position, hold across a close and a reopen; the ticks after the reopen owe nothing of this
 /// pack; the pin in force is the same and every other key reads as before.
 #[test]
-fn with_dreamer_wake_wrap_after_ms_set_to_1_the_value_holds_across_a_close_and_a_reopen_and_a_tick_owes_nothing() {
+fn the_declarations_keys_hold_across_a_close_and_a_reopen_and_a_tick_owes_nothing() {
     let mut vault = vault();
     assert_eq!(owner_reads(&mut vault, &keys::WAKE_WRAP_AFTER_MS).value, Value::Int(180_000), "the default before the set");
     for (key, value) in [(keys::WAKE_WRAP_AFTER_MS, Value::Int(1)), (model_switch::KEY, Value::Name(model_switch::SECOND))] {
@@ -372,7 +372,9 @@ fn a_note_that_names_sources_of_two_worlds_is_read_by_no_one_the_owner_included_
 /// wait for it): the core's claim verb REFUSES a `dreamer.finding` that names its source, to the Owner too
 /// (`gate.row_of_a_packs_kind`), and this pack has no body to state one, so no finding stands; the Owner's erase of
 /// the source then leaves none of its words. The day CORE-WRITES-PACK-ROWS lands this test turns: the refusal is
-/// gone, and the finding joins the two tests above.
+/// gone, and the finding joins the two tests above. WHILE THE REFUSAL STANDS THE AGENT IS NOT WIRED: the Grant kept
+/// ready for the Dreamer holds `memory.write`, which only words narrow until the core narrows a write power to a
+/// kind, so `declaration()` brings no agent (and asks no Grant) as long as this marker passes, whatever G30 does.
 #[test]
 fn todays_core_refuses_a_finding_of_the_packs_kind_to_the_owner_too_need_core_writes_pack_rows() {
     let mut vault = vault();
@@ -382,6 +384,8 @@ fn todays_core_refuses_a_finding_of_the_packs_kind_to_the_owner_too_need_core_wr
     let finding = claim_input(kinds::FINDING, about, findings::CHANGE, "dunlin-finding", b"finding/1", vec![source.clone()]);
     let tried = refused(vault.owner_frame(STATE_CLAIM, memory_frame_at(home(), &StateClaimInput { source: Source::Inferred, ..finding }), home()));
     assert_eq!(tried.word.as_str(), "gate.row_of_a_packs_kind", "the core's verb writes no claim of the pack's kind: {tried}");
+    let declared = declaration();
+    assert!(declared.agents.is_empty() && declared.grant_asked.powers.is_empty(), "the Dreamer is wired only when BOTH needs stand: the core does not yet narrow a write power to a kind, so no agent is brought and no Grant asked");
     assert!(scan(&mut vault).iter().all(|(_, row)| !row.kind.is_under(&PACK)), "no finding stands");
     assert_eq!(holding(&mut vault, b"dunlin-finding"), Vec::<String>::new(), "and none of its words was kept");
     vault.erase(&source, home());

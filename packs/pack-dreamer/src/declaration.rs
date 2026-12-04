@@ -2,8 +2,8 @@
 //! thirteen files pinned by hash (the Dreamer's definition, nine recipes, two programs and the table of the
 //! Dreamer's model). No verb, no hook, nothing heard, no port offered, no role preset, no words of its own, no
 //! outside request. The ten jobs with the keys they alone read wait for need G22
-//! ([`jobs_when_a_job_names_its_verb`]); the Dreamer as a brought agent waits for need G30
-//! ([`agent_when_a_bodyless_pack_brings_one`]).
+//! ([`jobs_when_a_job_names_its_verb`]); the Dreamer as a brought agent waits for TWO needs, G30 and the core's
+//! narrowing of a write power to a kind ([`agent_when_a_bodyless_pack_brings_one`]).
 
 use crate::{PACK, agent, cadence_keys, cleanup_modes, files, jobs, keys, kinds, line_when_empty, model, model_switch, resident_dreaming};
 use core_pack_api::base::register::Name;
@@ -34,14 +34,20 @@ pub fn declaration() -> Declaration {
     // NEED[G22]: `let (jobs, cadences) = jobs_when_a_job_names_its_verb(); d.jobs = jobs; d.keys.extend(cadences);` and
     // `d.grant_asked.powers.insert(jobs::CALLS)` the day a bodyless pack may declare a job that calls another pack's verb.
     // A job of `jobs::WAIT_FOR_A_VERB` ships switched off: it is left out of `d.jobs` until what it waits for stands.
-    // NEED[G30]: `d.agents = vec![agent_when_a_bodyless_pack_brings_one()]` the day a pack with no body may bring an agent.
+    // NEED[G30] and NEED[CORE-WRITES-PACK-ROWS], BOTH: `d.agents = vec![agent_when_a_bodyless_pack_brings_one()]` only
+    // when a pack with no body may bring an agent AND the core narrows a write power to a kind. Until both stand
+    // `d.agents` stays unset: the Grant kept ready holds `memory.write`, which words alone would narrow.
     d
 }
 
 /// The Dreamer as the agent the pack brings, ready for the day G30 lands: its definition is the pinned file
 /// [`files::DREAMER`], so the digest the Owner taps is that file's hash, and its Grant is the powers of the verbs its
-/// files tell it to call ([`agent::powers`]) and no other. Today a pack with no body has nothing that admits a
-/// brought agent, so the declaration does not call this: no Dreamer is on the roster after the install.
+/// files tell it to call ([`agent::powers`]) and no other. WIRING IT WAITS FOR TWO NEEDS, and the declaration does
+/// not call this until both stand: G30 (today a pack with no body has nothing that admits a brought agent) AND the
+/// core's narrowing of a write power to a kind (CORE-WRITES-PACK-ROWS): the Grant holds `memory.write`, which today
+/// opens every write of Memory, of a place's people and of projects, and only words of the definition hold the
+/// Dreamer to its own kinds. A test holds `declaration().agents` empty while the core still refuses a pack's claim.
+/// No Dreamer is on the roster after the install.
 pub fn agent_when_a_bodyless_pack_brings_one() -> AgentBrought {
     let definition = files::ALL.iter().find(|(path, _)| *path == files::DREAMER).map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
     AgentBrought { name: agent::DREAMER, label: agent::LABEL.to_string(), definition, grant: GrantAsked { powers: agent::powers() } }
@@ -52,6 +58,8 @@ pub fn agent_when_a_bodyless_pack_brings_one() -> AgentBrought {
 /// with it. THE WRITER OWES: every row a line speaks of in `written_from`, on the entity and on its document, all of
 /// ONE world, the note's own (a row naming sources of two worlds is read by no one: proved through the base host);
 /// a line holds no word of a row that is not named there; a receipt and the wake are ids in fields, never sources.
+// NEED[ROOM-N1]: the brief's "a note is erased with its run" is not carried: the run is an id in a field, and a
+// bind that only erases (no read through it) is the core's to give.
 fn note() -> KindDecl {
     let mut note = KindDecl::new(kinds::NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     note.indexed.words = true;
@@ -71,6 +79,8 @@ fn finding() -> KindDecl {
 
 /// One proposal: an entity of Memory's with no document, not indexed (it is listed, not searched). ERASE: as a
 /// note's. THE WRITER OWES: the rows that show the need, in `written_from`, all of one world, the suggestion's own.
+// NEED[ROOM-N1]: the brief's "a suggestion is erased with the reader it is for" is not carried: the reader is an
+// id in a field, and a bind that only erases (no read through it) is the core's to give.
 fn suggestion() -> KindDecl {
     let mut suggestion = KindDecl::new(kinds::SUGGESTION, TABLE_ENTITY, Shape::Entity { document: None });
     suggestion.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
@@ -99,14 +109,17 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::NIGHT_PARTITIONS, 16, CompareRule::SmallerIsStricter),
         int(keys::WEAVE_AFTER_RECORDS, 50, CompareRule::NotComparable),
         int(keys::WEAVE_QUIET_MS, ms(HOUR_MS), CompareRule::NotComparable),
+        int(keys::WEAVE_LONGEST_MS, ms(DAY_MS), CompareRule::NotComparable),
         int(keys::AUDIT_SAMPLE, 5, CompareRule::NotComparable),
-        // CHOICE[DREAM-5]: the cleanup acts and reports by default.
-        name(keys::CLEANUP_MODE, cleanup_modes::ACT_AND_REPORT),
+        // CHOICE[DREAM-5]: the cleanup acts and reports by default. An unreadable row reads as the careful value:
+        // list first, archive nothing.
+        KeyDecl::new(keys::CLEANUP_MODE, Value::Name(cleanup_modes::ACT_AND_REPORT), Value::Name(cleanup_modes::LIST_FIRST), CompareRule::NotComparable),
         KeyDecl::new(keys::CLEANUP_AGE, ages.clone(), ages, CompareRule::NotComparable),
         KeyDecl::new(keys::SUGGEST_ON, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter),
         // Today's value: a definition that names no mode dreams on the vault weaver's model and window (old
-        // `agent_def/types.rs`, `dreaming_mode`: an absent mode reads as "inherit").
-        name(keys::RESIDENT_DREAMING, resident_dreaming::DREAMERS_MODEL).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        // `agent_def/types.rs`, `dreaming_mode`: an absent mode reads as "inherit"). An unreadable row reads as the
+        // careful value: no dream, and no paid call.
+        KeyDecl::new(keys::RESIDENT_DREAMING, Value::Name(resident_dreaming::DREAMERS_MODEL), Value::Name(resident_dreaming::OFF), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Person]),
         // CHOICE[R1-KEYS]: three intervals of a follow-up and two bounds of a reminder, with the old values.
         // The longer is the stricter, and an unreadable row reads as "never" (old `human_task/setting_keys.rs`).
         interval(keys::FOLLOWUP_REMINDER_AFTER_MS, DAY_MS),
@@ -117,8 +130,8 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// The ten jobs and the keys their declarations alone read, ready for the day G22 lands. Nine fire at their cadence
-/// key on the home machine and may be taken again; when late each runs once and counts on from now (`Late::Run`, the
+/// The ten jobs and the keys their declarations alone read, ready for the day G22 lands. Eight fire at their cadence
+/// key and the weave at its own trigger (below), all nine on the home machine, and may be taken again; when late each runs once and counts on from now (`Late::Run`, the
 /// default). The resident's is armed once for each resident whose dreaming is not off, by the Owner or the resident
 /// under the power of the job's own name, and fires on the machine where it was armed. When due each calls
 /// [`jobs::CALLS`]: the target verb and its input are G22's to declare (`JobDecl` names neither today). The build
@@ -132,7 +145,10 @@ pub fn jobs_when_a_job_names_its_verb() -> (Vec<JobDecl>, Vec<KeyDecl>) {
     let jobs = vec![
         job(jobs::CONTINUOUS, cadence_keys::CONTINUOUS_EVERY),
         job(jobs::NIGHT, cadence_keys::NIGHT_EVERY),
-        job(jobs::WEAVE, cadence_keys::WEAVE_LONGEST_MS),
+        // NEED[G22]: the weave's own trigger. The brief's key `dreamer.weave.longest_ms` is an Int of milliseconds
+        // that the recipe reads; a job whose period is read from an Int key is G22's to give. Until then the job
+        // fires at the key's default and the recipe decides by the key's value in force whether a weave is due.
+        JobDecl::new(jobs::WEAVE, When::Every { period_ms: DAY_MS }).on_the_home_machine().may_be_taken_again(),
         job(jobs::CURATE, cadence_keys::CURATE_EVERY),
         job(jobs::PARKED, cadence_keys::PARKED_EVERY),
         job(jobs::ARCHIVE, cadence_keys::ARCHIVE_EVERY),
@@ -144,7 +160,6 @@ pub fn jobs_when_a_job_names_its_verb() -> (Vec<JobDecl>, Vec<KeyDecl>) {
     let cadences = vec![
         every(cadence_keys::CONTINUOUS_EVERY, MINUTE_MS),
         every(cadence_keys::NIGHT_EVERY, DAY_MS),
-        every(cadence_keys::WEAVE_LONGEST_MS, DAY_MS),
         every(cadence_keys::CURATE_EVERY, DAY_MS),
         every(cadence_keys::PARKED_EVERY, DAY_MS),
         every(cadence_keys::ARCHIVE_EVERY, DAY_MS),

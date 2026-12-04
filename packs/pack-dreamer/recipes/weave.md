@@ -5,14 +5,15 @@ description: The weave. Ask for the summaries that are due, audit a sample of wh
 # The weave (job `dreamer.weave`)
 
 ## Read first
-`dreamer.weave.after_records`, `dreamer.weave.quiet_ms`, `dreamer.audit.sample`, and the keys of every wake.
+`dreamer.weave.after_records`, `dreamer.weave.quiet_ms`, `dreamer.weave.longest_ms`, `dreamer.audit.sample`, and
+the keys of every wake.
 
 ## Steps
 1. With no new record since the last weave there is no work: end, and write no note. With at least one, summaries
    are due when `dreamer.weave.after_records` new records landed since the last weave, or when nothing new arrived
-   for `dreamer.weave.quiet_ms`, or when the longest wait has passed since the last weave (since the first new
-   record, when no weave ran yet): the job's own cadence is that longest wait. When none of the three holds, end.
-   A value at or below 0 of either key reads as its default.
+   for `dreamer.weave.quiet_ms`, or when `dreamer.weave.longest_ms` has passed since the last weave (since the
+   first new record, when no weave ran yet). When none of the three holds, end.
+   A value at or below 0 of one of the three keys reads as its default.
 2. Ask `summary.request` for each span that is due. Only that verb writes a summary's text: you name the span and
    write none of it.
 3. The audit of the cheap readings (cases 1 to 7).

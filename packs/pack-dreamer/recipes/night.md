@@ -19,8 +19,10 @@ description: The night's wake. One child run for each thing and each project, th
 6. For each person whose claims moved since their last profile: follow the file `recipes/profile.md`.
 7. The about lines (cases 16 to 20).
 8. The backstop for the summaries of arcs (cases 21 to 23).
-9. Write the note and end. Work left is owed to the next night; call `dispatch.wake` once when a child did not
-   return.
+9. Write the note and end. Work left is owed to the next night (`dreamer.night.every`). When a child did not
+   return, call `dispatch.wake` once, with its first owed span as the cause, ONLY when all three hold: this wake
+   settled at least one span, no craft call of this wake was refused, and this wake did not stop at its wrap
+   time. Otherwise call no wake, and say in the note what is left.
 
 ## Cases: the night's things (old `dreamer_wake/nightly.rs`, `nightly/things.rs`)
 1. A thing is: a world, a facet, a private audience, and the entity a span's reading bound; else the topic an

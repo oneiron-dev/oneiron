@@ -88,7 +88,9 @@ pub fn row(position: &Name) -> Option<&'static ModelRow> {
 }
 
 /// The row a value of the switch selects. A value that names no position reads as the default, the first: the core
-/// takes no list of the values a key may hold.
+/// takes no list of the values a key may hold. THE ONE REFERENCE OF THE SWITCH'S RULE: no run calls it today (a pack
+/// with no body runs no Rust); the Dreamer reads the same sentence in its definition (`agents/dreamer/AGENT.md`,
+/// "A value that names no position reads as the first"), and a test ties the two.
 pub fn row_in_force(value: &Value) -> &'static ModelRow {
     match value {
         Value::Name(position) => row(position).unwrap_or(&TABLE[0]),

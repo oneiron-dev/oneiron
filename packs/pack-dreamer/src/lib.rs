@@ -5,7 +5,9 @@
 //! recipes as files, and the one switch of the Dreamer's model ([`model`]).
 //!
 //! A host adds it with [`declaration`] alone: a pack with no body brings no code. The ten jobs wait for a job that
-//! names the verb it calls (need G22) and are kept ready in [`jobs_when_a_job_names_its_verb`].
+//! names the verb it calls (need G22) and are kept ready in [`jobs_when_a_job_names_its_verb`]. The Dreamer as a
+//! brought agent waits for two needs, G30 and the core's narrowing of a write power to a kind
+//! (CORE-WRITES-PACK-ROWS), and is kept ready in [`agent_when_a_bodyless_pack_brings_one`].
 
 mod declaration;
 pub mod model;
@@ -127,6 +129,8 @@ pub mod keys {
     pub const WEAVE_AFTER_RECORDS: Name = Name::new("dreamer.weave.after_records");
     /// The quiet time in milliseconds after which summaries are asked for again.
     pub const WEAVE_QUIET_MS: Name = Name::new("dreamer.weave.quiet_ms");
+    /// The longest wait in milliseconds between two weaves while a new record waits (the brief's name and type).
+    pub const WEAVE_LONGEST_MS: Name = Name::new("dreamer.weave.longest_ms");
     /// How many in a hundred of the cheap readings and of own-voice summaries a weave checks with the Dreamer's model.
     pub const AUDIT_SAMPLE: Name = Name::new("dreamer.audit.sample");
     /// What the cleanup does with an empty or aged item: one of [`super::cleanup_modes`].
@@ -150,7 +154,7 @@ pub mod keys {
     pub const REMINDER_WORDING_BYTES: Name = Name::new("dreamer.stewardship.reminder.wording_bytes");
 }
 
-/// The keys that a job's declaration alone reads: the ten cadences, and the two keys of a reader's digest (the job
+/// The keys that a job's declaration alone reads: nine cadences (the weave's job has its own trigger), and the two keys of a reader's digest (the job
 /// armed for one reader reads them).
 // NEED[G22]: declared with the ten jobs, the day a bodyless pack's job may name the verb it calls.
 pub mod cadence_keys {
@@ -161,7 +165,6 @@ pub mod cadence_keys {
     pub const DIGEST_READER: Name = Name::new("dreamer.digest.reader");
     pub const CONTINUOUS_EVERY: Name = Name::new("dreamer.continuous.every");
     pub const NIGHT_EVERY: Name = Name::new("dreamer.night.every");
-    pub const WEAVE_LONGEST_MS: Name = Name::new("dreamer.weave.longest_ms");
     pub const CURATE_EVERY: Name = Name::new("dreamer.curate.every");
     pub const PARKED_EVERY: Name = Name::new("dreamer.parked.every");
     pub const ARCHIVE_EVERY: Name = Name::new("dreamer.archive.every");
@@ -296,7 +299,8 @@ pub mod files {
 /// The agent the pack brings: the Dreamer, by its name under the pack's own, and what it may call.
 pub mod agent {
     use core_pack_api::base::register::Name;
-    // NEED[G30]: named by `Declaration::agents` the day a pack with no body may bring an agent.
+    // NEED[G30] and NEED[CORE-WRITES-PACK-ROWS], both: named by `Declaration::agents` the day a pack with no body may
+    // bring an agent AND the core narrows a write power to a kind.
     pub const DREAMER: Name = Name::new("dreamer.dreamer");
     /// The name people see.
     pub const LABEL: &str = "Dreamer";
@@ -332,6 +336,8 @@ pub mod agent {
         ("notes.create", "notes.create", "notes' published names"),
         ("tasks.list", "tasks.list", "tasks' published names"),
         ("tasks.get", "tasks.get", "tasks' published names"),
+        // The one step that calls it finishes a task GIVEN TO THE DREAMER (the definition's rule 18). No step
+        // finishes a person's task: stewardship drafts. A test holds the verb to that one section.
         ("tasks.finish", "tasks.finish", "tasks' published names"),
         ("commitments.get_due", "commitments.get_due", "commitments' published names"),
         // NAMES[memory-consolidation]: no names page yet; these are the verbs its brief's section 2 declares.

@@ -17,7 +17,10 @@ it says and settles the answers.
    with `extract.owed.done` and go to step 5.
 3. Ask of the spans, many in one call, with `extract.candidates`: is it new, of what kind, and how sure.
 4. Hand the candidates to `consolidate.settle`. When it answered, mark their spans with `extract.owed.done`.
-5. Write the note and end. When owed spans are left, call `dispatch.wake` once with the first of them as the cause.
+5. Write the note and end. Owed spans that are left stay owed to the next occurrence of
+   `dreamer.continuous.every`. Call `dispatch.wake` once, with the first of them as the cause, ONLY when all three
+   hold: this wake settled at least one span, no craft call of this wake was refused, and this wake did not stop
+   at its wrap time. Otherwise call no wake, and say in the note what is left (case 14).
 
 ## Cases (old `dreamer_wake/projector.rs`, `statement_material.rs`; `dreamer_consolidation/sieve_attempt.rs`, `sieve_decisions.rs`)
 1. A turn a user wrote makes this wake due; an assistant's turn alone does not. The material of a turn is its
@@ -46,6 +49,9 @@ it says and settles the answers.
 13. When the provider of a kept message deleted it, every claim drawn from it is judged again in one pass, and a
     claim drawn from a reopened claim is reopened too: expect them on the owed list again and settle them as new
     work.
+14. A wake that settled nothing is not tried again sooner than the next occurrence of `dreamer.continuous.every`:
+    that key is the wait before a rung is tried again (old `dreamer_wake/policy.rs`, the retry wait of a rung). A
+    span that does not settle stays owed there and is never chased by a wake of your own.
 
 ## Waits
 The settlement is a verb of the consolidation pack (`consolidate.settle`), which has not landed: until it stands,

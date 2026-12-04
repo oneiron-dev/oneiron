@@ -21,7 +21,7 @@ fn the_declaration_validates_with_no_body_pins_thirteen_files_and_its_pin_is_sta
     assert!(d.verbs.is_empty() && d.jobs.is_empty() && d.hooks.is_empty() && d.requests.shapes.is_empty(), "nothing runs it");
     assert!(d.grant_asked.powers.is_empty() && d.agents.is_empty() && d.hears.is_empty() && d.ports_offered.is_empty() && d.ports_filled.is_empty());
     assert_eq!(d.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![kinds::NOTE, kinds::FINDING, kinds::SUGGESTION]);
-    assert_eq!(d.keys.len(), 21);
+    assert_eq!(d.keys.len(), 22);
     assert!(d.keys.iter().all(|k| k.name.is_under(&PACK) && k.set_by.is_normal()), "keys of its own, none risky (the brief's ruling (a))");
     let pinned: Vec<_> = d.files.iter().map(|f| (f.path.clone(), f.hash, f.len)).collect();
     let table = model::table_text();
@@ -44,6 +44,9 @@ fn every_position_of_the_models_switch_has_one_row_of_the_table_and_the_default_
     assert_eq!(switches[0].default, Value::Name(model_switch::FIRST), "the default is the first position");
     assert_eq!(model::row_in_force(&switches[0].default).position, model_switch::FIRST);
     assert_eq!(model::row_in_force(&Value::Name(model_switch::SECOND)).position, model_switch::SECOND);
+    // `row_in_force` is the one reference of the rule and no run calls it: the Dreamer reads the same sentence.
+    let definition = texts().into_iter().find(|(path, _)| *path == files::DREAMER).expect("the definition").1;
+    assert!(one_line(definition).contains("A value that names no position reads as the first."), "the definition carries the rule of `model::row_in_force`");
     let text = model::table_text();
     for row in &TABLE {
         let lines: Vec<&str> = text.lines().filter(|line| line.starts_with(&format!("{} | ", row.position))).collect();
@@ -71,8 +74,9 @@ proptest! {
     }
 }
 
-/// The ten jobs kept ready for G22 are the brief's: nine at their cadence key on the home machine, taken again, late
-/// once then on from now; the resident's per arming at its subject under the power of its own name; each has its
+/// The ten jobs kept ready for G22 are the brief's: eight at their cadence key and the weave at its own trigger (the
+/// default of the Int key `dreamer.weave.longest_ms`), all nine on the home machine, taken again, late once then on
+/// from now; the resident's per arming at its subject under the power of its own name; each has its
 /// file; the keys they alone read are declared with them and not before.
 #[test]
 fn the_ten_jobs_kept_ready_fire_at_their_cadence_keys_on_the_home_machine_and_the_residents_is_armed_for_one_resident() {
@@ -84,13 +88,20 @@ fn the_ten_jobs_kept_ready_fire_at_their_cadence_keys_on_the_home_machine_and_th
             assert_eq!((job.when.clone(), job.arm_by.clone(), job.place.clone()), (When::PerArming, ArmBy::Power(jobs::RESIDENT), JobPlace::Subject));
             assert_ne!(job.runs_on, RunsOn::HomeMachine, "it fires on the machine where it was armed");
         } else {
-            let When::Setting(cadence) = &job.when else { panic!("{} fires at a cadence key", job.name) };
-            assert!(their_keys.iter().any(|k| k.name == *cadence), "{cadence} is declared with its job");
+            match &job.when {
+                When::Setting(cadence) => assert!(their_keys.iter().any(|k| k.name == *cadence), "{cadence} is declared with its job"),
+                When::Every { period_ms } => {
+                    let longest = declaration().keys.into_iter().find(|k| k.name == keys::WEAVE_LONGEST_MS).expect("the weave's longest wait is declared today");
+                    assert_eq!((job.name.clone(), Value::Int(i64::try_from(*period_ms).expect("a day fits"))), (jobs::WEAVE, longest.default), "the weave alone has its own trigger, at the default of its Int key");
+                }
+                other => panic!("{} fires at {other:?}", job.name),
+            }
             assert_eq!((job.runs_on, job.may_be_taken_again, job.late.clone()), (RunsOn::HomeMachine, true, Late::Run), "{}", job.name);
         }
         assert!(!job.wakes_stopped_vault, "no job wakes a stopped vault");
     }
-    assert_eq!(their_keys.len(), 12, "ten cadences and the two digest keys");
+    assert_eq!(their_keys.len(), 11, "nine cadences and the two digest keys");
+    assert!(their_keys.iter().all(|k| k.name != keys::WEAVE_LONGEST_MS), "the weave's longest wait is an Int declared today, not a cadence");
     let declared = declaration();
     assert!(their_keys.iter().all(|k| k.name.is_under(&PACK) && k.set_by.is_normal() && !declared.keys.iter().any(|d| d.name == k.name)), "not declared before G22");
     let mut with_jobs = declaration();
@@ -124,6 +135,34 @@ fn dotted_names(text: &str) -> Vec<&str> {
 /// The verbs a file lists under its heading `## Verbs`: the ones its steps call.
 fn verbs_it_calls(text: &str) -> Vec<&str> {
     text.split_once("\n## Verbs\n").map(|(_, list)| dotted_names(list)).unwrap_or_default()
+}
+
+/// A text with every run of white space as one space: a sentence reads the same wherever its lines break.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The steps, cases and rules of a file, each as one line: a new one starts at a numbered line, at a heading and
+/// after an empty line. The sections `## Verbs` and `## Waits` are left out: they list and call nothing.
+fn items(text: &str) -> Vec<String> {
+    let mut items: Vec<String> = vec![String::new()];
+    let mut listed = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            listed = trimmed == "## Verbs" || trimmed == "## Waits";
+        }
+        let numbered = trimmed.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+        if trimmed.is_empty() || trimmed.starts_with('#') || numbered {
+            items.push(String::new());
+        }
+        if !listed {
+            let item = items.last_mut().expect("one at least");
+            item.push(' ');
+            item.push_str(trimmed);
+        }
+    }
+    items.into_iter().map(|item| one_line(&item)).filter(|item| !item.is_empty()).collect()
 }
 
 fn texts() -> Vec<(&'static str, &'static str)> {
@@ -221,4 +260,88 @@ fn every_name_of_the_packs_own_that_a_file_gives_is_declared() {
     for key in &d.keys {
         assert!(read_by_a_file.contains(key.name.as_str()), "{} is declared and no file reads it", key.name);
     }
+}
+
+/// The bound of the self-wake chain (the old admission's pacing): every step, case and rule of a file that names
+/// `dispatch.wake` either holds the THREE conditions of a wake of the Dreamer's own beside it (this wake settled at
+/// least one span, no craft call of it was refused, it did not stop at its wrap time) and says that otherwise no wake
+/// is called, or is the one case that wakes ANOTHER agent, which says "never yourself" and that one cause is one wake.
+/// The definition says the same of every wake, and that a wake which settled nothing asks for no next one.
+#[test]
+fn no_step_names_dispatch_wake_without_the_three_conditions_beside_it_or_the_once_of_another_agents_wake() {
+    const THREE: [&str; 3] = ["this wake settled at least one span", "no craft call of this wake was refused", "did not stop at its wrap time"];
+    let mut own = 0;
+    let mut anothers = Vec::new();
+    for (path, text) in texts() {
+        for item in items(text).into_iter().filter(|item| item.contains("`dispatch.wake`")) {
+            if item.contains("wake that agent") {
+                assert!(item.contains("never yourself") && item.contains("One cause is one wake"), "{path}: a wake of another agent says its bound: {item}");
+                anothers.push(path);
+            } else {
+                assert!(THREE.iter().all(|condition| item.contains(condition)) && item.contains("ONLY when all three hold"), "{path} names `dispatch.wake` without the three conditions beside it: {item}");
+                assert!(item.contains("call no wake"), "{path}: in every other case no wake is called: {item}");
+                own += 1;
+            }
+        }
+    }
+    assert_eq!((own, anothers), (3, vec![files::STEWARDSHIP]), "the definition's rule 3, the continuous wake and the night; stewardship alone wakes another agent");
+    // The scan is not blind: it sees the verb where a file's list gives it, and leaves the lists out.
+    let continuous = texts().into_iter().find(|(path, _)| *path == files::CONTINUOUS).expect("the continuous recipe").1;
+    assert!(verbs_it_calls(continuous).contains(&"dispatch.wake") && items(continuous).iter().filter(|item| item.contains("`dispatch.wake`")).count() == 1);
+    let definition = one_line(texts().into_iter().find(|(path, _)| *path == files::DREAMER).expect("the definition").1);
+    assert!(definition.contains("the work is left to the cadence key, and the note says what is left") && definition.contains("A wake that settled nothing never asks for the next one."));
+}
+
+/// The Grant's `tasks.finish` is kept for ONE named step: the definition's rule that finishes a task GIVEN TO THE
+/// DREAMER. No recipe and no program names the verb, and the same rule says that a person's task is never finished:
+/// what would end it is a draft that waits for the owner.
+#[test]
+fn tasks_finish_is_named_only_by_the_rule_that_finishes_a_task_given_to_the_dreamer() {
+    for (path, text) in texts() {
+        let naming: Vec<String> = items(text).into_iter().filter(|item| item.contains("`tasks.finish`")).collect();
+        if path == files::DREAMER {
+            assert_eq!(naming.len(), 1, "one rule of the definition finishes a task");
+            assert!(naming[0].contains("This is the only task you finish: one given to YOU.") && naming[0].contains("A task of a person's you never finish"), "{}", naming[0]);
+            let (_, own_task) = text.split_once("\n## A task given to you\n").expect("the section of a task given to the Dreamer");
+            assert!(own_task.split("\n## ").next().is_some_and(|section| section.contains("`tasks.finish`")), "and it stands in that section");
+        } else {
+            assert!(naming.is_empty() && !dotted_names(text).contains(&"tasks.finish"), "{path} finishes no task");
+        }
+    }
+    assert!(!agent::CALLS.iter().any(|(verb, _, _)| ["tasks.cancel", "tasks.answer", "tasks.fail", "tasks.redo"].contains(verb)), "no other verb that ends a task is in the Grant");
+}
+
+/// An unreadable row of a key reads as the key's `strictest`: for the two keys whose default acts, that is the careful
+/// value (list first and archive nothing; no dream and no paid call), and the defaults stay today's. The definition
+/// reads a value that names none of the key's values the same way.
+#[test]
+fn an_unreadable_row_of_the_cleanup_mode_lists_first_and_of_a_residents_dreaming_is_off() {
+    let d = declaration();
+    let key = |name: &Name| d.keys.iter().find(|k| k.name == *name).expect("declared");
+    let (cleanup, dreaming) = (key(&keys::CLEANUP_MODE), key(&keys::RESIDENT_DREAMING));
+    assert_eq!((&cleanup.default, &cleanup.strictest), (&Value::Name(cleanup_modes::ACT_AND_REPORT), &Value::Name(cleanup_modes::LIST_FIRST)));
+    assert_eq!((&dreaming.default, &dreaming.strictest), (&Value::Name(resident_dreaming::DREAMERS_MODEL), &Value::Name(resident_dreaming::OFF)));
+    // No other key of a name reads an unreadable row as a value that acts or pays: the empty line waits.
+    assert_eq!(key(&keys::LINE_WHEN_EMPTY).strictest, Value::Name(line_when_empty::WAIT));
+    assert_eq!(key(&keys::SUGGEST_ON).strictest, Value::Bool(false));
+    let definition = one_line(texts().into_iter().find(|(path, _)| *path == files::DREAMER).expect("the definition").1);
+    assert!(definition.contains("`dreamer.cleanup.mode` as `dreamer.cleanup.list_first`") && definition.contains("`dreamer.resident.dreaming` as `dreamer.resident.off`"), "the definition reads an unknown value of the two keys as the careful one");
+}
+
+/// The weave's longest wait is the brief's name and type: an Int of milliseconds, a day by default, read by the
+/// weave's recipe; it is no cadence map.
+#[test]
+fn the_weaves_longest_wait_is_an_int_of_milliseconds_that_the_weaves_recipe_reads() {
+    let d = declaration();
+    let longest = d.keys.iter().find(|k| k.name == keys::WEAVE_LONGEST_MS).expect("declared today");
+    assert_eq!((longest.name.as_str(), &longest.default, &longest.strictest), ("dreamer.weave.longest_ms", &Value::Int(86_400_000), &Value::Int(86_400_000)));
+    let weave = texts().into_iter().find(|(path, _)| *path == files::WEAVE).expect("the weave's recipe").1;
+    assert!(dotted_names(weave).contains(&"dreamer.weave.longest_ms"));
+}
+
+/// The follow-up's floor is said in the key's own unit: below 1000 ms reads as the default.
+#[test]
+fn the_stewardship_recipe_reads_a_follow_up_interval_below_1000_ms_as_the_default() {
+    let stewardship = one_line(texts().into_iter().find(|(path, _)| *path == files::STEWARDSHIP).expect("the stewardship recipe").1);
+    assert!(stewardship.contains("An interval below 1000 ms reads as the key's default") && !stewardship.contains("at least one second"));
 }

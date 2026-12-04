@@ -28,8 +28,8 @@ do not call it. Nothing is sent before the owner's yes, and the send is the send
    `dreamer.stewardship.followup.reminder_after_ms` after the task was written; a line in the open-loop digest no
    sooner than `dreamer.stewardship.followup.digest_after_ms` after that reminder; an escalation no sooner than
    `dreamer.stewardship.followup.escalation_after_ms` after the digest, and again after each escalation.
-2. An interval is at least one second: a value below that reads as the key's default (zero would draft again at
-   every wake).
+2. An interval below 1000 ms reads as the key's default (the old keys were whole seconds, one at least; zero
+   would draft again at every wake).
 3. One draft for one task and one stage, however often the wake runs: the suggestion's need is made from the task
    and the stage. Write the draft first and count the stage as done after; a wake cut between the two meets the
    same need again and writes no second draft.
@@ -50,7 +50,9 @@ do not call it. Nothing is sent before the owner's yes, and the send is the send
 10. The owner's own promise is drafted to the route the owner set; a third party's over the route the vault
     already shares with that person. A promise with no route gets no draft, and the wake goes on: no route is no
     failure and nothing is parked for it.
-11. A promise an agent owes is no message: wake that agent with `dispatch.wake`, the due commitment as the cause.
+11. A promise an agent owes is no message: wake that agent, never yourself, with `dispatch.wake`, the due
+    commitment as the cause. One cause is one wake: a second call for the same agent and commitment answers the
+    first, so a promise that stays due wakes its agent once, however often this wake runs.
 12. A draft proposes a delivery; it does not restate the obligation: which commitment, which phase and when it is
     due are read from the commitment, never written anew by you.
 13. The reminder quotes the promise's own words from its pinned source and nothing else: at most

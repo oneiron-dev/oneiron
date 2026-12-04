@@ -25,6 +25,8 @@ The keys of every wake.
 2. A round whose sources you are no longer shown is not graded and not named.
 3. A round the owner already took back, or kept on purpose, is settled: propose nothing for it.
 4. A proposal names one round and one act. An unchanged proposal is not written a second time.
+5. One pass for one slot of `dreamer.curate.every`: a slot whose pass already ran is not asked for again, by the
+   cadence or by you (old `dreamer_wake/policy.rs`: an idle host asks once per slot). This pass asks for no wake.
 
 ## Waits
 The taking back (`consolidate.revert`) is a verb of the consolidation pack, which has not landed, and a finding
