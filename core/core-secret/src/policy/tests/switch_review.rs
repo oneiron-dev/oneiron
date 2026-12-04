@@ -42,3 +42,25 @@ fn the_act_that_ends_a_fork_keeps_what_any_head_counted_as_nothing_unless_it_is_
     let keeps_both = Policy { counted_as_nothing: both, ..next(&hqc) };
     assert_eq!(check(&heads, Some(&keeps_both.to_value()), Owner), Ok(()), "the fork ends keeping both");
 }
+
+/// The proposal MED: a write of the policy by a signer with standing but no power over the risky key (a member, a
+/// machine of the vault, a hosted vault's root once the Owner's key is bound) was kept as a Proposal; a valid
+/// tightening became the head, the slot read Pending, and every seal to a public key waited until an Owner's act
+/// replaced it. The review's sequence: the Owner's revision 2 counts; a signer with no power writes revision 3 after
+/// it. Now that write reads as not there: revision 2 stays in force, Settled, and seals go on.
+#[test]
+fn a_write_of_the_policy_by_a_signer_with_no_power_over_it_reads_as_not_there() {
+    let keys = KeyTable::build_with([(KEY_OWNER, key())], supplied_rules_by_verdict()).expect("the policy's key with the rule judged by verdict");
+    let (none_before, no_rows) = (BTreeSet::new(), BTreeMap::new());
+    let proofs = ActProofs { decider: Some(Actor::Person(id("owner"))), power_live: true, doubt: Doubt::None, kin: Kin::default() };
+    let mut part = SettingPart::new();
+    let revision_2 = next(&Policy::default_of_the_build());
+    let owners = act("owner's revision 2", &revision_2.to_value(), &[], true);
+    let powerless = act("revision 3 by a signer with no power", &next(&revision_2).to_value(), &["owner's revision 2"], false);
+    for (act, owner_grants) in [(&owners, &[][..]), (&powerless, &[][..])] {
+        let handed = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: act.by_owner, owner_grants, ancestors: &none_before, rows: &no_rows, rootings_batch: false };
+        SettingFold.fold_act_at_line(&mut part, &act.parts, &handed, crate::SIGNATURE_FORMAT).expect("the fold holds the act");
+    }
+    let read = part.read(&slot(), &keys, &SlotRead::Value(Policy::default_of_the_build().to_value())).expect("a key of the table");
+    assert_eq!(read, (SlotRead::Value(revision_2.to_value()), SlotStanding::Settled), "the powerless write is not there: no Pending");
+}

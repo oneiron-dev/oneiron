@@ -320,6 +320,10 @@ impl SettingFold {
             match may_change(key, mark, &caller) {
                 Ok(MayChange::Ordinary) => CountsBy::Proofs,
                 Ok(_) => CountsBy::Full,
+                // A key whose notion judges each act by its own signature (the crypto policy, whose every seal waits
+                // while its slot is Pending): a write by a signer with no power over it reads as not there, so that
+                // Pending comes only from an Owner's or a Grant holder's act (the switch review's proposal MED).
+                Err(_) if h.keys.supplied(key).is_some_and(|rule| rule.check_signed.is_some()) => CountsBy::NotHeld,
                 Err(_) => CountsBy::Proposal,
             }
         };
