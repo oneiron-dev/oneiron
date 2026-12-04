@@ -1,22 +1,31 @@
 //! The sentences of the pack's gate (brief, section 6; NOTES.md, "The gate") that hold on the core as it is, each
-//! test named as its sentence, and one prototype that passes no sentence. The pack has no body: it comes with the
+//! test named as its sentence or as the half of it that it proves, and one prototype that passes no sentence. The
+//! `ads.result` rows are put by the core's own `memory.put_record` (a declared Record kind of a pack); the
+//! `ads.creative` claim has no door yet (CORE-WRITES-PACK-ROWS). The pack has no body: it comes with the
 //! build (`with_declaration`) and is installed with the core's verb and one tick, nothing by hand. Every assertion
 //! reads the vault through the Gate or by a scan of every stored row.
 
-use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
+use core_gate::core_body::part_a::memory::{KindSelection, PUT_RECORD, PutRecordInput, READ_BY_KIND, READ_ROW, STATE_CLAIM, SeenRow, StateClaimInput};
 use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, CatalogueListing, Nothing, VerbListed};
 use core_pack::catalogue::{CatalogueRow, row_key};
 use core_pack::{PackState, verbs as pv};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::memory::{EntityId, Source, Stake, TABLE_CLAIM};
+use core_pack_api::rows::memory::{EntityId, RecordBody, Source, Stake, TABLE_CLAIM, TABLE_RECORD};
 use core_pack_api::rows::scope::{Place, Window, level};
-use core_pack_api::rows::store::Shape;
+use core_pack_api::rows::store::{Row, RowKey, Shape};
 use core_pack_api::{ActInput, ContentHash, Declaration};
 use pack_ads::forms::{CREATIVE_PREDICATE, Creative, CreativeState, result_fields};
 use pack_ads::{FILES, PACK, declaration, kinds};
 use pack_artifacts::forms::{Upload, Uploaded};
+use core_gate::CallAnswer;
 use proofs_host::{Build, Vault, decode, done, holds, refused};
+use std::collections::BTreeMap;
+
+/// Another place: a reader let in there has a member's power there and none at the studio.
+fn elsewhere() -> Place {
+    Place::whole_world(Id::of(Purpose::new("ads.gate_test"), &[b"the world of another campaign"]))
+}
 
 fn vault_place() -> Place {
     core_vault::log::log_place()
@@ -85,6 +94,64 @@ fn nothing_of_this_pack_ran(reports: &[core_gate::tick::TickReport]) -> bool {
     reports.iter().flat_map(|r| &r.receipts).all(|r| !r.verb.as_str().starts_with("ads."))
 }
 
+/// The vault with `artifacts` and this pack installed, and one artifact the Owner uploaded at the studio: the creative.
+fn vault_with_a_creative() -> (Vault, RowKey) {
+    let mut vault = Vault::open(Build::default().with_pack(pack_artifacts::declaration(), pack_artifacts::body()).with_declaration(declaration()));
+    vault.install(&pack_artifacts::declaration());
+    vault.install(&declaration());
+    let upload = Upload { file: None, name: "variant-1.txt".into(), media_type: "text/plain".into(), bytes: b"Quillwort: one tap, a week planned".to_vec(), fork_from: None, made_from: None };
+    let uploaded: Uploaded = vault.owner(pack_artifacts::verbs::UPLOAD, &upload, studio());
+    (vault, pack_artifacts::file_key(uploaded.file))
+}
+
+/// One platform's counted day: the platform, its five definitions and its four numbers, and the origin its record's
+/// id is made from (the connector's report, outside the row's content).
+struct Counted {
+    origin: &'static [u8],
+    platform: &'static str,
+    definitions: [&'static str; 5],
+    numbers: [&'static str; 4],
+}
+
+/// Two platforms' days for one creative, counted under unlike definitions (every one differs), with numbers no
+/// other row holds by chance. `SUM_OF_SPEND` is what a total of their spend would be.
+const META: Counted = Counted { origin: b"connector report 0001", platform: "stand-in-platform-a", definitions: ["purchase", "7d", "click", "EUR", "Europe/Berlin"], numbers: ["170391", "9047713", "61829", "4127"] };
+const TIKTOK: Counted = Counted { origin: b"connector report 0002", platform: "stand-in-platform-b", definitions: ["complete_payment", "1d", "view", "USD", "America/New_York"], numbers: ["280604", "7351289", "52937", "3361"] };
+const SUM_OF_SPEND: &str = "450995";
+
+/// The fields of one `ads.result`, every field of the form.
+fn fields_of(counted: &Counted) -> BTreeMap<String, String> {
+    let values = [counted.platform, "2026-12-04"].into_iter().chain(counted.definitions).chain(counted.numbers);
+    result_fields::ALL.iter().zip(values).map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+/// The OWNER puts one `ads.result` at the studio with the core's `memory.put_record` (the vault admits him for
+/// Memory's write; no Grant by hand), naming the creative's artifact in `written_from` as its writer owes.
+fn put_result(vault: &mut Vault, counted: &Counted, artifact: &RowKey) -> RowKey {
+    let input = PutRecordInput { kind: kinds::RESULT, text: String::new(), fields: fields_of(counted), source: Source::Observed, level: level::PRIVATE, written_from: vec![artifact.clone()], origin: counted.origin.to_vec() };
+    let frame = ActInput { place: Some(studio()), args: postcard::to_allocvec(&input).expect("plain data"), ..ActInput::default() };
+    decode(&done(vault.owner_frame(PUT_RECORD, frame, studio()), &PUT_RECORD).0)
+}
+
+/// What a reader is given of every `ads.result` at `place` by the core's read, or `None` when refused.
+fn results_seen(answer: CallAnswer) -> Option<Vec<SeenRow>> {
+    match answer {
+        CallAnswer::Done { output, .. } => Some(decode(&output)),
+        _ => None,
+    }
+}
+
+fn all_results() -> KindSelection {
+    KindSelection { kind: kinds::RESULT, limit: 0 }
+}
+
+/// Every stored `ads.result` row. The vault is open again afterwards.
+fn stored_results(vault: &mut Vault) -> Vec<(RowKey, Row)> {
+    let found = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::RESULT).collect();
+    vault.reopen();
+    found
+}
+
 /// Sentence 1: the pack installs with no body; its three kinds and its files are in the catalogue, pinned by hash,
 /// and the install writes no row and arms no job.
 #[test]
@@ -108,7 +175,7 @@ fn the_pack_installs_with_no_body_its_kinds_and_files_in_the_catalogue_pinned_by
     let kinds_in_force: Vec<(Name, Name, Shape)> = stored.kinds.iter().map(|k| (k.name.clone(), k.table.clone(), k.shape)).collect();
     assert_eq!(
         kinds_in_force,
-        [(kinds::CREATIVE, TABLE_CLAIM, Shape::Claim), (kinds::REFERENCE, Name::new("memory.record"), Shape::Record), (kinds::RESULT, Name::new("memory.record"), Shape::Record)],
+        [(kinds::CREATIVE, TABLE_CLAIM, Shape::Claim), (kinds::REFERENCE, TABLE_RECORD, Shape::Record), (kinds::RESULT, TABLE_RECORD, Shape::Record)],
         "the three kinds, in Memory's tables, in their shapes"
     );
     assert_eq!(stored.files.len(), FILES.len(), "PACK.md, the rules, the definitions and the five skills, no other file");
@@ -124,47 +191,100 @@ fn the_pack_installs_with_no_body_its_kinds_and_files_in_the_catalogue_pinned_by
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no row of this pack after the ticks");
 }
 
-/// Sentence 4, the part the DECLARATION proves (the rows wait for CORE-WRITES-PACK-ROWS and G139): each
-/// `ads.result` keeps its own definitions, and no kind, field or read of this pack holds a total across platforms.
+/// Sentence 4, the ROWS half (the Owner puts both rows with `memory.put_record`): results for one creative from two
+/// platforms with unlike definitions are two `ads.result` rows that each keep their own definitions; no stored row
+/// and no read holds a total across them, and this pack has no read that could give one.
 #[test]
-fn each_result_keeps_its_own_definitions_and_no_kind_field_or_read_of_this_pack_holds_a_total() {
-    let mut vault = vault();
-    let stored = declaration_in_force(&mut vault);
-    let result = stored.kinds.iter().find(|k| k.name == kinds::RESULT).expect("ads.result is in force");
-    assert_eq!(result.shape, Shape::Record, "a result is a record: each one its own row, never replaced by a sum");
-    let definitions = FILES.iter().find(|(path, _)| *path == "definitions/kinds.md").map(|(_, b)| std::str::from_utf8(b).expect("UTF-8")).expect("the definitions file");
-    let pinned = stored.files.iter().find(|f| f.path == "definitions/kinds.md").expect("pinned");
-    assert_eq!(pinned.hash, ContentHash::of(definitions.as_bytes()), "the text read here is the pinned one");
-    for field in result_fields::DEFINITIONS {
-        assert!(definitions.contains(&format!("`{field}`")), "the pinned definitions name {field} as a field each result keeps");
+fn two_results_from_two_platforms_with_unlike_definitions_are_two_rows_each_keeping_its_own_and_no_row_or_read_holds_a_total() {
+    let (mut vault, artifact) = vault_with_a_creative();
+    let keys = [put_result(&mut vault, &META, &artifact), put_result(&mut vault, &TIKTOK, &artifact)];
+    assert_ne!(keys[0], keys[1], "two rows, not one replaced by the other");
+    let stored = stored_results(&mut vault);
+    assert_eq!(stored.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>().len(), 2, "two stored results and no third row: {stored:?}");
+    for (key, counted) in keys.iter().zip([&META, &TIKTOK]) {
+        let (_, row) = stored.iter().find(|(k, _)| k == key).expect("each result is stored");
+        let body = row.read::<RecordBody>().expect("a record");
+        assert_eq!(body.fields, fields_of(counted), "{}: its own definitions and numbers, nothing of the other's", counted.platform);
     }
-    assert!(definitions.contains("No field of this kind holds a total, and no row of this pack holds one."));
-    let every_field = result_fields::ALL.iter().chain(&pack_ads::forms::reference_fields::ALL).chain(&pack_ads::forms::creative_fields::ALL);
-    assert!(every_field.clone().all(|f| !f.contains("total") && !f.contains("sum")), "no field holds a total");
-    assert!(stored.kinds.iter().all(|k| !k.name.as_str().contains("total")), "no kind holds a total");
-    assert!(stored.verbs.is_empty(), "no read of this pack is declared");
-    let verbs: Vec<VerbListed> = vault.owner(pack_verbs::LIST_VERBS, &Nothing, vault_place());
-    assert!(verbs.iter().all(|v| v.owner != PACK), "and none is in force: nothing of this pack can answer a total");
+    let read = results_seen(vault.owner_answer(READ_BY_KIND, &all_results(), studio())).expect("the Owner reads the results");
+    let mut read_keys: Vec<RowKey> = read.iter().map(|s| s.key.clone()).collect();
+    read_keys.sort();
+    let mut want = keys.to_vec();
+    want.sort();
+    assert_eq!(read_keys, want, "the core's read gives the two rows as they are, and no row that sums them");
+    let total = vault.tables_holding(SUM_OF_SPEND.as_bytes());
+    vault.reopen();
+    assert!(total.is_empty(), "no stored row holds the spend summed across the platforms: {total:?}");
     let a_read = vault.owner_answer(Name::new("ads.compare"), &(), studio());
-    assert_eq!(refused(a_read).word, core_gate::words::NO_SUCH_VERB, "the later read `ads.compare` is not here");
+    assert_eq!(refused(a_read).word, core_gate::words::NO_SUCH_VERB, "no read of this pack gives a total: `ads.compare` is not here");
 }
 
-/// Sentence 5, the pack's own part (the rows wait for CORE-WRITES-PACK-ROWS): after a close, a reopen and a tick
-/// nothing of this pack ran and nothing is owed: no job armed, no work queued, no ask open, no row of its own.
+/// Sentence 5, the RESULTS half (the Owner puts the rows with `memory.put_record`): after a close, a reopen and a
+/// tick the results read the same, stored and through the core's read, and nothing of this pack ran or is owed.
 #[test]
-fn after_a_close_a_reopen_and_a_tick_nothing_of_this_pack_ran_and_nothing_is_owed() {
-    let mut vault = vault();
-    let before = declaration_in_force(&mut vault).content_hash();
+fn after_a_close_a_reopen_and_a_tick_the_results_read_the_same_and_nothing_of_this_pack_ran() {
+    let (mut vault, artifact) = vault_with_a_creative();
+    put_result(&mut vault, &META, &artifact);
+    put_result(&mut vault, &TIKTOK, &artifact);
+    let pin = declaration_in_force(&mut vault).content_hash();
+    let stored_before = stored_results(&mut vault);
+    let read_before = results_seen(vault.owner_answer(READ_BY_KIND, &all_results(), studio())).expect("read");
+    assert_eq!((stored_before.len(), read_before.len()), (2, 2), "the two results stand before the close");
     vault.close();
     vault.reopen();
     let reports = vault.tick_reports(3);
     assert!(nothing_of_this_pack_ran(&reports), "nothing of this pack ran");
+    assert_eq!(stored_results(&mut vault), stored_before, "the stored results are the same rows, byte for byte");
+    assert_eq!(results_seen(vault.owner_answer(READ_BY_KIND, &all_results(), studio())).expect("read"), read_before, "they read the same");
     assert_eq!(due_rows_of(&mut vault, "ads"), Vec::<String>::new(), "nothing is armed");
     assert!(vault.open_asks().is_empty(), "no ask is open");
-    assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no row of this pack: nothing is owed");
-    assert_eq!(declaration_in_force(&mut vault).content_hash(), before, "the same pin is in force after the reopen");
-    let listing: CatalogueListing = vault.owner(pack_verbs::LIST_CATALOGUE, &Nothing, vault_place());
-    assert_eq!(listing.packs.iter().find(|p| p.name == PACK).map(|p| p.state), Some(PackState::Active));
+    assert_eq!(declaration_in_force(&mut vault).content_hash(), pin, "the same pin is in force after the reopen");
+}
+
+/// Sentence 6, the RESULTS half (the Owner puts the rows with `memory.put_record`; the second reader is a person he
+/// let in as a member of ANOTHER place): a second reader with no power at the artifact's place is given no result,
+/// at that place, where he holds no power, nor at his own, where he holds a member's.
+#[test]
+fn a_second_reader_with_no_power_at_the_artifacts_place_sees_no_result() {
+    let (mut vault, artifact) = vault_with_a_creative();
+    let keys = [put_result(&mut vault, &META, &artifact), put_result(&mut vault, &TIKTOK, &artifact)];
+    assert_eq!(results_seen(vault.owner_answer(READ_BY_KIND, &all_results(), studio())).map(|r| r.len()), Some(2), "the Owner is given both: they are there to be seen");
+    let reader = vault.let_in("a member of another campaign", Some(elsewhere()));
+    for place in [studio(), elsewhere()] {
+        let seen = results_seen(vault.call_as(&reader.key, READ_BY_KIND, &all_results(), place));
+        assert!(seen.as_ref().is_none_or(|rows| rows.is_empty()), "no result by kind at {place:?}: {seen:?}");
+        for key in &keys {
+            let by_key = match vault.call_as(&reader.key, READ_ROW, key, place) {
+                CallAnswer::Done { output, .. } => decode::<Option<SeenRow>>(&output),
+                _ => None,
+            };
+            assert!(by_key.is_none(), "no result by its key at {place:?}");
+        }
+    }
+}
+
+/// Sentence 7, the RESULTS half (the Owner puts the rows with `memory.put_record` and erases with the core's
+/// verb): erase the artifact, and its `ads.result` rows go in the erase's commit; no stored row keeps their numbers.
+#[test]
+fn erase_the_artifact_and_its_results_go_in_the_erases_commit_and_no_row_keeps_their_numbers() {
+    let (mut vault, artifact) = vault_with_a_creative();
+    let keys = [put_result(&mut vault, &META, &artifact), put_result(&mut vault, &TIKTOK, &artifact)];
+    let numbers: Vec<&str> = META.numbers.iter().chain(&TIKTOK.numbers).copied().collect();
+    for number in &numbers {
+        let at = vault.tables_holding(number.as_bytes());
+        vault.reopen();
+        assert!(at.iter().any(|t| t.contains(TABLE_RECORD.as_str())), "{number} sits in a stored result before the erase: {at:?}");
+    }
+    vault.erase_confirmed(&artifact, studio());
+    let erase = (0..8).find_map(|_| vault.ticks(1).into_iter().find(|r| r.changed.contains(&artifact))).expect("the erase is committed within eight ticks");
+    assert!(keys.iter().all(|k| erase.changed.contains(k)), "the erase's one receipt names both results");
+    assert_eq!(stored_results(&mut vault), Vec::new(), "right after the erase's commit no result is stored");
+    vault.ticks(8);
+    for number in &numbers {
+        let left = vault.tables_holding(number.as_bytes());
+        vault.reopen();
+        assert!(left.is_empty(), "{number} is still in {left:?}");
+    }
 }
 
 /// Sentence 8: the losses. Money leaving: the declaration reaches no effect, so nothing is published and nothing
@@ -195,7 +315,7 @@ fn prototype_the_cores_memory_verb_refuses_an_owners_ads_creative_claim_on_his_a
     let upload = Upload { file: None, name: "variant-1.txt".into(), media_type: "text/plain".into(), bytes: b"Quillwort: one tap, a week planned".to_vec(), fork_from: None, made_from: None };
     let uploaded: Uploaded = vault.owner(pack_artifacts::verbs::UPLOAD, &upload, studio());
     let artifact = pack_artifacts::file_key(uploaded.file);
-    let draft = Creative { state: CreativeState::Draft, platform: "stand-in-platform".into(), brief: String::new(), hook: "Quillwort: one tap, a week planned".into() };
+    let draft = Creative::new(CreativeState::Draft, "stand-in-platform", "", "Quillwort: one tap, a week planned").expect("readable");
     let claim = StateClaimInput {
         kind: kinds::CREATIVE,
         subject: EntityId(uploaded.file),

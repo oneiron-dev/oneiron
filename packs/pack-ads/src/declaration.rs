@@ -46,10 +46,10 @@ pub fn declaration() -> Declaration {
 /// - `ads.reference`: `written_from = [the kept picture's artifact row key]`: the picture's erase takes it; an erase
 ///   of the reference by hand takes the reference.
 fn declared_kinds() -> Vec<KindDecl> {
-    // Found by its subject through the graph; no words of it are indexed.
-    let mut creative = KindDecl::new(kinds::CREATIVE, TABLE_CLAIM, Shape::Claim);
+    // Each goes with its lineage and archive mark, as Memory's own kinds do.
+    let kind = |name, table, shape| KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(name, table, shape) };
+    // A creative is found by its subject through the graph; no words of it are indexed. Records are indexed nowhere.
+    let mut creative = kind(kinds::CREATIVE, TABLE_CLAIM, Shape::Claim);
     creative.indexed = Indexed { words: false, vector: false, graph: true };
-    // Records go with their lineage and archive mark, and are indexed nowhere.
-    let record = |name| KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(name, TABLE_RECORD, Shape::Record) };
-    vec![creative, record(kinds::RESULT), record(kinds::REFERENCE)]
+    vec![creative, kind(kinds::RESULT, TABLE_RECORD, Shape::Record), kind(kinds::REFERENCE, TABLE_RECORD, Shape::Record)]
 }

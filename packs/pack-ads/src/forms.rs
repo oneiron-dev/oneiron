@@ -9,16 +9,17 @@
 //!   artifact through the core's verb is refused while such a claim stands (a pack's claim is that pack's to take
 //!   out); an erase reaches it.
 //! - `ads.result`: `written_from` = `[the artifact's row key, the creative claim's key]`: an erase of either takes it.
+//!   Its writer is meant to be the platform's connector, but nothing guards that today: whoever holds Memory's write
+//!   at the place can put one (ADS-RESULT-WRITER, the core's G139). A reader counts a result only when its stored
+//!   `Writer` is a pack (the connector), never a person's or an agent's row (definitions/kinds.md).
 //! - `ads.reference`: `written_from` = `[the picture's artifact row key]`: an erase of the picture takes the
 //!   reference; an erase of the reference by hand takes the reference alone.
-
-use std::collections::BTreeMap;
 
 /// The predicate of every `ads.creative` claim: the kind's own name.
 pub const CREATIVE_PREDICATE: &str = "ads.creative";
 
 /// The state of a creative. Draft: an agent or a person wrote it from a brief. Approved: a person approved it
-/// (only a person's claim says approved: [`Creative::state_is_believed_from`]). Running: the platform's connector
+/// (`approved` is believed only from a claim a person wrote: CHOICE ADS-5 in definitions/kinds.md). Running: the platform's connector
 /// published it. Stopped: a person stopped it, or its flight ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CreativeState {
@@ -48,16 +49,15 @@ impl CreativeState {
 
 /// The value of an `ads.creative` claim. Its text form is four lines in this order, each `<field>: <value>`:
 /// `state`, `platform`, `brief`, `hook`. `brief` is the hex id (`Id::to_hex`) of the brief it came from (the note of
-/// `offer`'s brief), or empty; `hook` is the last field and runs to the end of the value.
+/// `offer`'s brief), or empty; `hook` is the last field and runs to the end of the value. Made only by
+/// [`Creative::new`], which refuses what [`Creative::of_value`] would read as nothing: no writer stores an unreadable
+/// creative.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Creative {
-    pub state: CreativeState,
-    /// The platform it is for, as its connector names itself (`meta`, `tiktok`): one line, not empty.
-    pub platform: String,
-    /// The hex id of the brief it came from, or empty.
-    pub brief: String,
-    /// The opening line of the creative.
-    pub hook: String,
+    state: CreativeState,
+    platform: String,
+    brief: String,
+    hook: String,
 }
 
 /// The field names of the claim's value, in the order of its text form.
@@ -70,6 +70,17 @@ pub mod creative_fields {
 }
 
 impl Creative {
+    /// A creative, or `None` when its value would not read back: a platform empty or of two lines (as its connector
+    /// names itself, `meta`, `tiktok`), a brief neither empty nor 64 lower-case hex digits. The hook is any text.
+    pub fn new(state: CreativeState, platform: &str, brief: &str, hook: &str) -> Option<Creative> {
+        let hex_id = brief.is_empty() || (brief.len() == 64 && brief.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        (!platform.is_empty() && !platform.contains('\n') && hex_id).then(|| Creative { state, platform: platform.into(), brief: brief.into(), hook: hook.into() })
+    }
+
+    pub fn state(&self) -> CreativeState {
+        self.state
+    }
+
     /// The claim's value as written.
     pub fn to_value(&self) -> String {
         use creative_fields::*;
@@ -77,25 +88,14 @@ impl Creative {
     }
 
     /// The claim's value read back; `None` for a value not in the form (a field missing, out of order, a state not
-    /// one of the four, a platform empty or of two lines, a brief that is no hex id).
+    /// one of the four) or one [`Creative::new`] refuses.
     pub fn of_value(value: &str) -> Option<Creative> {
         use creative_fields::*;
         let mut lines = value.splitn(4, '\n');
         let mut field = |name: &str| lines.next()?.strip_prefix(name)?.strip_prefix(": ");
         let state = CreativeState::of_word(field(STATE)?)?;
-        let platform = field(PLATFORM)?.to_string();
-        let brief = field(BRIEF)?.to_string();
-        let hook = field(HOOK)?.to_string();
-        let hex_id = brief.is_empty() || (brief.len() == 64 && brief.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
-        (!platform.is_empty() && hex_id).then_some(Creative { state, platform, brief, hook })
-    }
-
-    /// `// CHOICE[ADS-5]` The rule a reader of a creative's state keeps (data is not proof): the state `approved` is
-    /// believed only from a claim a PERSON wrote; every other state from any writer the core admitted.
-    /// `written_by_a_person` is the claim's `Writer` class as Memory stored it from the Gate's proof, never a word of
-    /// the value. (The design's other reading, Memory's accept of a draft, is the same rule kept by Memory.)
-    pub fn state_is_believed_from(&self, written_by_a_person: bool) -> bool {
-        self.state != CreativeState::Approved || written_by_a_person
+        let (platform, brief) = (field(PLATFORM)?, field(BRIEF)?);
+        Creative::new(state, platform, brief, field(HOOK)?)
     }
 }
 
@@ -126,45 +126,4 @@ pub mod result_fields {
     pub const NUMBERS: [&str; 4] = [SPEND, IMPRESSIONS, CLICKS, EVENTS];
     /// Every field, in the order written here.
     pub const ALL: [&str; 11] = [PLATFORM, DATE, EVENT, WINDOW, COUNTED_ON, CURRENCY, ZONE, SPEND, IMPRESSIONS, CLICKS, EVENTS];
-}
-
-/// The fields of an `ads.reference` record (`RecordBody::fields`; its `text` is what makes it an example, in the
-/// words of whoever kept it). `// CHOICE[ADS-4]` no number about how the ad performed: no field of
-/// [`result_fields::NUMBERS`] is one of these.
-pub mod reference_fields {
-    /// The public address of the ad.
-    pub const ADDRESS: &str = "address";
-    /// The platform it ran on.
-    pub const PLATFORM: &str = "platform";
-    /// The day it was kept, `YYYY-MM-DD`.
-    pub const KEPT_ON: &str = "kept_on";
-    pub const ALL: [&str; 3] = [ADDRESS, PLATFORM, KEPT_ON];
-}
-
-/// The definitions one result's numbers were counted under (ADS-I1): two results may be added up only when every
-/// one of these matches.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Definitions(pub [String; 5]);
-
-impl Definitions {
-    /// The definitions of one result's fields; `None` when one is missing or empty (a result without its
-    /// definitions is added to nothing: two empty currencies are not one currency).
-    pub fn of(fields: &BTreeMap<String, String>) -> Option<Definitions> {
-        let mut out: [String; 5] = Default::default();
-        for (slot, name) in out.iter_mut().zip(result_fields::DEFINITIONS) {
-            *slot = fields.get(name).filter(|v| !v.is_empty())?.clone();
-        }
-        Some(Definitions(out))
-    }
-}
-
-/// ADS-I1, the rule the later read `ads.compare` keeps and the skill `ads-comparison` states: a total over results
-/// is allowed only when each result carries its definitions and every definition matches across all of them. A
-/// result missing one forbids the total; so does one definition that differs, whatever the platforms.
-pub fn total_allowed(results: &[BTreeMap<String, String>]) -> bool {
-    let mut defs = results.iter().map(Definitions::of);
-    match defs.next() {
-        Some(Some(first)) => defs.all(|d| d.as_ref() == Some(&first)),
-        _ => false,
-    }
 }
