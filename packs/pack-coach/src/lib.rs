@@ -3,11 +3,11 @@
 //! (`self-heal`, `agent-health`, `experiment-loop`, `outcome-attribution`, `skills`, `model-routing`, `tasks`, ...).
 //! Every change it makes is an act of the agent through the Gate.
 //!
-//! The pack has no body: no verb, no hook, and today no job. It brings the kind of the Coach's notes, the keys of its
-//! eight jobs (a cadence and an on switch each, and the numbers its recipes read), the Coach's definition and a recipe
-//! for each kind of wake, pinned by hash. The eight jobs and the agent wait for the core (needs G22 and G30): their
-//! declarations are ready in [`declaration::jobs_waiting_for_g22`] and [`declaration::agent_waiting_for_g30`], and the
-//! declaration does not call either yet.
+//! The pack has no body: no verb, no hook, and today no job. It brings the kind of the Coach's notes, the cadence of
+//! each of its eight jobs and the numbers its recipes read, the Coach's definition and a recipe for each kind of wake,
+//! pinned by hash. The eight jobs, their switches and the agent wait for the core (needs G22, COACH-JOB-SWITCH and
+//! G30): their declarations are ready in [`declaration::jobs_waiting_for_g22`] and
+//! [`declaration::agent_waiting_for_g30`], and the declaration does not call either yet.
 //!
 //! A host adds it with [`declaration`] alone: a pack with no body brings no code.
 
@@ -81,7 +81,8 @@ pub mod jobs {
 }
 
 /// The verbs of other packs that this pack's declaration and files name. A power is a verb's own name. Copied from
-/// each pack's names page; this crate names no other pack's crate.
+/// each pack's names page; this crate names no other pack's crate. The core's own verbs a recipe calls are in
+/// [`core_verbs`].
 pub mod verbs {
     use core_pack_api::base::register::Name;
     /// `agent-dispatch`: wake an agent with a cause and a recipe. The one power the pack asks for itself (G22).
@@ -90,7 +91,6 @@ pub mod verbs {
     pub const HEAL_OBSERVE: Name = Name::new("heal.observe");
     pub const HEAL_REPAIR_LINK: Name = Name::new("heal.repair.link");
     /// `skills`.
-    pub const SKILLS_SAVE: Name = Name::new("skills.save");
     pub const SKILLS_FORK: Name = Name::new("skills.fork");
     pub const SKILLS_FROM_TALK: Name = Name::new("skills.from_talk");
     /// `skills`: the two the Coach must NOT hold (the brief's sentences 4 and 5).
@@ -112,22 +112,27 @@ pub mod verbs {
     pub const MODEL_MODEL_PUT: Name = Name::new("model.model.put");
     /// `tasks`.
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
-    /// The crafts' READ verbs the recipes read through (the "read" of the Grant asked for the Coach).
+    /// The crafts' READ verbs a recipe's step reads through (the "read" of the Grant asked for the Coach).
     pub const HEAL_ISSUES_LIST: Name = Name::new("heal.issues.list");
     pub const HEAL_DIAGNOSTICS_LIST: Name = Name::new("heal.diagnostics.list");
     pub const HEAL_CASE_GET: Name = Name::new("heal.case.get");
     pub const HEALTH_CARD_GET: Name = Name::new("health.card.get");
     pub const HEALTH_CARDS: Name = Name::new("health.cards");
     pub const SKILLS_GET: Name = Name::new("skills.get");
-    pub const SKILLS_LIST: Name = Name::new("skills.list");
     pub const EXPERIMENT_CASES_GET: Name = Name::new("experiment.cases.get");
     pub const EXPERIMENT_VERDICT_GET: Name = Name::new("experiment.verdict.get");
     pub const ATTRIBUTION_RELIABILITY: Name = Name::new("attribution.reliability");
     pub const ATTRIBUTION_OUTCOMES: Name = Name::new("attribution.outcomes");
     pub const FEEDBACK_ARRIVED_LIST: Name = Name::new("feedback.arrived.list");
-    pub const FEEDBACK_BUNDLE_READ: Name = Name::new("feedback.bundle.read");
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
-    pub const TASKS_GET: Name = Name::new("tasks.get");
+}
+
+/// The core's Memory verbs a wake calls: the end of every wake writes its `coach.note` with them (the definition's
+/// "Every wake ends the same way"). Their power is the core's, not their name: `memory.write` today.
+pub mod core_verbs {
+    use core_pack_api::base::register::Name;
+    pub const MEMORY_PUT_ENTITY: Name = Name::new("memory.put_entity");
+    pub const MEMORY_EDIT_DOCUMENT: Name = Name::new("memory.edit_document");
 }
 
 /// The Setting keys. Every key sits at the vault and is NORMAL, but [`keys::LINE_WHEN_EMPTY`], which is RISKY.
@@ -142,7 +147,9 @@ pub mod keys {
     pub const JUDGMENTS_EVERY: Name = Name::new("coach.judgments.every");
     pub const SEATS_EVERY: Name = Name::new("coach.seats.every");
     pub const TUNE_EVERY: Name = Name::new("coach.tune.every");
-    /// Each job's switch, on by default: one job off leaves the others.
+    /// Each job's switch, on by default: one job off leaves the others. DECLARED WITH G22 (`// NEED[G22]`,
+    /// `// NEED[COACH-JOB-SWITCH]`): a bodyless pack cannot read a switch, so none is declared until a job is armed
+    /// only while its switch is on (`declaration::jobs_waiting_for_g22`).
     pub const ISSUES_ON: Name = Name::new("coach.issues.on");
     pub const AUDITS_ON: Name = Name::new("coach.audits.on");
     pub const IMPROVE_ON: Name = Name::new("coach.improve.on");
@@ -210,19 +217,22 @@ pub struct CoachJob {
     pub recipe: &'static str,
     /// Late, it lapses after one cadence (the brief: `coach.tune`); every other job runs late once.
     pub lapses_after_one_cadence: bool,
-    /// The default of its switch: off when a craft verb its recipe calls is not built yet (the brief, section 8).
+    /// The default of its switch: off when a craft verb its recipe calls is not built or not published yet (the brief,
+    /// section 8; a step marked `// NAMES[<pack>]` in the recipe).
     pub on_by_default: bool,
 }
 
-/// The eight jobs, in the brief's order. `coach.distill` ships switched off: the two verbs its recipe calls,
-/// `skills.from_talk` (waits for the pack `talk`) and `attribution.lesson.propose` (withdrawn until G99), are not built.
+/// The eight jobs, in the brief's order. Three ship switched off, each for a craft verb its recipe calls that is not
+/// there: `coach.distill` (`skills.from_talk` waits for the pack `talk`, `attribution.lesson.propose` is withdrawn
+/// until G99); `coach.judgments` and `coach.tune` (their steps that read and settle the typed path's picks and records
+/// name no verb `typed-judgments` publishes: `// NAMES[typed-judgments]`).
 pub const JOBS: [CoachJob; 8] = [
     CoachJob { name: jobs::ISSUES, every: keys::ISSUES_EVERY, on: keys::ISSUES_ON, recipe: files::ISSUES, lapses_after_one_cadence: false, on_by_default: true },
     CoachJob { name: jobs::AUDITS, every: keys::AUDITS_EVERY, on: keys::AUDITS_ON, recipe: files::AUDITS, lapses_after_one_cadence: false, on_by_default: true },
     CoachJob { name: jobs::IMPROVE, every: keys::IMPROVE_EVERY, on: keys::IMPROVE_ON, recipe: files::IMPROVE, lapses_after_one_cadence: false, on_by_default: true },
     CoachJob { name: jobs::CASES_AUTHOR, every: keys::CASES_AUTHOR_EVERY, on: keys::CASES_AUTHOR_ON, recipe: files::CASES_AUTHOR, lapses_after_one_cadence: false, on_by_default: true },
     CoachJob { name: jobs::DISTILL, every: keys::DISTILL_EVERY, on: keys::DISTILL_ON, recipe: files::DISTILL, lapses_after_one_cadence: false, on_by_default: false },
-    CoachJob { name: jobs::JUDGMENTS, every: keys::JUDGMENTS_EVERY, on: keys::JUDGMENTS_ON, recipe: files::JUDGMENTS, lapses_after_one_cadence: false, on_by_default: true },
+    CoachJob { name: jobs::JUDGMENTS, every: keys::JUDGMENTS_EVERY, on: keys::JUDGMENTS_ON, recipe: files::JUDGMENTS, lapses_after_one_cadence: false, on_by_default: false },
     CoachJob { name: jobs::SEATS, every: keys::SEATS_EVERY, on: keys::SEATS_ON, recipe: files::SEATS, lapses_after_one_cadence: false, on_by_default: true },
-    CoachJob { name: jobs::TUNE, every: keys::TUNE_EVERY, on: keys::TUNE_ON, recipe: files::TUNE, lapses_after_one_cadence: true, on_by_default: true },
+    CoachJob { name: jobs::TUNE, every: keys::TUNE_EVERY, on: keys::TUNE_ON, recipe: files::TUNE, lapses_after_one_cadence: true, on_by_default: false },
 ];

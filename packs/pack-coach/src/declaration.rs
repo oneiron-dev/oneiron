@@ -1,9 +1,10 @@
-//! The declaration of the Coach pack: a name, no body, one kind, the keys of its eight jobs and its files pinned by
-//! hash. No verb, no job, no hook (a bodyless pack declares none today: `pack.nothing_runs_it`), nothing heard, no port
-//! offered or filled, no role preset, no outside request. The jobs, the Grant the pack asks for itself, the words its
-//! wakes end in and the agent it brings are ready below and wait for the core.
+//! The declaration of the Coach pack: a name, no body, one kind, the cadences of its eight jobs, the numbers its
+//! recipes read, and its files pinned by hash. No verb, no job, no hook (a bodyless pack declares none today:
+//! `pack.nothing_runs_it`), nothing heard, no port offered or filled, no role preset, no outside request. The jobs,
+//! their switches, the Grant the pack asks for itself, the words its wakes end in and the agent it brings are ready
+//! below and wait for the core.
 
-use crate::{JOBS, PACK, files, keys, kinds, receipts, verbs, when_empty};
+use crate::{CoachJob, JOBS, PACK, files, keys, kinds, receipts, verbs, when_empty};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::schedule::{JobDecl, LapseAfter, Trigger, When};
@@ -72,18 +73,18 @@ fn every(period_ms: u64) -> Value {
     Trigger::Every { period_ms, first: None }.to_value()
 }
 
+fn at_the_vault(key: KeyDecl) -> KeyDecl {
+    key.at(&[PlaceKind::Vault])
+}
+
 /// The keys, all at the vault. Every key is NORMAL but `coach.line.when_empty`, RISKY: its `overdraw` lets money leave
-/// past the line (the owner's ruling on the one mark).
+/// past the line (the owner's ruling on the one mark). The jobs' switches are not here: no code reads them until a job
+/// is armed only while its switch is on (`// NEED[G22]`, `// NEED[COACH-JOB-SWITCH]`; see [`jobs_waiting_for_g22`]).
 fn declared_keys() -> Vec<KeyDecl> {
-    let vault = |key: KeyDecl| key.at(&[PlaceKind::Vault]);
+    let vault = at_the_vault;
     let int = |name: Name, default: i64, rule: CompareRule| vault(KeyDecl::new(name, Value::Int(default), Value::Int(default), rule));
-    let mut declared = Vec::new();
-    for job in &JOBS {
-        // A cadence names no order (a shorter one asks more work, a longer one leaves more owed): no meet.
-        declared.push(vault(KeyDecl::new(job.every.clone(), every(defaults::EVERY_MS), every(defaults::EVERY_MS), CompareRule::NotComparable)));
-        // Off is the stricter: a job switched off at any row is off.
-        declared.push(vault(KeyDecl::new(job.on.clone(), Value::Bool(job.on_by_default), Value::Bool(false), CompareRule::FalseIsStricter)));
-    }
+    // A cadence names no order (a shorter one asks more work, a longer one leaves more owed): no meet.
+    let mut declared: Vec<KeyDecl> = JOBS.iter().map(|job| vault(KeyDecl::new(job.every.clone(), every(defaults::EVERY_MS), every(defaults::EVERY_MS), CompareRule::NotComparable))).collect();
     declared.extend([
         // More outcomes asked before a skill is a target is the stricter.
         int(keys::IMPROVE_MIN_OUTCOMES, defaults::IMPROVE_MIN_OUTCOMES, CompareRule::LargerIsStricter),
@@ -105,11 +106,19 @@ fn name(value: &'static str) -> Value {
     Value::Name(Name::new(value))
 }
 
-/// NEED[G22]: the eight jobs, the Grant the pack asks for itself and the words a wake ends in, added to the
-/// declaration. Today's build refuses them for a pack with no body (`pack.nothing_runs_it`; proved in `crate::tests`);
-/// the declaration does not call this. The day G22 lands each job also names the verb it calls and its input:
-/// `dispatch.wake` for the Coach (the agent this pack brings, G30) with the cause "this job's occurrence" and the
-/// recipe `job.recipe` by its pinned hash. A change of a cadence arms its job again from the new value.
+/// A job's switch: off is the stricter, so a job switched off at any row is off.
+fn switch(job: &CoachJob) -> KeyDecl {
+    at_the_vault(KeyDecl::new(job.on.clone(), Value::Bool(job.on_by_default), Value::Bool(false), CompareRule::FalseIsStricter))
+}
+
+/// NEED[G22]: the eight jobs, their switches, the Grant the pack asks for itself and the words a wake ends in, added
+/// to the declaration. Today's build refuses them for a pack with no body (`pack.nothing_runs_it`; proved through the
+/// host in the tests); the declaration does not call this. The day G22 lands each job also names the verb it calls and
+/// its input: `dispatch.wake` for the Coach (the agent this pack brings, G30) with the cause "this job's occurrence"
+/// and the recipe `job.recipe` by its pinned hash. A change of a cadence arms its job again from the new value.
+/// NEED[COACH-JOB-SWITCH]: a job is armed only while its switch `job.on` is on, and nothing fires while it is off; a
+/// bodyless pack cannot read the switch itself, and a recipe that read it would pay for a wake to learn it is off. The
+/// switches are declared here, with the jobs, and nowhere else: a key no code reads is not declared.
 // CHOICE[coach-7]: the audit draw and the closed-form health review are `agent-health`'s own jobs, with no agent woken;
 // `coach.audits` only does the checks that draw asked for (the brief's section 9, against ARCH-0079 `#dreamer`).
 pub fn jobs_waiting_for_g22(mut d: Declaration) -> Declaration {
@@ -122,6 +131,7 @@ pub fn jobs_waiting_for_g22(mut d: Declaration) -> Declaration {
             if job.lapses_after_one_cadence { fired.lapse_after(LapseAfter::Fixed { ms: defaults::EVERY_MS }) } else { fired }
         })
         .collect();
+    d.keys.extend(JOBS.iter().map(switch));
     for key in d.keys.iter_mut() {
         if let Some(job) = JOBS.iter().find(|job| job.every == key.name) {
             *key = key.clone().on_change(ChangeHook { jobs_armed_again: vec![job.name.clone()], waits_cleared: Vec::new() });
@@ -138,19 +148,21 @@ pub const AGENT_LABEL: &str = "The Coach";
 pub const AGENT: Name = Name::new("coach.coach");
 
 /// The powers of the Grant asked for the Coach (the brief's choice 3: the narrower list under the Steward role's name,
-/// not the whole Steward row). `// CHOICE[coach-3]`. Read and derive over the vault, and the crafts' proposing verbs.
-/// "Read" also names each craft's read verb a recipe reads through: a read verb's power is its own name.
+/// not the whole Steward row). `// CHOICE[coach-3]`. EVERY POWER HERE IS THE POWER OF A VERB A STEP CALLS (a test
+/// holds the list against the texts): a craft's verb's power is its own name; a core verb's is the power the core
+/// declares for it. "Read" is each craft's read verb a recipe's step reads through. No step calls a verb under
+/// `memory.read` or `memory.derive`, so the Grant holds neither.
 /// NOT here: the class of Settings `engine.controls` (G142: no Grant over a class of keys other packs declare; when it
 /// is, the Coach sets the NORMAL keys of that class in either direction, `// CHOICE[coach-ruling-a]`, and a RISKY one
 /// stays the Owner's);
 /// `skills.admit`, `skills.archive` and every delete (the Coach proposes; sentences 1, 4, 5).
 pub fn agent_powers() -> Vec<Name> {
     vec![
-        powers::READ,
-        powers::DERIVE,
+        // NEED[CORE-WRITES-PACK-ROWS]: the power of `memory.put_entity` and `memory.edit_document`, which write the
+        // wake's `coach.note`; the core's writer admission will narrow it to this pack's kind.
+        powers::WORK,
         verbs::HEAL_OBSERVE,
         verbs::HEAL_REPAIR_LINK,
-        verbs::SKILLS_SAVE,
         verbs::SKILLS_FORK,
         verbs::SKILLS_FROM_TALK,
         verbs::EXPERIMENT_OPEN,
@@ -170,15 +182,12 @@ pub fn agent_powers() -> Vec<Name> {
         verbs::HEALTH_CARD_GET,
         verbs::HEALTH_CARDS,
         verbs::SKILLS_GET,
-        verbs::SKILLS_LIST,
         verbs::EXPERIMENT_CASES_GET,
         verbs::EXPERIMENT_VERDICT_GET,
         verbs::ATTRIBUTION_RELIABILITY,
         verbs::ATTRIBUTION_OUTCOMES,
         verbs::FEEDBACK_ARRIVED_LIST,
-        verbs::FEEDBACK_BUNDLE_READ,
         verbs::MODEL_OFFERS,
-        verbs::TASKS_GET,
     ]
 }
 
