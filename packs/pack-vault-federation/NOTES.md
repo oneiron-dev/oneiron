@@ -1,7 +1,7 @@
 # pack-vault-federation (`fed`): notes of the first build
 
-Three numbers, on the builders' machine: 2,054 lines of Rust, tests apart (714 of them written in this build, and 98 of `pact_terms.rs` written again: the
-declaration, the forms, the body; the rest are the pure rules ported ahead, `PORTED.md`), and 969 lines of tests,
+Three numbers, on the builders' machine: 2,056 lines of Rust, tests apart (716 of them written in this build, and 98 of `pact_terms.rs` written again: the
+declaration, the forms, the body; the rest are the pure rules ported ahead, `PORTED.md`), and 968 lines of tests,
 against 9,795 old lines of the rows this pack carries (the PORT and REWRITE rows of the brief's section 3, summed
 in the table below; the brief counts 40,476 for the whole map row, of which 29,428 are the core's). `cargo check -p pack-vault-federation` after a one-line edit: 0.87 s (the
 median of three in ONE run of `tools/crate_seconds.sh`; the workspace's check after such an edit 1.71 s; the tool was
@@ -63,7 +63,7 @@ powers", `core/core-grant/src/pact.rs`), not to its code.
 
 | piece | new lines (code) | old lines | old files |
 |---|---|---|---|
-| the declaration, the forms, the body's entry | `lib.rs` 131, `declaration.rs` 74, `forms.rs` 170, `body/mod.rs` 120 | 1,415 | `crates/oneiron/src/federation/mod.rs`, `tables.rs`, `setting_keys.rs`; `crates/oneiron-verb-wire/src/federation/`; `crates/oneiron-records/src/federation/` (REWRITE) |
+| the declaration, the forms, the body's entry | `lib.rs` 131, `declaration.rs` 76, `forms.rs` 170, `body/mod.rs` 120 | 1,415 | `crates/oneiron/src/federation/mod.rs`, `tables.rs`, `setting_keys.rs`; `crates/oneiron-verb-wire/src/federation/`; `crates/oneiron-records/src/federation/` (REWRITE) |
 | the offer and the invite as rows; the terms' rules | `body/offer.rs` 135, `pact_terms.rs` 98 | 987 | `crates/oneiron/src/authority/slip_vault/connect.rs`, `connect_lifecycle.rs`; `crates/oneiron/src/federation/connect_proposal.rs` |
 | the link between one person in both vaults | `body/link.rs` 84, `person_link.rs` 132 | 1,428 | `crates/oneiron/src/federation/coreference.rs`, `coreference/`; `crates/oneiron/src/note/coreference/` |
 | the ask to delete | `unsend.rs` 554, `diverged_copy_ask.rs` 48 | 2,946 | `crates/oneiron/src/deletion/coop_delivery.rs`, `coop_delivery/`, `coop_request.rs`, `coop_reply.rs`, `coop_succession.rs`; `crates/oneiron/src/inbox/outbox_ask.rs` |
@@ -74,7 +74,7 @@ powers", `core/core-grant/src/pact.rs`), not to its code.
 | the wrapper that crosses | `guest_envelope.rs` 111 | 153 | `crates/oneiron/src/federation/guest.rs` |
 | a guest's standing (Grant's now) | 0 | 909 | `crates/oneiron/src/federation/connect_grant.rs`, `connect_grant/` |
 
-Sum: 2,054 new against 9,795 old.
+Sum: 2,056 new against 9,795 old.
 
 ## Which code runs today, and which waits
 
