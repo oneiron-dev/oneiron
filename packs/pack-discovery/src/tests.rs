@@ -1,7 +1,8 @@
 //! The declaration's own checks: it validates with no body, its pin is stable, every name sits under the pack's,
 //! and the six files are pinned by the hash of their bytes.
 
-use crate::{PACK, declaration, files, kinds};
+use crate::{PACK, declaration, files, jobs, kinds, watch_job};
+use core_pack_api::decls::schedule::{ArmBy, Late, RunsOn, When};
 use core_pack_api::{BodyForm, ContentHash};
 
 #[test]
@@ -32,4 +33,15 @@ fn the_five_skills_read_in_the_form_of_skills_each_named_as_its_folder() {
         assert!(read.needs.is_same_or_narrower_than(&Default::default()), "{path} names no need");
         assert_eq!(read.call, None, "{path} is no callable: no code");
     }
+}
+
+/// The watch kept ready for G22 is the brief's: armed by a person holding its power, per arming, on the home machine,
+/// taken again, late once then on from now, and not itself paid.
+#[test]
+fn the_watch_kept_ready_is_armed_by_a_person_per_arming_on_the_home_machine_and_late_once() {
+    let watch = watch_job();
+    assert_eq!((watch.name.clone(), watch.when.clone()), (jobs::WATCH, When::PerArming));
+    assert_eq!(watch.arm_by, ArmBy::Power(jobs::WATCH), "a person holding the power arms it, not the core alone");
+    assert_eq!((watch.runs_on, watch.may_be_taken_again, watch.late.clone(), watch.paid), (RunsOn::HomeMachine, true, Late::Run, false));
+    assert!(declaration().jobs.is_empty(), "not declared before G22");
 }

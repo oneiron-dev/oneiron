@@ -39,10 +39,13 @@ fn claim(name: Name) -> KindDecl {
     kind
 }
 
-/// The standing watch, ready for the day G22 lands: armed by a person for one market with its own cadence, on the
-/// home machine, may be taken again, late: runs once and goes on from now (`Late::Run`, the default). When due it
-/// calls [`jobs::CALLS`] with the skill [`jobs::SKILL`] and the watch's sources, for the person who armed it. Today
-/// the build refuses a bodyless pack that declares it (`pack.nothing_runs_it`); the declaration does not call this.
+/// The standing watch, ready for the day G22 lands: armed by a person who holds the power of its name, once for each
+/// market with the cadence given at the arming (`When::PerArming`), on the home machine, may be taken again, late:
+/// runs once and goes on from now (`Late::Run`, the default). Not `paid`: the watch itself spends nothing; the
+/// searches and model calls of the woken agent hold on the armer's line, each behind its own verb's hold. When due it
+/// calls [`jobs::CALLS`] with the skill [`jobs::SKILL`] and the watch's sources, for the person who armed it: the
+/// target verb and "for the armer" are G22's to declare (`JobDecl` names neither today). The build refuses a bodyless
+/// pack that declares it (`pack.nothing_runs_it`); the declaration does not call this.
 pub fn watch_job() -> JobDecl {
-    JobDecl::new(jobs::WATCH, When::PerArming).on_the_home_machine().may_be_taken_again()
+    JobDecl::new(jobs::WATCH, When::PerArming).armed_under(jobs::WATCH).on_the_home_machine().may_be_taken_again()
 }

@@ -1,11 +1,12 @@
 # pack-discovery (`discovery`): notes of the first build
 
-- SMALL CODE: 140 lines of Rust, tests apart (`src/lib.rs` 92, `src/declaration.rs` 48), and six files of words
+- SMALL CODE: 143 lines of Rust, tests apart (`src/lib.rs` 92, `src/declaration.rs` 51), and six files of words
   (93 lines). No old code: the brief's section 3 is empty (old lines 0), so there is no table of ported pieces.
-  Tests: 231 lines (`src/tests.rs` 35, `tests/discovery/main.rs` 196).
+  Tests: 243 lines (`src/tests.rs` 47, `tests/discovery/main.rs` 196).
 - GOOD FOR CI: `cargo check -p pack-discovery` after a one-line edit 0.16, 0.17, 0.18 s (three runs, on the
-  builders' machine, loaded). `python3 -I tools/test_change.py pack-discovery`: 5.2 to 6.8 s once built (build 1.7 to
-  4.7 s, run 0.5 to 4.9 s). 5 tests in one test binary, 2 unit tests. `tools/crate_seconds.sh` was not run: it checks
+  builders' machine, loaded). `python3 -I tools/test_change.py pack-discovery`: 1.4 to 6.8 s once built at loads 7 to 185
+  (build 0.9 to 4.7 s, run 0.5 to 4.9 s); one run at load 186 took 65.2 s (the test binary's run 59.7 s). 5 tests in
+  one test binary, 3 unit tests. `tools/crate_seconds.sh` was not run: it checks
   the whole workspace and builds the tests with this crate's features alone, on a host shared by eight builders.
 - UNTANGLED: the crate names `core-pack-api` alone; `tools/check_order.py` 0 faults; `tools/lint_boundaries.py` names
   nothing of this crate; `tools/check_budget.py` ok (369 lines). Dev-dependencies: the core crates the tests name,
@@ -52,15 +53,17 @@ G14 and CORE-WRITES-PACK-ROWS. (2) close, reopen and tick: `after_a_close_and_a_
 prototype shows the evidence's erase leaves none of its words in any stored row (asserted present first).
 
 ## The old lines
-None: the brief's section 3 has no row (no old code; a pack of words and data). The 140 lines stand for nothing
-ported; the brief's estimate was about 400 lines with tests (here 371).
+None: the brief's section 3 has no row (no old code; a pack of words and data). The 143 lines stand for nothing
+ported; the brief's estimate was about 400 lines with tests (here 386).
 
 ## What stays after an erase
 Nothing of the pack's: it writes no row. The catalogue row (the core's) holds the pinned declaration and stays while
 the pack is installed.
 
 ## What is NOT done, and why
-- The watch (`discovery.watch`): G22. `watch_job()` holds its form; the declaration does not call it.
+- The watch (`discovery.watch`): G22. `watch_job()` holds its form (armed by a person holding its power, per arming,
+  home machine, late once; checked by `the_watch_kept_ready_is_armed_by_a_person_per_arming_on_the_home_machine_and_late_once`);
+  the declaration does not call it. The verb it calls and "for the armer" cannot be said in a `JobDecl` today (G22).
 - Any write of either kind, and every sentence that needs one (3, 4, 7): CORE-WRITES-PACK-ROWS.
 - The skills found by `skills` and the definition by `agent-definitions`; the remove (2): G14, G30. The agent
   definition's file form: `agent-definitions` publishes no file form yet; `agents/market-watcher/AGENT.md` uses the
