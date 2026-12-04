@@ -26,26 +26,18 @@ const SLHDSA_N: usize = 32;
 /// The exact length of an ML-DSA-87 public key (FIPS 204, Table 2).
 const MLDSA87_PUBLIC_KEY_LEN: usize = 2_592;
 // The wipe sizes come from stack painting (`sign::tests`, x86_64 Linux, rustc 1.96,
-// 2026-10-09), one per build: `debug_assertions` stands in for an unoptimized build, as
-// Cargo's dev and test profiles pair them. A profile that turns both off gets the release
-// size and only a partial wipe; the test's reach check fails when run under it.
+// 2026-10-09). One size for every build, the deeper (unoptimized) build's: the size the
+// painted-stack test proves is the size a release ships, and no flag changes what this crate
+// compiles to.
 
 /// Stack bytes wiped after an Ed25519 signature: the signer reached 62,248 bytes below its
 /// caller in a release build and 152,728 in a dev build (this crate at opt-level 0), most
-/// of it [`SigningKey::sign_message_inner`]'s own frame; so about 2.1x and 1.7x that.
-const ED25519_STACK_WIPE: usize = if cfg!(debug_assertions) {
-    256 * 1024
-} else {
-    128 * 1024
-};
+/// of it [`SigningKey::sign_message_inner`]'s own frame; so about 1.7x the deeper.
+const ED25519_STACK_WIPE: usize = 256 * 1024;
 /// Stack bytes wiped after an SLH-DSA signature: 188,056 bytes in a release build and
-/// 464,504 in a dev build, so about 1.7x and 1.4x that.
+/// 464,504 in a dev build, so about 1.4x the deeper.
 /// The same wipe follows a key made from seeds, which reached 6,440 and 7,568 bytes.
-const SLHDSA_STACK_WIPE: usize = if cfg!(debug_assertions) {
-    640 * 1024
-} else {
-    320 * 1024
-};
+const SLHDSA_STACK_WIPE: usize = 640 * 1024;
 
 /// Stack bytes wiped after an ML-DSA-87 signature and after a key made from its seed: the
 /// signer reached 187,064 bytes below its caller in a release build and 239,960 in a dev
