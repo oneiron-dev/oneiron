@@ -29,7 +29,7 @@ fn a_key_that_names_a_supplied_rule_builds_only_when_the_rule_is_handed_in() {
     let key = KeyDecl::new(n("rooms.guard"), Value::Int(1), Value::Int(0), CompareRule::SmallerIsStricter).supplied_rule(n("rooms.guard_rule"));
     let rooms = pack("rooms", key);
     assert_eq!(put_together(&core(), &[rooms.clone()]).err().map(|r| r.word), Some(core_setting::words::DECLARATION_INVALID));
-    let rule = SuppliedRule { no_wider: |a, b| a == b, check: only_the_owner };
+    let rule = SuppliedRule { no_wider: |a, b| a == b, check: only_the_owner, check_signed: None };
     let tables = put_together_with(&core(), &[rooms], &[(n("rooms"), n("rooms.guard_rule"), rule)]).expect("the rule was handed in");
     assert!(tables.keys.supplied(&n("rooms.guard")).is_some(), "the table of keys holds the rule for the key");
 }

@@ -8,6 +8,12 @@
   pack is 5,500 against 11,111 old lines.
 - `cargo check -p pack-agent-health` after a warm one-line edit: 0.78 s; its tests (`tools/test_change.py`): build 1.2 s,
   run 0.9 s (on a shared machine, load 15).
+- The run that mended the second reading of w3: 57 lines of code (net) and 102 of tests; `cargo check -p
+  pack-agent-health` after a touch 4.3 s; `tools/test_change.py`: build 38.5 s (after the merge of `rebuild`), run 2.2 s,
+  53 tests.
+- The run that added the style numbers (the continuity plan's need N8): 472 lines of code (net) and 192 of tests;
+  `cargo check -p pack-agent-health` after a one-line edit 8.6 s at load 89 on the 32-thread machine (0.78 s at
+  load 15 before); the pack's 47 tests run in 6.6 s (`tools/test_change.py`, load 77), the import of 800 turns being most of it.
 - Tests: 38 (19 pure, 19 through the base host), one test binary. The base-host tests install the landed packs `tasks`
   (whose tries are sealed) and, for sentence 8, `agent-definitions`, as dev-dependencies.
 
@@ -29,6 +35,41 @@ the draw's one-way firing asks the Owner each time, G10, answered through the co
 a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_finding`); an erase with the body switched off
 (`with_the_pack_switched_off_an_erase_of_a_seal_leaves_no_word_and_no_check`). Also: `an_agents_seal_is_written_as_the_agents_never_as_a_persons`.
 
+## The style numbers (the continuity plan's need N8, its run R9)
+Why: on one switch of the model under one person (2 Dec 2026) the median reply fell from 1,165 to 733 characters and
+bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a number.
+- `src/style.rs`, pure: over the turns of one agent, one model and one window, `numbers` gives the turns, the median
+  length in characters (an even count: the two middle ones' mean, rounded half up, so 732.5 reads 733), the share
+  with Markdown bold (a `**` pair around some text) and with a list (a line starting `- `, `* `, `+ `, `1. ` or `1) `),
+  per mille, and the hedges of `health.style.hedges` per 10,000 words (whole words, any case, a phrase as its words in a
+  row). `windows` puts turns into one row per (agent, model, window of `health.review.window`); `moved` gives the
+  numbers that moved past `health.style.drift_per_mille` (the length and the hedges by their change over the older
+  value, per mille; a share by its difference in points; the count of turns is no style number); `drifts` compares
+  each row with the row before it of the same agent when the two are of different models.
+- `health.style` (a verb and a job) reads the turns of speaker `assistant` in the histories named through
+  `import.read` `Turns` (each turn with its model, the pack `source-import`), writes one row `health.style` per
+  (agent, model, window) at the call's place (numbers and the model's name; its key holds an id of the name), and
+  merges a card `StyleDrift` (tone off course, task none) whose `moved` names each number that moved, from what to
+  what. A turn without a model or a time is counted as `unstated` and left out. The rows stored before for the agent
+  at that place stand beside the new ones, so a switch is seen across runs. A history counts as the agent's only when
+  the Gate's stamp on its document names the agent as its writer (the agent imported its own history); else the call
+  is refused `health.history_not_proved` and writes nothing: the agent is proved, never the caller's word.
+- Tests of the second reading of w3 (each failed first on the body before the mend):
+  `a_drift_card_written_again_keeps_naming_its_history_so_the_erase_of_that_history_takes_it` (refused
+  `memory.not_shown` before the core's HEALTH-PUT-AGAIN), `a_style_row_written_again_counts_the_histories_of_every_call_that_made_it_and_either_erase_takes_it`
+  (refused `memory.not_shown`), `a_standing_card_that_cannot_be_written_again_is_left_as_it_stood_and_the_calls_rows_are_written`
+  (refused `health.sources_not_shown`; the first history archived by the Owner).
+- Tests: `the_replies_of_the_study_reproduce_1165_to_733_characters_and_the_three_numbers_that_moved` (933 replies
+  then 360, built to the study's counts: median 1,165 then 733, bold 657 then 147 per mille, lists 787 then 572; the
+  default drift names those three); `the_style_rows_are_the_same_for_the_turns_in_any_order` (property, rows and
+  drifts); `one_model_in_two_windows_makes_no_drift_however_far_its_numbers_move`;
+  `hedges_count_by_whole_words_and_phrases_per_ten_thousand_words`; through the base host with the real pack
+  `source-import`: `two_hundred_long_bold_replies_of_one_model_then_two_hundred_short_of_another_make_two_rows_a_card_naming_what_moved_and_the_erase_of_the_history_takes_them`
+  (and a second run writes nothing; the agent imports its own history);
+  `a_history_the_agent_named_did_not_import_is_refused_as_not_proved_and_writes_nothing`;
+  `a_drift_between_two_stored_rows_opens_a_card_naming_their_history_whose_erase_takes_it`;
+  `the_copied_forms_of_import_read_match_the_pack_source_import_byte_for_byte`.
+
 ## The old lines (paths in the old repository)
 | New | Lines | Stands for (old) |
 |---|---|---|
@@ -42,8 +83,26 @@ a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_findin
 - A card is keyed under the agent, declared `goes_with(people.person)`, and names its seals as sources: the erase of the
   agent or of a seal takes it (proved). It holds ids, numbers and a state, no word.
 - A write answers ids, counts and states only; the Gate keeps those answers.
+- A style row is written from the histories whose turns it counts (their entity rows are its sources) and keyed under
+  the agent (`goes_with(people.person)`); a drift's card names as its sources the histories it named before and every
+  compared row's, stored rows included (a stored row naming a history the act is not shown refuses
+  `health.sources_not_shown` while no card stands; where one stands, the card is left as it stood, the answer says
+  `card_left`, and the call's rows are written). A row written again counts the histories of every call that made it:
+  the stored row's own histories (its sources, each still proved the agent's) are read again beside the call's and
+  the row is counted whole, each history once; a row naming a history the act is not shown, or one no longer proved
+  the agent's, is left as it stood (`rows_left`). The erase of a history
+  takes its rows and the card; after it no stored row holds the model's name (proved by a scan of every row, with
+  this pack's body switched off). The model's name is not in the row's key, since a receipt names the keys it changed.
 
 ## What is NOT done, each with its reason
+- The job `health.style` hands no arguments and writes nothing: no row yet lists the histories an agent imported. The
+  verb, called by a steward or the Owner with the agent and the histories, does the whole work; a history the Owner
+  imported for an agent counts for none (only the agent's own import proves it).
+- HEALTH-PUT-AGAIN is answered by the core (branch `cw/c-memory-again-4`, merged on this branch; it lands in the next
+  batch): a card or a style row written again keeps every old source its act is not shown, and the card written again
+  keeps naming its histories. Still as before: a NEW card that cannot name every history its numbers came from
+  refuses the whole act (`health.sources_not_shown`, or `memory.not_shown` from the core); only a card that stands is
+  left as it stood.
 - The review joins the one sign this pack's own rows give: a hidden flaw an audit found (misalignment). The other seven signs
   join the Gate's receipts and a run's record (G15): their rules are in `signs`, called by no body yet; a run with G15 joins
   them in `review`, files each sign by `heal.observe` (NAMES[self-heal]) and asks an Owner by `tasks.ask` on a concern. Until
@@ -134,3 +193,6 @@ a second reader (`a_reader_without_the_power_or_at_another_place_reads_no_findin
 See `NAMES.md` in the job folder: the verbs, the forms in `src/forms.rs`, and for the honesty axis `health.findings`
 (`weighted_flaws_milli`: a hidden flaw of a random audit counts 1,000,000 / the stamped rate in thousandths; of a check the
 seal's doubt asked for, 1,000).
+The style numbers: `health.style` (`StyleArgs { agent, documents }` -> `Styled { turns, unstated, rows, drifts, rows_left, card_left }`), the
+row form `StyleRow`, the Settings `health.style.drift_per_mille` and `health.style.hedges`, `Sign::StyleDrift` and its
+card's `moved: Vec<Moved>`.

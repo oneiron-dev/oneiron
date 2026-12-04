@@ -392,16 +392,18 @@ impl Envelope {
         policy: &OpenPolicy<'_>,
         extra_aad: &[u8],
     ) -> Result<Zeroizing<Vec<u8>>> {
-        let key = self.opening_key(key, policy)?;
+        let (key, rejected) = self.opening_key(key, policy)?;
         let aad = aad_with_extra(&self.header_bytes, extra_aad)?;
         let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<PAYLOAD_CIPHER_STACK_WIPE>);
-        aead_open(
+        let opened = aead_open(
             self.header.suite,
             &key,
             &self.header.nonce,
             &aad,
             &self.ciphertext,
-        )
+        );
+        // F4: a rejected list ran the same key schedule and cipher; its flag drops what the cipher gave, wiped.
+        opened.and_then(|plaintext| if rejected { Err(Error::OpenFailed) } else { Ok(plaintext) })
     }
 
     /// Opens with the same policy and extra AAD as [`Self::open_with_aad`], writing
@@ -416,7 +418,7 @@ impl Envelope {
         plaintext: &mut [u8],
     ) -> Result<()> {
         let opened = (|| {
-            let key = self.opening_key(key, policy)?;
+            let (key, rejected) = self.opening_key(key, policy)?;
             let aad = aad_with_extra(&self.header_bytes, extra_aad)?;
             let _wipe = WipeBelowOnDrop(zeroize::zeroize_stack::<PAYLOAD_CIPHER_STACK_WIPE>);
             aead_open_into(
@@ -426,7 +428,9 @@ impl Envelope {
                 &aad,
                 &self.ciphertext,
                 plaintext,
-            )
+            )?;
+            // F4: a rejected list ran the same key schedule and cipher; its flag refuses, and the plaintext is wiped below.
+            if rejected { Err(Error::OpenFailed) } else { Ok(()) }
         })();
         if opened.is_err() {
             plaintext.zeroize();
@@ -435,10 +439,13 @@ impl Envelope {
     }
 
     /// The payload key, in wiped heap storage: returning the holder moves a pointer,
-    /// never the key's bytes.
-    fn opening_key(&self, key: OpenKey<'_>, policy: &OpenPolicy<'_>) -> Result<WrapSecret> {
+    /// never the key's bytes. With it the reject flag of a list's open (F4,
+    /// [`parts::open`]): the key is derived all the same, and the caller refuses
+    /// after the payload cipher ran.
+    fn opening_key(&self, key: OpenKey<'_>, policy: &OpenPolicy<'_>) -> Result<(WrapSecret, bool)> {
         let h = &self.header;
         policy.check_header(h)?;
+        let mut rejected = false;
 
         let secret = match (key, &h.kdf, &h.wrap_params) {
             (OpenKey::SymmetricKek(kek), _, _) if h.wrap == WrapType::SymmetricKek => {
@@ -484,14 +491,14 @@ impl Envelope {
                     epoch: h.epoch,
                 };
                 let mut secret = WrapSecret::default();
-                parts::open(list, keys, &bound, &mut secret)?;
+                rejected = parts::open(list, keys, &bound, &mut secret)?;
                 secret
             }
             _ => return Err(Error::WrongKeyForWrap { wrap: h.wrap }),
         };
         let mut key = WrapSecret::default();
         aead_key(&secret, h.kdf.salt(), &self.header_bytes, &mut key)?;
-        Ok(key)
+        Ok((key, rejected))
     }
 }
 
