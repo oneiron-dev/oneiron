@@ -62,14 +62,13 @@ pub enum OfferOrigin {
     Invite(Id),
 }
 
-/// The stored row of `fed.offer`. Ids, key records, places, powers, a state and a moment: no word of content.
+/// The stored row of `fed.offer`. Ids, key records, places, powers, a state and a moment: no word of content and
+/// no person's id (who prepared it is in the Gate's receipt of the act), so no erase of a person leaves a mark here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub terms: PactTerms,
     pub origin: OfferOrigin,
     pub state: OfferState,
-    /// The Owner who prepared or last changed it.
-    pub by: Id,
     pub changed_at: Moment,
 }
 
@@ -94,11 +93,10 @@ pub enum InviteState {
     Revoked,
 }
 
-/// The stored row of `fed.invite`: hashes, ids, a state and a moment.
+/// The stored row of `fed.invite`: a hash, a state and a moment. Who invited is in the Gate's receipt of the act.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invite {
     pub link: Id,
-    pub invited_by: Id,
     pub state: InviteState,
     pub changed_at: Moment,
 }

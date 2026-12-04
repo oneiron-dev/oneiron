@@ -6,7 +6,6 @@ mod offer;
 
 use crate::forms::{AcceptArgs, EndArgs, ReadAnswer};
 use crate::{verbs, words};
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
@@ -81,23 +80,16 @@ fn read(act: &Act, (): ()) -> Result<Answer, Refusal> {
     Ok(done(&ReadAnswer { offers: offer::offers(act)?, invites: offer::invites(act)?, links: link::links(act)? }, Batch::new()))
 }
 
-/// The act was STARTED by an Owner of the vault: their id. A call that another pack's body makes inside an
-/// Owner's act passes; the arguments are then that body's. Only `fed.offer.make` asks no more than this: an
-/// offer grants nothing, and its terms are shown to the Owner again before he signs them in Grant's own act.
-pub(crate) fn owner_started(act: &Act) -> Result<Id, Refusal> {
+/// The Owner decided THIS call: the proved actor is a person among the vault's Owners, and the call was not made
+/// by another pack's body inside his act (its arguments would be that body's). Offers, invites and links with
+/// another vault are the Owner's own, as every move of a pact is in Grant's fold; a power given by name does not
+/// make them a member's.
+pub(crate) fn owner_decided(act: &Act) -> Result<(), Refusal> {
     let owners = act.core.owners()?;
-    match act.cx.actor.person_id() {
-        Some(person) if owners.contains(&person) => Ok(person),
-        _ => Err(Refusal::new(words::OWNER_ONLY, "offers, invites and links with another vault are the Owner's")),
+    if act.cx.actor_is_owner(&owners) && !act.core.called_by_a_body() {
+        return Ok(());
     }
-}
-
-/// The Owner decided THIS call: started by an Owner and not made by another pack's body.
-pub(crate) fn owner_decided(act: &Act) -> Result<Id, Refusal> {
-    if act.core.called_by_a_body() {
-        return Err(Refusal::new(words::OWNER_ONLY, "the Owner makes this call himself, not through another pack"));
-    }
-    owner_started(act)
+    Err(Refusal::new(words::OWNER_ONLY, "offers, invites and links with another vault are the Owner's own call"))
 }
 
 pub(crate) fn unreadable(what: &str) -> Refusal {

@@ -73,7 +73,6 @@ pub fn put(act: &Act, args: LinkArgs) -> Result<Answer, Refusal> {
     if let Some((key, claim)) = standing(act, &args)? {
         return Ok(done(&LinkAnswer { link: claim_of(&key)?.0, state: state_of(&claim) }, Batch::new()));
     }
-    let origin = [args.vault.to_stored(), args.there.to_stored(), act.cx.act.to_stored()].concat();
     let new = NewClaim {
         subject: EntityId(args.here),
         predicate: PREDICATE_SAME_PERSON,
@@ -82,9 +81,11 @@ pub fn put(act: &Act, args: LinkArgs) -> Result<Answer, Refusal> {
         place: act.cx.place,
         source: Source::UserStated,
         stake: Stake::Ordinary,
-        level: level::PRIVATE,
+        // The strictest band of the place: a link tells that the Owner knows this person in another vault.
+        level: level::RESTRICTED,
         written_from: vec![RowKey::by_id(TABLE_ENTITY, args.here)],
-        origin,
+        // One link for each act that states one: a link stated again after its removal is a new claim.
+        origin: act.cx.act.to_stored().to_vec(),
     };
     let (claim, batch) = act.core.memory().state_claim(act.view, kind(act), &write_context(act)?, new)?;
     let key = claim_key(EntityId(args.here), claim);

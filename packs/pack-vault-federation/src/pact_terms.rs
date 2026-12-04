@@ -8,6 +8,7 @@
 //! shows its base place (FIX 3016); a narrowing is free within the signed ceiling (FIX 7933); a widening is
 //! offered for the next epoch, and an ended pact takes none.
 
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{PactShare, PactState, PactTerms};
 use core_pack_api::rows::scope::Place;
 use std::collections::BTreeSet;
@@ -16,6 +17,15 @@ use std::collections::BTreeSet;
 pub const SHARES_MAX: usize = 4_096;
 /// The longest key record of a party, in bytes: a ceiling in code on what a caller hands in.
 pub const KEY_RECORD_MAX_BYTES: usize = 65_536;
+
+/// An offer's id: a fingerprint of the bytes both Owners would sign.
+const PURPOSE_OFFER: Purpose = Purpose::new("fed.offer");
+
+/// The id of the offer of `terms`. The same terms are the same offer, whichever vault writes them.
+#[must_use]
+pub fn offer_id(terms: &PactTerms) -> Id {
+    Id::of(PURPOSE_OFFER, &[&terms.signed_bytes()])
+}
 
 /// Why terms are not kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
