@@ -201,6 +201,24 @@ fn g22_a_power_taken_back_between_arming_and_firing_calls_nothing() {
     assert!(rung(&v.gate).is_empty(), "the verb was never called: {:?}", rung(&v.gate));
 }
 
+/// The arming power is asked again of the armer, not only whether the armer's Grant stands: the Owner takes
+/// `memory.write` out of the member role while bob's member Grant stands; his armed job then calls nothing.
+#[test]
+fn g22_an_armer_whose_role_no_longer_gives_the_arming_power_fires_nothing() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut v = installed(&dir, chime());
+    done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
+    let Value::Map(mut roles) = core_grant::default_role_table() else { panic!("the role table is a map") };
+    let Some(Value::List(member)) = roles.get_mut(core_decls::grant::roles::MEMBER.as_str()) else { panic!("a member row") };
+    member.retain(|p| p != &Value::Name(powers::WORK));
+    let narrower = core_decls::setting::SlotValue { key: core_grant::KEY_ROLE_TABLE, place: core_setting::SettingPlace::Vault, value: Value::Map(roles) };
+    done(call(&mut v.gate, "member without memory.write", "setting.set", &narrower, vault_place(), at(2_100)));
+    for ms in [5_000, 5_100, 90_000] {
+        v.gate.tick(at(ms), TickBudget::default());
+    }
+    assert!(rung(&v.gate).is_empty(), "the verb was never called: {:?}", rung(&v.gate));
+}
+
 /// A firing cut off by a crash right after its act landed is taken again after the reopen: the act is the same act
 /// (one per occurrence), so the verb's work is not done a second time.
 #[test]

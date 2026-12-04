@@ -621,12 +621,18 @@ fn armer_holds_power(gate: &Gate, item: &DueItem, job: &JobDecl, now: Moment) ->
         None => core_grant::Reach::Vault,
     };
     // The project's real chain, as `schedule.arm` judged it: a Grant at a parent project still reaches.
-    let chain = match place.project {
-        core_rows::scope::Axis::One(project) => core_project::parent_chain(&gate.store.snapshot(), core_project::ProjectId(project)).unwrap_or_else(|_| core_scope::ParentChain::alone(place)),
-        core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(place),
-    };
+    let chain = chain_of(&gate.store.snapshot(), place);
     let person = core_decls::grant::Holder::person(armer.who);
     core_grant::judge_with(&person, power, &reach, &f.grant, f.role_table(), &f.people, &chain, now).into_result().is_ok()
+}
+
+/// The parent chain of `place`'s project (Project's links), the place alone when it names none or the chain does not
+/// read: the chain a Grant and a Setting are judged on at a firing.
+fn chain_of(view: &dyn View, place: core_rows::scope::Place) -> core_scope::ParentChain {
+    match place.project {
+        core_rows::scope::Axis::One(project) => core_project::parent_chain(view, core_project::ProjectId(project)).unwrap_or_else(|_| core_scope::ParentChain::alone(place)),
+        core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(place),
+    }
 }
 
 /// CHOICE[C35]: the armer lost the power: the Schedule's row is refused in its own commit, and no try is made. The
@@ -740,7 +746,7 @@ fn declared_call_input(gate: &Gate, item: &DueItem, job: &JobDecl, owner: &Name,
             // The pin in force's file, on the catalogue row as it stands at the firing (Pack's one lookup).
             ArgSource::FilePin(path) => encode(&core_pack::files::file_in_force(owner, core_pack::catalogue::read_row(&view, owner)?.as_ref(), path)?.file.hash),
             ArgSource::Setting(key) => {
-                let at = core_setting::ReadAt { chain: core_scope::ParentChain::alone(*place), ..core_setting::ReadAt::vault() };
+                let at = core_setting::ReadAt { chain: chain_of(&view, *place), ..core_setting::ReadAt::vault() };
                 let value = core_setting::value_in_force(&view, &gate.tables.keys, key, &at)?.value;
                 match value {
                     core_decls::setting::Value::Bool(b) => encode(&b),
