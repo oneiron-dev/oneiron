@@ -4612,8 +4612,15 @@ dependencies = [
 name = "pack-vault-federation"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-pack",
  "core-pack-api",
+ "core-people",
+ "core-vault",
  "postcard",
+ "proofs-host",
+ "proptest",
  "serde",
 ]
 

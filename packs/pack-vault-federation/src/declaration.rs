@@ -1,0 +1,73 @@
+//! The declaration of the vault-federation pack: data only; the core works on it alone.
+
+use crate::forms::names as form;
+use crate::{EFFECT_ROWS, PACK, keys, kinds, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::memory::TABLE_CLAIM;
+use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, Undo, VerbDecl, Version, Words};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    // Two plain tables of ids, key records, places and states (no word of content: an erase reaches neither), and
+    // the link as a Claim of Memory's about the person here, which goes with that person's erase.
+    d.kinds = vec![
+        KindDecl::new(kinds::OFFER, kinds::OFFER, Shape::Table),
+        KindDecl::new(kinds::INVITE, kinds::INVITE, Shape::Table),
+        KindDecl::new(kinds::PERSON_LINK, TABLE_CLAIM, Shape::Claim),
+    ];
+    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    // No role preset: the Owner holds every power by his own proof, and nobody else holds one of this pack's.
+    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: Vec::new() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    // Every write of this build changes rows of the pack's own and nothing else: nothing leaves the vault, so no
+    // write is a send. Each pair below really undoes the other (an offer withdrawn and made again is open again).
+    let write = |name: Name, input: Name, output: Name, undo: Name| VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::ByVerb { verb: undo }, &[EFFECT_ROWS]);
+    vec![
+        write(verbs::OFFER_MAKE, form::OFFER_ARGS, form::OFFER_ANSWER, verbs::OFFER_WITHDRAW),
+        write(verbs::OFFER_WITHDRAW, form::OFFER_REF, form::OFFER_ANSWER, verbs::OFFER_MAKE),
+        write(verbs::INVITE_MAKE, form::INVITE_ARGS, form::INVITE_ANSWER, verbs::INVITE_REVOKE),
+        write(verbs::INVITE_REVOKE, form::INVITE_REF, form::INVITE_ANSWER, verbs::INVITE_MAKE),
+        write(verbs::INVITE_REDEEM, form::REDEEM_ARGS, form::OFFER_ANSWER, verbs::OFFER_WITHDRAW),
+        // CLOSED: each needs one of Grant's signed acts of a pact. A READ that refuses: a read is never held, so no
+        // hold keeps its frame, and it writes nothing.
+        VerbDecl::read(verbs::ACCEPT, form::ACCEPT_ARGS, form::NOTHING),
+        VerbDecl::read(verbs::END, form::END_ARGS, form::NOTHING),
+        write(verbs::LINK_PUT, form::LINK_ARGS, form::LINK_ANSWER, verbs::LINK_REMOVE),
+        // A confirmation is taken back by removing the link; no verb puts a confirmed link back to proposed.
+        VerbDecl::write(verbs::LINK_CONFIRM, form::LINK_ARGS, form::LINK_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]),
+        write(verbs::LINK_REMOVE, form::LINK_ARGS, form::LINK_ANSWER, verbs::LINK_PUT),
+        VerbDecl::read(verbs::READ, form::NOTHING, form::READ_ANSWER),
+    ]
+}
+
+/// The Settings (the pack brief, section 2), each at the vault with today's value as its default. The three RISKY
+/// keys are on, and on is their strictest value.
+fn declared_keys() -> Vec<KeyDecl> {
+    let risky_on = |name: Name| KeyDecl::new(name, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).at(&[PlaceKind::Vault]).risky();
+    let normal = |name: Name, value: Value| KeyDecl::new(name, value.clone(), value, CompareRule::NotComparable).at(&[PlaceKind::Vault]);
+    vec![
+        risky_on(keys::WRAPPER_STRIPS_VAULT_SHAPE),
+        risky_on(keys::RECEIVED_STAYS_FOREIGN),
+        risky_on(keys::PEER_DELETE_ONLY_OWN_DELIVERY),
+        normal(keys::UNSEND_REPLY, Value::Name(Name::new("ask"))),
+        // 7 days of trying (old `crates/oneiron/src/deletion/setting_keys.rs`, lines 24 to 35).
+        normal(keys::UNSEND_RETRY_UNTIL_S, Value::Int(crate::unsend::RETRY_UNTIL_S_DEFAULT as i64)),
+        normal(keys::STALE_LEFT_OUT, Value::Bool(true)),
+        normal(keys::INVITE_ENDS, Value::Name(Name::new("when_revoked_or_ended"))),
+    ]
+}
