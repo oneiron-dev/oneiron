@@ -15,6 +15,7 @@
 //! that arrives is Memory's own move too (`redaction_arrived`, called by `receive`; replica-23 gone).
 
 use crate::TABLE_DELETE_MARK;
+use crate::merge::DeleteMark;
 use crate::copies::pending::Pending;
 use crate::unit::mark_key_in;
 use core_base::fingerprint::{Id, Purpose};
@@ -50,9 +51,23 @@ pub enum DeletedSinceTheCopy {
 // TRIAL[replica-19]: RP-3 and ME-9 contradict for a restore over a live vault (a row deleted after the backup was taken); RP-3 is built, and the owner's ruling is this one line.
 pub const DELETED_SINCE_THE_COPY: DeletedSinceTheCopy = DeletedSinceTheCopy::StaysDeleted;
 
-/// True when a delete mark of this machine, Memory's or Replica's, stands for `key`.
-fn deleted_here(view: &dyn View, key: &RowKey) -> bool {
-    matches!(mark_of(view, key), Some(Mark::Deleted { .. })) || view.get(&mark_key_in(TABLE_DELETE_MARK, key)).is_some()
+/// A mark of Replica's table that does not read keeps its key out for good, as its presence always did.
+const FOR_GOOD: DeleteMark = DeleteMark { at: Moment(0), by_stamp: false };
+
+/// Replica's delete mark `row`, read ([`FOR_GOOD`] where it does not read).
+pub(crate) fn delete_mark_of(row: &Row) -> DeleteMark {
+    row.read_in_form::<DeleteMark>().unwrap_or(FOR_GOOD)
+}
+
+/// Replica's delete mark that stands on this machine for `key`, if one does.
+pub(crate) fn delete_mark_here(view: &dyn View, key: &RowKey) -> Option<DeleteMark> {
+    view.get(&mark_key_in(TABLE_DELETE_MARK, key)).map(|row| delete_mark_of(&row))
+}
+
+/// True when a delete mark of this machine keeps a row stamped `stamp` out of `key`: Memory's delete
+/// mark, for good; Replica's by its own order ([`DeleteMark::keeps_out`]: for good, or by stamps).
+fn deleted_here(view: &dyn View, key: &RowKey, stamp: &Stamp) -> bool {
+    matches!(mark_of(view, key), Some(Mark::Deleted { .. })) || delete_mark_here(view, key).is_some_and(|m| m.keeps_out(stamp))
 }
 
 fn row_deleted() -> Refusal {
@@ -61,11 +76,13 @@ fn row_deleted() -> Refusal {
 
 /// A mark of this machine, Memory's or Replica's, keeps the row out: a delete or an erase, by ANY
 /// way in but a restore over a live vault, which reads [`DELETED_SINCE_THE_COPY`] (RP-3, ME-4).
-/// Memory's `admit_way_in` is asked first (it also judges a vector entry by the row it was made
-/// from, and a part by its entities); then Memory's delete mark and Replica's own.
-pub(crate) fn kept_out_here(view: &dyn View, key: &RowKey, way: WayIn) -> Result<(), Refusal> {
+/// Memory's `admit_way_in` is asked first, for any stamp (it also judges a vector entry by the row it
+/// was made from, and a part by its entities): an erase is never undone by a later write. Then
+/// Memory's delete mark and Replica's own, the one that is ordered by stamps against `stamp`, the
+/// stamp of the row that would land.
+pub(crate) fn kept_out_here(view: &dyn View, key: &RowKey, stamp: &Stamp, way: WayIn) -> Result<(), Refusal> {
     admit_way_in(view, key, way)?;
-    if deleted_here(view, key) {
+    if deleted_here(view, key, stamp) {
         return Err(row_deleted());
     }
     Ok(())
@@ -73,9 +90,9 @@ pub(crate) fn kept_out_here(view: &dyn View, key: &RowKey, way: WayIn) -> Result
 
 /// What keeps a row of a copy out of a restore over a live vault, under `reading`: an erase
 /// always (ME-9's second half, which both readings keep); a delete of this vault only under RP-3.
-pub(crate) fn kept_out_of_restore(view: &dyn View, key: &RowKey, reading: DeletedSinceTheCopy) -> Result<(), Refusal> {
+pub(crate) fn kept_out_of_restore(view: &dyn View, key: &RowKey, stamp: &Stamp, reading: DeletedSinceTheCopy) -> Result<(), Refusal> {
     match reading {
-        DeletedSinceTheCopy::StaysDeleted => kept_out_here(view, key, WayIn::RestoreFromBackup),
+        DeletedSinceTheCopy::StaysDeleted => kept_out_here(view, key, stamp, WayIn::RestoreFromBackup),
         DeletedSinceTheCopy::ComesBack => admit_way_in(view, key, WayIn::RestoreFromBackup),
     }
 }
@@ -144,6 +161,8 @@ pub(crate) struct MarkChain<'v> {
     kinds: Option<&'v Register<KindDecl>>,
     batch: Batch,
     given: BTreeSet<RowKey>,
+    /// The keys the same batch lands a row at ([`MarkChain::lands`]).
+    lands: BTreeSet<RowKey>,
     /// Every row the marks reached here (taken out or sealed), the marked rows included.
     pub(crate) reached: BTreeSet<RowKey>,
     /// The rows an erase reached here: their bytes must never be kept, not even as a conflict.
@@ -164,6 +183,7 @@ impl<'v> MarkChain<'v> {
             pending: Pending::new(view, chain_stamp()),
             batch: Batch::new(),
             given: BTreeSet::new(),
+            lands: BTreeSet::new(),
             reached: BTreeSet::new(),
             erased: BTreeSet::new(),
             retire: Vec::new(),
@@ -176,9 +196,17 @@ impl<'v> MarkChain<'v> {
         self.given.insert(mark_key.clone());
     }
 
-    /// Takes in one mark that keeps its row out: Memory's move for a mark of Memory's table, the
-    /// plain removal of its row for Replica's delete mark. `row` is the mark as it stands after the
-    /// join here (the caller's).
+    /// The same batch lands a row of the copy at `key`: the caller judged it against the copy's marks
+    /// and this machine's ([`KeptOut`], [`kept_out_here`]), so no delete mark of Replica's in the chain
+    /// takes it out again (the row it lands outlives a mark ordered by stamps).
+    pub(crate) fn lands(&mut self, key: &RowKey) {
+        self.lands.insert(key.clone());
+    }
+
+    /// Takes in one mark that keeps its row out: Memory's move for a mark of Memory's table; for
+    /// Replica's delete mark the plain removal of the row held at its key, where the mark keeps that
+    /// row out ([`DeleteMark::keeps_out`]). `row` is the mark as it stands after the join here (the
+    /// caller's).
     pub(crate) fn take(&mut self, mark_key: &RowKey, row: &Row) -> Result<(), Refusal> {
         let Some(marked) = crate::unit::marked_by(mark_key) else { return Ok(()) };
         let batch = if mark_key.table == TABLE_MARK {
@@ -193,6 +221,9 @@ impl<'v> MarkChain<'v> {
             self.reached.extend(a.sealed.iter().cloned());
             self.retire.extend(a.retire);
             a.batch
+        } else if self.lands.contains(&marked) || self.pending.get(&marked).is_some_and(|held| !delete_mark_of(row).keeps_out(&held.stamp)) {
+            // The row at the key was written again after the mark: the mark lands, the row stands.
+            Batch::new()
         } else {
             self.reached.insert(marked.clone());
             let mut removal = Removal::new(&self.pending);
@@ -290,12 +321,31 @@ pub(crate) fn is_mark_table(key: &RowKey) -> bool {
     key.table == TABLE_MARK || key.table == TABLE_DELETE_MARK
 }
 
-/// The rows that the marks among `rows` keep out (a copy brought back carries its own marks: an
-/// image's or an archive's rows never land beside a mark of the same copy that keeps them out).
-pub(crate) fn kept_out_by<'a>(rows: impl IntoIterator<Item = (&'a RowKey, &'a core_rows::store::Row)>) -> BTreeSet<RowKey> {
-    rows.into_iter()
-        .filter(|(k, _)| is_mark_table(k))
-        .filter(|(k, r)| crate::merge::AnyMark::read(r, &k.table).is_some_and(|m| m.keeps_out()))
-        .filter_map(|(k, _)| crate::unit::marked_by(k))
-        .collect()
+/// What the marks among the rows of one copy keep out (a copy brought back carries its own marks: an
+/// image's, an archive's or a fresh state's row never lands beside a mark of the same copy that keeps
+/// it out), by the key of the row each mark names.
+pub(crate) struct KeptOut(std::collections::BTreeMap<RowKey, DeleteMark>);
+
+impl KeptOut {
+    /// True when a mark of the copy keeps a row stamped `stamp` out of `key`: Memory's delete or
+    /// erase mark for good, Replica's by its own order ([`DeleteMark::keeps_out`]).
+    pub(crate) fn keeps_out(&self, key: &RowKey, stamp: &Stamp) -> bool {
+        self.0.get(key).is_some_and(|m| m.keeps_out(stamp))
+    }
+}
+
+/// The marks among `rows` that keep a row out ([`KeptOut`]).
+pub(crate) fn kept_out_by<'a>(rows: impl IntoIterator<Item = (&'a RowKey, &'a core_rows::store::Row)>) -> KeptOut {
+    let mut kept = std::collections::BTreeMap::new();
+    for (k, r) in rows.into_iter().filter(|(k, _)| is_mark_table(k)) {
+        let Some(mark) = crate::merge::AnyMark::read(r, &k.table).filter(|m| m.keeps_out()) else { continue };
+        let Some(marked) = crate::unit::marked_by(k) else { continue };
+        let mark = if let crate::merge::AnyMark::Replica(m) = mark { m } else { FOR_GOOD };
+        // Memory's mark and Replica's for one key: the one that outranks the other stands for both.
+        let now = kept.entry(marked).or_insert(mark);
+        if now.rank() < mark.rank() {
+            *now = mark;
+        }
+    }
+    KeptOut(kept)
 }

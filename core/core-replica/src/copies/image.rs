@@ -352,7 +352,7 @@ pub(crate) fn restore_opened(
     // marks are joined with this vault's by strength, never taken over them. A delete of this
     // vault since the image was taken: the reading of replica-19.
     let kept_by_image = kept_out_by(imaged.iter());
-    let kept = |key: &RowKey| kept_out_of_restore(view, key, reading).is_err() || kept_by_image.contains(key);
+    let kept = |key: &RowKey, stamp: &Stamp| kept_out_of_restore(view, key, stamp, reading).is_err() || kept_by_image.keeps_out(key, stamp);
     let mut report = RestoreReport::default();
     let mut puts = Vec::new();
     let mut marks = Vec::new();
@@ -377,7 +377,7 @@ pub(crate) fn restore_opened(
         match decl.map(|d| d.over_live).unwrap_or(OverLive::Refuse) {
             OverLive::Refuse => {
                 // A row a delete keeps out is no difference that refuses: the delete stands.
-                if differs(i, l) && !kept(key) {
+                if differs(i, l) && !i.or(l).is_some_and(|r| kept(key, &r.stamp)) {
                     return Err(refuse(words::RESTORE_REFUSED, format!("a row of {} differs from the image", key.table)));
                 }
             }
@@ -391,7 +391,7 @@ pub(crate) fn restore_opened(
                     count(&mut report.install_choices_left_out, &kind);
                 } else if core_memory::admit_way_in(view, key, WayIn::RestoreFromBackup).is_err() {
                     count(&mut report.erased_since, &kind);
-                } else if kept(key) {
+                } else if kept(key, &i.stamp) {
                     count(&mut report.deleted_since, &kind);
                 } else if key.table == TABLE_CUSTODY && !custody_allows(i, facts.custody)? {
                     report.custody_retired += 1;
@@ -427,6 +427,9 @@ pub(crate) fn restore_opened(
     let mut chain = MarkChain::new(view);
     for (key, _) in &marks {
         chain.given(key);
+    }
+    for (key, _) in &landed {
+        chain.lands(key);
     }
     for (key, row) in &marks {
         let (next, written) = take_mark_of_copy(view, b, &mut chain, key, row)?;
@@ -465,7 +468,7 @@ pub fn land_into_empty(view: &dyn WholeView, image: &SavedImage, key: &FileKey, 
             acts.push((key.clone(), row.clone()));
             continue;
         }
-        if kept_by_image.contains(key) {
+        if kept_by_image.keeps_out(key, &row.stamp) {
             count(&mut report.deleted_since, &row.kind);
             continue;
         }

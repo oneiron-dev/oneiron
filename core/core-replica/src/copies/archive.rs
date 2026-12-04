@@ -17,7 +17,7 @@ use super::{
 use crate::behind::Level;
 use crate::holding::Carriage;
 use crate::merge::{AnyMark, MergeRule, Merged, merge_rows};
-use crate::reach::{MarkChain, is_mark_table, kept_out_by, kept_out_here};
+use crate::reach::{KeptOut, MarkChain, is_mark_table, kept_out_by, kept_out_here};
 use core_base::fingerprint::{Id, Purpose};
 use core_memory::WayIn;
 use core_base::register::{Name, Refusal};
@@ -765,7 +765,7 @@ struct Landing<'a> {
     report: BringInReport,
     landed: Vec<(RowKey, Name)>,
     /// Rows a mark of the archive itself keeps out: they never land beside it.
-    kept_out: BTreeSet<RowKey>,
+    kept_out: KeptOut,
     first_stamps: BTreeMap<RowKey, Stamp>,
 }
 
@@ -773,7 +773,7 @@ impl Landing<'_> {
     fn land(&mut self, batch: Batch, key: &RowKey, row: &Row) -> Batch {
         // ME-9: what an erase destroyed never comes back, by an image or an archive; and a delete
         // mark, here or in the archive itself, keeps its row out by this way in too (RP-3).
-        if kept_out_here(self.base, key, WayIn::RestoreFromBackup).is_err() || self.kept_out.contains(key) {
+        if kept_out_here(self.base, key, &row.stamp, WayIn::RestoreFromBackup).is_err() || self.kept_out.keeps_out(key, &row.stamp) {
             count(&mut self.report.not_landed, &row.kind);
             return batch;
         }
@@ -1041,11 +1041,12 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<B
         let stands = view.get(&r.key).is_some();
         // Someone else's archive is no backup of this vault (ME-9 speaks of a backup): a delete
         // here keeps the row out under either reading of replica-19.
-        let kept = kept_out_here(view, &r.key, WayIn::RestoreFromBackup).is_err() || kept_by_copy.contains(&r.key);
+        let kept = kept_out_here(view, &r.key, &r.stamp, WayIn::RestoreFromBackup).is_err() || kept_by_copy.keeps_out(&r.key, &r.stamp);
         if stands || kept {
             continue;
         }
         landed.push((r.key.clone(), r.kind.clone()));
+        chain.lands(&r.key);
         b = b.expect(r.key.clone(), Expected::Absent).put(Draft { key: r.key, kind: r.kind, place: r.place, body: r.body });
     }
     rec.retained_state = RetainedState::InForce;

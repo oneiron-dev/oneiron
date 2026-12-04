@@ -21,7 +21,7 @@ use crate::copies::pending::Pending;
 use crate::holding::{Carriage, EraseConfirmation, confirmation_draft, confirmation_key};
 use crate::life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState};
 use crate::merge::{AnyMark, MergeRule, Merged, is_memory_table, merge_rows, rule_for};
-use crate::reach::{Removal, is_mark_table, kept_out_here, memory_mark_arrived, owes_sweep_here};
+use crate::reach::{Removal, delete_mark_of, is_mark_table, kept_out_here, memory_mark_arrived, owes_sweep_here};
 use crate::unit::{CarriedRow, CarriedUse, CatalogueUnit, MarkUnit, Unit};
 use crate::{KIND_SET_ASIDE, TABLE_DELETE_MARK, TABLE_ERASE_CONFIRMATION, TABLE_SET_ASIDE, WORK_INDEX_ARRIVAL, words};
 use core_base::fingerprint::Id;
@@ -403,7 +403,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
         return refuse(word, why);
     }
     // Every arriving row, a vector entry included, passes Memory's `admit_way_in` (ME-4, ME-8).
-    if let Err(r) = keeps_out(view, &c.key) {
+    if let Err(r) = keeps_out(view, &c.key, &c.row.stamp) {
         ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
         return Err(r);
     }
@@ -530,9 +530,11 @@ fn merge_arrival(rule: MergeRule, key: &RowKey, held: &Row, arriving: &Row) -> R
     crate::copies::handover_that_stands(key, held, arriving).map_or_else(|| merge_rows(rule, key, held, arriving), Ok)
 }
 
-/// A delete or an erase mark here keeps the row out, whatever arrives later (RP-3, ME-4).
-fn keeps_out(view: &dyn View, key: &RowKey) -> Result<(), Refusal> {
-    kept_out_here(view, key, WayIn::Arrival)
+/// A delete or an erase mark here keeps the row out, whatever arrives later (RP-3, ME-4); a delete
+/// mark of Replica's that is ordered by stamps keeps out a row stamped at or before it, and a row
+/// written again after it lands (`stamp`: the arriving row's).
+fn keeps_out(view: &dyn View, key: &RowKey, stamp: &Stamp) -> Result<(), Refusal> {
+    kept_out_here(view, key, stamp, WayIn::Arrival)
 }
 
 /// True when `key` and `row` are the lineage of the unit's own row, at that row's place (where
@@ -554,7 +556,7 @@ fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed
     if is_mark_table(&c.key) || !is_lineage_of(c, key, row) {
         return Err(Refusal::new(words::NOT_ITS_LINEAGE, format!("a row of {} rides beside a row; only the row's own lineage, at the row's place, does", key.table)));
     }
-    keeps_out(view, key)
+    keeps_out(view, key, &row.stamp)
 }
 
 /// Two lineages of one row joined where neither machine can say which reading is the later write's (a lineage
@@ -804,17 +806,21 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
         }
     }
     let mut taken = Taken::unchanged();
+    // The mark that stands here after the join: what it keeps out is judged on it, not on the unit's.
+    let mut stands = m.mark.clone();
     match view.get(&m.key) {
         None => {
             taken.batch = taken.batch.expect(m.key.clone(), Expected::Absent);
             taken.carried.push(Op::Put { key: m.key.clone(), row: m.mark.clone() });
         }
-        Some(held) => {
-            if let Merged::Take(row) = merge_rows(MergeRule::StrongerMark, &m.key, &held, &m.mark)? {
+        Some(held) => match merge_rows(MergeRule::StrongerMark, &m.key, &held, &m.mark)? {
+            Merged::Take(row) => {
                 taken.batch = taken.batch.expect(m.key.clone(), Expected::Version(held.version()));
-                taken.carried.push(Op::Put { key: m.key.clone(), row });
+                taken.carried.push(Op::Put { key: m.key.clone(), row: row.clone() });
+                stands = row;
             }
-        }
+            _ => stands = held,
+        },
     }
     // The bytes go in the same commit as the mark (ME-3 on this machine: the mark lands with the
     // purge), with every index entry (ME-8), and so do the rows of this machine's own reach. A
@@ -828,6 +834,9 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
                 taken.then.extend(a.retire.into_iter().map(Then::RetireKeys));
             }
         }
+        // Replica's own mark: the row held at its key goes where the mark keeps it out. A row written
+        // again after a mark ordered by stamps stands, whichever of the two arrived first.
+        None if view.get(&marked).is_some_and(|held| !delete_mark_of(&stands).keeps_out(&held.stamp)) => {}
         None => {
             let mut removal = Removal::new(view);
             removal.remove(&marked);
@@ -872,7 +881,7 @@ fn take_catalogue(view: &dyn View, c: &CatalogueUnit, h: &Handed<'_>) -> Result<
     if h.catalogue_table != Some(&c.key.table) {
         return refuse(words::NOT_IN_THE_CATALOGUE, "a catalogue unit lands only at a key of the catalogue's table");
     }
-    if let Err(r) = keeps_out(view, &c.key) {
+    if let Err(r) = keeps_out(view, &c.key, &c.row.stamp) {
         ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
         return Err(r);
     }
@@ -915,7 +924,7 @@ fn read_set_aside(view: &dyn View, key: &RowKey) -> Result<(Row, SetAsideBody), 
 /// brought back by a re-link either (RP-3 by every way in): the set-aside row stays for a drop.
 pub fn relink(view: &dyn View, set_aside_key: &RowKey) -> Result<Taken, Refusal> {
     let (row, body) = read_set_aside(view, set_aside_key)?;
-    keeps_out(view, &body.key)?;
+    keeps_out(view, &body.key, &body.row.stamp)?;
     ARRIVAL_LIFE.go(AS::SetAside, AM::Relink, AS::Applied)?;
     let mut batch = Batch::new().expect(set_aside_key.clone(), Expected::Version(row.version())).delete(set_aside_key.clone());
     batch = expect_as_now(batch, view, &body.key);

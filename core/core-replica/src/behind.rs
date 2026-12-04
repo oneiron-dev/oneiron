@@ -8,7 +8,7 @@ use crate::copies::copy_state;
 use crate::holding::{Carriage, follows_of};
 use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
 use crate::merge::{AnyMark, MergeRule, Merged, later, merge_rows, rule_for};
-use crate::reach::{MarkChain, Removal, is_mark_table, kept_out_here};
+use crate::reach::{KeptOut, MarkChain, Removal, delete_mark_here, is_mark_table, kept_out_by, kept_out_here};
 use crate::receive::{Outcome, Taken, index_marker, is_lineage_of, owes_index};
 use crate::residence::{level_row, residence_level};
 use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, mark_key_in};
@@ -162,11 +162,11 @@ fn level_holds(level: Level, want: &Wants, key: &RowKey, row: &Row) -> bool {
     }
 }
 
-/// True when a mark here keeps the row out: the row is in an erase, or deleted.
-fn kept_out(snapshot: &dyn WholeView, key: &RowKey) -> bool {
-    [TABLE_MARK, TABLE_DELETE_MARK].into_iter().any(|t| {
-        snapshot.get(&mark_key_in(t.clone(), key)).and_then(|m| AnyMark::read(&m, &t)).is_some_and(|m| m.keeps_out())
-    })
+/// True when a mark here keeps the row out: the row is in an erase, or deleted. A row written again
+/// after a delete mark ordered by stamps is not kept out: it is sent, and its mark beside it.
+fn kept_out(snapshot: &dyn WholeView, key: &RowKey, row: &Row) -> bool {
+    let memorys = snapshot.get(&mark_key_in(TABLE_MARK, key)).and_then(|m| AnyMark::read(&m, &TABLE_MARK)).is_some_and(|m| m.keeps_out());
+    memorys || delete_mark_here(snapshot, key).is_some_and(|m| m.keeps_out(&row.stamp))
 }
 
 /// The units a peer may be sent from this machine's store, decided here (RP-6): nothing to a
@@ -239,7 +239,7 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
             _ => Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::StrongerMark, Vec::new())),
         });
     }
-    if !peer.carriage.admits(&row.place) || kept_out(snapshot, key) || !level_holds(peer.level, want, key, row) {
+    if !peer.carriage.admits(&row.place) || kept_out(snapshot, key, row) || !level_holds(peer.level, want, key, row) {
         return None;
     }
     let with: Vec<(RowKey, Row)> = snapshot.get(&lineage_key(key)).map(|l| (lineage_key(key), l)).into_iter().collect();
@@ -384,9 +384,8 @@ fn conflict_draft(key: &RowKey, row: &Row) -> Draft {
 }
 
 /// The rows a replacement brings, by key, with the marks among them.
-fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, BTreeSet<RowKey>) {
+fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, KeptOut) {
     let mut rows = BTreeMap::new();
-    let mut marked = BTreeSet::new();
     for u in units {
         match u {
             // A lineage comes beside its row, never as a unit's own row or a catalogue unit's, as in `receive`.
@@ -403,9 +402,6 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, BTreeSet<RowKey>)
             }
             Unit::DeleteMark(m) | Unit::EraseMark(m) => {
                 rows.insert(m.key.clone(), m.mark.clone());
-                if let Some(k) = m.marked() {
-                    marked.insert(k);
-                }
             }
             Unit::Catalogue(c) => {
                 rows.insert(c.key.clone(), c.row.clone());
@@ -414,6 +410,7 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, BTreeSet<RowKey>)
             Unit::Act(_) => {}
         }
     }
+    let marked = kept_out_by(rows.iter());
     (rows, marked)
 }
 
@@ -496,7 +493,7 @@ fn replacement_taken(
     }
     let (reached, erased) = (chain.reached.clone(), chain.erased.clone());
     let erased_here = |k: &RowKey| erased.contains(k) || matches!(mark_of(snapshot, k), Some(Mark::Erased { .. }));
-    let marked_here = |k: &RowKey| marked.contains(k) || reached.contains(k) || kept_out_here(snapshot, k, WayIn::Arrival).is_err();
+    let marked_here = |k: &RowKey, row: &Row| marked.keeps_out(k, &row.stamp) || reached.contains(k) || kept_out_here(snapshot, k, &row.stamp, WayIn::Arrival).is_err();
     let owes = |row: &Row, key: &RowKey| owes_index(snapshot.kind(&row.kind), &key.table);
     let (mut unindexed, mut removed) = (Vec::new(), Vec::new());
     let mut carried = Vec::new();
@@ -516,10 +513,12 @@ fn replacement_taken(
             }
             continue;
         }
-        match fresh.get(key) {
+        // A fresh row that a mark of the fresh state or of this machine keeps out does not replace the
+        // row held: the key is treated as one the fresh state lacks.
+        match fresh.get(key).filter(|new| !marked_here(key, new)) {
             Some(new) if new == row => {}
             Some(new) => {
-                if own_unsent && !marked_here(key) && later(row, new) == Ordering::Greater {
+                if own_unsent && !marked_here(key, row) && later(row, new) == Ordering::Greater {
                     // Provably wins: it stays, and a fresh exchange sends it on.
                     continue;
                 }
@@ -535,7 +534,7 @@ fn replacement_taken(
                 }
             }
             None => {
-                if own_unsent && !marked_here(key) {
+                if own_unsent && !marked_here(key, row) {
                     continue;
                 }
                 if own_unsent && !erased_here(key) {
@@ -560,7 +559,7 @@ fn replacement_taken(
     }
     // What the fresh state has that the old copy lacks; a row a mark here keeps out stays out.
     for (key, row) in &fresh {
-        if snapshot.get(key).is_none() && (is_mark_table(key) || !marked_here(key)) {
+        if snapshot.get(key).is_none() && (is_mark_table(key) || !marked_here(key, row)) {
             batch = batch.expect(key.clone(), Expected::Absent);
             carried.push(Op::Put { key: key.clone(), row: row.clone() });
             if owes(row, key) {
