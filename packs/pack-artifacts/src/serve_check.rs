@@ -128,14 +128,21 @@ pub fn pointer_served<V: PartialEq>(
     reader: &ReaderProof<'_>,
     pointer: impl Fn(PointerName) -> Option<(V, ServeTier)>,
 ) -> Option<(PointerName, V)> {
+    pointer_admitted(selector, |name| pointer(name).map(|(pinned, tier)| (pinned, tier_admits(&tier, reader).then_some(())))).map(|(name, pinned, ())| (name, pinned))
+}
+
+/// [`pointer_served`] for a caller whose pointer answers its own admission: `pointer` gives what the pointer pins and,
+/// when it lets the caller through, what the caller keeps of it (`None` when it does not). The same pointers are
+/// looked at in the same order, a pinned value is matched the same way, and no tier or proof is made up.
+pub fn pointer_admitted<V: PartialEq, T>(selector: &ServeSelector<V>, pointer: impl Fn(PointerName) -> Option<(V, Option<T>)>) -> Option<(PointerName, V, T)> {
     pointers_looked_at(selector).iter().find_map(|&name| {
-        let (pinned, tier) = pointer(name)?;
+        let (pinned, admitted) = pointer(name)?;
         if let ServeSelector::Pinned(asked) = selector
             && *asked != pinned
         {
             return None;
         }
-        tier_admits(&tier, reader).then_some((name, pinned))
+        admitted.map(|kept| (name, pinned, kept))
     })
 }
 

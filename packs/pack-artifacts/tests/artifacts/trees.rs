@@ -239,9 +239,10 @@ fn a_tree_row_a_publish_of_a_file_deleted_and_the_second_machine_brought_back_is
     assert_eq!((served.version, served.bytes), (2, file.clone()), "a member the new tier lets through is served the file");
     assert_eq!(vault.owner::<_, BytesRead>(verbs::SERVE, &serve, home()).bytes, file, "and the Owner");
     assert_eq!(word(vault.call_as(&mia.key, verbs::SERVE, &serve, elsewhere())), words::NOT_PUBLISHED, "a caller the tier does not let through");
-    // No entry of the private tree is read by anybody, at the pointer or at either version.
+    // No entry of the private tree is read by anybody, at the pointer or at the version it pins now. (Version 1 is
+    // pinned by no pointer here: its read says nothing of the mend, and is not asked.)
     for path in ["manifest.json", "src/handler.js"] {
-        for at in [TreeAt::Pointer(Pointer::Published), TreeAt::Version(1), TreeAt::Version(2)] {
+        for at in [TreeAt::Pointer(Pointer::Published), TreeAt::Version(2)] {
             let asked = TreeReadAsked { at, ..at_pointer(&sketch, path) };
             assert_eq!(word(vault.owner_answer(verbs::TREE_READ, &asked, home())), words::NO_TREE_ENTRY, "the Owner, {path}");
             assert_eq!(word(vault.call_as(&ned.key, verbs::TREE_READ, &asked, home())), words::NO_TREE_ENTRY, "Ned, {path}");
@@ -299,4 +300,68 @@ fn an_unpublish_of_a_pointer_to_a_tree_takes_its_tree_row_and_every_entrys_bytes
     assert_eq!(tree_rows_of(&mut vault, &sketch), 0, "the tree's row went with its pointer");
     let held = vault.large_bytes_holding(MARKER.as_bytes());
     assert!(held.is_empty(), "large bytes that still hold the tree's entries: {held:?}");
+}
+
+#[test]
+fn another_packs_body_asks_admits_for_its_outer_caller_and_the_proved_actor_of_the_nested_act_is_that_caller_never_the_calling_pack() {
+    let Tiers { mut vault, private, named, members, ned, ula, mia, .. } = three_tiers();
+    let through = |vault: &mut Vault, who: Option<&proofs_host::LetIn>, tree: &RowKey, place| vault.done_by::<_, Admission>(who.map(|one| one.key), sketches::ASK_ADMITS, &admits(tree), place).admitted;
+    let trees = [&private, &named, &members];
+    // The answer differs by the OUTER caller, as each tier says; were the actor the pack `sketches`, it would not.
+    assert_eq!(trees.map(|tree| through(&mut vault, None, tree, home())), [true, true, true], "the Owner, who published each");
+    assert_eq!(trees.map(|tree| through(&mut vault, Some(&ned), tree, home())), [false, true, true], "Ned, as each tier says");
+    assert_eq!(trees.map(|tree| through(&mut vault, Some(&ula), tree, home())), [false, false, true], "Ula, whom the named tree does not name");
+    assert_eq!(trees.map(|tree| through(&mut vault, Some(&mia), tree, elsewhere())), [false, false, false], "Mia, at another place");
+}
+
+#[test]
+fn a_tree_of_three_hundred_entries_named_out_of_order_is_read_at_its_first_a_middle_and_its_last_path() {
+    let mut vault = vault_with_trees();
+    let label = format!("a tree of {}", sketches::THREE_HUNDRED_ENTRIES);
+    let sketch = published_tree(&mut vault, &label, Tier::Private, Vec::new());
+    for path in ["e/000", "e/150", "e/299", "manifest.json", "src/handler.js"] {
+        let read: EntryRead = vault.owner(verbs::TREE_READ, &at_pointer(&sketch, path), home());
+        assert_eq!((read.path.as_str(), read.bytes), (path, entry_of(&label, path)), "{path}");
+    }
+    for path in ["e/300", "a", "zz", "e/15"] {
+        assert_eq!(word(vault.owner_answer(verbs::TREE_READ, &at_pointer(&sketch, path), home())), words::NO_TREE_ENTRY, "{path}");
+    }
+}
+
+#[test]
+fn a_tree_that_names_one_hundred_thousand_and_one_entries_is_refused_over_ceiling_before_any_entry_is_asked() {
+    assert_eq!(pack_artifacts::serve_check::TREE_ENTRIES_MAX, 100_000);
+    let mut vault = vault_with_trees();
+    // Every entry of this tree is a path its filler answers: a refusal of any other word would mean an entry was asked.
+    let label = format!("tree {}", sketches::PAST_THE_CEILING);
+    assert_eq!(sketches::tree_of(&label).len(), 100_001);
+    let sketch = sketches::key_of(vault.owner(sketches::DRAW, &label, home()));
+    let publish = Publish { artifact: sketch.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Private) };
+    assert_eq!(word(vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![sketch.clone(), pointer_key(&sketch, Pointer::Published)], ..frame_of(&publish) }, home())), words::OVER_CEILING);
+    assert_eq!(word(vault.owner_answer(verbs::TREE_READ, &at_pointer(&sketch, "manifest.json"), home())), words::NO_TREE_ENTRY, "nothing was pinned");
+}
+
+/// MARKER of today's fault and its need ART-N5: an unpublish is a body's plain Delete, and on a vault with two
+/// machines the pointer comes back at the next exchange; the serve, the tree read and `artifacts.admits` then admit
+/// the tier's readers again. The day the core gives a delete that travels (ART-N5), this test turns round: the
+/// asserts after the exchange become the ones before it.
+#[test]
+fn marker_art_n5_an_unpublished_pointer_comes_back_from_a_second_machine_at_the_exchange_until_the_core_gives_a_delete_that_travels() {
+    let mut vault = vault_with_trees();
+    let ned = vault.let_in("Ned", Some(home()));
+    let sketch = published_tree(&mut vault, &format!("{MARKER} to unpublish on one machine"), Tier::PlaceMembers, Vec::new());
+    let mut second = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut second);
+    let serve = Serve { artifact: sketch.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None };
+    let reads = |vault: &mut Vault| {
+        let admitted = vault.done_by::<_, Admission>(Some(ned.key), verbs::ADMITS, &admits(&sketch), home()).admitted;
+        let read = matches!(vault.call_as(&ned.key, verbs::TREE_READ, &at_pointer(&sketch, "manifest.json"), home()), CallAnswer::Done { .. });
+        (admitted, read, word(vault.call_as(&ned.key, verbs::SERVE, &serve, home())))
+    };
+    assert_eq!(reads(&mut vault), (true, true, words::FORM_REFUSED), "published: Ned is let through (a tree is read entry by entry)");
+    done(vault.owner_answer(verbs::UNPUBLISH, &admits(&sketch), home()), &verbs::UNPUBLISH);
+    assert_eq!(reads(&mut vault), (false, false, words::NOT_PUBLISHED), "unpublished, on this machine");
+    vault.exchange_with(&mut second);
+    // TODAY'S FAULT (ART-N5): the deleted pointer and its tree came back from the second machine.
+    assert_eq!(reads(&mut vault), (true, true, words::FORM_REFUSED), "after the exchange the pointer stands again: NOT PASSED on two machines");
 }

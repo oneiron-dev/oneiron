@@ -25,7 +25,7 @@ Every test is in `tests/artifacts/` (one binary), through the base host and the 
 | 1 | upload writes a file and version 1; a second is 2; after an archive of 2 a third is 3 | PASSED | `gate::an_upload_writes_one_file_and_version_1_...` |
 | 2 | the port with two fillers; a third kind answers `artifacts.no_filler` | PASSED | `gate::an_export_of_a_plain_file_and_of_a_test_kind_each_reach_their_own_filler_...` (this pack for a plain file, the test pack `sketches` for a test kind) |
 | 3 | a comment carried at version 2, detached at 3 with its text and its task | PASSED | `gate::a_comment_on_a_unit_at_version_1_is_carried_at_2_...`, and `gate::a_detached_thread_is_offered_the_places_...`, `gate::a_restore_of_an_earlier_versions_bytes_...` |
-| 4 | publish to one named reader: held until admitted, served, unpublished | PASSED FOR A NAMED PERSON of the vault; NOT PASSED for a contact (a caller from outside): G16, G8 | `gate::a_publish_to_one_named_person_is_held_as_an_outbound_send_...` |
+| 4 | publish to one named reader: held until admitted, served, unpublished | PASSED FOR A NAMED PERSON of the vault; NOT PASSED for a contact (a caller from outside): G16, G8. "Unpublished": PASSED ON ONE MACHINE, NOT PASSED ON TWO (ART-N5): after an exchange with a paired machine the deleted pointer stands again, and the serve, the tree read and `artifacts.admits` all admit the tier's readers again (marker `trees::marker_art_n5_...`) | `gate::a_publish_to_one_named_person_is_held_as_an_outbound_send_...` |
 | 5 | the link tier | NOT PASSED: G8, G16. The tier answers `artifacts.tier_not_built` | (`owed::a_publish_to_a_links_holder_or_to_anyone_is_refused_as_not_built_...` proves the refusal, not the sentence) |
 | 6 | after a close, a reopen and a tick the pointer names the same version; a repoint that expects the old value lands once | PASSED | `gate::after_a_close_a_reopen_and_a_tick_...` |
 | 7 | a reader who may not read the place gets nothing; a private pointer is its owner's | PASSED. The owner is the proved actor of the serve: a member who names the publisher as the one the act is for is not served | `gate::a_reader_who_may_not_read_the_artifacts_place_...`, `gate::a_member_who_names_the_publisher_as_the_one_the_act_is_for_is_not_served_the_private_pointer` |
@@ -173,8 +173,12 @@ the artifact's erase, and stays (with its other versions) after the erase of one
 - Lineage read from the source's side (G205), a Grant narrowed to one artifact (G20), a pointer's merge rule on two
   machines (G86): as the brief says, they can wait.
 - On a vault with two machines a row a body deletes comes back from the other machine (the guide, mistake 17): an
-  unpublish is a plain delete (a removed comment keeps its row since the first mend). Nothing is built round it; sentence 4's last clause is proved
-  on one machine.
+  unpublish is a plain delete (a removed comment keeps its row since the first mend). Nothing is built round it (no
+  tombstone of the pack's own, no second row that hides the first); sentence 4's "unpublished" is PASSED ON ONE MACHINE,
+  NOT PASSED ON TWO: request ART-N5, and the marker test
+  `trees::marker_art_n5_an_unpublished_pointer_comes_back_from_a_second_machine_at_the_exchange_until_the_core_gives_a_delete_that_travels`
+  shows the serve, the tree read and `artifacts.admits` admitting the tier's readers again after the exchange. It turns
+  round the day the core gives a delete that travels.
 - A file's level: every file is written at the level `private`. A copy of a more restricted artifact is still read
   only by readers of its source (its rows name the source), but its file's name is at that level.
 - The film lines of the brief's last section, and the "breaking comment" Setting: not built, as ordered.
@@ -240,9 +244,14 @@ byte; what was added is new verbs, a sixth operation of the port, a kind and a w
   `artifacts.kind.entry`, staged, and must be exactly the bytes the tree names (`artifacts.filler_unreadable`, and
   nothing written, otherwise). The entries live in a row of the new kind `artifacts.pointer_tree` at the pointer's
   key then `/t`, which uses every entry's bytes, is written from the same row as its pointer and goes with it (an
-  erase of that row, an unpublish, a repoint to a file). The pointer's own row names the tree by the hash of its
-  entries' form and their summed length, with no name or media type, and uses no bytes. A tree row is read only when
-  its entries' form hashes to that `hash` and the pointer has no name: a row a delete left on another machine and
+  erase of that row, an unpublish, a repoint to a file). The entries are stored SORTED BY PATH: the old route sorts a
+  snapshot's files by path and refuses a manifest whose paths are not "sorted and unique" (OLD
+  crates/oneiron-store/src/code_snapshot/snapshot.rs, the sort after the walk and the manifest check); that was the
+  rule looked for, and no rule of the old route reads the filler's own order, so it is asked in and dropped. The
+  pointer's own row names the tree by the hash of the tree row's body AS STORED (its stored form) and the entries'
+  summed length, with no name or media type, and uses no bytes. A tree row is read only when its body hashes to that
+  `hash`, its paths stand strictly sorted, and the pointer has no name (one hash and one decode per read; the entry
+  is found by a binary search, and a whole tree of n entries is read in O(n log n), not O(n²)): a row a delete left on another machine and
   the exchange brought back (packs/GUIDE.md part 9, item 17) is no tree to the serve, the read or `admits`.
 - A repoint (tree to tree, file to tree, file to file) rewrites the pointer's rows with a Put, and a body's Batch
   cannot drop the byte uses of the row it rewrites: the old bytes stay held until an unpublish or an erase (request
@@ -265,6 +274,10 @@ byte; what was added is new verbs, a sixth operation of the port, a kind and a w
 | the tier's read for the same callers | `the_tiers_answer_for_another_pack_admits_exactly_the_callers_its_tier_lets_through_and_tells_nothing_more` |
 | after a close and a reopen, the same answers | `after_a_close_and_a_reopen_a_pinned_trees_entries_and_the_tiers_answers_are_the_same` |
 | an erase takes the tree's bytes (scan) | `an_erase_of_the_artifact_takes_the_pinned_trees_row_and_every_entrys_bytes_with_the_body_switched_off` |
+| a second pack's body asks `artifacts.admits`: the nested act's actor is the outer caller | `another_packs_body_asks_admits_for_its_outer_caller_and_the_proved_actor_of_the_nested_act_is_that_caller_never_the_calling_pack` |
+| the first, a middle and the last path of a tree of some hundred entries | `a_tree_of_three_hundred_entries_named_out_of_order_is_read_at_its_first_a_middle_and_its_last_path` |
+| `TREE_ENTRIES_MAX`: 100,001 entries refused before any entry is asked | `a_tree_that_names_one_hundred_thousand_and_one_entries_is_refused_over_ceiling_before_any_entry_is_asked` |
+| an unpublish on two machines (today's fault, ART-N5) | `marker_art_n5_an_unpublished_pointer_comes_back_from_a_second_machine_at_the_exchange_until_the_core_gives_a_delete_that_travels` |
 
 Numbers on the builders' machine: Rust added 229 lines of code and took 19 (src), added 231 lines of tests and took 4; `test_change.py pack-artifacts`
 109 passed (cold: build 85.5 s, run 2.6 s; warm after a one-line edit: build 7.4 s, run 12.1 s, under a shared load). Not built, with the reason: the `Link` and

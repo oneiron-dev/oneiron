@@ -9,7 +9,7 @@ use super::files::stretch;
 use super::{Act, done, refuse, under};
 use crate::declaration::{TIER_NAMED, TIER_PLACE_MEMBERS, TIER_PRIVATE};
 use crate::forms::*;
-use crate::serve_check::{PINNED_PATH_MAX_BYTES, PointerName, ReaderProof, ServeSelector, ServeTier, TREE_ENTRIES_MAX, check_artifact_path, export_path_answers, export_presentation_well_formed, pointer_served, tier_admits};
+use crate::serve_check::{PINNED_PATH_MAX_BYTES, PointerName, ReaderProof, ServeSelector, ServeTier, TREE_ENTRIES_MAX, check_artifact_path, export_path_answers, export_presentation_well_formed, pointer_admitted, tier_admits};
 use crate::{keys, kinds, port, receipts, tables, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -116,13 +116,17 @@ impl Act<'_> {
         tier_admits(&tier, &proof)
     }
 
-    /// The tree `pinned` pins, as this act is shown it inside its place: only the row at `<pointer>/t` whose
-    /// entries' form hashes to the pointer's `hash`. Any other row there (an older tree, or one a delete left on
-    /// another machine and the exchange brought back) is no tree; a pointer to a file has none.
-    fn tree(&self, artifact: &RowKey, pointer: Pointer, pinned: &PointerRow) -> Option<(PointerTreeRow, Row)> {
+    /// The tree `pinned` pins, as this act is shown it inside its place: only the row at `<pointer>/t` whose body,
+    /// the form as stored, hashes to the pointer's `hash`, and whose entries stand sorted by path, each once (as the
+    /// pin wrote them). Any other row there (an older tree, or one a delete left on another machine and the exchange
+    /// brought back) is no tree; a pointer to a file has none. One hash and one decode of the row, no more.
+    fn tree(&self, artifact: &RowKey, pointer: Pointer, pinned: &PointerRow) -> Option<PointerTreeRow> {
         let row = self.view.get(&tree_key(artifact, pointer)).filter(|row| pinned.pins_tree() && row.kind == kinds::POINTER_TREE && row.place.is_inside(&self.cx.place))?;
+        if BlobHash::of(&row.body) != pinned.hash {
+            return None;
+        }
         let tree: PointerTreeRow = row.read_in_form().ok()?;
-        (BlobHash::of(&super::encode(&tree.entries)) == pinned.hash).then_some((tree, row))
+        tree.entries.windows(2).all(|pair| pair[0].path < pair[1].path).then_some(tree)
     }
 
     /// The tier of a new pointer: the one asked for, or the Setting `artifacts.publish.tier`.
@@ -175,9 +179,10 @@ impl Act<'_> {
 
     /// The rows of a pointer to a tree: each path is judged as the old route judged a path (relative, normalized,
     /// within its bound) and named once; each entry's bytes are asked of the filler and staged, and are exactly
-    /// the bytes the tree names, or nothing is written. The tree's row uses them all; the pointer's row names the
-    /// tree by the hash of its entries' form and their summed length.
-    fn pin_tree(&self, artifact: &RowKey, row: &Row, asked: &VersionAsked, entries: Vec<TreeEntry>, pointer: Pointer, mut body: PointerRow) -> Result<Batch, Refusal> {
+    /// the bytes the tree names, or nothing is written. The tree's row uses them all and stores the entries sorted
+    /// by path (a read finds one by a binary search); the pointer's row names the tree by the hash of the tree row's
+    /// body as stored and by the entries' summed length.
+    fn pin_tree(&self, artifact: &RowKey, row: &Row, asked: &VersionAsked, mut entries: Vec<TreeEntry>, pointer: Pointer, mut body: PointerRow) -> Result<Batch, Refusal> {
         if entries.is_empty() {
             return Err(refuse(words::FILLER_UNREADABLE, "the version pins a tree with no entry"));
         }
@@ -195,13 +200,15 @@ impl Act<'_> {
             }
             body.bytes = body.bytes.saturating_add(entry.bytes);
         }
-        body.hash = BlobHash::of(&super::encode(&entries));
+        // The filler's order is asked in and then dropped: no rule of the old route reads it (NOTES.md, "The pinned tree").
+        entries.sort_unstable_by(|one, other| one.path.cmp(&other.path));
         let unreadable = |_| refuse(words::UNREADABLE, "a row of this pack does not take its form");
         let (key, tree) = (pointer_key(artifact, pointer), tree_key(artifact, pointer));
+        let draft = Draft::in_form(tree.clone(), kinds::POINTER_TREE, row.place, &PointerTreeRow { entries: entries.clone() }).map_err(unreadable)?;
+        body.hash = BlobHash::of(&draft.body);
         let hangs_on = [self.hangs_on(artifact, row, asked.version)];
         let memory = self.core.memory();
         let written = memory.put_table_row_in_batch(self.view, self.kind(&kinds::POINTER), &self.writer().0, Draft::in_form(key, kinds::POINTER, row.place, &body).map_err(unreadable)?, &hangs_on, &Batch::new())?;
-        let draft = Draft::in_form(tree.clone(), kinds::POINTER_TREE, row.place, &PointerTreeRow { entries: entries.clone() }).map_err(unreadable)?;
         let beside = memory.put_table_row_in_batch(self.view, self.kind(&kinds::POINTER_TREE), &self.writer().0, draft, &hangs_on, &written)?;
         let expected = self.view.get(&tree).map_or(Expected::Absent, |standing| Expected::Version(standing.version()));
         Ok(entries.into_iter().fold(written.and(beside).expect(tree.clone(), expected), |batch, entry| batch.use_blob(tree.clone(), entry.hash)))
@@ -300,20 +307,20 @@ impl Act<'_> {
             TreeAt::Pointer(pointer) => ServeSelector::Pointer(name_of(pointer)),
             TreeAt::Version(version) => ServeSelector::Pinned(version),
         };
-        // Each pointer that pins a tree answers its own admission (the one who published it differs per pointer):
-        // the tier it is judged by here is open when its stored tier lets this proved actor through, shut otherwise.
+        // Each pointer answers its own admission (the one who published it differs per pointer) and keeps the tree it
+        // checked: the tree is hashed and decoded once, and only for a pointer that pins the version asked and lets
+        // this proved actor through.
         let judged = |name: PointerName| {
             let (row, _) = self.pointer(&asked.artifact, pointer_of(name))?;
-            self.tree(&asked.artifact, pointer_of(name), &row)?;
-            Some((row.version, if self.lets_through(&row) { ServeTier::Public } else { ServeTier::Private }))
+            let other_version = matches!(asked.at, TreeAt::Version(version) if version != row.version);
+            let tree = if other_version || !self.lets_through(&row) { None } else { Some(self.tree(&asked.artifact, pointer_of(name), &row)?) };
+            Some((row.version, tree))
         };
-        let (name, _) = pointer_served(&selector, &ReaderProof::default(), judged).ok_or_else(no_tree_entry)?;
-        let pointer = pointer_of(name);
-        let (row, _) = self.pointer(&asked.artifact, pointer).ok_or_else(no_tree_entry)?;
-        let (tree, _) = self.tree(&asked.artifact, pointer, &row).ok_or_else(no_tree_entry)?;
-        let entry = tree.entries.into_iter().find(|entry| entry.path == asked.path).ok_or_else(no_tree_entry)?;
-        let bytes = self.core.read_blob(self.view, &tree_key(&asked.artifact, pointer), &entry.hash, stretch(entry.bytes, asked.from, asked.len)?).map_err(not_here)?;
-        Ok(done(&EntryRead { version: row.version, path: entry.path, hash: entry.hash, total: entry.bytes, bytes }, Batch::new()))
+        let (name, version, tree) = pointer_admitted(&selector, judged).ok_or_else(no_tree_entry)?;
+        let found = tree.entries.binary_search_by(|entry| entry.path.as_str().cmp(asked.path.as_str())).map_err(|_| no_tree_entry())?;
+        let entry = &tree.entries[found];
+        let bytes = self.core.read_blob(self.view, &tree_key(&asked.artifact, pointer_of(name)), &entry.hash, stretch(entry.bytes, asked.from, asked.len)?).map_err(not_here)?;
+        Ok(done(&EntryRead { version, path: entry.path.clone(), hash: entry.hash, total: entry.bytes, bytes }, Batch::new()))
     }
 
     /// `artifacts.admits`: whether the pointer's tier lets the proved actor of this call through now. A pointer
