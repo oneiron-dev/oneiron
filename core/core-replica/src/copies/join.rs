@@ -115,7 +115,7 @@ pub fn join_through_joined_machine(
 ) -> Result<Batch, Refusal> {
     let (row, body) = unjoined(view)?;
     let enrolment = body.enrolment.ok_or_else(|| refuse(words::NO_OWN_ENROLMENT, "this copy has no enrolment of its own yet"))?;
-    if !act.verify() || !ancestry.contains(&act.id()) || !ancestry.is_ancestor(&enrolment, &act.id()) {
+    if !core_vault::log::counts_in_log(view, act) || !ancestry.contains(&act.id()) || !ancestry.is_ancestor(&enrolment, &act.id()) {
         return Err(refuse(words::ENROLMENT_NOT_AN_ANCESTOR, "the act does not have this install's own enrolment among its ancestors"));
     }
     if own_keys.contains(&act.body.signer) {

@@ -87,11 +87,14 @@ pub struct AliveArgs {
 }
 
 /// The try is carried; `result`: whether its result has landed (a harness whose result call was HELD keeps calling
-/// `alive` until this is true).
+/// `alive` until this is true); `wrap_at`: the run's own deadline, from a job's wake alone. Past it an `alive` renews
+/// nothing, and the next hand-over ends a try with no result as "seat gone"; a result or an ack before that hand-over
+/// still lands. `None`: an ordinary run, kept alive as long as its harness calls in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Alive {
     pub run: Id,
     pub result: bool,
+    pub wrap_at: Option<Moment>,
 }
 
 /// `seatattach.wakes.ack`: the try (its run id) and the wakes the harness took. Before the try's result every ack
@@ -140,10 +143,13 @@ pub struct ResultTaken {
 
 /// One attachment. `by`: the person who attached (the "harness" today is that person's own calls), bound while an
 /// Owner; `handed`: wakes of tries before the carried one (the cursor's base); `ended`: the last try this seat
-/// answered with an end, so a repeat of it is answered the same (its own commit was lost); `ended_runs`: the id of
-/// every run that ended once on this attachment, so a later try of one is never carried again (bounded by the
-/// attachment's life: one id per run it ended, gone with the agent's erase). The form is new with this pack: no
-/// stored row of an earlier form exists.
+/// ANSWERED with an end through the entry, so a repeat of its try is answered the same (its own commit was lost);
+/// `unanswered`: the tries that ended here with no try of the dispatcher answered so yet (a detach ended it, or a try
+/// of another run came), each kept with its end until its run's next try is answered with it, oldest first; never
+/// dropped: with the carried try they stay within `seatattach.ended_kept`, and while they fill it no new run is
+/// carried. A run whose end was answered needs no id here: the dispatcher's record holds
+/// it over once that try landed, and a try of the same bytes that did not land is handed the earlier answer by the
+/// core (`agent-dispatch`'s names, CHANGED-6). No vault holds a row of an earlier form: the move has not shipped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentRow {
     pub agent: Id,
@@ -155,12 +161,15 @@ pub struct AttachmentRow {
     pub handed: u64,
     pub carried: Option<CarriedTry>,
     pub ended: Option<EndedTry>,
-    pub ended_runs: BTreeSet<Id>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unanswered: Vec<EndedTry>,
 }
 
 /// The try the attachment carries: the dispatcher's request (its wakes by id alone: no cause, no waker), the wakes
 /// marked taken, the harness's end and its streams' marks. `last_call`: the newest of the harness's last recorded
 /// `alive` (copied in at a hand-over or a detach), ack or result, or the hand-over of the try; the lease runs from it.
+/// `wrap_at`: the run's own end as the dispatcher handed it (`SeatRun::wrap_at`); once it passes with no result, the
+/// next hand-over ends the try as "seat gone" whatever `alive` calls came (an ack or a result before it lands).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarriedTry {
     pub run: RunRef,
@@ -170,6 +179,8 @@ pub struct CarriedTry {
     pub last_call: Moment,
     pub end: Option<HarnessEnd>,
     pub streams: Vec<StreamMark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrap_at: Option<Moment>,
 }
 
 /// What stays of one stream the harness handed in: whether it used a secret. No byte: the dispatcher keeps no
@@ -179,8 +190,9 @@ pub struct StreamMark {
     pub used_a_secret: bool,
 }
 
-/// The try this seat answered with an end, and that answer (ids and marks alone): every hand-over of run `id` with
-/// `landed` or more is answered so (a detach keeps its end from 0: every later try of that run).
+/// A try that ended on this seat, and its answer (ids and marks alone): every hand-over of run `id` with `landed` or
+/// more is answered so. While the end is UNHEARD (in `unanswered`) `landed` is 0 and read by nobody: the run's next
+/// try, whatever its `landed`, is answered with the end, which then moves to `ended` with that try's `landed`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndedTry {
     pub id: Id,

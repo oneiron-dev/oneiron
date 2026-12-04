@@ -46,7 +46,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::act::{ActParts, ParentRef, VaultRef};
 use core_rows::scope::Moment;
-use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
+use core_secret::{KeyHandle, Keystore, PublicKey, Signature, SignatureUse, SignatureVerdict, SignerKeys};
 use serde::{Deserialize, Serialize};
 
 core_base::typed_id!(
@@ -60,6 +60,30 @@ core_base::typed_id!(
 
 /// The purpose under which a signed act is signed.
 pub const PURPOSE_ACT_SIGNATURE: Purpose = Purpose::new("vault.act_signature");
+/// The purpose of the format-2 proof inside a [`part::SignerPinned`].
+pub const PURPOSE_SIGNER_PINNED: Purpose = Purpose::new("vault.signer_pinned");
+
+/// The bytes the proof of a [`part::SignerPinned`] signs: the vault and every key pinned, so a proof is of one vault.
+pub fn signer_pinned_message(vault: VaultId, keys: &SignerKeys) -> Vec<u8> {
+    postcard::to_allocvec(&(vault, keys.classical, &keys.hash_based, &keys.lattice)).expect("the keys pinned encode")
+}
+
+/// The payload of the root's act that pins its post-quantum keys in a vault rooted before format 2: the keys made
+/// from the kept seed of `key` and their proof. The act itself is then signed in format 1 ([`SignedAct::sign`]).
+/// `None` when the key is not kept here.
+pub fn signer_pinned(keystore: &Keystore, key: &KeyHandle, vault: VaultId) -> Option<part::SignerPinned> {
+    let keys = keystore.signer_keys(key)?;
+    let proof = keystore.sign_for_use(key, SignatureUse::Root, PURPOSE_SIGNER_PINNED, &signer_pinned_message(vault, &keys))?;
+    Some(part::SignerPinned { pins: part::PostQuantumPins::of(&keys)?, proof })
+}
+
+/// Whether `pinned` holds keys its `classical` key proved for `vault`: its proof is that key's dual signature under the
+/// root's rule over the vault and the keys ([`signer_pinned_message`]). The one check of every pin an act carries for
+/// a key other than the act's own first act ([`part::SignerPinned`], [`part::PinnedRootHandedOn`]).
+pub(crate) fn pins_proved(vault: VaultId, classical: PublicKey, pinned: &part::SignerPinned) -> bool {
+    let keys = pinned.pins.with(classical);
+    keys.well_formed() && core_secret::verify_verdict(&keys, PURPOSE_SIGNER_PINNED, &signer_pinned_message(vault, &keys), &pinned.proof).meets(core_secret::rule_of(SignatureUse::Root))
+}
 
 /// What is signed in a signed act.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,21 +200,98 @@ impl SignedAct {
         Some(SignedAct { body, signature })
     }
 
+    /// Signs a body as [`Self::sign`] does, in the format the rule of `use_of` writes (the switch's piece 11;
+    /// `core_secret::SIGNATURE_RULES`): a root act and an act on the policy key in format 2, Ed25519 + SLH-DSA.
+    /// A format-2 act is judged by [`Self::verify_verdict`] against the signer's pinned keys; [`Self::verify`], which
+    /// holds the classical key alone, does not count it, so no fold is handed one before its signer's pins are.
+    pub fn sign_for_use(body: ActBody, keystore: &Keystore, key: &KeyHandle, use_of: SignatureUse) -> Option<SignedAct> {
+        if keystore.public(key)? != body.signer {
+            return None;
+        }
+        let signature = keystore.sign_for_use(key, use_of, PURPOSE_ACT_SIGNATURE, &body.canonical())?;
+        Some(SignedAct { body, signature })
+    }
+
+    /// What the act's signature is against the signer's PINNED keys: a legacy, classical-only mark (format 1), the
+    /// dual record that signed it (format 2), or refused, also when the pinned classical key is not the body's
+    /// signer. Says nothing about standing; reaches no row.
+    pub fn verify_verdict(&self, pinned: &SignerKeys) -> SignatureVerdict {
+        if pinned.classical != self.body.signer {
+            return SignatureVerdict::Refused;
+        }
+        core_secret::verify_verdict(pinned, PURPOSE_ACT_SIGNATURE, &self.body.canonical(), &self.signature)
+    }
+
     /// The act's id: the same on every machine.
     pub fn id(&self) -> ActId {
         let sig = postcard::to_allocvec(&self.signature).expect("a signature encodes");
         ActId::of(&[&self.body.canonical(), &sig])
     }
 
-    /// True when the signature is the signer's over this body. Says nothing about standing.
+    /// True when the signature is the signer's over this body, by what the act itself carries: a first act that pins
+    /// keys as a dual signature under them, any other act by the classical key alone ([`Self::counts`] with no pins).
+    /// Says nothing about standing.
     pub fn verify(&self) -> bool {
-        core_secret::verify(&self.body.signer, PURPOSE_ACT_SIGNATURE, &self.body.canonical(), &self.signature)
+        self.counts(None)
     }
 
     /// Card T1: this act as `core_rows`' one plain value, for every notion's `FoldRule`. `None` unless the signature
     /// is the signer's over the body: only Vault's verification hands an act on.
     pub fn parts(&self) -> Option<ActParts> {
         self.verify().then(|| self.parts_as_framed())
+    }
+
+    /// Whether the frame counts this act's signature. A first act that pins keys ([`Self::own_pins`]) counts only as
+    /// a dual signature under them that meets the root's rule: no pin stands unproven. Any other act counts against
+    /// `pinned`, its signer's pinned keys, when there are any (format 1 as a legacy mark, format 2 by every part),
+    /// else against the classical key alone (format 1).
+    pub fn counts(&self, pinned: Option<&SignerKeys>) -> bool {
+        match (self.own_pins(), pinned) {
+            (Some(own), _) => self.verify_verdict(&own).meets(core_secret::rule_of(SignatureUse::Root)),
+            (None, Some(keys)) => self.verify_verdict(keys) != SignatureVerdict::Refused,
+            (None, None) => core_secret::verify(&self.body.signer, PURPOSE_ACT_SIGNATURE, &self.body.canonical(), &self.signature),
+        }
+    }
+
+    /// Whether the classical part of this act's format-2 signature is its signer's: the one part a log can check before
+    /// it holds the signer's pins ([`core_secret::classical_part_verifies`]). Never a verdict: the act counts only by
+    /// [`Self::counts`].
+    pub fn classical_part_verifies(&self) -> bool {
+        core_secret::classical_part_verifies(&self.body.signer, PURPOSE_ACT_SIGNATURE, &self.body.canonical(), &self.signature)
+    }
+
+    /// Whether this act counts among the acts of a vault whose first act is `first`: by the pins `first` carries
+    /// when this act is that act's signer's ([`Self::counts`]). For a reader that holds the acts and not the log (an
+    /// archive brought in); the log's own frame asks [`log::counts_in_log`].
+    pub fn counts_after(&self, first: Option<&SignedAct>) -> bool {
+        self.counts(first.and_then(SignedAct::own_pins).filter(|pins| pins.classical == self.body.signer).as_ref())
+    }
+
+    /// The keys a first act made since format 2 pins for its own signer ([`part::PinnedFirstAct`]): the vault's id is
+    /// the act's fingerprint, so the pins are the vault's from its first act on. `None` for any other act.
+    pub fn own_pins(&self) -> Option<SignerKeys> {
+        let first = self.body.vault.is_none() && self.body.kind == part::KIND_FIRST_ACT;
+        first.then(|| self.read::<part::PinnedFirstAct>()).flatten().map(|pinned| pinned.pins.with(self.body.signer)).filter(SignerKeys::well_formed)
+    }
+
+    /// The post-quantum keys this act proves, with the key they are of: a first act's own pins, a
+    /// [`part::SignerPinned`]'s for its signer, a [`part::PinnedRootHandedOn`]'s for the incoming root, each by that
+    /// key's own dual signature over the vault ([`pins_proved`]). For an act its frame counted; says nothing about
+    /// standing (the fold judges who may pin): a pin proves only whose keys these are.
+    pub fn pins_carried(&self) -> Option<(PublicKey, part::PostQuantumPins)> {
+        if let Some(own) = self.own_pins() {
+            return Some((self.body.signer, part::PostQuantumPins::of(&own)?));
+        }
+        let vault = self.body.vault?;
+        if self.body.kind == part::KIND_SIGNER_PINNED {
+            let pinned: part::SignerPinned = self.read()?;
+            pins_proved(vault, self.body.signer, &pinned).then_some((self.body.signer, pinned.pins))
+        } else if self.body.kind == part::KIND_ROOT_HANDED_ON {
+            let handed: part::PinnedRootHandedOn = self.read()?;
+            pins_proved(vault, handed.handed.to, &handed.pinned).then_some((handed.handed.to, handed.pinned.pins))
+        } else {
+            None
+        }
     }
 
     /// The parts of an act the frame has verified already (`log::append`, `part::fold_frame`).
@@ -211,6 +312,20 @@ impl SignedAct {
     pub fn read<T: for<'a> Deserialize<'a>>(&self) -> Option<T> {
         postcard::from_bytes(&self.body.payload).ok()
     }
+}
+
+/// Whether every act of `acts`, in the order of the log they came from, counts as the log's frame counts it: a
+/// format-2 act by the pins an act before it proved for its signer ([`SignedAct::pins_carried`]; a pin is never
+/// replaced). For a reader that holds the acts and not the log (an archive brought in).
+pub fn count_in_order(acts: &[SignedAct]) -> bool {
+    let mut pins: std::collections::BTreeMap<PublicKey, SignerKeys> = std::collections::BTreeMap::new();
+    acts.iter().all(|act| {
+        let counts = act.counts(pins.get(&act.body.signer));
+        if let Some((key, carried)) = act.pins_carried().filter(|_| counts) {
+            pins.entry(key).or_insert_with(|| carried.with(key));
+        }
+        counts
+    })
 }
 
 /// The id of the vault that `first` roots: the fingerprint of the first signed act.
@@ -256,6 +371,9 @@ pub mod words {
     pub const END_UNREADABLE: Name = Name::new("vault.end_unreadable");
     pub const DELETED: Name = Name::new("vault.deleted");
     pub const NO_ROOT_WAY: Name = Name::new("vault.no_root_way");
+    pub const SIGNER_ALREADY_PINNED: Name = Name::new("vault.signer_already_pinned");
+    /// A root whose keys are pinned hands over only by its dual signature, naming the incoming root's proved pins.
+    pub const ROOT_HAND_OVER_UNPROVEN: Name = Name::new("vault.root_hand_over_unproven");
     /// A proof was asked for an act whose kind ends no standing (card T2).
     pub const NOT_AN_END: Name = Name::new("vault.not_an_end");
 }
@@ -268,7 +386,8 @@ pub fn words() -> Vec<Name> {
         FIRST_ACT_NOT_PINNED, NOT_ROOTED, NO_PARENTS, SEQUENCE_REUSED, SEQUENCE_GAP, SEQUENCE_OFF_CHAIN, ALREADY_IN_LOG,
         KEY_NOT_HERE, PAYLOAD_UNREADABLE, NOT_VAULT_KIND, NOT_THE_ROOT, NOT_ON_ROOT_CHAIN, NOT_THE_ANCHOR,
         APPOINTMENT_NOT_HERE, JOIN_MALFORMED, CHECKPOINT_NOT_PINNED, CHECKPOINT_CONTENT, CHECKPOINT_QUORUM,
-        NO_END_ASKED, WAIT_NOT_OVER, ROOT_STAYS, END_UNREADABLE, DELETED, NO_ROOT_WAY, NOT_AN_END,
+        NO_END_ASKED, WAIT_NOT_OVER, ROOT_STAYS, END_UNREADABLE, DELETED, NO_ROOT_WAY, NOT_AN_END, SIGNER_ALREADY_PINNED,
+        ROOT_HAND_OVER_UNPROVEN,
     ]
 }
 
@@ -278,6 +397,7 @@ pub fn purposes() -> Vec<Purpose> {
         ActId::PURPOSE,
         VaultId::PURPOSE,
         PURPOSE_ACT_SIGNATURE,
+        PURPOSE_SIGNER_PINNED,
         log::PURPOSE_LOG_PLACE,
         checkpoint::CheckpointId::PURPOSE,
         checkpoint::PURPOSE_CHECKPOINT_ATTESTATION,
@@ -305,6 +425,7 @@ pub fn kinds() -> Vec<core_rows::store::KindDecl> {
         act,
         derived(log::KIND_HEAD, log::TABLE_HEAD, "this machine's heads, made again from the acts it holds"),
         derived(log::KIND_SIGNER_SEQ, log::TABLE_SIGNER_SEQ, "made again from the acts this machine holds"),
+        derived(log::KIND_SIGNER_PINS, log::TABLE_SIGNER_PINS, "made again from the acts this machine holds"),
         derived(log::KIND_IDENTITY, log::TABLE_IDENTITY, "made again from the first act, or from the pin of this machine's pairing"),
         derived(log::KIND_HELD_ASIDE, log::TABLE_HELD, "an act held aside is not in the log; the machine that sent it sends it again"),
         derived(log::KIND_HELD_WAIT, log::TABLE_HELD_WAIT, "an index of the acts held aside here"),
@@ -317,6 +438,8 @@ pub fn kinds() -> Vec<core_rows::store::KindDecl> {
 mod tests_frame;
 #[cfg(test)]
 mod tests_stored_act;
+#[cfg(test)]
+mod tests_signature_format;
 
 #[cfg(test)]
 mod tests {

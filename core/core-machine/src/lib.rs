@@ -37,6 +37,7 @@ pub mod acts;
 pub mod answers;
 pub mod hand_over;
 pub mod key_records;
+pub mod signing_pin;
 pub mod merge;
 pub mod naming;
 pub mod pairing;
@@ -69,13 +70,17 @@ mod tests_full_copy_survives_two_moments;
 mod tests_key_records;
 #[cfg(test)]
 mod tests_key_records_second_run;
+#[cfg(test)]
+mod tests_active_set;
+#[cfg(test)]
+mod tests_capsule_names;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
 pub use key_records::{
     KEY_RECORD_INVARIANTS, KEY_RECORD_LIFE, KeyMaterial, KeyRecord, KeyRecordId,
-    KeyRecordMove, KeyRecordRef, KeyRecordState, KeyStated, LiveCapsules, PURPOSE_RECEIVES_SEALED, Recipient, RecipientRole,
-    key_activation_draft, key_record_draft, key_retirement_draft,
+    KeyRecordMove, KeyRecordRef, KeyRecordState, KeyRecordsNamed, KeyRecordsReleased, KeyStated, LiveCapsules, PURPOSE_RECEIVES_SEALED, Recipient, RecipientRole,
+    key_activation_draft, key_record_draft, key_records_named_draft, key_records_released_draft, key_retirement_draft,
 };
 pub use answers::{answer_later, confirm_held, let_drop};
 pub use naming::{AgentReach, agent_reach};
@@ -335,6 +340,13 @@ pub struct MachinePart {
     /// The key records of every recipient ([`key_records`]): the acts taken in, as facts.
     #[serde(default, skip_serializing_if = "key_records::KeyRecords::is_empty")]
     key_records: key_records::KeyRecords,
+    /// The capsules that name key records, by the capsule's id, with the acts that named and released each
+    /// (`machine.key_records_named`, `machine.key_records_released`): the inventory's answer as a value of the log.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    capsule_names: BTreeMap<Id, key_records::CapsuleFacts>,
+    /// The ML-DSA-87 key each machine pinned for its receipts, with the acts that pinned it ([`signing_pin`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    signing_pins: BTreeMap<MachineId, BTreeMap<Vec<u8>, BTreeSet<ActId>>>,
 }
 
 impl MachinePart {
@@ -444,6 +456,27 @@ impl MachinePart {
         } else {
             Err(Refusal::new(words::RECEIVING_KEY_REPLACED, "the machine's stated receiving key was replaced by its key records: what is sealed for it goes to the active record of each part"))
         }
+    }
+
+    /// The key a sender seals to for a machine NOW: its stated receiving key while that is the active generation 1
+    /// of both parts, and after a rotation the key made of the public bytes of the ACTIVE record of each part
+    /// (X25519 and ML-KEM-1024, the two parts of a receiving key). So a rotated machine is still handed its capsule,
+    /// sealed to the generation in force, and a staged or a retired record is never sealed to. Refused with
+    /// [`MachinePart::receiving_key_or_refusal`]'s word when a part has no active record with its bytes here (a
+    /// machine that is not in, no key stated, two records of one generation, a key that travels as a digest). It
+    /// gives public bytes and can NOT reach a private half.
+    pub fn active_receiving_key(&self, machine: &MachineId) -> Result<ReceivingKey, Refusal> {
+        let stated = match self.receiving_key_or_refusal(machine) {
+            Ok(key) => return Ok(key.clone()),
+            Err(why) => why,
+        };
+        let part = |algorithm| match self.active_key_record(&Recipient::machine(*machine), &PURPOSE_RECEIVES_SEALED, algorithm)?.stated.material {
+            KeyMaterial::Bytes(bytes) => Some(bytes),
+            KeyMaterial::Digest { .. } => None,
+        };
+        // As stored, a receiving key is its ML-KEM-1024 part and then its X25519 part (`ReceivingKey::parts`).
+        let whole = part(core_secret::AlgorithmId::ML_KEM_1024).zip(part(core_secret::AlgorithmId::X25519)).and_then(|(ml_kem, x25519)| ReceivingKey::from_bytes(&[ml_kem, x25519].concat()));
+        whole.ok_or(stated)
     }
 
     /// The device class in a machine's profile, in or removed: what its first act recorded.
@@ -791,6 +824,9 @@ pub mod words {
     /// A retirement came with no answer of the inventory for its own parents: nobody looked
     /// whether a live capsule names the record, so the retirement counts for nothing.
     pub const KEY_RECORD_INVENTORY_NOT_HANDED: Name = Name::new("machine.key_record_inventory_not_handed");
+    /// A capsule's id is the digest of its bytes, so it names one set of key records: a naming of an id already
+    /// named with other records proves nothing and counts for nothing.
+    pub const CAPSULE_NAMED_OTHERWISE: Name = Name::new("machine.capsule_named_otherwise");
     /// The machine's stated receiving key is no longer what a sender takes as one key: a later
     /// generation of one of its parts was made active, or two keys were stated apart. What is
     /// sealed for the machine goes to its active key records.
@@ -807,7 +843,7 @@ pub mod words {
         KEY_SIGNER_NOT_ON_TRUST_PATH, KEY_RECORD_OTHER_VAULT, KEY_RECORD_OTHER_RECIPIENT, KEY_RECORD_OTHER_PURPOSE,
         KEY_RECORD_OTHER_ALGORITHM, KEY_GENERATION_CONFLICT, KEY_GENERATION_NOT_HIGHER, UNKNOWN_KEY_RECORD,
         KEY_RECORD_NOT_STAGED, KEY_RECORD_NAMED_BY_LIVE_CAPSULE, KEY_GENERATION_NOT_NEXT, RECEIVING_KEY_REPLACED,
-        KEY_RECORD_INVENTORY_NOT_HANDED,
+        KEY_RECORD_INVENTORY_NOT_HANDED, CAPSULE_NAMED_OTHERWISE,
     ];
 }
 
@@ -824,6 +860,7 @@ pub fn purposes() -> Vec<(&'static str, Purpose)> {
         ("machine", pairing::PURPOSE_PAIRING_POSSESSION),
         ("machine", pairing::PURPOSE_PIN_PRINT),
         ("machine", KeyRecordId::PURPOSE),
+        ("machine", signing_pin::PURPOSE_SIGNING_PIN),
     ]
 }
 

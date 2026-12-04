@@ -172,7 +172,7 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
                 return Err(Refusal::new(words::NOT_SHOWN, "the document has an edit this reader is not shown, and a body replaces a document whole"));
             }
             let now = document_text(view, id);
-            (now != text).then(|| DocumentEdit { entity: id, offset: 0, remove: now.chars().count(), insert: text, writer: cx.writer, source: new.source })
+            (now != text).then(|| DocumentEdit { entity: id, offset: 0, remove: now.chars().count(), insert: text, writer: cx.writer, source: new.source, follows: None })
         }
     };
     let mut body = EntityBody::new(kind.name.clone(), new.label);

@@ -136,20 +136,17 @@ pub(crate) static ROWS: [Algorithm<'static>; 4] = [
     ),
 ];
 
-/// Stack bytes wiped after each step of a provider, one constant per provider and
-/// build, as `keys` sizes the wipe of its seed expansion. Stack painting
+/// Stack bytes wiped after each step of a provider, one constant per provider for every
+/// build (the dev build's, the deeper), as `keys` sizes the wipe of its seed expansion. Stack painting
 /// (`catalogue::tests`, x86_64 Linux, rustc 1.96, 2026-12-01, the outside crates
 /// optimised): the deepest of the three steps reached, below its caller, in a
 /// release build and in a dev build (this crate at opt-level 0): X25519 2,504 and
 /// 4,000 bytes; ML-KEM-1024 53,152 and 154,584; FrodoKEM-1344-AES 3,736 and 12,856;
-/// HQC-5 183,808 and 346,312. Each constant is about twice its figure.
-const fn wipe(release: usize, dev: usize) -> usize {
-    if cfg!(debug_assertions) { dev } else { release }
-}
-const X25519_WIPE: usize = wipe(8 * 1024, 16 * 1024);
-pub(crate) const ML_KEM_1024_WIPE: usize = wipe(96 * 1024, 256 * 1024);
-const FRODO_KEM_1344_AES_WIPE: usize = wipe(16 * 1024, 32 * 1024);
-const HQC_5_WIPE: usize = wipe(384 * 1024, 640 * 1024);
+/// HQC-5 183,808 and 346,312. Each constant is about twice its dev figure.
+const X25519_WIPE: usize = 16 * 1024;
+pub(crate) const ML_KEM_1024_WIPE: usize = 256 * 1024;
+const FRODO_KEM_1344_AES_WIPE: usize = 32 * 1024;
+const HQC_5_WIPE: usize = 640 * 1024;
 
 /// Draws `N` bytes into guarded storage.
 fn drawn<const N: usize>(draw: &mut Draw<'_>) -> Result<Zeroizing<[u8; N]>> {

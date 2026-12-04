@@ -192,6 +192,27 @@ pub enum ChangeSigner {
     UnderGrant,
 }
 
+impl ChangeSigner {
+    /// This signer with the core's signature format its act verified in (the switch's piece 11).
+    pub const fn signed_in(self, format: u8) -> ChangeSignature {
+        ChangeSignature { signer: self, format }
+    }
+}
+
+/// Who signed a change of a key, and the core's signature format of the act: 1, Ed25519 alone; 2, the dual record
+/// (the encryption switch's design, part 12). It stands beside [`ChangeSigner`], which the supplied rules are handed
+/// as before. In a stored form with names, one written before the format was carried reads as format 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeSignature {
+    pub signer: ChangeSigner,
+    #[serde(default = "format_1")]
+    pub format: u8,
+}
+
+const fn format_1() -> u8 {
+    1
+}
+
 /// What the notion that owns a key supplies for it, by a name the key's declaration gives
 /// ([`KeyDecl::supplied_rule`]): two pure functions. They are plain function pointers, so they hold no state: each
 /// depends on nothing but its inputs and answers alike on every machine, inside the fold. Setting sits below the
@@ -208,6 +229,12 @@ pub struct SuppliedRule {
     /// value that cannot be read is handed in as the key's strictest. `Ok` counts; a refusal leaves the change with
     /// no effect.
     pub check: fn(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal>,
+    /// [`Self::check`] for an act whose OWN signature the fold judged: handed the signer with the line that signature
+    /// meets ([`ChangeSignature::format`]: 0 none, 1 a classical mark or a dual record below the key's rule, 2 a dual
+    /// record of it), so a condition on the signature is judged against the values the act replaced, again at every
+    /// fold, the same in every order of arrival. `None`: every act is judged by `check`. Like `check`, it reaches no
+    /// row, clock, key or Grant.
+    pub check_signed: Option<fn(before: &[Value], after: Option<&Value>, signed: ChangeSignature) -> Result<(), Refusal>>,
 }
 
 /// What a key's rows do when a saved image is restored over a live vault (ARCH-0086 1.2).
