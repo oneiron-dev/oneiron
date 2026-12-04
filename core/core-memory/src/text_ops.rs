@@ -563,6 +563,22 @@ fn position(folded: &Folded, cursor: &TextCursor) -> Option<usize> {
     }
 }
 
+/// Need G37 (the lead's line DOCED-CURSOR): the offset, in the text of `document` at `at` (`None`: its line as it
+/// stands), where `cursor` stands: just after its character, or, where that character was deleted, where it stood among
+/// the characters that remain. `None` where the version is missing or the character is none of the version's (of a
+/// later operation, or an old-door character an old-door edit took out, whose place is not kept).
+pub fn cursor_offset(view: &dyn View, document: DocumentId, at: Option<&Version>, cursor: &TextCursor) -> Option<usize> {
+    entity_of(view, document)?;
+    let loaded = Loaded::of(view, document.entity);
+    let version = match at {
+        Some(at) => at.clone(),
+        None => line_now(view, &loaded.ops, document)?,
+    };
+    let folded = loaded.fold(&loaded.ops, &closure(&loaded.ops, &version)?, None)?;
+    let stands = position(&folded, cursor)?;
+    Some(folded.order[..stands].iter().filter(|(_, shown)| *shown).count())
+}
+
 /// The refusal of a version, a cursor or a document the reader is not given (`memory.not_shown`, as
 /// `MemoryCalls::edit` names it).
 pub(crate) fn missing() -> Refusal {

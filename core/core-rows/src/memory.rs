@@ -657,6 +657,14 @@ pub trait MemoryCalls {
     fn read_at(&self, _view: &dyn View, _document: DocumentId, _at: Option<&Version>) -> Option<DocumentRead> {
         None
     }
+    /// Need G37 (DOCED-CURSOR): the offset in the text of `document` at `at` (`None`: as it stands) where `cursor`
+    /// stands: just after its character, or, where that character was deleted, where it stood among those that remain
+    /// ([`DocumentRead::offset`] answers `None` for such a cursor). `None` where [`MemoryCalls::read_at`] gives no read,
+    /// and where the character is none of the version's. It can NOT reach more than that read: an offset, never a
+    /// deleted or erased word. A Memory that does not place cursors answers `None`.
+    fn cursor_offset(&self, _view: &dyn View, _document: DocumentId, _at: Option<&Version>, _cursor: &crate::document::TextCursor) -> Option<usize> {
+        None
+    }
     /// Need G37: [`MemoryCalls::read_at`] for many documents through the ONE view of the act, so every answer is of
     /// the same moment (a pin of many files); one answer per pair, in order, `None` where that one is missing. It
     /// reaches nothing `read_at` does not reach.

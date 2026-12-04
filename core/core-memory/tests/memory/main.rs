@@ -6,6 +6,7 @@ mod archived_own_kind;
 mod asked_key;
 mod body_moves;
 mod children;
+mod cursor_of_a_deleted_character;
 mod claim_about_record;
 mod claims_from_a_body;
 mod derived_again;

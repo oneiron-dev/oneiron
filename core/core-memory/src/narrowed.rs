@@ -418,6 +418,11 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
         opened(&self.reader).and_then(|scope| crate::read::read_document_at(view, scope, document, at))
     }
+    /// Given only where this door's reader is given the document at `at` whole.
+    fn cursor_offset(&self, view: &dyn View, document: DocumentId, at: Option<&Version>, cursor: &core_rows::document::TextCursor) -> Option<usize> {
+        self.read_at(view, document, at)?;
+        crate::text_ops::cursor_offset(view, document, at, cursor)
+    }
     /// Each write is made only where this door's reader is given the document whole.
     #[allow(clippy::too_many_arguments)]
     fn edit(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
