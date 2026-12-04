@@ -7,7 +7,8 @@ use super::writes::{ClaimWrite, Stance, written};
 use super::read;
 use crate::card::{hex, unhex};
 use crate::declaration::{ACCEPT_BY_OWNER, ACCEPT_BY_PERSON};
-use crate::forms::{CaseArgs, CaseRef, CaseSeen, CaseWritten, Cases, ClaimState, ExchangeArgs, ExchangeSeen, ExchangeWritten, Exchanges, RulingArgs, RulingSeen, RulingWritten, Rulings, TurnListArgs, TurnRef, TurnSeen, Turns, predicates};
+use crate::forms::{CaseArgs, CaseRef, CaseSeen, CaseWritten, Cases, ClaimState, ExchangeArgs, ExchangeSeen, ExchangeWritten, Exchanges, RulingArgs, RulingSeen, RulingWritten, Rulings, Signal, TurnListArgs, TurnRef, TurnSeen, Turns, predicates};
+use crate::turn::Shelf;
 use crate::{case, keys, kinds, turn, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -49,7 +50,7 @@ fn exchange_of(person: Id, fields: &Fields) -> Option<ExchangeArgs> {
 
 fn ruling_of(person: Id, body: &RecordBody) -> Option<RulingArgs> {
     let about = body.fields.get("about").map(|names| names.split(' ').filter_map(|name| Name::parse(name).ok()).collect()).unwrap_or_default();
-    Some(RulingArgs { person, words: body.text.clone(), said_at: Moment(body.fields.get("said_at")?.parse().ok()?), said_in: dec(&body.fields, "said_in"), about, replaces: dec(&body.fields, "replaces") })
+    Some(RulingArgs { person, words: body.text.clone(), said_at: Moment(body.fields.get("said_at")?.parse().ok()?), said_in: dec(&body.fields, "said_in")?, about, replaces: dec(&body.fields, "replaces") })
 }
 
 fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
@@ -68,21 +69,26 @@ impl ClaimWrite<'_> {
         Some((row.version(), self.memory.read_document(self.view, EntityId(Id::from_stored(&key.key)?))?))
     }
 
-    /// The bytes of a turn a stored row names, read now. The segment is the fingerprint of the bytes, so whatever
-    /// version the document has now, the answer is the bytes that were named or nothing.
-    fn turn_now(&self, turn: &TurnRef) -> Option<String> {
-        self.document(&turn.document).and_then(|(_, text)| turn::block_of(&text, &turn.segment).map(str::to_owned))
+    /// The documents this call names, each read once through the act's view.
+    pub(super) fn shelf(&self) -> Shelf<'_> {
+        Shelf::new(|key| self.document(key))
     }
 
     /// The bytes of a turn a WRITE names: the document shown to the caller, at the version named.
-    fn turn_named(&self, turn: &TurnRef) -> Result<String, Refusal> {
-        let shown = self.document(&turn.document).filter(|(version, _)| version == &turn.version);
-        shown.and_then(|(_, text)| turn::block_of(&text, &turn.segment).map(str::to_owned)).ok_or_else(|| Refusal::new(words::TURN_NOT_SHOWN, "the turn named is not in the document shown at that version: read the turns again"))
+    fn turn_named(&self, shelf: &Shelf, turn: &TurnRef) -> Result<String, Refusal> {
+        shelf.turn_at_its_version(turn).ok_or_else(|| Refusal::new(words::TURN_NOT_SHOWN, "the turn named is not in the document shown at that version: read the turns again"))
     }
 
     /// THE QUOTE DOOR: where `said` sits in the turn it names, read through the act's view.
-    fn quoted(&self, said: &str, turn: &TurnRef) -> Result<(u32, u32), Refusal> {
-        turn::span_of(&self.turn_named(turn)?, said).ok_or_else(|| Refusal::new(words::QUOTE_NOT_VERBATIM, "the quote is not a byte-for-byte part of the turn it names"))
+    fn quoted(&self, shelf: &Shelf, said: &str, turn: &TurnRef) -> Result<(u32, u32), Refusal> {
+        turn::span_of(&self.turn_named(shelf, turn)?, said).ok_or_else(|| Refusal::new(words::QUOTE_NOT_VERBATIM, "the quote is not a byte-for-byte part of the turn it names"))
+    }
+
+    /// A PERSON'S BOOK IS THEIRS: an exchange, a ruling and a live case of `person` are written by that person, as the
+    /// Gate proved the writer, or by an Owner who decided the call. No other holder of the verb's power writes into
+    /// another's book.
+    fn own_book(&self, person: &Id, owner: bool, what: &str) -> Result<(), Refusal> {
+        if owner || &self.write_context().writer.id == person { Ok(()) } else { Err(Refusal::new(words::NOT_THE_SUBJECT, format!("{what} is written by the person it is of, or by an Owner"))) }
     }
 
     /// The records of `kind` about `person` that the view gives at the place of the act.
@@ -119,61 +125,90 @@ impl ClaimWrite<'_> {
 
     /// `persona.turn.list`: the turns of a landed document the caller is shown, each with its reference.
     pub fn turn_list(&self, args: TurnListArgs) -> Result<Answer, Refusal> {
-        let Some((version, text)) = self.document(&args.document) else { return read(&Turns::default()) };
-        let seen = |block: &str| TurnSeen { turn: TurnRef { document: args.document.clone(), version, segment: turn::segment_id(block) }, text: block.to_owned() };
-        read(&Turns { turns: turn::blocks(&text).map(seen).collect() })
+        let Some(landed) = self.shelf().document(&args.document) else { return read(&Turns::default()) };
+        let seen = |(segment, block): (Id, &str)| TurnSeen { turn: TurnRef { document: args.document.clone(), version: landed.version, segment }, text: block.to_owned() };
+        read(&Turns { turns: landed.blocks().map(seen).collect() })
     }
 
-    /// `persona.exchange.add`: three references, no words. The same asked and said turns of a person are one record.
-    pub fn exchange_add(&self, kind: &KindDecl, args: ExchangeArgs) -> Result<Answer, Refusal> {
+    /// `persona.exchange.add`: three references, no words, into the book of the person who spoke (`own_book`). A
+    /// signal other than `Unmarked` says what the owner's next message meant: an Owner's own word, and only with
+    /// that message named. The asked and said turns of a person are ONE record, written once: the same add again
+    /// answers it, and an add that differs in `next` or in the signal is refused and changes nothing.
+    pub fn exchange_add(&self, kind: &KindDecl, args: ExchangeArgs, owner: bool) -> Result<Answer, Refusal> {
+        self.own_book(&args.person, owner, "an exchange")?;
+        if args.signal != Signal::Unmarked && !(owner && args.next.is_some()) {
+            return Err(Refusal::new(words::SIGNAL_IS_THE_OWNERS, "a signal says what the owner's next message meant: an Owner states it, with that message named in `next`; anyone else adds the exchange unmarked"));
+        }
+        let shelf = self.shelf();
         let turns: Vec<&TurnRef> = [Some(&args.asked), Some(&args.said), args.next.as_ref()].into_iter().flatten().collect();
         for turn in &turns {
-            self.turn_named(turn)?;
-        }
-        if let Some((exchange, _)) = self.exchanges(&args.person).into_iter().find(|(_, stored)| stored.asked == args.asked && stored.said == args.said) {
-            return done(&ExchangeWritten { exchange }, Batch::default());
+            self.turn_named(&shelf, turn)?;
         }
         let stored = fields(&args.person, &[("asked", Some(enc(&args.asked))), ("said", Some(enc(&args.said))), ("next", args.next.as_ref().map(enc)), ("signal", Some(enc(&args.signal))), ("model", Some(args.model.clone())), ("session", Some(args.session.clone())), ("at", Some(args.at.0.to_string()))]);
-        let origin = Id::of(EXCHANGE_ID, &[&args.person.to_stored(), enc(&args.asked).as_bytes(), enc(&args.said).as_bytes()]);
-        let (exchange, batch) = self.record(kind, String::new(), stored, &turns, origin)?;
-        done(&ExchangeWritten { exchange }, batch)
+        // The record's key is made of the BYTES named (document and segment), not of the document's version: the
+        // same two turns named again after the document grew are the same exchange.
+        let named = |turn: &TurnRef| enc(&(&turn.document, &turn.segment));
+        let origin = Id::of(EXCHANGE_ID, &[&args.person.to_stored(), named(&args.asked).as_bytes(), named(&args.said).as_bytes()]);
+        // Memory refuses a second record of one origin: the add of a new exchange reads no other exchange, and only
+        // an add that meets a standing one looks for it.
+        match self.record(kind, String::new(), stored, &turns, origin) {
+            Ok((exchange, batch)) => done(&ExchangeWritten { exchange }, batch),
+            Err(refusal) if refusal.word.as_str() == "memory.row_exists" => {
+                let same = |a: &TurnRef, b: &TurnRef| a.document == b.document && a.segment == b.segment;
+                let same_next = |a: &Option<TurnRef>, b: &Option<TurnRef>| match (a, b) {
+                    (Some(a), Some(b)) => same(a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                let standing = self.exchanges(&args.person).into_iter().find(|(_, stored)| same(&stored.asked, &args.asked) && same(&stored.said, &args.said));
+                match standing {
+                    Some((exchange, stored)) if stored.signal == args.signal && same_next(&stored.next, &args.next) => done(&ExchangeWritten { exchange }, Batch::default()),
+                    _ => Err(Refusal::new(words::EXCHANGE_STANDS, "an exchange of these two turns stands with another `next` or another signal: an exchange is written once")),
+                }
+            }
+            Err(refusal) => Err(refusal),
+        }
     }
 
-    /// `persona.exchange.list`: each exchange as stored, with the words its turns read as now.
+    /// `persona.exchange.list`: each exchange as stored, with the words its turns read as now. Each document named
+    /// is read once for the whole list.
     pub fn exchange_list(&self, person: Id) -> Result<Answer, Refusal> {
-        let seen = |(exchange, stored): (RowKey, ExchangeArgs)| ExchangeSeen { asked: self.turn_now(&stored.asked), said: self.turn_now(&stored.said), next: stored.next.as_ref().and_then(|turn| self.turn_now(turn)), exchange, stored };
+        let shelf = self.shelf();
+        let seen = |(exchange, stored): (RowKey, ExchangeArgs)| ExchangeSeen { asked: shelf.turn(&stored.asked), said: shelf.turn(&stored.said), next: stored.next.as_ref().and_then(|turn| shelf.turn(turn)), exchange, stored };
         let mut exchanges: Vec<ExchangeSeen> = self.exchanges(&person).into_iter().map(seen).collect();
         exchanges.sort_by(|a, b| (a.stored.at, &a.exchange).cmp(&(b.stored.at, &b.exchange)));
         read(&Exchanges { exchanges })
     }
 
     /// `persona.ruling.add`: the words as they were said, written once under the fingerprint of (person, said at,
-    /// words). The same three again answer the row that stands and write nothing. No verb changes a ruling: a later
-    /// one names the one it stands in for, and the older row is not touched.
-    pub fn ruling_add(&self, kind: &KindDecl, args: RulingArgs) -> Result<Answer, Refusal> {
+    /// words), into the book of the person they were said to (`own_book`), behind the quote door whoever adds them.
+    /// The same three again answer the row that stands and write nothing. No verb changes a ruling: a later one
+    /// names the one it stands in for, and the older row is not touched.
+    pub fn ruling_add(&self, kind: &KindDecl, args: RulingArgs, owner: bool) -> Result<Answer, Refusal> {
+        self.own_book(&args.person, owner, "a ruling")?;
         if args.words.trim().is_empty() {
             return Err(Refusal::new(words::VALUE_REFUSED, "a ruling has words"));
         }
-        match &args.said_in {
-            Some(turn) => drop(self.quoted(&args.words, turn)?),
-            None if self.write_context().writer.class != WriterClass::Human => return Err(Refusal::new(words::QUOTE_NOT_VERBATIM, "only a person adds a ruling that names no turn; an agent names the turn that holds the words")),
-            None => {}
-        }
-        let rulings = self.rulings(&args.person);
-        if args.replaces.as_ref().is_some_and(|old| !rulings.iter().any(|(key, _)| key == old)) {
+        self.quoted(&self.shelf(), &args.words, &args.said_in)?;
+        if args.replaces.as_ref().is_some_and(|old| !self.rulings(&args.person).iter().any(|(key, _)| key == old)) {
             return Err(Refusal::new(words::NO_SUCH_ROW, "the ruling to stand in for is no ruling of this person shown here"));
         }
-        if let Some((ruling, _)) = rulings.into_iter().find(|(_, stored)| stored.said_at == args.said_at && stored.words == args.words) {
-            return done(&RulingWritten { ruling }, Batch::default());
-        }
         let about = args.about.iter().map(Name::as_str).collect::<Vec<_>>().join(" ");
-        let stored = fields(&args.person, &[("said_at", Some(args.said_at.0.to_string())), ("said_in", args.said_in.as_ref().map(enc)), ("about", Some(about)), ("replaces", args.replaces.as_ref().map(enc))]);
+        let stored = fields(&args.person, &[("said_at", Some(args.said_at.0.to_string())), ("said_in", Some(enc(&args.said_in))), ("about", Some(about)), ("replaces", args.replaces.as_ref().map(enc))]);
         let origin = Id::of(RULING_ID, &[&args.person.to_stored(), &args.said_at.0.to_be_bytes(), args.words.as_bytes()]);
-        let (ruling, batch) = self.record(kind, args.words.clone(), stored, &args.said_in.iter().collect::<Vec<_>>(), origin)?;
-        done(&RulingWritten { ruling }, batch)
+        match self.record(kind, args.words.clone(), stored, &[&args.said_in], origin) {
+            Ok((ruling, batch)) => done(&RulingWritten { ruling }, batch),
+            Err(refusal) if refusal.word.as_str() == "memory.row_exists" => {
+                let standing = self.rulings(&args.person).into_iter().find(|(_, stored)| stored.said_at == args.said_at && stored.words == args.words);
+                let (ruling, _) = standing.ok_or(refusal)?;
+                done(&RulingWritten { ruling }, Batch::default())
+            }
+            Err(refusal) => Err(refusal),
+        }
     }
 
-    /// `persona.ruling.list`: every ruling as it was added, and the later ones that stand in for it.
+    /// `persona.ruling.list`: every ruling as it was added, and the later ones that stand in for it. A ruling holds
+    /// its words, so it reads on when its turn's document is archived for a newer one; the view gives it to no
+    /// reader who is not shown the document it was written from.
     pub fn ruling_list(&self, person: Id) -> Result<Answer, Refusal> {
         let stored = self.rulings(&person);
         let later = |old: &RowKey| stored.iter().filter(|(_, ruling)| ruling.replaces.as_ref() == Some(old)).map(|(key, _)| key.clone()).collect();
@@ -193,19 +228,23 @@ impl ClaimWrite<'_> {
         if let Some(why) = case::refused(&args) {
             return Err(Refusal::new(words::VALUE_REFUSED, why));
         }
-        let at = |quote: &crate::forms::Quote| self.quoted(&quote.words, &quote.said_in).map(|(start, len)| case::QuoteAt { said_in: quote.said_in.clone(), start, len, said_at: quote.said_at });
-        let quotes = args.quotes.iter().map(at).collect::<Result<Vec<_>, Refusal>>()?;
         let cx = self.write_context();
         let by_owner = self.accept_by_owner();
+        // Who states it is judged before any turn is read: a refusal tells nothing of a document.
         let stance = match cx.writer.class {
             // Memory approves a person's word at birth: where an Owner alone makes a case live, only he states one.
             WriterClass::Human if by_owner && !owner => return Err(owners_alone()),
+            // Under `person` a person's word is live at birth in their OWN casebook; into another's, an Owner's alone.
+            WriterClass::Human if !owner && cx.writer.id != args.person => return Err(Refusal::new(words::NOT_THE_SUBJECT, format!("under {} = `{ACCEPT_BY_PERSON}` a person states a case about themself; a case of another person is an Owner's to state", keys::CASE_ACCEPT_BY))),
             WriterClass::Human => Stance { source: Source::UserStated, stake: Stake::Critical },
             // CHOICE[who-promotes-a-case]: under `person`, nothing critical hangs on a case the person states about
             // itself and Memory approves it at birth; every other case of an agent waits for an accept.
             WriterClass::Agent => Stance { source: Source::Generated, stake: if !by_owner && cx.writer.id == args.person { Stake::Ordinary } else { Stake::Critical } },
             _ => Stance { source: Source::ToolOutput, stake: Stake::Critical },
         };
+        let shelf = self.shelf();
+        let at = |quote: &crate::forms::Quote| self.quoted(&shelf, &quote.words, &quote.said_in).map(|(start, len)| case::QuoteAt { said_in: quote.said_in.clone(), start, len, said_at: quote.said_at });
+        let quotes = args.quotes.iter().map(at).collect::<Result<Vec<_>, Refusal>>()?;
         let value = case::text(&args, &quotes);
         // One predicate for each case: two cases are two beliefs, never two values of one.
         let id = hex(&Id::of(CASE_ID, &[&args.person.to_stored(), value.as_bytes()]).to_stored()[1..13]);
@@ -217,9 +256,9 @@ impl ClaimWrite<'_> {
         written(&CaseWritten { claim, state }, state, batch)
     }
 
-    /// `persona.case.accept`: a case that waits becomes live. Who may: under `owner`, an Owner; under `person`, a
-    /// person who holds the verb's power. An agent's accept under `person` (the person itself, a companion) is not
-    /// built: Memory takes an accept from a human alone, and the refusal names that need.
+    /// `persona.case.accept`: a case that waits becomes live. Who may: an Owner, under both values; under `person`
+    /// also the person the case is about, for their own casebook. An agent's accept under `person` (the person
+    /// itself, a companion) is not built: Memory takes an accept from a human alone, and the refusal names that need.
     pub fn case_accept(&self, kind: &KindDecl, args: CaseRef, owner: bool) -> Result<Answer, Refusal> {
         if self.accept_by_owner() && !owner {
             return Err(owners_alone());
@@ -227,31 +266,45 @@ impl ClaimWrite<'_> {
         if self.write_context().writer.class != WriterClass::Human {
             return Err(Refusal::new(words::AGENT_ACCEPT_NOT_BUILT, format!("under {} = `{ACCEPT_BY_PERSON}` an agent's accept of a case is not built: Memory takes an accept from a human alone (need CASE-ACCEPT-AGENT)", keys::CASE_ACCEPT_BY)));
         }
-        let (claim, batch) = self.accept(kind, &args.claim, false)?;
+        let (claim, batch) = self.accept(kind, &args.claim, !owner)?;
         written(&CaseWritten { claim, state: ClaimState::Live }, ClaimState::Live, batch)
     }
 
-    /// `persona.case.strike`: a live case is withdrawn; Memory closes it and keeps it as history.
-    pub fn case_strike(&self, kind: &KindDecl, args: CaseRef) -> Result<Answer, Refusal> {
-        self.claims().one(&kind.name, &args.claim).ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no case with that key is shown to the caller here"))?;
-        let batch = self.memory.withdraw_claim(self.view, &self.write_context(), &args.claim)?;
+    /// `persona.case.strike`: a case is withdrawn; Memory closes it and keeps it as history. Who may: an Owner, any
+    /// case; the one who proposed a case, while it waits; a person, a case of their own casebook. No other holder of
+    /// the power takes a case out of another's casebook.
+    pub fn case_strike(&self, kind: &KindDecl, args: CaseRef, owner: bool) -> Result<Answer, Refusal> {
+        let case = self.claims().one(&kind.name, &args.claim).ok_or_else(|| Refusal::new(words::NO_SUCH_ROW, "no case with that key is shown to the caller here"))?;
+        let cx = self.write_context();
+        let own_proposal = case.claim.writer.id == cx.writer.id && case.claim.approval == ApprovalState::Proposed;
+        let own_casebook = cx.writer.class == WriterClass::Human && case.subject == cx.writer.id;
+        if !(owner || own_proposal || own_casebook) {
+            return Err(Refusal::new(words::NOT_THE_SUBJECT, "a case is struck by an Owner, by the one who proposed it while it waits, or by the person whose casebook it is in"));
+        }
+        let batch = self.memory.withdraw_claim(self.view, &cx, &args.claim)?;
         done(&args, batch)
     }
 
-    /// `persona.case.list`: the live cases of `person` and the ones that wait, each with its quotes read now from
-    /// their turns through the reader's view. A struck case is not listed.
-    pub fn case_list(&self, person: Id) -> Result<Answer, Refusal> {
+    /// `persona.case.list`: the live cases of `person`, each with its quotes read now from their turns through the
+    /// reader's view; and the ones that wait, for an Owner, for the one who proposed each and for the person they
+    /// are about: a case is served to no other reader before its accept. A struck case is not listed.
+    pub fn case_list(&self, person: Id, owner: bool) -> Result<Answer, Refusal> {
         let filter = Filter { kinds: vec![kinds::CASE], inside: Some(self.cx.place), ..Filter::default() };
         let claims = self.claims();
         let now = self.cx.at;
+        let reader = self.cx.actor.id;
         let state = |claim: &ClaimBody| match (claim.belief, claim.approval) {
             (BeliefState::Believed, ApprovalState::Approved) if claim.believed_at(now) && claim.holds_at(now) => Some(ClaimState::Live),
             (BeliefState::Believed, ApprovalState::Proposed) => Some(ClaimState::Proposed),
             _ => None,
         };
+        let shelf = self.shelf();
         let seen = |key: RowKey, claim: ClaimBody| {
             let state = state(&claim).filter(|_| claims.subject_of(&claim.subject) == Some(person))?;
-            let (text, quotes_gone) = case::rendered(&claim.value, &mut |quote| turn::at_span(&self.turn_now(&quote.said_in)?, quote.start, quote.len).map(str::to_owned));
+            if state == ClaimState::Proposed && !(owner || claim.writer.id == reader || person == reader) {
+                return None;
+            }
+            let (text, quotes_gone) = case::rendered(&claim.value, &mut |quote| turn::at_span(&shelf.turn(&quote.said_in)?, quote.start, quote.len).map(str::to_owned));
             Some(CaseSeen { claim: key, state, text, quotes_gone })
         };
         let rows = self.memory.read_rows(self.view, &TABLE_CLAIM, &filter, 0).into_iter();

@@ -87,7 +87,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::EXCHANGE_ADD, form::EXCHANGE_ARGS, form::EXCHANGE_WRITTEN, Undo::Unstated),
         read(verbs::EXCHANGE_LIST, form::OF_PERSON, form::EXCHANGES),
         write(verbs::CASE_PROPOSE, form::CASE_ARGS, form::CASE_WRITTEN, Undo::ByVerb { verb: verbs::CASE_STRIKE }),
-        write(verbs::CASE_ACCEPT, form::CASE_REF, form::CASE_WRITTEN, Undo::ByVerb { verb: verbs::CASE_STRIKE }),
+        // A strike withdraws the case; it does not return an accepted case to waiting: the accept names no undo.
+        write(verbs::CASE_ACCEPT, form::CASE_REF, form::CASE_WRITTEN, Undo::Unstated),
         write(verbs::CASE_STRIKE, form::CASE_REF, form::CASE_REF, Undo::Unstated),
         read(verbs::CASE_LIST, form::OF_PERSON, form::CASES),
         write(verbs::RULING_ADD, form::RULING_ARGS, form::RULING_WRITTEN, Undo::Unstated),
@@ -127,14 +128,16 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// holds every power by his own proof.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET, verbs::TURN_LIST, verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST, verbs::KIT_COMPILE];
-    // An agent keeps its own exchanges, cases and rulings, and accepts a case where the Setting lets it; an admin
-    // also strikes a case. The Owner holds every power by his own proof.
-    let keeps = [verbs::EXCHANGE_ADD, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::RULING_ADD];
+    // An agent keeps its own exchanges, cases and rulings, and accepts a case where the Setting lets it; whose book a
+    // write lands in is the body's rule (`own_book`). The Owner holds every power by his own proof.
+    // The strike is the undo `case.propose` names: the proposer takes back its own case while it waits (the body
+    // refuses every other strike of an agent's).
+    let keeps = [verbs::EXCHANGE_ADD, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD];
     // `expression.propose` is in no preset: the pack that measures corrections calls it under its own Grant.
     let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_ACCEPT, verbs::EXPRESSION_RETRACT, verbs::SNAPSHOT_EXPORT];
     vec![
         RolePreset { role: DELEGATE, powers: [verbs::STANDING_PROPOSE, verbs::EXPRESSION_SET, verbs::EXPRESSION_RETRACT].into_iter().chain(keeps.clone()).chain(reads.clone()).collect() },
         RolePreset { role: MEMBER, powers: member.clone().into_iter().chain(reads.clone()).collect() },
-        RolePreset { role: ADMIN, powers: member.into_iter().chain([verbs::STANDING_SET, verbs::STANDING_ACCEPT, verbs::CASE_STRIKE]).chain(keeps).chain(reads).collect() },
+        RolePreset { role: ADMIN, powers: member.into_iter().chain([verbs::STANDING_SET, verbs::STANDING_ACCEPT]).chain(keeps).chain(reads).collect() },
     ]
 }

@@ -465,6 +465,32 @@ mod continuity {
             prop_assert!(turn::block_of(&changed, &id).is_none_or(|found| found == block));
         }
 
+        /// THE QUADRATIC PATH, as a property (the second reading's fifth finding: a list read the whole document again
+        /// for every reference). Over any number of references into any documents, in any order: each document is
+        /// read ONCE, and every reference reads exactly the bytes a plain search of the document's blocks finds.
+        #[test]
+        fn a_document_is_read_once_for_any_number_of_references_and_each_reads_the_bytes_it_names(documents in proptest::collection::vec(proptest::collection::vec("[a-z]{1,8}( [a-z]{1,8}){0,2}", 1..8), 1..4), asked in proptest::collection::vec((0usize..6, 0usize..12, any::<bool>()), 0..40)) {
+            let key = |n: usize| RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, Id::of(TEST, &[&[n as u8]]));
+            let texts: Vec<String> = documents.iter().map(|blocks| blocks.join("\n\n")).collect();
+            let reads = std::cell::RefCell::new(std::collections::BTreeMap::<RowKey, u32>::new());
+            let shelf = turn::Shelf::new(|asked_for: &RowKey| {
+                *reads.borrow_mut().entry(asked_for.clone()).or_default() += 1;
+                (0..texts.len()).find(|n| &key(*n) == asked_for).map(|n| (Id::of(TEST, &[b"version"]), texts[n].clone()))
+            });
+            for (document, block, there) in &asked {
+                // A reference to a document that is not there (`document` past the last), to a block of it, or to bytes no block holds.
+                let named = documents.get(*document).map(|blocks| blocks[block % blocks.len()].clone()).filter(|_| *there).unwrap_or_else(|| "NO SUCH BLOCK".into());
+                let turn = TurnRef { document: key(*document), version: Id::of(TEST, &[b"version"]), segment: turn::segment_id(&named) };
+                let plain = texts.get(*document).and_then(|text| turn::block_of(text, &turn.segment)).map(str::to_owned);
+                prop_assert_eq!(shelf.turn(&turn), plain.clone());
+                prop_assert_eq!(shelf.turn_at_its_version(&turn), plain);
+                prop_assert_eq!(shelf.turn_at_its_version(&TurnRef { version: Id::of(TEST, &[b"another version"]), ..turn }), None);
+            }
+            let named: std::collections::BTreeSet<RowKey> = asked.iter().map(|(document, _, _)| key(*document)).collect();
+            prop_assert_eq!(reads.borrow().keys().cloned().collect::<std::collections::BTreeSet<_>>(), named);
+            prop_assert!(reads.borrow().values().all(|times| *times == 1), "a document was read more than once: {:?}", reads.borrow());
+        }
+
         /// A case's stored text: the situation is its first line and the rule its last, whatever the other parts say;
         /// it holds a mark and no word for each quote; a read puts each quote's words in, or says it is not shown.
         #[test]

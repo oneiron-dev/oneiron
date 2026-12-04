@@ -339,14 +339,14 @@ pub struct Cases {
 }
 
 /// `persona.ruling.add`: what `person` was told, in the words it was said in, at `said_at`. `said_in`: the turn that
-/// holds the words (the quote door); `None` only when a person adds their own word. `about`: the subjects it rules
-/// on. `replaces`: an older ruling this one stands in for; the older one stays and reads as before.
+/// holds the words, whoever adds the ruling (the quote door). `about`: the subjects it rules on. `replaces`: an
+/// older ruling this one stands in for; the older one stays and reads as before.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RulingArgs {
     pub person: Id,
     pub words: String,
     pub said_at: Moment,
-    pub said_in: Option<TurnRef>,
+    pub said_in: TurnRef,
     pub about: Vec<Name>,
     pub replaces: Option<RowKey>,
 }

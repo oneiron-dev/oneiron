@@ -185,7 +185,7 @@ impl CompiledBody for PersonaBody {
         } else if name == &verbs::TURN_LIST {
             write.turn_list(self.args(name, cx, input)?)
         } else if name == &verbs::EXCHANGE_ADD {
-            write.exchange_add(self.kind(&kinds::EXCHANGE), self.args(name, cx, input)?)
+            write.exchange_add(self.kind(&kinds::EXCHANGE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::EXCHANGE_LIST {
             write.exchange_list(self.args::<OfPerson>(name, cx, input)?.person)
         } else if name == &verbs::CASE_PROPOSE {
@@ -193,11 +193,11 @@ impl CompiledBody for PersonaBody {
         } else if name == &verbs::CASE_ACCEPT {
             write.case_accept(self.kind(&kinds::CASE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::CASE_STRIKE {
-            write.case_strike(self.kind(&kinds::CASE), self.args(name, cx, input)?)
+            write.case_strike(self.kind(&kinds::CASE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::CASE_LIST {
-            write.case_list(self.args::<OfPerson>(name, cx, input)?.person)
+            write.case_list(self.args::<OfPerson>(name, cx, input)?.person, of_a_live_owner(cx, core))
         } else if name == &verbs::RULING_ADD {
-            write.ruling_add(self.kind(&kinds::RULING), self.args(name, cx, input)?)
+            write.ruling_add(self.kind(&kinds::RULING), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::RULING_LIST {
             write.ruling_list(self.args::<OfPerson>(name, cx, input)?.person)
         } else if name == &verbs::KIT_COMPILE {
