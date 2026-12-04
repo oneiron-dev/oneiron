@@ -77,6 +77,10 @@ pub mod ports {
     pub const EMBEDDER: Name = Name::new("memory.index.embedder");
     /// Further paths between machines (empty: the driver in memory of `core_replica::path`).
     pub const PATH: Name = Name::new("replica.path");
+    /// The slot a model is asked through, offered by the pack that routes models (need N4). Only a verb of that
+    /// pack, or an entry that fills an operation of the slot, names the model that made an act's words
+    /// (`call::made_with`); with no such pack in the build, no receipt names a model.
+    pub const MODEL_SLOT: Name = Name::new("model.slot");
     /// The runner for sandboxed bodies (empty: a sandboxed pack's verbs are not available here).
     pub const SANDBOX_RUNNER: Name = Name::new("gate.sandbox_runner");
 }

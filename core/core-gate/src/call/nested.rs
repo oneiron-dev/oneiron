@@ -166,18 +166,20 @@ pub(crate) struct GateCalls<'g> {
     run: Option<core_pack_api::ActRun>,
     /// Need N4: the work whose open try this act is a step of (`Flight::work_of_try`).
     work_of_try: Option<core_run::WorkId>,
+    /// Need N4: what the acts this body starts are handed when this act is a step of no try (`made_with::handed_on`).
+    made_with: Option<core_rows::act::MadeWith>,
 }
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, handed: Option<(HeldId, super::waiting::Handed)>, header: PortFacts<'g>) -> GateCalls<'g> {
         let started = gate.ports.steady_micros();
-        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None }
+        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None, made_with: None }
     }
 
     /// Need N4: the work whose open try the act is a step of; the acts its body starts are steps of the same try.
-    pub(crate) fn in_try_of(self, work_of_try: Option<core_run::WorkId>) -> GateCalls<'g> {
-        GateCalls { work_of_try, ..self }
+    pub(crate) fn in_try_of(self, work_of_try: Option<core_run::WorkId>, made_with: Option<core_rows::act::MadeWith>) -> GateCalls<'g> {
+        GateCalls { work_of_try, made_with, ..self }
     }
     /// The act's own: the seed of its random bytes, the pack whose body called it and the run it belongs to.
     pub(crate) fn of_act(self, random: [u8; 32], calling: Option<Name>, run: Option<core_pack_api::ActRun>) -> GateCalls<'g> {
@@ -452,7 +454,7 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone(), by_pack: Some(self.pack.clone()), random: Some(self.random.0), run: self.run.clone(), work_of_try: self.work_of_try, ..Default::default() };
+        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone(), by_pack: Some(self.pack.clone()), random: Some(self.random.0), run: self.run.clone(), work_of_try: self.work_of_try, made_with: self.made_with.clone(), ..Default::default() };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called

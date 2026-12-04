@@ -2,13 +2,18 @@
 //! the act's try to its receipt.
 //!
 //! A body names a model or a kit only with its answer (`Answer::served_by_model`, `Answer::handed_kit`), and only
-//! the body of a verb whose declaration lists the effect for it; from any other verb the act is refused. The
+//! the body of a verb whose declaration lists the effect for it; from any other verb the act is refused. A model
+//! is named only AT THE MODEL SLOT ([`at_the_model_slot`]): the effect is a pack's own word, the slot is not. The
 //! Gate keeps the last of each on the try the act is a step of (`core_run::keep_made_with`), in the act's own
 //! commit, and from then on every receipt of that try says it, the receipt of a refusal and of a hold too. An
 //! act that is a step of no try says what its own answer named and hands nothing on: a person's own act says none.
 //!
 //! An act that was held and goes on is a step of no try any more (`Flight::work_of_try`), and its request was made
-//! before the hold: it says what the receipt of its hold said ([`at_the_hold`]). The held row keeps nothing of it.
+//! before the hold: it says what the receipt of its hold said ([`at_the_hold`]), and so do the acts its body starts
+//! after the go ([`handed_on`]). The held row keeps nothing of it.
+//!
+//! A second try of a work is given the kept answers of the first (GA-3) and asks no model again: until one of its
+//! own steps names a model or a kit, its acts say what the try it goes on from kept (`core_run::made_with_so_far`).
 
 use super::Flight;
 use crate::types::{Origin, ReadState, ReceiptEnd, Times};
@@ -27,6 +32,9 @@ pub(super) struct Named {
     pub(super) kit: Option<Id>,
 }
 
+/// The longest name of a model a receipt carries, in bytes: the bound of a name in the catalogue of models.
+pub(crate) const MODEL_NAME_BYTES: usize = 200;
+
 /// The try this act is a step of, while it is open on this machine.
 fn open_try(view: &dyn View, f: &Flight) -> Option<core_run::TryRow> {
     core_run::open_try_of(view, f.work_of_try()?)
@@ -42,40 +50,66 @@ fn at_the_hold(view: &dyn View, f: &Flight) -> Option<MadeWith> {
     crate::commit::read_receipt(view, &hold.receipt)?.made_with
 }
 
-/// What stands for this act before its own answer: what its try keeps, or else what the receipt of its hold said.
-/// It is what the receipt of a refusal or of a hold of the act says.
-pub(super) fn kept(view: &dyn View, f: &Flight) -> Option<MadeWith> {
-    open_try(view, f).as_ref().and_then(core_run::TryRow::made_with).or_else(|| at_the_hold(view, f))
+/// What an act that is a step of no try hands to the acts its body starts: what the receipt of its hold said, or
+/// what it was handed itself by the act whose body started it. An act of a try hands on its work instead.
+pub(super) fn handed_on(view: &dyn View, f: &Flight) -> Option<MadeWith> {
+    at_the_hold(view, f).or_else(|| f.from_outer.made_with.clone())
 }
 
-/// The door of what a body named. A model or a kit from a verb whose declaration does not list the effect for it
-/// refuses the act (`gate.made_with_not_declared`). The two names of a model are a pack's words that receipts
-/// carry to every machine: they are read by Secret's scan as a put of the pack's is (need SKILL-N4), and a name
-/// that holds a value of a pattern other than `scan_allows` refuses the act. A model the answer named that is the
-/// model asked is no other model: it is left out.
-pub(super) fn checked(verb: &core_pack_api::VerbDecl, named: Named, scan_allows: Option<&Name>) -> Result<Named, Refusal> {
-    let declared = |named: bool, effect: Name, what: &str| match named && !verb.effects.contains(&effect) {
-        true => Err(Refusal::new(crate::words::MADE_WITH_NOT_DECLARED, format!("{} answered with {what}, and its declaration does not list the effect {effect}", verb.name))),
-        false => Ok(()),
-    };
-    declared(named.model.is_some(), EFFECT_A_MODEL_ANSWERS, "the model that made its words")?;
-    declared(named.kit.is_some(), EFFECT_COMPILES_A_KIT, "a kit it compiled")?;
+/// What stands for this act before its own answer, with its open try and the kit last handed on in it: what the
+/// try keeps so far, or else what the receipt of its hold said or the act whose body started it handed on.
+fn before_its_answer(view: &dyn View, f: &Flight) -> (Option<core_run::TryRow>, Option<MadeWith>, Option<Id>) {
+    let open = open_try(view, f);
+    let (of_try, kit) = open.as_ref().map(|tr| core_run::made_with_so_far(view, tr)).unwrap_or_default();
+    (open, of_try.or_else(|| handed_on(view, f)), kit)
+}
+
+/// What the receipt of a refusal or of a hold of the act says ([`before_its_answer`]).
+pub(super) fn kept(view: &dyn View, f: &Flight) -> Option<MadeWith> {
+    before_its_answer(view, f).1
+}
+
+/// Whether a verb stands at the model slot (`tables::ports::MODEL_SLOT`): its pack offers the slot, or the verb is
+/// an entry that fills an operation of it, which only the Gate's port call of that operation reaches, for the
+/// filler the calling body named (`callers_admit`). A pack's own list of the ports it fills gives nothing.
+pub(super) fn at_the_model_slot(gate: &Gate, owner: &Name, verb: &core_pack_api::VerbDecl) -> bool {
+    let slot = crate::tables::ports::MODEL_SLOT;
+    gate.tables.ports.owner_of(&slot) == Some(owner) || verb.fills.as_ref().is_some_and(|fills| fills.port == slot)
+}
+
+/// The door of what a body named. A kit from a verb whose declaration does not list the effect for it refuses the
+/// act (`gate.made_with_not_declared`), and so does a model from a verb that does not list its effect or does not
+/// stand at the model slot (`at_the_slot`). The two names of a model are a pack's words that receipts
+/// carry to every machine: a name that is empty or longer than [`MODEL_NAME_BYTES`] refuses the act
+/// (`gate.model_name_out_of_bounds`); they are read by Secret's scan as a put of the pack's is (need SKILL-N4), and
+/// a name that holds a value of a pattern other than `scan_allows` refuses the act. A model the answer named that
+/// is the model asked is no other model: it is left out.
+pub(super) fn checked(verb: &core_pack_api::VerbDecl, at_the_slot: bool, named: Named, scan_allows: Option<&Name>) -> Result<Named, Refusal> {
+    let not_declared = |why: String| Err(Refusal::new(crate::words::MADE_WITH_NOT_DECLARED, format!("{} answered with {why}", verb.name)));
+    if named.model.is_some() && !(at_the_slot && verb.effects.contains(&EFFECT_A_MODEL_ANSWERS)) {
+        return not_declared(format!("the model that made its words: only a verb that lists the effect {EFFECT_A_MODEL_ANSWERS}, of the pack that offers the port {} or filling an operation of it, names a model", crate::tables::ports::MODEL_SLOT));
+    }
+    if named.kit.is_some() && !verb.effects.contains(&EFFECT_COMPILES_A_KIT) {
+        return not_declared(format!("a kit it compiled, and its declaration does not list the effect {EFFECT_COMPILES_A_KIT}"));
+    }
     let model = named.model.map(|(model, answered)| (answered.filter(|other| *other != model), model)).map(|(answered, model)| (model, answered));
-    let names = model.iter().flat_map(|(model, answered)| std::iter::once(model).chain(answered));
-    if let Some(pattern) = names.into_iter().find_map(|name| core_secret::scan::first_pattern_in(name.as_bytes(), scan_allows)) {
+    let names = || model.iter().flat_map(|(model, answered)| std::iter::once(model).chain(answered));
+    if names().any(|name| name.trim().is_empty() || name.len() > MODEL_NAME_BYTES) {
+        return Err(Refusal::new(crate::words::MODEL_NAME_OUT_OF_BOUNDS, format!("{} answered with a name of a model that is empty or longer than {MODEL_NAME_BYTES} bytes", verb.name)));
+    }
+    if let Some(pattern) = names().find_map(|name| core_secret::scan::first_pattern_in(name.as_bytes(), scan_allows)) {
         return Err(core_secret::scan::refused_for_pattern(&pattern, "the name of the model a body answered with"));
     }
     Ok(Named { model, kit: named.kit })
 }
 
-/// What the receipt of this act says made its words, from what its body named ([`checked`]) and what its try
-/// keeps, and Run's batch that keeps what the body named for the later acts of the try. Run refuses for a try
-/// whose fence no longer stands.
+/// What the receipt of this act says made its words, from what its body named ([`checked`]) and what stands for it
+/// before its answer, and Run's batch that keeps what the body named for the later acts of the try. Run refuses for
+/// a try whose fence no longer stands.
 pub(super) fn of_act(gate: &Gate, read: &ReadState, f: &Flight, named: Named, times: Times) -> Result<(Option<MadeWith>, Batch), Refusal> {
     let view = &read.snapshot;
-    let open = open_try(view, f);
-    let kept = open.as_ref().and_then(core_run::TryRow::made_with).or_else(|| at_the_hold(view, f));
-    let kit = named.kit.or(open.as_ref().and_then(core_run::TryRow::handed_kit)).or(kept.as_ref().and_then(|kept| kept.kit));
+    let (open, kept, kit_of_try) = before_its_answer(view, f);
+    let kit = named.kit.or(kit_of_try).or(kept.as_ref().and_then(|kept| kept.kit));
     let model = named.model.clone().or(kept.map(|kept| (kept.model, kept.answered)));
     let made_with = model.map(|(model, answered)| MadeWith { model, answered, kit });
     // The entry of a pack's work ends its try in this same commit (`work::batch_of`): no act of that try follows it.

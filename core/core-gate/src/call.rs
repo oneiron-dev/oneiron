@@ -505,6 +505,9 @@ pub(crate) struct FromOuter {
     pub(crate) run: Option<core_pack_api::ActRun>,
     /// Need N4: the work whose open try the act whose body called this one is a step of ([`Flight::work_of_try`]).
     pub(crate) work_of_try: Option<core_run::WorkId>,
+    /// Need N4: what the receipt of the hold said of the act whose body called this one, when that act was held and
+    /// goes on as a step of no try, or what that act was handed in turn (`made_with::handed_on`).
+    pub(crate) made_with: Option<core_rows::act::MadeWith>,
     /// The seed of this act's own random bytes, once its body ran and used it ([`Flight::random_seed`]): a refusal
     /// after the body keeps it with the call id ([`seed_kept`]).
     pub(crate) drawn: std::cell::Cell<Option<[u8; 32]>>,
@@ -1528,7 +1531,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try());
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
@@ -1703,8 +1706,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
     let allowed_pattern = pattern_scan_allows(&read);
-    // Need N4: a model or a kit is named only by a verb whose declaration says so, and a model's name holds no secret.
-    let named = match made_with::checked(&judged.verb, std::mem::take(&mut out.named), allowed_pattern.as_ref()) {
+    // Need N4: a model or a kit is named only by a verb whose declaration says so, a model only at the model slot,
+    // and a model's name is within the bound of a name and holds no secret.
+    let named = match made_with::checked(&judged.verb, made_with::at_the_model_slot(gate, &judged.owner, &judged.verb), std::mem::take(&mut out.named), allowed_pattern.as_ref()) {
         Ok(named) => named,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
