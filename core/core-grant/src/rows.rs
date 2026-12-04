@@ -42,9 +42,13 @@ impl GrantRow {
 }
 
 /// The one writer of Grant's row bodies: every row of [`TABLE_GRANT`], [`TABLE_PASS`] and
-/// [`TABLE_GUEST`] is drafted here.
-// TRIAL[join-rows-in-form]: positional until the readers outside this crate (core-replica's archive, the Gate's open tests, core-replica's third-pass test) read through `read_body`; then this one line becomes `Draft::in_form`.
+/// [`TABLE_GUEST`] is drafted here. A row of [`TABLE_GUEST`] (a pact, which grows with its moves, need
+/// G52) is already in the stored form with names, which [`read_body`] reads first.
+// TRIAL[join-rows-in-form]: grant and pass rows stay positional until the readers outside this crate (core-replica's archive, the Gate's open tests, core-replica's third-pass test) read through `read_body`; then every row takes the in-form branch; guest rows have no outside reader and are in form already.
 pub(crate) fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Draft {
+    if key.table == TABLE_GUEST {
+        return Draft::in_form(key, kind, place, value).expect("a guest row holds ids, sets and bytes, which have a stored form");
+    }
     Draft::of(key, kind, place, value)
 }
 
@@ -82,9 +86,7 @@ fn wanted_rows(part: &GrantPart, vault_place: &Place) -> BTreeMap<RowKey, Draft>
         add(draft(RowKey::by_id(TABLE_PASS, pass.id.0), KIND_PASS, place_of(&pass.reach, vault_place), pass));
     }
     for pact in part.pacts.values() {
-        // A pact's row grows with its moves (need G52): the stored form with names, which `read_body` reads first.
-        let key = RowKey::by_id(TABLE_GUEST, pact.id.0);
-        add(Draft::in_form(key, KIND_GUEST, *vault_place, pact).expect("a pact holds ids, sets and bytes, which have a stored form"));
+        add(draft(RowKey::by_id(TABLE_GUEST, pact.id.0), KIND_GUEST, *vault_place, pact));
     }
     out
 }

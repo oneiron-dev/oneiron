@@ -411,7 +411,8 @@ fn a_guest_counts_only_inside_the_terms_in_force() {
     assert!(t.v.part.pact(&t.pact()).unwrap().guests.values().all(|g| g.state == GrantState::Ended));
 }
 
-/// Door: the stored form of a pact with its moves reads back through the one strict reader.
+/// Door: the row of a pact with its moves, as the crate's one writer puts it, is in the stored form with names
+/// and reads back through the one reader.
 #[test]
 fn a_pact_with_its_moves_reads_back_from_its_stored_form() {
     let mut t = Two::new();
@@ -420,6 +421,11 @@ fn a_pact_with_its_moves_reads_back_from_its_stored_form() {
         t.fold(&act).unwrap();
     }
     let pact = t.v.part.pact(&t.pact()).unwrap().clone();
-    let stored = core_rows::form::encode(&pact).unwrap();
-    assert_eq!(core_rows::form::decode::<Pact>(&stored).unwrap(), pact);
+    let (store, mut write) = Store::open_in_memory();
+    let stamp = Stamp { who: id("gate"), when: Moment(1), basis: id("receipt"), machine: id("machine") };
+    let batch = rows::rewrite_rows(&store.snapshot(), &t.v.part, &Place::whole_world(world()));
+    write.apply(Change::from_batch(batch, &stamp)).unwrap();
+    let row = core_rows::store::View::get(&store.snapshot(), &core_rows::store::RowKey::by_id(rows::TABLE_GUEST, pact.id.0)).expect("the writer put the pact's row");
+    assert_eq!(row.read_in_form::<Pact>().ok(), Some(pact.clone()), "in the stored form with names");
+    assert_eq!(rows::read_body::<Pact>(&row), Some(pact));
 }
