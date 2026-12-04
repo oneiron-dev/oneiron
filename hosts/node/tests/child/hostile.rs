@@ -17,14 +17,14 @@ def ask():\n    n = int.from_bytes(sys.stdin.buffer.read(5)[:4], 'little')\n    
 def answer(tag, out):\n    sys.stdout.buffer.write((len(tag) + len(out)).to_bytes(4, 'little') + b'\\0' + tag + out)\n    sys.stdout.buffer.flush()\n";
 
 /// A request of at least 16 bytes.
-const REQUEST: &[u8] = b"a request of the host's";
+pub(super) const REQUEST: &[u8] = b"a request of the host's";
 
-fn python(script: &str) -> host_node::child::PinnedBuild {
+pub(super) fn python(script: &str) -> host_node::child::PinnedBuild {
     pinned("/usr/bin/python3", &["-I", "-S", "-c", &format!("{ASK}{script}")])
 }
 
 fn landlock() -> Option<Fence> {
-    Fence::landlock(&pinned("/bin/cat", &[]), vec![PathBuf::from("/usr")])
+    super::landlock::proved()
 }
 
 /// Leaves `fd` open across an exec, as a library of the host's might (one that opens without close-on-exec).
@@ -143,7 +143,7 @@ fn an_answer_to_a_request_not_asked_ends_the_child() {
 fn frames_that_carry_nothing_end_the_child_at_once() {
     let empty = python("ask()\nwhile True:\n    sys.stdout.buffer.write(b'\\0\\0\\0\\0\\1' * 4096)\n");
     let supervisor = Supervisor::new(vec![empty.clone()], vec![Fence::process()]);
-    let budget = ChildBudget { step: Duration::from_secs(20), answer_bytes: 1 << 20, frame_bytes: 4096, setting: BUDGET_SETTING };
+    let budget = ChildBudget { step: Duration::from_secs(20), answer_bytes: 1 << 20, frame_bytes: 4096, memory_bytes: 1 << 30, processes: 64, setting: BUDGET_SETTING };
     let mut lease = supervisor.start(&ChildSpec { budget, ..organ(&empty, "a", 20_000, 1 << 20) }).expect("the pinned build starts");
     let pid = lease.process_id();
     let refusal = lease.step(REQUEST).expect_err("frames that carry nothing are no answer");
@@ -186,5 +186,33 @@ fn a_revoke_wins_against_starts_on_other_threads() {
         if started > 0 && refused > 0 {
             break;
         }
+    }
+}
+
+/// The door of a second revoke: two revokes of the same Grant on two threads both return only when every child of
+/// the Grant is ended and reaped, and each child is counted by one of them.
+#[test]
+fn a_second_revoke_of_the_same_grant_waits_for_its_children_to_end() {
+    let cat = pinned("/bin/cat", &[]);
+    let supervisor = std::sync::Arc::new(Supervisor::new(vec![cat.clone()], vec![Fence::process()]));
+    for round in 0..10 {
+        let name = format!("revoked twice {round}");
+        let leases: Vec<_> = (0..12).map(|_| supervisor.start(&organ(&cat, &name, 10_000, 1 << 20)).expect("the pinned build starts")).collect();
+        let pids: std::sync::Arc<Vec<u32>> = std::sync::Arc::new(leases.iter().map(|lease| lease.process_id()).collect());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let revokers: Vec<_> = (0..2)
+            .map(|_| {
+                let (supervisor, barrier, pids, name) = (supervisor.clone(), barrier.clone(), pids.clone(), name.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let ended = supervisor.revoke(&grant(&name));
+                    (ended, pids.iter().filter(|pid| !gone(**pid)).count())
+                })
+            })
+            .collect();
+        let results: Vec<(usize, usize)> = revokers.into_iter().map(|t| t.join().expect("the revoker ends")).collect();
+        assert!(results.iter().all(|(_, running)| *running == 0), "a revoke returned while a child of its Grant ran: {results:?}");
+        assert_eq!(results.iter().map(|(ended, _)| ended).sum::<usize>(), 12, "each child is counted once: {results:?}");
+        drop(leases);
     }
 }

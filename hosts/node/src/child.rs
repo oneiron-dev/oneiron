@@ -23,6 +23,10 @@
 //! A Grant taken back stays taken back on this supervisor: a later start under it is refused, and a revoke and a
 //! start are one after the other, so no child of it slips past the revoke.
 //!
+//! A child behind a fence that confines it is bounded for its whole life, not only within a step: its memory and its
+//! processes from before its program runs (the budget's `memory_bytes` and `processes`), and its processor time by
+//! being held stopped from its start and between its steps (it runs only while a request waits).
+//!
 //! What the process fence does NOT do (it is not a sandbox, and a guest is never started behind it): it does not stop
 //! the child from opening a file the host's user can open or a network connection, and a process the child started
 //! that left the child's process group is not killed with it (the host kills the whole group). A start needs Linux on
@@ -36,7 +40,8 @@ use core_pack::words::ORGAN_FRAME;
 use core_pack_api::ContentHash;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
@@ -67,16 +72,19 @@ pub const LANDLOCK_FENCE: Name = Name::new("host.fence.linux_landlock");
 
 /// The bytes of the tag before each request and its answer.
 const TAG: usize = 16;
+const SIGKILL: usize = 9;
+const SIGCONT: usize = 18;
+const SIGSTOP: usize = 19;
 
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod linux;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-use linux::{ended_unreaped, enter, kill_group, landlock_version, read_sealed, ruleset, sealed_copy};
+use linux::{Confinement, ended_unreaped, enter, landlock_version, read_sealed, sealed_copy, signal_group};
 
 /// Elsewhere nothing starts: there is no sealed copy, no close at the exec and no group kill.
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod elsewhere {
-    use std::{fs::File, io, os::fd::OwnedFd, os::fd::RawFd, path::PathBuf};
+    use std::{ffi::CString, fs::File, io, os::fd::RawFd, path::PathBuf};
     fn unsupported<T>() -> io::Result<T> {
         Err(io::ErrorKind::Unsupported.into())
     }
@@ -86,22 +94,25 @@ mod elsewhere {
     pub(super) fn read_sealed(_: &mut File) -> io::Result<Vec<u8>> {
         unsupported()
     }
-    pub(super) fn ruleset(_: &[PathBuf]) -> io::Result<OwnedFd> {
-        unsupported()
+    pub(super) struct Confinement;
+    impl Confinement {
+        pub(super) fn new(_: &[PathBuf], _: RawFd, _: Vec<CString>, _: u64, _: u32) -> io::Result<Confinement> {
+            unsupported()
+        }
     }
-    pub(super) fn enter(_: Option<RawFd>) -> io::Result<()> {
+    pub(super) fn enter(_: Option<&Confinement>) -> io::Result<()> {
         unsupported()
     }
     pub(super) fn ended_unreaped(_: u32) -> bool {
         false
     }
-    pub(super) fn kill_group(_: u32) {}
+    pub(super) fn signal_group(_: u32, _: usize) {}
     pub(super) fn landlock_version() -> Option<u32> {
         None
     }
 }
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-use elsewhere::{ended_unreaped, enter, kill_group, landlock_version, read_sealed, ruleset, sealed_copy};
+use elsewhere::{Confinement, ended_unreaped, enter, landlock_version, read_sealed, sealed_copy, signal_group};
 
 /// One build this host may start: the program's path on this machine, pinned by the plain hash of its bytes (an
 /// organ's `OrganBuild::hash`), and the host's own arguments for it. Declared when the supervisor is made; a call
@@ -131,18 +142,20 @@ impl Fence {
         Fence { name: PROCESS_FENCE, readable: None }
     }
 
-    /// The Landlock fence of Linux, when it is proved on this machine: the process fence, and the child reads and
-    /// runs only what lies beneath `readable` and its own sealed program, writes no file, changes no file's metadata,
-    /// reaches no network, makes no Unix socket, signals no process and reaches no abstract socket outside its own
-    /// domain, leaves not its process group, and gains no privilege (`child/linux.rs` says what it does not stop).
+    /// The Landlock fence of Linux, when it is proved on this machine: the process fence, and the child sees, reads
+    /// and runs only what lies beneath `readable` (its root is a private one that holds only those folders) and its
+    /// own sealed program, makes only the system calls of an allow-list (no socket of any family among them), writes
+    /// no file, changes no file's metadata, reaches no network, signals no process outside its own domain, leaves not
+    /// its process group, gains no privilege, holds no more memory and processes than its budget names, and runs only
+    /// while a request waits (`child/linux.rs` says what it does not stop).
     /// Proved by starting `probe` (a build of the host's that waits on its input) behind it: every step of the fence
-    /// must succeed, and the probe must run in a network namespace of its own, with no new privileges and under the
-    /// system-call filter. `None` where any of it fails: Landlock older than version 6 or absent, no user namespace,
+    /// must succeed, and the probe must run in a network and a mount namespace of its own, with no new privileges and
+    /// under the system-call filter. `None` where any of it fails: Landlock older than version 6 or absent, no user namespace,
     /// another system or processor.
     pub fn landlock(probe: &PinnedBuild, readable: Vec<PathBuf>) -> Option<Fence> {
         let fence = Fence { name: LANDLOCK_FENCE, readable: Some(readable) };
         let supervisor = Supervisor::new(vec![probe.clone()], vec![fence.clone()]);
-        let budget = ChildBudget { step: Duration::from_secs(5), answer_bytes: 0, frame_bytes: 1, setting: LANDLOCK_FENCE };
+        let budget = ChildBudget { step: Duration::from_secs(5), answer_bytes: 0, frame_bytes: 1, memory_bytes: 1 << 30, processes: 1, setting: LANDLOCK_FENCE };
         let grant = Id::of(core_base::fingerprint::Purpose::new("host.fence_proof"), &[]);
         let spec = ChildSpec { policy: ChildPolicy::Guest, build: probe.hash, fence: LANDLOCK_FENCE, grant, budget };
         let lease = supervisor.start(&spec).ok()?;
@@ -150,8 +163,8 @@ impl Fence {
         let pid = lease.process_id().to_string();
         let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
         let holds = |field: [&str; 2]| status.lines().any(|line| line.split_whitespace().eq(field));
-        let own_network = read(&pid, "net").is_some_and(|net| Some(net) != read("self", "net"));
-        (holds(["NoNewPrivs:", "1"]) && holds(["Seccomp:", "2"]) && own_network).then_some(fence)
+        let own = |what: &str| read(&pid, what).is_some_and(|ns| Some(ns) != read("self", what));
+        (holds(["NoNewPrivs:", "1"]) && holds(["Seccomp:", "2"]) && own("net") && own("mnt")).then_some(fence)
     }
 
     /// The version of Landlock this machine's kernel gives (`None`: none). Where it is 6 or later and user namespaces
@@ -170,17 +183,20 @@ impl Fence {
         self.readable.is_some()
     }
 
-    /// Puts this fence's steps into `command` (behind every fence: the close of the host's descriptors at the exec);
-    /// gives what must stay open until the child started.
-    fn confine(&self, command: &mut Command) -> std::io::Result<Option<OwnedFd>> {
-        let ruleset = self.readable.as_deref().map(ruleset).transpose()?;
-        let raw = ruleset.as_ref().map(AsRawFd::as_raw_fd);
+    /// Puts this fence's steps into `command` (behind every fence: the close of the host's descriptors at the exec;
+    /// behind one that confines, the steps of its confinement, which run the sealed `program` with `args` itself).
+    fn confine(&self, command: &mut Command, program: &std::fs::File, args: Vec<std::ffi::CString>, budget: &ChildBudget) -> std::io::Result<()> {
+        let confinement = match &self.readable {
+            Some(readable) => Some(Confinement::new(readable, program.as_raw_fd(), args, budget.memory_bytes, budget.processes)?),
+            None => None,
+        };
         #[allow(unsafe_code)] // the steps run in the child between its fork and its exec
-        // SAFETY: `enter` makes system calls only: it allocates nothing and takes no lock.
+        // SAFETY: `enter` makes system calls only, on what was made before the fork: it allocates nothing and takes
+        // no lock.
         unsafe {
-            command.pre_exec(move || enter(raw));
+            command.pre_exec(move || enter(confinement.as_ref()));
         }
-        Ok(ruleset)
+        Ok(())
     }
 }
 
@@ -202,6 +218,11 @@ pub struct ChildBudget {
     pub answer_bytes: u64,
     /// How many bytes one frame of the pipe may hold, both ways.
     pub frame_bytes: u32,
+    /// Behind a fence that confines it: how many bytes of address space each process of the child may hold, from
+    /// its start until it is reaped.
+    pub memory_bytes: u64,
+    /// Behind a fence that confines it: how many processes the child may run at once, itself among them.
+    pub processes: u32,
     /// The Setting that would let a longer or larger step through; a refusal for the budget names it.
     pub setting: Name,
 }
@@ -224,6 +245,8 @@ pub struct ChildSpec {
 struct Running {
     child: Mutex<Child>,
     grant: Id,
+    /// Whether it is held stopped while no request waits (behind a fence that confines it).
+    held: bool,
     revoked: AtomicBool,
     /// Whether the child was reaped: from then on its number is not its own, and its group is killed no more.
     reaped: AtomicBool,
@@ -239,7 +262,7 @@ impl Running {
     fn kill(&self) {
         let mut child = self.child();
         if !self.reaped.swap(true, Ordering::SeqCst) {
-            kill_group(child.id());
+            signal_group(child.id(), SIGKILL);
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -255,9 +278,20 @@ impl Running {
         if !ended_unreaped(child.id()) {
             return None;
         }
-        kill_group(child.id());
+        signal_group(child.id(), SIGKILL);
         self.reaped.store(true, Ordering::SeqCst);
         child.wait().ok()
+    }
+}
+
+impl Running {
+    /// Lets the processes of a held child run (`true`) or stops them all (`false`), while it is not reaped. A child
+    /// that is not held runs on.
+    fn hold(&self, run: bool) {
+        let child = self.child();
+        if self.held && !self.reaped.load(Ordering::SeqCst) {
+            signal_group(child.id(), if run { SIGCONT } else { SIGSTOP });
+        }
     }
 }
 
@@ -308,18 +342,21 @@ impl Supervisor {
         }
         let mut command = Command::new(format!("/proc/self/fd/{}", copy.as_raw_fd()));
         command.args(&build.args).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
-        if let Some(name) = build.program.file_name() {
-            command.arg0(name);
-        }
-        let ruleset = fence.confine(&mut command).map_err(not_started)?;
+        let name = build.program.file_name().unwrap_or(build.program.as_os_str());
+        command.arg0(name);
+        let args = std::iter::once(name.as_bytes()).chain(build.args.iter().map(|a| a.as_bytes())).map(|a| std::ffi::CString::new(a).map_err(std::io::Error::other));
+        fence.confine(&mut command, &copy, args.collect::<std::io::Result<_>>().map_err(not_started)?, &spec.budget).map_err(not_started)?;
         let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
         if children.revoked.contains(&spec.grant) {
             return Err(revoked());
         }
         let mut child = command.spawn().map_err(not_started)?;
-        drop((copy, ruleset));
+        drop((copy, command));
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        let running = Arc::new(Running { child: Mutex::new(child), grant: spec.grant, revoked: AtomicBool::new(false), reaped: AtomicBool::new(false) });
+        let held = fence.confines();
+        let running = Arc::new(Running { child: Mutex::new(child), grant: spec.grant, held, revoked: AtomicBool::new(false), reaped: AtomicBool::new(false) });
+        // A held child is stopped from its start: it runs only while a request waits.
+        running.hold(false);
         children.running.retain(|r| r.strong_count() > 0);
         children.running.push(Arc::downgrade(&running));
         drop(children);
@@ -331,16 +368,25 @@ impl Supervisor {
     }
 
     /// Takes back the Grant `grant` on this supervisor: every child that runs under it is killed and reaped before
-    /// this returns, its lease answers [`CHILD_REVOKED`] from then on, and a start under it is refused. Gives the
-    /// number of children ended.
+    /// this returns, a second revoke of the same Grant on another thread included (it waits on the kills the first
+    /// began), its lease answers [`CHILD_REVOKED`] from then on, and a start under it is refused. Gives the number of
+    /// children this revoke took back, so each child is counted once.
     pub fn revoke(&self, grant: &Id) -> usize {
-        let live: Vec<Arc<Running>> = {
+        let live: Vec<(Arc<Running>, bool)> = {
             let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
             children.revoked.insert(*grant);
-            let live = children.running.iter().filter_map(Weak::upgrade);
-            live.filter(|r| r.grant == *grant && !r.revoked.swap(true, Ordering::SeqCst)).collect()
+            let live = children.running.iter().filter_map(Weak::upgrade).filter(|r| r.grant == *grant);
+            live.map(|r| {
+                let first = !r.revoked.swap(true, Ordering::SeqCst);
+                (r, first)
+            })
+            .collect()
         };
-        live.iter().map(|r| r.kill()).count()
+        live.iter().filter(|(running, first)| {
+            running.kill();
+            *first
+        })
+        .count()
     }
 }
 
@@ -416,11 +462,13 @@ impl ChildLease {
         let mut tag = [0u8; TAG];
         getrandom::getrandom(&mut tag).map_err(|why| Refusal::new(CHILD_ENDED, format!("no random tag for the request: {why}")))?;
         let request = frames(&[&tag[..], message].concat(), self.budget.frame_bytes);
+        self.running.hold(true);
         let sent = self.pipe.as_ref().is_some_and(|pipe| pipe.awaited.send(tag).is_ok() && pipe.requests.send(request).is_ok());
         let answer = match &self.pipe {
             Some(pipe) if sent => pipe.answers.recv_timeout(self.budget.step),
             _ => Err(RecvTimeoutError::Disconnected),
         };
+        self.running.hold(false);
         match answer {
             _ if revoked_now() => Err(revoked()),
             Ok(answer) => answer,
@@ -444,6 +492,7 @@ impl ChildLease {
     /// killed. Reaped before this returns, with its exit status; [`CHILD_OUT_OF_BUDGET`] when it had to be killed.
     pub fn reap(mut self) -> Result<ExitStatus, Refusal> {
         self.pipe = None;
+        self.running.hold(true);
         let until = Instant::now() + self.budget.step;
         loop {
             if let Some(status) = self.running.exited() {

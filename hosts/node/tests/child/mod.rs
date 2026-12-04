@@ -13,6 +13,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod fenced_guest;
 mod hostile;
 mod landlock;
 
@@ -28,7 +29,7 @@ fn grant(name: &str) -> Id {
 }
 
 fn organ(build: &PinnedBuild, grant_name: &str, step_ms: u64, answer_bytes: u64) -> ChildSpec {
-    let budget = ChildBudget { step: Duration::from_millis(step_ms), answer_bytes, frame_bytes: 4096, setting: BUDGET_SETTING };
+    let budget = ChildBudget { step: Duration::from_millis(step_ms), answer_bytes, frame_bytes: 4096, memory_bytes: 1 << 30, processes: 64, setting: BUDGET_SETTING };
     ChildSpec { policy: ChildPolicy::Organ, build: build.hash, fence: PROCESS_FENCE, grant: grant(grant_name), budget }
 }
 

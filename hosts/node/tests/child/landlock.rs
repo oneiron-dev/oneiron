@@ -21,7 +21,7 @@ pub(super) fn not_proved_here() {
     eprintln!("the Landlock fence is not proved on this machine (Landlock {version:?}, user namespaces {namespaces})");
 }
 
-fn proved() -> Option<Fence> {
+pub(super) fn proved() -> Option<Fence> {
     Fence::landlock(&pinned("/bin/cat", &[]), vec![PathBuf::from("/usr")])
 }
 

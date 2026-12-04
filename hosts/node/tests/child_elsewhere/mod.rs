@@ -12,7 +12,7 @@ use std::time::Duration;
 fn a_start_on_a_system_the_supervisor_cannot_hold_is_refused() {
     let bytes = std::fs::read("/bin/cat").expect("this machine has the program");
     let cat = PinnedBuild { hash: ContentHash::of(&bytes), program: "/bin/cat".into(), args: Vec::new() };
-    let budget = ChildBudget { step: Duration::from_secs(1), answer_bytes: 1, frame_bytes: 1, setting: Name::new("test.child_step_budget") };
+    let budget = ChildBudget { step: Duration::from_secs(1), answer_bytes: 1, frame_bytes: 1, memory_bytes: 1 << 30, processes: 1, setting: Name::new("test.child_step_budget") };
     let spec = ChildSpec { policy: ChildPolicy::Organ, build: cat.hash, fence: PROCESS_FENCE, grant: Id::of(Purpose::new("test.child"), &[]), budget };
     let supervisor = Supervisor::new(vec![cat], vec![Fence::process()]);
     assert_eq!(supervisor.start(&spec).err().expect("refused").word, CHILD_NOT_STARTED);
