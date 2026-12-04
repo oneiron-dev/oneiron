@@ -27,6 +27,25 @@ mod signed_log;
 /// The length of an old digest (`DIGEST_LEN` of crates/oneiron-fingerprint/src/lib.rs).
 const DIGEST_LEN: usize = 32;
 
+/// `N` bytes written as exactly `2N` hex digits: lowercase only, or with `either_case` uppercase too. The crate's one
+/// reader of hex (a digest in a manifest, a vault id, an old entity id).
+pub(crate) fn parse_hex<const N: usize>(text: &str, either_case: bool) -> Option<[u8; N]> {
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' if either_case => Some(byte - b'A' + 10),
+        _ => None,
+    };
+    if text.len() != 2 * N {
+        return None;
+    }
+    let mut out = [0_u8; N];
+    for (at, pair) in text.as_bytes().chunks_exact(2).enumerate() {
+        out[at] = (digit(pair[0])? << 4) | digit(pair[1])?;
+    }
+    Some(out)
+}
+
 pub use archive::{
     ARCHIVE_FORMAT, ARCHIVE_VERSIONS, CEILINGS, Ceilings, FILES_DIR, MANIFEST_PATH, MemberKind, RECORDS_DIR,
     RecordKind, VerifiedArchive, VerifiedMember, read_archive_into_new_folder,

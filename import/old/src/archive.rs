@@ -7,10 +7,11 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::de::IgnoredAny;
+use zip::result::ZipError;
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::ImportRefusal;
@@ -35,6 +36,8 @@ pub const FILES_DIR: &str = "files/";
 pub struct Ceilings {
     /// Bytes of the archive file.
     pub archive_bytes: u64,
+    /// Bytes of the ZIP's central directory, which the ZIP reader parses whole before any member is read.
+    pub directory_bytes: u64,
     /// Members of the ZIP (the manifest, the record files and the attached files together).
     pub members: u64,
     /// Bytes of one member's name.
@@ -43,6 +46,11 @@ pub struct Ceilings {
     pub manifest_bytes: u64,
     /// Bytes of one member, as stored and as read out.
     pub member_bytes: u64,
+    /// Bytes of all members together as read out: the sum of the directory's lengths, and of the manifest's.
+    pub total_bytes: u64,
+    /// Times a member's read-out bytes may be its stored bytes, beyond [`EXPANSION_ALLOWANCE`]: a deflated member
+    /// that inflates further (a deflate bomb, whose manifest may tell the truth) is refused before it is read.
+    pub expansion: u64,
     /// Bytes of one row of a record file (one line, its newline apart).
     pub row_bytes: u64,
     /// Rows of one record file.
@@ -56,14 +64,21 @@ pub struct Ceilings {
 /// more is refused before its bytes are read.
 pub const CEILINGS: Ceilings = Ceilings {
     archive_bytes: 1 << 40,
+    directory_bytes: 1 << 30,
     members: 1 << 22,
     name_bytes: 255,
     manifest_bytes: 256 << 20,
     member_bytes: 64 << 30,
+    total_bytes: 1 << 40,
+    expansion: 128,
     row_bytes: 256 << 20,
     rows: 1 << 32,
     body_bytes: 4 << 20,
 };
+
+/// The read-out bytes every member may have whatever its stored bytes ([`Ceilings::expansion`]): a small file of
+/// one repeated byte deflates far past any ratio, and is no danger.
+pub const EXPANSION_ALLOWANCE: u64 = 64 << 10;
 
 /// A record file's kind, as the manifest names it (`ArchiveRecordKind` of
 /// crates/oneiron-store/src/batch/export/archive_types.rs). Its rows stay the old bytes; this names the file only.
@@ -122,7 +137,8 @@ pub enum MemberKind {
 }
 
 /// One member as it now lies in the new folder: its name (also its path below the folder), what it is, its length
-/// and its BLAKE3, each checked against the manifest (the manifest's own against what was read).
+/// and its BLAKE3, each checked against the manifest (the manifest's own against what was read). Data only: nothing
+/// takes a member as proof; the proof is the [`VerifiedArchive`] that holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedMember {
     pub name: String,
@@ -135,18 +151,38 @@ pub struct VerifiedMember {
 
 /// An old archive read into a new folder: every member checked, then written there as the old bytes it was.
 ///
+/// Only [`read_archive_into_new_folder`] makes one (its fields are private): holding one proves the read happened.
 /// What it can NOT do: it holds no handle to a vault and starts nothing. The rows in the folder are old bytes,
 /// read later by the readers of each kind; an intent among them is not acted on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedArchive {
+    folder: PathBuf,
+    manifest_version: u16,
+    source_vault: Option<String>,
+    members: Vec<VerifiedMember>,
+}
+
+impl VerifiedArchive {
     /// The folder this read made; it did not exist before.
-    pub folder: PathBuf,
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// The manifest's version (one of [`ARCHIVE_VERSIONS`]).
-    pub manifest_version: u16,
-    /// The vault the manifest names as its source (`source_vault.vault_id`), as written.
-    pub source_vault: Option<String>,
+    pub fn manifest_version(&self) -> u16 {
+        self.manifest_version
+    }
+
+    /// The vault the manifest names as its source (`source_vault.vault_id`), as written: unsigned, so a claim only
+    /// ([`crate::check_identity`] holds it against the kept genesis).
+    pub fn source_vault(&self) -> Option<&str> {
+        self.source_vault.as_deref()
+    }
+
     /// Every member, in the archive's pinned order.
-    pub members: Vec<VerifiedMember>,
+    pub fn members(&self) -> &[VerifiedMember] {
+        &self.members
+    }
 }
 
 /// Reads the old archive at `source` into the new folder `destination`.
@@ -168,9 +204,10 @@ pub(crate) fn read_with_ceilings(
     ceilings: &Ceilings,
 ) -> Result<VerifiedArchive, ImportRefusal> {
     check_destination(destination)?;
-    let file = File::open(source).map_err(|error| ImportRefusal::Unreadable(error.to_string()))?;
+    let mut file = File::open(source).map_err(|error| ImportRefusal::Unreadable(error.to_string()))?;
     let length = file.metadata().map_err(|error| ImportRefusal::Unreadable(error.to_string()))?.len();
     over("the archive's bytes", length, ceilings.archive_bytes)?;
+    check_directory_end(&mut file, length, ceilings)?;
     let (mut zip, checked) = check_archive(BufReader::with_capacity(CHUNK, file), ceilings)?;
     copy_into_new_folder(&mut zip, &checked.members, destination)?;
     Ok(VerifiedArchive {
@@ -301,44 +338,114 @@ fn layout_path(name: &str) -> bool {
             _ => false,
         };
     }
-    name.strip_prefix(FILES_DIR).is_some_and(|hex| parse_hex(hex).is_some())
+    name.strip_prefix(FILES_DIR).is_some_and(|hex| digest(hex).is_some())
 }
 
-/// 64 lowercase hex digits as 32 bytes.
-fn parse_hex(text: &str) -> Option<[u8; 32]> {
-    let digit = |byte: u8| match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
-    };
-    if text.len() != 64 {
-        return None;
-    }
-    let mut out = [0_u8; 32];
-    for (at, pair) in text.as_bytes().chunks_exact(2).enumerate() {
-        out[at] = (digit(pair[0])? << 4) | digit(pair[1])?;
-    }
-    Some(out)
+/// A BLAKE3 as the manifest writes it: 64 lowercase hex digits.
+fn digest(text: &str) -> Option<[u8; 32]> {
+    crate::parse_hex(text, false)
 }
 
 fn broken(name: &str, error: impl std::fmt::Display) -> ImportRefusal {
     ImportRefusal::NotAWholeZip(format!("the member {name:?}: {error}"))
 }
 
+/// The lengths of the ZIP records [`check_directory_end`] reads (APPNOTE 4.3.12, 4.3.14 to 4.3.16): the end record
+/// with no comment, the ZIP64 locator, the ZIP64 end record with no extensible part, a central header with no name.
+const END_RECORD: u64 = 22;
+const ZIP64_LOCATOR: u64 = 20;
+const ZIP64_END_RECORD: u64 = 56;
+const CENTRAL_HEADER: u64 = 46;
+
+/// The `width` bytes at `at` of `bytes`, little-endian.
+fn le(bytes: &[u8], at: usize, width: usize) -> u64 {
+    bytes[at..at + width].iter().rev().fold(0, |value, byte| (value << 8) | u64::from(*byte))
+}
+
+/// Reads the end of the central directory itself, before the ZIP reader reads a byte, and holds every count, length
+/// and offset in it against the file's length and [`Ceilings`]. The ZIP reader looks for these records by walking
+/// byte by byte (backwards for the end record, forwards from an offset the archive names for the ZIP64 one) and then
+/// parses as many directory entries as the archive declares: so each must be where the old writer puts it, and the
+/// declared directory under its ceilings, before the reader is handed the file.
+///
+/// The old writer (zip 0.6.6 with `large_file(true)`, crates/oneiron/src/serialize/vault_archive.rs) writes the end
+/// record last and with no comment; when an archive holds more than 65,535 members or 4 GiB before its directory's
+/// end, it writes a ZIP64 end record (no extensible part) and its locator right before it. So today's engine DOES
+/// write ZIP64 archives, and this reader reads them: the end record is the last 22 bytes, a ZIP64 locator stands in
+/// the 20 before it and names the 56 before itself, and the directory ends exactly where those records begin.
+fn check_directory_end(file: &mut File, length: u64, ceilings: &Ceilings) -> Result<(), ImportRefusal> {
+    let refuse = |what: &str| ImportRefusal::NotAWholeZip(format!("its directory's end records: {what}"));
+    const TAIL: u64 = END_RECORD + ZIP64_LOCATOR + ZIP64_END_RECORD;
+    let tail_bytes = length.min(TAIL);
+    let mut tail = [0_u8; TAIL as usize];
+    let tail = &mut tail[TAIL as usize - tail_bytes as usize..];
+    file.seek(SeekFrom::Start(length - tail_bytes))
+        .and_then(|_| file.read_exact(tail))
+        .map_err(|error| ImportRefusal::Unreadable(error.to_string()))?;
+    let from_end = |back: u64| (back <= tail_bytes).then(|| &tail[(tail_bytes - back) as usize..]);
+
+    let end = from_end(END_RECORD).ok_or_else(|| refuse("the file is shorter than an end record"))?;
+    if le(end, 0, 4) != 0x0605_4b50 || le(end, 20, 2) != 0 {
+        return Err(refuse("the last 22 bytes are not an end record without a comment"));
+    }
+    if le(end, 4, 2) != 0 || le(end, 6, 2) != 0 || le(end, 8, 2) != le(end, 10, 2) {
+        return Err(refuse("it names another disk"));
+    }
+    let locator = from_end(END_RECORD + ZIP64_LOCATOR).filter(|locator| le(locator, 0, 4) == 0x0706_4b50);
+    let (entries, bytes, start, directory_end) = match locator {
+        None => (le(end, 10, 2), le(end, 12, 4), le(end, 16, 4), length - END_RECORD),
+        Some(locator) => {
+            let record = from_end(TAIL).filter(|_| le(locator, 4, 4) == 0 && le(locator, 16, 4) == 1);
+            let record = record
+                .filter(|_| le(locator, 8, 8) == length - TAIL)
+                .ok_or_else(|| refuse("its ZIP64 locator does not name the 56 bytes right before it"))?;
+            if le(record, 0, 4) != 0x0606_4b50 || le(record, 4, 8) != ZIP64_END_RECORD - 12 {
+                return Err(refuse("the bytes its ZIP64 locator names are not a ZIP64 end record"));
+            }
+            if le(record, 16, 4) != 0 || le(record, 20, 4) != 0 || le(record, 24, 8) != le(record, 32, 8) {
+                return Err(refuse("its ZIP64 end record names another disk"));
+            }
+            (le(record, 32, 8), le(record, 40, 8), le(record, 48, 8), length - TAIL)
+        }
+    };
+    over("the archive's members", entries, ceilings.members)?;
+    over("the archive's directory bytes", bytes, ceilings.directory_bytes)?;
+    if start.checked_add(bytes) != Some(directory_end) {
+        return Err(refuse("the directory does not end where its end records begin"));
+    }
+    if entries * CENTRAL_HEADER > bytes {
+        return Err(refuse("more entries are declared than the directory's bytes can hold"));
+    }
+    Ok(())
+}
+
+/// The member at `index`, its bytes read out as stored or inflated. An encrypted member is refused by its name.
+fn open_member<'a, R: Read + Seek>(
+    zip: &'a mut ZipArchive<R>,
+    index: usize,
+    name: &str,
+) -> Result<zip::read::ZipFile<'a>, ImportRefusal> {
+    zip.by_index(index).map_err(|error| match error {
+        ZipError::UnsupportedArchive(why) if why == ZipError::PASSWORD_REQUIRED => {
+            ImportRefusal::MethodRefused(name.to_owned())
+        }
+        error => broken(name, error),
+    })
+}
+
 /// Pass one: the directory, the manifest and every member's bytes, each against its ceiling and the manifest.
-/// Writes nothing.
+/// Writes nothing. The directory's end records were held by [`check_directory_end`] before `source` came here.
 fn check_archive<R: Read + Seek>(source: R, ceilings: &Ceilings) -> Result<(ZipArchive<R>, Checked), ImportRefusal> {
     let mut zip = ZipArchive::new(source).map_err(|error| ImportRefusal::NotAWholeZip(error.to_string()))?;
     if zip.offset() != 0 {
         return Err(ImportRefusal::NotAWholeZip(format!("{} bytes stand before the first member", zip.offset())));
     }
-    over("the archive's members", zip.len() as u64, ceilings.members)?;
 
     // The directory: each member's name, method, sizes and place. The members lie one after another from the
     // first byte, and the directory starts where the last one ends: no byte hides between them.
     let mut found: Vec<(String, u64)> = Vec::with_capacity(zip.len());
     let mut seen = BTreeSet::new();
-    let mut next_header = 0_u64;
+    let (mut next_header, mut total) = (0_u64, 0_u64);
     for index in 0..zip.len() {
         let member = zip.by_index_raw(index).map_err(|error| ImportRefusal::NotAWholeZip(error.to_string()))?;
         over("a member's name", member.name_raw().len() as u64, ceilings.name_bytes)?;
@@ -351,6 +458,10 @@ fn check_archive<R: Read + Seek>(source: R, ceilings: &Ceilings) -> Result<(ZipA
         }
         over("a member's bytes", member.size(), ceilings.member_bytes)?;
         over("a member's stored bytes", member.compressed_size(), ceilings.member_bytes)?;
+        let inflates_to = member.compressed_size().saturating_mul(ceilings.expansion).saturating_add(EXPANSION_ALLOWANCE);
+        over("a member's bytes against its stored bytes", member.size(), inflates_to)?;
+        total = total.saturating_add(member.size());
+        over("the members' bytes together", total, ceilings.total_bytes)?;
         if member.header_start() != next_header {
             return Err(broken(&name, "it does not start where the member before it ends"));
         }
@@ -382,8 +493,7 @@ fn check_archive<R: Read + Seek>(source: R, ceilings: &Ceilings) -> Result<(ZipA
     };
     over("the manifest's bytes", manifest_size, ceilings.manifest_bytes)?;
     let mut manifest_bytes = Vec::new();
-    zip.by_index(0)
-        .map_err(|error| broken(MANIFEST_PATH, error))?
+    open_member(&mut zip, 0, MANIFEST_PATH)?
         .take(manifest_size + 1)
         .read_to_end(&mut manifest_bytes)
         .map_err(|error| broken(MANIFEST_PATH, error))?;
@@ -424,7 +534,7 @@ fn check_archive<R: Read + Seek>(source: R, ceilings: &Ceilings) -> Result<(ZipA
         }
         over("a record file's bytes", record.bytes, ceilings.member_bytes)?;
         over("a record file's rows", record.rows, ceilings.rows)?;
-        let blake3 = parse_hex(&record.blake3)
+        let blake3 = digest(&record.blake3)
             .ok_or_else(|| ImportRefusal::ManifestRefused(format!("the digest of {:?} is not 64 hex digits", record.path)))?;
         listed.push(Listed {
             name: record.path.clone(),
@@ -435,7 +545,7 @@ fn check_archive<R: Read + Seek>(source: R, ceilings: &Ceilings) -> Result<(ZipA
         });
     }
     for file in &manifest.files {
-        let blake3 = parse_hex(&file.blake3)
+        let blake3 = digest(&file.blake3)
             .ok_or_else(|| ImportRefusal::ManifestRefused("an attached file's digest is not 64 hex digits".into()))?;
         over("an attached file's bytes", file.bytes, ceilings.member_bytes)?;
         listed.push(Listed {
@@ -452,6 +562,8 @@ fn check_archive<R: Read + Seek>(source: R, ceilings: &Ceilings) -> Result<(ZipA
             return Err(ImportRefusal::ManifestRefused(format!("{:?} is listed twice", entry.name)));
         }
     }
+    let listed_total = listed.iter().try_fold(0_u64, |sum, entry| sum.checked_add(entry.bytes)).unwrap_or(u64::MAX);
+    over("the manifest's bytes together", listed_total, ceilings.total_bytes)?;
 
     // The archive holds exactly the listed members, in the listed order.
     for position in 0..found.len().max(listed.len()) {
@@ -522,7 +634,7 @@ fn measure<R: Read + Seek>(
     row_bytes: Option<u64>,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), ImportRefusal>,
 ) -> Result<Measured, ImportRefusal> {
-    let mut member = zip.by_index(index).map_err(|error| broken(name, error))?.take(bytes.saturating_add(1));
+    let mut member = open_member(zip, index, name)?.take(bytes.saturating_add(1));
     let mut hasher = blake3::Hasher::new();
     let mut chunk = vec![0_u8; CHUNK];
     let (mut read, mut rows, mut row) = (0_u64, 0_u64, 0_u64);
@@ -555,10 +667,12 @@ fn measure<R: Read + Seek>(
     Ok(Measured { bytes: read, blake3: *hasher.finalize().as_bytes(), rows })
 }
 
-/// Pass two: makes the folder and writes each checked member into it as the bytes it was, its digest checked again
-/// as it is written. On any fault the folder this call made is removed. The folder and every file in it are its
-/// owner's alone (0700 and 0600 on unix, as core-secret keeps its keystore): an owner's archive carries the values of
-/// its secrets (`records/secret_custody.jsonl`).
+/// Pass two: claims the destination (made empty), writes each checked member as the bytes it was into a new sibling
+/// folder `<destination>.partial-<n>`, its digest checked again as it is written, and renames that folder onto the
+/// destination only after the last member holds. So a folder at the destination's name is whole or empty: a read cut
+/// short (a crash) leaves it empty beside a `.partial-<n>`, never holding a prefix of the members. On any fault both
+/// folders this call made are removed. Every folder and file is its owner's alone (0700 and 0600 on unix, as
+/// core-secret keeps its keystore): an owner's archive carries the values of its secrets (`records/secret_custody.jsonl`).
 fn copy_into_new_folder<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     members: &[VerifiedMember],
@@ -568,8 +682,15 @@ fn copy_into_new_folder<R: Read + Seek>(
         std::io::ErrorKind::AlreadyExists => ImportRefusal::DestinationExists(destination.to_path_buf()),
         _ => ImportRefusal::WriteFailed(error.to_string()),
     })?;
+    let partial = match partial_folder(destination) {
+        Ok(partial) => partial,
+        Err(error) => {
+            let _ = std::fs::remove_dir(destination);
+            return Err(ImportRefusal::WriteFailed(error.to_string()));
+        }
+    };
     let written = members.iter().enumerate().try_for_each(|(index, member)| {
-        let path = destination.join(&member.name);
+        let path = partial.join(&member.name);
         let write_failed = |error: std::io::Error| ImportRefusal::WriteFailed(format!("{}: {error}", member.name));
         if let Some(folder) = path.parent().filter(|folder| !folder.exists()) {
             private_folder(folder, true).map_err(write_failed)?;
@@ -584,11 +705,31 @@ fn copy_into_new_folder<R: Read + Seek>(
         }
         file.flush().map_err(write_failed)
     });
-    if let Err(refusal) = written {
-        let _ = std::fs::remove_dir_all(destination);
+    let renamed = written.and_then(|()| {
+        std::fs::rename(&partial, destination).map_err(|error| ImportRefusal::WriteFailed(error.to_string()))
+    });
+    if let Err(refusal) = renamed {
+        let _ = std::fs::remove_dir_all(&partial);
+        let _ = std::fs::remove_dir(destination);
         return Err(refusal);
     }
     Ok(())
+}
+
+/// Makes the new sibling folder `<destination>.partial-<n>` at the first `n` whose name is free, as the
+/// destination is made.
+fn partial_folder(destination: &Path) -> std::io::Result<PathBuf> {
+    let name = destination.file_name().ok_or_else(|| std::io::Error::other("the destination names no folder"))?;
+    let mut n = 0_u32;
+    loop {
+        let mut partial = name.to_os_string();
+        partial.push(format!(".partial-{n}"));
+        let partial = destination.with_file_name(partial);
+        match private_folder(&partial, false) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && n < u32::MAX => n += 1,
+            made => return made.map(|()| partial),
+        }
+    }
 }
 
 /// Makes a folder only its owner can enter; `recursive` makes the folders above it too, the same way.

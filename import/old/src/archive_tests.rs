@@ -135,18 +135,21 @@ fn a_pinned_archive_comes_into_a_new_folder_as_its_old_bytes() {
     let fixture = Fixture::standard();
     let at = place(&zip_of(&fixture.members()));
     let read = read_archive_into_new_folder(&at.source, &at.destination).unwrap();
-    assert_eq!(read.folder, at.destination);
-    assert_eq!(read.manifest_version, 6);
-    assert_eq!(read.source_vault.as_deref(), Some(VAULT));
+    assert_eq!(read.folder(), at.destination);
+    assert_eq!(read.manifest_version(), 6);
+    assert_eq!(read.source_vault(), Some(VAULT));
     // No format is upgraded on the way: each member lies in the folder as the bytes it was in the archive.
     let expected: BTreeMap<String, Vec<u8>> = fixture.members().into_iter().collect();
     assert_eq!(tree(&at.destination), expected);
-    let kinds: Vec<_> = read.members.iter().map(|m| (m.name.as_str(), m.kind, m.rows)).collect();
+    // The members were written beside it and renamed onto it: nothing else is left in the parent.
+    let parent: Vec<_> = std::fs::read_dir(at.source.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(parent.len(), 2, "{parent:?}");
+    let kinds: Vec<_> = read.members().iter().map(|m| (m.name.as_str(), m.kind, m.rows)).collect();
     assert_eq!(kinds[0], ("manifest.json", MemberKind::Manifest, None));
     assert_eq!(kinds[1], ("records/entity/memory.jsonl", MemberKind::Records(RecordKind::Entity), Some(2)));
     assert_eq!(kinds[3], ("records/edge.jsonl", MemberKind::Records(RecordKind::Edge), Some(0)));
     assert_eq!(kinds[5].1, MemberKind::File);
-    for member in &read.members {
+    for member in read.members() {
         assert_eq!(member.blake3, *blake3::hash(&expected[&member.name]).as_bytes(), "{}", member.name);
         assert_eq!(member.bytes, expected[&member.name].len() as u64);
     }
@@ -273,8 +276,11 @@ fn an_oversized_archive_is_refused_before_anything_is_written() {
     let archive = zip_of(&fixture.members());
     let manifest_len = fixture.members()[0].1.len() as u64;
     let longest_row = fixture.records.iter().flat_map(|r| r.2.split(|b| *b == b'\n')).map(<[u8]>::len).max().unwrap() as u64;
-    let cases: [(&str, fn(&mut Ceilings, u64), u64); 7] = [
+    let total: u64 = fixture.members().iter().map(|(_, body)| body.len() as u64).sum();
+    let cases: [(&str, fn(&mut Ceilings, u64), u64); 9] = [
         ("archive", |c, v| c.archive_bytes = v, archive.len() as u64 - 1),
+        ("directory", |c, v| c.directory_bytes = v, le(&archive, archive.len() - 22 + 12, 4) - 1),
+        ("total", |c, v| c.total_bytes = v, total - 1),
         ("members", |c, v| c.members = v, fixture.members().len() as u64 - 1),
         ("name", |c, v| c.name_bytes = v, "files/".len() as u64 + 64 - 1),
         ("manifest", |c, v| c.manifest_bytes = v, manifest_len - 1),
@@ -304,7 +310,7 @@ fn the_same_archive_read_twice_gives_the_same_bytes() {
     let a = read_archive_into_new_folder(&first.source, &first.destination).unwrap();
     let b = read_archive_into_new_folder(&second.source, &second.destination).unwrap();
     assert_eq!(tree(&first.destination), tree(&second.destination));
-    assert_eq!((a.manifest_version, a.source_vault, a.members), (b.manifest_version, b.source_vault, b.members));
+    assert_eq!((a.manifest_version(), a.source_vault(), a.members()), (b.manifest_version(), b.source_vault(), b.members()));
 }
 
 #[test]
@@ -428,30 +434,165 @@ fn an_intent_inside_an_old_archive_stays_bytes_and_nothing_here_can_act_on_it() 
 }
 
 #[test]
-fn the_identity_check_holds_the_manifests_vault_against_the_genesis() {
+fn the_identity_check_is_never_ok_until_the_genesis_is_found_in_the_kept_rows() {
     use crate::{OldVaultId, check_identity, old_log_entry_hash};
-    let at = place(&zip_of(&Fixture::standard().members()));
-    let read = read_archive_into_new_folder(&at.source, &at.destination).unwrap();
     let genesis = crate::signed_log_tests::genesis_bytes();
     let vault = OldVaultId(old_log_entry_hash(&genesis));
-    let named = crate::VerifiedArchive { source_vault: Some(vault.to_hex()), ..read.clone() };
-    assert_eq!(check_identity(&named, &vault, &genesis), Ok(vault));
-    // The manifest names another vault than the one expected.
-    assert!(matches!(check_identity(&read, &vault, &genesis), Err(ImportRefusal::IdentityDisagrees { .. })));
-    // The manifest and the expectation agree, the genesis is another vault's.
+    let check = |named: serde_json::Value, expected: &OldVaultId| {
+        let fixture = Fixture::standard();
+        let mut manifest = fixture.manifest();
+        manifest["source_vault"]["vault_id"] = named;
+        let mut members = fixture.members();
+        members[0].1 = serde_json::to_vec_pretty(&manifest).unwrap();
+        let at = place(&zip_of(&members));
+        check_identity(&read_archive_into_new_folder(&at.source, &at.destination).unwrap(), expected)
+    };
+    // The manifest names the vault expected, and a genesis of that vault exists: still no answer of Ok, because the
+    // genesis is not yet read from the rows the archive kept (an unsigned manifest proves nothing).
+    let refused = check(json!(vault.to_hex()), &vault);
+    assert!(matches!(&refused, Err(ImportRefusal::NotCheckedYet(what)) if what.contains("identity")), "{refused:?}");
+    // What the manifest alone can refuse, it refuses: another vault, none, a form that is no vault id.
     let other = OldVaultId([0x11; 32]);
-    let claims_other = crate::VerifiedArchive { source_vault: Some(other.to_hex()), ..read.clone() };
-    assert!(matches!(check_identity(&claims_other, &other, &genesis), Err(ImportRefusal::IdentityDisagrees { .. })));
+    assert!(matches!(check(json!(other.to_hex()), &vault), Err(ImportRefusal::IdentityDisagrees { .. })));
+    assert!(matches!(check(json!(null), &vault), Err(ImportRefusal::IdentityUnreadable(_))));
+    assert!(matches!(check(json!(vault.to_hex().to_uppercase()), &vault), Err(ImportRefusal::IdentityUnreadable(_))));
+}
+
+#[test]
+fn a_genesis_names_a_vault_only_when_it_is_one_and_hashes_to_its_id() {
+    use crate::identity::genesis_is;
+    use crate::{OldVaultId, old_log_entry_hash};
+    let genesis = crate::signed_log_tests::genesis_bytes();
+    let vault = OldVaultId(old_log_entry_hash(&genesis));
+    assert_eq!(genesis_is(&genesis, &vault), Ok(()));
+    assert!(matches!(genesis_is(&genesis, &OldVaultId([0x11; 32])), Err(ImportRefusal::IdentityDisagrees { .. })));
     // An entry of another kind is no genesis, though it reads.
     let revoke = crate::signed_log_tests::slip_revoke_bytes();
-    assert!(matches!(check_identity(&named, &vault, &revoke), Err(ImportRefusal::IdentityUnreadable(_))));
+    assert!(matches!(genesis_is(&revoke, &vault), Err(ImportRefusal::IdentityUnreadable(_))));
     // A genesis whose bytes changed is no genesis.
     let mut broken = genesis.clone();
     let last = broken.len() - 1;
     broken[last] ^= 1;
-    assert!(check_identity(&named, &vault, &broken).is_err());
-    let unnamed = crate::VerifiedArchive { source_vault: None, ..read.clone() };
-    assert!(matches!(check_identity(&unnamed, &vault, &genesis), Err(ImportRefusal::IdentityUnreadable(_))));
-    let upper = crate::VerifiedArchive { source_vault: Some(vault.to_hex().to_uppercase()), ..read };
-    assert!(matches!(check_identity(&upper, &vault, &genesis), Err(ImportRefusal::IdentityUnreadable(_))));
+    assert!(genesis_is(&broken, &vault).is_err());
+}
+
+/// The `width` bytes at `at` of `bytes`, little-endian.
+fn le(bytes: &[u8], at: usize, width: usize) -> u64 {
+    bytes[at..at + width].iter().rev().fold(0, |value, byte| (value << 8) | u64::from(*byte))
+}
+
+/// `archive` as [`zip_of`] writes it (no ZIP64 records) given the end the old writer gives an archive past 65,535
+/// members or 4 GiB (zip 0.6.6, `ZipWriter::finalize`): a ZIP64 end record and its locator right before the end
+/// record, whose counts and offsets then say "see the ZIP64 record".
+fn as_zip64(archive: &[u8]) -> Vec<u8> {
+    let end = archive.len() - 22;
+    let (entries, bytes, start) = (le(archive, end + 10, 2), le(archive, end + 12, 4), le(archive, end + 16, 4));
+    let mut out = archive[..end].to_vec();
+    let record_at = out.len() as u64;
+    out.extend(0x0606_4b50_u32.to_le_bytes());
+    out.extend(44_u64.to_le_bytes());
+    out.extend([46, 0, 46, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    for value in [entries, entries, bytes, start] {
+        out.extend(value.to_le_bytes());
+    }
+    out.extend(0x0706_4b50_u32.to_le_bytes());
+    out.extend(0_u32.to_le_bytes());
+    out.extend(record_at.to_le_bytes());
+    out.extend(1_u32.to_le_bytes());
+    out.extend(0x0605_4b50_u32.to_le_bytes());
+    out.extend([0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0]);
+    out
+}
+
+#[test]
+fn an_archive_with_the_old_writers_zip64_end_is_read_as_the_same_archive() {
+    let fixture = Fixture::standard();
+    let plain = place(&zip_of(&fixture.members()));
+    let zip64 = place(&as_zip64(&zip_of(&fixture.members())));
+    let a = read_archive_into_new_folder(&plain.source, &plain.destination).unwrap();
+    let b = read_archive_into_new_folder(&zip64.source, &zip64.destination).unwrap();
+    assert_eq!(a.members(), b.members());
+    assert_eq!(tree(&plain.destination), tree(&zip64.destination));
+}
+
+#[test]
+fn a_zip64_locator_that_names_another_place_is_refused_at_once() {
+    // A locator naming offset 0 at the end of 8 MiB: the ZIP reader would walk from 0 to the end one byte at a
+    // time, re-reading its buffer at each step. It is refused from the last 98 bytes, before the reader is called.
+    let mut crafted = vec![0_u8; 8 << 20];
+    crafted.extend(0x0706_4b50_u32.to_le_bytes());
+    crafted.extend(0_u32.to_le_bytes());
+    crafted.extend(0_u64.to_le_bytes());
+    crafted.extend(1_u32.to_le_bytes());
+    crafted.extend(0x0605_4b50_u32.to_le_bytes());
+    crafted.extend([0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0]);
+    let at = place(&crafted);
+    let started = std::time::Instant::now();
+    let refused = read_archive_into_new_folder(&at.source, &at.destination).unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
+    assert!(matches!(refused, ImportRefusal::NotAWholeZip(_)), "{refused:?}");
+    assert!(!at.destination.exists());
+
+    // A ZIP64 end record in its place that declares more entries, or a larger directory, than the ceilings allow,
+    // or more entries than its directory's bytes can hold: refused before the ZIP reader parses one entry.
+    let archive = as_zip64(&zip_of(&Fixture::standard().members()));
+    let record = archive.len() - 98;
+    let declare = |at: usize, value: u64| {
+        let mut patched = archive.clone();
+        patched[record + at..record + at + 8].copy_from_slice(&value.to_le_bytes());
+        patched
+    };
+    let mut entries = declare(24, 1 << 40);
+    entries[record + 32..record + 40].copy_from_slice(&(1_u64 << 40).to_le_bytes());
+    let refused = refused_with_nothing_written(&entries);
+    assert!(matches!(refused, ImportRefusal::OverCeiling { what: "the archive's members", .. }), "{refused:?}");
+    let refused = refused_with_nothing_written(&declare(40, CEILINGS.directory_bytes + 1));
+    assert!(matches!(refused, ImportRefusal::OverCeiling { what: "the archive's directory bytes", .. }), "{refused:?}");
+    let mut crowded = declare(24, 1000);
+    crowded[record + 32..record + 40].copy_from_slice(&1000_u64.to_le_bytes());
+    assert!(matches!(refused_with_nothing_written(&crowded), ImportRefusal::NotAWholeZip(_)));
+}
+
+#[test]
+fn a_deflate_bomb_whose_manifest_tells_the_truth_is_refused_before_a_byte_is_written() {
+    // 8 MiB of one byte deflates about a thousandfold; its manifest lists its true length and BLAKE3.
+    let mut fixture = Fixture::standard();
+    fixture.files.push(vec![0_u8; 8 << 20]);
+    let refused = refused_with_nothing_written(&zip_of(&fixture.members()));
+    assert!(
+        matches!(refused, ImportRefusal::OverCeiling { what: "a member's bytes against its stored bytes", .. }),
+        "{refused:?}"
+    );
+    // A small file of one byte is no danger, whatever its ratio: it is read.
+    let mut fixture = Fixture::standard();
+    fixture.files.push(vec![0_u8; 64 << 10]);
+    let at = place(&zip_of(&fixture.members()));
+    read_archive_into_new_folder(&at.source, &at.destination).unwrap();
+}
+
+#[test]
+fn the_manifests_lengths_together_are_held_under_the_total_before_a_member_is_read() {
+    // The directory's lengths fit the total exactly; the manifest declares one attached file 1,000 bytes longer.
+    // Refused as over the total, before any member's bytes are read (not later, as a member that disagrees).
+    let fixture = Fixture::standard();
+    let mut manifest = fixture.manifest();
+    manifest["files"][0]["bytes"] = json!(fixture.files[0].len() + 1000);
+    let mut members = fixture.members();
+    members[0].1 = serde_json::to_vec_pretty(&manifest).unwrap();
+    let total: u64 = members.iter().map(|(_, body)| body.len() as u64).sum();
+    let at = place(&zip_of(&members));
+    let refused = read_with_ceilings(&at.source, &at.destination, &Ceilings { total_bytes: total, ..CEILINGS }).unwrap_err();
+    assert!(matches!(refused, ImportRefusal::OverCeiling { what: "the manifest's bytes together", .. }), "{refused:?}");
+    assert!(!at.destination.exists());
+}
+
+#[test]
+fn an_encrypted_member_is_refused_by_its_name() {
+    let members = Fixture::standard().members();
+    let mut archive = zip_of(&members);
+    // The general-purpose flag of the last member's directory entry, bit 0: encrypted.
+    let entry = archive.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+    archive[entry + 8] |= 1;
+    let refused = refused_with_nothing_written(&archive);
+    assert_eq!(refused, ImportRefusal::MethodRefused(members.last().unwrap().0.clone()));
 }

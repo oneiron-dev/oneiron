@@ -58,15 +58,7 @@ impl OldEntityId {
 
     /// 32 hex digits of either case (`EntityId::from_hex`).
     pub(crate) fn from_hex_any_case(text: &str) -> Option<Self> {
-        if text.len() != 32 {
-            return None;
-        }
-        let mut bytes = [0_u8; 16];
-        for (at, pair) in text.as_bytes().chunks_exact(2).enumerate() {
-            let digit = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
-            bytes[at] = (digit(pair[0])? << 4) | digit(pair[1])?;
-        }
-        Self::from_bytes(bytes)
+        Self::from_bytes(crate::parse_hex(text, true)?)
     }
 }
 
