@@ -14,7 +14,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
-use core_pack_api::{ActContext, Answer, CoreCalls};
+use core_pack_api::{ActContext, Answer, CoreCalls, HeldAct};
 
 /// The speaker of an imported history whose turns are the agent's own.
 const AGENT_SPEAKER: &str = "assistant";
@@ -34,32 +34,57 @@ impl HealthBody {
         let documents: BTreeSet<Id> = args.documents.iter().copied().collect();
         // The agent of a history is proved by a row, never by the caller's word (the second reading of w1): a history
         // counts as the agent's only when the agent itself imported it, as the Gate stamped its document.
-        if let Some(document) = documents.iter().find(|&&d| view.get(&RowKey::by_id(TABLE_ENTITY, d)).map(|row| row.stamp.who) != Some(agent)) {
+        let proved = |d: &Id| view.get(&RowKey::by_id(TABLE_ENTITY, *d)).map(|row| row.stamp.who) == Some(agent);
+        if let Some(document) = documents.iter().find(|d| !proved(d)) {
             return Err(Refusal::new(words::HISTORY_NOT_PROVED, format!("the history {document:?} was not imported by the agent named: its turns are not proved the agent's")));
         }
-        let mut read = Vec::new();
-        for &document in &documents {
-            match nested_read::<_, import::ReadAnswer>(core, &others::IMPORT_READ, &import::Read::Turns { document })? {
-                Ok(import::ReadAnswer::Turns(seen)) => read.push(seen),
-                Ok(_) => return Err(Refusal::new(words::NESTED_CALL_REFUSED, "import.read did not answer turns")),
-                Err(held) => return Ok(Answer::waiting_on(held)),
-            }
-        }
-        let (mut turns, mut out) = (Vec::new(), Styled::default());
+        let read = match read_turns(core, &documents)? {
+            Ok(read) => read,
+            Err(held) => return Ok(Answer::waiting_on(held)),
+        };
+        let mut out = Styled::default();
         let window_s = self.int(cx, &keys::REVIEW_WINDOW).max(1);
-        // Each row is written from the documents whose turns it counts: their erase takes it (and its card).
-        let mut written_from: BTreeMap<(i64, &str), BTreeSet<Id>> = BTreeMap::new();
-        for (seen, turn) in read.iter().flat_map(|seen| seen.turns.iter().map(move |t| (seen, t))).filter(|(_, t)| t.speaker == AGENT_SPEAKER) {
+        let window_of = |at_ms: i64| at_ms.div_euclid(1000).div_euclid(window_s) * window_s;
+        // The rows this call's histories reach: (window start, model).
+        let mut reached: BTreeSet<(i64, &str)> = BTreeSet::new();
+        for turn in read.iter().flat_map(|seen| &seen.turns).filter(|t| t.speaker == AGENT_SPEAKER) {
             match (&turn.model, turn.at_ms) {
                 (Some(model), Some(at_ms)) if model.len() <= MODEL_AT_MOST => {
-                    let at_s = at_ms.div_euclid(1000);
-                    written_from.entry((at_s.div_euclid(window_s) * window_s, model)).or_default().insert(seen.document);
-                    turns.push(StyledTurn { agent, model, at_s, text: &turn.text });
+                    out.turns += 1;
+                    reached.insert((window_of(at_ms), model));
                 }
                 _ => out.unstated += 1,
             }
         }
-        out.turns = turns.len() as u32;
+        // A row written again counts the histories of EVERY call that made it (the second reading of w3): the stored
+        // row's own histories are read again beside this call's, so each is counted whole and once. A row naming a
+        // history this act is not shown, or one no longer proved the agent's, cannot be counted whole: it is left.
+        let (mut left, mut again) = (BTreeSet::new(), BTreeSet::new());
+        for &(start_s, model) in &reached {
+            let Some(stored) = core.memory().sources_of(view, &style_key(agent, start_s, model)) else { continue };
+            let histories: Option<Vec<Id>> = stored.shown.iter().map(|s| Id::from_stored(&s.key).filter(|d| s.table == TABLE_ENTITY && proved(d))).collect();
+            match histories {
+                Some(histories) if stored.not_shown == 0 => again.extend(histories.into_iter().filter(|d| !documents.contains(d))),
+                _ => _ = left.insert((start_s, model)),
+            }
+        }
+        out.rows_left = left.len() as u32;
+        let read_again = match read_turns(core, &again)? {
+            Ok(read) => read,
+            Err(held) => return Ok(Answer::waiting_on(held)),
+        };
+        // Each row is written from the documents whose turns it counts: their erase takes it (and its card).
+        let (mut turns, mut written_from) = (Vec::new(), BTreeMap::<(i64, &str), BTreeSet<Id>>::new());
+        for seen in read.iter().chain(&read_again) {
+            for turn in seen.turns.iter().filter(|t| t.speaker == AGENT_SPEAKER) {
+                let (Some(model), Some(at_ms)) = (&turn.model, turn.at_ms) else { continue };
+                let at = (window_of(at_ms), model.as_str());
+                if reached.contains(&at) && !left.contains(&at) {
+                    written_from.entry(at).or_default().insert(seen.document);
+                    turns.push(StyledTurn { agent, model, at_s: at_ms.div_euclid(1000), text: &turn.text });
+                }
+            }
+        }
         let new = style::windows(&turns, window_s, &self.hedges(cx));
         // The agent's rows at the call's place: those stored, with each new one in place of a stored one of its key.
         let mut rows: Vec<Window> = view
@@ -95,6 +120,7 @@ impl HealthBody {
         // The card's sources are every history its numbers came from: those it named before (a put again replaces
         // them), and each compared row's, stored rows included, so that the erase of any of them reaches the card.
         let mut sources: Vec<RowKey> = core.memory().sources_of(view, &key).map(|s| s.shown).unwrap_or_default();
+        let mut card_unwritable = false;
         for found in style::drifts(&rows, drift) {
             let (from, to) = (style_key(agent, found.before.1, &found.before.0), style_key(agent, found.after.1, &found.after.0));
             let finding = Finding {
@@ -115,18 +141,30 @@ impl HealthBody {
                 match core.memory().sources_of(view, &style_key(agent, start_s, model)) {
                     Some(stored) if stored.not_shown == 0 => sources.extend(stored.shown),
                     None if read.is_some() => {}
+                    // A standing card never refuses the whole act (the second reading of w3): it is left as it stood.
+                    _ if before.is_some() => card_unwritable = true,
                     _ => return Err(Refusal::new(words::SOURCES_NOT_SHOWN, format!("a style row of {model} names a history this act is not shown: the card would not name every history its numbers came from"))),
                 }
             }
             out.drifts += 1;
         }
         if let Some(card) = card.filter(|c| before.as_ref().is_none_or(|b| CardRow { updated_at: b.updated_at, ..c.clone() } != *b)) {
-            let draft = Draft::in_form(key, kinds::CARD, cx.place, &card).map_err(|_| unencodable())?;
-            sources.sort();
-            sources.dedup();
-            batch = batch.and(core.memory().put_table_row(view, kind(kinds::CARD), &writer, draft, &sources)?);
-            let done = Answer { output: encode(&out), batch, ..Answer::default() };
-            return Ok(done.ending_in(receipts::CARD_OPENED));
+            if !card_unwritable {
+                let draft = Draft::in_form(key, kinds::CARD, cx.place, &card).map_err(|_| unencodable())?;
+                sources.sort();
+                sources.dedup();
+                // A card that stands and cannot be written again (a history it names is not shown to this act) is left
+                // as it stood; the call's rows are written all the same. A new card that cannot be written refuses.
+                match core.memory().put_table_row(view, kind(kinds::CARD), &writer, draft, &sources) {
+                    Ok(written) => {
+                        let done = Answer { output: encode(&out), batch: batch.and(written), ..Answer::default() };
+                        return Ok(done.ending_in(receipts::CARD_OPENED));
+                    }
+                    Err(refusal) if before.is_none() => return Err(refusal),
+                    Err(_) => {}
+                }
+            }
+            out.card_left = true;
         }
         let done = Answer { output: encode(&out), batch, ..Answer::default() };
         Ok(if out.rows > 0 { done.ending_in(receipts::STYLED) } else { done })
@@ -140,6 +178,19 @@ impl HealthBody {
         };
         cx.settings.get(&keys::STYLE_HEDGES).and_then(texts).unwrap_or_else(|| texts(&crate::declaration::hedges()).unwrap_or_default())
     }
+}
+
+/// The turns of each history, read through `import.read`; a read held for an answer is handed back as held.
+fn read_turns(core: &dyn CoreCalls, documents: &BTreeSet<Id>) -> Result<Result<Vec<import::TurnsSeen>, HeldAct>, Refusal> {
+    let mut read = Vec::new();
+    for &document in documents {
+        match nested_read::<_, import::ReadAnswer>(core, &others::IMPORT_READ, &import::Read::Turns { document })? {
+            Ok(import::ReadAnswer::Turns(seen)) => read.push(seen),
+            Ok(_) => return Err(Refusal::new(words::NESTED_CALL_REFUSED, "import.read did not answer turns")),
+            Err(held) => return Ok(Err(held)),
+        }
+    }
+    Ok(Ok(read))
 }
 
 /// `<agent>/style/`: the start of an agent's style rows.

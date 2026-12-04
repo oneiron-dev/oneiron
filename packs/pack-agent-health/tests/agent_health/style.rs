@@ -177,6 +177,108 @@ fn a_drift_between_two_stored_rows_opens_a_card_naming_their_history_whose_erase
     assert!(left.is_empty(), "the history's erase took the rows and the card written from them: {left:?}");
 }
 
+/// A vault with `source-import` and this pack, and the agent Scribe let in at home.
+fn vault_with_scribe() -> (Vault, LetIn) {
+    let mut vault = Vault::open(Build::default().with_pack(pack_source_import::declaration(), pack_source_import::body()).with_pack(declaration(), body()));
+    vault.install(&pack_source_import::declaration());
+    vault.install(&declaration());
+    let scribe = vault.let_in_agent("Scribe", Some(home()));
+    (vault, scribe)
+}
+
+/// The stored rows of `kind`, each with its key.
+fn stored_of_kind(vault: &mut Vault, kind: &Name) -> Vec<(RowKey, core_pack_api::rows::store::Row)> {
+    let rows = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == *kind).collect();
+    vault.reopen();
+    rows
+}
+
+/// The stored style rows, each read in its form.
+fn style_rows(vault: &mut Vault) -> Vec<StyleRow> {
+    stored_of_kind(vault, &kinds::STYLE).into_iter().filter_map(|(_, row)| row.read_in_form::<StyleRow>().ok()).collect()
+}
+
+/// The second reading of w3: a drift card written AGAIN keeps naming every history its numbers came from. Call 1
+/// reads the agent's first history and opens the card; call 2 reads none and writes the card again (the dial
+/// changed); call 3 reads only a second history, whose model drifts again. The card then still names the FIRST
+/// history, whose erase takes it. (Before the core's HEALTH-PUT-AGAIN, call 2 was refused `memory.not_shown`.)
+#[test]
+fn a_drift_card_written_again_keeps_naming_its_history_so_the_erase_of_that_history_takes_it() {
+    let (mut vault, scribe) = vault_with_scribe();
+    let first = imported_history(&mut vault, Some(&scribe), "s-1", session_log(40, |i| if i < 20 { (reply(1_200, true), "stand-in-model-a") } else { (reply(300, false), "stand-in-model-b") }));
+    let second = imported_history(&mut vault, Some(&scribe), "s-2", session_log_at(12, "s-2", 20, |_| (reply(900, true), "stand-in-model-c")));
+    let agent: Id = scribe.person.into();
+    let opened: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![first] }, home());
+    assert_eq!((opened.rows, opened.drifts), (2, 1));
+    done(vault.set(None, keys::STYLE_DRIFT, Value::Int(100)), &keys::STYLE_DRIFT);
+    let again: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![] }, home());
+    assert_eq!((again.rows, again.drifts, again.card_left), (0, 1, false), "the card written again");
+    let later: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![second] }, home());
+    assert_eq!((later.rows, later.drifts, later.card_left), (1, 2, false), "model c's row; the drifts a to b and b to c");
+
+    vault.reopen();
+    let off = core_pack::verbs::SWITCH_OFF;
+    done(vault.owner_answer(off.clone(), &pack_agent_health::PACK, vault_place()), &off);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, first), home());
+    let left = stored_of_kind(&mut vault, &kinds::CARD);
+    assert!(left.is_empty(), "the first history's erase took the card written again from it: {left:?}");
+}
+
+/// The second reading of w3: a style row written again counts the histories of EVERY call that made it. Call 1 counts
+/// ten long bold replies of model A; call 2 counts ten short plain replies of the same model in the same window. The
+/// row then counts all twenty (before: call 2's ten alone replaced it, or the put was refused), and the erase of
+/// EITHER history takes it.
+#[test]
+fn a_style_row_written_again_counts_the_histories_of_every_call_that_made_it_and_either_erase_takes_it() {
+    let (mut vault, scribe) = vault_with_scribe();
+    let first = imported_history(&mut vault, Some(&scribe), "s-1", session_log(10, |_| (reply(1_200, true), "stand-in-model-a")));
+    let second = imported_history(&mut vault, Some(&scribe), "s-2", session_log_at(11, "s-2", 10, |_| (reply(300, false), "stand-in-model-a")));
+    let agent: Id = scribe.person.into();
+    let one: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![first] }, home());
+    assert_eq!((one.turns, one.rows), (10, 1));
+    let two: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![second] }, home());
+    assert_eq!((two.turns, two.rows, two.rows_left), (10, 1, 0), "this call's ten turns; the one row written again");
+    let rows = style_rows(&mut vault);
+    assert_eq!(rows.len(), 1, "one row of (model A, the day): {rows:?}");
+    let n = rows[0].numbers;
+    assert_eq!((n.turns, n.bold_per_mille, n.lists_per_mille, n.median_chars), (20, 500, 500, 750), "both calls' histories counted: {n:?}");
+    let same: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![first, second] }, home());
+    assert_eq!(same.rows, 0, "both histories again: the row already counts them, nothing is written");
+
+    vault.reopen();
+    let off = core_pack::verbs::SWITCH_OFF;
+    done(vault.owner_answer(off.clone(), &pack_agent_health::PACK, vault_place()), &off);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, first), home());
+    let left = stored_of_kind(&mut vault, &kinds::STYLE);
+    assert!(left.is_empty(), "the FIRST history's erase took the row the second call wrote again: {left:?}");
+}
+
+/// The second reading of w3: a standing card never refuses the whole act. The card names the first history, which
+/// the Owner then archives (an archived row is shown to no act). A call over a second history finds a new drift, so
+/// the card would change; it cannot be written again without dropping the archived history, so it is LEFT as it
+/// stood, the answer says so, and the call's new row is written all the same (before: the whole act was refused).
+#[test]
+fn a_standing_card_that_cannot_be_written_again_is_left_as_it_stood_and_the_calls_rows_are_written() {
+    let (mut vault, scribe) = vault_with_scribe();
+    let first = imported_history(&mut vault, Some(&scribe), "s-1", session_log(40, |i| if i < 20 { (reply(1_200, true), "stand-in-model-a") } else { (reply(300, false), "stand-in-model-b") }));
+    let second = imported_history(&mut vault, Some(&scribe), "s-2", session_log_at(12, "s-2", 20, |_| (reply(900, true), "stand-in-model-c")));
+    let agent: Id = scribe.person.into();
+    let opened: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![first] }, home());
+    assert_eq!((opened.rows, opened.drifts), (2, 1));
+    let card_before = stored_of_kind(&mut vault, &kinds::CARD);
+    assert_eq!(card_before.len(), 1);
+    let archive = core_pack_api::decls::grant::powers::ARCHIVE;
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&RowKey::by_id(TABLE_ENTITY, first)).expect("a key encodes"), ..Default::default() };
+    let archived = vault.owner_frame(archive.clone(), frame, home());
+    vault.done_or_confirmed(archived, &archive);
+
+    let later: Styled = vault.owner(verbs::STYLE, &StyleArgs { agent: Some(agent), documents: vec![second] }, home());
+    assert_eq!((later.rows, later.card_left), (1, true), "model c's row written; the card left as it stood");
+    assert_eq!(stored_of_kind(&mut vault, &kinds::CARD), card_before, "the card stands exactly as it was");
+    let models: BTreeSet<String> = style_rows(&mut vault).into_iter().map(|r| r.model).collect();
+    assert!(models.contains("stand-in-model-c"), "the call's row is stored: {models:?}");
+}
+
 /// This pack's copy of `import.read`'s forms reads, byte for byte, what the pack `source-import` writes: the ask for
 /// a document's turns and its answer (the guide's mistake 15).
 #[test]
