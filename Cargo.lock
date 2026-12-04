@@ -3912,8 +3912,13 @@ dependencies = [
 name = "pack-room-participation"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-pack",
  "core-pack-api",
+ "core-vault",
  "postcard",
+ "proofs-host",
+ "proofs-test-client",
  "proptest",
  "serde",
 ]

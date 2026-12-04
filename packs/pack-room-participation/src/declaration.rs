@@ -5,7 +5,7 @@ use crate::{EFFECT_ROWS, HOOK_GUARD_SPEECH, PACK, keys, kinds, leans_on, receipt
 use core_pack_api::decls::checkin::classes::{MEMBER_ADD, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{ActorClass, BodyForm, Callers, Declaration, EffectDecl, FileDecl, HookAt, HookDecl, OutcomeKind, PlaceFrom, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before};
@@ -93,8 +93,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::WHO, form::WHO_ARGS, form::WHO),
         // The entry that hears `talk.turn`: only the core calls it; it asks `dispatch.wake` for each agent a turn wakes.
         core_only(VerbDecl::write(verbs::HEARD, form::HEARD, form::WAKES, STANDING_GRANT_WORK, Undo::Unstated, &fx)),
-        // The firing of a card's age: only the core calls it; a reopen takes the "aged out" back.
-        core_only(VerbDecl::write(verbs::OFFER_AGE, form::ARMED, form::CARD_MOVED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::OFFER_REOPEN }, &fx)),
+        // The firing of a card's age, as the pack's own act at the card's place; a reopen takes the "aged out" back.
+        // A holder of its power (no role preset gives it: the Owner) may call it by hand for one card, cut to the
+        // call's place.
+        VerbDecl::write(verbs::OFFER_AGE, form::ARMED, form::CARD_MOVED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::OFFER_REOPEN }, &fx),
     ]
 }
 
@@ -109,8 +111,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::BAR, name("medium"), name("high"), CompareRule::NotComparable).at(&wide),
         // CHOICE[S3-Q1]: answer B, `host_then_companion`, is the default.
         KeyDecl::new(keys::UNNAMED_WAKE, name("host_then_companion"), name("nobody"), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
-        // The host's pin: an agent's id as hex; absent (the default): the walk finds the host.
-        KeyDecl::new(keys::HOST, Value::Absent, Value::Absent, CompareRule::NotComparable).absent(AbsentEnd::Loosest, ValueType::Text).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        // The host's pin: an agent's id as hex; empty (the default): the walk finds the host. (An absent value
+        // needs an order to stand in, and two pins have none.)
+        KeyDecl::new(keys::HOST, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
         KeyDecl::new(keys::OFFER_IDLE_AFTER, Value::Int(OFFER_IDLE_AFTER_S), Value::Int(0), CompareRule::SmallerIsStricter),
         // Off spends nothing: 0 is the default and the strictest.
         KeyDecl::new(keys::NUDGE_AFTER, Value::Int(0), Value::Int(0), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),

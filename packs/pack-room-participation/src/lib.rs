@@ -64,7 +64,7 @@ pub mod verbs {
     pub const WHO: Name = Name::new("room.who");
     /// The entry that hears `talk.turn`; only the core calls it.
     pub const HEARD: Name = Name::new("room.heard");
-    /// The job armed for one card: it writes "aged out". Only the core's firing runs it.
+    /// The job armed for one card: it writes "aged out".
     pub const OFFER_AGE: Name = Name::new("room.offer.age");
 }
 
@@ -80,7 +80,7 @@ pub mod keys {
     pub const BAR: Name = Name::new("room.bar");
     /// `host_then_companion` (default), `nobody`, `always_someone`.
     pub const UNNAMED_WAKE: Name = Name::new("room.unnamed_wake");
-    /// The Owner's pin of a room's host: the agent's id as 64 hex digits; absent: the host is found by the walk.
+    /// The Owner's pin of a room's host: the agent's id as hex; empty (the default): the host is found by the walk.
     pub const HOST: Name = Name::new("room.host");
     /// Seconds after which a room-wide card with no engagement ages out (default 86400).
     pub const OFFER_IDLE_AFTER: Name = Name::new("room.offer.idle_after");
