@@ -23,6 +23,7 @@ use core_secret::Keystore;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod inner_retry;
 mod mend;
 mod page_end;
 mod retry;
@@ -39,6 +40,9 @@ const MEMO: Name = Name::new("desk.memo");
 const SLIP: Name = Name::new("desk.slip");
 const FILE: Name = Name::new("desk.file");
 const POKE: Name = Name::new("desk.poke");
+/// The verb the entry calls inside its act when it is told of the note "toll". Called from inside the pack's own
+/// work it is no such work itself, so it is held for the Owner's ask; the pack's own Grant gives its power.
+const PAY: Name = Name::new("ear.pay");
 
 fn at(ms: u64) -> Times {
     Times { recording: Moment(ms), authority: Moment(ms) }
@@ -60,9 +64,9 @@ pub(crate) fn ear() -> Declaration {
     d.hears = vec![NOTE, MEMO, SLIP, core_memory::shapes::KIND_RECORD];
     // The entry that hears: the one job declared as hearing, and the verb of its name, which only the core calls.
     let entry = VerbDecl::write(HEARD, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[Name::new("ear.keep")]);
-    d.verbs = vec![work(WRITE, "ear.keep"), work(FORGET, "ear.keep"), VerbDecl { callers: Callers::CoreOnly, ..entry }];
+    d.verbs = vec![work(WRITE, "ear.keep"), work(FORGET, "ear.keep"), work(PAY, "ear.keep"), VerbDecl { callers: Callers::CoreOnly, ..entry }];
     d.jobs = vec![JobDecl::hearing(HEARD).in_stretches_of(4).under_power(core_decls::grant::powers::WORK)];
-    d.grant_asked.powers.extend([core_decls::grant::powers::WORK, core_decls::grant::powers::READ]);
+    d.grant_asked.powers.extend([core_decls::grant::powers::WORK, core_decls::grant::powers::READ, PAY]);
     d
 }
 
@@ -115,9 +119,20 @@ impl CompiledBody for EarBody {
     fn pin(&self) -> Pin {
         ear().pin()
     }
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         if name == &HEARD {
             let heard = HeardChanges::read(input)?;
+            // Told of the note "toll", the entry pays for the notes it was told by an inner act, which is held for
+            // the Owner's ask, and is refused while the ask is open: the held inner act stays, its outer act does not.
+            if heard.changes.iter().any(|c| c.key.key == b"toll") {
+                let told: Vec<String> = heard.changes.iter().map(|c| String::from_utf8_lossy(&c.key.key).to_string()).collect();
+                let pay = ActInput { args: postcard::to_allocvec(&told.join(",")).expect("plain data"), ..ActInput::default() }.encode();
+                match core.call_verb(&PAY, &pay) {
+                    InnerCall::Refused(refusal) => return Err(refusal),
+                    InnerCall::Held(_) => return Err(Refusal::new(Name::new("ear.not_now"), "the toll waits for its ask")),
+                    _ => {}
+                }
+            }
             // The entry refuses a stretch that tells of the note "stone" until a note "moss" stands.
             if heard.changes.iter().any(|c| c.key.key == b"stone") && view.get(&RowKey::new(NOTE, b"moss".to_vec())).is_none() {
                 return Err(Refusal::new(Name::new("ear.not_now"), "the stone waits for the moss"));
@@ -140,6 +155,9 @@ impl CompiledBody for EarBody {
             return Ok(Answer { batch, ..Answer::default() });
         }
         let text = text_of(input)?;
+        if name == &PAY {
+            return Ok(Answer { batch: Batch::new().put(Draft::of(RowKey::new(LOG, format!("pay/{text}").into_bytes()), LOG, cx.place, &vec![text])), ..Answer::default() });
+        }
         if let Some(stem) = text.strip_prefix("six ") {
             // Six notes in ONE commit.
             let batch = (0..6).fold(Batch::new(), |batch, n| batch.put(Draft::of(RowKey::new(NOTE, format!("{stem}{n}").into_bytes()), NOTE, cx.place, &format!("{stem}{n}"))));
