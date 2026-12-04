@@ -636,8 +636,9 @@ fn armer_still_may(gate: &Gate, item: &DueItem, job: &JobDecl, times: Times) -> 
     if core_grant::judge_with(&person, power, &reach, &f.grant, f.role_table(), &f.people, &chain, times.authority).into_result().is_err() {
         return false;
     }
+    // The scope at the place the person armed it from (the row's own place), as `schedule.arm` judged the subject.
     item.key.subject.is_none_or(|subject| {
-        core_gate_read::judge::scope_now(&read, &person, &place).is_some_and(|scope| core_gate_read::judge::subject_shown(&read.snapshot, &scope, subject))
+        core_gate_read::judge::scope_now(&read, &person, &item.place).is_some_and(|scope| core_gate_read::judge::subject_shown(&read.snapshot, &scope, subject))
     })
 }
 
