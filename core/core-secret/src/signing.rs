@@ -144,14 +144,16 @@ pub fn rule_of(use_of: SignatureUse) -> &'static SignatureRule {
 
 /// A signer's public keys of every part, as a root record or a machine's profile pins them. The classical key is
 /// the signer's one id ([`PublicKey::id`]); each post-quantum key is checked for its exact size when it is used.
+/// Every field is written, an absent pin as its own tag, so a positional encoding never moves a pin into another
+/// pin's position; a named form without a pin's field reads it as absent.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignerKeys {
     pub classical: PublicKey,
     /// SLH-DSA-SHA2-256s, 64 bytes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub hash_based: Option<Vec<u8>>,
     /// ML-DSA-87, 2,592 bytes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub lattice: Option<Vec<u8>>,
 }
 
