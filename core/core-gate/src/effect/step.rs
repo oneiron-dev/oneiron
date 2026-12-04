@@ -222,7 +222,7 @@ fn power_ended(gate: &mut Gate, key: IntentKey, refusal: Refusal, times: Times, 
     let view = gate.store.snapshot();
     let here = run_here(gate, times);
     let row = read_intent(&view, &key)?.ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "no intent under this key"))?;
-    let open = core_run::read_work(&view, row.work).and_then(|w| w.open_try()).and_then(|t| core_run::read_try(&view, t));
+    let open = core_run::open_try_of(&view, row.work);
     let batch = match open {
         Some(tr) if tr.state() == TryState::Ready => core_run::cancel(&view, &here, row.work)?,
         Some(tr) if tr.state() == TryState::Claimed => match tr.holder() {

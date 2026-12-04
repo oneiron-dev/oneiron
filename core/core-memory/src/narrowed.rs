@@ -31,7 +31,8 @@ use crate::body_moves::SideRows;
 use crate::index::{self, Query};
 use crate::life::PresenceState;
 use crate::marks::presence;
-use crate::moves::{claim_row, document_edits, splice};
+use crate::moves::claim_row;
+use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use crate::read::{Filter, Found, Seen};
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
@@ -212,7 +213,7 @@ pub fn claims_about(view: &dyn View, subject: EntityId) -> Vec<(ClaimId, ClaimBo
 /// no document, as a row never written.
 pub fn read_document(view: &dyn View, entity: EntityId) -> Option<String> {
     read_entity_seen(view, entity)?;
-    Some(document_edits(view, entity).iter().fold(String::new(), |t, (_, _, e)| splice(&t, e.offset, e.remove, &e.insert)))
+    crate::text_ops::read_at(view, DocumentId::head(entity), None).map(|read| read.text)
 }
 
 /// The one plain search over the index rows the view gives (`crate::index::search_narrowed`),
@@ -334,7 +335,13 @@ fn no_document_through_a_trusted_view(new: &crate::NewEntity) -> Result<(), core
     if new.document.is_none() {
         return Ok(());
     }
-    Err(core_base::register::Refusal::new(crate::words::SIDE_ROWS_NOT_HANDED, "this door trusts the body's view and cannot know whether the document has an edit its reader is not shown"))
+    Err(no_write_on_a_document())
+}
+
+/// The refusal of every write of a text document through the door that trusts the body's view: a document whose
+/// rows the view withholds reads there as an empty one, and a write on it would land on the hidden head.
+fn no_write_on_a_document() -> core_base::register::Refusal {
+    core_base::register::Refusal::new(crate::words::SIDE_ROWS_NOT_HANDED, "this door trusts the body's view and cannot know whether the document has an edit its reader is not shown")
 }
 
 impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
@@ -408,6 +415,27 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn read_document(&self, view: &dyn View, entity: crate::EntityId) -> Option<String> {
         opened(&self.reader).and_then(|scope| crate::read::read_document(view, scope, entity))
     }
+    fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
+        opened(&self.reader).and_then(|scope| crate::read::read_document_at(view, scope, document, at))
+    }
+    /// Each write is made only where this door's reader is given the document whole.
+    #[allow(clippy::too_many_arguments)]
+    fn edit(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, None).ok_or_else(crate::text_ops::missing)?;
+        if !written_from.iter().all(|key| self.shows(view, key)) {
+            return Err(crate::body_moves::not_shown());
+        }
+        crate::moves::edit_text(view, kind, cx, document, at, changes, source, written_from)
+    }
+    fn fork_at(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version) -> Result<(DocumentId, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, Some(at)).ok_or_else(crate::text_ops::missing)?;
+        crate::moves::fork_document(view, kind, cx, document, at)
+    }
+    fn import(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, from, Some(at)).ok_or_else(crate::text_ops::missing)?;
+        self.read_at(view, into, None).ok_or_else(crate::text_ops::missing)?;
+        crate::moves::import_document(view, kind, cx, into, from, at)
+    }
     fn restore(&self, _view: &dyn View, _cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         let (side, _) = self.archived_of_own_kind(key).ok_or_else(|| core_base::register::Refusal::new(crate::words::NOT_SHOWN, "no archived row of this pack's kind that this reader is shown stands at this key"))?;
         crate::moves::restore(side.0, key)
@@ -463,6 +491,25 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     /// Gate's does), or a withheld document reads here as a shorter one.
     fn read_document(&self, view: &dyn View, entity: crate::EntityId) -> Option<String> {
         read_document(view, entity)
+    }
+    /// As the trusted view gives the document: the Gate's gives every row of it or none.
+    fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
+        read_entity_seen(view, document.entity)?;
+        crate::text_ops::read_at(view, document, at)
+    }
+    /// Refused (`memory.side_rows_not_handed`), as a put that carries a document is: through this door a document
+    /// whose rows the view withholds reads as an empty one. `ScopedMemory` judges the reader and makes the write.
+    #[allow(clippy::too_many_arguments)]
+    fn edit(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &Version, _: Vec<TextChange>, _: crate::Source, _: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    /// Refused, as `MemoryCalls::edit` is through this door.
+    fn fork_at(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &Version) -> Result<(DocumentId, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    /// Refused, as `MemoryCalls::edit` is through this door.
+    fn import(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: DocumentId, _: &Version) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         read_row(view, key)

@@ -20,9 +20,11 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 fn both_keys_before_a_secret_leaving_are_risky_and_off_and_no_other_is() {
     let d = declaration();
     let risky: Vec<&Name> = d.keys.iter().filter(|k| !k.set_by.is_normal()).map(|k| &k.name).collect();
-    assert_eq!(risky, [&keys::SNAPSHOT_RESTRICTED, &keys::SNAPSHOT_TOP_BAND]);
+    // And who reads a person's book besides the person and an Owner: off is nobody.
+    assert_eq!(risky, [&keys::SNAPSHOT_RESTRICTED, &keys::SNAPSHOT_TOP_BAND, &keys::BOOKS_READERS]);
     for key in d.keys.iter().filter(|k| !k.set_by.is_normal()) {
-        assert_eq!(key.default, core_pack_api::decls::setting::Value::Bool(false), "{} is off by default", key.name);
+        let off = [core_pack_api::decls::setting::Value::Bool(false), core_pack_api::decls::setting::Value::Text(String::new())];
+        assert!(off.contains(&key.default), "{} is off by default", key.name);
     }
 }
 
@@ -404,5 +406,215 @@ fn a_stored_key_reads_back_only_as_the_cores_hex_wrote_it() {
     assert_eq!(crate::card::unhex(&crate::card::hex(&bytes)), Some(bytes.to_vec()));
     for text in ["+0", "AB", "abc", "0x00"] {
         assert_eq!(crate::card::unhex(text), None, "{text} is not hex the core writes");
+    }
+}
+
+// ---- The records a person crosses a model switch with -------------------------------------------------------------
+
+mod continuity {
+    use crate::case::{self, QuoteAt};
+    use crate::forms::{CaseArgs, TurnRef};
+    use crate::{declaration, keys, kinds, turn};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::scope::Moment;
+    use core_pack_api::rows::store::{RowKey, Shape};
+    use proptest::prelude::*;
+
+    const TEST: Purpose = Purpose::new("persona.continuity_test");
+
+    fn quote_at(n: u8) -> QuoteAt {
+        let id = Id::of(TEST, &[&[n]]);
+        QuoteAt { said_in: TurnRef { document: RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, id), version: id, segment: id }, start: u32::from(n), len: 3, said_at: Moment(u64::from(n)) }
+    }
+
+    /// The names other runs build on: an exchange and a ruling are records, a case is a claim, and who makes a case
+    /// live is one normal Setting whose default is `owner`.
+    #[test]
+    fn the_three_kinds_are_declared_and_who_accepts_a_case_is_one_normal_setting_that_defaults_to_owner() {
+        let d = declaration();
+        let shape = |name| d.kinds.iter().find(|kind| kind.name == name).map(|kind| kind.shape.clone());
+        assert_eq!((shape(kinds::EXCHANGE), shape(kinds::CASE), shape(kinds::RULING)), (Some(Shape::Record), Some(Shape::Claim), Some(Shape::Record)));
+        let key = d.keys.iter().find(|key| key.name == keys::CASE_ACCEPT_BY).expect("the Setting is declared");
+        assert!(key.set_by.is_normal());
+        assert_eq!(key.default, Value::Text("owner".into()));
+    }
+
+    proptest! {
+        /// THE QUOTE DOOR, its pure part: any part of a turn is found where it sits and reads back byte for byte; the
+        /// same words with one byte more at either end, when the turn does not hold them so, are no part of it.
+        #[test]
+        fn a_part_of_a_turn_reads_back_byte_for_byte_and_a_changed_one_is_no_part(turn_text in "[a-zA-Z .,']{1,60}", from in 0usize..60, len in 1usize..60, extra in "[a-zA-Z!?]") {
+            let from = from % turn_text.len();
+            let words = &turn_text[from..(from + len).min(turn_text.len())];
+            let (start, length) = turn::span_of(&turn_text, words).expect("a part of the turn is found");
+            prop_assert_eq!(turn::at_span(&turn_text, start, length), Some(words));
+            for changed in [format!("{words}{extra}"), format!("{extra}{words}")] {
+                prop_assert_eq!(turn::span_of(&turn_text, &changed).is_some(), turn_text.contains(&changed));
+            }
+            prop_assert_eq!(turn::span_of(&turn_text, ""), None);
+        }
+
+        /// A document's blocks are named by their bytes: every block is found by its own segment id and reads back
+        /// whole, and a block that changed by one byte no longer answers to the old id.
+        #[test]
+        fn a_segment_names_the_bytes_of_one_block(blocks in proptest::collection::vec("[a-z]{1,12}( [a-z]{1,12}){0,3}", 1..6), at in 0usize..6) {
+            let text = blocks.join("\n\n");
+            let block = &blocks[at % blocks.len()];
+            let id = turn::segment_id(block);
+            prop_assert_eq!(turn::block_of(&text, &id), Some(block.as_str()));
+            let changed = text.replacen(block.as_str(), &format!("{block}x"), 1);
+            prop_assert!(turn::block_of(&changed, &id).is_none_or(|found| found == block));
+        }
+
+        /// THE QUADRATIC PATH, as a property (the second reading's fifth finding: a list read the whole document again
+        /// for every reference). Over any number of references into any documents, in any order: each document is
+        /// read ONCE, and every reference reads exactly the bytes a plain search of the document's blocks finds.
+        #[test]
+        fn a_document_is_read_once_for_any_number_of_references_and_each_reads_the_bytes_it_names(documents in proptest::collection::vec(proptest::collection::vec("[a-z]{1,8}( [a-z]{1,8}){0,2}", 1..8), 1..4), asked in proptest::collection::vec((0usize..6, 0usize..12, any::<bool>()), 0..40)) {
+            let key = |n: usize| RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, Id::of(TEST, &[&[n as u8]]));
+            let texts: Vec<String> = documents.iter().map(|blocks| blocks.join("\n\n")).collect();
+            let reads = std::cell::RefCell::new(std::collections::BTreeMap::<RowKey, u32>::new());
+            let shelf = turn::Shelf::new(|asked_for: &RowKey| {
+                *reads.borrow_mut().entry(asked_for.clone()).or_default() += 1;
+                (0..texts.len()).find(|n| &key(*n) == asked_for).map(|n| (Id::of(TEST, &[b"version"]), texts[n].clone()))
+            });
+            for (document, block, there) in &asked {
+                // A reference to a document that is not there (`document` past the last), to a block of it, or to bytes no block holds.
+                let named = documents.get(*document).map(|blocks| blocks[block % blocks.len()].clone()).filter(|_| *there).unwrap_or_else(|| "NO SUCH BLOCK".into());
+                let turn = TurnRef { document: key(*document), version: Id::of(TEST, &[b"version"]), segment: turn::segment_id(&named) };
+                let plain = texts.get(*document).and_then(|text| turn::block_of(text, &turn.segment)).map(str::to_owned);
+                prop_assert_eq!(shelf.turn(&turn), plain.clone());
+                prop_assert_eq!(shelf.turn_at_its_version(&turn), plain);
+                prop_assert_eq!(shelf.turn_at_its_version(&TurnRef { version: Id::of(TEST, &[b"another version"]), ..turn }), None);
+            }
+            let named: std::collections::BTreeSet<RowKey> = asked.iter().map(|(document, _, _)| key(*document)).collect();
+            prop_assert_eq!(reads.borrow().keys().cloned().collect::<std::collections::BTreeSet<_>>(), named);
+            prop_assert!(reads.borrow().values().all(|times| *times == 1), "a document was read more than once: {:?}", reads.borrow());
+        }
+
+        /// A case's stored text: the situation is its first line and the rule its last, whatever the other parts say;
+        /// it holds a mark and no word for each quote; a read puts each quote's words in, or says it is not shown.
+        #[test]
+        fn a_cases_text_has_the_situation_first_the_rule_last_and_marks_for_the_owners_words(situation in "[a-z ]{1,30}", tempting in "[a-z \n]{0,30}", call in "[a-z ]{1,30}", why in "[a-z \n]{0,30}", rule in "[a-z]{1,20}", quotes in 0u8..4) {
+            let args = CaseArgs { person: Id::of(TEST, &[b"person"]), situation: format!("s{situation}"), tempting, call: format!("c{call}"), quotes: Vec::new(), why, rule };
+            prop_assert_eq!(case::refused(&args), None);
+            let at: Vec<QuoteAt> = (0..quotes).map(quote_at).collect();
+            let stored = case::text(&args, &at);
+            prop_assert_eq!(stored.lines().next().map(str::to_owned), Some(format!("SITUATION: {}", args.situation.trim())));
+            prop_assert_eq!(stored.lines().last().map(str::to_owned), Some(format!("RULE: {}", args.rule)));
+            let mut marks = Vec::new();
+            let (read, gone) = case::rendered(&stored, &mut |quote| {
+                marks.push(quote.clone());
+                Some(format!("words of {}", quote.start))
+            });
+            prop_assert_eq!(&marks, &at);
+            prop_assert_eq!(gone, 0);
+            let all_read = at.iter().all(|quote| read.contains(&format!("THE OWNER'S WORDS: [{}] \"words of {}\"", quote.said_at.0, quote.start)));
+            prop_assert!(all_read);
+            let (unread, gone) = case::rendered(&stored, &mut |_| None);
+            prop_assert_eq!((gone, unread.matches(case::NOT_SHOWN).count()), (u32::from(quotes), usize::from(quotes)));
+        }
+    }
+
+    /// THE STORED MARKS ARE FROZEN. A quote's mark inside a case's text and a turn's reference inside a record's
+    /// field are stored as postcard, which names no field: a field added to `QuoteAt` or `TurnRef`, even with a
+    /// default, would make every stored mark unreadable (its quote would read as not shown). This test holds the bytes
+    /// of one mark: a change of either form fails here by name, and must come with a new mark beside the old one.
+    #[test]
+    fn the_bytes_of_a_stored_quote_mark_and_turn_reference_do_not_change() {
+        let mark = quote_at(3);
+        let bytes = postcard::to_allocvec(&mark).expect("plain data encodes");
+        let turn = postcard::to_allocvec(&mark.said_in).expect("plain data encodes");
+        let id = postcard::to_allocvec(&Id::of(TEST, &[&[3]])).expect("plain data encodes");
+        let key = postcard::to_allocvec(&mark.said_in.document).expect("plain data encodes");
+        assert_eq!(turn, [key.as_slice(), &id, &id].concat(), "a turn's reference is its document's key, the version and the segment, in that order and no more");
+        assert_eq!(bytes, [turn.as_slice(), &[3, 3, 3]].concat(), "a mark is the turn, the start, the length and the moment, in that order and no more");
+        assert_eq!(postcard::from_bytes::<QuoteAt>(&bytes), Ok(mark));
+    }
+
+    /// A case's own text that would read as a quote, a case with no situation, and a rule of two lines are refused.
+    #[test]
+    fn a_cases_own_text_cannot_hold_a_quote_mark_and_its_rule_is_one_line() {
+        let case = |situation: &str, why: &str, rule: &str| CaseArgs { person: Id::of(TEST, &[b"person"]), situation: situation.into(), tempting: String::new(), call: "a call".into(), quotes: Vec::new(), why: why.into(), rule: rule.into() };
+        assert!(case::refused(&case("a situation", "<<quote:00>>", "a rule")).is_some());
+        assert!(case::refused(&case(" ", "", "a rule")).is_some());
+        assert!(case::refused(&case("a situation", "", "a rule\nand another")).is_some());
+        assert_eq!(case::refused(&case("a situation", "", "a rule")), None);
+    }
+}
+
+// ---- The kit ------------------------------------------------------------------------------------------------------
+
+mod kit {
+    use crate::forms::KitSection;
+    use crate::kit::{self, Chosen};
+    use crate::standing::tokens;
+    use proptest::prelude::*;
+
+    fn section() -> impl Strategy<Value = KitSection> {
+        prop_oneof![Just(KitSection::Persona), Just(KitSection::Ruling), Just(KitSection::Case), Just(KitSection::Exchange)]
+    }
+
+    proptest! {
+        /// A kit laid out is inside its room, holds its rows in the order persona, rulings, casebook, exchanges, and
+        /// is made of the rows' own words and the four headings ALONE: with every taken row and every heading taken
+        /// out of the text, only line breaks are left. No adjective and no label can come from the compile.
+        #[test]
+        fn a_kit_is_inside_its_room_in_the_studys_order_and_holds_only_its_rows_and_the_headings(rows in proptest::collection::vec((section(), "[a-z]{2,9}( [a-z]{2,9}){0,6}"), 0..14), room in 0u32..160) {
+            let mut chosen: Vec<Chosen<usize>> = rows.iter().enumerate().map(|(n, (section, text))| Chosen { section: *section, row: n, text: format!("{text} r{n}.") }).collect();
+            chosen.sort_by_key(|row| row.section);
+            let (text, taken) = kit::lay_out(&chosen, room);
+            prop_assert!(tokens(&text) <= room, "{} tokens in a room of {room}", tokens(&text));
+            prop_assert_eq!(taken.len(), chosen.len());
+            let mut rest = text.clone();
+            let mut at = 0;
+            for (row, _) in chosen.iter().zip(&taken).filter(|(_, taken)| **taken) {
+                let found = text[at..].find(&row.text).expect("a taken row is in the text, after the one before it");
+                at += found + row.text.len();
+                rest = rest.replacen(&row.text, "", 1);
+            }
+            for (row, _) in chosen.iter().zip(&taken).filter(|(_, taken)| !**taken) {
+                prop_assert!(!text.contains(&row.text), "a row left out is in the text");
+            }
+            for heading in [kit::PERSONA, kit::RULINGS, kit::CASEBOOK, kit::EXCHANGES] {
+                prop_assert!(rest.matches(heading).count() <= 1, "a heading stands once at most");
+                rest = rest.replacen(heading, "", 1);
+            }
+            prop_assert!(rest.chars().all(|c| c == '\n'), "the compile wrote words of its own: {rest:?}");
+            // The first row is taken exactly when it fits the room with its part's heading.
+            if let Some(first) = chosen.first() {
+                let heading = match first.section {
+                    KitSection::Persona => kit::PERSONA,
+                    KitSection::Ruling => kit::RULINGS,
+                    KitSection::Case => kit::CASEBOOK,
+                    KitSection::Exchange => kit::EXCHANGES,
+                };
+                prop_assert_eq!(taken[0], tokens(&format!("{heading}\n{}", first.text)) <= room);
+            }
+        }
+
+        /// Nearness is by the stems two texts share, the rarer among the candidates the heavier: the one candidate
+        /// that holds a word of the situation no other holds is the nearest, whatever its place; a candidate that
+        /// shares no stem scores nothing; the same question gives the same numbers.
+        #[test]
+        fn the_candidate_that_alone_shares_a_word_with_the_situation_is_the_nearest(fillers in proptest::collection::vec("[a-d]{3,6}( [a-d]{3,6}){0,5}", 1..9), at in 0usize..9) {
+            let at = at % fillers.len();
+            let candidates: Vec<String> = fillers.iter().enumerate().map(|(n, text)| if n == at { format!("{text} the certificates expired") } else { text.clone() }).collect();
+            let texts: Vec<&str> = candidates.iter().map(String::as_str).collect();
+            let near = kit::nearness("a certificate is expiring tonight", &texts);
+            prop_assert_eq!(&near, &kit::nearness("a certificate is expiring tonight", &texts));
+            prop_assert!(near.iter().enumerate().all(|(n, score)| (n == at) == (*score > 0)), "{near:?}");
+        }
+    }
+
+    /// One stem for the forms of a word; words of fewer than three characters are no stem.
+    #[test]
+    fn the_forms_of_a_word_are_one_stem() {
+        for forms in [["measure", "measured", "measuring", "measures"], ["delete", "deleted", "deleting", "deletes"], ["backup", "backups", "Backup", "BACKUPS"], ["invoice", "invoices", "invoiced", "invoicing"]] {
+            let stems: std::collections::BTreeSet<String> = forms.iter().flat_map(|word| kit::stems(word)).collect();
+            assert_eq!(stems.len(), 1, "{forms:?}: {stems:?}");
+        }
+        assert!(kit::stems("it is on an ox").is_empty());
     }
 }
