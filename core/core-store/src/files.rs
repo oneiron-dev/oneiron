@@ -73,7 +73,7 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     /// there. Its kind is read before the open, the open neither blocks nor follows a link, and a
     /// file over [`FOLDER_FILE_MOST`] bytes at that moment is refused ([`ErrorKind::FileTooLarge`]),
     /// never read. A file with a second name (a hard link) is refused. Need G38.
-    fn read_beneath(&self, under: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+    fn read_beneath(&self, under: &str, name: &Path) -> io::Result<Option<Vec<u8>>> {
         let _ = (under, name);
         Err(io::Error::from(ErrorKind::Unsupported))
     }
@@ -81,7 +81,7 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     /// opens it and streamed, one buffer in memory. A file over [`FOLDER_FILE_MOST`] bytes at the
     /// open is not read: `None`, as no folder's file the Store lays or stages is ever that large. A
     /// file with a second name is hashed (no byte of it is kept), so an erase reaches it. Need G38.
-    fn hash_beneath(&self, under: &str, name: &str) -> io::Result<Option<BlobHash>> {
+    fn hash_beneath(&self, under: &str, name: &Path) -> io::Result<Option<BlobHash>> {
         let _ = (under, name);
         Err(io::Error::from(ErrorKind::Unsupported))
     }
@@ -89,15 +89,19 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     /// `/`), in path order: each folder is opened from its held parent with no link followed, so a
     /// folder the holder swaps for a link while the walk runs is neither listed nor entered. A
     /// link, a FIFO or a device is not listed. Need G38.
-    fn walk_beneath(&self, under: &str) -> io::Result<Vec<String>> {
+    fn walk_beneath(&self, under: &str) -> io::Result<Vec<PathBuf>> {
         let _ = under;
         Err(io::Error::from(ErrorKind::Unsupported))
     }
-    /// Removes the file `name` inside the folder `under`, durably, from a handle of the folder that
-    /// holds it: a link in a parent part is refused, never followed; a file not there is no error.
-    /// Need G38.
-    fn remove_beneath(&self, under: &str, name: &str) -> io::Result<()> {
-        let _ = (under, name);
+    /// Removes the file `name` inside the folder `under` when `erased` holds for the hash of its
+    /// bytes (`None`: a file over [`FOLDER_FILE_MOST`] bytes, not hashed), and answers whether it
+    /// did: the file is hashed and removed as ONE act, from a held handle of the folder that holds
+    /// it, so a name the holder swaps between the hash and the removal never takes the place of
+    /// the file hashed. A name that is no longer a plain file reached through plain folders (gone,
+    /// a link, a FIFO) or a file swapped in during the act answers [`ErrorKind::Interrupted`]: the
+    /// caller walks again. Need G38.
+    fn remove_beneath_if(&self, under: &str, name: &Path, erased: &dyn Fn(Option<&BlobHash>) -> bool) -> io::Result<bool> {
+        let _ = (under, name, erased);
         Err(io::Error::from(ErrorKind::Unsupported))
     }
     /// Takes the one writer's lock of the store (ST-1): held as long as the value given lives.
@@ -269,8 +273,8 @@ impl StoreFiles for FolderFiles {
             return Ok(());
         }
         match held.served {
-            Served::NotYet if under.is_empty() => fs::create_dir_all(self.path(under)),
-            Served::Open => fs::create_dir_all(self.path(under)),
+            Served::NotYet if under.is_empty() => make_private_folder(&self.path(under)),
+            Served::Open => make_private_folder(&self.path(under)),
             _ => Err(io::Error::other("these files make a folder inside the store's only while their store holds the writer lock")),
         }
     }
@@ -278,7 +282,7 @@ impl StoreFiles for FolderFiles {
         // The guard is held to the end of each call that writes: the store cannot close under it.
         let mut held = self.writing()?;
         held.appending.remove(name);
-        let mut f = File::create(self.path(name))?;
+        let mut f = private_file().write(true).create(true).truncate(true).open(self.path(name))?;
         f.write_all(bytes)?;
         f.sync_all()
     }
@@ -344,7 +348,7 @@ impl StoreFiles for FolderFiles {
         let parent = self.path(under).parent().map(Path::to_path_buf).unwrap_or_else(|| self.folder.clone());
         File::open(parent)?.sync_all()
     }
-    fn read_beneath(&self, under: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+    fn read_beneath(&self, under: &str, name: &Path) -> io::Result<Option<Vec<u8>>> {
         use std::io::Read;
         let Some((file, opened)) = beneath::open_file(&self.path(under), name)? else { return Ok(None) };
         // A second name (a hard link) may reach a file outside the folder on the same disk: its bytes are not staged.
@@ -362,28 +366,16 @@ impl StoreFiles for FolderFiles {
         }
         Ok(Some(bytes))
     }
-    fn hash_beneath(&self, under: &str, name: &str) -> io::Result<Option<BlobHash>> {
-        use std::io::Read;
-        let Some((file, len)) = beneath::open_file(&self.path(under), name)?.map(|(f, m)| (f, m.len())).filter(|(_, len)| *len <= FOLDER_FILE_MOST) else {
-            return Ok(None);
-        };
-        let mut hasher = blake3::Hasher::new();
-        let mut buffer = vec![0u8; 1 << 16];
-        let mut file = file.take(len);
-        loop {
-            match file.read(&mut buffer)? {
-                0 => break,
-                n => hasher.update(&buffer[..n]),
-            };
-        }
-        Ok(Some(BlobHash(*hasher.finalize().as_bytes())))
+    fn hash_beneath(&self, under: &str, name: &Path) -> io::Result<Option<BlobHash>> {
+        let Some((file, opened)) = beneath::open_file(&self.path(under), name)? else { return Ok(None) };
+        hash_open(file, opened.len())
     }
-    fn walk_beneath(&self, under: &str) -> io::Result<Vec<String>> {
+    fn walk_beneath(&self, under: &str) -> io::Result<Vec<PathBuf>> {
         beneath::walk(&self.path(under))
     }
-    fn remove_beneath(&self, under: &str, name: &str) -> io::Result<()> {
+    fn remove_beneath_if(&self, under: &str, name: &Path, erased: &dyn Fn(Option<&BlobHash>) -> bool) -> io::Result<bool> {
         let _held = self.writing()?;
-        beneath::remove_file(&self.path(under), name)
+        beneath::remove_file_if(&self.path(under), name, erased)
     }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
         match self.serve(false)? {
@@ -399,6 +391,48 @@ impl StoreFiles for FolderFiles {
     }
 }
 
+/// Makes the folder `path` and its missing parents for the owner alone (0700 on unix) from the
+/// first mkdir: a laid folder's plain bytes are never open to another local user. Need G38.
+fn make_private_folder(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+/// The options of a file the store writes: readable and writable by the owner alone (0600 on unix).
+fn private_file() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
+/// The BLAKE3 hash of an opened file of `len` bytes, streamed, one buffer in memory; `None` for a
+/// file over [`FOLDER_FILE_MOST`] bytes, which no folder's file the Store lays or stages is.
+fn hash_open(file: File, len: u64) -> io::Result<Option<BlobHash>> {
+    use std::io::Read;
+    if len > FOLDER_FILE_MOST {
+        return Ok(None);
+    }
+    let mut hasher = blake3::Hasher::new();
+    let mut buffer = vec![0u8; 1 << 16];
+    let mut file = file.take(len);
+    loop {
+        match file.read(&mut buffer)? {
+            0 => break,
+            n => hasher.update(&buffer[..n]),
+        };
+    }
+    Ok(Some(BlobHash(*hasher.finalize().as_bytes())))
+}
+
+/// The deepest a walk of a holder's folder goes, and the most entries it lists: a tree over
+/// either is refused, never taken as walked in full, so it proves no erase. Need G38.
+pub(crate) const FOLDER_WALK_DEPTH: usize = 64;
+pub(crate) const FOLDER_WALK_MOST: usize = 1 << 18;
+
 /// The most bytes of one file of a materialized folder: the Store lays none larger, and reads or
 /// hashes none larger ([`StoreFiles::read_beneath`], [`StoreFiles::hash_beneath`]), checked at the
 /// moment of the act. Need G38.
@@ -407,20 +441,27 @@ pub const FOLDER_FILE_MOST: u64 = 256 << 20;
 /// The acts on a holder's folder (need G38), each done from a held handle of the folder that holds
 /// the file (openat-style), so nothing the holder swaps between a list and an act is followed: a
 /// link in any part is never followed, a file's kind is read before it is opened and its size at
-/// the open, and no open blocks.
+/// the open, no open blocks, and every name the disk gives is taken as bytes (UTF-8 or not).
 #[cfg(unix)]
 mod beneath {
+    use super::{BlobHash, FOLDER_WALK_DEPTH, FOLDER_WALK_MOST, hash_open};
     use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags};
     use rustix::io::Errno;
+    use std::ffi::{OsStr, OsString};
     use std::fs::File;
     use std::io::{self, ErrorKind};
-    use std::os::fd::OwnedFd;
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
-    use std::path::Path;
+    use std::path::{Component, Path, PathBuf};
+    use std::rc::Rc;
 
     const NO_LINK: OFlags = OFlags::NOFOLLOW.union(OFlags::CLOEXEC);
+    /// The folder of the store's own, beside every holder's folder, where an erased file is moved
+    /// and checked before it is removed; no lease's, so the open removes what a crash left there.
+    const ERASING: &str = "erasing";
 
-    fn open_folder_at(dir: impl std::os::fd::AsFd, name: &str) -> Result<OwnedFd, Errno> {
+    fn open_folder_at(dir: impl AsFd, name: &OsStr) -> Result<OwnedFd, Errno> {
         rustix::fs::openat(dir, name, OFlags::RDONLY | OFlags::DIRECTORY | NO_LINK, Mode::empty())
     }
 
@@ -434,35 +475,50 @@ mod beneath {
         Ok(rustix::fs::openat(CWD, root, OFlags::RDONLY | OFlags::DIRECTORY | NO_LINK, Mode::empty())?)
     }
 
-    /// The held folder that holds `name` (parts joined by `/`) under `root`, and its last part;
-    /// `None` when a part is not there. A part that is a link or a file is refused.
-    fn parent<'n>(root: &Path, name: &'n str) -> Result<Option<(OwnedFd, &'n str)>, Errno> {
-        let (folders, last) = name.rsplit_once('/').map_or((None, name), |(f, l)| (Some(f), l));
-        let mut dir = match rustix::fs::openat(CWD, root, OFlags::RDONLY | OFlags::DIRECTORY | NO_LINK, Mode::empty()) {
-            Err(Errno::NOENT) => return Ok(None),
-            other => other?,
+    /// The kind of the entry `name` of the held `dir`, read with statat when the listing gave none;
+    /// `None` when it is gone.
+    fn kind_at(dir: &OwnedFd, name: &OsStr, listed: FileType) -> Result<Option<FileType>, Errno> {
+        if listed != FileType::Unknown {
+            return Ok(Some(listed));
+        }
+        match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(seen) => Ok(Some(FileType::from_raw_mode(seen.st_mode as _))),
+            Err(Errno::NOENT) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The held folder that holds `name` under `root`, and its last part; `None` when a part is not
+    /// there. Every part must be a plain name: a root, `.` first, or `..` is refused at this
+    /// boundary, whoever calls it. A part that is a link or a file is refused.
+    fn parent(root: &Path, name: &Path) -> Result<Option<(OwnedFd, OsString)>, Errno> {
+        let mut parts = Vec::new();
+        for part in name.components() {
+            match part {
+                Component::Normal(part) => parts.push(part),
+                _ => return Err(Errno::INVAL),
+            }
+        }
+        let Some(last) = parts.pop() else { return Err(Errno::INVAL) };
+        let mut dir = match open_dir(root) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Errno::from_io_error(&e).unwrap_or(Errno::IO)),
+            Ok(dir) => dir,
         };
-        for part in folders.into_iter().flat_map(|f| f.split('/')) {
+        for part in parts {
             dir = match open_folder_at(&dir, part) {
                 Err(Errno::NOENT) => return Ok(None),
                 other => other?,
             };
         }
-        Ok(Some((dir, last)))
+        Ok(Some((dir, last.to_os_string())))
     }
 
-    /// Opens the plain file `name` under `root` with its metadata at the open. Its kind is read
+    /// Opens the plain file `last` of the held `dir` with its metadata at the open. Its kind is read
     /// before the open (a FIFO or a device is never opened), the open does not block and follows
-    /// no link, and the file opened must be the one seen. `None` when it is not there or not a
-    /// plain file reached through folders.
-    pub(super) fn open_file(root: &Path, name: &str) -> io::Result<Option<(File, std::fs::Metadata)>> {
-        let (dir, last) = match parent(root, name) {
-            Ok(Some(found)) => found,
-            Ok(None) => return Ok(None),
-            Err(e) if not_plain(e) => return Ok(None),
-            Err(e) => return Err(e.into()),
-        };
-        let seen = match rustix::fs::statat(&dir, last, AtFlags::SYMLINK_NOFOLLOW) {
+    /// no link, and the file opened must be the one seen.
+    fn open_in(dir: &OwnedFd, last: &OsStr) -> io::Result<Option<(File, std::fs::Metadata)>> {
+        let seen = match rustix::fs::statat(dir, last, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(seen) => seen,
             Err(Errno::NOENT) => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -470,7 +526,7 @@ mod beneath {
         if FileType::from_raw_mode(seen.st_mode as _) != FileType::RegularFile {
             return Ok(None);
         }
-        let file = match rustix::fs::openat(&dir, last, OFlags::RDONLY | OFlags::NONBLOCK | NO_LINK, Mode::empty()) {
+        let file = match rustix::fs::openat(dir, last, OFlags::RDONLY | OFlags::NONBLOCK | NO_LINK, Mode::empty()) {
             Ok(fd) => File::from(fd),
             Err(e) if e == Errno::NOENT || not_plain(e) => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -482,39 +538,61 @@ mod beneath {
         Ok(Some((file, opened)))
     }
 
-    /// Every plain file of the tree under `root`, each folder read from a handle opened on its held
-    /// parent with no link followed. An entry whose kind the listing does not give is read with
-    /// statat, never followed.
-    pub(super) fn walk(root: &Path) -> io::Result<Vec<String>> {
+    /// The held folder of `name` and its last part, `None` when it is not a file reached through
+    /// plain folders; a name that leaves `root` is an error.
+    fn reach(root: &Path, name: &Path) -> io::Result<Option<(OwnedFd, OsString)>> {
+        match parent(root, name) {
+            Ok(found) => Ok(found),
+            Err(e) if not_plain(e) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Opens the plain file `name` under `root` ([`open_in`]); `None` when it is not there or not a
+    /// plain file reached through folders.
+    pub(super) fn open_file(root: &Path, name: &Path) -> io::Result<Option<(File, std::fs::Metadata)>> {
+        let Some((dir, last)) = reach(root, name)? else { return Ok(None) };
+        open_in(&dir, &last)
+    }
+
+    /// Every plain file of the tree under `root`, each folder opened from its held parent with no
+    /// link followed, only when its turn comes (one handle per level at most). Over
+    /// [`FOLDER_WALK_DEPTH`] levels or [`FOLDER_WALK_MOST`] entries the walk is refused, never cut.
+    pub(super) fn walk(root: &Path) -> io::Result<Vec<PathBuf>> {
         let mut out = Vec::new();
-        let mut todo = match open_dir(root) {
-            Ok(dir) => vec![(dir, String::new())],
+        let top = match open_dir(root) {
+            Ok(dir) => Rc::new(dir),
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
             Err(e) => return Err(e),
         };
-        while let Some((dir, rel)) = todo.pop() {
-            for entry in rustix::fs::Dir::read_from(&dir)? {
+        let mut todo: Vec<(Rc<OwnedFd>, Option<OsString>, PathBuf, usize)> = vec![(top, None, PathBuf::new(), 0)];
+        let mut entries = 0usize;
+        while let Some((parent, name, rel, depth)) = todo.pop() {
+            let dir = match name {
+                None => parent,
+                Some(name) => match open_folder_at(&*parent, &name) {
+                    Ok(child) => Rc::new(child),
+                    Err(e) if e == Errno::NOENT || not_plain(e) => continue,
+                    Err(e) => return Err(e.into()),
+                },
+            };
+            for entry in rustix::fs::Dir::read_from(&*dir)? {
                 let entry = entry?;
-                let Ok(name) = entry.file_name().to_str() else { continue };
+                let name = OsStr::from_bytes(entry.file_name().to_bytes());
                 if name == "." || name == ".." {
                     continue;
                 }
-                let kind = match entry.file_type() {
-                    FileType::Unknown => match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-                        Ok(seen) => FileType::from_raw_mode(seen.st_mode as _),
-                        Err(Errno::NOENT) => continue,
-                        Err(e) => return Err(e.into()),
-                    },
-                    kind => kind,
-                };
-                let path = if rel.is_empty() { name.to_string() } else { format!("{rel}/{name}") };
-                match kind {
-                    FileType::RegularFile => out.push(path),
-                    FileType::Directory => match open_folder_at(&dir, name) {
-                        Ok(child) => todo.push((child, path)),
-                        Err(e) if e == Errno::NOENT || not_plain(e) => {}
-                        Err(e) => return Err(e.into()),
-                    },
+                entries += 1;
+                if entries > FOLDER_WALK_MOST {
+                    return Err(io::Error::other("a folder holds more entries than a walk lists"));
+                }
+                let path = rel.join(name);
+                match kind_at(&dir, name, entry.file_type())? {
+                    Some(FileType::RegularFile) => out.push(path),
+                    Some(FileType::Directory) if depth >= FOLDER_WALK_DEPTH => {
+                        return Err(io::Error::other("a folder is deeper than a walk goes"));
+                    }
+                    Some(FileType::Directory) => todo.push((dir.clone(), Some(name.to_os_string()), path, depth + 1)),
                     _ => {}
                 }
             }
@@ -523,35 +601,94 @@ mod beneath {
         Ok(out)
     }
 
-    /// Removes the file `name` under `root` with unlinkat on its held folder (a link itself, never
-    /// its target), then makes that folder's list durable. Not there: no error. A link in a
-    /// parent part: refused.
-    pub(super) fn remove_file(root: &Path, name: &str) -> io::Result<()> {
-        let Some((dir, last)) = parent(root, name)? else { return Ok(()) };
-        match rustix::fs::unlinkat(&dir, last, AtFlags::empty()) {
-            Err(Errno::NOENT) => Ok(()),
-            Err(e) => Err(e.into()),
-            Ok(()) => File::from(dir).sync_all(),
+    /// Hashes the plain file `name` under `root` and, when `erased` holds for its hash (`None` over
+    /// the bound of a hash), removes THAT file: it is moved out of the holder's reach into [`ERASING`] (beside `root`, the store's own)
+    /// and removed there only when it is the very file hashed (device and inode). A file another
+    /// took the name with in between goes back where it was, never over a file now there, and the
+    /// act answers [`ErrorKind::Interrupted`], so the reach stays owed and looks again.
+    pub(super) fn remove_file_if(root: &Path, name: &Path, erased: &dyn Fn(Option<&BlobHash>) -> bool) -> io::Result<bool> {
+        let moved = || io::Error::new(ErrorKind::Interrupted, "a holder's file is no longer the plain file listed; the next reach walks again");
+        let Some((dir, last)) = reach(root, name)? else { return Err(moved()) };
+        let Some((file, opened)) = open_in(&dir, &last)? else { return Err(moved()) };
+        let (dev, ino) = (opened.dev(), opened.ino());
+        if !erased(hash_open(file, opened.len())?.as_ref()) {
+            return Ok(false);
+        }
+        let erasing = erasing_beside(root)?;
+        let held = OsString::from(format!("{dev:x}-{ino:x}"));
+        match rustix::fs::renameat(&dir, &last, &erasing, &held) {
+            Err(Errno::NOENT) => return Err(moved()),
+            other => other?,
+        }
+        let moved = rustix::fs::statat(&erasing, &held, AtFlags::SYMLINK_NOFOLLOW)?;
+        if moved.st_dev as u64 != dev || moved.st_ino as u64 != ino {
+            put_back(&erasing, &held, &dir, &last)?;
+            return Err(io::Error::new(ErrorKind::Interrupted, "a holder swapped a file while it was erased; the next reach looks again"));
+        }
+        rustix::fs::unlinkat(&erasing, &held, AtFlags::empty())?;
+        File::from(dir).sync_all()?;
+        File::from(erasing).sync_all()?;
+        Ok(true)
+    }
+
+    /// The held folder [`ERASING`] beside `root`, made for the owner alone when missing.
+    fn erasing_beside(root: &Path) -> io::Result<OwnedFd> {
+        let beside = open_dir(root.parent().ok_or_else(|| io::Error::from(ErrorKind::NotFound))?)?;
+        match rustix::fs::mkdirat(&beside, ERASING, Mode::from_raw_mode(0o700)) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(open_folder_at(&beside, OsStr::new(ERASING))?)
+    }
+
+    /// Moves `held` of `erasing` back to `last` of `dir`, never over a file now there (Linux), else
+    /// beside it under `<last>.kept`.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn put_back(erasing: &OwnedFd, held: &OsStr, dir: &OwnedFd, last: &OsStr) -> io::Result<()> {
+        use rustix::fs::RenameFlags;
+        match rustix::fs::renameat_with(erasing, held, dir, last, RenameFlags::NOREPLACE) {
+            Err(Errno::EXIST) => {
+                let mut kept = last.to_os_string();
+                kept.push(".kept");
+                Ok(rustix::fs::renameat_with(erasing, held, dir, kept.as_os_str(), RenameFlags::NOREPLACE)?)
+            }
+            other => Ok(other?),
         }
     }
 
-    /// Gives the owner every right on each folder of the tree under the held folder `dir` (at
-    /// `path`). Each child is opened from its held parent with no link followed and its rights
-    /// set on that open handle, so a name the holder swaps for a link is skipped and nothing
-    /// outside the tree changes.
-    pub(super) fn open_up(dir: &OwnedFd, path: &Path) -> io::Result<()> {
-        for entry in std::fs::read_dir(path)? {
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn put_back(erasing: &OwnedFd, held: &OsStr, dir: &OwnedFd, last: &OsStr) -> io::Result<()> {
+        if rustix::fs::statat(dir, last, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+            let mut kept = last.to_os_string();
+            kept.push(".kept");
+            return Ok(rustix::fs::renameat(erasing, held, dir, kept.as_os_str())?);
+        }
+        Ok(rustix::fs::renameat(erasing, held, dir, last)?)
+    }
+
+    /// Gives the owner every right on each folder of the tree under the held folder `dir`, listing
+    /// each from that held handle (never by a path a rename could point elsewhere). Each child is
+    /// opened from its held parent with no link followed and its rights set on that handle, so a
+    /// name the holder swaps for a link is skipped and nothing outside the tree changes.
+    pub(super) fn open_up(dir: &OwnedFd, depth: usize) -> io::Result<()> {
+        if depth > FOLDER_WALK_DEPTH {
+            return Err(io::Error::other("a folder is deeper than a walk goes"));
+        }
+        let mut folders = Vec::new();
+        for entry in rustix::fs::Dir::read_from(dir)? {
             let entry = entry?;
-            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
-            if !entry.file_type()?.is_dir() {
-                continue;
+            let name = OsStr::from_bytes(entry.file_name().to_bytes());
+            if name != "." && name != ".." && kind_at(dir, name, entry.file_type())? == Some(FileType::Directory) {
+                folders.push(name.to_os_string());
             }
+        }
+        for name in folders {
             let child = match set_rights_at(dir, &name) {
                 Ok(child) => child,
                 Err(e) if e == Errno::NOENT || not_plain(e) => continue,
                 Err(e) => return Err(e.into()),
             };
-            open_up(&child, &entry.path())?;
+            open_up(&child, depth + 1)?;
         }
         Ok(())
     }
@@ -559,7 +696,7 @@ mod beneath {
     /// The child folder `name` of the held `dir`, opened as a handle on the folder itself (no
     /// right on it needed), its rights set to the owner's through that handle, then opened to be read.
     #[cfg(target_os = "linux")]
-    fn set_rights_at(dir: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+    fn set_rights_at(dir: &OwnedFd, name: &OsStr) -> Result<OwnedFd, Errno> {
         use std::os::fd::AsRawFd;
         let held = rustix::fs::openat(dir, name, OFlags::PATH | OFlags::DIRECTORY | NO_LINK, Mode::empty())?;
         // The descriptor's own entry names the folder held, wherever it now is: no link of the holder's is taken.
@@ -570,7 +707,7 @@ mod beneath {
     /// Without a handle that needs no right, the folder is opened to be read (no link followed)
     /// and its rights set through that handle; a folder with no right to open is refused.
     #[cfg(not(target_os = "linux"))]
-    fn set_rights_at(dir: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+    fn set_rights_at(dir: &OwnedFd, name: &OsStr) -> Result<OwnedFd, Errno> {
         let child = open_folder_at(dir, name)?;
         rustix::fs::fchmod(&child, Mode::from_raw_mode(0o700))?;
         Ok(child)
@@ -580,16 +717,17 @@ mod beneath {
 /// Without held folder handles, no act on a holder's folder is done: each is refused.
 #[cfg(not(unix))]
 mod beneath {
+    use super::BlobHash;
     use std::fs::File;
     use std::io::{self, ErrorKind};
-    use std::path::Path;
-    pub(super) fn open_file(_: &Path, _: &str) -> io::Result<Option<(File, std::fs::Metadata)>> {
+    use std::path::{Path, PathBuf};
+    pub(super) fn open_file(_: &Path, _: &Path) -> io::Result<Option<(File, std::fs::Metadata)>> {
         Err(io::Error::from(ErrorKind::Unsupported))
     }
-    pub(super) fn remove_file(_: &Path, _: &str) -> io::Result<()> {
+    pub(super) fn remove_file_if(_: &Path, _: &Path, _: &dyn Fn(&BlobHash) -> bool) -> io::Result<bool> {
         Err(io::Error::from(ErrorKind::Unsupported))
     }
-    pub(super) fn walk(_: &Path) -> io::Result<Vec<String>> {
+    pub(super) fn walk(_: &Path) -> io::Result<Vec<PathBuf>> {
         Err(io::Error::from(ErrorKind::Unsupported))
     }
 }
@@ -604,7 +742,7 @@ fn open_up(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    beneath::open_up(&beneath::open_dir(path)?, path)
+    beneath::open_up(&beneath::open_dir(path)?, 0)
 }
 
 #[cfg(not(unix))]

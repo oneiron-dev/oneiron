@@ -86,10 +86,13 @@ mod tests_constraints;
 mod tests_sixth_pass;
 #[cfg(test)]
 mod tests_reader_open;
-#[cfg(test)]
+// The folder tests use Unix-only std calls and rustix, which this crate names on Unix alone.
+#[cfg(all(test, unix))]
 mod tests_folder;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests_folder_hostile;
+#[cfg(all(test, unix))]
+mod tests_folder_debts;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
 pub use constraints::{KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE, Relaxed, setting_keys};

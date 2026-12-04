@@ -72,17 +72,17 @@ impl StoreFiles for StepFiles {
     fn remove_tree(&self, under: &str) -> std::io::Result<()> {
         self.folder()?.remove_tree(under)
     }
-    fn read_beneath(&self, under: &str, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+    fn read_beneath(&self, under: &str, name: &Path) -> std::io::Result<Option<Vec<u8>>> {
         self.folder()?.read_beneath(under, name)
     }
-    fn hash_beneath(&self, under: &str, name: &str) -> std::io::Result<Option<crate::BlobHash>> {
+    fn hash_beneath(&self, under: &str, name: &Path) -> std::io::Result<Option<crate::BlobHash>> {
         self.folder()?.hash_beneath(under, name)
     }
-    fn walk_beneath(&self, under: &str) -> std::io::Result<Vec<String>> {
+    fn walk_beneath(&self, under: &str) -> std::io::Result<Vec<std::path::PathBuf>> {
         self.folder()?.walk_beneath(under)
     }
-    fn remove_beneath(&self, under: &str, name: &str) -> std::io::Result<()> {
-        self.folder()?.remove_beneath(under, name)
+    fn remove_beneath_if(&self, under: &str, name: &Path, erased: &dyn Fn(Option<&crate::BlobHash>) -> bool) -> std::io::Result<bool> {
+        self.folder()?.remove_beneath_if(under, name, erased)
     }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
         self.folder().map_err(|e| io("take the writer lock", e))?.lock_writer()

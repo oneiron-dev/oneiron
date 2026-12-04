@@ -7,7 +7,7 @@ use crate::*;
 use core_base::fingerprint::Id;
 use core_secret::FileKey;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -88,18 +88,18 @@ impl StoreFiles for CutFiles {
         self.refuse(under)?;
         self.inner.remove_tree(under)
     }
-    fn read_beneath(&self, under: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+    fn read_beneath(&self, under: &str, name: &Path) -> io::Result<Option<Vec<u8>>> {
         self.inner.read_beneath(under, name)
     }
-    fn hash_beneath(&self, under: &str, name: &str) -> io::Result<Option<BlobHash>> {
+    fn hash_beneath(&self, under: &str, name: &Path) -> io::Result<Option<BlobHash>> {
         self.inner.hash_beneath(under, name)
     }
-    fn walk_beneath(&self, under: &str) -> io::Result<Vec<String>> {
+    fn walk_beneath(&self, under: &str) -> io::Result<Vec<PathBuf>> {
         self.inner.walk_beneath(under)
     }
-    fn remove_beneath(&self, under: &str, name: &str) -> io::Result<()> {
+    fn remove_beneath_if(&self, under: &str, name: &Path, erased: &dyn Fn(Option<&BlobHash>) -> bool) -> io::Result<bool> {
         self.refuse(under)?;
-        self.inner.remove_beneath(under, name)
+        self.inner.remove_beneath_if(under, name, erased)
     }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, core_base::register::Refusal> {
         self.inner.lock_writer()

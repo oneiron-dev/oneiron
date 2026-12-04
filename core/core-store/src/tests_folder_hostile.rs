@@ -38,10 +38,14 @@ impl HostileFiles {
                 std::fs::remove_file(&file).unwrap();
                 std::os::unix::fs::symlink(self.outside.join("src/a.txt"), &file).unwrap();
             }
+            #[cfg(not(target_vendor = "apple"))]
             Move::FileToFifo => {
                 std::fs::remove_file(&file).unwrap();
                 rustix::fs::mknodat(rustix::fs::CWD, &file, rustix::fs::FileType::Fifo, rustix::fs::Mode::from_raw_mode(0o600), 0).unwrap();
             }
+            // rustix gives no mknodat on Apple targets: there this move is not made.
+            #[cfg(target_vendor = "apple")]
+            Move::FileToFifo => {}
             Move::FileToHugeSparseFile => {
                 std::fs::remove_file(&file).unwrap();
                 std::fs::File::create(&file).unwrap().set_len(FOLDER_FILE_MOST + 1).unwrap();
@@ -98,20 +102,20 @@ impl StoreFiles for HostileFiles {
     fn remove_tree(&self, under: &str) -> io::Result<()> {
         self.inner.remove_tree(under)
     }
-    fn read_beneath(&self, under: &str, name: &str) -> io::Result<Option<Vec<u8>>> {
+    fn read_beneath(&self, under: &str, name: &Path) -> io::Result<Option<Vec<u8>>> {
         self.act(under);
         self.inner.read_beneath(under, name)
     }
-    fn hash_beneath(&self, under: &str, name: &str) -> io::Result<Option<BlobHash>> {
+    fn hash_beneath(&self, under: &str, name: &Path) -> io::Result<Option<BlobHash>> {
         self.act(under);
         self.inner.hash_beneath(under, name)
     }
-    fn walk_beneath(&self, under: &str) -> io::Result<Vec<String>> {
+    fn walk_beneath(&self, under: &str) -> io::Result<Vec<PathBuf>> {
         self.inner.walk_beneath(under)
     }
-    fn remove_beneath(&self, under: &str, name: &str) -> io::Result<()> {
+    fn remove_beneath_if(&self, under: &str, name: &Path, erased: &dyn Fn(Option<&BlobHash>) -> bool) -> io::Result<bool> {
         self.act(under);
-        self.inner.remove_beneath(under, name)
+        self.inner.remove_beneath_if(under, name, erased)
     }
     fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, core_base::register::Refusal> {
         self.inner.lock_writer()
@@ -150,6 +154,7 @@ fn g38_a_hostile_holders_move_between_list_and_act_is_caught_at_the_act() {
 
         *files.pending.lock().unwrap() = Some(m);
         let saved = w.collect_folder(&l);
+        assert!(files.pending.lock().unwrap().is_none(), "{m:?}: the move was made in the save");
         if let Move::FileToHugeSparseFile = m {
             assert_eq!(saved.unwrap_err().word, folder_words::FILE_TOO_LARGE, "a file over the bound is refused at its size, not read");
         } else {
@@ -163,13 +168,19 @@ fn g38_a_hostile_holders_move_between_list_and_act_is_caught_at_the_act() {
         let (files, _store, mut w, l) = hostile_store(dir.path(), outside.path());
         *files.pending.lock().unwrap() = Some(m);
         ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
+        assert!(files.pending.lock().unwrap().is_none(), "{m:?}: the move was made in the erase");
         assert_eq!(std::fs::read(outside.path().join("src/a.txt")).unwrap(), b"outside-bytes-0001", "{m:?}: a file outside was removed");
-        let _ = w.finish_owed_folders();
+        w.finish_owed_folders().unwrap_or_else(|r| panic!("{m:?}: the tick after the move: {r:?}"));
         assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![], "{m:?}: erased bytes stay in a folder");
         assert!(w.folder_leases().iter().all(|(_, entries)| entries.is_empty()), "{m:?}");
         let place = w.folder_place(&l).unwrap();
         for at in [place.join("src/a.txt"), place.join("src.moved/a.txt")] {
-            assert!(std::fs::read(&at).map_or(true, |b| b != b"bytes of a"), "{m:?}: {} still holds the erased bytes", at.display());
+            // Only a plain file is read (a FIFO would block); a name that is gone is NotFound, no other error.
+            match std::fs::symlink_metadata(&at) {
+                Err(e) => assert_eq!(e.kind(), io::ErrorKind::NotFound, "{m:?}: {}", at.display()),
+                Ok(seen) if seen.is_file() => assert_ne!(std::fs::read(&at).unwrap(), b"bytes of a", "{m:?}: {} still holds the erased bytes", at.display()),
+                Ok(_) => {}
+            }
         }
         assert_eq!(std::fs::read(outside.path().join("src/a.txt")).unwrap(), b"outside-bytes-0001", "{m:?}");
     }

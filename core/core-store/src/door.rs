@@ -581,7 +581,9 @@ impl WriteHandle {
         inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::ApplyAChange, StoreState::Open)?;
         let current = hold(&inner.state).clone();
-        let built = match current.build(&change, &|h| inner.engine.has_blob(h), self.relaxed) {
+        // Bytes whose save staging an erase took back bind only under an act's own staging (need G38).
+        let staged = |h: &BlobHash| inner.engine.has_blob(h) && (!self.folder_bytes.revoked.contains(h) || self.open_stagings.contains_key(h));
+        let built = match current.build(&change, &staged, self.relaxed) {
             Ok(built) => built,
             Err(refusal) => {
                 CHANGE_LIFE.go(ChangeState::Staged, ChangeMove::ApplyAChange, ChangeState::Nothing)?;
@@ -594,14 +596,13 @@ impl WriteHandle {
         let bodies = if prove { bodies_put(&change.ops, &built.next) } else { BTreeSet::new() };
         let bound: Vec<BlobHash> = change.ops.iter().filter_map(|op| if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op { Some(*hash) } else { None }).collect();
         let deleted: BTreeSet<RowKey> = change.ops.iter().filter_map(|op| if let Op::Delete { key } = op { Some(key.clone()) } else { None }).collect();
+        // The debt of the erase is durable before the delete lands (need G38): a crash after the
+        // record, or a reach that fails, leaves it owed for the next tick or open.
+        self.owe_erase(&deleted)?;
         self.commit(&Record::Commit { seq, ops: change.ops, any_token: self.relaxed.token_used_twice }, built.next)?;
-        // A row deleted and put back in the same change still stands: no folder is reached for it.
-        let deleted: BTreeSet<RowKey> = {
-            let state = hold(&inner.state);
-            deleted.into_iter().filter(|row| !state.rows.contains_key(row)).collect()
-        };
-        // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays.
+        // A binding commit gives back the hold of `stage_blob` and of a folder's save alone: a hold until taken back stays.
         for hash in &bound {
+            self.folder_bytes.stagings.remove(hash);
             if let Some(holds) = self.open_stagings.get_mut(hash) {
                 holds.until_bound = false;
                 if holds.until_taken_back == 0 {
@@ -609,14 +610,14 @@ impl WriteHandle {
                 }
             }
         }
-        for hash in built.freed.iter().filter(|hash| !self.open_stagings.contains_key(*hash)) {
+        for hash in built.freed.iter().filter(|hash| !self.held_staged(hash)) {
             // A file that cannot be removed now is removed by the sweep of the next open.
             let _ = inner.engine.remove_blob(hash);
         }
         // A delete reaches every materialized folder (need G38). The commit stands; what a removal
-        // could not do stays in `folder_copies_of`, and `finish_owed_folders` (a tick, the next open) does it.
-        if !deleted.is_empty() {
-            let _ = self.reach_folders(&|row| deleted.contains(row), &built.freed.iter().copied().collect());
+        // could not do stays owed, in `folder_copies_of`, and `finish_owed_folders` (a tick, the next open) does it.
+        if !deleted.is_empty() && self.folders_may_carry() {
+            let _ = self.reach_folders();
         }
         inner.engine.seam().reached(CommitStep::BlobsFreed)?;
         Ok((Committed { seq }, bodies))
@@ -761,21 +762,50 @@ impl WriteHandle {
         Ok(hash)
     }
 
-    /// Takes back every hold on erased bytes that a folder's save staged, and removes their file
-    /// when no row uses them: a commit that later binds them is refused, so a save staged before
-    /// the erase cannot bring them back. A part an act staged itself keeps its hold. Need G38.
+    /// True while a hold of an act's or of a folder's save keeps the staged file of `hash`.
+    fn held_staged(&self, hash: &BlobHash) -> bool {
+        self.open_stagings.contains_key(hash) || self.folder_bytes.stagings.contains(hash)
+    }
+
+    /// Stages `bytes` for a folder's save under the save's OWN hold, apart from any act's hold on
+    /// the same bytes; true when this call took the hold. Need G38.
+    pub(crate) fn stage_for_folder(&mut self, bytes: &[u8]) -> Result<bool, Refusal> {
+        let hash = self.write_staged(bytes)?;
+        self.folder_bytes.revoked.remove(&hash);
+        Ok(self.folder_bytes.stagings.insert(hash))
+    }
+
+    /// Gives back a folder's save hold on `hash` and removes the file when no other hold stands and
+    /// no row uses it. Need G38.
+    pub(crate) fn release_folder_staging(&mut self, hash: &BlobHash) -> Result<(), Refusal> {
+        self.folder_bytes.stagings.remove(hash);
+        if self.held_staged(hash) || hold(&self.inner.state).blob_uses.contains_key(hash) {
+            return Ok(());
+        }
+        self.inner.engine.remove_blob(hash)
+    }
+
+    /// Takes back every hold on erased bytes that a folder's save staged (a commit that later binds
+    /// them is refused unless an act holds a staging of its own, whether or not their file is
+    /// still there), then removes the file of every erased hash that no hold keeps and no row uses.
+    /// An act's own hold is never taken. A removal that fails is tried by every later reach (the
+    /// erase's debt stays) and refuses after the others ran. Need G38.
     pub(crate) fn drop_erased_stagings(&mut self, erased: &BTreeSet<BlobHash>) -> Result<(), Refusal> {
-        let open = &self.open_stagings;
-        self.folder_bytes.stagings.retain(|hash| open.contains_key(hash));
         let taken: Vec<BlobHash> = self.folder_bytes.stagings.intersection(erased).copied().collect();
         for hash in taken {
             self.folder_bytes.stagings.remove(&hash);
-            self.open_stagings.remove(&hash);
-            if !hold(&self.inner.state).blob_uses.contains_key(&hash) {
-                self.inner.engine.remove_blob(&hash)?;
+            self.folder_bytes.revoked.insert(hash);
+        }
+        let mut first = None;
+        for hash in erased {
+            if self.held_staged(hash) || hold(&self.inner.state).blob_uses.contains_key(hash) || !self.inner.engine.has_blob(hash) {
+                continue;
+            }
+            if let Err(refused) = self.inner.engine.remove_blob(hash) {
+                first.get_or_insert(refused);
             }
         }
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 
     /// Gives back one hold on staged bytes (one of [`Self::stage_blob_until_taken_back`] while any stands, else that
@@ -783,6 +813,10 @@ impl WriteHandle {
     /// staged for did not land. A stopped store removes nothing: the record of the commit that failed may be in the
     /// journal, and the next open then reads it back with its row's use of these bytes; that open removes what no row uses.
     pub fn unstage_blob(&mut self, hash: &BlobHash) -> Result<(), Refusal> {
+        // No hold of an act's on these bytes: the hold given back is a folder's save's.
+        if !self.open_stagings.contains_key(hash) {
+            self.folder_bytes.stagings.remove(hash);
+        }
         let still_held = self.open_stagings.get_mut(hash).is_some_and(|holds| {
             if holds.until_taken_back > 0 {
                 holds.until_taken_back -= 1;
@@ -795,7 +829,7 @@ impl WriteHandle {
             self.open_stagings.remove(hash);
         }
         self.inner.engine.seam().alive()?;
-        if still_held || hold(&self.inner.state).blob_uses.contains_key(hash) {
+        if still_held || self.folder_bytes.stagings.contains(hash) || hold(&self.inner.state).blob_uses.contains_key(hash) {
             return Ok(());
         }
         self.inner.engine.remove_blob(hash)
