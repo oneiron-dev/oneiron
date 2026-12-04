@@ -37,9 +37,10 @@ undoing_the_batch_that_grew_a_document_cuts_it_back_to_the_version_before,
 a_filler_that_encodes_the_ports_first_turn_form_lands_its_turns_and_one_that_states_models_hands_them_beside (the test
 pack encodes the turns with a mirror of the first form, and a second item with the new variant),
 the_pairs_take_the_last_reply_pass_over_a_typed_command_and_end_at_another_speaker,
-a_history_brought_back_from_the_archive_by_a_run_that_states_its_models_reads_with_them.
-Measured on the builders' machine (JOBS=4, load 33 to 39): check after a one-line edit 1.0 s; tests 107 (54 in `src/`,
-53 through the Gate in ONE binary), run 3.4 s. This run added 203 lines of code (21 taken out) and 209 of tests (3
+a_history_brought_back_from_the_archive_by_a_run_that_states_its_models_reads_with_them,
+the_erase_of_a_grown_document_takes_the_words_of_every_version (body switched off, as the guide's part 6 asks).
+Measured on the builders' machine (JOBS=4, load 33 to 39): check after a one-line edit 1.0 s; tests 108 (54 in `src/`,
+54 through the Gate in ONE binary), run 3.4 s. This run added 203 lines of code (21 taken out) and 209 of tests (3
 taken out). Nothing ported: no old line stands for it.
 What stays after an erase: unchanged. The versions are a field of `import.landed` under the document (batch ids and
 counts alone, no word); the erase of the one document takes every version's words, its originals (each put bound

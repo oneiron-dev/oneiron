@@ -104,3 +104,23 @@ fn undoing_the_batch_that_grew_a_document_cuts_it_back_to_the_version_before() {
     let again = import(&mut vault, source, 4);
     assert_eq!((again.grown, documents_of(&mut vault, again.batch)), (1, vec![document]), "grown again");
 }
+
+/// The erase of a document that grew takes the words of every version: no row holds a word of its first version or
+/// of its last after the erase, with the body switched off.
+#[test]
+fn the_erase_of_a_grown_document_takes_the_words_of_every_version() {
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
+    let first = import(&mut vault, source, 2);
+    let document = documents_of(&mut vault, first.batch)[0];
+    import(&mut vault, source, 6);
+    let holding = |vault: &mut Vault, words: &[u8]| {
+        let tables = vault.tables_holding(words);
+        vault.reopen();
+        tables
+    };
+    assert!(!holding(&mut vault, b"every berth named").is_empty() && !holding(&mut vault, b"The pilot boards").is_empty(), "both versions' words stand before the erase");
+    proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_source_import::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, document), home());
+    assert_eq!((holding(&mut vault, b"every berth named"), holding(&mut vault, b"The pilot boards")), (Vec::<String>::new(), Vec::<String>::new()), "no row holds a word of either version");
+}
