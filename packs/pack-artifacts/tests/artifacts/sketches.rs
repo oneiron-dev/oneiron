@@ -1,6 +1,7 @@
 //! A small test filler of another kind: the pack `sketches` keeps sketches (an Entity of its own kind) and fills
 //! the port `artifacts.kind` for them. It spells the port's names itself, as every filler does; the forms are the
-//! offering pack's, compared here by use. A sketch has one version, made from its label.
+//! offering pack's, compared here by use. A sketch has one version, made from its label. A sketch whose label holds
+//! [`TREE`] pins a tree of two entries (a manifest and a handler) and fills the port's `entry` for it.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -10,7 +11,7 @@ use core_pack_api::rows::memory::{EntityBody, EntityId, NewEntity, Source, TABLE
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, BlobHash, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl, Version};
-use pack_artifacts::forms::{ArtifactAsked, CarryAsked, Carried, FileMade, Pinned, Unit, VersionAsked, VersionSeen};
+use pack_artifacts::forms::{ArtifactAsked, CarryAsked, Carried, EntryAsked, EntryMade, FileMade, Pinned, TreeEntry, Unit, VersionAsked, VersionSeen};
 
 pub const PACK: Name = Name::new("sketches");
 /// A sketch: the kind the Owner names this pack as the filler of.
@@ -21,22 +22,30 @@ pub const DRAW: Name = Name::new("sketches.draw");
 pub const DOODLE_ONE: Name = Name::new("sketches.doodle_one");
 /// The start of a label whose sketch pins bytes that are not its file's.
 pub const FORGED: &str = "forged";
+/// A word in a label whose sketch pins a tree; a forged one's entry is not the bytes its tree names.
+pub const TREE: &str = "tree";
+
+/// The entries of a tree sketch, each path with its bytes: a manifest that names the handler, and the handler.
+pub fn tree_of(label: &str) -> Vec<(String, Vec<u8>)> {
+    vec![("manifest.json".into(), format!("{{\"handler\":\"src/handler.js\",\"of\":\"{label}\"}}").into_bytes()), ("src/handler.js".into(), format!("export default () => \"{label}\";").into_bytes())]
+}
 const EFFECT: Name = Name::new("sketches.rows");
 const FORM: Name = Name::new("sketches.form.any");
 const UNREADABLE: Name = Name::new("sketches.unreadable");
 
 /// The port of the artifacts pack, as a filler spells it.
 const PORT: Name = Name::new("artifacts.kind");
-fn entries() -> [(Name, Name, Name, Name); 5] {
+fn entries() -> [(Name, Name, Name, Name); 6] {
     let form = |last: &str| Name::parse(&format!("artifacts.form.{last}")).expect("a form's name");
     let of = |last: &str| (Name::parse(&format!("sketches.fill.{last}")).expect("an entry"), Name::parse(&format!("artifacts.kind.{last}")).expect("an operation"));
-    let (versions, units, carry, file, pin) = (of("versions"), of("units"), of("carry"), of("file"), of("pin"));
+    let (versions, units, carry, file, pin, entry) = (of("versions"), of("units"), of("carry"), of("file"), of("pin"), of("entry"));
     [
         (versions.0, versions.1, form("artifact_asked"), form("versions")),
         (units.0, units.1, form("version_asked"), form("units")),
         (carry.0, carry.1, form("carry_asked"), form("carried")),
         (file.0, file.1, form("version_asked"), form("file_made")),
         (pin.0, pin.1, form("version_asked"), form("pinned")),
+        (entry.0, entry.1, form("entry_asked"), form("entry_made")),
     ]
 }
 
@@ -110,8 +119,19 @@ impl CompiledBody for Sketches {
             "pin" => {
                 // A sketch labelled as forged pins the hash of other bytes than its file's: a filler that lies.
                 let label = label_of(&version_asked()?.artifact)?;
+                if label.contains(TREE) {
+                    let entries = tree_of(&label).into_iter().map(|(path, bytes)| TreeEntry { path, hash: BlobHash::of(&bytes), bytes: bytes.len() as u64 }).collect();
+                    return done(out(&Pinned::Tree { entries }), Batch::new());
+                }
                 let (bytes, pinned) = (svg(&label), if label.starts_with(FORGED) { svg("another sketch") } else { svg(&label) });
                 done(out(&Pinned::File { hash: BlobHash::of(&pinned), bytes: bytes.len() as u64 }), Batch::new())
+            }
+            "entry" => {
+                // A forged tree's entry is other bytes than the ones its tree names: a filler that lies.
+                let asked: EntryAsked = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+                let label = label_of(&asked.artifact).ok().filter(|label| label.contains(TREE) && asked.version == 1).ok_or_else(unreadable)?;
+                let bytes = tree_of(&label).into_iter().find(|(path, _)| *path == asked.path).map(|(_, bytes)| bytes).ok_or_else(unreadable)?;
+                done(out(&EntryMade { bytes: if label.starts_with(FORGED) { b"another handler".to_vec() } else { bytes } }), Batch::new())
             }
             _ => Err(unreadable()),
         }
