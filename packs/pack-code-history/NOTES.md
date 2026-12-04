@@ -12,6 +12,10 @@ After the mend run of the second reading (same machine): 81 tests (59 of the pur
 through the base host; 82 with the erased actor's door); the check after a one-line edit 0.43 s (three runs, load about 6); the tests by
 `tools/test_change.py pack-code-history` 2.4 s at a load of 7, 45.8 s at a load of 180; 5,762 lines of Rust (4,838
 under `src/` with the modules' own tests, 924 under `tests/`).
+After the mend run of the third reading (same machine, load 10 to 15): 87 tests (61 of the pure parts and the
+declaration, 26 through the base host); the check after a one-line edit 0.43 s (two of three runs; the first after
+the edits 5.3 s); the tests by `tools/test_change.py pack-code-history` 9.1 s with an 8.0 s build, 1.1 s the run;
+6,054 lines of Rust (4,996 under `src/` with the modules' own tests, 1,058 under `tests/`).
 
 What the pack keeps today: a repository (an Entity), its commits and their trees (Records written from the repository),
 the bytes of its files (rows by hash that use large bytes), its pointers (rows one writer moves), changes, conflicts
@@ -24,7 +28,7 @@ document handles (G37), and the code says where it joins (`NEED[G37]`). No secon
 | # | The sentence, short | State | The test (`tests/code_history/`) |
 | --- | --- | --- | --- |
 | 1 | Three files edited as documents, committed, edited again: the read at the commit and the live read differ | NOT PASSED: G37 | none |
-| 2 | Two advances from one old value: one lands naming both commits, the other answers `code.pointer_moved` and loses nothing; a repeat gets the first answer | PASSED, the two commits BY THE ANSWER; the receipt holds the word (a receipt row holds no answer: it names the pointer's row that changed and the pack's word `code.advanced`, and the test asserts that it names no commit) | `gate::of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_answers_pointer_moved_and_loses_nothing_and_a_repeat_gets_the_first_answer` |
+| 2 | Two advances from one old value: one lands naming both commits, the other answers `code.pointer_moved` and loses nothing; a repeat gets the first answer | PASSED IN PART (by the answer): the answer names both commits. The receipt half ("its receipt names both commits") is NOT PASSED: need CODEH-N3 (a receipt holds the keys of the rows that changed and the pack's word `code.advanced`, no id the pack names; the test asserts that it names no commit) | `gate::of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_answers_pointer_moved_and_loses_nothing_and_a_repeat_gets_the_first_answer` |
 | 3 | A revert: the head's tree is the old tree, every commit stays, `code.verify` folds the chain; one commit row changed below the Gate answers `code.fold_differs` | PASSED, on trees of bytes | `gate::after_a_revert_the_heads_tree_is_the_old_tree_every_commit_is_still_there_verify_folds_the_chain_and_a_commit_row_changed_below_the_gate_answers_fold_differs` |
 | 4 | Closed after a commit and before its advance: the commit stands, the same advance lands once, the ingest owed for the newest green runs once | PASSED on one machine; across two machines NOT PASSED: G86 | `gate::closed_after_a_commit_and_before_its_advance_the_commit_stands_the_same_advance_lands_once_and_the_ingest_owed_for_the_newest_green_runs_once` |
 | 5 | A file renamed while a fork of it is open; the blame names each actor for its own unit | NOT PASSED: G37. Built without it: the blame by unit over commits (`owed::a_blame_names_for_each_unit_the_commit_that_last_changed_it_and_who_recorded_it`) | none |
@@ -39,12 +43,18 @@ What every pack owes: installed and used with no step by hand (every test's firs
 every stored row and the large bytes are scanned for the repository's name, its folder, a message, a path, an
 intent and a symbol, after asserting where they sit before).
 
-Doors of the second reading (`tests/code_history/mends.rs`, `src/unit_blame.rs`, `src/tests.rs`): an advance folds
-every link back to the commit its pointer stands on, and a parent row changed below the Gate stops it; a file past
-`code.file.document_bytes`, or whose tree names a huge length, is one unit and no byte of it is read; a pack that
-lists `code.blob` in `hears` is told nothing of a file; a walk past `code.chain.commits` answers
-`code.chain_too_long`; a restore of a repository that is not archived answers `code.not_there`; the one-pass blame
-against its plain definition (a property that also counts the files read).
+Doors of the second reading (`tests/code_history/mends.rs`, `src/unit_blame.rs`, `src/tests.rs`): a file past
+`code.file.document_bytes`, or whose tree names a huge length, is one unit and no byte of it is read; a restore of a
+repository that is not archived answers `code.not_there`; the one-pass blame against its plain definition (a
+property that also counts the files read).
+
+Doors of the third reading: an advance folds every link back to the nearest commit a pointer of the repository
+stands on, and a parent row changed below the Gate stops it; a walk is refused only past a ceiling the Owner set,
+and 0 is no ceiling; a pack that lists `code.blob` and `code.ingest` in `hears` is told nothing of either; after
+the erase of an actor `code.blame` and `code.read` name them no more and the versions entry still does; a project
+member is told a commit and its message and no writer; a symbol with more edges than one read asks for loses every
+edge its tree no longer gives; the rows a read of a repository's edges is handed (`body/writes.rs`); the keys'
+places and the declared bound (`src/tests.rs`); one spelling of a vault tree's hash (`conflict_claim.rs`).
 
 Doors beside the gate: the symbols and edges in the ingest's one act, and their delete when green moves; CommonJS
 files; a symbol's id (two repositories share none, an edit above moves none); the key `code.snapshot.files`; the
@@ -81,8 +91,9 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   go with the repository or with an erase of their own. `code.verify` over a chain that passed through the erased
   commit answers `code.fold_differs` and names the commit that is gone. The erase of one FILE at every commit is
   sentence 7 and waits for G37.
-- After the erase of an ACTOR: the stamp of every row they wrote keeps their id (the core's; need CODEH-N2). No
-  answer of a blame or of a commit's read names them any more; the versions answered to `artifacts` still do.
+- After the erase of an ACTOR: the stamp of every row they wrote keeps their id (the core's; need CODEH-N2).
+  `code.blame` and `code.read` name them no more; the versions answered to `artifacts` still do (its form holds an
+  id: the lead line CODEH-VERSIONS-WRITER).
 - A write's kept answer holds ids and counts. A refusal's text holds a rule or the short form of an id, never a
   path, a message or a pointer's name. The ingest's row (`code.ingest`) holds an id and three counts.
 - A row a body DELETED comes back from another machine at the next exchange (the guide's limit): the symbols and
@@ -91,9 +102,11 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 ## What is NOT done, each with its reason
 
 - A file as a document: the kind `code.file`, a live read, forks under a change, blame and diff by operation, a
-  path's mode and presence as operations. G37 (and G192). The keys `code.file.document_bytes` and `code.index.at` are
-  declared with today's values: the first is read (a file past it is not read as text by the ingest, the diff and the
-  blame, and nothing is refused); the second is not read yet, the ingest reads the tested tree whatever it holds.
+  path's mode and presence as operations. G37 (and G192). The key `code.file.document_bytes` is read (a file past it
+  is not read as text by the ingest, the diff and the blame, and nothing is refused) and is offered at the vault
+  ALONE: the ingest is a job that hears at the vault and reads the values of its one act.
+- The brief's key `code.index.at` is NOT declared until G37: no code would read it (the ingest reads the tree green
+  names), and a pack declares nothing that no code reads.
 - A pointer moved on two machines. G86. The design's way until then (one machine writes a repository's pointers and
   the move is refused elsewhere) is NOT built either: a body is not told which machine it runs on. Two machines that
   move one pointer while apart meet by the core's rule for a plain row, and the write that gives way is not kept.
@@ -108,22 +121,41 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   again on each machine) is not built.
 - A repository's row keeps how it was registered: after a capture it still says `pointer`. `Captured.left_outside`
   and `code.read` say what the vault holds.
-- An advance computes again every link from its target back to the commit the pointer stands on now (a first
-  advance, or one to a commit that is no descendant of it, back to the root). What it does NOT see: a row changed
-  below the commit the pointer stands on, and the commit a revert names when that one lies below it (its stored fold
-  is taken as it stands). `code.verify` computes the whole chain and finds both.
-- AFTER THE ERASE OF AN ACTOR no ANSWER of `code.blame` or of a commit's read names them: an answer carries an
-  actor's id only while the act's view still shows that person's row (`writer` is `None` otherwise: an erased actor,
-  one the caller is not shown, or a writer that is no person), proved by
-  `mends::after_the_erase_of_an_actor_no_answer_of_blame_or_of_a_commits_read_names_them`. The STORED stamp of the
-  commit's row is the core's and still names them: "no row names them" (the old cases FIX 6258, 6868, 7348, 7390) is
-  NOT PASSED, need CODEH-N2. The entry that answers the pack `artifacts` its versions still names the writer: that
-  form is the other pack's and has no empty case (a line for the lead).
-- The ingest reads the symbols of the whole project once for a stretch (not once for each repository that moved) and
-  the edges of its own repository by their key's prefix. One repository's symbols alone need a read that filters on
-  a field: need CODEH-N1.
-- A walk of a chain past `code.chain.commits` (today's 4,000,000) is refused with `code.chain_too_long`: a verify, an
-  advance's fold, a blame that is still following a unit, a revert's ancestor rule, the versions of a repository.
+- An advance computes again every link from its target back to the nearest commit that a pointer of the repository
+  stands on (the moved pointer or another: head, green, a branch), and back to the root where none does. What it
+  does NOT see: a row changed below a commit a pointer stands on, and the commit a revert names when that one lies
+  below it (its stored fold is taken as it stands). `code.verify` computes the whole chain and finds both. The read
+  of the repository's pointers is under its own key prefix: as many rows as it has pointers.
+- AFTER THE ERASE OF AN ACTOR, exactly: `code.blame` and `code.read` (a commit's read) name them no more: these
+  two carry a writer's id only while the act's view still shows that person's row (`writer` is `None` otherwise).
+  ONE answer cannot withhold them: the entry that answers the pack `artifacts` its versions. That form is the other
+  pack's, holds an id with no empty case, and a version cannot be left out (its number is its place in the chain):
+  the lead line CODEH-VERSIONS-WRITER. Both halves are proved by
+  `mends::after_the_erase_of_an_actor_blame_and_a_commits_read_name_them_no_more_and_the_versions_entry_whose_form_holds_an_id_still_does`.
+  The STORED stamp of the commit's row is the core's and still names them: "no row names them" (the old cases FIX
+  6258, 6868, 7348, 7390) is NOT PASSED, need CODEH-N2.
+- WHO IS TOLD A WRITER: a body cannot tell "erased" from "not shown", so the rule stays on the safe side, and today
+  a project member's view shows no person's row, not even their own. The writer is answered only to a caller who is
+  shown that person; until CODEH-N2 that is the Owner. A member who reads the repository is told the commit and its
+  message and NO writer (`mends::a_project_member_who_reads_the_repository_is_told_the_commit_and_its_message_and_no_writer_...`).
+- The ingest reads the symbols of the whole project once for a stretch (not once for each repository that moved):
+  one repository's symbols alone need a read that filters on a field, need CODEH-N1. It reads the EDGES that leave
+  each symbol of its repository by the key's prefix in pages of 32, never with no limit: a repository's own edges and
+  at most one page more for each of its symbols, whatever else the table holds (the unit test in `body/writes.rs`
+  counts the rows a read is handed for repositories of unlike size).
+- An edge that stands is not put again (Memory refuses a second row under one key). Before the third mend run a
+  second ingest of a tree that KEPT any edge was refused by Memory and the repository left as it was: no test had a
+  kept edge. The door `gate::a_symbol_with_more_edges_than_one_read_asks_for_...` holds both.
+- A walk of a chain is refused only past a ceiling the OWNER set: `code.chain.commits` is 0, no ceiling, by default
+  (the old rule: never refused past a step count). With a value over 0 a longer walk answers `code.chain_too_long`
+  and names the key: a verify, an advance's fold, a blame that is still following a unit, a revert's ancestor rule,
+  the versions of a repository. The key is declared as a bound that refuses work (a count; its carrier is the walk's
+  own bound). A call from a wider place than the repository's project reads that place's value of a key.
+- With no ceiling a walk still ends: a revert's ancestor walk and the versions of a repository end at a commit they
+  met before (rows changed below the Gate, or another machine's, can name each other as parents; no verb writes
+  such rows), as the verify and the blame did. The door changes a commit's parent below the Gate and asks all four
+  (`mends::with_no_ceiling_a_chain_whose_rows_name_a_cycle_ends_the_walk_...`). An advance's fold has no such guard
+  of its own: a link of a cycle does not fold, and the fold refuses there.
 - `code.repo.capture` checks a file's hash against the tree, not the length the tree names: a tree handed in by
   hashes may name another length, and such a file is then never read as text (a line for the lead).
 - A stranded advance does not become a change by itself: the caller that was answered `code.pointer_moved` opens one.
@@ -158,5 +190,8 @@ A power is its verb's own name. A member's preset holds the reads and the writes
 and `code.write`). Given by name, not by a role: `code.pointer.advance` (the design's `code.head.advance`) and
 `code.repo.register`, `code.repo.capture`, `code.repo.archive`, `code.repo.restore` (its `code.admin`).
 A conflict's three trees, its resolved tree and a code locator's commit are named by Git's 40-hex id or by a vault
-tree's hash (64 hex), each by its exact length. Keys: `code.snapshot.files`, `code.file.document_bytes`,
-`code.index.at`, `code.chain.commits`. The error word `code.chain_too_long` joined.
+tree's hash (64 hex characters in LOWER case only, in a conflict as in a locator: one constant,
+`rows::VAULT_TREE_HASH_HEX_LEN`), each by its exact length. Keys: `code.snapshot.files` and `code.chain.commits`
+(at the vault and at a project), `code.file.document_bytes` (at the vault alone). The error word
+`code.chain_too_long` joined. THE WRITER of a commit (`CommitSeen.writer`, `UnitBlame.writer`) is answered only to a
+caller whose view shows that person's row; until need CODEH-N2 that is the Owner: a project member is told `None`.

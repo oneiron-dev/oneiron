@@ -5,7 +5,11 @@
 Filed by the mend run after the second reading:
 
 - CODEH-N1 | `MemoryCalls::read_rows` (or `read_rows_after`) that filters on one named field of an Entity, or an Entity's key under a prefix its pack chooses | the ingest reads one repository's symbols, not the project's | none (a cost: the reading's line on the ingest)
-- CODEH-N2 | after the erase of a person, a row they wrote no longer names them: its `stamp.who` reads as an erased actor (or the body is told that the id is erased) | an erased author's id stays in every row they wrote | "no ROW names an erased author" (FIX 6258, 6868, 7348, 7390): NOT PASSED; the pack's ANSWERS name an actor only while their row is shown
+- CODEH-N2 | after the erase of a person, a row they wrote no longer names them: its `stamp.who` reads as an erased actor (or the body is told that the id is erased) | an erased author's id stays in every row they wrote | "no ROW names an erased author" (FIX 6258, 6868, 7348, 7390): NOT PASSED; `code.blame` and `code.read` name an actor only while their row is shown (today: to the Owner alone), and the versions entry still names them
+
+Filed by the mend run after the third reading:
+
+- CODEH-N3 | a receipt of a pack's act can carry ids the pack names (a field of the Receipt the body's answer fills, kept with the receipt's word) | the receipt of a pointer's move names no commit | 6.2, its half "its receipt names both commits": NOT PASSED (the answer names both)
 
 The needs the pack's brief lists by their id, as they stand against the core today:
 
