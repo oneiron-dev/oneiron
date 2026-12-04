@@ -25,3 +25,6 @@ host side `crates/oneiron-server/src/ai_host/coach_heal.rs`.
 5. A drafted repair whose target moved before you filed leaves the heal route-only, saying why (FIX 2497).
 6. Nothing here edits a skill, injects a prompt, resumes a run or changes a Grant: each draft is data for a person.
 7. A filed heal wakes the code-fix run for its case (OF-380): that is `self-heal`'s, on your finding; you start none.
+8. FIX 7031 (old host `coach_heal.rs`): a step REFUSED FOR WANT OF YOUR GRANT (`grant.missing_power`) is not an
+   answer to the case. File no finding for it, so case 1 does not hold it settled; say in your note which power was
+   missing. A wake after your Grant widens takes the case again from step 1.
