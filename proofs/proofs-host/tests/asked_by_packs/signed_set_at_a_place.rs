@@ -11,10 +11,10 @@ use proofs_host::{Build, SettingPlace, Vault, refused, setting_key_power};
 
 #[test]
 fn a_members_own_set_at_her_own_place_is_signed_first_and_then_lands() {
-    let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
-    vault.install(&pack_notes::declaration());
+    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()));
+    vault.install(&proofs_test_client::declaration());
     let mia = vault.let_in("Mia", None);
-    let key = pack_notes::keys::DEFAULT_COUNT;
+    let key = proofs_test_client::keys::DEFAULT_COUNT;
     vault.give(Holder::person(mia.person), None, &[setting_verbs::SET, setting_key_power(&key).expect("a key's power")], Reach::Vault);
     vault.never_ask_for_reversible_work();
     let hers = SettingPlace::Person(mia.person.0);

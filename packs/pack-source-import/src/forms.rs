@@ -207,6 +207,10 @@ pub struct Ran {
     /// the file also held an item erased here (or one whose document cannot be named as its source), and no kept
     /// row may hold such an item's words.
     pub upload_lost: bool,
+    /// Of `counts.superseded`, the items whose turns only GREW (the turns that stood are the first turns now, each
+    /// the same): their ONE document gained a version, so a reference to one of its turns reads on. The others
+    /// (a turn rewritten or taken out, or no turns) landed a new document beside the archived one.
+    pub grown: u32,
 }
 
 /// What a history's decoder saw and did not land (`CHOICE[tools-not-landed]`): the arguments of tool calls (a
@@ -252,6 +256,9 @@ pub struct Undone {
     pub batch: Id,
     /// The rows of the batch that were archived.
     pub archived: u32,
+    /// The documents the batch grew that a person edited, archived or deleted since: left as he left them, never cut
+    /// back (a run grows no document a person edited either). Their items stay the batch's.
+    pub kept_edited: Vec<Id>,
 }
 
 /// `import.read`: what to read, at the call's place.
@@ -268,6 +275,12 @@ pub enum Read {
     Turns { document: Id },
     /// The tool calls found in the history a document was landed from: rows of the import's own, inert.
     Found { document: Id },
+    /// The exchanges of a document landed from turns: each owner's turn, the person's reply to it and the owner's next
+    /// turn (the reply's approval or correction), by the turns' segment ids.
+    Pairs { document: Id },
+    /// The versions of a document landed from turns: each import that only grew it is one more version of the one
+    /// document, and version N holds the first `turns` turns of the newest.
+    Versions { document: Id },
 }
 
 /// One tool call found in an imported history: the turn that made it (its place among the document's turns) and
@@ -351,6 +364,30 @@ pub struct Turn {
     /// The stated time, in UNIX milliseconds, when the source gives one.
     pub at_ms: Option<i64>,
     pub text: String,
+    /// The model that wrote the turn, when the source states one. Kept beside the document (its side list), never in
+    /// its text or its bytes: a document landed before keeps its version, and reads `None` until a run states it.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The turn's stable segment id: the item and the turn's place among its turns. A pair names turns by it.
+    #[serde(default)]
+    pub segment: String,
+}
+
+/// One exchange of a history: an owner's turn, the person's reply to it (the last turn of the person's before the
+/// owner speaks again) and the owner's next turn, by segment ids. `model` is the reply's, when the source stated it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pair {
+    pub asked: String,
+    pub said: String,
+    /// The owner's next turn after the reply: the signal of an approval or a correction. `None` at the end.
+    pub next: Option<String>,
+    pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairsSeen {
+    pub document: Id,
+    pub pairs: Vec<Pair>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +406,23 @@ pub enum ReadAnswer {
     Document(DocumentSeen),
     Turns(TurnsSeen),
     Found(Vec<FoundCall>),
+    Pairs(PairsSeen),
+    Versions(VersionsSeen),
+}
+
+/// One version of a document landed from turns: its number (1 for the first), the batch that landed it (`None` for a
+/// first version landed before versions were kept) and how many turns it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionSeen {
+    pub version: u32,
+    pub batch: Option<Id>,
+    pub turns: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionsSeen {
+    pub document: Id,
+    pub versions: Vec<VersionSeen>,
 }
 
 /// What `import.archive.check` answers for an archive that passed: how many entries may be read and how many the
@@ -446,13 +500,24 @@ pub struct ReadAsked {
     pub source: Id,
 }
 
-/// What an item is.
+/// One turn as a filler hands it: the port's form since the port was offered (three fields, in this order). The
+/// model that wrote a turn travels beside the turns ([`ItemContent::TurnsAndModels`]), never inside this form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceTurn {
+    pub speaker: String,
+    pub at_ms: Option<i64>,
+    pub text: String,
+}
+
+/// What an item is. A new variant is added at the end: a filler that encodes an earlier form still reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemContent {
     /// A document: its text and its original bytes.
     Document { text: String, original: Vec<u8> },
     /// Turns with their stated speakers and times.
-    Turns(Vec<Turn>),
+    Turns(Vec<SourceTurn>),
+    /// Turns, and the model that wrote each turn whose source states it: (the turn's place among `turns`, model).
+    TurnsAndModels { turns: Vec<SourceTurn>, models: Vec<(u32, String)> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

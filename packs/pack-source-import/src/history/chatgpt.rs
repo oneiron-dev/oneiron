@@ -209,6 +209,7 @@ fn decode_node(key: &str, node: &Value) -> Node {
         said_by: None,
         tools: Vec::new(),
         alias: None,
+        model: (role == HistoryRole::Assistant).then(|| message.pointer("/metadata/model_slug").and_then(Value::as_str).map(str::to_owned)).flatten(),
     };
     Node::Kept(message, u32::try_from(attachments).unwrap_or(u32::MAX))
 }

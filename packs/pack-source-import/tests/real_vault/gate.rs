@@ -134,12 +134,10 @@ fn a_history_with_two_speakers_and_old_dates_lands_as_a_document_whose_turns_car
     assert_eq!(ran.counts, Counts { seen: 1, landed: 1, ..Counts::default() });
     let thread = documents_of(&mut vault, ran.batch)[0];
     let seen = turns(&mut vault, thread);
+    let said: Vec<(&str, Option<i64>, &str)> = seen.turns.iter().map(|turn: &Turn| (turn.speaker.as_str(), turn.at_ms, turn.text.as_str())).collect();
     assert_eq!(
-        seen.turns,
-        [
-            Turn { speaker: "user".into(), at_ms: Some(1_757_840_010_000), text: "Is the coast a good day trip?".into() },
-            Turn { speaker: "assistant".into(), at_ms: Some(1_757_840_015_000), text: "Yes, fifteen minutes by train.".into() },
-        ],
+        said,
+        [("user", Some(1_757_840_010_000), "Is the coast a good day trip?"), ("assistant", Some(1_757_840_015_000), "Yes, fifteen minutes by train.")],
         "each turn carries the speaker and the time the source stated"
     );
     // The stamp is the import's: the importer, at the moment of the run on the vault's own clock (which this
@@ -182,7 +180,7 @@ fn the_batch_is_undone_its_rows_are_archived_and_nothing_is_erased_and_after_an_
     let archive = zip_of(&THREE_FILES, &[]);
     let first = run(&mut vault, source, &archive, None);
     let (bytes, receipt) = done(vault.owner_answer(verbs::BATCH_UNDO, &BatchNamed { batch: first.batch }, home()), &verbs::BATCH_UNDO);
-    assert_eq!(decode::<Undone>(&bytes), Undone { batch: first.batch, archived: 3 });
+    assert_eq!(decode::<Undone>(&bytes), Undone { batch: first.batch, archived: 3, kept_edited: Vec::new() });
     assert_eq!(receipt.word, Some(receipts::UNDONE));
     assert!(documents_of(&mut vault, first.batch).is_empty(), "an archived row is given to no read");
     assert_eq!(stored_documents(&mut vault).len(), 3, "nothing is erased: the three rows stand, archived");

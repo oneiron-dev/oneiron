@@ -1,3 +1,108 @@
+# pack-source-import: notes after the run that mends the undo of a grow (core wave, run w3)
+
+## Run w3: the two MED lines of the reading of run w2
+1. THE GROW IS A FACT OF THE ROW. The undo told "this batch grew the document" from the row's shape (`before` naming
+   the row's own document), and an undone retraction makes that shape too: land, retract, a run that brings the same
+   words back, retract, undo that retraction; the undo of the run that brought it back then CUT the document to an
+   earlier version (with a grow before it) or left it standing while marked undone. `ItemRow::grew` now says it,
+   written by the batch that grows; `Earlier::grew` carries it through a retraction, a supersede and their undos, so
+   a row given back to a batch that grew is again that batch's grow. Both absent when false (stored rows read as
+   before). Test: undoing_a_batch_that_brought_a_grown_document_back_archives_it_and_cuts_nothing (seen red first:
+   the undo answered `archived: 0` and cut the document).
+2. THE UNDO OF A GROW NEVER OVERWRITES A PERSON'S LATER EDIT. `shrink` cuts a document only when it stands with the
+   words it landed with (`as_landed`, the same test `grows` makes, now one helper for both); a document a person
+   edited, archived or deleted since is left as he left it, its item stays the batch's, and the answer names it:
+   `Undone::kept_edited: Vec<Id>` (at the END of `Undone`, always written: answers are positional). A refusal of the
+   put now refuses the undo; nothing is passed over silently. Test:
+   undoing_a_grow_leaves_a_document_a_person_edited_since_and_says_so (seen red first: the edit was replaced).
+3. LEFT for a next run (the reading's LOW lines, unchanged): the found-call rows past the cut stay after an undo of a
+   grow; the undo of a grow cuts and archives nothing of the grown turns (gate sentence 7: a grow batch is CUT, not
+   archived; the cut turns come back by importing the source again); `typed_command` in read.rs still judges every
+   owner turn's text and shares its name with the Claude Code decoder's parser.
+
+# pack-source-import: notes after the run that keeps a growing history one document (core wave, run w2)
+
+## The run that keeps a growing history one document (TURN-AFTER-SUPERSEDE), and the mends of the reading of R2
+Why: a session log that grew landed as a NEW document and the old one was archived; another pack cannot read an
+archived document of this kind, so every exchange, quote or ruling that named a turn of the old one read no words after
+the next import of a live session.
+1. THE GROW. A run that finds an item changed asks first whether its turns only GREW: the document stands as it landed
+   (no person edited it), the turns it holds are the first turns of the new read, each the same speaker, time and words
+   (`StoredTurn` compared), and there are more. Then the SAME document is put again (`put_entity` under the origin of
+   the batch that first landed it: the entity id stays), its original and text are the new turns, the side list is
+   restated, and the row `import.landed` gains a version (`versions: Vec<VersionRow { batch, turns }>`, absent when
+   empty, so a row written before reads as it was). Version N holds the first `turns` turns of every later one; a
+   turn's segment id is the item and its place, so it stays. A turn rewritten or taken out (or a document, or an
+   edited one) lands a new document beside the archived one, as before. `Ran::grown` (at the END of `Ran`) counts the
+   grown items; they are ALSO counted in `counts.superseded`, so a reader of the earlier form reads the same counts,
+   and `superseded - grown` is the rewritten ones: the answer says which.
+2. THE UNDO of a batch that grew a document cuts it back to the version before (its first `turns` turns, put again
+   under the same id) and gives the item's row back to the batch before. A document landed before versions were kept
+   reads as one version (`batch: None`) and grows like the others (its first batch is found among the item's batches
+   by the entity id it makes).
+3. `Read::Versions { document }` -> `VersionsSeen { document, versions: Vec<VersionSeen { version, batch, turns }> }`.
+4. THE PORT'S TURN FORM (the reading's MED): `ItemContent::Turns` holds `SourceTurn { speaker, at_ms, text }` again,
+   the form the port had before run R2 (postcard is positional: a field added inside a Vec breaks every filler that
+   mirrors the form). A filler that states models uses `ItemContent::TurnsAndModels { turns, models: Vec<(u32, String)> }`,
+   the variant at the END. `Turn` (five fields) stays the form of `Read::Turns`.
+5. THE READING'S LOW LINES: a run that brings a document back from the archive (after an undo or a retraction, or an
+   earlier version) restates the models as a run that finds it standing does (one helper, `run::restated`); pairs pass
+   over a slash command typed with arguments (`/model <name>`, a user turn by the decoder); the Codex decoder finds a
+   reply's model with one cursor walked with the messages (it was a scan back from the end for each reply); PACK.md
+   says an undo leaves the models a run stated. NOT done: the pre-existing line (an item erased here whose file
+   CHANGED is counted known, with no word that new words were held back): its test asserts the count by name, and a
+   new word of `LeftOutWhy` is a name for the lead first.
+Tests (each red-capable; the restore test was seen red with its fix taken out): in the vault,
+a_live_session_imported_three_times_keeps_one_document_and_gains_a_version_at_each_import,
+a_reference_to_a_turn_of_version_1_reads_the_same_bytes_at_version_3, a_rewritten_history_still_lands_as_a_new_document_and_says_so,
+undoing_the_batch_that_grew_a_document_cuts_it_back_to_the_version_before,
+a_filler_that_encodes_the_ports_first_turn_form_lands_its_turns_and_one_that_states_models_hands_them_beside (the test
+pack encodes the turns with a mirror of the first form, and a second item with the new variant),
+the_pairs_take_the_last_reply_pass_over_a_typed_command_and_end_at_another_speaker,
+a_history_brought_back_from_the_archive_by_a_run_that_states_its_models_reads_with_them,
+the_erase_of_a_grown_document_takes_the_words_of_every_version (body switched off, as the guide's part 6 asks).
+Measured on the builders' machine (JOBS=4, load 33 to 39): check after a one-line edit 1.0 s; tests 108 (54 in `src/`,
+54 through the Gate in ONE binary), run 3.4 s. This run added 203 lines of code (21 taken out) and 209 of tests (3
+taken out). Nothing ported: no old line stands for it.
+What stays after an erase: unchanged. The versions are a field of `import.landed` under the document (batch ids and
+counts alone, no word); the erase of the one document takes every version's words, its originals (each put bound
+its bytes to the same row) and the row with the side list and the versions.
+
+## The run that states a turn's model and reads the owner's exchanges (on the landed pack)
+Why: a person's exchanges with the owner are evidence of their voice. Each must say which model wrote it (a silent
+switch of the model under a person shortened its replies by a third in the study) and which of the owner's turns
+came next (his approval or correction: the signal of a good example).
+1. THE MODEL. `HistoryMessage` and `forms::Turn` gain `model: Option<String>`. Who states it: Claude Code, each
+   assistant line's `message.model` (a `<synthetic>` line still never lands); Codex, the latest `turn_context` line's
+   `payload.model` before the reply (the line is still counted as not landed, as before); ChatGPT, an assistant
+   message's `metadata.model_slug`. Who does not: the Claude export (its messages carry a sender and no model), a
+   Copilot or Cursor hook transcript (none that these decoders read), Slack, a dropped transcript, and the provider
+   wires, whose `model` names the model a REQUEST asks, not the writer of the replies inside it (handing it on would
+   be a wrong fact). Unit door: each_history_that_states_the_model_of_a_reply_hands_it_on_with_the_reply_and_a_switch_shows_on_the_turns_after_it.
+2. THE SIDE LIST, NOT THE DOCUMENT. A document's original bytes keep the turn's form before the field (speaker, time,
+   words: `body::adapters::StoredTurn`), byte for byte, whatever model a turn states (the property
+   the_bytes_kept_beside_a_document_of_turns_read_back_as_the_same_turns now proves that). The models are a field of
+   the row `import.landed` under the document: `models: Vec<(segment id, model)>`, absent when empty, so a row written
+   before reads as it was. It is that row and not `import.item` because the item's row outlives an erase (ids and a
+   state alone) and the side list must not. A run that finds an item known and its models changed (a history landed
+   before this run, imported again) rewrites only that row: the document keeps its version and bytes.
+3. THE SEGMENT ID of a turn: `docs_extraction_id("import", <item>, "turn/<n>")`, the same page as `Read::Document`'s
+   ids, so it stays across versions of the item while turn n stays turn n (a growing log).
+4. THE PAIRS: `Read::Pairs { document }` gives `Pair { asked, said, next, model }` by segment ids. `asked` is an owner's
+   turn (speaker `user`), `said` the LAST `assistant` turn before the owner speaks again (the reply he reacted to),
+   `next` his next turn, `None` at the end or when another speaker (a delegating agent, a member) came between;
+   `model` is the reply's. A document whose speakers are neither (a meeting) gives none.
+Tests (each red-capable, each a promise): in the vault, the_model_reads_back_per_turn_across_a_switch_of_the_model_mid_session,
+a_history_landed_without_its_models_reads_with_none_and_a_reimport_that_states_them_keeps_the_documents_version_and_bytes,
+the_pairs_of_a_session_with_a_correction_name_the_correction_as_the_next_turn, an_erased_turn_takes_its_side_list_entry;
+one unit test above; the bytes property extended. The gate test of sentence 3 compares speaker, time and words.
+Measured on the builders' machine (JOBS=4, load 27 to 66): check after a one-line edit 0.8 s; the tests this change
+reaches 100 (54 in `src/`, 46 through the Gate in ONE binary), run 3.0 s; lines of Rust 13,265 (3,476 in test files);
+this run added 142 lines of code (18 taken out) and 189 of tests (13 taken out). Nothing ported: no old line stands for it.
+NOT done: a session id on a turn (the document is the session; the plan's `persona.exchange.session` can name the
+document); the model of a Copilot CLI log (its events may state one; the shape was not verified here, so nothing reads
+it); an undo of a batch does not take back models it stated (they are facts of the source, not words it landed).
+
 # pack-source-import: notes after the fifth mend run
 
 ## The fifth mend run (on the landed pack, after the core's landing 87)
@@ -156,6 +261,8 @@ What changed, by the rule each mend carries:
 - UNDO: an item's row keeps the chain of what its batches put away (`older`), so batches undone in order walk back
   one version at a time; a retraction remembers the batch that had landed the row; an undo leaves an item alone
   whose version an erase took (its fence) and brings back no version an erase took.
+  The row says whether its batch grew the document (`grew`): only then does the undo cut it, and never a document
+  a person changed since (`Undone::kept_edited`).
 - A SOURCE THAT RETURNS to earlier words: the still-stored version comes back from the archive, no new document.
 - KNOWN means everything the source gave is the same: the title and the original bytes with the text
   (`import.landed` keeps that digest beside the text's hash, which stays the baseline of a person's edit).
@@ -383,6 +490,14 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   connector pack would; it is no stand-in of an outside service, and none is reached.
 
 ## Names others lean on (the forms are in `src/forms.rs`)
+- Changed in the run that keeps a growing history one document (each at the END of its form): `ItemContent::Turns`
+  holds `SourceTurn { speaker, at_ms, text }` (the port's form before R2); `ItemContent` gains
+  `TurnsAndModels { turns, models: Vec<(u32, String)> }`; `Read` gains `Versions { document }` and `ReadAnswer` gains
+  `Versions(VersionsSeen)`; new forms `VersionsSeen { document, versions }` and `VersionSeen { version, batch: Option<Id>, turns }`;
+  `Ran` gains `grown: u32`. No new kind, verb, Setting or port.
+- Changed in the run that states a turn's model (each at the END of its form): `Turn` gains `model: Option<String>`
+  and `segment: String`; `Read` gains `Pairs { document }` and `ReadAnswer` gains `Pairs(PairsSeen)`; new forms
+  `PairsSeen { document, pairs }` and `Pair { asked, said, next, model }`. No new kind, verb, Setting or port.
 - Verbs: `import.upload.put`, `import.upload.discard`, `import.source.attach`, `import.source.detach`, `import.run`,
   `import.plan`, `import.batch.undo`, `import.read`, `import.okf.write`, `import.archive.check`; the job and its verb
   `import.rescan`.

@@ -205,6 +205,7 @@ fn user_event(thread: &mut Thread, event: &Value, data: &Value, delegated: bool)
         said_by: said_by.map(str::to_owned),
         tools: Vec::new(),
         alias: None,
+        model: None,
     });
 }
 
@@ -251,5 +252,6 @@ fn assistant_event(thread: &mut Thread, event: &Value, data: &Value) {
         said_by: None,
         tools,
         alias: None,
+        model: None,
     });
 }

@@ -21,9 +21,9 @@ pub(crate) fn open_with_service(faults: Faults) -> (Vault, std::sync::Arc<std::s
 
 /// A vault with this stand-in service installed beside both packs.
 fn vault_with(d: core_pack_api::Declaration, body: connector::Connector) -> Vault {
-    let build = Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(pack_model_training::declaration(), pack_model_training::body()).with_pack(d.clone(), body);
+    let build = Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(pack_model_training::declaration(), pack_model_training::body()).with_pack(d.clone(), body);
     let mut vault = Vault::open(build);
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     vault.install(&pack_model_training::declaration());
     vault.install(&d);
     vault

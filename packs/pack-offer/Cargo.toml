@@ -22,4 +22,4 @@ core-pack = { workspace = true }
 core-schedule = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
-pack-notes = { path = "../pack-notes" }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }

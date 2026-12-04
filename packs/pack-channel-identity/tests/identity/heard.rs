@@ -63,9 +63,9 @@ impl CompiledBody for Deliverer {
 
 /// A rooted vault with the identity pack, the notes pack and these packs beside them.
 fn vault(beside: Build, declarations: Vec<Declaration>) -> Vault {
-    let build = beside.with_pack(pack_channel_identity::declaration(), pack_channel_identity::body()).with_pack(pack_notes::declaration(), pack_notes::body());
+    let build = beside.with_pack(pack_channel_identity::declaration(), pack_channel_identity::body()).with_pack(proofs_test_client::declaration(), proofs_test_client::body());
     let mut vault = Vault::open(build);
-    for declaration in [pack_channel_identity::declaration(), pack_notes::declaration()].iter().chain(&declarations) {
+    for declaration in [pack_channel_identity::declaration(), proofs_test_client::declaration()].iter().chain(&declarations) {
         vault.install(declaration);
     }
     vault
@@ -105,7 +105,7 @@ fn select_frame<T: Serialize>(args: &T, place: core_pack_api::rows::scope::Place
 
 /// A note of the Owner's at home: a turn, or a row that stands for a thread.
 fn note(vault: &mut Vault, words: &str) -> RowKey {
-    let put: pack_notes::forms::PutOutput = vault.owner(pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: words.into() }, home());
+    let put: proofs_test_client::forms::PutOutput = vault.owner(proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: words.into() }, home());
     record_key(RecordId(put.note))
 }
 

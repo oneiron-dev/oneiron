@@ -8,7 +8,7 @@ use core_pack_api::rows::memory::{RecordId, TABLE_RECORD, record_key};
 use core_pack_api::rows::scope::Place;
 use pack_claim_extraction::forms::{HintNamed, HintsAsked, HintsChanged, OwedPage, OwedPageAsked, OwedState, PhraseAsked, PhraseRead, ScreenAsked, Screened, SourceAt, Speaker, SpansChanged, SpansNamed};
 use pack_claim_extraction::{declaration, keys, kinds, verbs};
-use pack_notes::forms::{PutArgs, PutOutput};
+use proofs_test_client::forms::{PutArgs, PutOutput};
 use proofs_host::{Build, Vault, done, refused};
 
 pub fn home() -> Place {
@@ -24,10 +24,10 @@ const WORDS: &str = "Ingrid moved the heron survey to Tuesday because the marsh 
 /// A rooted vault with the notes pack, the claim stand-in and this pack, each installed with the core's verb and one
 /// tick.
 pub fn vault() -> Vault {
-    let notes = pack_notes::declaration();
+    let notes = proofs_test_client::declaration();
     let (fact, fact_body) = stand_ins::fact();
     let build = Build::default()
-        .with_pack(notes.clone(), pack_notes::body())
+        .with_pack(notes.clone(), proofs_test_client::body())
         .with_pack(fact.clone(), fact_body)
         .with_pack(declaration(), pack_claim_extraction::body());
     let mut vault = Vault::open(build);
@@ -39,7 +39,7 @@ pub fn vault() -> Vault {
 
 /// A note the Owner writes at home, and its key.
 fn note(vault: &mut Vault, text: &str) -> core_pack_api::rows::store::RowKey {
-    let put: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: text.into() }, home());
+    let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: text.into() }, home());
     record_key(RecordId(put.note))
 }
 
@@ -101,8 +101,8 @@ fn after_content_lands_and_a_tick_extract_owed_lists_the_span_with_its_score() {
     vault.reopen();
     // An archived source is owed nothing: its row leaves the list at the tick that hears the archive.
     let note_id = core_pack_api::base::fingerprint::Id::from_stored(&key.key).expect("a record's key is its id");
-    let answer = vault.owner_answer(pack_notes::verbs::ARCHIVE, &pack_notes::forms::ArchiveArgs { note: note_id }, home());
-    vault.done_or_confirmed(answer, &pack_notes::verbs::ARCHIVE);
+    let answer = vault.owner_answer(proofs_test_client::verbs::ARCHIVE, &proofs_test_client::forms::ArchiveArgs { note: note_id }, home());
+    vault.done_or_confirmed(answer, &proofs_test_client::verbs::ARCHIVE);
     vault.ticks(4);
     assert!(page(&mut vault, home()).spans.is_empty(), "the archived note's span left the list");
     assert_eq!(owed_rows(&mut vault), 0);
@@ -336,11 +336,11 @@ fn a_turn_that_arrives_late_from_another_machine_with_an_older_time_is_listed() 
     vault.never_ask_for_reversible_work();
     let mut second = vault.pair_a_second_machine();
     let machine = second.this_machine();
-    vault.give(machine, None, &[pack_notes::verbs::PUT], core_grant::Reach::At(home()));
+    vault.give(machine, None, &[proofs_test_client::verbs::PUT], core_grant::Reach::At(home()));
     vault.exchange_with(&mut second);
     // Written first, on the second machine: its stamp is the older one.
-    let answer = second.as_this_machine(pack_notes::verbs::PUT, &PutArgs { text: "An older note about the quillwort census.".into() }, home());
-    done(answer, &pack_notes::verbs::PUT);
+    let answer = second.as_this_machine(proofs_test_client::verbs::PUT, &PutArgs { text: "An older note about the quillwort census.".into() }, home());
+    done(answer, &proofs_test_client::verbs::PUT);
     vault.machine.later(3_600_000);
     let newer = note(&mut vault, WORDS);
     vault.ticks(4);
