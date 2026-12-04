@@ -1,32 +1,32 @@
-# Notes of the dreamer pack (first build)
+# Notes of the dreamer pack (first build, and the mend run after its second reading)
 
 ## The three numbers
-- Lines of Rust: 630 of code (`src/lib.rs` 354, `src/declaration.rs` 161, `src/model.rs` 115) and 643 of tests
-  (`src/tests.rs` 224, `tests/dreamer/main.rs` 419). Beside them 641 lines of text in twelve files (the Dreamer's
+- Lines of Rust: 653 of code (`src/lib.rs` 360, `src/declaration.rs` 176, `src/model.rs` 117) and 770 of tests
+  (`src/tests.rs` 347, `tests/dreamer/main.rs` 423). Beside them 660 lines of text in twelve files (the Dreamer's
   definition, nine recipes, two programs). They stand for 23,303 old lines marked REWRITE (the table below); none is
   carried as a body.
 - `cargo check -p pack-dreamer` after a one-line edit, on the builders' machine under load: 0.32 s and 0.43 s (a
   first run with the crate's other edits: 5.45 s).
 - The tests (`python3 -I tools/test_change.py pack-dreamer` after a one-line edit, three runs): 4.4 s, 5.4 s and
-  10.0 s (measured at 15 tests; 16 now); 8 of them go through the base host in one binary.
+  10.0 s (measured at 15 tests; 21 now: 13 in the crate, 8 through the base host in one binary).
 
 Files opened outside the crate's folder while building: about 85. About 35 in the tree (the guide, two landed
 packs with no body, the core's declaration, Setting, schedule, agent, Grant and Memory verb forms, the validation of
 a declaration, the test set-up) and about 50 of the old repository (the files named below).
 
 ## What the pack is today
-A pack with NO BODY. Its declaration brings three kinds of Memory's rows, 21 keys and 13 files pinned by hash. It
-declares no verb, no job, no hook, no port, no Grant asked and no agent: the ten jobs with the 12 keys they alone
+A pack with NO BODY. Its declaration brings three kinds of Memory's rows, 22 keys and 13 files pinned by hash. It
+declares no verb, no job, no hook, no port, no Grant asked and no agent: the ten jobs with the 11 keys they alone
 read are kept ready in `jobs_when_a_job_names_its_verb()` behind need G22, the Dreamer as a brought agent in
-`agent_when_a_bodyless_pack_brings_one()` behind need G30. No stand-in body was built (the lead's ruling on the
-brief's section 9).
+`agent_when_a_bodyless_pack_brings_one()` behind TWO needs, G30 and CORE-WRITES-PACK-ROWS (below). No stand-in body
+was built (the lead's ruling on the brief's section 9).
 
 ## The gate, sentence by sentence (the brief's section 6)
 | Sentence | State | Test, or the need it waits for |
 |---|---|---|
 | 6.1 the Dreamer on the roster; `dreamer.continuous` fires once and calls the wake | NOT PASSED: G30, G22, the verb `dispatch.wake` of `agent-dispatch`. Its install half PASSED | `the_pack_installs_with_no_body_its_kinds_keys_and_files_are_in_force_pinned_by_hash_nothing_is_written_or_armed_and_no_agent_is_there_yet`; marker `todays_build_refuses_the_ten_jobs_of_a_bodyless_pack_need_g22` |
 | 6.2 one wake end to end, stamped as the Dreamer, a note that links each line to its receipt | NOT PASSED: CORE-WRITES-PACK-ROWS, G30; findings for each band G49 | none |
-| 6.3 the wrap time set to 1 | NOT PASSED for the wake (G22, G30, `dispatch.wake`). Its key part PASSED | `with_dreamer_wake_wrap_after_ms_set_to_1_the_value_holds_across_a_close_and_a_reopen_and_a_tick_owes_nothing` |
+| 6.3 the wrap time set to 1 | NOT PASSED: G22, G30, `dispatch.wake` (no half of it is passed: the sentence needs a wake) | none |
 | 6.4 one occurrence, one act and one run; a late job fires once | NOT PASSED: G22 | none |
 | 6.5 the Steward role taken back | NOT PASSED: G22, G30 | none |
 | 6.6 a second reader; a resident's stamp; no diary under the Dreamer's Grant | NOT PASSED for the finding (CORE-WRITES-PACK-ROWS) and for the resident (G30, G34). Its first half PASSED for a note and a suggestion written by the Owner | `a_second_reader_who_is_not_shown_a_source_reads_neither_the_note_nor_the_suggestion_written_from_it`; marker `todays_core_refuses_a_finding_of_the_packs_kind_to_the_owner_too_need_core_writes_pack_rows` |
@@ -38,6 +38,15 @@ The writer of the two passed halves is the Owner through the core's own Memory v
 what the declared kinds and Memory's lineage carry, and no more. No agent made by hand was counted as the brought one.
 
 ## What the Dreamer's Grant opens today, and the jobs that ship switched off (the lead's rule of 5 Dec)
+- WIRING THE AGENT WAITS FOR TWO NEEDS: G30 (a pack with no body may bring an agent) AND the core's narrowing of
+  a write power to a kind (CORE-WRITES-PACK-ROWS). `d.agents` stays unset until BOTH stand, whatever lands first:
+  the Grant holds `memory.write`, and words alone would narrow it. The marker test of CORE-WRITES-PACK-ROWS
+  (`todays_core_refuses_a_finding_of_the_packs_kind_to_the_owner_too_need_core_writes_pack_rows`) fails if
+  `declaration()` brings the agent, or asks a Grant, while the core still refuses a pack's claim.
+- `tasks.finish` is in the Grant for ONE named step: the definition's rule 18, which finishes a task given to the
+  Dreamer itself. No recipe and no program names the verb; a person's task is never finished by the Dreamer (what
+  would end it is a draft that waits for the owner). Test:
+  `tasks_finish_is_named_only_by_the_rule_that_finishes_a_task_given_to_the_dreamer`.
 - The Grant kept ready for the Dreamer is the powers of the 31 verbs its files call (`agent::CALLS`): 24 powers,
   none to delete, erase, send or install. One of them, the core's `memory.write`, opens EIGHTEEN core verbs today
   at every place the Grant reaches: Memory's six writes of a row of any kind, nine moves of a place's people and
@@ -51,8 +60,28 @@ what the declared kinds and Memory's lineage carry, and no more. No agent made b
   audience, of a person's routes and minting evidence, a kind for the about lines). A test holds the files and the
   list together. Only the suggestions' job waits for nothing but the wake itself.
 
+## The bound of the wake chain (the mend of the second reading)
+- A wake calls `dispatch.wake` for the Dreamer again ONLY when all three hold: it settled at least one span, no
+  craft call of it was refused, and it did not stop at its wrap time. In every other case no wake is called, the
+  work is left to the job's cadence key, and the note says what is left (the definition's rule 3; `continuous.md`
+  step 5 and case 14; `night.md` step 9). So a wrap time of 1, a refused craft call or a span that never settles
+  ends the chain at once. Stewardship's case 11 wakes ANOTHER agent: it says "never yourself" and that one cause is
+  one wake (agent-dispatch answers a second wake of one agent and cause with the first).
+- Test: `no_step_names_dispatch_wake_without_the_three_conditions_beside_it_or_the_once_of_another_agents_wake`
+  (every step, case and rule of the twelve files; a file's list of verbs and its section "Waits" call nothing).
+- The old admission's pacing (old `dreamer_wake/policy.rs`), rule by rule:
+  - the retry wait of a rung (`rung_retry_secs`): CARRIED as text on the key the brief names: a wake that settled
+    nothing is tried again no sooner than the next occurrence of `dreamer.continuous.every` (`continuous.md` case 14);
+  - "an idle host asks once per slot, never again for a slot whose pass already ran": CARRIED as text on
+    `dreamer.curate.every` (`curate.md` case 5); the job's one occurrence is one act (sentence 6.4, G22);
+  - `idle_due` and `idle_secs` (no wake before the vault was idle that long since the last inbound turn): NOT
+    CARRIED. The brief names no key that holds the number and this run adds none; the design wakes after each turn
+    and Run holds one wake at a time. If the owner wants the idle wait back it is one key and one line of rule 1;
+  - "silent while a turn runs or background work is live": NOT CARRIED, for the same reason.
+
 The four every pack owes: installed and used with no step by hand (the install test); close, reopen and tick with
-the same result once (the wrap test); a second reader who must not see does not see, in the same place without the
+the same result once (`the_declarations_keys_hold_across_a_close_and_a_reopen_and_a_tick_owes_nothing`: it proves
+that the declaration's keys hold, and is no part of sentence 6.3); a second reader who must not see does not see, in the same place without the
 power and in another place with it (the reader test); an erase reaches everything with no body running (the erase
 test: the pack has none).
 
@@ -76,7 +105,9 @@ test: the pack has none).
   (temperature 0.7, top_p 0.8, top_k 20, min_p 0, presence penalty 1.5, frequency penalty 0, repetition penalty 1.0)
   from `crates/oneiron/src/dreamer_consolidation/executor/extraction.rs`; no held schema from the first rung's
   `response_format = "none"` in `models.toml`.
-- OPEN, for the lead (said in the hand-in too): the proposal page names NO sampler number. The first position's
+- `model::row_in_force` is the ONE reference of the switch's rule. No run calls it today (a pack with no body runs
+  no Rust); the Dreamer reads the same sentence in its definition, and a test ties the two.
+- OPEN, WITH THE OWNER AS A CARD (the table is unchanged until he rules): the proposal page names NO sampler number. The first position's
   sampler is the card's thinking-mode line, as the owner's word asks ("its own thinking sampler"). The screen that
   confirmed the model did NOT run with it: its recorded runs used the cards' non-thinking line (0.7, 0.8, 20, 0,
   1.5, 1.0) and no schema on its two main sets, and a greedy sampler with a strict schema on the third. So the
@@ -88,8 +119,16 @@ test: the pack has none).
   the row's parameters reach a run through the pinned file, and the row's model is not yet bound by it.
 
 ## Keys, and where each default came from
-- 21 declared today, all NORMAL (the brief's ruling (a)), each read by a file (a test holds that). 12 more are
-  declared with the jobs: ten cadences and the two keys of a reader's digest.
+- 22 declared today, all NORMAL (the brief's ruling (a)), each read by a file (a test holds that). 11 more are
+  declared with the jobs: nine cadences and the two keys of a reader's digest.
+- `dreamer.weave.longest_ms` is the brief's name and type: an Int of milliseconds (a day), declared today and read
+  by `weave.md`. It is no cadence map. The weave's job has its own trigger behind `// NEED[G22]` (a fixed day, the
+  key's default): a job whose period is read from an Int key is G22's to give.
+- AN UNREADABLE ROW reads as the key's `strictest`. For the two keys whose default acts that is the careful value:
+  `dreamer.cleanup.mode` reads as `dreamer.cleanup.list_first` (archive nothing) and `dreamer.resident.dreaming`
+  as `dreamer.resident.off` (no dream, no paid call); the defaults stay today's. The definition's rule 1 reads a
+  value that names none of the key's values the same way. Test:
+  `an_unreadable_row_of_the_cleanup_mode_lists_first_and_of_a_residents_dreaming_is_off`.
 - From the brief's section 2 ("today's values"): the wrap time 180,000 ms, the landing 15,000 ms, the planned spend
   400,000, a child's reserve 8,000, one turn, 128 spans, 16 partitions, 50 records, one hour quiet, 5 in a hundred.
   NOT READ FROM THE OLD FILES: the old code ships these in three JSON files
@@ -106,7 +145,14 @@ test: the pack has none).
   pack's other waits (the old keys were in seconds). The old code let only the owner raise the two reminder bounds;
   here they are NORMAL by the reconciler's ruling, and a draft waits for the owner's yes whatever they are.
 - The core takes no bound on a pack's key, so the files say how an out-of-range value reads: at or below 0, or
-  outside 1 to 65,536 for the two reminder bounds, it reads as the default.
+  outside 1 to 65,536 for the two reminder bounds, it reads as the default; a follow-up interval below 1000 ms
+  reads as the default (the old keys were whole seconds, one at least).
+- TWO OLD RULES OF THE FOLLOW-UP KEYS ARE NOT CARRIED (old `human_task/setting_keys.rs`, its header and `check`):
+  the old code REFUSED a value outside 1 to 2^53 - 1 seconds at the write, and an agent's change of a follow-up key
+  WAITED FOR THE OWNER. Here the keys are NORMAL, so any holder of the ordinary Settings Grant sets them, and an
+  out-of-range value is read as the default by the recipe's text, not refused. The ruling: the brief's ruling (a)
+  (every key of the pack is NORMAL; a plan refuses nothing) and the reconciler's R1; a draft still waits for the
+  owner's yes whatever the keys hold.
 - `// CHOICE[DREAM-4]`, `[DREAM-5]`, `[DREAM-8]`, `[7670]`: as the brief's section 9 rules them.
 
 ## The old lines each piece stands for (the brief's section 3; none ported as code)
@@ -141,7 +187,8 @@ WORLDS is read by no one, the Owner included, wherever it was written; a row of 
 So the writer owes one note, one finding, one suggestion for each world, each from that world's rows alone.
 
 ## What is NOT done, each with its reason
-- The ten jobs, their keys, the Grant `dispatch.wake` and the Dreamer on the roster: G22, G30, `agent-dispatch`.
+- The ten jobs, their keys and the Grant `dispatch.wake`: G22, `agent-dispatch`. The Dreamer on the roster: G30
+  AND CORE-WRITES-PACK-ROWS, both.
 - A finding cannot be written by anyone today: CORE-WRITES-PACK-ROWS (a marker test pins the refusal).
 - No profile is written: the recipe ends at its first step until the core's read for the subject and the Owner
   alone (G82), by the carried line of the care pack.
@@ -149,7 +196,9 @@ So the writer owes one note, one finding, one suggestion for each world, each fr
   for (the brief's section 2 names both). The wake and the reader are ids in fields: naming the run's row or the
   reader's own row as a source hides the row from every reader when that row stands in another world or at the
   vault's own place (the rule above; the care pack's tests found the same for a person's row). Both go with their
-  sources. An id holds no word, so nothing of content outlives an erase; the lead rules whether more is owed.
+  sources. An id holds no word, so nothing of content outlives an erase. Both are filed with the core as ROOM-N1
+  (a bind that only erases, with no read through it); the two kinds are marked `// NEED[ROOM-N1]` in
+  `src/declaration.rs`.
 - An offer across worlds is not written (the rule above; DREAM-ACROSS-WORLDS asks the lead whether the wall is meant).
 - A reader's digest: its two keys are kept ready; the job armed for one reader and the plan's step wait for G22's
   arming and for the report pack's forms. No file drafts a plan today.
