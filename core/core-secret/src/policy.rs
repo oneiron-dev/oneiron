@@ -575,6 +575,11 @@ pub fn line_met_by_itself(after: Option<&Value>, met: u8) -> Result<(), Refusal>
     }
 }
 
+/// The revision `value` states, read from the fields every grammar keeps; `None` for a value no grammar's fields read.
+pub fn revision_of(value: &Value) -> Option<u64> {
+    kept_fields(value).map(|(revision, _)| revision)
+}
+
 /// The signature line `value` asks of the next act on the policy, read from the fields every grammar keeps; `None`
 /// for a value no grammar's fields read (a clear, the absent value, a malformed one).
 pub fn line_asked(value: &Value) -> Option<u8> {

@@ -126,6 +126,19 @@ impl SettingActPayload {
     pub fn decode(bytes: &[u8]) -> Option<SettingActPayload> {
         postcard::from_bytes(bytes).ok()
     }
+    /// The values an act of `kind` with `payload` writes on `key`: a set or a batch of Setting's, at any place, each
+    /// value the bytes read as. A clear, bytes no value reads from, and an act of another kind give none. It reads the
+    /// payload alone: what the act writes, not whether it counted.
+    pub fn values_written(kind: &Name, payload: &[u8], key: &Name) -> Vec<Value> {
+        let writes = [ACT_SET, ACT_BATCH].contains(kind).then(|| SettingActPayload::decode(payload)).flatten().map(|p| p.writes).unwrap_or_default();
+        let on_the_key = writes.into_iter().filter(|w| w.key == *key);
+        on_the_key
+            .filter_map(|w| match w.value {
+                Written::Set(bytes) => postcard::from_bytes::<Value>(&bytes).ok(),
+                Written::Clear => None,
+            })
+            .collect()
+    }
 }
 
 /// The payload of [`ACT_SET_AT_ROW`], in the stored form (`core_rows::form`): one write at a row, and the row it is

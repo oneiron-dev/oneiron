@@ -47,10 +47,32 @@ fn standing(of_the_slot: SlotStanding) -> PolicyStanding {
 }
 
 impl crate::types::ReadState {
-    /// [`policy_read`] on this read state: its snapshot, its table of keys, and whether its copy has joined.
+    /// [`policy_read`] on this read state: its snapshot, its table of keys, and whether its copy has joined. On a copy
+    /// that joined on the Owner's word that no other machine is left, the policy its backup held reads Unreadable FOR
+    /// SEALING ([`stated_again_after_the_join`]) until the Owner states it again on this copy; what it covers still opens.
     pub fn crypto_policy(&self) -> PolicyRead {
-        policy_read(&self.snapshot, &self.tables.keys, self.copy.joined)
+        let mut read = policy_read(&self.snapshot, &self.tables.keys, self.copy.joined);
+        let join = core_replica::copies::joined_on_owners_word(&self.snapshot);
+        if join.is_some_and(|join| !stated_again_after_the_join(&self.folded.setting, &self.tables.keys, &self.folded.values.ancestry, &join, &read.value)) {
+            read.standing = PolicyStanding::Unreadable;
+        }
+        read
     }
+}
+
+/// The switch's design, part 15, R7 (the switch review's second HIGH): a backup landed and joined on the Owner's word
+/// `replica.no_other_machine_left` (`join`) brings its log, its old acts on the policy among them; sealed under, that
+/// old policy would put back in force what the lost machines' later acts counted as nothing. True only when the value
+/// in force (`in_force`) states a revision above every value that stood at the join (the counted values among the
+/// join act's own ancestors; revision 1 where none): an act written after the join stated it again, one revision up,
+/// under the policy's own eight conditions. What it can NOT reach: a row, a key, or any write.
+pub(crate) fn stated_again_after_the_join(setting: &core_setting::SettingPart, keys: &KeyTable, ancestry: &core_vault::Ancestry, join: &core_vault::ActId, in_force: &Value) -> bool {
+    use core_secret::policy::revision_of;
+    let slot = core_setting::SlotId { key: KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
+    let before_the_join: BTreeSet<Id> = ancestry.ancestors(join).into_iter().map(|act| act.0).collect();
+    let at_the_join = setting.values_replaced(&slot, keys, &[], &before_the_join).unwrap_or_else(|| vec![Value::Absent]);
+    let stood = at_the_join.iter().map(|value| revision_of(value).unwrap_or(u64::MAX)).max().unwrap_or(1);
+    revision_of(in_force).is_some_and(|revision| revision > stood)
 }
 
 /// THE ONE ANSWER to "does this act write the crypto policy": an act of a kind of Setting's whose writes (a set or a
@@ -76,17 +98,10 @@ pub(crate) fn policy_values_replaced(setting: &core_setting::SettingPart, keys: 
         .collect()
 }
 
-/// The values an act writes on `vault.crypto_policy`, read from its payload: a clear, or bytes no value reads from,
-/// gives none (Setting reads them as no policy, which its check refuses). It reads the payload alone.
-pub(crate) fn policy_values_written(payload: &[u8]) -> Vec<Value> {
-    let writes = core_setting::SettingActPayload::decode(payload).map(|p| p.writes).unwrap_or_default();
-    let on_the_policy = writes.into_iter().filter(|w| w.key == KEY_CRYPTO_POLICY);
-    on_the_policy
-        .filter_map(|w| match w.value {
-            core_setting::Written::Set(bytes) => postcard::from_bytes::<Value>(&bytes).ok(),
-            core_setting::Written::Clear => None,
-        })
-        .collect()
+/// The values an act writes on `vault.crypto_policy` (Setting's one read of a payload,
+/// [`core_setting::SettingActPayload::values_written`]).
+pub(crate) fn policy_values_written(kind: &Name, payload: &[u8]) -> Vec<Value> {
+    core_setting::SettingActPayload::values_written(kind, payload, &KEY_CRYPTO_POLICY)
 }
 
 /// Line 2 is ENTERED only where every key that signs as an Owner holds hash-based pins (the switch review, its first

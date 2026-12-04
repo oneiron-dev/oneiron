@@ -19,6 +19,7 @@ core-rows = { workspace = true }
 core-schedule = { workspace = true }
 core-scope = { workspace = true }
 core-secret = { workspace = true }
+core-setting = { workspace = true }
 core-vault = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }

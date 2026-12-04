@@ -1220,7 +1220,7 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
         // The switch review's first HIGH: nobody raises a line they cannot themselves meet (Setting's check says the
         // same at every read), and line 2 is entered only while every key that signs as an Owner (bound, live and of
         // owner grade; a recovery root signs as the kit, which enrols a key) holds pins among the act's ancestors.
-        let written = crate::crypto_policy::policy_values_written(&act.body.payload);
+        let written = crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload);
         written.iter().try_for_each(|value| core_secret::policy::line_met_by_itself(Some(value), core_secret::policy::line_met(verdict)))?;
         let signs_as_owner = |key: &PublicKey| f.people.key_record(key).is_some_and(|r| r.state == core_people::KeyState::With && r.owner_grade && r.class != core_people::KeyClass::RecoveryRoot);
         let owner_keys: Vec<PublicKey> = core_grant::owners(&f.grant, &f.people).iter().flat_map(|owner| f.people.keys_of(owner)).filter(signs_as_owner).collect();
@@ -1534,6 +1534,7 @@ mod tests {
     use serde::Serialize;
     use std::sync::Arc;
 
+    mod joined_backup;
     mod owner_reach;
     mod pin_order;
     mod policy_line;
