@@ -17,4 +17,5 @@ slows, narrows or refuses another actor's act.
   flaw counts 1 over the rate stamped on its check, also after the rate changed.
 - `health.style` (also a job): the style numbers of an agent's own replies in imported histories, one row per agent,
   model and window (turns, median characters, share with bold, share with lists, hedges per 10,000 words); a card
-  `StyleDrift` names each number that moved past `health.style.drift_per_mille` between the rows of two models.
+  `StyleDrift` names each number that moved past `health.style.drift_per_mille` between the rows of two models. Only
+  histories the agent imported itself count as its own (`health.history_not_proved` otherwise).

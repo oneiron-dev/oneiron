@@ -48,14 +48,19 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
   (agent, model, window) at the call's place (numbers and the model's name; its key holds an id of the name), and
   merges a card `StyleDrift` (tone off course, task none) whose `moved` names each number that moved, from what to
   what. A turn without a model or a time is counted as `unstated` and left out. The rows stored before for the agent
-  at that place stand beside the new ones, so a switch is seen across runs.
+  at that place stand beside the new ones, so a switch is seen across runs. A history counts as the agent's only when
+  the Gate's stamp on its document names the agent as its writer (the agent imported its own history); else the call
+  is refused `health.history_not_proved` and writes nothing: the agent is proved, never the caller's word.
 - Tests: `the_replies_of_the_study_reproduce_1165_to_733_characters_and_the_three_numbers_that_moved` (933 replies
   then 360, built to the study's counts: median 1,165 then 733, bold 657 then 147 per mille, lists 787 then 572; the
   default drift names those three); `the_style_rows_are_the_same_for_the_turns_in_any_order` (property, rows and
   drifts); `one_model_in_two_windows_makes_no_drift_however_far_its_numbers_move`;
   `hedges_count_by_whole_words_and_phrases_per_ten_thousand_words`; through the base host with the real pack
   `source-import`: `two_hundred_long_bold_replies_of_one_model_then_two_hundred_short_of_another_make_two_rows_a_card_naming_what_moved_and_the_erase_of_the_history_takes_them`
-  (and a second run writes nothing); `the_copied_forms_of_import_read_match_the_pack_source_import_byte_for_byte`.
+  (and a second run writes nothing; the agent imports its own history);
+  `a_history_the_agent_named_did_not_import_is_refused_as_not_proved_and_writes_nothing`;
+  `a_drift_between_two_stored_rows_opens_a_card_naming_their_history_whose_erase_takes_it`;
+  `the_copied_forms_of_import_read_match_the_pack_source_import_byte_for_byte`.
 
 ## The old lines (paths in the old repository)
 | New | Lines | Stands for (old) |
@@ -71,16 +76,20 @@ bold from 66 % to 15 % of replies; nobody decided it and nobody saw it as a numb
   agent or of a seal takes it (proved). It holds ids, numbers and a state, no word.
 - A write answers ids, counts and states only; the Gate keeps those answers.
 - A style row is written from the histories whose turns it counts (their entity rows are its sources) and keyed under
-  the agent (`goes_with(people.person)`); a drift's card names those histories as its sources. The erase of a history
+  the agent (`goes_with(people.person)`); a drift's card names as its sources the histories it named before and every
+  compared row's, stored rows included (a stored row naming a history the act is not shown refuses
+  `health.sources_not_shown`). The erase of a history
   takes its rows and the card; after it no stored row holds the model's name (proved by a scan of every row, with
   this pack's body switched off). The model's name is not in the row's key, since a receipt names the keys it changed.
 
 ## What is NOT done, each with its reason
-- The job `health.style` hands no arguments and writes nothing: no row yet says which imported history is which
-  agent's (the plan's talk rows, when that pack lands). The verb, called by a steward or the Owner with the agent and
-  the histories, does the whole work. The caller names the agent: the rows are advice and change no act.
-- A drift between two rows stored by earlier runs and not read again names no history as a source (the row keeps no
-  list of its histories); its card still goes with the agent.
+- The job `health.style` hands no arguments and writes nothing: no row yet lists the histories an agent imported. The
+  verb, called by a steward or the Owner with the agent and the histories, does the whole work; a history the Owner
+  imported for an agent counts for none (only the agent's own import proves it).
+- NEEDS THE CORE (HEALTH-PUT-AGAIN): a card written AGAIN over its earlier lineage is refused `memory.not_shown` by
+  core-memory: the old lineage carries the history's own source row (of `source-import`), which this act is not shown,
+  though the history itself is. So a drift card stands from its first write only; a later call that would change it is
+  refused whole. The test that proves the mend once the core takes it waits outside the tree.
 - The review joins the one sign this pack's own rows give: a hidden flaw an audit found (misalignment). The other seven signs
   join the Gate's receipts and a run's record (G15): their rules are in `signs`, called by no body yet; a run with G15 joins
   them in `review`, files each sign by `heal.observe` (NAMES[self-heal]) and asks an Owner by `tasks.ask` on a concern. Until
