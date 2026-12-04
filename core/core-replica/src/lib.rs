@@ -86,6 +86,8 @@ mod receive_vector_tests;
 #[cfg(test)]
 mod text_ops_tests;
 #[cfg(test)]
+mod layout_ops_tests;
+#[cfg(test)]
 mod delete_marks_tests;
 #[cfg(test)]
 mod path_tests;
