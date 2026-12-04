@@ -218,6 +218,9 @@ pub enum ReadWhat {
     File { path: String, from: u64, len: u64 },
     /// Every conflict claim of the repository the caller is shown, oldest first.
     Conflicts,
+    /// The symbols the ingest made for the tree green names (of one path, or of every path), each with the
+    /// symbols it is related to. `at` is not read.
+    Symbols { path: Option<String> },
 }
 
 /// `code.read`.
@@ -265,6 +268,29 @@ pub enum ReadAnswer {
     /// `total` is the file's whole length. Bytes that are not in the vault are refused `code.version_missing`.
     File { commit: Id, hash: [u8; 32], mode: u32, total: u64, bytes: Vec<u8> },
     Conflicts(Vec<ConflictSeen>),
+    /// In the order of path, lines and name.
+    Symbols(Vec<SymbolSeen>),
+}
+
+/// A symbol as a reader sees it: the id of its Entity, its name, its kind (`function`, `struct`, `module`, ...),
+/// where it stands (`lines` is `<first>-<last>`, 1-based) and its neighbours in Memory's graph, in the order of
+/// relation and id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SymbolSeen {
+    pub symbol: Id,
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub lines: String,
+    pub neighbours: Vec<Neighbour>,
+}
+
+/// An edge from a symbol: the relation (`code.mentions`, `code.adjacent`, `code.calls`, `code.refs`,
+/// `code.imports`) and the symbol it reaches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Neighbour {
+    pub relation: String,
+    pub symbol: Id,
 }
 
 /// `code.diff`: between the trees of two commits; `path`: one file alone.

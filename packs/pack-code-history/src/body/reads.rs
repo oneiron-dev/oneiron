@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EntityBody, EntityId, Filter, TABLE_CLAIM, claim_of_key};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EdgeBody, EntityBody, EntityId, Filter, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, claim_of_key};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey};
 use core_pack_api::Answer;
@@ -17,7 +17,7 @@ use crate::code_locator::decoded_text;
 use crate::commit_chain::{CommitLink, fold_chain};
 use crate::conflict_claim::{ConflictResolution, OpenConflict};
 use crate::forms::*;
-use crate::rows::{tree_hash, unhex};
+use crate::rows::{id_text, tree_hash, unhex};
 use crate::semantic_diff::{code_text_diff, semantic_code_diff};
 use crate::{kinds, words};
 
@@ -45,8 +45,10 @@ impl Act<'_> {
 
     pub(super) fn read(&self, args: ReadArgs) -> Result<Answer, Refusal> {
         let (at, _) = self.in_repository(args.repository)?;
-        if args.what == ReadWhat::Conflicts {
-            return answer(&ReadAnswer::Conflicts(at.conflicts(args.repository)));
+        match &args.what {
+            ReadWhat::Conflicts => return answer(&ReadAnswer::Conflicts(at.conflicts(args.repository))),
+            ReadWhat::Symbols { path } => return answer(&ReadAnswer::Symbols(at.symbols_seen(args.repository, path.as_deref()))),
+            _ => {}
         }
         let commit = at.commit_at(args.repository, args.at)?;
         let tree = at.tree(&commit.stored)?;
@@ -75,6 +77,31 @@ impl Act<'_> {
         }
         seen.sort_by_key(|(when, seen)| (*when, seen.conflict));
         seen.into_iter().map(|(_, seen)| seen).collect()
+    }
+
+    /// The symbols of the repository that the act is shown, each with the edges that leave it.
+    fn symbols_seen(&self, repository: Id, path: Option<&str>) -> Vec<SymbolSeen> {
+        let memory = self.core.memory();
+        let rows = |kind: Name, table: Name| memory.read_rows(self.view, &table, &Filter { kinds: vec![kind], inside: Some(self.place), ..Filter::default() }, 0);
+        let mut seen: BTreeMap<Id, SymbolSeen> = BTreeMap::new();
+        for row in rows(kinds::SYMBOL, TABLE_ENTITY) {
+            let Some((symbol, mut body)) = Id::from_stored(&row.key.key).zip(row.row.read::<EntityBody>()) else { continue };
+            let mut field = |name: &str| body.fields.remove(name).unwrap_or_default();
+            let (of, at, kind, lines) = (field("repository"), field("path"), field("kind"), field("lines"));
+            if of == id_text(repository) && path.is_none_or(|only| only == at) {
+                seen.insert(symbol, SymbolSeen { symbol, name: body.label, kind, path: at, lines, neighbours: Vec::new() });
+            }
+        }
+        for edge in rows(kinds::EDGE, TABLE_EDGE).into_iter().filter_map(|row| row.row.read::<EdgeBody>()) {
+            if let Some(from) = seen.get_mut(&edge.from.0) {
+                from.neighbours.push(Neighbour { relation: edge.relation.as_str().to_owned(), symbol: edge.to.0 });
+            }
+        }
+        let first_line = |symbol: &SymbolSeen| symbol.lines.split('-').next().and_then(|line| line.parse::<u32>().ok());
+        let mut seen: Vec<SymbolSeen> = seen.into_values().collect();
+        seen.iter_mut().for_each(|symbol| symbol.neighbours.sort_by(|a, b| (&a.relation, a.symbol).cmp(&(&b.relation, b.symbol))));
+        seen.sort_by(|a, b| (&a.path, first_line(a), &a.name, a.symbol).cmp(&(&b.path, first_line(b), &b.name, b.symbol)));
+        seen
     }
 
     /// The text of one file content, where the vault holds it, it is not past the ceiling and it decodes.

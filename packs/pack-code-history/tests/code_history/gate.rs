@@ -141,7 +141,10 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_nothing_from_read_diff
     let first = commit(&mut vault, repository, None, "marker-plover first", &[("src/marker_curlew.rs", "pub fn marker_dunlin() {}\n")]);
     let second = commit(&mut vault, repository, Some(first), "marker-plover second", &[("src/marker_curlew.rs", "pub fn marker_dunlin() { }\n")]);
     advance(&mut vault, repository, POINTER_HEAD, None, second);
+    advance(&mut vault, repository, POINTER_GREEN, None, second);
+    vault.ticks(3);
 
+    let symbols = ReadArgs { repository, at: At::Commit(second), what: ReadWhat::Symbols { path: None } };
     let tree = ReadArgs { repository, at: At::Commit(second), what: ReadWhat::Tree };
     let at_head = ReadArgs { repository, at: At::Pointer(POINTER_HEAD.into()), what: ReadWhat::Tree };
     let file = ReadArgs { repository, at: At::Commit(second), what: ReadWhat::File { path: "src/marker_curlew.rs".into(), from: 0, len: 64 } };
@@ -155,6 +158,7 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_nothing_from_read_diff
         (verbs::READ, postcard::to_allocvec(&at_head).unwrap()),
         (verbs::READ, postcard::to_allocvec(&file).unwrap()),
         (verbs::READ, postcard::to_allocvec(&conflicts).unwrap()),
+        (verbs::READ, postcard::to_allocvec(&symbols).unwrap()),
         (verbs::DIFF, postcard::to_allocvec(&diff).unwrap()),
         (verbs::BLAME, postcard::to_allocvec(&blame).unwrap()),
         (verbs::VERIFY, postcard::to_allocvec(&verify).unwrap()),
@@ -170,7 +174,9 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_nothing_from_read_diff
         let (output, _) = done(vault.call(Some(ada.key.clone()), verb.clone(), frame(args, home()), home()), verb);
         shown += usize::from(holds_a_marker(&output));
     }
-    assert_eq!(shown, 5, "the tree twice, the file, the diff and the blame hold a path, a symbol or a message");
+    assert_eq!(shown, 6, "the tree twice, the file, the symbols, the diff and the blame hold a path, a symbol or a message");
+    let ReadAnswer::Symbols(seen) = call(&mut vault, verbs::READ, &symbols) else { panic!("the symbols were asked for") };
+    assert_eq!(seen.iter().map(|symbol| (symbol.name.as_str(), symbol.kind.as_str(), symbol.path.as_str(), symbol.lines.as_str())).collect::<Vec<_>>(), [("marker_dunlin", "function", "src/marker_curlew.rs", "1-1")]);
     let blamed: Vec<UnitBlame> = call(&mut vault, verbs::BLAME, &blame);
     assert!(blamed.iter().all(|blame| blame.path == "src/marker_curlew.rs") && blamed.iter().any(|blame| blame.unit.ends_with("marker_dunlin") && blame.commit == second), "the unit that changed names the second commit: {blamed:?}");
 
@@ -288,6 +294,12 @@ fn the_ingest_writes_the_symbols_of_the_green_tree_and_the_edges_between_them_in
     let edge = |from: &str, relation: &str, to: &str| (from.to_owned(), relation.to_owned(), to.to_owned());
     assert_eq!(symbols_and_edges(&mut vault), (vec!["one".to_owned(), "three".into(), "two".into()], vec![edge("one", "code.adjacent", "two"), edge("one", "code.mentions", "three"), edge("one", "code.mentions", "two"), edge("two", "code.adjacent", "one")]));
     assert_eq!(ingested(&mut vault).map(|kept| (kept.commit, kept.files, kept.symbols)), Some((first, 2, 3)));
+    // The same through the pack's read: each symbol with the symbols it is related to.
+    let ReadAnswer::Symbols(seen) = call(&mut vault, verbs::READ, &ReadArgs { repository, at: At::Commit(first), what: ReadWhat::Symbols { path: Some("src/lib.rs".into()) } }) else { panic!("the symbols were asked for") };
+    let name_of = |id: Id| seen.iter().find(|symbol| symbol.symbol == id).map_or("in another file", |symbol| symbol.name.as_str());
+    let related: Vec<(&str, Vec<(&str, &str)>)> = seen.iter().map(|symbol| (symbol.name.as_str(), symbol.neighbours.iter().map(|to| (to.relation.as_str(), name_of(to.symbol))).collect())).collect();
+    let related: Vec<(&str, Vec<(&str, &str)>)> = related.into_iter().map(|(name, mut neighbours)| (name, { neighbours.sort(); neighbours })).collect();
+    assert_eq!(related, [("one", vec![("code.adjacent", "two"), ("code.mentions", "in another file"), ("code.mentions", "two")]), ("two", vec![("code.adjacent", "one")])]);
 
     // Green moves to a tree where `two` is gone and `one` mentions nothing: what the tree no longer gives is deleted.
     let second = commit(&mut vault, repository, Some(first), "second", &[("src/lib.rs", "pub fn one() {}\n"), ("src/other.rs", "pub fn three() {}\n")]);
