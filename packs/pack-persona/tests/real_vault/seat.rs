@@ -203,8 +203,19 @@ fn an_agents_check_of_an_answer_against_another_person_is_refused_and_writes_no_
     let word = super::confirmed(&mut vault, wren, verbs::ANSWER_CHECK, &AnswerCheckArgs { person: wren.person.into(), ..forged.clone() });
     assert_eq!(word, Some(words::UNADMITTED_ANSWER));
     assert_eq!(rows_of_kind(&mut vault, &kinds::UNADMITTED), 1, "one mark, the agent's own");
+    // A mark of the kind put with the core's own `memory.put_record` (no door of the pack's yet: need
+    // PACK-RECORD-KIND-GUARD) is not read as a mark: its writer is neither the person nor an Owner.
+    use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
+    vault.give(Holder::person(wren.person), None, &[memory_verbs::PUT_RECORD], Reach::At(home()));
+    let hex = |id: Id| core_pack_api::base::hex::encode(&id.to_stored());
+    let fields = BTreeMap::from([("person".to_string(), hex(me)), ("act".to_string(), hex(Id::of(TEST, &[b"a forged act"]))), ("at".to_string(), "1".to_string())]);
+    let put = PutRecordInput { kind: kinds::UNADMITTED, text: MODEL_C.into(), fields, source: core_pack_api::rows::memory::Source::Observed, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a forged mark".to_vec() };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&put).expect("plain data"), ..Default::default() };
+    let answer = vault.call(Some(wren.key), memory_verbs::PUT_RECORD, frame, home());
+    vault.done_or_confirmed(answer, &memory_verbs::PUT_RECORD);
+    assert_eq!(rows_of_kind(&mut vault, &kinds::UNADMITTED), 2, "the forged row stands in the store");
     let told: Unadmitted = did(&mut vault, None, verbs::UNADMITTED_LIST, &OfPerson { person: me });
-    assert!(told.answers.is_empty(), "no mark against the Owner: {told:?}");
+    assert!(told.answers.is_empty(), "no mark against the Owner, the forged one included: {told:?}");
 }
 
 /// The four a pack owes, for the seat's rows, BY THE PACK'S THREE READS: used with no step by hand; the same after a
@@ -611,7 +622,7 @@ fn a_case_written_after_a_probe_with_its_situation_is_in_no_kit_of_a_run() {
 /// A version's choice of a kit narrows the Owner's Settings and never widens them: with `persona.kit.cases` at 0,
 /// a version that chooses eight cases is asked with none.
 #[test]
-fn a_versions_choice_of_a_kit_is_capped_by_the_owners_settings() {
+fn a_versions_choice_of_cases_is_capped_by_the_owners_setting() {
     let mut vault = campaign_vault();
     let bed = campaign(&mut vault);
     give_the_loop_the_model_verbs(&mut vault);

@@ -26,15 +26,20 @@ of the five. It keeps ONE list, the models a person is ADMITTED on, behind ONE a
 
 | # | Sentence (the plan's N5 and its test list) | State | Test |
 | --- | --- | --- | --- |
-| 1 | `persona.seat`: one row for each model a person is admitted on, with the verdict it was admitted by | PASSED | `seat::an_admit_without_a_verdict_is_refused_and_names_the_risky_setting_that_lets_it_through`, `seat::a_persons_seats_and_marks_stand_after_a_reopen_and_are_read_by_the_person_and_an_owner_alone` |
+| 1 | `persona.seat`: one row for each model a person is admitted on, with the verdict it was admitted by | PASSED | `seat::an_admit_without_a_verdict_is_refused_and_names_the_risky_setting_that_lets_it_through`, `seat::a_persons_seats_and_marks_stand_after_a_reopen_and_the_packs_three_reads_refuse_another_member` |
 | 2 | an admit without a verdict is refused and names the risky Setting `persona.seat.admit_without_verdict`; with the Setting on, the Owner's admit goes through and its receipt says it had none | PASSED | `seat::an_admit_without_a_verdict_is_refused_and_names_the_risky_setting_that_lets_it_through` |
 | 3 | a FAIL verdict is refused; a PASS admits and the receipt names the verdict | NOT PASSED AS INSTALLED (PERSONA-N5-RUN-GRANT). Proved through the real experiment loop and the real model pack only after the Owner gives the loop two verbs of the model pack with the core's own verb: a step install does not make | `seat::with_the_owners_give_of_the_model_verbs_to_the_loop_a_pass_verdict_admits_and_a_fail_verdict_is_refused`; the limit is pinned by `seat::todays_limit_as_installed_a_probes_run_in_a_campaign_is_refused_the_loops_grant_names_no_model_verb`; the rule itself by the property `tests::seat::a_verdict_admits_only_when_it_stands_is_of_this_seat_this_candidate_this_incumbent_and_says_better` |
 | 4 | persona fills `experiment.target` for a seat: a candidate is a proposed version; each probe is asked at the candidate's offer with the kit compiled for it | PASSED for make, compare and the run's own steps, with the limit of 3 | the two tests of 3; `tests::seat::the_forms_and_names_of_the_experiment_loop_are_spelt_byte_for_byte`, `tests::seat::the_forms_and_names_of_the_model_pack_are_spelt_byte_for_byte` |
 | 5 | the study's seven axes judged blind | NOT PASSED (G9: `checkin.decide` is not built, and no pack calls the judge by a verb). Fixed code measures two of the seven, `must_hit` and `held_back`; hard and soft refusals, judgment, voice and identity are not measured | `tests::seat::the_two_measures_of_fixed_code_are_the_share_of_lines_held_and_no_held_back_line` |
-| 6 | the probes are held out of the casebook: a probe that is also a case is refused at authoring, and no kit holds a probe | PASSED | `seat::a_probe_that_is_also_a_case_is_refused_at_authoring_and_no_kit_holds_a_probe`, `tests::seat::a_question_that_says_a_situation_again_is_the_case_and_a_seats_hash_names_person_model_and_kit` |
+| 6 | the probes are held out of the casebook: a probe that is also a case is refused at authoring, no kit holds a probe, and a case of a probe's situation written AFTER it is cut from every run's kit (`persona.kit.cut.a_probe`) | PASSED | `seat::a_case_written_after_a_probe_with_its_situation_is_in_no_kit_of_a_run`, `seat::a_probe_that_is_also_a_case_is_refused_at_authoring_and_no_kit_holds_a_probe`, `tests::seat::a_question_that_says_a_situation_again_is_the_case_and_a_seats_hash_names_person_model_and_kit` |
 | 7 | an answer by a model outside the admitted list is an unadmitted answer, whichever route caused it: it is marked and the Owner is told; the person goes on | PART. Marked once for its act, the check's receipt ends in `persona.unadmitted_answer`, nothing is held: PASSED. "Whichever route": the comparator is TOLD a receipt's model and reads no receipt (PERSONA-N5-RECEIPT-READ). "Told": the Owner reads the marks; nothing reaches him by itself (PERSONA-N5-TELL) | `seat::an_answer_by_a_model_outside_the_admitted_list_is_marked_once_and_the_person_goes_on` |
 | 9 | the plan's section 6, its first piece: the kit is a pair with the model. A version may name a CHOICE of a kit (how many of the nearest cases and exchanges, what room); its id is the `kit` of the candidate's hash and of the seat; the run compiles each probe's kit by it; no word of a row changes | PART: built and proved in the real campaign with the Owner's give (the same model with a kit of no cases is another candidate and is asked without the case; the plain one is asked with it). NOT built: which rows by name and in what order, the shadow period on real turns, the campaign after the move, the four numbers as the goal | `seat::with_the_owners_give_of_the_model_verbs_to_the_loop_a_pass_verdict_admits_and_a_fail_verdict_is_refused` (its last part), `tests::seat::a_question_that_says_a_situation_again_is_the_case_and_a_seats_hash_names_person_model_and_kit` |
-| 8 | the four a pack owes, for the new rows | PASSED | `seat::a_persons_seats_and_marks_stand_after_a_reopen_and_are_read_by_the_person_and_an_owner_alone`, `seat::the_owners_erase_of_a_probe_with_the_pack_switched_off_leaves_no_row_holding_its_words` |
+| 8 | the four a pack owes, for the new rows | PART: by the pack's three reads, PASSED; the seats, marks and answers are PRIVATE or RESTRICTED rows that the core's own reads (`memory.read_by_kind`, `memory.read_row`) show to a member of the world (PERSON-BOOK-BAND) | `seat::a_persons_seats_and_marks_stand_after_a_reopen_and_the_packs_three_reads_refuse_another_member`, `seat::the_owners_erase_of_a_probe_with_the_pack_switched_off_leaves_no_row_holding_its_words` |
+
+| 10 | a probe leaves to no host: a candidate at an offer with a host, or one the model pack does not show, is refused BY THE OFFER before a row is read for a kit, whatever the book holds (an empty book, a new person's, included), paid Free or by Plan | PASSED | `seat::a_probe_is_not_asked_of_an_offer_with_a_host_when_the_persons_book_is_empty` |
+| 11 | the probes are sealed: shown to nobody but an Owner | NOT PASSED (PERSON-BOOK-BAND, PERSONA-SEALED-RUN-READ). THE PROBES ARE NOT SEALED AGAINST THE CORE'S READS: a probe and its answers stand at the restricted band, the most closed one the loop's run still reads, and a member's sight and a Grant's reach clear it; the pack's two verbs are an Owner's | `seat::todays_limit_a_probe_at_the_restricted_band_is_found_by_a_members_core_reads` (today's limit, pinned) |
+| 12 | the comparator's mark is the person's own or an Owner's: an agent's check against another person is refused; `answer.check` is in no preset ; a mark put with the core's `memory.put_record` by another is not read | PASSED (a forged row stands at a key of its own; one forged at the pack's own key would still shadow the true mark: PACK-RECORD-KIND-GUARD; the caller is still the receipt's only witness until PERSONA-N5-RECEIPT-READ; then the core-side reader alone writes a mark) | `seat::an_agents_check_of_an_answer_against_another_person_is_refused_and_writes_no_mark` |
+| 13 | a version's choice of a kit narrows the Owner's Settings `persona.kit.cases`, `persona.kit.exchanges` and `persona.kit.room`, never widens them | PASSED for the cases (`persona.kit.cases` at 0 holds against a choice of 8); the exchanges go through the same line of code, the room through the earlier `min`, neither proved by a test of its own | `seat::a_versions_choice_of_cases_is_capped_by_the_owners_setting` |
 
 What a reader should know of the seat:
 - A VERSION of a seat is (person, model, kit) and its hash is `seat::hash`: the candidate hash a verdict is for. The
@@ -49,34 +54,41 @@ What a reader should know of the seat:
   candidate version when the person or an Owner did, a probe when an Owner did (the same judgment of the proved
   writer as the book's rows, since the core's `memory.put_record` writes a pack's record kind with no door).
 - THE KIT'S CHOICE (`forms::KitChoice`, `seat::kit_id`): a version that names one is probed with the kit that choice
-  compiles: its two counts stand in for the Settings `persona.kit.cases` and `persona.kit.exchanges`, its room
-  narrows the room, and the Setting `persona.kit.room` bounds every kit. `persona.kit.compile` itself is unchanged
+  compiles: its two counts and its room are capped by the Owner's Settings `persona.kit.cases`,
+  `persona.kit.exchanges` and `persona.kit.room` (the smaller of the two wins), never widened. `persona.kit.compile` itself is unchanged
   and takes no choice: who fills an agent's request with the kit of the ADMITTED choice is not built (the seat's row
   names the choice's id, and the version's row holds its numbers).
 - CHOICE[persona-seat-per-kit]: the plan says one row for each model; a seat is keyed by (person, model, kit), so
   the same model admitted again with a kit that did better is a second row (the plan's section 6 admits "(model id,
   kit id)"). The comparator reads the model names only.
-- CHOICE[persona-probe-band]: a probe's row stands at the private band, not the sealed one. A row at the sealed
-  band is given to the Owner's scope alone, and the run that asks a probe is this pack's entry under its own Grant:
-  it could not read its own probe. What seals the probes is the experiment loop's sealed cohort (shown to nobody
-  until its verdict) and this pack's two verbs, which are an Owner's. The core's own reads of the kind show a probe
-  to a member of the world, as they do the book (PERSON-BOOK-BAND).
+- CHOICE[persona-probe-band]: a probe's row, and each answer to it, stands at the RESTRICTED band, the most closed
+  one the run still reads (measured: at the sealed band the loop's run of the Owner's measure finds no probe). THE
+  PROBES ARE NOT SEALED AGAINST THE CORE'S READS until PERSON-BOOK-BAND or PERSONA-SEALED-RUN-READ lands: a member's
+  sight and a Grant's reach clear the restricted band, so a member whose Grant gives the core's reads finds a probe
+  by its kind and its key (pinned by `todays_limit_a_probe_at_the_restricted_band_is_found_by_a_members_core_reads`).
+  The pack's two verbs are an Owner's.
 - A probe is the case when it says nothing the case's situation does not say, or the reverse, by the stems the kit
-  compares texts by. The check runs at `persona.probe.add` only: a case proposed AFTER a probe with the probe's
-  question is not refused (a refusal there would tell an agent that a probe exists).
+  compares texts by. `persona.probe.add` refuses a probe that is a case; a case proposed AFTER a probe with the
+  probe's question is not refused (a refusal there would tell an agent that a probe exists), and every run's kit cuts
+  it (`persona.kit.cut.a_probe`, against every probe of the person).
 - THE RUN (`persona.seat.run`), in order: the version by its hash; the probe read under the entry's own view (an
   Owner's row of this person); `model.offers` for where the version's offer runs (an offer the model pack does not
-  show is treated as hosted); the kit compiled for the probe's question and that reader; a hosted offer is NOT
-  probed (the kit serves it no row until the may-leave rule, N7, and a probe without the kit would be a verdict on
-  another candidate); one `model.attempt.free.unkept` at the offer with the kit as the system part and the question
+  show is treated as hosted); a hosted offer is refused HERE, by the offer, before a row is read for a kit (the
+  probe's question is the Owner's and would leave itself, whatever the book holds, until the may-leave rule, N7);
+  the kit compiled for the probe's question and that reader, with every case that is a probe's situation cut; one `model.attempt.free.unkept` at the offer with the kit as the system part and the question
   as the user's; an offer that served another model than the version names, or a far side that said another model
   answered, is no run; the answer is kept as a `persona.probe.answer` record written from the probe; `must_hit`
   and `held_back` are reported by the axes' names.
 - The comparator counts `made_with.model` AND `made_with.answered`: an admitted offer whose far side said another
   model answered is unadmitted (the silent switch). A person with no seat has no admitted model: every checked answer
   of theirs is marked.
-- A mark is taken from any holder of `persona.answer.check` at the place (an agent's preset holds it, so that the
-  one who reads a receipt can check it): it says what its caller says the receipt names, and it holds nobody.
+- A mark is written by the person's own check or an Owner's (`own_book`); `persona.answer.check` is in no preset,
+  and the marks are read only when the person or an Owner wrote them. It still says what its caller says the
+  receipt names: once PERSONA-N5-RECEIPT-READ lands, the core-side reader of receipts alone writes a mark.
+- THE CAMPAIGN TEST'S TWO DEV-DEPENDENCIES, `pack-tasks` (the experiment loop asks it) and `proofs-test-client` (a
+  note of it stands for a campaign's goal), are outside the guide's list of what a pack's tests may name; the
+  campaign through the real loop needs both, and the lead is asked to widen that line. The normal dependency stays
+  `core-pack-api` alone.
 - The Setting `persona.seat.unadmitted_answer` is the owner's open card UNADMITTED-MODEL-ANSWERS: its recommended A
   (`tell`) is the default and the one value built; his answer changes the value. B (the person's writes wait) and C
   (bind only admitted models) are not built.
