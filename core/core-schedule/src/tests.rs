@@ -658,6 +658,9 @@ fn a_due_row_is_stored_by_name_and_read_by_its_one_reader() {
 #[path = "tests_about_row.rs"]
 mod about_row;
 
+#[path = "tests_switch.rs"]
+mod switch;
+
 mod install {
     //! Card T17: a pack's declared jobs and their first due rows, a part of the install's one batch.
     use super::*;

@@ -78,6 +78,9 @@ pub fn rebase(view: &dyn View, now: Moment) -> Result<Batch, Refusal> {
 /// The trigger and the lapse window an arming of `job` copies into its row, once the declaration keeps its rules.
 fn armed_with(job: &JobDecl, given: Option<Trigger>, in_force: &InForce, zones: &KnownZones) -> Result<(Trigger, Option<u64>), Refusal> {
     job.check()?;
+    if !switched_on(job, in_force) {
+        return Err(Refusal::new(words::SWITCHED_OFF, format!("the job {} is switched off by {:?}: it is not armed", job.name, job.switch)));
+    }
     let trigger = job.trigger_for(given, in_force, zones)?;
     let lapse = job.lapse_for(in_force, &trigger)?;
     Ok((trigger, lapse))
@@ -85,8 +88,34 @@ fn armed_with(job: &JobDecl, given: Option<Trigger>, in_force: &InForce, zones: 
 
 /// True for a job the core arms by itself when its declaration comes into force on this machine: it repeats by
 /// itself (an interval or a cadence key, about nothing), and a job wanted once in the vault only on the home machine.
-fn armed_when_in_force(job: &JobDecl, home_machine: bool) -> bool {
-    job.repeats_by_itself() && (job.runs_on != RunsOn::HomeMachine || home_machine)
+fn armed_when_in_force(job: &JobDecl, home_machine: bool, in_force: &InForce) -> bool {
+    job.repeats_by_itself() && (job.runs_on != RunsOn::HomeMachine || home_machine) && switched_on(job, in_force)
+}
+
+/// Need COACH-JOB-SWITCH: a job with no switch is on; a switched job is on only while its key's value in force is
+/// `true`. A value not handed in reads as off, so a job is never armed on a switch nobody read.
+pub fn switched_on(job: &JobDecl, in_force: &InForce) -> bool {
+    job.switch.as_ref().is_none_or(|key| in_force.get(key) == Some(&Value::Bool(true)))
+}
+
+/// Need COACH-JOB-SWITCH, once a tick: every due row of a job whose switch is off in force is disarmed, and a job
+/// the core arms by itself whose switch is on and that has no row here is armed (as [`arm_jobs_in_force`] would at
+/// `open`). Jobs without a switch are not looked at. Nothing fires and no body is called to learn a switch.
+pub fn follow_switches(view: &dyn View, jobs: &Register<JobDecl>, in_force: &InForce, arming: &Arming, home_machine: bool) -> Result<Batch, Refusal> {
+    let mut batch = Batch::new();
+    for job in jobs.iter().map(|d| &d.what).filter(|job| job.switch.is_some()) {
+        if switched_on(job, in_force) {
+            if armed_when_in_force(job, home_machine, in_force) && find(view, &DueKey::new(job.name.clone(), None))?.is_none() {
+                batch = batch.and(arm_with_zones(view, job, None, None, in_force, arming, &NO_ZONE)?);
+            }
+            continue;
+        }
+        for (bytes, _) in view.scan(&TABLE_DUE, &job_prefix(&job.name)) {
+            let key = DueKey::parse(&bytes).ok_or_else(unreadable)?;
+            batch = batch.and(disarm(view, &key, arming.now)?);
+        }
+    }
+    Ok(batch)
 }
 
 fn arm_new(
@@ -139,7 +168,7 @@ pub fn arm_jobs_in_force_with_zones(
     let mut batch = Batch::new();
     for declared in jobs.iter() {
         let job = &declared.what;
-        if armed_when_in_force(job, home_machine) {
+        if armed_when_in_force(job, home_machine, in_force) {
             batch = batch.and(arm_with_zones(view, job, None, None, in_force, arming, zones)?);
         }
     }
@@ -157,7 +186,7 @@ pub fn arm_jobs_in_force_with_zones(
 pub fn first_due_rows_with_zones(jobs: &[JobDecl], in_force: &InForce, arming: &Arming, home_machine: bool, zones: &KnownZones) -> Result<Batch, Refusal> {
     let by_the_core = Arming { armed_by: None, ..*arming };
     let mut batch = Batch::new();
-    for job in jobs.iter().filter(|job| armed_when_in_force(job, home_machine)) {
+    for job in jobs.iter().filter(|job| armed_when_in_force(job, home_machine, in_force)) {
         let (trigger, lapse) = armed_with(job, None, in_force, zones)?;
         batch = batch.and(arm_new(&DueKey::new(job.name.clone(), None), job, trigger, lapse, &by_the_core, None, zones)?);
     }
