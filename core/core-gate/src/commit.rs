@@ -386,6 +386,7 @@ fn land_with_outcomes(
             _ => None,
         },
         proved: plan.header.proved.map(|how| how.says().to_string()),
+        made_with: None,
     };
     if with_receipt {
         let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);

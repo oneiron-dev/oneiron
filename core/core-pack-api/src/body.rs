@@ -82,6 +82,14 @@ impl ActContext {
     }
 }
 
+/// The effect a verb's declaration lists (`VerbDecl::effects`) to say that a MODEL ANSWERS it (need N4): only such a
+/// verb's body may name the model that made its words ([`Answer::served_by_model`]). The core declares the effect;
+/// it is not guarded and asks nobody.
+pub const EFFECT_A_MODEL_ANSWERS: Name = Name::new("gate.a_model_answers");
+/// The effect a verb's declaration lists to say that it COMPILES A KIT for a model to read (need N4): only such a
+/// verb's body may hand on the kit's id ([`Answer::handed_kit`]). Declared by the core; not guarded.
+pub const EFFECT_COMPILES_A_KIT: Name = Name::new("gate.compiles_a_kit");
+
 // CHOICE[C62]: a body answers with the changes it proposes and what must still be true; the Gate alone writes the whole batch.
 /// What a body answers with: its output bytes, and the rows it wants changed with what it expects
 /// to be still true. The Gate applies the batch whole, with the receipt, or refuses a stale one
@@ -113,6 +121,18 @@ pub struct Answer {
     /// NOT name a word of another pack or of the core, change how the act ended, or reach the receipt of an act
     /// that waits or is refused (a refusal's word is the refusal's own).
     pub ends_in: Option<Name>,
+    /// The model that made the words of this act (need N4): the id of the model that was asked, then the model the
+    /// answer itself said had answered when that is another one. Honoured only for a verb whose declaration lists
+    /// the effect [`EFFECT_A_MODEL_ANSWERS`]; from any other verb it refuses the whole act
+    /// (`gate.made_with_not_declared`). The Gate writes it on the receipt of this act and of every later act of the
+    /// same try (`Receipt::made_with`), until a later answer names another. It can NOT name a model for another
+    /// act's receipt that is already written, for another try, or for an act of a person that is a step of no try.
+    pub served_by_model: Option<(String, Option<String>)>,
+    /// The kit this act compiled for a model to read (need N4): its id. Honoured only for a verb whose declaration
+    /// lists the effect [`EFFECT_COMPILES_A_KIT`]; from any other verb it refuses the whole act
+    /// (`gate.made_with_not_declared`). The try keeps the last one, and the receipts that name a model name it
+    /// too. It can NOT name a kit for another try, nor put a kit on a receipt that names no model.
+    pub handed_kit: Option<Id>,
     /// The rows pieces of work of [`Answer::work`] are about (need MQ-N2), one entry per piece and row; empty (the
     /// default): about no row. The erase of a named row takes the work's key, bytes and left-over from Run's index
     /// (work still open keeps them until it ends), and the work stays a bare fact that it ran. It can NOT make the work's entry read
@@ -290,6 +310,17 @@ impl Answer {
     /// The same answer, whose receipt ends in `word` when the act is done ([`Answer::ends_in`]).
     pub fn ending_in(mut self, word: Name) -> Answer {
         self.ends_in = Some(word);
+        self
+    }
+    /// The same answer, made by `model`; `answered`: the model the answer itself named, when another
+    /// ([`Answer::served_by_model`]).
+    pub fn served_by(mut self, model: &str, answered: Option<&str>) -> Answer {
+        self.served_by_model = Some((model.to_string(), answered.filter(|other| *other != model).map(str::to_string)));
+        self
+    }
+    /// The same answer, which hands on the kit it compiled ([`Answer::handed_kit`]).
+    pub fn handing_kit(mut self, kit: Id) -> Answer {
+        self.handed_kit = Some(kit);
         self
     }
     /// The same answer, which also disarms `job` for the row at `about` ([`ArmMove::Disarm`]).
