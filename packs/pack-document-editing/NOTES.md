@@ -130,6 +130,9 @@ their entity).
   version is no single head move's). Each such fork's merge stays.
 - A refused or lapsed ask reaches no body (G170): the fork of a refused accept stays open; a person rejects it.
   Live typing as one receipt (G190) and when a document is indexed again (G192): can wait, as the brief says.
+- No call of this pack ends DONE through the Gate yet (each reads a text first). So the answer's word
+  (`ends_in`), the expectation each put carries on its row, and the Gate's commit check of the pack's rows are
+  exercised on the bench only; a next run proves them through the base host first.
 - Two machines: no test.
 - A doubt for the second reader: the undo of `documents.write_whole` is declared as `documents.edit` (the brief's),
   true when the text was merged into the head; when it was kept as a rewrite fork the undo is `documents.withdraw`
