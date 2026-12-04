@@ -191,7 +191,7 @@ impl GateCalls<'_> {
             // The code is bytes this act staged in this act (a part whose staging was refused is none) and the Store
             // still holds staged, never bytes by a hash alone.
             let hash = BlobHash(start.guest.0);
-            let code = if self.staged.borrow().contains_key(&hash) { gate.writer.handle.staged_blob(&hash)? } else { None };
+            let code = if self.staged.borrow().contains_key(&hash) { crate::commit::staged_blob(gate, &hash)? } else { None };
             let Some(code) = code else {
                 return Err(Refusal::new(runner::GUEST_NOT_STAGED, "the guest names no bytes this act staged"));
             };
