@@ -459,3 +459,69 @@ fn on_the_bench_one_verdict_merges_every_open_fork_of_a_proposal_in_one_batch() 
     assert_eq!(b.text(head).text, "the egret stood in the shallows at dusk", "both forks' edits stand in the head");
     assert_eq!(b.tree(head, true).3.len(), 2, "a head move for each fork");
 }
+
+/// The words of a text with the place of each, in characters.
+fn spans_of(words: &[String]) -> (String, Vec<(u32, u32)>) {
+    let (mut text, mut spans) = (String::new(), Vec::new());
+    for (at, word) in words.iter().enumerate() {
+        // One space between two words, also beside a word that an edit emptied.
+        if at > 0 {
+            text.push(' ');
+        }
+        let start = text.chars().count() as u32;
+        text.push_str(word);
+        spans.push((start, text.chars().count() as u32));
+    }
+    (text, spans)
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+    /// Sentence 1's second and third clauses as a property against the core's cursors (the anchor cases of the old
+    /// `verbs.rs` and `pins.rs`): whatever another writer replaces BESIDE an anchor's span, before it or after it,
+    /// with a longer, a shorter or an empty text, the anchor still resolves to its span and a replace lands on
+    /// exactly that span; whatever is replaced INSIDE the span, the anchor is detached, the original quote is kept
+    /// and the replace writes nothing.
+    #[test]
+    fn on_the_bench_an_anchor_follows_its_span_through_an_edit_beside_it_and_is_detached_by_one_inside_it(
+        words in proptest::collection::vec("[a-zé]{1,6}", 3..9),
+        (pick, other) in (0usize..64, 1usize..64),
+        put in "[A-Zß]{0,5}",
+        inside in proptest::prelude::any::<bool>(),
+    ) {
+        let (text, spans) = spans_of(&words);
+        let anchored = pick % words.len();
+        // The other writer's word: the anchored one itself, or any other.
+        let edited = if inside { anchored } else { (anchored + 1 + other % (words.len() - 1)) % words.len() };
+        // Inside the span the new text always differs from the old, so the span is really changed.
+        let put = if inside { format!("{put}!") } else { put };
+        let mut b = Bench::new();
+        let head = b.page("page/property", &text);
+        let make = |b: &mut Bench, who: &str, (start, end): (u32, u32)| match b.call(who, verbs::ANCHOR, &AnchorArgs::Make { document: head, at: None, start, end }).expect("the anchor is made") {
+            AnchorSeen::Made(anchor) => anchor,
+            other => panic!("an anchor was asked for: {other:?}"),
+        };
+        let (mine, theirs) = (make(&mut b, "alder", spans[anchored]), make(&mut b, "birch", spans[edited]));
+        proptest::prop_assert_eq!(&mine.quote, &words[anchored]);
+        b.edit("birch", head, Placement::ReplaceQuotedSpan, &theirs, &put).expect("the other writer's replace lands");
+        let mut after = words.clone();
+        after[edited] = put.clone();
+        let (now, places) = spans_of(&after);
+        proptest::prop_assert_eq!(&b.text(head).text, &now);
+
+        let resolved: AnchorSeen = b.call("alder", verbs::ANCHOR, &AnchorArgs::Resolve { anchor: mine.clone(), document: head, at: None }).unwrap();
+        let replaced = b.edit("alder", head, Placement::ReplaceQuotedSpan, &mine, "MINE");
+        if inside {
+            proptest::prop_assert!(matches!(&resolved, AnchorSeen::Detached { quote, .. } if quote == &words[anchored]), "{:?}", resolved);
+            proptest::prop_assert_eq!(replaced.expect_err("a detached anchor replaces nothing").word, words::ANCHOR_DETACHED);
+            proptest::prop_assert_eq!(&b.text(head).text, &now);
+        } else {
+            let (start, end) = places[anchored];
+            proptest::prop_assert!(matches!(&resolved, AnchorSeen::Live { start: s, end: e, quote, .. } if (*s, *e) == (start, end) && quote == &words[anchored]), "{:?} is not {}..{}", resolved, start, end);
+            proptest::prop_assert_eq!(replaced.expect("the replace follows its span").taken_out, vec![words[anchored].clone()]);
+            after[anchored] = "MINE".into();
+            proptest::prop_assert_eq!(&b.text(head).text, &spans_of(&after).0);
+        }
+    }
+}

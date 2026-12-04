@@ -1,13 +1,13 @@
 # pack-document-editing (the pack `documents`): notes of the first build
 
 ## The three numbers (on the builders' machine, shared and loaded)
-- Lines of Rust: 1,842 of code and 1,116 of tests (2,958 in all; budget 40,000). The old code it stands for: 2,439
+- Lines of Rust: 1,842 of code and 1,182 of tests (3,024 in all; budget 40,000). The old code it stands for: 2,439
   lines of `crates/oneiron/src/entity_doc/{verbs,forks,pins}.rs` and 922 of
   `crates/oneiron/src/edit_distance/proposal_text.rs` and `proposal_text/receipts.rs` (their tests apart).
 - Check after a one-line edit (`tools/crate_seconds.sh`, three runs, each the median of three checks): 0.42 s,
   1.40 s, 1.10 s (budget 10 s); the load of the machine stood between 53 and 137 through the runs.
 - Tests, build and run, by the same tool: 6.80 s, 17.32 s, 17.21 s. By `tools/test_change.py` after a warm edit:
-  1.6 s on the quietest run, 49 tests; the three tests through the base host run 0.5 s together when the machine
+  1.6 s on the quietest run, 50 tests; the three tests through the base host run 0.5 s together when the machine
   is quiet and took 3 s to 52 s when its load was above 100.
 
 ## What this build is
@@ -31,7 +31,7 @@ text or a fork's row can pass. What is proved today is in two places:
 ## The gate, sentence by sentence (the brief, section 6)
 | # | Sentence | Through the base host | Need | On the bench (below the Gate) |
 |---|---|---|---|---|
-| 1 | Two edits at two anchors both stand; a moved span is still replaced; a gone anchor is detached with its quote | NOT PASSED | G37-DOOR, DOCED-KIND | `on_the_bench_two_edits_at_two_anchors_both_stand_a_moved_span_is_still_replaced_and_a_gone_span_is_detached` |
+| 1 | Two edits at two anchors both stand; a moved span is still replaced; a gone anchor is detached with its quote | NOT PASSED | G37-DOOR, DOCED-KIND | `on_the_bench_two_edits_at_two_anchors_both_stand_a_moved_span_is_still_replaced_and_a_gone_span_is_detached`; as a property over the core's cursors, `on_the_bench_an_anchor_follows_its_span_through_an_edit_beside_it_and_is_detached_by_one_inside_it` |
 | 2 | Fork, edits on both sides, merge keeps both; one head move names both versions | NOT PASSED | G37-DOOR, G45, DOCED-KIND | `on_the_bench_a_merge_keeps_the_forks_edits_and_the_heads_later_edits_and_one_head_move_names_both_versions` |
 | 3 | A rewrite leaves the head; a switch on a moved head is `base_moved`, a merge then works; an unmoved switch moves the head and the undo puts it back once | NOT PASSED | G37-DOOR; the rewrite's fork also DOCED-FORK-TEXT | `on_the_bench_a_switch_on_a_moved_head_is_base_moved_a_merge_then_works_and_an_unmoved_switch_is_undone_once` (a fork opened and then edited; a rewrite in one act cannot be made on the core as it is) |
 | 4 | An agent with no `documents.accept`: held, Check-in asks; the opener's own answer refused; one yes merges once; a second yes changes nothing | NOT PASSED as a whole. PASSED as far as the Gate goes before the merge: `an_agents_accept_is_held_and_check_in_asks_the_agents_own_answer_is_refused_and_one_yes_runs_it_once` | the document policy (with NO power the call is refused `grant.missing_power`, not held; the test gives the agent the power, and an agent's write is held); the merge: G37-DOOR | `on_the_bench_two_settlements_made_from_one_reading_do_not_both_land` (one settlement for each fork) |
