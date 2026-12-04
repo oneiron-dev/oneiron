@@ -16,6 +16,8 @@ const DROP_NOTE: Name = Name::new("model.drop_note");
 const ASK_NOW: Name = Name::new("model.ask_now");
 const FORGER_MADE_WITH_OF: Name = Name::new("forger.made_with_of");
 const FORGER_MODELS_OF: Name = Name::new("forger.models_of");
+/// The start of a turn's script that reads, in the pack's own work, the models of the person whose id follows in hex.
+const READ_IN_OWN_WORK: &str = "models_of:";
 
 pub(crate) fn reading_scribe() -> Declaration {
     let mut d = scribe();
@@ -57,6 +59,14 @@ impl CompiledBody for ReadingScribe {
             "model.scan" => answered(&core.first_secret_pattern(args_of::<String>(input)?.as_bytes()).map_err(|r| r.word)),
             "model.ask_now" => ScribeBody.steps(view, "ask", false, core),
             "model.drop_note" => Ok(Answer { batch: Batch::new().delete(note_key(&args_of::<String>(input)?)), ..Answer::default() }),
+            // A turn of the pack's own work that reads the models of the person its script names, and notes whether
+            // the door answered.
+            "model.turn" if WorkTry::read(input).is_ok_and(|work| work.bytes.starts_with(READ_IN_OWN_WORK.as_bytes())) => {
+                let script = WorkTry::read(input)?.bytes;
+                let person = core_base::hex::decode_vec(&String::from_utf8_lossy(&script[READ_IN_OWN_WORK.len()..])).and_then(|stored| Id::from_stored(&stored)).ok_or_else(|| bad("no person"))?;
+                let answered = core.models_of_persons_acts(person, None).is_ok_and(|acts| !acts.is_empty());
+                ScribeBody.steps(view, if answered { "note:answered_in_own_work" } else { "note:refused_in_own_work" }, false, core)
+            }
             _ => ScribeBody.call(name, cx, view, input, core),
         }
     }
@@ -176,13 +186,14 @@ fn corr_made_with_the_version_shown_names_its_model_and_every_other_reads_none()
 /// With no yes of the person's, neither the person's own hand nor an Owner's reads them; an Owner's hand never
 /// reads another person (Bob) nor one who is not in the vault, and the same word answers all of them. Under the
 /// person's yes the pack reads the acts a model answered in her own call (not a pack's own work), oldest first,
-/// page by page. A body that calls the pack's verb is judged as well,
-/// and answers when both packs hold the yes.
+/// page by page, in her own act and in the pack's own work; inside another person's act (Bob's, with a Grant
+/// to call the verb) it is refused. A body that calls the pack's verb is judged as well, and answers when both
+/// packs hold the yes. A take-back of the yes ends the read on every path.
 #[test]
 fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed_reading(&dir);
-    let (bob, _, _) = crate::g1::second_person(&mut gate);
+    let (bob, bobs_device, bobs_key) = crate::g1::second_person(&mut gate);
     offer(&mut gate, "offer a", MODEL_A, None, 2_000);
     turn(&mut gate, "pack work", "ask note:work", 2_100);
     done(call(&mut gate, "ask now", ASK_NOW.as_str(), &(), home(), at(2_300)));
@@ -196,7 +207,7 @@ fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
     assert_eq!(read(&mut gate, "the owner reads a stranger", stranger, None, 2_520), not_shown, "a person who is not in the vault, alike");
 
     let yes = core_grant::fold::OwnDataGive { holder: core_decls::grant::pack_holder(&SCRIBE), powers: [READ_MODELS_OF_ACTS].into(), reach: core_decls::grant::Reach::Vault };
-    done(call(&mut gate, "ann says yes", "grant.give_own_data", &yes, vault_place(), at(2_600)));
+    let (_, given) = done(call(&mut gate, "ann says yes", "grant.give_own_data", &yes, vault_place(), at(2_600)));
     let theirs = read(&mut gate, "ann reads", ann, None, 2_700).expect("the pack she said yes to, in her own act");
     let shown = |acts: &[ModelOfAct]| acts.iter().map(|m| (m.verb.clone(), m.at, Some(m.made_with.clone()))).collect::<Vec<_>>();
     let answered_at = |ms: u64| (ANSWER, Moment(ms), made_with(MODEL_A, None, None));
@@ -207,11 +218,30 @@ fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
     assert_eq!(read(&mut gate, "ann reads past the last", ann, last, 2_720), Ok(Vec::new()), "nothing after the last act");
     assert_eq!(read(&mut gate, "the owner reads bob again", bob.0, None, 2_730), not_shown, "her yes is not bob's");
 
+    let in_own_work = |gate: &mut Gate, key: &str, ms: u64| {
+        turn(gate, key, &format!("{READ_IN_OWN_WORK}{}", ann.to_hex()), ms);
+        ["answered_in_own_work", "refused_in_own_work"].map(|note| gate.store.snapshot().get(&note_key(note)).is_some())
+    };
+    assert_eq!(in_own_work(&mut gate, "own work reads", 2_740), [true, false], "the pack with her yes, in its own work");
+
+    let to_call = core_decls::grant::Give::new(core_decls::grant::Holder::person(bob), None, [MODELS_OF].into(), core_decls::grant::Reach::At(home()), core_decls::grant::GrantKind::Ordinary);
+    done(call(&mut gate, "bob may call the verb", "grant.give", &to_call, vault_place(), at(2_750)));
+    let frame = ActInput { args: encoded(&(ann, None::<(Moment, Id)>)), ..ActInput::default() };
+    let by_bob = crate::g1::call_signed_at(&mut gate, &bobs_device, &bobs_key, "bob reads ann", &MODELS_OF, frame, home(), at(2_800));
+    let by_bob: Result<Vec<ModelOfAct>, Name> = core_rows::form::decode(&done(by_bob).0).expect("the door's answer reads");
+    assert_eq!(by_bob, not_shown, "the pack with her yes, inside another person's act");
+
     let asked_by_a_body = |gate: &mut Gate, id: &str, ms: u64| -> Result<Vec<ModelOfAct>, Name> { ask(gate, id, &FORGER_MODELS_OF, &(ann, None::<(Moment, Id)>), ms) };
     assert_eq!(asked_by_a_body(&mut gate, "forger asks", 2_900), not_shown, "the body the answer goes to holds no yes of hers");
     let yes_to_forger = core_grant::fold::OwnDataGive { holder: core_decls::grant::pack_holder(&FORGER), ..yes };
     done(call(&mut gate, "ann says yes to forger", "grant.give_own_data", &yes_to_forger, vault_place(), at(3_000)));
     assert_eq!(asked_by_a_body(&mut gate, "forger asks again", 3_100), Ok(theirs), "both packs hold her yes");
+
+    let grant = given.acts.iter().map(|act| core_grant::GrantId::of(&[&act.0.to_stored()])).find(|grant| gate.folded.grant.own_data_grant(grant).is_some()).expect("the yes is found by the act that gave it");
+    done(call(&mut gate, "ann takes it back", "grant.take_back", &core_grant::fold::TakeBack { grant }, vault_place(), at(3_200)));
+    assert_eq!(read(&mut gate, "ann reads after the take-back", ann, None, 3_300), not_shown, "a yes taken back ends the read");
+    assert_eq!(asked_by_a_body(&mut gate, "forger asks after the take-back", 3_310), not_shown, "the pack that was taken back, called by one that still holds a yes");
+    assert_eq!(in_own_work(&mut gate, "own work reads again", 3_400), [true, true], "and in its own work");
 }
 
 /// The door of need MR-SAID-DROP: a body asks Secret's scan before it puts a value; a name shaped like a key is
