@@ -569,9 +569,12 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     let mut asked = Vec::new();
     let answer = match origin {
         Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),
-        origin => match admit(gate, req, origin, FirstProof::default(), times) {
-            Ok(flight) => through_the_door(gate, flight, times, &mut asked),
-            Err(turned) => turned.answer,
+        origin => match (req.call, admit(gate, req, origin, FirstProof::default(), times)) {
+            (_, Ok(flight)) => through_the_door(gate, flight, times, &mut asked),
+            // A repeat of a hand-over whose offer's commit did not land, by the host and the first call's actor (`repeat`
+            // judged both): that word is committed now, as after the first commit, and only then is the image handed.
+            (call, Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. })) if refusal.word == hands::OFFER_NOT_LEFT => hands::offer_leaves_again(gate, call, times).unwrap_or_else(unstored),
+            (_, Err(turned)) => turned.answer,
         },
     };
     (answer, asked)
@@ -837,9 +840,17 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
     let Some(receipt) = commit::read_receipt(&read.snapshot, &kept.receipt) else {
         return unstored(Refusal::new(words::KEPT_RECEIPT_MISSING, "the first answer's receipt is not on this machine")).into();
     };
-    // Card T26: the image a hand-over sealed is kept in a row of its call; a repeat from the host hands it again.
-    if let Some(image) = hands::sealed_image(&read.snapshot, kept.call).filter(|_| !matches!(f.origin, Origin::Nested { .. })) {
-        return CallAnswer::Done { output: image, receipt }.into();
+    // Card T26: the image a hand-over sealed is kept in a row of its call; a repeat hands it again only to a host, only
+    // to the actor the kept receipt names, and only once the old home's word that the offer left has landed
+    // (`run_step` commits that word first when the first call's offer did not land).
+    if let Some(image) = hands::sealed_image(&read.snapshot, kept.call) {
+        if !matches!(f.origin, Origin::Host) || f.actor.holder() != receipt.actor {
+            return unstored(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "a hand-over's sealed image is handed again to the host, for the actor of the first call, alone")).into();
+        }
+        return match hands::offer_left_with(&read.snapshot, &image) {
+            Some(true) => CallAnswer::Done { output: image, receipt }.into(),
+            _ => unstored(Refusal::new(hands::OFFER_NOT_LEFT, "the old home's word that the offer leaves has not landed: the image is not handed before it")).into(),
+        };
     }
     match kept.end {
         ReceiptEnd::Held => CallAnswer::Held { held: judge::held_of(kept.call), receipt }.into(),

@@ -241,6 +241,42 @@ pub(crate) fn sealed_image(view: &dyn View, call: crate::CallId) -> Option<Vec<u
     view.get(&sealed_image_key(call))?.read::<Vec<u8>>()
 }
 
+/// The word of a repeat of a hand-over whose offer has not left yet: the image is not handed before the word lands.
+pub(crate) const OFFER_NOT_LEFT: Name = core_replica::copies::words::HANDOVER_STATE;
+
+/// The hand-over record this machine sealed `image` under: `Some(true)` once it carries this machine's word that the
+/// offer left, `Some(false)` while it waits for that word, `None` when no record of this image is here.
+pub(crate) fn offer_left_with(view: &dyn View, image: &[u8]) -> Option<bool> {
+    let content = core_replica::copies::SavedImage::from_bytes(image)?.content;
+    let record = core_replica::copies::rows::handovers(view).into_iter().find(|record| record.image == Some(content))?;
+    Some(record.left_by_from.is_some())
+}
+
+/// For a repeat of the hand-over of `call` whose offer's commit did not land (a stop, or a refused commit, after the
+/// act's own commit): the same commit [`after_commit`] makes, the old home's signed word that the offer leaves; then
+/// the first call's answer, the image with its receipt. The caller judged the repeat's origin and actor.
+pub(crate) fn offer_leaves_again(gate: &mut Gate, call: crate::CallId, times: Times) -> Result<crate::CallAnswer, Refusal> {
+    let view = gate.store.snapshot();
+    let missing = || Refusal::new(OFFER_NOT_LEFT, "no hand-over record of this call's sealed image is here");
+    let image = sealed_image(&view, call).ok_or_else(missing)?;
+    let content = core_replica::copies::SavedImage::from_bytes(&image).ok_or_else(missing)?.content;
+    let record = core_replica::copies::rows::handovers(&view).into_iter().find(|record| record.image == Some(content)).ok_or_else(missing)?;
+    let receipt = crate::commit::find_call(&view, &call).and_then(|kept| crate::commit::read_receipt(&view, &kept.receipt));
+    let receipt = receipt.ok_or_else(|| Refusal::new(super::words::KEPT_RECEIPT_MISSING, "the first answer's receipt is not on this machine"))?;
+    commit_offer_left(gate, &record, times)?;
+    Ok(crate::CallAnswer::Done { output: image, receipt })
+}
+
+/// The commit of the old home's signed word that the offer of `record` leaves (Replica's `offer_leaves`).
+fn commit_offer_left(gate: &mut Gate, record: &core_replica::copies::rows::HandOverRecord, times: Times) -> Result<(), Refusal> {
+    let me = core_machine::MachineId(gate.machine);
+    let key = replica::machine_key_here(&gate.keystore, &gate.folded.machine, me)?;
+    let (_, batch) = core_replica::copies::offer_leaves(&gate.store.snapshot(), record, &gate.keystore, &key)?;
+    let call = crate::CallId::of(&[b"the offer of a hand-over leaves", &record.id.to_stored()]);
+    let plan = crate::open::plan_of(call, replica::HAND_OVER_HOME, core_decls::grant::Holder::machine(me.0), crate::types::Origin::Host, crate::types::ReceiptEnd::Applied, batch);
+    crate::commit::commit_at(gate, plan, times).map(|_| ())
+}
+
 fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
     BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None, named: Default::default() }
 }
@@ -627,12 +663,7 @@ pub(super) fn after_commit(gate: &mut Gate, after: After, output: Vec<u8>, times
             return Ok(output);
         }
         After::OfferLeaves(handed) => {
-            let me = core_machine::MachineId(gate.machine);
-            let key = replica::machine_key_here(&gate.keystore, &gate.folded.machine, me)?;
-            let (_, batch) = core_replica::copies::offer_leaves(&gate.store.snapshot(), &handed.record, &gate.keystore, &key)?;
-            let call = crate::CallId::of(&[b"the offer of a hand-over leaves", &handed.record.id.to_stored()]);
-            let plan = crate::open::plan_of(call, replica::HAND_OVER_HOME, core_decls::grant::Holder::machine(me.0), crate::types::Origin::Host, crate::types::ReceiptEnd::Applied, batch);
-            crate::commit::commit_at(gate, plan, times)?;
+            commit_offer_left(gate, &handed.record, times)?;
             return Ok(handed.image.to_bytes());
         }
         other => other,
