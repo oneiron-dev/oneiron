@@ -3849,6 +3849,7 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "pack-context-board",
+ "pack-source-import",
  "postcard",
  "proofs-host",
  "proptest",

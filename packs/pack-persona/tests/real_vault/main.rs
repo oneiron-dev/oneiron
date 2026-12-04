@@ -16,6 +16,7 @@ use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
 use serde::Serialize;
 
+mod continuity;
 mod proposing_pack;
 
 const TEST: Purpose = Purpose::new("persona.real_vault_test");

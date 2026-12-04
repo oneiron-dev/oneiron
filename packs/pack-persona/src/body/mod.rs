@@ -2,11 +2,12 @@
 
 mod cards;
 mod claims;
+mod continuity;
 mod writes;
 
 use crate::expression::{self, Candidate};
 use crate::forms::board::{Cell, CellValue, SectionAnswer, SectionRequest, TypedRow};
-use crate::forms::{ClaimState, ExpressionGetArgs, ExpressionLive, ExpressionRef, ExpressionSet, ExpressionValue, ExpressionWritten, SaidBy, StandingBlock, StandingCompileArgs, StandingRef, StandingWritten};
+use crate::forms::{ClaimState, OfPerson, ExpressionGetArgs, ExpressionLive, ExpressionRef, ExpressionSet, ExpressionValue, ExpressionWritten, SaidBy, StandingBlock, StandingCompileArgs, StandingRef, StandingWritten};
 use crate::{declaration, keys, kinds, standing, verbs, words};
 use claims::{Claims, Read};
 use core_pack_api::base::register::{Name, Refusal};
@@ -181,6 +182,24 @@ impl CompiledBody for PersonaBody {
             claims.card_export(self.kind(&kinds::SNAPSHOT), write.write_context(), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::SNAPSHOT_GET {
             claims.card_get(self.args(name, cx, input)?)
+        } else if name == &verbs::TURN_LIST {
+            write.turn_list(self.args(name, cx, input)?)
+        } else if name == &verbs::EXCHANGE_ADD {
+            write.exchange_add(self.kind(&kinds::EXCHANGE), self.args(name, cx, input)?)
+        } else if name == &verbs::EXCHANGE_LIST {
+            write.exchange_list(self.args::<OfPerson>(name, cx, input)?.person)
+        } else if name == &verbs::CASE_PROPOSE {
+            write.case_propose(self.kind(&kinds::CASE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+        } else if name == &verbs::CASE_ACCEPT {
+            write.case_accept(self.kind(&kinds::CASE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+        } else if name == &verbs::CASE_STRIKE {
+            write.case_strike(self.kind(&kinds::CASE), self.args(name, cx, input)?)
+        } else if name == &verbs::CASE_LIST {
+            write.case_list(self.args::<OfPerson>(name, cx, input)?.person)
+        } else if name == &verbs::RULING_ADD {
+            write.ruling_add(self.kind(&kinds::RULING), self.args(name, cx, input)?)
+        } else if name == &verbs::RULING_LIST {
+            write.ruling_list(self.args::<OfPerson>(name, cx, input)?.person)
         } else if name == &verbs::BOARD_SECTION {
             self.board_section(&claims, self.args(name, cx, input)?)
         } else {

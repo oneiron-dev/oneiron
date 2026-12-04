@@ -406,3 +406,92 @@ fn a_stored_key_reads_back_only_as_the_cores_hex_wrote_it() {
         assert_eq!(crate::card::unhex(text), None, "{text} is not hex the core writes");
     }
 }
+
+// ---- The records a person crosses a model switch with -------------------------------------------------------------
+
+mod continuity {
+    use crate::case::{self, QuoteAt};
+    use crate::forms::{CaseArgs, TurnRef};
+    use crate::{declaration, keys, kinds, turn};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::scope::Moment;
+    use core_pack_api::rows::store::{RowKey, Shape};
+    use proptest::prelude::*;
+
+    const TEST: Purpose = Purpose::new("persona.continuity_test");
+
+    fn quote_at(n: u8) -> QuoteAt {
+        let id = Id::of(TEST, &[&[n]]);
+        QuoteAt { said_in: TurnRef { document: RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, id), version: id, segment: id }, start: u32::from(n), len: 3, said_at: Moment(u64::from(n)) }
+    }
+
+    /// The names other runs build on: an exchange and a ruling are records, a case is a claim, and who makes a case
+    /// live is one normal Setting whose default is `person`.
+    #[test]
+    fn the_three_kinds_are_declared_and_who_accepts_a_case_is_one_normal_setting_that_defaults_to_person() {
+        let d = declaration();
+        let shape = |name| d.kinds.iter().find(|kind| kind.name == name).map(|kind| kind.shape.clone());
+        assert_eq!((shape(kinds::EXCHANGE), shape(kinds::CASE), shape(kinds::RULING)), (Some(Shape::Record), Some(Shape::Claim), Some(Shape::Record)));
+        let key = d.keys.iter().find(|key| key.name == keys::CASE_ACCEPT_BY).expect("the Setting is declared");
+        assert!(key.set_by.is_normal());
+        assert_eq!(key.default, Value::Text("person".into()));
+    }
+
+    proptest! {
+        /// THE QUOTE DOOR, its pure part: any part of a turn is found where it sits and reads back byte for byte; the
+        /// same words with one byte more at either end, when the turn does not hold them so, are no part of it.
+        #[test]
+        fn a_part_of_a_turn_reads_back_byte_for_byte_and_a_changed_one_is_no_part(turn_text in "[a-zA-Z .,']{1,60}", from in 0usize..60, len in 1usize..60, extra in "[a-zA-Z!?]") {
+            let from = from % turn_text.len();
+            let words = &turn_text[from..(from + len).min(turn_text.len())];
+            let (start, length) = turn::span_of(&turn_text, words).expect("a part of the turn is found");
+            prop_assert_eq!(turn::at_span(&turn_text, start, length), Some(words));
+            for changed in [format!("{words}{extra}"), format!("{extra}{words}")] {
+                prop_assert_eq!(turn::span_of(&turn_text, &changed).is_some(), turn_text.contains(&changed));
+            }
+            prop_assert_eq!(turn::span_of(&turn_text, ""), None);
+        }
+
+        /// A document's blocks are named by their bytes: every block is found by its own segment id and reads back
+        /// whole, and a block that changed by one byte no longer answers to the old id.
+        #[test]
+        fn a_segment_names_the_bytes_of_one_block(blocks in proptest::collection::vec("[a-z]{1,12}( [a-z]{1,12}){0,3}", 1..6), at in 0usize..6) {
+            let text = blocks.join("\n\n");
+            let block = &blocks[at % blocks.len()];
+            let id = turn::segment_id(block);
+            prop_assert_eq!(turn::block_of(&text, &id), Some(block.as_str()));
+            let changed = text.replacen(block.as_str(), &format!("{block}x"), 1);
+            prop_assert!(turn::block_of(&changed, &id).is_none_or(|found| found == block));
+        }
+
+        /// A case's stored text: the situation is its first line and the rule its last, whatever the other parts say;
+        /// it holds a mark and no word for each quote; a read puts each quote's words in, or says it is not shown.
+        #[test]
+        fn a_cases_text_has_the_situation_first_the_rule_last_and_marks_for_his_words(situation in "[a-z ]{1,30}", tempting in "[a-z \n]{0,30}", call in "[a-z ]{1,30}", why in "[a-z \n]{0,30}", rule in "[a-z]{1,20}", quotes in 0u8..4) {
+            let args = CaseArgs { person: Id::of(TEST, &[b"person"]), situation: format!("s{situation}"), tempting, call: format!("c{call}"), quotes: Vec::new(), why, rule };
+            prop_assert_eq!(case::refused(&args), None);
+            let at: Vec<QuoteAt> = (0..quotes).map(quote_at).collect();
+            let stored = case::text(&args, &at);
+            prop_assert_eq!(stored.lines().next().map(str::to_owned), Some(format!("SITUATION: {}", args.situation.trim())));
+            prop_assert_eq!(stored.lines().last().map(str::to_owned), Some(format!("RULE: {}", args.rule)));
+            prop_assert_eq!(case::quotes(&stored), at.clone());
+            let (read, gone) = case::rendered(&stored, &mut |quote| Some(format!("words of {}", quote.start)));
+            prop_assert_eq!(gone, 0);
+            let all_read = at.iter().all(|quote| read.contains(&format!("HIS WORDS: [{}] \"words of {}\"", quote.said_at.0, quote.start)));
+            prop_assert!(all_read);
+            let (unread, gone) = case::rendered(&stored, &mut |_| None);
+            prop_assert_eq!((gone, unread.matches(case::NOT_SHOWN).count()), (u32::from(quotes), usize::from(quotes)));
+        }
+    }
+
+    /// A case's own text that would read as a quote, a case with no situation, and a rule of two lines are refused.
+    #[test]
+    fn a_cases_own_text_cannot_hold_a_quote_mark_and_its_rule_is_one_line() {
+        let case = |situation: &str, why: &str, rule: &str| CaseArgs { person: Id::of(TEST, &[b"person"]), situation: situation.into(), tempting: String::new(), call: "a call".into(), quotes: Vec::new(), why: why.into(), rule: rule.into() };
+        assert!(case::refused(&case("a situation", "<<quote:00>>", "a rule")).is_some());
+        assert!(case::refused(&case(" ", "", "a rule")).is_some());
+        assert!(case::refused(&case("a situation", "", "a rule\nand another")).is_some());
+        assert_eq!(case::refused(&case("a situation", "", "a rule")), None);
+    }
+}

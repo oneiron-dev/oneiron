@@ -107,8 +107,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         // CHOICE[persona-top-band]: the clamp on the top band is a key that is off; only the Owner turns it on.
         off(keys::SNAPSHOT_RESTRICTED).risky(),
         off(keys::SNAPSHOT_TOP_BAND).risky(),
-        // The owner's open card WHO-PROMOTES-A-CASE: his answer changes this default and no code.
-        KeyDecl::new(keys::CASE_ACCEPT_BY, Value::Text(ACCEPT_BY_PERSON.into()), Value::Text(ACCEPT_BY_PERSON.into()), CompareRule::NotComparable).risky(),
+        // The owner's open card WHO-PROMOTES-A-CASE: his answer changes this default and no code. A normal key.
+        KeyDecl::new(keys::CASE_ACCEPT_BY, Value::Text(ACCEPT_BY_PERSON.into()), Value::Text(ACCEPT_BY_PERSON.into()), CompareRule::NotComparable),
     ]
 }
 

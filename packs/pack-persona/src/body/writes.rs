@@ -25,9 +25,9 @@ pub struct ClaimWrite<'a> {
 }
 
 /// How a claim is labelled and how much hangs on it.
-struct Stance {
-    source: Source,
-    stake: Stake,
+pub(super) struct Stance {
+    pub source: Source,
+    pub stake: Stake,
 }
 
 /// The stance of each verb that states a claim, for the act's PROVED writer: its id and its class come from the
@@ -70,7 +70,7 @@ impl ClaimWrite<'_> {
         WriteContext { writer, at: self.cx.at }
     }
 
-    fn claims(&self) -> Claims<'_> {
+    pub(super) fn claims(&self) -> Claims<'_> {
         Claims { cx: self.cx, view: self.view, memory: self.memory }
     }
 
@@ -105,6 +105,12 @@ impl ClaimWrite<'_> {
         }
         let cx = self.write_context();
         let stance = stance(verb, &cx.writer, &subject)?;
+        self.state_as(kind, subject, predicate, value, from, sources, cx, stance)
+    }
+
+    /// [`ClaimWrite::state`] with the writer and the stance handed in.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn state_as(&self, kind: &KindDecl, subject: Id, predicate: Name, value: String, from: Moment, sources: Vec<RowKey>, cx: WriteContext, stance: Stance) -> Result<(RowKey, ClaimState, Batch), Refusal> {
         let entity = NewEntity {
             origin: [subject.to_stored().as_slice(), &postcard::to_allocvec(&self.cx.place).expect("plain data encodes")].concat(),
             place: self.cx.place,

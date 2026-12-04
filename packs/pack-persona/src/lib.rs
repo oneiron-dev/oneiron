@@ -8,6 +8,7 @@
 mod body;
 mod declaration;
 pub mod card;
+pub mod case;
 pub mod expression;
 pub mod forms;
 pub mod standing;
@@ -105,7 +106,7 @@ pub mod keys {
     /// RISKY: with `persona.snapshot.restricted` also on, a claim of a band above the restricted one may enter a
     /// live Owner's card. It only narrows: a claim of an unclear band enters under no key.
     pub const SNAPSHOT_TOP_BAND: Name = Name::new("persona.snapshot.top_band");
-    /// RISKY: who makes a case live. `person` (the default): a case the person states about itself is live at once,
+    /// Who makes a case live. `person` (the default): a case the person states about itself is live at once,
     /// and whoever holds `persona.case.accept` accepts another's proposal. `owner`: every case waits for an Owner.
     pub const CASE_ACCEPT_BY: Name = Name::new("persona.case.accept_by");
 }
