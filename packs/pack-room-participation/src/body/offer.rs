@@ -20,7 +20,7 @@ pub fn card_id(card: &CardRef) -> Id {
 }
 
 /// The card's key: the agent's stored id, then `/offer/` and the card's id as hex.
-pub(crate) fn card_key(card: &CardRef) -> RowKey {
+pub fn card_key(card: &CardRef) -> RowKey {
     RowKey::new(kinds::OFFER, [card.agent.to_stored().as_slice(), b"/offer/", card_id(card).to_hex().as_bytes()].concat())
 }
 
@@ -257,17 +257,22 @@ pub(crate) fn withdraw(body: &RoomBody, cx: &ActContext, view: &dyn View, core: 
     Ok(with_age(body, cx, moved(&card, withdrawn.epoch, CardState::Withdrawn, batch, None), &withdrawn, CardState::Withdrawn, true))
 }
 
-/// `room.offer.age`: the firing of one card's age. An open room-wide card reads "aged out" from now on; a card
-/// that was answered, withdrawn or is gone since is left as it is.
+/// `room.offer.age`: the firing of one card's age, or a call by hand of a holder of its power. An open room-wide
+/// card whose deadline is due reads "aged out" from now on. One whose deadline has moved on since is left open and
+/// armed for the moment it is due at; a card that was answered, withdrawn or is gone is left as it is.
 pub(crate) fn age(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
     let key = armed_about(input)?;
     let Some((row, stored)) = read_card(cx, view, &key) else { return Err(no_such_card()) };
     let card = card_of(&stored);
     let state = state_of(&stored, &engagement(view, &card, stored.epoch)?);
-    if state != CardState::Open || stored.thread.is_some() {
-        return Ok(moved(&card, stored.epoch, state, Batch::new(), None));
+    let as_it_stands = moved(&card, stored.epoch, state, Batch::new(), None);
+    match due_of(body, cx, &stored, state) {
+        None => Ok(as_it_stands),
+        Some(due) if due > cx.at.0 => Ok(as_it_stands.arming(verbs::OFFER_AGE, key, Moment(due))),
+        Some(_) => {
+            let aged = OfferStored { ended: Some(CardEnd::AgedOut), ..stored };
+            let batch = put_card(body, cx, view, core, &aged, Some(&row))?;
+            Ok(moved(&card, aged.epoch, CardState::AgedOut, batch, Some(receipts::AGED_OUT)))
+        }
     }
-    let aged = OfferStored { ended: Some(CardEnd::AgedOut), ..stored };
-    let batch = put_card(body, cx, view, core, &aged, Some(&row))?;
-    Ok(moved(&card, aged.epoch, CardState::AgedOut, batch, Some(receipts::AGED_OUT)))
 }

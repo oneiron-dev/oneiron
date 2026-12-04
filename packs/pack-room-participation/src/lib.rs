@@ -28,7 +28,7 @@ pub mod wake_rule;
 #[cfg(test)]
 mod tests;
 
-pub use body::{RoomBody, card_id};
+pub use body::{RoomBody, card_id, card_key};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;

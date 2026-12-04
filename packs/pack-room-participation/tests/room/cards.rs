@@ -126,6 +126,9 @@ fn a_cards_age_deadline_fires_once_after_a_close_a_reopen_and_a_tick() {
     let source = turn(&mut vault, "a thread's trunk turn");
     post(&mut vault, agent, &source, "offers the tide tables");
     assert_eq!(own_acts(&vault.ticks(3), &verbs::OFFER_AGE), 0, "the deadline is a day away: nothing fires");
+    // A call by hand before the deadline ages nothing: the card's own time decides, not the caller.
+    let by_hand: CardMoved = vault.owner(verbs::OFFER_AGE, &pack_room_participation::card_key(&card(agent)), home());
+    assert_eq!(by_hand.state, CardState::Open, "not due: the card stays open");
 
     vault.reopen();
     let fired = vault.tick_after(IDLE_MS).receipts;
