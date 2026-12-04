@@ -2,7 +2,7 @@ check_s 0.91 | test_s 39.89 | rust_lines 3499 (tools/crate_seconds.sh import-old
 
 # import-old: notes (brief 25), one line per point: id | kind | weight | one line
 
-io-1 | CONTRACT-GAP | heavy | 40 of the 49 kinds of the old signed log are refused by name (NotCheckedYet): their payloads (slip_mint and its slip_wire.rs, owner_root, owner_work_*, world_*, federation_*, setting_*, ...) are each a codec of their own file in crates/oneiron-authority/src/authority; nine are read (CHECKED_LOG_KINDS)
+io-1 | CONTRACT-GAP | heavy | 37 of the 49 kinds of the old signed log are refused by name (NotCheckedYet): their payloads (slip_mint and its slip_wire.rs, owner_root, owner_work_*, world_*, federation_*, setting_*, ...) are each a codec of their own file in crates/oneiron-authority/src/authority; twelve are read (CHECKED_LOG_KINDS)
 io-2 | CONTRACT-GAP | medium | a P-256 key or signature of the old signed log is refused by name: its verifier (the outside crate p256, and the passkey assertion of webauthn_assertion.rs) is not in this workspace
 io-3 | CONTRACT-GAP | medium | the archive's signed log rows are not located yet: check_identity takes the genesis bytes from its caller; the join finds them (which records/entity/<type>.jsonl, and how its ExportBody carries the MessagePack bytes)
 io-4 | TYPE-GAP | medium | the archive's rows are ExportBody JSON; the claim and Grant bodies here are read from MessagePack (the old store's and the old sync's bytes); the JSON readers of each record kind are not built
