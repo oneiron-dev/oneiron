@@ -1,12 +1,12 @@
 # NOTES of pack-app-runtime (first build, Sat 5 Dec 2026)
 
 ## The three numbers
-- Lines of Rust: 870 of code (`src/` without `tests.rs`), 434 of tests. The old code it stands for: 622 lines
+- Lines of Rust: 883 of code (`src/` without `tests.rs`), 438 of tests. The old code it stands for: 622 lines
   (backend.rs 373, backend_runtime.rs 249). Fewer than the old lines today; the brief expects about 1,400 when the
   guest runs, because the old code held no state, no Grant for an app and no verbs.
-- `cargo check -p pack-app-runtime` after a one-line edit: 0.31 to 0.40 s on the builders' machine (three runs,
-  loaded). `python3 -I tools/test_change.py pack-app-runtime`: build 1.4 s, run 1.9 s, 18 tests (3.3 s in all).
-- Crate lines: 1,304 with tests (budget 40,000).
+- `tools/crate_seconds.sh pack-app-runtime` (three runs, median, loaded builders' machine): check after a one-line
+  edit 0.23 s, the workspace's check after it 1.84 s, tests 4.14 s. `test_change.py`: 18 tests in 2.5 to 3.3 s.
+- Crate lines: 1321 with tests (budget 40,000).
 
 ## The gate (brief section 6), sentence by sentence
 | sentence | state | test or need |
@@ -22,6 +22,9 @@
 | 6.6 erase the artifact: `app.backend` and every `app.state` row gone in the erase's commit | PASSED | `erase_the_artifact_its_app_backend_row_and_every_app_state_row_are_gone_in_the_erases_commit` (body switched off, every stored row and every large bytes scanned for three markers, asserted present first) |
 | 6.7 secret leaving: the guest's request carries no credential or cookie | PART: the rule is proved pure (`the_guest_sees_no_private_or_hop_header_and_keeps_every_plain_one`); through a guest NOT PASSED: G23-JOIN | |
 | 6.7 data with no copy, money leaving, the owner locked out (nested verbs under the app's Grant) | NOT PASSED: G39, G23-JOIN | |
+
+The door test of 6.1 also proves that a backend row put again (off, then on with no handler) still reads its
+code: the request gets past the code's read and staging to the runner port.
 
 Also proved: `app_enable_turns_the_server_side_on_and_app_disable_turns_it_off_until_it_is_enabled_again`,
 `app_state_clear_deletes_every_key_of_one_app_and_none_of_another`, and pure properties of the ported rules and the

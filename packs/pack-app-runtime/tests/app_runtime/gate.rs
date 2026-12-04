@@ -172,10 +172,14 @@ fn app_handle_makes_the_real_call_of_the_runner_port_and_while_the_gate_refuses_
     let mut vault = vault();
     let (artifact, _) = artifact(&mut vault, "<p>app</p>");
     enable(&mut vault, &artifact, "server/handler.js", CODE);
+    // Off and on again with no handler: the row is put again, and it still reads its code.
+    let _: BackendState = vault.owner(verbs::DISABLE, &AppNamed { artifact: artifact.clone() }, home());
+    let _: BackendState = vault.owner(verbs::ENABLE, &Enable { artifact: artifact.clone(), handler: None }, home());
     let before = rows_of_the_app(&mut vault);
     let answer = vault.owner_answer(verbs::HANDLE, &request(&artifact), home());
     let CallAnswer::Refused { refusal, .. } = answer else { panic!("today's Gate refuses the runner port: {answer:?}") };
     assert_ne!(refusal.word, words::NO_BACKEND, "the request got past the backend's check to the runner: {refusal:?}");
+    assert_eq!(refusal.word, Name::new("pack.route_halted"), "the handler's code was read and staged; the runner port refused: {refusal:?}");
     eprintln!("G23-JOIN: app.handle's call of the runner port is refused: {refusal:?}");
     assert_eq!(rows_of_the_app(&mut vault), before, "a refused request writes nothing");
 }

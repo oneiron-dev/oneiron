@@ -12,7 +12,7 @@ use core_pack_api::declaration::ContentHash;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, ByteRange, Draft, Expected, KindDecl, Row, RowKey, View};
 use core_pack_api::runner::{self, RunnerDrop, RunnerStart, RunnerStep};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortCall, read_input};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
 use std::collections::BTreeMap;
 
 /// The prefix of every row of one app: the artifact's row key, encoded (self-delimiting: no app's prefix starts
@@ -96,20 +96,33 @@ impl AppBody {
         let fence = name_setting(cx, &keys::RUNNER_FENCE, RUNNER_FENCE_DEFAULT);
         let start = RunnerStart::new(guest, forms::encode(&request::guest_request(&args)), fence, imports::ALL.to_vec());
         let runner_pack = name_setting(cx, &keys::RUNNER, RUNNER_DEFAULT);
-        let call = |operation: Name, bytes: Vec<u8>| -> Result<Vec<u8>, Refusal> {
-            core.call_port(&PortCall::new(runner::PORT, operation).filled_by(runner_pack.clone()), &bytes, None).answered()
+        // A runner's entry that is held is no refusal: the act waits on it, and its re-run replays the guest.
+        let call = |operation: Name, bytes: Vec<u8>| -> Result<Result<Vec<u8>, HeldAct>, Refusal> {
+            match core.call_port(&PortCall::new(runner::PORT, operation).filled_by(runner_pack.clone()), &bytes, None) {
+                PortAnswer::Held(held) => Ok(Err(held)),
+                other => other.answered().map(Ok),
+            }
         };
         let (rows, versions) = state_rows(view, &args.artifact);
         let mut state = AppState::new(rows);
         // G23-JOIN: until the Gate's join of the runner port lands, this call is refused and the act ends here.
-        let mut step = read_step(&call(runner::START, start.encode())?)?;
+        let mut step = match call(runner::START, start.encode())? {
+            Ok(bytes) => read_step(&bytes)?,
+            Err(held) => return Ok(Answer::waiting_on(held)),
+        };
         let response = loop {
             match exchange::next(step, &start.imports, &mut state) {
                 Next::Resume(resume) => {
                     let instance = resume.instance;
-                    step = match read_step(&call(runner::RESUME, resume.encode())?) {
+                    let answered = match call(runner::RESUME, resume.encode()) {
+                        Ok(Err(held)) => return Ok(Answer::waiting_on(held)),
+                        Ok(Ok(bytes)) => read_step(&bytes),
+                        Err(refusal) => Err(refusal),
+                    };
+                    step = match answered {
                         Ok(step) => step,
                         Err(refusal) => {
+                            // The guest is freed; the act ends refused whatever the drop answers.
                             let _ = call(runner::DROP, RunnerDrop { instance }.encode());
                             return Err(refusal);
                         }
