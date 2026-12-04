@@ -37,3 +37,29 @@ fn gr29_every_body_of_grants_rows_reads_back_from_either_writer_by_the_one_reade
     assert_eq!(key.table, TABLE_NONCE);
     reads_back(key, KIND_NONCE, &nonce);
 }
+
+/// A pact's row as the base wrote it: positionally, before the field `moves`.
+#[derive(Serialize)]
+struct BasePact {
+    id: PactId,
+    peer_vault: Id,
+    made_by: PersonId,
+    standing: bool,
+    guests: BTreeMap<GrantId, GuestGrant>,
+}
+
+/// Door (the second MED of the third reading; the lead's rule 2): a pact row written by the base, positionally
+/// and without `moves`, still reads on one machine as the pact it was, with no two-Owner moves; it is not dropped
+/// as unreadable with its guests.
+#[test]
+fn a_pact_row_written_by_the_base_still_reads() {
+    let guest = GuestGrant { id: GrantId::of(&[b"g"]), guest: id("guest"), powers: [GuestPower::Read].into(), place: vault_place(), state: GrantState::Standing };
+    let base = BasePact { id: PactId::of(&[b"pact"]), peer_vault: id("another vault"), made_by: PersonId::of(&[b"alice"]), standing: true, guests: [(guest.id, guest)].into() };
+    let key = RowKey::by_id(TABLE_GUEST, base.id.0);
+    let (store, mut write) = Store::open_in_memory();
+    apply(&mut write, Batch::new().put(Draft::of(key, KIND_GUEST, vault_place(), &base)));
+    let (part, unreadable) = crate::rows::part_from_rows(&store.snapshot());
+    assert!(unreadable.is_empty(), "the base's pact row reads: {unreadable:?}");
+    let pact = Pact { id: base.id, peer_vault: base.peer_vault, made_by: base.made_by, standing: true, guests: base.guests, moves: Default::default() };
+    assert_eq!(part.pact(&base.id), Some(&pact));
+}
