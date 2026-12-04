@@ -13,8 +13,8 @@ use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::{ActInput, ContentHash};
-use pack_notes::forms::{FindArgs, ListArgs, NoteSeen, PutArgs, PutOutput};
-use pack_notes::verbs::{FIND, LIST, PUT};
+use proofs_test_client::forms::{FindArgs, ListArgs, NoteSeen, PutArgs, PutOutput};
+use proofs_test_client::verbs::{FIND, LIST, PUT};
 use pack_offer::{PACK, PACK_FILE, PACK_TEXT, SKILLS, declaration};
 use proofs_host::{Build, Vault, decode, done, holds, refused_with_receipt};
 
@@ -37,8 +37,8 @@ fn world_of_the_notes() -> Place {
 
 /// A vault that can run `notes`, with `notes` and this pack installed by the core's verb and one tick each.
 fn vault_with_notes() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
-    vault.install(&pack_notes::declaration());
+    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()));
+    vault.install(&proofs_test_client::declaration());
     vault.install(&declaration());
     vault
 }
@@ -86,9 +86,9 @@ fn catalogue_row(vault: &mut Vault) -> CatalogueRow {
 
 #[test]
 fn the_pack_installs_with_no_body_writes_no_row_declares_no_verb_and_arms_nothing() {
-    let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
+    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()));
     // The scan below can see an armed job: `notes` declares one, and its due row stands once it is in force.
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     assert!(!due_rows_of(&mut vault, "notes").is_empty(), "the scan sees a due row by its job's name");
     let answer = install_without_a_tick(&mut vault);
     assert_eq!(answer.row.map(|r| r.state), Some(PackState::Active), "a pack with no body lands active, with no test run to wait for");

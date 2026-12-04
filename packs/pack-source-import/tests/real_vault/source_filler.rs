@@ -9,7 +9,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, RolePreset, Undo, VerbDecl, Version};
-use pack_source_import::forms::{names as form, Adapter, Attach, Counts, Described, ItemContent, ItemListed, ItemRead, ListAsked, Listed, Ran, Read, ReadAnswer, ReadAsked, Run};
+use pack_source_import::forms::{names as form, Adapter, Attach, Counts, Described, ItemContent, ItemListed, ItemRead, ListAsked, Listed, Ran, Read, ReadAnswer, ReadAsked, Run, SourceTurn};
 use pack_source_import::{port, verbs, words};
 use proofs_host::refused;
 
@@ -109,7 +109,34 @@ impl CompiledBody for Drive {
             let readers = if asked.id.starts_with("shared-") { vec!["a-reader-of-the-drive@example.com".to_owned()] } else { Vec::new() };
             // A file whose name starts with `misfiled-` is answered under another item's id.
             let id = if asked.id.starts_with("misfiled-") { "another-file.txt".to_owned() } else { asked.id.clone() };
-            let read = ItemRead { id, title: asked.id, content: ItemContent::Document { original: text.clone().into_bytes(), text }, readers };
+            // A file whose name starts with `turns-` is handed as turns, one for each line `speaker: words`, ENCODED IN
+            // THE PORT'S FIRST FORM (three fields a turn) by a mirror of it, as a filler built before models encodes
+            // it. One whose name starts with `models-` is handed as turns with the model `stand-in-model-a` beside
+            // each `assistant` turn.
+            if asked.id.starts_with("turns-") {
+                #[derive(serde::Serialize)]
+                struct FirstTurn<'a> {
+                    speaker: &'a str,
+                    at_ms: Option<i64>,
+                    text: &'a str,
+                }
+                #[derive(serde::Serialize)]
+                enum FirstContent<'a> {
+                    #[allow(dead_code)]
+                    Document { text: String, original: Vec<u8> },
+                    Turns(Vec<FirstTurn<'a>>),
+                }
+                let turns = text.lines().filter_map(|line| line.split_once(": ")).map(|(speaker, text)| FirstTurn { speaker, at_ms: None, text }).collect();
+                return answer(encode(&(id, asked.id.clone(), FirstContent::Turns(turns), readers)), Batch::new());
+            }
+            let content = if asked.id.starts_with("models-") {
+                let turns: Vec<SourceTurn> = text.lines().filter_map(|line| line.split_once(": ")).map(|(speaker, text)| SourceTurn { speaker: speaker.into(), at_ms: None, text: text.into() }).collect();
+                let models = turns.iter().zip(0..).filter(|(turn, _)| turn.speaker == "assistant").map(|(_, n)| (n, "stand-in-model-a".to_owned())).collect();
+                ItemContent::TurnsAndModels { turns, models }
+            } else {
+                ItemContent::Document { original: text.clone().into_bytes(), text }
+            };
+            let read = ItemRead { id, title: asked.id, content, readers };
             return answer(encode(&read), Batch::new());
         }
         Err(unreadable())
@@ -404,4 +431,32 @@ fn the_rescan_job_leaves_one_new_version_one_retraction_and_the_item_its_filler_
     vault.tick_after(period);
     check(&mut vault);
     assert_eq!(last(&mut vault).0.counts, Counts { seen: 2, known: 1, left_out: 1, ..Counts::default() }, "the next firing lands nothing twice");
+}
+
+/// The port's turn form holds for a filler built before models were stated: turns it encodes in the first form (three
+/// fields a turn) land as a document of turns, not refused as unreadable. A filler that states the models hands them
+/// beside the turns, in the variant at the end, and they read back on the turns.
+#[test]
+fn a_filler_that_encodes_the_ports_first_turn_form_lands_its_turns_and_one_that_states_models_hands_them_beside() {
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    put(&mut vault, "turns-harbour", Some("user: Write the harbour note\nassistant: Here is the harbour note."));
+    put(&mut vault, "models-tide", Some("user: Now the tide table\nassistant: High water at six."));
+    let source = attach(&mut vault, Adapter::Filler(PACK), false);
+    let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: None, file_stem: None, lose_unlanded: false }, home());
+    assert_eq!(ran.counts, Counts { seen: 2, landed: 2, ..Counts::default() }, "neither is refused or left out");
+    let mut seen: Vec<(String, Vec<(String, String, Option<String>)>)> = documents_of(&mut vault, ran.batch)
+        .into_iter()
+        .map(|id| {
+            let title = document(&mut vault, id).title;
+            let ReadAnswer::Turns(turns) = read(&mut vault, Read::Turns { document: id }) else { panic!("turns") };
+            (title, turns.turns.into_iter().map(|turn| (turn.speaker, turn.text, turn.model)).collect())
+        })
+        .collect();
+    seen.sort();
+    let turn = |speaker: &str, text: &str, model: Option<&str>| (speaker.to_owned(), text.to_owned(), model.map(str::to_owned));
+    assert_eq!(seen, [
+        ("models-tide".to_owned(), vec![turn("user", "Now the tide table", None), turn("assistant", "High water at six.", Some("stand-in-model-a"))]),
+        ("turns-harbour".to_owned(), vec![turn("user", "Write the harbour note", None), turn("assistant", "Here is the harbour note.", None)]),
+    ]);
 }

@@ -16,7 +16,7 @@ use pack_claim_extraction::{declaration, verbs};
 use pack_model_routing::forms::names as form;
 use pack_model_routing::forms::{CacheWindows, CallKind, Finish, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, Terminal};
 use pack_model_routing::port;
-use pack_notes::forms::{PutArgs, PutOutput};
+use proofs_test_client::forms::{PutArgs, PutOutput};
 use proofs_host::{Build, Vault};
 use std::collections::BTreeMap;
 
@@ -77,9 +77,9 @@ fn vault() -> Vault {
 
 fn vault_paid(paid: PaidBy) -> Vault {
     let (filler, filler_body) = provider();
-    let notes = pack_notes::declaration();
+    let notes = proofs_test_client::declaration();
     let build = Build::default()
-        .with_pack(notes.clone(), pack_notes::body())
+        .with_pack(notes.clone(), proofs_test_client::body())
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(filler.clone(), filler_body)
         .with_pack(declaration(), pack_claim_extraction::body());
@@ -150,7 +150,7 @@ fn a_row_with_no_saved_tags_is_read_by_a_model_whose_quotes_and_people_are_bound
 fn a_private_row_is_not_handed_to_a_model_while_no_route_is_proved_and_no_request_leaves() {
     let mut vault = vault();
     vault.never_ask_for_reversible_work();
-    let put: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: WORDS.into() }, home());
+    let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: WORDS.into() }, home());
     let key = record_key(RecordId(put.note));
     let version = vault.stored_rows().into_iter().find(|(k, _)| k == &key).map(|(_, row)| row.version()).expect("the note");
     vault.reopen();

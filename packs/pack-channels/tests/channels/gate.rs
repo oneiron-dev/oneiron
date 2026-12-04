@@ -154,7 +154,7 @@ fn a_members_send_is_held_for_the_owner_and_leaves_once_after_his_one_yes_with_n
     let mut vault = vault_with(&[("test-platform", Service::Answers)]);
     let member = vault.let_in("a member", Some(home()));
     let thread = a_thread(&mut vault, "test-platform", "chat-42", home());
-    let put: pack_notes::forms::PutOutput = vault.done_by(Some(member.key), pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: WORDS.to_string() }, home());
+    let put: proofs_test_client::forms::PutOutput = vault.done_by(Some(member.key), proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: WORDS.to_string() }, home());
     let turn = record_key(RecordId(put.note));
     let binding = RowKey::new(pack_channels::kinds::TABLE_BINDING, [thread.key.as_slice(), b"/binding"].concat());
     let frame = ActInput { binds: vec![binding], ..frame_at(&send_args("send", &thread, &turn), home()) };

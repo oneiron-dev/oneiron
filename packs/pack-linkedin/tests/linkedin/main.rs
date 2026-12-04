@@ -39,12 +39,12 @@ pub fn vault_with(site: Site) -> Vault {
     let (boxed, body) = the_box(site);
     let build = Build::default()
         .with_pack(pack_channels::declaration(), pack_channels::body())
-        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
         .with_pack(selector.clone(), selecting)
         .with_pack(boxed.clone(), body)
         .with_pack(pack_linkedin::declaration(), pack_linkedin::body());
     let mut vault = Vault::open(build);
-    for declaration in [selector, boxed, pack_channels::declaration(), pack_notes::declaration(), pack_linkedin::declaration()] {
+    for declaration in [selector, boxed, pack_channels::declaration(), proofs_test_client::declaration(), pack_linkedin::declaration()] {
         vault.install(&declaration);
     }
     vault
@@ -56,14 +56,14 @@ pub fn vault_with_the_real_box() -> Vault {
     let (selector, selecting) = selector();
     let build = Build::default()
         .with_pack(pack_channels::declaration(), pack_channels::body())
-        .with_pack(pack_notes::declaration(), pack_notes::body())
+        .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
         .with_pack(selector.clone(), selecting)
         .with_pack(pack_web_access::declaration(), pack_web_access::body())
         .with_pack(pack_vault_views::declaration(), pack_vault_views::body())
         .with_pack(pack_browser_automation::declaration(), pack_browser_automation::body())
         .with_pack(pack_linkedin::declaration(), pack_linkedin::body());
     let mut vault = Vault::open(build);
-    for declaration in [selector, pack_vault_views::declaration(), pack_browser_automation::declaration(), pack_channels::declaration(), pack_notes::declaration(), pack_linkedin::declaration()] {
+    for declaration in [selector, pack_vault_views::declaration(), pack_browser_automation::declaration(), pack_channels::declaration(), proofs_test_client::declaration(), pack_linkedin::declaration()] {
         vault.install(&declaration);
     }
     vault
@@ -81,7 +81,7 @@ pub fn a_seat(vault: &mut Vault) -> Id {
 
 /// A turn: a note with [`WORDS`], written by the Owner. Its key.
 pub fn a_turn(vault: &mut Vault, words: &str) -> RowKey {
-    let put: pack_notes::forms::PutOutput = vault.owner(pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: words.to_string() }, home());
+    let put: proofs_test_client::forms::PutOutput = vault.owner(proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: words.to_string() }, home());
     record_key(RecordId(put.note))
 }
 
