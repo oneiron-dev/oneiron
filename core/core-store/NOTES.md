@@ -1,5 +1,9 @@
 # core-store: notes of the builder (notion 5, Store)
 
+check_s: 0.39 | test_s: 11.66 | (tools/crate_seconds.sh, RUNS=1, JOBS=5, on the builders' host beside other builds and two runs of the store pilot, not the measuring machine) | rust_lines: 6,896 (the fan-out, builder fo-c-store-1: one test, no code)
+
+fo-c-store-1-staged-hold | CONTRACT-GAP | light | A staging holds a file past the commit that drops its last use (need G3: `stage_blob` since the Store's commit of Thu 3 Dec 2026 13:59 JST, `stage_blob_until_taken_back` since 14:17): the bytes of a row deleted or erased stay on disk while an open act holds a staging of the same bytes, until that act binds them (they are then its own row's), gives its hold back (`unstage_blob` removes the file when no row uses it), the next open (the sweep) or a scrub, whichever comes first. The bytes are the ones the holder staged itself. The Gate gives each hold back at its act's end; a direct caller of `stage_blob` that neither binds nor unstages keeps the file until the next open or scrub. Test: `tests_fourth_pass::a_part_staged_again_while_in_use_keeps_its_file_until_bound_and_the_scrub_takes_it` (three engines); the store pilot's model holds it since its finding PF-3.
+
 check_s: 0.41 | test_s: 2.70 | (tools/crate_seconds.sh, RUNS=1, JOBS=5, on the builders' host beside other builds, not the measuring machine) | rust_lines: 6,791 (the second core wave, builder g8-joins-4: two readers of large bytes, `blob_len` and `blob_range`, 15 lines)
 
 cw2-g8-store-1 | CONTRACT-GAP | medium | `blob_len` and `blob_range` each read and open the whole sealed file: large bytes are sealed as one piece and the state keeps no length (`TRIAL[cw2-g8-one-sealed-piece]`, `door.rs`). The Gate asks a length once per use of every row unit it sends and once per ask. A length kept in the state beside the count of uses (a new version of the image form), or large bytes sealed in pieces, ends it.

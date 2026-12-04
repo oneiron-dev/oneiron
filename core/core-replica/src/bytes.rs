@@ -135,20 +135,21 @@ pub(crate) fn over_the_bound(len: u64, bound: BytesBound<'_>) -> Refusal {
     Refusal::new(words::LARGE_BYTES_OVER_THE_BOUND, why)
 }
 
-/// The bytes of one use, whole and checked against their hash. Made only by a [`Gathering`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One use whose bytes were gathered whole and checked against their hash: the hash and the length
+/// only. Made only by a [`Gathering`], which hands the bytes out with it ([`Step::Whole`]) for the Gate
+/// to stage in its Store at once, so a row's parts are never held together in working memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gathered {
     hash: BlobHash,
-    bytes: Vec<u8>,
+    len: u64,
 }
 
 impl Gathered {
     pub fn hash(&self) -> BlobHash {
         self.hash
     }
-    /// The bytes, for the Gate to stage in its Store right before the commit that binds them.
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+    pub fn len(&self) -> u64 {
+        self.len
     }
 }
 
@@ -157,11 +158,13 @@ impl Gathered {
 pub enum Step {
     /// More is lacking: ask [`Gathering::next_ask`].
     More(Gathering),
-    Whole(Gathered),
+    /// The use is whole: its record, and its bytes for the Gate to stage now and then drop.
+    Whole(Gathered, Vec<u8>),
 }
 
-/// The bytes of one use of one arriving row, gathered piece by piece in working memory. Nothing of
-/// them reaches the Store before the whole is here and is the bytes its hash names.
+/// The bytes of one use of one arriving row, gathered piece by piece in working memory (at most the
+/// bound of one staging). Nothing of them reaches the Store before the whole is here and is the bytes
+/// its hash names; the other uses of the row are staged already or not yet asked.
 #[derive(Debug)]
 pub struct Gathering {
     row: RowKey,
@@ -203,7 +206,7 @@ impl Gathering {
         if BlobHash::of(&self.got) != self.of.hash {
             return Err(Refusal::new(words::PIECE_REFUSED, "the bytes gathered are not the bytes their hash names; nothing of them is kept"));
         }
-        Ok(Step::Whole(Gathered { hash: self.of.hash, bytes: self.got }))
+        Ok(Step::Whole(Gathered { hash: self.of.hash, len: self.of.len }, self.got))
     }
 }
 
@@ -213,7 +216,7 @@ pub struct BytesHere<'a> {
     /// The large bytes the row at the arriving row's key uses on THIS machine now: the Store's list
     /// for that key, read by the Gate from the snapshot it hands as the view.
     pub used: &'a [BlobHash],
-    /// What was gathered from the sender for this unit, whole and checked.
+    /// What was gathered from the sender for this unit, whole and checked, and staged by the Gate.
     pub gathered: &'a [Gathered],
 }
 
@@ -221,8 +224,8 @@ pub struct BytesHere<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Received {
     /// What `crate::receive` answers. While something is lacking it writes nothing and waits. Else
-    /// its carried steps bind the bytes: the Gate stages every [`Gathered`] a step names
-    /// (`Op::UseBlobFor`) before the commit, and takes them back when the commit does not land.
+    /// its carried steps bind the bytes: the Gate staged every [`Gathered`] a step names
+    /// (`Op::UseBlobFor`) as it was whole, and takes them back when the row is not laid or its commit does not land.
     pub taken: crate::receive::Taken,
     /// The uses of the arriving row whose bytes this machine must gather first ([`Gathering`]).
     pub lacking: Vec<CarriedUse>,
@@ -241,7 +244,7 @@ pub struct Received {
 pub(crate) fn bind(c: &CarriedRow, held: Option<&Row>, replaced: bool, here: Option<&BytesHere<'_>>) -> Result<Vec<Op>, Vec<CarriedUse>> {
     let Some(here) = here else { return Ok(Vec::new()) };
     let used = here.used;
-    let at_hand = |u: &CarriedUse| here.gathered.iter().any(|g| g.hash == u.hash && g.bytes.len() as u64 == u.len);
+    let at_hand = |u: &CarriedUse| here.gathered.iter().any(|g| g.hash == u.hash && g.len == u.len);
     let same_place = held.is_none_or(|held| held.place == c.row.place);
     let new: Vec<&CarriedUse> = c.uses.iter().filter(|u| !(same_place && used.contains(&u.hash))).collect();
     let lacking: Vec<CarriedUse> = new.iter().filter(|u| !at_hand(u)).map(|u| **u).collect();

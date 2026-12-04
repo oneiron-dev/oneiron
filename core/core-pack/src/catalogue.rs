@@ -8,6 +8,7 @@ use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_decls::grant::Holder;
+use core_pack_api::AgentBrought;
 use core_rows::scope::Place;
 use core_decls::secret::RequestShape;
 use core_decls::setting::Loss;
@@ -25,6 +26,11 @@ pub const WORK_REBUILD_VERB_TABLE: Name = Name::new("pack.rebuild_verb_table");
 /// is, at a tick, and records the verdict for the candidate's hash (`record_verdict`). The marker's key is the pack's
 /// name; the hash is read from its catalogue row when the work is done, so a later candidate is the one tested.
 pub const WORK_TEST_RUN: Name = Name::new("pack.test_run");
+/// CF-13's own memory: one row per pack name and version, holding the first hash that stood under them (came into
+/// force, or the row moved on from it), written in the commit that makes it stand. No removal, forget, replace,
+/// upgrade or reinstall deletes or changes it: it outlives the catalogue row. Every door that brings a hash in reads it.
+pub const TABLE_VERSION_HASH: Name = Name::new("pack.version_hash");
+pub const KIND_VERSION_HASH: Name = Name::new("pack.version_hash");
 /// The kind of the owner's signed act that installs or upgrades a pack and names its hash (PK-7).
 pub const ACT_INSTALL: Name = Name::new("pack.install");
 
@@ -93,6 +99,10 @@ pub static PACK_LIFE: Life<PackState, PackMove> = Life {
         LifeRow { from: S::Removed, by: M::Install, to: S::Active, keeps: &["PK-1", "PK-3", "PK-7"] },
         LifeRow { from: S::Removed, by: M::Install, to: S::Candidate, keeps: &["PK-1", "PK-2", "PK-3", "PK-7"] },
         LifeRow { from: S::Removed, by: M::Forget, to: S::Absent, keeps: &["PK-1"] },
+        // Code in force with the hold off (Pack's Setting `pack.hold_code_until_its_tests_pass`): its test run's verdict
+        // is recorded on the active row, and a failed one switches nothing off.
+        LifeRow { from: S::Active, by: M::TestPasses, to: S::Active, keeps: &["PK-2"] },
+        LifeRow { from: S::Active, by: M::TestFails, to: S::Active, keeps: &["PK-2"] },
         // A candidate whose row holds the bytes rows still in the vault are read by (a reinstall carries them, a replace
         // keeps them) is removed into "removed", not out of the catalogue (PK-1).
         LifeRow { from: S::Candidate, by: M::Remove, to: S::Removed, keeps: &["PK-1"] },
@@ -143,6 +153,10 @@ pub struct UpgradeCandidate {
 pub struct CarriedGive {
     pub installer: Holder,
     pub powers: BTreeSet<Name>,
+    /// The act was made by the installer's own hand, not by a pack's body nested in their act: only such an act names
+    /// the agents its declaration brings (the pack tap). Written always, as `reach` is (the row is read by position).
+    #[serde(default)]
+    pub by_own_hand: bool,
 }
 
 /// One row of the catalogue.
@@ -358,6 +372,9 @@ pub struct Widening {
     /// farther than before, or newly says it is safe to repeat (card T12; the second reader of brief 19's first run).
     /// Written always: the catalogue row is still read by position (`Row::read`), where a skipped field cannot be.
     pub reach: BTreeSet<(Name, Name, Reach, bool)>,
+    /// Agents it brings that the old version did not bring with the same definition and no fewer powers
+    /// ([`agent_tapped_in`]): an upgrade that brings them asks again. Written always, as `reach` is.
+    pub agents: BTreeSet<Name>,
 }
 
 impl Widening {
@@ -374,6 +391,7 @@ impl Widening {
             && self.port_calls.is_empty()
             && self.callers.is_empty()
             && self.reach.is_empty()
+            && self.agents.is_empty()
     }
 }
 
@@ -427,7 +445,14 @@ pub fn widening(old: &Declaration, new: &Declaration) -> Widening {
             .map(|v| v.name.clone())
             .collect(),
         reach: reach_widened(old, new),
+        agents: new.agents.iter().filter(|a| !agent_tapped_in(old, a)).map(|a| a.name.clone()).collect(),
     }
+}
+
+/// True when `decl` brings `agent` by the same name and definition (digest) with no fewer powers: an act that named
+/// `decl` tapped it already. It can NOT say whether such an act was made (that is the catalogue row's give).
+pub fn agent_tapped_in(decl: &Declaration, agent: &AgentBrought) -> bool {
+    decl.agents.iter().any(|b| b.name == agent.name && b.digest() == agent.digest() && agent.grant.powers.is_subset(&b.grant.powers))
 }
 
 fn reach_widened(old: &Declaration, new: &Declaration) -> BTreeSet<(Name, Name, Reach, bool)> {
@@ -493,6 +518,17 @@ pub fn read_catalogue(view: &dyn View) -> (Vec<CatalogueRow>, Vec<RowKey>) {
     (rows, unreadable)
 }
 
+/// The key of CF-13's row of `pack` at `version` ([`TABLE_VERSION_HASH`]).
+fn version_hash_key(pack: &Name, version: Version) -> RowKey {
+    RowKey::new(TABLE_VERSION_HASH, format!("{pack}@{version}").as_bytes())
+}
+
+/// The versions and hashes that stood in `row`: every pin it moved on from and every hash that was in force.
+fn stood(row: &CatalogueRow) -> BTreeSet<(Version, ContentHash)> {
+    let in_force = row.in_force.iter().filter_map(|h| row.declaration(h).ok().map(|d| (d.version, *h)));
+    row.choice.saw.iter().map(|p| (p.version, p.hash)).chain(in_force).collect()
+}
+
 pub(crate) fn need_row(view: &dyn View, pack: &Name) -> Result<(Row, CatalogueRow), Refusal> {
     read_row(view, pack)?.ok_or_else(|| Refusal::new(words::NOT_INSTALLED, format!("the pack {pack} is not installed in this vault")))
 }
@@ -509,6 +545,14 @@ pub(crate) fn write(found: Option<&Row>, row: &mut CatalogueRow, place: Place, r
     let key = row_key(row.name());
     let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
     let mut batch = Batch::new().expect(key.clone(), is).put(Draft::of(key, KIND_CATALOGUE, place, row));
+    // CF-13: a version and hash that first stand in this write are remembered in their own row (the doors refused any
+    // other hash under that version, so a row put again holds the same hash). No door brings a hash in under the
+    // core's own name or a notion's, so nothing is remembered for them (the first commit stays as step 2 lists it).
+    let before = found.and_then(|r| read_body(&r.body)).map(|r| stood(&r)).unwrap_or_default();
+    let remembered = if is_reserved(row.name()) { BTreeSet::new() } else { stood(row) };
+    for (version, hash) in remembered.difference(&before) {
+        batch = batch.put(Draft::of(version_hash_key(row.name(), *version), KIND_VERSION_HASH, place, hash));
+    }
     if rebuild {
         batch = batch.owe(WORK_REBUILD_VERB_TABLE, row.name().as_str().as_bytes());
     }
@@ -539,13 +583,14 @@ fn with_row_written(mut batch: Batch, pack: &Name, change: impl Fn(&mut Catalogu
 
 /// Card T13: the batch of an install, a replace or an upgrade, with the give its act carries written on the catalogue
 /// row for the hash of `decl`: `installer`, the act's proved actor, and the powers the declaration asks. A batch that
-/// writes no row (a replay) and a declaration that asks nothing carry none. A new row starts with no give, so the
-/// give of a replaced hash is gone, and no hash uses another's.
-pub fn carry_give(batch: Batch, decl: &Declaration, installer: Holder) -> Batch {
-    if decl.grant_asked.powers.is_empty() {
+/// writes no row (a replay) and a declaration that asks nothing and brings no agent carry none. A new row starts with
+/// no give, so the give of a replaced hash is gone, and no hash uses another's. The installer it records is also the
+/// one whose act named the agents the declaration brings (the pack tap), when `by_own_hand`: no pack's body made the call.
+pub fn carry_give(batch: Batch, decl: &Declaration, installer: Holder, by_own_hand: bool) -> Batch {
+    if decl.grant_asked.powers.is_empty() && decl.agents.is_empty() {
         return batch;
     }
-    let give = CarriedGive { installer, powers: decl.grant_asked.powers.clone() };
+    let give = CarriedGive { installer, powers: decl.grant_asked.powers.clone(), by_own_hand };
     with_row_written(batch, &decl.name, |row| {
         row.gives.insert(decl.content_hash(), give.clone());
     })
@@ -601,17 +646,28 @@ pub fn first_commit(core: &Declaration, place: Place) -> Result<Batch, Refusal> 
     Ok(write(None, &mut row, place, true))
 }
 
-/// Install (step 3, 1.16, the first row). Installing asks nothing (PK-3): the Gate judges only
-/// the install power; the Grant the pack asks for goes through the Check-in. A pack that carries
-/// code lands as a candidate. A replay of an install with the same hash is the same row and writes
-/// nothing (PK-2). The Gate joins the pack's own Grant and the first due rows of its jobs.
+/// Install (step 3, 1.16, the first row) with the hold of code ON: a pack that carries code lands as a candidate.
+/// Tests only; the Gate calls [`install_given`], the install with the Owner's Setting handed in.
 pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
+    install_given(view, decl, true, place)
+}
+
+/// Install (step 3, 1.16, the first row). Installing asks nothing (PK-3): the Gate judges only the install power; the
+/// Grant the pack asks for goes through the Check-in. `hold_code` is the value in force of Pack's Setting
+/// `pack.hold_code_until_its_tests_pass`, read by the Gate: on, a pack that carries code lands as a candidate; off, it
+/// lands active at once. Either way its test run is owed and its verdict recorded (PK-2); a pack with no code never
+/// waits for one. A replay of an install with the same hash is the same row and writes nothing (PK-2). One name and
+/// version stand for one hash (CF-13): another hash under them is refused, and another version goes by `pack.upgrade`.
+/// The Gate joins the pack's own Grant and the first due rows of its jobs.
+pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
     if is_reserved(&decl.name) {
         return Err(Refusal::new(words::RESERVED_NAME, format!("{} is the core's own name or a notion's; no pack may take it", decl.name)));
     }
     validate(decl)?;
-    let to = if decl.body.carries_code() { S::Candidate } else { S::Active };
-    match read_row(view, &decl.name)? {
+    let to = if decl.body.carries_code() && hold_code { S::Candidate } else { S::Active };
+    let found = read_row(view, &decl.name)?;
+    one_hash_per_version(view, found.as_ref().map(|f| &f.1), decl, None)?;
+    match found {
         None => {
             let to = PACK_LIFE.go(S::Absent, M::Install, to)?;
             let mut row = new_row(decl, PinChoice::first(decl.pin()), BTreeMap::new(), to);
@@ -631,18 +687,62 @@ pub fn install(view: &dyn View, decl: &Declaration, place: Place) -> Result<(Cat
         }
         Some(_) => Err(Refusal::new(
             words::ALREADY_INSTALLED,
-            format!("the pack {} is installed already; a newer version is an upgrade", decl.name),
+            format!("the pack {} is installed already; another version of it goes by pack.upgrade", decl.name),
         )),
     }
 }
 
-/// The core's test run gives its verdict on a candidate, or on the candidate beside the active pin.
-/// The verdict belongs to the one hash it judged (PK-2).
+/// CF-13, the ONE check of every door that brings a hash under a name and version (install, replace, upgrade, accept
+/// of an upgrade): a name and version keep the first hash that stood under them. It reads CF-13's own row
+/// ([`TABLE_VERSION_HASH`]), which no removal, forget or replace touches, and the catalogue `row` when there is one:
+/// every pin the row saw, every hash that was in force, the row's pin and the upgrade beside it. `replaced` is the one
+/// pin the door replaces in place (`pack.replace`'s candidate, an upgrade a newer one supersedes): it is free to change
+/// while it never stood (the row never moved on from it and it never came into force). Another hash under them is
+/// refused; it reaches no row.
+fn one_hash_per_version(view: &dyn View, row: Option<&CatalogueRow>, decl: &Declaration, replaced: Option<&Pin>) -> Result<(), Refusal> {
+    let hash = decl.content_hash();
+    let remembered = match view.get(&version_hash_key(&decl.name, decl.version)) {
+        None => None,
+        Some(r) => Some(r.read::<ContentHash>().ok_or_else(|| {
+            Refusal::new(words::ROW_UNREADABLE, format!("the row of {} {} that keeps its hash cannot be read", decl.name, decl.version))
+        })?),
+    };
+    let in_row = row.is_some_and(|row| {
+        let counts = |p: &&Pin| Some(*p) != replaced || row.choice.saw.contains(*p) || row.in_force.contains(&p.hash);
+        let pins = row.choice.saw.iter().chain([&row.choice.pin]).chain(row.upgrade.as_ref().map(|u| &u.pin)).filter(counts).map(|p| (p.version, p.hash));
+        pins.chain(stood(row)).any(|(version, h)| version == decl.version && h != hash)
+    });
+    if in_row || remembered.is_some_and(|h| h != hash) {
+        return Err(Refusal::new(
+            words::ALREADY_INSTALLED,
+            format!("{} {} stands for another hash in this vault; a changed pack installs under a new version", decl.name, decl.version),
+        ));
+    }
+    Ok(())
+}
+
+/// Card T13, PK-2: the pins of `row` whose test run is owed, the hash IN FORCE first: the candidate; the code in force
+/// with no verdict for its hash (it came into force with Pack's hold off, by a lifted hold or an accepted upgrade); then
+/// the upgrade beside it with no verdict. A pin that carries no code owes none. The tick runs the first and keeps the
+/// pack's one mark while another is owed, so an upgrade waiting beside the pin never takes the run of the code in force.
+pub fn pins_owed_a_test_run(row: &CatalogueRow) -> Vec<Pin> {
+    let pin = match row.state {
+        S::Candidate => Some(&row.choice.pin),
+        S::Active => Some(&row.choice.pin).filter(|p| row.verdict.is_none_or(|v| v.hash != p.hash)),
+        _ => None,
+    };
+    let up = row.upgrade.as_ref().filter(|u| row.state == S::Active && u.verdict.is_none()).map(|u| &u.pin);
+    pin.into_iter().chain(up).filter(|p| row.declaration(&p.hash).is_ok_and(|d| d.body.carries_code())).cloned().collect()
+}
+
+/// The core's test run gives its verdict on a candidate, on the candidate beside the active pin, or on code that came
+/// into force with the hold off (also while an upgrade waits beside it): there it is recorded and switches nothing
+/// off. The verdict belongs to the one hash it judged (PK-2).
 pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     let other_hash = || Refusal::new(words::VERDICT_FOR_OTHER_HASH, format!("the verdict judged another hash than the candidate of {pack}"));
     match (row.state, &mut row.upgrade) {
-        (S::Active, Some(up)) => {
+        (S::Active, Some(up)) if verdict.hash != row.choice.pin.hash => {
             if verdict.hash != up.pin.hash {
                 return Err(other_hash());
             }
@@ -651,24 +751,37 @@ pub fn record_verdict(view: &dyn View, pack: &Name, verdict: Verdict, place: Pla
             Ok(write(Some(&found), &mut row, place, false))
         }
         (state, _) => {
-            if state == S::Candidate && verdict.hash != row.choice.pin.hash {
+            if matches!(state, S::Candidate | S::Active) && verdict.hash != row.choice.pin.hash {
                 return Err(other_hash());
             }
-            let (by, to) = if verdict.passed { (M::TestPasses, S::Active) } else { (M::TestFails, S::RefusedCandidate) };
+            let in_force = state == S::Active;
+            let (by, to) = match (verdict.passed, in_force) {
+                (true, _) => (M::TestPasses, S::Active),
+                (false, true) => (M::TestFails, S::Active),
+                (false, false) => (M::TestFails, S::RefusedCandidate),
+            };
             row.state = PACK_LIFE.go(state, by, to)?;
             row.verdict = Some(verdict);
-            if !verdict.passed {
+            if row.state == S::RefusedCandidate {
                 // A refused candidate keeps nothing: the give its install carried goes with the refusal.
                 row.gives.clear();
             }
-            Ok(write(Some(&found), &mut row, place, verdict.passed))
+            Ok(write(Some(&found), &mut row, place, verdict.passed && !in_force))
         }
     }
 }
 
-/// A holder lifts the hold on a candidate (an Owner where a hold needs one; the Gate judges who).
+/// A holder lifts the hold on a candidate (an Owner where a hold needs one; the Gate judges who). A pack nothing holds
+/// (in force or off) gives an empty batch: nothing was held, and nothing is written. A removed pack is not installed
+/// and is refused as one never installed; a refused candidate is refused by the table.
 pub fn lift_hold(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
+    if row.state == S::Removed {
+        return Err(Refusal::new(words::NOT_INSTALLED, format!("the pack {pack} is removed from this vault")));
+    }
+    if matches!(row.state, S::Active | S::Off) {
+        return Ok(Batch::new());
+    }
     row.state = PACK_LIFE.go(row.state, M::LiftHold, S::Active)?;
     Ok(write(Some(&found), &mut row, place, true))
 }
@@ -693,6 +806,7 @@ fn replace_judged(view: &dyn View, decl: &Declaration, live: impl FnOnce(&Catalo
         return Ok((old, Batch::new()));
     }
     PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
+    one_hash_per_version(view, Some(&old), decl, Some(&old.choice.pin))?;
     let live = live(&old)?;
     let mut row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, old.held.clone(), S::Candidate);
     (row.came_with, row.in_force) = (old.came_with.clone(), old.in_force.clone());
@@ -728,6 +842,7 @@ fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&Catalog
         ));
     }
     PACK_LIFE.go(row.state, M::Upgrade, S::Active)?;
+    one_hash_per_version(view, Some(&row), new, row.upgrade.as_ref().map(|u| &u.pin))?;
     let wider = widening(&old, new);
     if let Some(up) = row.upgrade.clone() {
         let live = live(&row)?;
@@ -739,18 +854,27 @@ fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&Catalog
     Ok((wider, owing_test_run(write(Some(&found), &mut row, place, false), new)))
 }
 
-/// The pin moves to the upgrade candidate: only when its test passed (if it carries code) and,
-/// when it wants more than before, the ask was answered yes (`ask_settled`, handed in by the Gate
-/// from the Check-in's settlement) (PK-2, PK-6).
+/// The pin moves to the upgrade candidate, with the hold of code ON. Tests only; the Gate calls
+/// [`accept_upgrade_given`], with the Owner's Setting handed in.
 pub fn accept_upgrade(view: &dyn View, pack: &Name, ask_settled: bool, place: Place) -> Result<Batch, Refusal> {
+    accept_upgrade_given(view, pack, ask_settled, true, place)
+}
+
+/// The pin moves to the upgrade candidate: only when, if it carries code and `hold_code` (Pack's Setting, read by the
+/// Gate) is on, its test passed, and, when it wants more than before, the ask was answered yes (`ask_settled`, handed
+/// in by the Gate from the Check-in's settlement) (PK-2, PK-6). With the hold off a verdict already recorded travels
+/// with the new pin, and the test run owed since the upgrade records one on the active row.
+pub fn accept_upgrade_given(view: &dyn View, pack: &Name, ask_settled: bool, hold_code: bool, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     let up = row.upgrade.clone().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
     PACK_LIFE.go(row.state, M::AcceptUpgrade, S::Active)?;
     if !up.widening.is_empty() && !ask_settled {
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} asks for more powers, and the ask is not answered")));
     }
-    let carries_code = row.declaration(&up.pin.hash)?.body.carries_code();
-    if carries_code && !up.verdict.is_some_and(|v| v.passed && v.hash == up.pin.hash) {
+    let decl = row.declaration(&up.pin.hash)?;
+    one_hash_per_version(view, Some(&row), &decl, None)?;
+    let carries_code = decl.body.carries_code();
+    if carries_code && hold_code && !up.verdict.is_some_and(|v| v.passed && v.hash == up.pin.hash) {
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} carries code and its test has not passed")));
     }
     row.gives.remove(&row.choice.pin.hash);
@@ -794,10 +918,13 @@ pub fn switch_off(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, R
     Ok(write(Some(&found), &mut row, place, true))
 }
 
+/// Switch on. Card T13, PK-2: code switched off before its tick (the tick clears the mark of a pack that is off) owes
+/// its test run again here, while no verdict is recorded for the hash in force or for the upgrade beside it.
 pub fn switch_on(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     row.state = PACK_LIFE.go(row.state, M::SwitchOn, S::Active)?;
-    Ok(write(Some(&found), &mut row, place, true))
+    let batch = write(Some(&found), &mut row, place, true);
+    Ok(if pins_owed_a_test_run(&row).is_empty() { batch } else { batch.owe(WORK_TEST_RUN, pack.as_str().as_bytes()) })
 }
 
 // CHOICE[C61]: a pack's declaration is enough to keep, sync, export and erase its rows, and stays until those rows are gone.
@@ -922,6 +1049,12 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
 
 #[cfg(test)]
 mod given_tests;
+#[cfg(test)]
+mod hold_tests;
+#[cfg(test)]
+mod one_hash_tests;
+#[cfg(test)]
+mod version_hash_row_tests;
 #[cfg(test)]
 mod kept_kinds_tests;
 #[cfg(test)]

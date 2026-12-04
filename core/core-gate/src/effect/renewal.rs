@@ -117,7 +117,7 @@ pub(super) fn place_for(gate: &Gate, view: &dyn View, port: &dyn OutsidePort, le
     // Only a login that renews itself has a value in this memory; a forced renewal does not read it.
     let login = (record.id.0, admitted.version());
     let now = gate.ports.clock.as_ref().map(|clock| clock.now().recording);
-    let ahead = core_setting::value_in_force(view, &gate.tables.keys, &KEY_RENEW_AHEAD_SECONDS, &core_setting::ReadAt::vault()).ok().map(|in_force| in_force.value);
+    let ahead = crate::tables::value_at_vault(view, &gate.tables.keys, &KEY_RENEW_AHEAD_SECONDS);
     let client = client_of(view, record);
     if let Some(mut value) = gate.renewed.held(&login, now, renew_ahead_in_force(ahead.as_ref())).filter(|_| !forced) {
         let placed = place_renewed_for_client(&gate.keystore, record, client.as_ref(), admitted, &value);

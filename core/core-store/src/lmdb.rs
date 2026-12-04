@@ -373,8 +373,8 @@ impl Engine for LmdbEngine {
 
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
         self.seam.alive()?;
-        // As in the journal: a failed write of large bytes stops the store.
-        self.blobs.stage(hash, plain).inspect_err(|_| self.seam.stop())
+        // As in the journal: a failed write of large bytes whose files could not be removed stops the store.
+        self.blobs.stage(hash, plain).inspect_err(|e| if e.word != crate::files::STAGING_NOT_WRITTEN { self.seam.stop() })
     }
 
     fn has_blob(&self, hash: &BlobHash) -> bool {

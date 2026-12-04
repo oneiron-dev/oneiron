@@ -321,11 +321,13 @@ pub const FORMAT_STAMP: &str = "oneiron core trial, core 0.0.1";
 // Values `open` makes and the other entries use
 // ---------------------------------------------------------------------------------------------
 
+opened! {
 /// The one place of the vault's own rows: the first commit's rows, the rooting's, the views of the
 /// fold. No notion makes the first world, and Scope has no place for the whole vault.
 // TRIAL[gate-g6-4]: no notion makes the world of the first place (the second design makes it from the nonce); every row of the first commit sits at Vault's log place, the place G4's views and part B's bodies already use (TRIAL[gate-g4-10]).
-pub(crate) fn vault_place() -> Place {
+pub fn vault_place() -> Place {
     core_vault::log::log_place()
+}
 }
 
 /// 32 bytes no one can foresee, for a storage id, a nonce, a first person's id, a boot number.
@@ -426,8 +428,9 @@ pub(crate) fn local_batch(view: &dyn View, row: &LocalRow) -> Batch {
     Batch::new().expect(key.clone(), is).put(Draft::of(key, crate::kinds::KIND_LOCAL, vault_place(), row))
 }
 
+opened! {
 /// The plan of one of `open`'s own commits: no Grant, no signed act passed to the door.
-pub(crate) fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, end: ReceiptEnd, batch: Batch) -> CommitPlan {
+pub fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, end: ReceiptEnd, batch: Batch) -> CommitPlan {
     CommitPlan {
         header: ActHeader { call, verb, actor, for_whom: actor, place: vault_place(), under: Vec::new(), origin, proved: None },
         end,
@@ -438,6 +441,7 @@ pub(crate) fn plan_of(call: CallId, verb: Name, actor: Holder, origin: Origin, e
         clear: Vec::new(),
         keep_answer: None,
     }
+}
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -496,6 +500,7 @@ impl Gate {
         gate.bodies = bodies;
         // A number of this process (Run's journal tells this boot's tries from an earlier one's).
         gate.boot = Id::of(PURPOSE_BOOT, &[&extra.fresh.draw(b"boot")]);
+        gate.fresh = extra.fresh.clone();
 
         // 4. The first commit, the same in all three starts.
         if empty {
@@ -635,7 +640,8 @@ fn signing_key_here(keystore: &Keystore, folded: &Folded, machine: Id) -> Option
     root.or_else(|| folded.machine.record(&core_machine::MachineId(machine)).and_then(|r| held(r.key)))
 }
 
-/// What Setting asks of every later open (the default rows of keys new in this build) and what
+/// What Setting asks of every later open (the default rows of keys new in this build, and its rows as the fold gives
+/// them under this build's keys: `core_setting::projection_at_open`) and what
 /// Schedule asks (the jobs in force armed, a job armed already left as it is), in one commit when
 /// it writes anything. A copy that joins later holds no vault yet and is left as it is.
 fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
@@ -653,6 +659,10 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
         Err(r) if r.word == core_setting::words::ACCEPTED_LIST_LOST => Batch::new(),
         Err(r) => return Err(r),
     };
+    // Setting's rows as the fold gives them under this build's keys, in the same commit as the defaults of the keys
+    // new in it: a signed value of a key the build learned gets its row; a stored row no signed act backs stays
+    // where its removal would loosen, and is removed with its entry in the list of changes where it would not.
+    batch = batch.and(core_setting::projection_at_open(&view, &gate.folded.setting, keys, gate.folded.rooted));
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
     let in_force = in_force_at_vault(&view, keys, &jobs)?;
     let home = arms_as_home(gate);
@@ -662,6 +672,9 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     // before those rows, a place landed from an image, a vault with delete marks alone), so that a put reads
     // the marks at the keys it hangs on and no longer scans every mark. Over a vault that has them: nothing.
     batch = batch.and(core_memory::erase_marks_by_key(&view, vault_place().world));
+    // The views of the fold that stay on one machine, where one is missing or differs (GRANT-ROW, need LANE-N4):
+    // Grant's rows and Project's states in force, as a copy that joined folded them before it held their places.
+    batch = batch.and(grant_rows_missing(gate)).and(core_project::moves::fold_unfolded(&view, &core_gate_read::fold::project_handed(&gate.folded)));
     if batch.is_empty() {
         return Ok(());
     }
@@ -669,6 +682,16 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let plan = plan_of(call, VERB_OPEN, Holder::machine(gate.machine), Origin::Host, ReceiptEnd::Applied, batch);
     commit::commit_at(gate, plan, times)?;
     Ok(())
+}
+
+/// Grant's rows of a rooted vault that the fold holds and the store does not (or holds otherwise): Grant's
+/// `rewrite_rows` over the part as folded, which puts and never deletes. Empty in a vault with no root, where the
+/// rows are the state.
+pub(crate) fn grant_rows_missing(gate: &Gate) -> Batch {
+    if !gate.folded.rooted {
+        return Batch::new();
+    }
+    core_grant::rows::rewrite_rows(&gate.store.snapshot(), &gate.folded.grant, &vault_place())
 }
 
 /// Does this machine arm the jobs wanted once in the vault? Card T13: only the home in force by
@@ -719,7 +742,7 @@ fn after_restart(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
 }
 
 /// Where and when a move of Run's is made at `open`.
-fn run_here(gate: &Gate, times: Times) -> core_run::Here {
+pub(crate) fn run_here(gate: &Gate, times: Times) -> core_run::Here {
     core_run::Here { machine: MachineId(gate.machine), copy: gate.copy, now: times.recording }
 }
 

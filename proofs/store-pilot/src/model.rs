@@ -49,6 +49,9 @@ pub struct Model {
     pub blob_rows: BTreeMap<RowKey, BTreeSet<BlobHash>>,
     /// Large bytes whose file is beside the rows.
     pub blob_files: BTreeSet<BlobHash>,
+    /// Large bytes staged by `stage_blob` and not bound since by a commit (need G3): no commit
+    /// removes their file, also when they were staged while a row used them. An open forgets them.
+    pub staged: BTreeSet<BlobHash>,
     pub broken: Option<Break>,
     /// How many puts changed the kind of a row (rule (a) of the mend): a count for the report.
     pub kind_changes: u64,
@@ -105,9 +108,15 @@ impl Model {
         if !refused.is_empty() {
             return Err(refused);
         }
-        // The file of large bytes that lost its last use goes after the commit.
-        let uses = next.blob_uses.clone();
-        next.blob_files.retain(|h| !dropped.contains(h) || uses.contains_key(h));
+        // A commit that binds staged bytes gives back their staging; then the file of large bytes
+        // that lost its last use goes after the commit, unless a staging still holds it.
+        for op in &change.ops {
+            if let Op::UseBlob { hash } | Op::UseBlobFor { hash, .. } = op {
+                next.staged.remove(hash);
+            }
+        }
+        let (uses, staged) = (next.blob_uses.clone(), next.staged.clone());
+        next.blob_files.retain(|h| !dropped.contains(h) || uses.contains_key(h) || staged.contains(h));
         Ok(next)
     }
 
@@ -238,9 +247,10 @@ impl Model {
         }
     }
 
-    /// The scrub (fourth pass): the moment is unchanged; every blob file no use holds is gone.
+    /// The scrub (fourth pass): the moment is unchanged; every blob file no use holds is gone,
+    /// staged ones too ("stage them again after a scrub"); the stagings stand.
     pub fn scrubbed(&self) -> Model {
-        self.at_open()
+        Model { staged: self.staged.clone(), ..self.at_open() }
     }
 
     /// A new table of kinds (ST-7). It changes which rows the shown view holds, moves no reader
@@ -273,11 +283,12 @@ impl Model {
         Ok((items, self.seq))
     }
 
-    /// At open, the files of large bytes that no row uses are swept away.
+    /// At open, the files of large bytes that no row uses are swept away, and no staging stands.
     pub fn at_open(&self) -> Model {
         let mut next = self.clone();
         let uses = next.blob_uses.clone();
         next.blob_files.retain(|h| uses.contains_key(h));
+        next.staged.clear();
         next
     }
 
