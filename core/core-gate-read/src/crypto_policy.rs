@@ -29,8 +29,8 @@ use std::collections::BTreeSet;
 pub fn policy_read(view: &dyn View, keys: &KeyTable, joined: bool) -> PolicyRead {
     let restored_copy = !joined;
     match core_setting::value_in_force(view, keys, &KEY_CRYPTO_POLICY, &ReadAt::vault()) {
-        Ok(in_force) => PolicyRead { value: in_force.value, standing: standing(in_force.standing), restored_copy },
-        Err(_) => PolicyRead { value: Value::Absent, standing: PolicyStanding::Unreadable, restored_copy },
+        Ok(in_force) => PolicyRead { value: in_force.value, standing: standing(in_force.standing), restored_copy, heads: Vec::new() },
+        Err(_) => PolicyRead { value: Value::Absent, standing: PolicyStanding::Unreadable, restored_copy, heads: Vec::new() },
     }
 }
 
@@ -50,8 +50,16 @@ impl crate::types::ReadState {
     /// [`policy_read`] on this read state: its snapshot, its table of keys, and whether its copy has joined. On a copy
     /// that joined on the Owner's word that no other machine is left, the policy its backup held reads Unreadable FOR
     /// SEALING ([`stated_again_after_the_join`]) until the Owner states it again on this copy; what it covers still opens.
+    ///
+    /// Under a Conflict it hands the value of every head of the slot as well ([`PolicyRead::heads`], Setting's counted
+    /// values of the heads through refused acts): a point opens only where every head covers it.
     pub fn crypto_policy(&self) -> PolicyRead {
         let mut read = policy_read(&self.snapshot, &self.tables.keys, self.copy.joined);
+        if read.standing == PolicyStanding::Conflict {
+            let slot = core_setting::SlotId { key: KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
+            let heads = self.folded.setting.heads(&slot);
+            read.heads = self.folded.setting.values_replaced(&slot, &self.tables.keys, &heads, &BTreeSet::new()).unwrap_or_else(|| vec![Value::Absent]);
+        }
         let join = core_replica::copies::joined_on_owners_word(&self.snapshot);
         if join.is_some_and(|join| !stated_again_after_the_join(&self.folded.setting, &self.tables.keys, &self.folded.values.ancestry, &join, &read.value)) {
             read.standing = PolicyStanding::Unreadable;

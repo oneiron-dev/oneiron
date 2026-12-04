@@ -818,12 +818,16 @@ pub struct PolicyRead {
     pub value: Value,
     pub standing: PolicyStanding,
     pub restored_copy: bool,
+    /// Under a Conflict, the value of every head of the policy's slot (the Gate's `ReadState::crypto_policy` hands
+    /// them; empty otherwise): a point opens only where the value in force AND every head cover it, so a point one
+    /// head closed does not open again while the fork stands (the switch review's conflict MED).
+    pub heads: Vec<Value>,
 }
 
 impl PolicyRead {
     /// The read of a vault whose policy no act ever changed: the declared default, on an empty slot.
     pub fn never_changed() -> PolicyRead {
-        PolicyRead { value: Policy::default_of_the_build().to_value(), standing: PolicyStanding::Empty, restored_copy: false }
+        PolicyRead { value: Policy::default_of_the_build().to_value(), standing: PolicyStanding::Empty, restored_copy: false, heads: Vec::new() }
     }
 
     /// True when the policy in force reads a capsule of `class` at `point`: its list at its object epoch stands
@@ -851,13 +855,18 @@ impl PolicyRead {
         self.covers(crate::inventory::wire_class(registration.class), &point, false)
     }
 
-    /// The one coverage check: the point under "read", or under "read" and "leaving" together.
+    /// The one coverage check: the point under "read", or under "read" and "leaving" together, of the value in force
+    /// and of every head handed beside it ([`PolicyRead::heads`]).
     fn covers(&self, class: CapsuleClass, point: &crate::envelope::CapsulePoint, with_leaving: bool) -> bool {
-        Policy::read(&self.value, &rule::catalogue_facts()).is_ok_and(|policy| {
-            let of_class = policy.class(class);
-            let leaving = of_class.leaving.iter().filter(|_| with_leaving);
-            policy.payload_cipher.read.contains(&point.cipher) && covered(&point.list, point.epoch, point.epoch, of_class.read.iter().chain(leaving))
-        })
+        let catalogue = rule::catalogue_facts();
+        let one = |value: &Value| {
+            Policy::read(value, &catalogue).is_ok_and(|policy| {
+                let of_class = policy.class(class);
+                let leaving = of_class.leaving.iter().filter(|_| with_leaving);
+                policy.payload_cipher.read.contains(&point.cipher) && covered(&point.list, point.epoch, point.epoch, of_class.read.iter().chain(leaving))
+            })
+        };
+        one(&self.value) && self.heads.iter().all(one)
     }
 
     /// What a capsule of `class` is sealed under, or why the seal waits. A public key is sealed to only when the

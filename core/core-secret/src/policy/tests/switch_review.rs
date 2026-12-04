@@ -64,3 +64,30 @@ fn a_write_of_the_policy_by_a_signer_with_no_power_over_it_reads_as_not_there() 
     let read = part.read(&slot(), &keys, &SlotRead::Value(Policy::default_of_the_build().to_value())).expect("a key of the table");
     assert_eq!(read, (SlotRead::Value(revision_2.to_value()), SlotStanding::Settled), "the powerless write is not there: no Pending");
 }
+
+/// The conflict MED: under a Conflict only the points EVERY head covers open. The review's sequence: revision 2 puts
+/// A@1 (between your machines) under "leaving"; revision 3 closes anyway; a second act on revision 2 makes 3 and 3'
+/// the heads; Setting reads revision 2 in force, and A@1 opened again until the Owner ended the fork. The Gate now
+/// hands the value of every head beside it (`ReadState::crypto_policy`: Setting's counted values of the heads, as
+/// here), and a point a head closed does not open.
+#[test]
+fn under_a_conflict_a_point_opens_only_where_every_head_covers_it() {
+    let to = Keystore::in_memory().receiving_key().unwrap();
+    let default = Policy::default_of_the_build();
+    let again = || class(two(), A, &[(A, 2, 2)], &[(A, 1, 1)]);
+    let window = Policy { classes: [next(&default).classes[0].clone(), again(), again()], ..next(&default) };
+    let after = |from: u64| class(two(), A, &[(A, from, 3)], &[]);
+    let closed = Policy { classes: [after(1), after(2), after(2)], closes: Some(Close::Anyway), ..next(&window) };
+    let beside = next(&window);
+    let acts = [act("window", &window.to_value(), &[], true), act("closed", &closed.to_value(), &["window"], true), act("beside", &beside.to_value(), &["window"], true)];
+    let forked = machine(&acts.iter().collect::<Vec<_>>());
+    let common = policy_read(&forked);
+    assert_eq!((&common.value, common.standing), (&window.to_value(), PolicyStanding::Conflict), "the last common value, in conflict");
+    let at_1 = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
+    let opens = |read: &PolicyRead| at_1.every_capsule_point(&|point| read.reads(CapsuleClass::BetweenYourMachines, point));
+    assert_eq!(opens(&common), Some(true), "by the common value alone, A@1 opens again");
+    let heads = forked.values_replaced(&slot(), &keys(), &forked.heads(&slot()), &BTreeSet::new()).expect("a key of the table");
+    assert_eq!(heads.len(), 2, "the value of each head");
+    let with_heads = PolicyRead { heads, ..common };
+    assert_eq!(opens(&with_heads), Some(false), "revision 3 closed it: it does not open while the fork stands");
+}
