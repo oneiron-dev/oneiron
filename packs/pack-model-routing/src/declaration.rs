@@ -3,6 +3,7 @@
 use crate::forms::names as form;
 use crate::{PACK, UNIT_MICRO_USD, effects, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::Name;
+use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::schedule::{DAY_MS, JobDecl, Trigger, When};
@@ -96,7 +97,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // takes no write that names no effect); a request is sent by an attempt, the leaf that hands it to a filler,
     // and the attempt verbs alone declare `model.request_sent`. The same holds for `model.choose` above.
     for (name, _) in verbs::CALLS {
-        let mut call = write(name.clone(), form::CALL_ASKED, form::CALL_ANSWERED, Undo::OneWay, &[effects::WALK_BOUND]);
+        // A model answers each kind of call and each attempt (need N4): the receipt of a served one names it.
+        let mut call = write(name.clone(), form::CALL_ASKED, form::CALL_ANSWERED, Undo::OneWay, &[effects::WALK_BOUND, EFFECT_A_MODEL_ANSWERS]);
         call.answer_not_kept = verbs::UNKEPT_CALLS.contains(&name);
         all.push(call);
     }
@@ -104,7 +106,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // of each whose answer the Gate does not keep, until "not kept" can be said for a call. A kept attempt lets a
     // walk that waited on a held attempt run again and find the earlier attempts' answers.
     for name in verbs::ATTEMPTS {
-        let mut verb = write(name.clone(), form::ATTEMPT_ASKED, form::ATTEMPT_ANSWERED, Undo::OneWay, &[effects::REQUEST_SENT, effects::ROWS]).calling(port::SLOT, port::SERVE);
+        let mut verb = write(name.clone(), form::ATTEMPT_ASKED, form::ATTEMPT_ANSWERED, Undo::OneWay, &[effects::REQUEST_SENT, effects::ROWS, EFFECT_A_MODEL_ANSWERS]).calling(port::SLOT, port::SERVE);
         verb.answer_not_kept = name == verbs::ATTEMPT_FREE_UNKEPT || name == verbs::ATTEMPT_PAID_UNKEPT;
         if name == verbs::ATTEMPT_PAID || name == verbs::ATTEMPT_PAID_UNKEPT {
             verb.losses = vec![Loss::MoneyLeaving];
