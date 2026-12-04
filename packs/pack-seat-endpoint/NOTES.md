@@ -22,7 +22,11 @@ any request (with no `persona` pack: `gate.no_such_verb`). The pack asks two mor
 the core's `read`, the second because the compile runs INSIDE the try and is shown a row only where every holder on
 the way may read; with the verb held by name alone the kit came back empty and the try went out without it (seen in
 the first run of the test). So the pack that runs a try (`agent-dispatch`) must hold both as well. An empty kit adds
-no part: the seat cannot tell an agent with no rows from rows it is not shown. Tests:
+no part, and is never silent: a try whose hole the kit filled with no row ends in `seatendpoint.answered_without_person`
+(the third run). An endpoint at a provider with a host (model-routing reads every provider with a host as third party)
+is served no row until the may-leave rule (the plan's N7): the request holds the instructions and the wakes only.
+`a_hosted_endpoint_is_handed_none_of_the_owners_words_and_the_try_says_it_ran_without_its_person`; the home test runs
+on an endpoint on this machine (a provider with no host). Tests:
 `a_definition_with_a_persona_hole_is_sent_its_agents_kit_as_a_second_system_part_of_the_one_request`,
 `a_persona_hole_that_cannot_be_filled_ends_the_try_and_no_request_leaves`,
 `the_kit_this_seat_asks_and_reads_is_personas_kit_byte_for_byte`,

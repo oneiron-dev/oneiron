@@ -11,6 +11,20 @@ The pack puts a subject into words for one reader: an agent's standing block, ho
 person's card. Every write goes through one move of Memory's; every read decodes the claims the act's view gives, at
 the place of the act.
 
+## The third run: the mends of the reading of R3 (one HIGH, four MED, one HALF)
+
+| # | Sentence | State | Test |
+| --- | --- | --- | --- |
+| H | FAIL CLOSED until the may-leave rule (the plan's N7): a kit for `LeavesTo::Hosted` serves NO row; every chosen row is in `cut` with `persona.may_leave_not_built` and the text is empty; `Home` and `OwnMachines` get the whole kit | PASSED | the Hosted block of `a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_with_nothing_changed`; in pack-seat-endpoint `a_hosted_endpoint_is_handed_none_of_the_owners_words_and_the_try_says_it_ran_without_its_person` |
+| M1 | an empty kit is never dropped silently: the seat's try ends in `seatendpoint.answered_without_person` | PASSED | the same seat test |
+| M2 | a ruling is an Owner's: any other writer is refused `persona.ruling_is_the_owners` (the quote door proves where words sit, not who said them; no mark says whose a turn is) | PASSED | `a_ruling_is_added_by_the_person_it_was_said_to_or_by_an_owner` (the person itself is refused) |
+| M3 | a standing fact is set by the person it is about or by an Owner: an Admin's `persona.standing.set` about another is refused `persona.not_the_subject`, so no Admin's words reach a kit as facts | PASSED | the same ruling test |
+| M4 | a person's exchanges, cases, rulings and kit are read by the person, an Owner, and the readers he names in the risky Setting `persona.books.readers`; every other member of the world is refused `persona.not_the_subject` | PASSED | `a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_does_not_give` (a member of the whole home world is refused the three lists and the kit, then reads them once named; the room's member is named so the view is still what it proves), `a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling`, `under_person_a_person_states_and_accepts_a_case_into_their_own_casebook_alone` |
+| HALF | `persona.exchange.add_all` finds the exchanges its own call added by their origin in a map, not by a scan | PASSED | `the_exchanges_of_a_session_are_added_in_one_act_all_or_none`; measured: 2,000 exchanges in one act 0.99 s with the scan, 0.66 s with the map; 10,000: 6.0 to 9.1 s with the scan, 5.0 s with the map (on the builders' machine at a load of 31 to 43; the rest of the time is the records' own writes) |
+
+The proposer of a waiting case who is not the person, an Owner or a named reader no longer lists it (M4 wins over A1's
+"three readers"). Lines this run, in the two packs: code 82 added and 23 taken out (net 59), tests 102 added and 29 taken out (net 73).
+
 ## The kit, and the mends of the second reading (the continuity plan, run R3: need N3)
 
 `persona.kit.compile { person, situation, room_tokens, reader, leaves_to }` answers `{ text, kit, parts, cut }`: the
@@ -19,9 +33,9 @@ text the next model is handed so that a person stays the same person on other we
 | # | Sentence of the run | State | Test or need |
 | --- | --- | --- | --- |
 | A1 | a person's casebook is theirs: under `person` a person who is no Owner states and accepts a case about themself alone; a strike is an Owner's, the proposer's while the case waits, or the person's own; a waiting case is listed for those three only | PASSED | `under_person_a_person_states_and_accepts_a_case_into_their_own_casebook_alone` |
-| A2 | a ruling is added by the person it was said to, or by an Owner, and names the turn that holds its words whoever adds it | PASSED | `a_ruling_is_added_by_the_person_it_was_said_to_or_by_an_owner`, `a_reworded_quote_is_refused_and_writes_nothing` (the Owner's reworded ruling too) |
+| A2 | a ruling is added by the person it was said to, or by an Owner, and names the turn that holds its words whoever adds it (since the third run: by an Owner alone, M2) | PASSED | `a_ruling_is_added_by_the_person_it_was_said_to_or_by_an_owner`, `a_reworded_quote_is_refused_and_writes_nothing` (the Owner's reworded ruling too) |
 | A3 | an exchange is its person's own; a signal is an Owner's word and names the owner's next message; a second add that differs is refused, not dropped | PASSED | `an_exchange_is_its_persons_own_its_signal_is_an_owners_and_a_second_add_that_differs_is_refused` |
-| A4 | a second reader of the HOME world who must not see does not: the view, not the lists' own narrowing, stops the words | PASSED | `a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_does_not_give` (a member of one room reads the room's one case that names no turn, and no row written from the whole world's document; the member's KIT serves that one row and no word of the document, where the Owner's holds the owner's words; a reader with the reads by name is shown no row; a member of the whole world is shown all) |
+| A4 | a second reader of the HOME world who must not see does not: the view, not the lists' own narrowing, stops the words | PASSED | `a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_does_not_give` (a member of one room reads the room's one case that names no turn, and no row written from the whole world's document; the member's KIT serves that one row and no word of the document, where the Owner's holds the owner's words; a reader with the reads by name is shown no row; a member of the whole world was shown all: refused since the third run, M4) |
 | A5 | each named document is read once per call, never per reference | PASSED | `a_document_is_read_once_for_any_number_of_references_and_each_reads_the_bytes_it_names` (a property); measured below |
 | A5 | a session's exchanges are added in one act, all or none | PASSED | `the_exchanges_of_a_session_are_added_in_one_act_all_or_none` |
 | B1 | the kit, in the study's order: persona facts, rulings that stand, the casebook nearest the situation, exchanges nearest it, the approved first | PASSED | `a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_with_nothing_changed` |
