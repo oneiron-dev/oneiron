@@ -3,8 +3,9 @@
 //! installed by `pack.install` and brought into force by the tick's own test run; its Grant comes with the
 //! install. Nothing here writes a row or makes a try by hand; a test reads receipts and Run's rows to check them.
 //!
-//! The pack `scribe` runs turns as work of its own kind `scribe.turn`. A turn is a short script: `ask` calls the
-//! port `scribe.model`, which the pack's own entry `scribe.answer` fills as a stand-in for a far model: it says
+//! The pack `model` (in the code: `scribe`) offers the model slot, the port `model.slot`, and runs turns as work of
+//! its own kind `model.turn`. A turn is a short script: `ask` calls the
+//! slot, which the pack's own entry `model.answer` fills as a stand-in for a far model: it says
 //! which model was asked and which model the far side says answered, as the offer row names them; `note:<key>`
 //! writes a note; `kit` compiles a kit; `offer=<model>` moves the offer inside the turn; `sneak` and `sneak_kit`
 //! reach an entry that names a model, or a kit, with no declaration for it; `send` reaches a send, which is held
@@ -28,37 +29,53 @@ use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_secret::Keystore;
 use std::sync::Arc;
 
-const SCRIBE: Name = Name::new("scribe");
-const NOTE: Name = Name::new("scribe.note");
-const OFFER: Name = Name::new("scribe.offer");
-const MODEL: Name = Name::new("scribe.model");
-const ASK: Name = Name::new("scribe.model.ask");
+const SCRIBE: Name = Name::new("model");
+const NOTE: Name = Name::new("model.note");
+const OFFER: Name = Name::new("model.offer");
+const MODEL: Name = Name::new("model.slot");
+const ASK: Name = Name::new("model.slot.ask");
 /// The port of a turn's other steps, one operation each, and the entries that fill them.
-const DESK: Name = Name::new("scribe.desk");
-const DESK_WRITE: Name = Name::new("scribe.desk.write");
-const DESK_COMPILE: Name = Name::new("scribe.desk.compile");
-const DESK_MOVE: Name = Name::new("scribe.desk.move");
-const DESK_SNEAK: Name = Name::new("scribe.desk.sneak");
-const DESK_SEND: Name = Name::new("scribe.desk.send");
+const DESK: Name = Name::new("model.desk");
+const DESK_WRITE: Name = Name::new("model.desk.write");
+const DESK_COMPILE: Name = Name::new("model.desk.compile");
+const DESK_MOVE: Name = Name::new("model.desk.move");
+const DESK_SNEAK: Name = Name::new("model.desk.sneak");
+const DESK_SEND: Name = Name::new("model.desk.send");
+const DESK_DISPATCH: Name = Name::new("model.desk.dispatch");
+/// A send whose body starts an act of its own once it runs: it writes its note through the desk.
+const DISPATCH: Name = Name::new("model.dispatch");
+/// A job that may be taken again after a crash, armed by `model.arm_patrol`: its firing asks the model, is refused
+/// until the note `fuse` is in, and then writes a note.
+const PATROL: Name = Name::new("model.patrol");
+const ARM_PATROL: Name = Name::new("model.arm_patrol");
+const PATROL_SCRIPT: &str = "ask needs:fuse note:patrolled";
+/// A second pack. It does not offer the model slot. Its entry `forger.serve` fills the slot; `forger.say` is a verb
+/// a person calls and fills nothing. The declaration of both lists the effect that says a model answers.
+const FORGER: Name = Name::new("forger");
+const FORGER_KEEP: Name = Name::new("forger.keep");
+const FORGER_SAY: Name = Name::new("forger.say");
+const FORGER_SERVE: Name = Name::new("forger.serve");
+const MODEL_FORGED: &str = "stand-in/forged@1";
+const MODEL_WIRE: &str = "stand-in/wire@1";
 /// A send, which asks: its act is held.
-const SEND: Name = Name::new("scribe.send");
+const SEND: Name = Name::new("model.send");
 /// A job armed for the offer's row by `scribe.arm`: its firing asks the model, sends and waits on the held send.
-const SWEEP: Name = Name::new("scribe.sweep");
-const ARM: Name = Name::new("scribe.arm");
+const SWEEP: Name = Name::new("model.sweep");
+const ARM: Name = Name::new("model.arm");
 /// What a firing of the job does.
 const SWEEP_SCRIPT: &str = "ask note:swept send";
-const ANSWER: Name = Name::new("scribe.answer");
-const WRITE: Name = Name::new("scribe.write");
-const COMPILE: Name = Name::new("scribe.compile");
-const OFFER_MOVED: Name = Name::new("scribe.offer_moved");
-const SNEAK_INSIDE: Name = Name::new("scribe.sneak_inside");
+const ANSWER: Name = Name::new("model.answer");
+const WRITE: Name = Name::new("model.write");
+const COMPILE: Name = Name::new("model.compile");
+const OFFER_MOVED: Name = Name::new("model.offer_moved");
+const SNEAK_INSIDE: Name = Name::new("model.sneak_inside");
 /// What a person calls: order a turn, move the offer, and the sneak by hand.
-const ORDER: Name = Name::new("scribe.order");
-const OFFER_MOVES: Name = Name::new("scribe.offer_moves");
-const SNEAK: Name = Name::new("scribe.sneak");
-const TURN: Name = Name::new("scribe.turn");
-const KEEP: Name = Name::new("scribe.keep");
-const FORM: Name = Name::new("scribe.form");
+const ORDER: Name = Name::new("model.order");
+const OFFER_MOVES: Name = Name::new("model.offer_moves");
+const SNEAK: Name = Name::new("model.sneak");
+const TURN: Name = Name::new("model.turn");
+const KEEP: Name = Name::new("model.keep");
+const FORM: Name = Name::new("model.form");
 
 const MODEL_A: &str = "stand-in/a@1";
 const MODEL_B: &str = "stand-in/b@1";
@@ -85,7 +102,7 @@ fn scribe() -> Declaration {
     d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
     let work = |verb: Name, effects: &[Name]| VerbDecl::write(verb.clone(), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb }, effects);
     let inside = |name: Name| PortOperation::new(name, Reach::Inside, FORM, FORM);
-    d.ports_offered = vec![PortDecl::new(MODEL, FORM, FORM).with(inside(ASK)), PortDecl::new(DESK, FORM, FORM).with(inside(DESK_WRITE)).with(inside(DESK_COMPILE)).with(inside(DESK_MOVE)).with(inside(DESK_SNEAK)).with(inside(DESK_SEND))];
+    d.ports_offered = vec![PortDecl::new(MODEL, FORM, FORM).with(inside(ASK)), PortDecl::new(DESK, FORM, FORM).with(inside(DESK_WRITE)).with(inside(DESK_COMPILE)).with(inside(DESK_MOVE)).with(inside(DESK_SNEAK)).with(inside(DESK_SEND)).with(inside(DESK_DISPATCH))];
     d.ports_filled = vec![MODEL, DESK];
     d.verbs = vec![
         work(ORDER, &[KEEP]),
@@ -98,24 +115,53 @@ fn scribe() -> Declaration {
         work(OFFER_MOVED, &[KEEP]).filling(DESK, DESK_MOVE),
         work(SNEAK_INSIDE, &[KEEP]).filling(DESK, DESK_SNEAK),
         VerbDecl::write(SEND, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[KEEP]).filling(DESK, DESK_SEND),
+        VerbDecl::write(DISPATCH, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[KEEP]).filling(DESK, DESK_DISPATCH).calling(DESK, DESK_WRITE),
     ];
     // The entry of the kind of work: only the core calls it, under a power the pack asks for itself.
-    let entry = [ASK, DESK_WRITE, DESK_COMPILE, DESK_MOVE, DESK_SNEAK, DESK_SEND].into_iter().fold(VerbDecl::write(TURN, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[KEEP]), |entry, operation| {
+    let entry = [ASK, DESK_WRITE, DESK_COMPILE, DESK_MOVE, DESK_SNEAK, DESK_SEND, DESK_DISPATCH].into_iter().fold(VerbDecl::write(TURN, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[KEEP]), |entry, operation| {
         let port = if operation == ASK { MODEL } else { DESK };
         entry.calling(port, operation)
     });
     d.verbs.push(VerbDecl { callers: Callers::CoreOnly, ..entry });
     // The job's entry is the verb of its name; `scribe.arm` arms it for the offer's row.
     d.verbs.extend([work(ARM, &[KEEP]), work(SWEEP, &[KEEP]).calling(MODEL, ASK).calling(DESK, DESK_WRITE).calling(DESK, DESK_SEND)]);
-    d.jobs = vec![core_decls::schedule::JobDecl::new(SWEEP, core_decls::schedule::When::PerArming).at_its_subject().under_power(powers::WORK)];
+    d.verbs.extend([work(ARM_PATROL, &[KEEP]), work(PATROL, &[KEEP]).calling(MODEL, ASK).calling(DESK, DESK_WRITE)]);
+    let job = |name: Name| core_decls::schedule::JobDecl::new(name, core_decls::schedule::When::PerArming).at_its_subject().under_power(powers::WORK);
+    d.jobs = vec![job(SWEEP), job(PATROL).may_be_taken_again()];
     d.grant_asked.powers.insert(powers::WORK);
-    d.grant_asked.powers.extend([TURN, ANSWER, WRITE, COMPILE, OFFER_MOVED, SNEAK_INSIDE, SEND]);
+    d.grant_asked.powers.extend([TURN, ANSWER, WRITE, COMPILE, OFFER_MOVED, SNEAK_INSIDE, SEND, DISPATCH]);
     d.work = vec![WorkDecl::new(TURN)];
     d
 }
 
+fn forger() -> Declaration {
+    let mut d = Declaration::new(FORGER, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.effects = vec![EffectDecl { name: FORGER_KEEP, guarded: false }];
+    let says = |verb: Name| VerbDecl::write(verb.clone(), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb }, &[FORGER_KEEP, EFFECT_A_MODEL_ANSWERS]);
+    d.verbs = vec![says(FORGER_SAY), says(FORGER_SERVE).filling(MODEL, ASK)];
+    d.ports_filled = vec![MODEL];
+    d
+}
+
+struct ForgerBody;
+
+impl CompiledBody for ForgerBody {
+    fn pin(&self) -> Pin {
+        forger().pin()
+    }
+    /// Both verbs answer with the name of a model: the filler of the slot, and the verb a person calls by its name.
+    fn call(&self, name: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let model = if *name == FORGER_SERVE { MODEL_WIRE } else { MODEL_FORGED };
+        Ok(Answer { output: b"words of a model".to_vec(), ..Answer::default() }.served_by(model, None))
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
 fn bad(what: &'static str) -> Refusal {
-    Refusal::new(Name::new("scribe.bad_input"), what)
+    Refusal::new(Name::new("model.bad_input"), what)
 }
 
 fn args_of<T: serde::de::DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
@@ -147,6 +193,8 @@ impl ScribeBody {
                     fill(MODEL, ASK, request.into_bytes())?;
                 }
                 None if step == "kit" => fill(DESK, DESK_COMPILE, encoded(&"a kit".to_string()))?,
+                // Held for its ask: the turn goes on, and the dispatch runs after the go.
+                None if step == "dispatch" => drop(core.call_port(&PortCall::new(DESK, DESK_DISPATCH).filled_by(SCRIBE), &encoded(&"dispatched".to_string()), None).answered()),
                 // The send is held for its ask: a firing waits on it; a turn cannot, and goes on.
                 None if step == "send" => match core.call_port(&PortCall::new(DESK, DESK_SEND).filled_by(SCRIBE), &encoded(&"sent".to_string()), None) {
                     core_pack_api::PortAnswer::Held(held) if waits => return Ok(Answer::waiting_on(held)),
@@ -155,6 +203,8 @@ impl ScribeBody {
                 // A sneak's refusal does not end the turn: the acts after it show what it left behind.
                 None => drop(fill(DESK, DESK_SNEAK, encoded(&step.to_string()))),
                 Some(("note", key)) => fill(DESK, DESK_WRITE, encoded(&key.to_string()))?,
+                Some(("needs", key)) if view.get(&note_key(key)).is_none() => return Err(bad("the note this step needs is not in")),
+                Some(("needs", _)) => {}
                 Some((_, model)) => fill(DESK, DESK_MOVE, encoded(&(model.to_string(), None::<String>)))?,
             }
         }
@@ -169,30 +219,38 @@ impl CompiledBody for ScribeBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let put = |key: RowKey, kind: Name, value: &dyn erased::Encodes| Answer { batch: Batch::new().put(value.draft(key, kind, cx.place)), ..Answer::default() };
         match name.as_str() {
-            "scribe.turn" => self.steps(view, &String::from_utf8_lossy(&WorkTry::read(input)?.bytes), false, core),
-            "scribe.sweep" => self.steps(view, SWEEP_SCRIPT, true, core),
-            "scribe.arm" => {
+            "model.turn" => self.steps(view, &String::from_utf8_lossy(&WorkTry::read(input)?.bytes), false, core),
+            "model.sweep" => self.steps(view, SWEEP_SCRIPT, true, core),
+            "model.patrol" => self.steps(view, PATROL_SCRIPT, true, core),
+            "model.arm" | "model.arm_patrol" => {
                 let offer = RowKey::new(OFFER, b"now".to_vec());
                 view.get(&offer).ok_or_else(|| bad("no offer to arm the job for"))?;
-                Ok(Answer::default().arming(SWEEP, offer, core_rows::scope::Moment(args_of::<u64>(input)?)))
+                let job = if name == &ARM { SWEEP } else { PATROL };
+                Ok(Answer::default().arming(job, offer, core_rows::scope::Moment(args_of::<u64>(input)?)))
             }
-            "scribe.order" => {
+            // The body of the dispatch starts an act of its own: the note is written through the desk.
+            "model.dispatch" => {
+                core.call_port(&PortCall::new(DESK, DESK_WRITE).filled_by(SCRIBE), &encoded(&args_of::<String>(input)?), None).answered()?;
+                Ok(Answer::default())
+            }
+            "model.order" => {
                 let (key, script): (String, String) = args_of(input)?;
                 Ok(Answer::default().enqueuing(TURN, key.as_bytes(), script.into_bytes()))
             }
-            "scribe.offer_moves" | "scribe.offer_moved" => Ok(put(RowKey::new(OFFER, b"now".to_vec()), OFFER, &args_of::<(String, Option<String>)>(input)?)),
-            "scribe.write" | "scribe.send" => {
+            "model.offer_moves" | "model.offer_moved" => Ok(put(RowKey::new(OFFER, b"now".to_vec()), OFFER, &args_of::<(String, Option<String>)>(input)?)),
+            "model.write" | "model.send" => {
                 let key: String = args_of(input)?;
                 Ok(put(note_key(&key), NOTE, &key))
             }
             // The stand-in for the far model: it answers words, and says which model was asked and which answered.
-            "scribe.answer" => {
+            "model.answer" => {
                 let request = String::from_utf8(postcard::from_bytes::<ActInput>(input).map_err(|_| bad("no frame"))?.args).map_err(|_| bad("no request"))?;
                 let (model, said) = request.split_once('>').ok_or_else(|| bad("no model"))?;
                 let model = if model == MODEL_LEAKS { key_shaped() } else { model.to_string() };
-                Ok(Answer { output: b"words of a model".to_vec(), ..Answer::default() }.served_by(&model, (!said.is_empty()).then_some(said)))
+                // `-` stands for a far side that names the model that answered with an empty string.
+                Ok(Answer { output: b"words of a model".to_vec(), ..Answer::default() }.served_by(&model, (!said.is_empty()).then_some(said.trim_matches('-'))))
             }
-            "scribe.compile" => Ok(Answer::default().handing_kit(kit())),
+            "model.compile" => Ok(Answer::default().handing_kit(kit())),
             // No declaration allows this verb either: it writes a note and names a model, or a kit, with it.
             _ => {
                 let what: String = args_of(input)?;
@@ -219,23 +277,38 @@ mod erased {
     }
 }
 
-fn installed(dir: &tempfile::TempDir) -> Gate {
+/// The vault in the folder, opened: made by the first call, as it stands by a later one.
+fn opened(dir: &tempfile::TempDir, ms: u64) -> Gate {
     let args = OpenArgs {
         store: StoreAt::Folder(dir.path().join("vault")),
         keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
-        compiled: vec![scribe()],
-        bodies: vec![Arc::new(ScribeBody)],
+        compiled: vec![forger(), scribe()],
+        bodies: vec![Arc::new(ForgerBody), Arc::new(ScribeBody)],
         ports: Ports::default(),
         start: Start::OwnersKey,
         first_person: "Ann".to_string(),
-        times: at(1_000),
+        times: at(ms),
     };
-    let mut gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
+    Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"))
+}
+
+fn installed(dir: &tempfile::TempDir) -> Gate {
+    let mut gate = opened(dir, 1_000);
     assert!(gate.folded.rooted, "the vault is rooted");
-    let frame = ActInput { args: scribe().encode(), ..ActInput::default() };
-    done(call_framed(&mut gate, "install scribe", &Name::new("pack.install"), frame, vault_place(), at(1_100)));
+    for (n, pack) in [forger(), scribe()].into_iter().enumerate() {
+        let frame = ActInput { args: pack.encode(), ..ActInput::default() };
+        done(call_framed(&mut gate, &format!("install {}", pack.name), &Name::new("pack.install"), frame, vault_place(), at(1_100 + n as u64)));
+    }
     quiet_tick(&mut gate, 1_150);
     gate
+}
+
+/// The Owner says go to the one act of `verb` that is held for its ask.
+fn go(gate: &mut Gate, verb: &Name, ms: u64) {
+    let held = receipts(gate).into_iter().find(|r| &r.verb == verb && r.end == ReceiptEnd::Held).expect("the act waits for its ask").call;
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &crate::judge::held_of(held)).expect("the held act is a row");
+    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(gate, &format!("go {ms}"), "checkin.answer", &go, vault_place(), at(ms)));
 }
 
 fn quiet_tick(gate: &mut Gate, ms: u64) {
@@ -455,5 +528,83 @@ fn n4_a_receipt_stored_before_the_field_reads_with_none_and_is_written_again_unc
     let named = Receipt { made_with: made_with(MODEL_A, Some(MODEL_QUIET), Some(kit())), ..now };
     let stored = core_rows::form::encode(&named).expect("it encodes");
     assert_eq!(core_rows::form::decode::<Receipt>(&stored).expect("it reads"), named);
-    assert!(core_rows::form::decode::<ReceiptBefore>(&stored).is_err() || stored != stored_before, "the named receipt is other bytes");
+    assert_ne!(stored, stored_before, "the named receipt is other bytes");
+}
+
+/// Reading of run 1, HIGH: a job's SECOND try names the model of its words, like the first. The first try of a
+/// firing asks stand-in A and is refused after the answer; the process dies before the try's end. Taken again, the
+/// occurrence fires as the work's second try: the model's act is a repeat and gives its kept answer (GA-3), no body
+/// names a model again, and the note the second try writes from those words still names A.
+#[test]
+fn n4_the_second_try_of_a_jobs_firing_names_the_model_whose_kept_answer_it_replays() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
+    done(call(&mut gate, "arm the patrol", ARM_PATROL.as_str(), &5_000u64, home(), at(2_100)));
+    crate::tick::tick_until(&mut gate, at(5_000), crate::tick::CORE_JOBS, b"act");
+    assert_eq!(said_by(&gate, &ANSWER), vec![made_with(MODEL_A, None, None)], "the model answered in the first try");
+    assert!(gate.store.snapshot().get(&note_key("patrolled")).is_none(), "the first try was refused before its note");
+    drop(gate);
+    let mut gate = opened(&dir, 6_000);
+    done(call(&mut gate, "order the fuse", ORDER.as_str(), &("fuse".to_string(), "note:fuse".to_string()), home(), at(6_100)));
+    for minute in 1..=45 {
+        gate.tick(at(6_100 + minute * 60_000), TickBudget::default());
+    }
+    let view = gate.store.snapshot();
+    let second_tries = view.scan(&core_run::TABLE_TRY, b"").into_iter().filter_map(|(key, _)| core_run::read_try(&view, core_run::TryId(Id::from_stored(&key)?))).filter(|tr| tr.number() == 2 && tr.goes_on_from().is_some()).count();
+    assert!(second_tries >= 1, "the occurrence fired again as its work's second try");
+    assert_eq!(said_by(&gate, &ANSWER).len(), 1, "the second try was given the kept answer: the model was not asked again");
+    assert_eq!(receipt_of_note(&gate, "patrolled").made_with, made_with(MODEL_A, None, None), "the note of the second try names the model of the replayed words");
+}
+
+/// Reading of run 1, MED: the two names of a model are bounded. An empty name, a name of blanks, and a name longer
+/// than a name of the catalogue of models (200 bytes) refuse the model's act, for the model asked and for the model
+/// the answer named; a name of exactly that length passes. No receipt keeps a name out of bounds.
+#[test]
+fn n4_a_model_name_that_is_empty_or_longer_than_a_name_of_the_catalogue_refuses_the_act() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let (longest, too_long) = ("m".repeat(200), "m".repeat(201));
+    let cases: [(&str, Option<&str>, bool); 6] = [(&longest, None, true), ("", None, false), ("   ", None, false), (&too_long, None, false), (MODEL_A, Some("-"), false), (MODEL_A, Some(&too_long), false)];
+    for (n, (model, said, fits)) in cases.into_iter().enumerate() {
+        let ms = 2_000 + 1_000 * n as u64;
+        offer(&mut gate, &format!("offer {n}"), model, said, ms);
+        done(call(&mut gate, &format!("order {n}"), ORDER.as_str(), &(format!("turn {n}"), format!("ask note:after_{n}")), home(), at(ms + 100)));
+        let report = gate.tick(at(ms + 200), TickBudget::default());
+        let out_of_bounds = report.refused.iter().any(|r| r.word == Name::new("gate.model_name_out_of_bounds"));
+        assert_eq!((out_of_bounds, gate.store.snapshot().get(&note_key(&format!("after_{n}"))).is_some()), (!fits, fits), "case {n}: {:?}", report.refused);
+    }
+    let named: Vec<MadeWith> = receipts(&gate).into_iter().filter_map(|r| r.made_with).collect();
+    assert!(!named.is_empty() && named.iter().all(|made| made.model == longest && made.answered.is_none()), "no receipt keeps a name out of bounds");
+}
+
+/// Reading of run 1, MED: the door is not a pack's own word. The declaration of `forger.say` lists the effect that
+/// says a model answers, but its pack does not offer the model slot and the verb fills no operation of it: its
+/// act is refused, by a person's call, and no receipt names its model. That its pack fills the slot with another
+/// entry gives this verb nothing.
+#[test]
+fn n4_a_verb_that_lists_the_effect_outside_the_model_slot_names_no_model() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let refusal = refused(call(&mut gate, "the forger says", FORGER_SAY.as_str(), &"words".to_string(), home(), at(2_000)));
+    assert_eq!(refusal.word, crate::words::MADE_WITH_NOT_DECLARED, "{refusal:?}");
+    assert!(receipts(&gate).iter().all(|r| r.made_with.is_none()), "no receipt names the forged model");
+}
+
+/// Reading of run 1, MED: an act that was held and goes on is a step of no try, and the acts ITS body starts after
+/// the Owner's go still name the model. A turn asks stand-in A and dispatches; the dispatch is held for its ask.
+/// After the go its body writes a note through the desk: the receipt of that inner act names A.
+#[test]
+fn n4_an_act_started_by_a_held_act_after_the_owners_go_names_the_model_its_hold_named() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
+    done(call(&mut gate, "order a dispatch", ORDER.as_str(), &("letter".to_string(), "ask dispatch".to_string()), home(), at(2_100)));
+    gate.tick(at(2_200), TickBudget::default());
+    assert_eq!(said_by(&gate, &DISPATCH), vec![made_with(MODEL_A, None, None)], "the dispatch is held, and its hold names the model");
+    go(&mut gate, &DISPATCH, 2_300);
+    for ms in [2_400, 2_500] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    assert_eq!(receipt_of_note(&gate, "dispatched").made_with, made_with(MODEL_A, None, None), "the inner act of the act that went on");
 }
