@@ -1,0 +1,301 @@
+//! Need G37's Gate half and G45 (run J3, the text door) through the entries of a rooted vault: a pack's body reads,
+//! edits, forks and imports the text document of an entity of its own kind through the act's door to Memory
+//! (`core_gate_read::memory_door::ActMemory`), and the commit takes a text operation only as Memory's move made it.
+//! The pack `pages` keeps pages (an entity kind that declares a text document); the pack `inks` has a verb that
+//! tries to edit a page of `pages`. Nothing here writes a row by hand but the forgeries the commit must refuse: the
+//! Owner erases through `memory.erase` and his own confirm, as a person does.
+
+use super::bench::*;
+use core_base::register::{Name, Refusal};
+use core_decls::grant::powers;
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use core_rows::document::{DocumentId, OpId, TextChange, Version as DocVersion};
+use core_rows::memory::{EntityId, NewEntity, Source, WriteContext, Writer, WriterClass};
+use core_rows::store::{Batch, DocumentForm, Draft, KindDecl, RowKey, Shape, View, Want};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+const PAGES: Name = Name::new("pages");
+const PAGE: Name = Name::new("pages.page");
+const INKS: Name = Name::new("inks");
+
+/// What every verb of the two packs is handed; each reads its part.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Ask {
+    name: String,
+    text: String,
+    /// The line: the head (`None`) or the fork its operation opened.
+    fork: Option<OpId>,
+    /// The version to read or to write at (`None`: as the line stands).
+    at: Option<DocVersion>,
+    offset: u32,
+    remove: u32,
+    /// For an import: the fork brought into the head.
+    from_fork: Option<OpId>,
+}
+
+/// What a read answers: the text, its version, and what waits or was skipped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Seen {
+    text: String,
+    version: DocVersion,
+    waiting: Vec<OpId>,
+    skipped: Vec<OpId>,
+}
+
+fn page_kind() -> KindDecl {
+    KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })
+}
+
+fn declaration(pack: Name) -> Declaration {
+    let mut d = Declaration::new(pack.clone(), Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    let of = |item: &str| Name::parse(&format!("{pack}.{item}")).expect("a name of a test pack");
+    if pack == PAGES {
+        d.kinds = vec![page_kind()];
+    }
+    let (form, keep) = (of("form"), of("keep"));
+    d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
+    let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
+    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone"].into_iter().map(write).collect();
+    d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
+    d.grant_asked.powers.insert(powers::READ);
+    d.grant_asked.powers.insert(powers::WORK);
+    d
+}
+
+fn page(name: &str) -> EntityId {
+    core_memory::entity_id(&PAGE, name.as_bytes())
+}
+
+fn writer(cx: &ActContext) -> WriteContext {
+    WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at }
+}
+
+fn not_given() -> Refusal {
+    Refusal::new(Name::new("pages.not_given"), "the door gave no document")
+}
+
+struct PagesBody(Name);
+
+impl PagesBody {
+    /// An edit of the line `ask.fork` at `ask.at` (as it stands where none): `ask.remove` characters from `ask.offset`
+    /// replaced by `ask.text`.
+    fn edit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, ask: &Ask) -> Result<(DocVersion, Batch), Refusal> {
+        let memory = core.memory();
+        let document = DocumentId { entity: page(&ask.name), fork: ask.fork };
+        let read = memory.read_at(view, document, ask.at.as_ref()).ok_or_else(not_given)?;
+        let change = TextChange { from: read.cursor(ask.offset as usize), to: read.cursor((ask.offset + ask.remove) as usize), insert: ask.text.clone() };
+        memory.edit(view, &page_kind(), &writer(cx), document, &read.version, vec![change], Source::UserStated, &[])
+    }
+}
+
+impl CompiledBody for PagesBody {
+    fn pin(&self) -> Pin {
+        declaration(self.0.clone()).pin()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let bad = || Refusal::new(Name::new("pages.bad_input"), "no ask");
+        let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad())?;
+        let ask: Ask = postcard::from_bytes(&frame.args).map_err(|_| bad())?;
+        let memory = core.memory();
+        let head = DocumentId::head(page(&ask.name));
+        let answer = |output: Vec<u8>, batch: Batch| Ok(Answer { output, batch, ..Answer::default() });
+        match name.as_str().rsplit('.').next().unwrap_or_default() {
+            "put" => {
+                let new = NewEntity { origin: ask.name.clone().into_bytes(), place: cx.place, label: "a page".into(), fields: Default::default(), level: core_rows::scope::level::PRIVATE, document: Some(ask.text.clone()), source: Source::UserStated, written_from: Vec::new() };
+                let (_, batch) = memory.put_entity(view, &page_kind(), &writer(cx), new)?;
+                answer(Vec::new(), batch)
+            }
+            "edit" => {
+                let (version, batch) = self.edit(cx, view, core, &ask)?;
+                answer(encode(&version), batch)
+            }
+            "fork" => {
+                let at = match &ask.at {
+                    Some(at) => at.clone(),
+                    None => memory.read_at(view, head, None).ok_or_else(not_given)?.version,
+                };
+                let (fork, batch) = memory.fork_at(view, &page_kind(), &writer(cx), head, &at)?;
+                answer(encode(&fork.fork), batch)
+            }
+            "import" => {
+                let from = DocumentId { entity: head.entity, fork: ask.from_fork };
+                let at = match &ask.at {
+                    Some(at) => at.clone(),
+                    None => memory.read_at(view, from, None).ok_or_else(not_given)?.version,
+                };
+                let (version, batch) = memory.import(view, &page_kind(), &writer(cx), head, from, &at)?;
+                answer(encode(&version), batch)
+            }
+            // Memory's own edit, and beside it a text operation drafted by hand: the made one's row with other words,
+            // under another key.
+            "forge_beside" => {
+                let (_, batch) = self.edit(cx, view, core, &ask)?;
+                let made = made_op(&batch).ok_or_else(bad)?;
+                let mut row: core_memory::text_ops::OpRow = postcard::from_bytes(&made.body).map_err(|_| bad())?;
+                row.op.insert = "forged words".into();
+                let key = core_memory::text_ops::op_key(head.entity, OpId::of(&[b"forged"]));
+                answer(Vec::new(), batch.put(Draft::of(key, made.kind.clone(), made.place, &row)))
+            }
+            // Memory's own text operation, answered without the rest of its move's batch.
+            "forge_alone" => {
+                let (_, batch) = self.edit(cx, view, core, &ask)?;
+                answer(Vec::new(), Batch::new().put(made_op(&batch).ok_or_else(bad)?))
+            }
+            _ => {
+                let seen = memory.read_at(view, DocumentId { entity: head.entity, fork: ask.fork }, ask.at.as_ref());
+                answer(encode(&seen.map(|read| Seen { text: read.text, version: read.version, waiting: read.waiting, skipped: read.skipped })), Batch::new())
+            }
+        }
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// The text operation a move put in `batch`.
+fn made_op(batch: &Batch) -> Option<Draft> {
+    batch.wants.iter().find_map(|want| match want {
+        Want::Put(draft) if core_memory::text_ops::op_of_key(&draft.key).is_some() => Some(draft.clone()),
+        _ => None,
+    })
+}
+
+/// The Owner's vault with `pages` and `inks` installed and in force.
+fn opened_with_pages(f: &Folders, start: crate::open::Start, t: u64) -> crate::Gate {
+    opened(open_with(f, start, at(t), |a| {
+        a.compiled = vec![declaration(PAGES), declaration(INKS)];
+        a.bodies = vec![Arc::new(PagesBody(PAGES)), Arc::new(PagesBody(INKS))];
+    }))
+}
+
+fn with_pages(f: &Folders) -> crate::Gate {
+    let mut gate = opened_with_pages(f, crate::open::Start::OwnersKey, 1_000);
+    let me = owner(&gate);
+    for (n, pack) in [PAGES, INKS].into_iter().enumerate() {
+        done(call_raw(&mut gate, me, &format!("install {pack}"), "pack.install", declaration(pack).encode(), vault_place(), at(3_300 + n as u64)));
+    }
+    tick_quiet(&mut gate, 3_400, 8);
+    gate
+}
+
+fn ask(gate: &mut crate::Gate, name: &str, verb: &str, ask: &Ask, ms: u64) -> crate::types::CallAnswer {
+    let me = owner(gate);
+    call(gate, me, name, verb, ask, home(), at(ms))
+}
+
+fn named(name: &str) -> Ask {
+    Ask { name: name.into(), ..Ask::default() }
+}
+
+fn read(gate: &mut crate::Gate, name: &str, verb: &str, a: &Ask, ms: u64) -> Option<Seen> {
+    done_as(ask(gate, name, verb, a, ms))
+}
+
+/// The key of the page's edit of the old door (its first save).
+fn old_door_edit(gate: &crate::Gate, entity: EntityId) -> RowKey {
+    let rows = gate.store.snapshot().scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored());
+    rows.into_iter().map(|(key, _)| RowKey::new(core_memory::shapes::TABLE_DOCUMENT, key)).find(|key| core_memory::document_key_parts(key).is_some()).expect("the page's first save is an edit of the old door")
+}
+
+/// The door through the Gate: a pack edits its page, forks it, edits the fork and the head, and imports the fork;
+/// the head holds both lines' words, a pinned version reads as it did, and all of it reads the same after a close
+/// and a reopen. A text operation is a row the commit took as Memory's move made it.
+#[test]
+fn j3_a_pack_edits_forks_and_imports_a_page_through_the_gate_and_it_reads_the_same_after_a_reopen() {
+    let f = Folders::new();
+    let (first, head) = {
+        let mut gate = with_pages(&f);
+        done(ask(&mut gate, "put", "pages.put", &Ask { text: "grey cat".into(), ..named("p") }, 4_000));
+        let first = read(&mut gate, "read the first save", "pages.read", &named("p"), 4_010).expect("the page reads");
+        assert_eq!((first.text.as_str(), first.waiting.len(), first.skipped.len()), ("grey cat", 0, 0));
+        let _: DocVersion = done_as(ask(&mut gate, "edit", "pages.edit", &Ask { text: " sat".into(), offset: 8, ..named("p") }, 4_100));
+        let fork: Option<OpId> = done_as(ask(&mut gate, "fork", "pages.fork", &named("p"), 4_200));
+        let _: DocVersion = done_as(ask(&mut gate, "edit the fork", "pages.edit", &Ask { text: "big ".into(), fork, offset: 0, ..named("p") }, 4_300));
+        let _: DocVersion = done_as(ask(&mut gate, "edit the head", "pages.edit", &Ask { text: " down".into(), offset: 12, ..named("p") }, 4_400));
+        let on_fork = read(&mut gate, "read the fork", "pages.read", &Ask { fork, ..named("p") }, 4_450).expect("the fork reads");
+        assert_eq!(on_fork.text, "big grey cat sat", "the fork holds its own edit and not the head's later one");
+        let _: DocVersion = done_as(ask(&mut gate, "import", "pages.import", &Ask { from_fork: fork, ..named("p") }, 4_500));
+        let head = read(&mut gate, "read the head", "pages.read", &named("p"), 4_600).expect("the head reads");
+        assert_eq!(head.text, "big grey cat sat down", "the import joins the fork's edit and the head's");
+        let pinned = read(&mut gate, "read the first version", "pages.read", &Ask { at: Some(first.version.clone()), ..named("p") }, 4_700).expect("a pin reads");
+        assert_eq!(pinned.text, "grey cat", "a pinned version reads as it did");
+        (first, head)
+    };
+    let mut again = opened_with_pages(&f, crate::open::Start::NoRootYet, 5_000);
+    assert_eq!(read(&mut again, "read the head after a reopen", "pages.read", &named("p"), 5_100), Some(head));
+    let pinned = read(&mut again, "read the pin after a reopen", "pages.read", &Ask { at: Some(first.version.clone()), ..named("p") }, 5_200);
+    assert_eq!(pinned.map(|seen| seen.text), Some("grey cat".to_string()));
+}
+
+/// A caller the door does not admit: another pack's body edits, forks and imports no page of `pages` (the kind is
+/// not its own), and a version or a line of another entity is refused as one not shown.
+#[test]
+fn j3_another_pack_edits_forks_and_imports_no_page_of_the_first_and_no_line_of_another_entity_is_imported() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    done(ask(&mut gate, "put p", "pages.put", &Ask { text: "grey cat".into(), ..named("p") }, 4_000));
+    done(ask(&mut gate, "put q", "pages.put", &Ask { text: "blue dog".into(), ..named("q") }, 4_010));
+    let before = read(&mut gate, "read p", "pages.read", &named("p"), 4_020).expect("p reads");
+    for verb in ["inks.edit", "inks.fork", "inks.import"] {
+        let (refusal, _) = refused(ask(&mut gate, verb, verb, &Ask { text: "ink".into(), ..named("p") }, 4_100));
+        assert_eq!(refusal.word, core_memory::words::WRONG_SHAPE, "{verb}: {refusal}");
+    }
+    // A version of q's document handed for an import into p: q's version is of another entity, never p's line.
+    let q_version = read(&mut gate, "read q", "pages.read", &named("q"), 4_200).expect("q reads").version;
+    let (refusal, _) = refused(ask(&mut gate, "import q's version", "pages.import", &Ask { at: Some(q_version), ..named("p") }, 4_300));
+    assert_eq!(refusal.word, core_memory::words::NOT_SHOWN, "{refusal}");
+    assert_eq!(read(&mut gate, "read p again", "pages.read", &named("p"), 4_400), Some(before), "no refused move changed the page");
+}
+
+/// A text operation enters only as Memory's move made it in this act: a hand-drafted one beside a real edit, and a
+/// real one answered without the rest of its move's batch, are refused at the commit and the page is unchanged.
+#[test]
+fn j3_a_text_operation_drafted_by_hand_or_taken_out_of_its_move_is_refused_at_the_commit() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    done(ask(&mut gate, "put", "pages.put", &Ask { text: "grey cat".into(), ..named("p") }, 4_000));
+    let before = read(&mut gate, "read", "pages.read", &named("p"), 4_010).expect("the page reads");
+    for verb in ["pages.forge_beside", "pages.forge_alone"] {
+        let (refusal, _) = refused(ask(&mut gate, verb, verb, &Ask { text: " sat".into(), offset: 8, ..named("p") }, 4_100));
+        assert_eq!(refusal.word, core_gate_read::words::NOT_MEMORYS_MOVE, "{verb}: {refusal}");
+    }
+    assert_eq!(read(&mut gate, "read again", "pages.read", &named("p"), 4_200), Some(before), "no forged word landed");
+}
+
+/// The text line's pass 5 (HIGH) through the Gate: the Owner erases the old-door edit a page's text operations hang
+/// on, and the erase's first commit purges that row. A pack's read still places every operation (none waits), holds
+/// none of the erased words, and an old version that held the erased edit is missing, so neither a fork nor an
+/// import at it brings the erased words back.
+#[test]
+fn j3_after_an_erase_purges_an_old_door_edit_a_packs_read_waits_on_nothing_and_no_old_version_brings_its_words_back() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    done(ask(&mut gate, "put", "pages.put", &Ask { text: "secret words".into(), ..named("p") }, 4_000));
+    let old = read(&mut gate, "read the first save", "pages.read", &named("p"), 4_010).expect("the page reads").version;
+    // Each operation is placed at the start, so none hangs on an erased character; each is caused by the version
+    // that names the old door's edit.
+    let _: DocVersion = done_as(ask(&mut gate, "edit 1", "pages.edit", &Ask { text: "kept ".into(), ..named("p") }, 4_100));
+    let _: DocVersion = done_as(ask(&mut gate, "edit 2", "pages.edit", &Ask { text: "too ".into(), ..named("p") }, 4_200));
+    let edit = old_door_edit(&gate, page("p"));
+    let me = owner(&gate);
+    let (held_id, _) = held(call(&mut gate, me, "erase the first save", "memory.erase", &edit, home(), at(4_300)));
+    confirm_own(&mut gate, me, "his own confirm", &held_id, at(4_400));
+    assert!(gate.store.snapshot().get(&edit).is_none_or(|row| !String::from_utf8_lossy(&row.body).contains("secret")), "the erase's first commit emptied or purged the edit");
+    let after = read(&mut gate, "read after the erase", "pages.read", &named("p"), 4_500).expect("the page still reads");
+    assert!(after.waiting.is_empty(), "an operation waits on the purged edit: {after:?}");
+    assert_eq!((after.text.as_str(), after.skipped.len()), ("too kept ", 0), "{after:?}");
+    // A pin that held the erased edit reads none of its words (core-memory reads it as another text, not as missing:
+    // the text line's pass 4, LOW), and a fork or an import at it brings none of them back.
+    let pinned = read(&mut gate, "read the erased version", "pages.read", &Ask { at: Some(old.clone()), ..named("p") }, 4_600);
+    assert!(pinned.as_ref().is_none_or(|seen| !seen.text.contains("secret")), "{pinned:?}");
+    if let crate::types::CallAnswer::Done { output, .. } = ask(&mut gate, "fork at the erased version", "pages.fork", &Ask { at: Some(old.clone()), ..named("p") }, 4_700) {
+        let fork: Option<OpId> = decode(&output);
+        let on_fork = read(&mut gate, "read that fork", "pages.read", &Ask { fork, ..named("p") }, 4_750);
+        assert!(on_fork.as_ref().is_none_or(|seen| !seen.text.contains("secret")), "{on_fork:?}");
+    }
+    let _ = ask(&mut gate, "import the erased version", "pages.import", &Ask { at: Some(old), ..named("p") }, 4_800);
+    let head = read(&mut gate, "read the head at last", "pages.read", &named("p"), 4_900).expect("the page reads");
+    assert!(!head.text.contains("secret"), "{head:?}");
+}
