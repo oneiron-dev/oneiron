@@ -22,7 +22,8 @@ call on it goes.
 
 ## The agent
 `market-watcher` runs `market-watch` for the person who armed the watch, on that person's line. It needs the
-powers `web.read`, `web.keep` and `notes.write`; the pack cannot ask for them yet (the owner gives them by hand).
+powers `web.search`, `web.fetch` and `web.keep` (the verbs of `web-access`) and `notes.create` (the notes pack's
+verb); the pack cannot ask for them yet (the owner gives them by hand).
 
 ## The watch
 `discovery.watch`, armed by a person once per market with its own cadence, wakes the market watcher through

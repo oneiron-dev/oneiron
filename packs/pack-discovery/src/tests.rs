@@ -45,3 +45,39 @@ fn the_watch_kept_ready_is_armed_by_a_person_per_arming_on_the_home_machine_and_
     assert_eq!((watch.runs_on, watch.may_be_taken_again, watch.late.clone(), watch.paid), (RunsOn::HomeMachine, true, Late::Run, false));
     assert!(declaration().jobs.is_empty(), "not declared before G22");
 }
+
+/// The verbs of other packs that a text of this pack may name, each copied from where its owner publishes it. A power
+/// is a verb's own name (the guide's part 3), so a name outside this list is a power that no verb checks.
+const PUBLISHED_VERBS: [(&str, &str); 5] = [
+    ("web.search", "packs/pack-web-access/src/lib.rs, verbs::SEARCH"),
+    ("web.fetch", "packs/pack-web-access/src/lib.rs, verbs::FETCH"),
+    ("web.keep", "packs/pack-web-access/src/lib.rs, verbs::KEEP"),
+    // NAMES[notes]: the notes pack has published no names yet; its brief's section 2 declares this verb.
+    ("notes.create", "the notes pack's brief, section 2"),
+    ("dispatch.wake", "agent-dispatch's published names"),
+];
+
+/// The names a text gives in backticks under the packs whose verbs the agent and the watch call.
+fn named_powers(text: &str) -> Vec<&str> {
+    let spans = text.split('`').skip(1).step_by(2);
+    spans.filter(|span| ["web.", "notes.", "dispatch."].iter().any(|pack| span.starts_with(pack))).collect()
+}
+
+/// Every power that PACK.md, NOTES.md, the agent's definition and the five skills name is a published verb's own
+/// name, and the agent's definition names the same powers as PACK.md, so an owner who gives them by hand (until G30)
+/// gives powers that a verb checks. The scan is first shown to see the powers where PACK.md gives them.
+#[test]
+fn every_power_the_packs_texts_name_is_a_published_verbs_own_name() {
+    let pack_md = include_str!("../PACK.md");
+    let agent_md = include_str!("../agents/market-watcher/AGENT.md");
+    let needed = ["web.search", "web.fetch", "web.keep", "notes.create"];
+    assert_eq!(named_powers(pack_md).iter().filter(|name| needed.contains(*name)).count(), needed.len(), "PACK.md gives the agent's four powers");
+    assert_eq!(named_powers(agent_md), needed, "the agent's definition names the powers PACK.md gives it");
+    let texts = files::ALL.iter().map(|(path, bytes)| (*path, std::str::from_utf8(bytes).expect("UTF-8")));
+    for (path, text) in texts.chain([("PACK.md", pack_md), ("NOTES.md", include_str!("../NOTES.md"))]) {
+        for name in named_powers(text) {
+            assert!(PUBLISHED_VERBS.iter().any(|(verb, _)| *verb == name), "{path} names `{name}`, the name of no published verb");
+        }
+    }
+    assert!(PUBLISHED_VERBS.iter().any(|(verb, _)| *verb == jobs::CALLS.as_str()), "the watch calls a published verb");
+}
