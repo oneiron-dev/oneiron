@@ -29,7 +29,7 @@ use crate::types::{ReadState, ServedRow};
 use core_base::fingerprint::{Id, Purpose};
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES};
 use core_rows::memory::{EntityBody, EntityId, RecordBody};
-use core_memory::{ClaimBody, DocumentEdit, EdgeBody, SourceMark};
+use core_memory::{ClaimBody, EdgeBody, SourceMark};
 use core_pack::Tables;
 use core_base::register::Name;
 use core_scope::audience::Shown;
@@ -196,7 +196,7 @@ impl MadeByMemory {
 
     /// The moves `batch` takes: those whose claim or edge, as drafted, it holds.
     fn taken<'a>(&'a self, batch: &'a Batch) -> impl Iterator<Item = &'a Batch> {
-        self.moves.iter().filter(move |made| made.wants.iter().any(|want| (matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) || Self::deletes(made)) && batch.wants.contains(want)))
+        self.moves.iter().filter(move |made| made.wants.iter().any(|want| (matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key)) || Self::deletes(made)) && batch.wants.contains(want)))
     }
 
     /// True when `step` is, as it stands, a step of a move `batch` takes. A side row of a claim or an edge (its
@@ -220,11 +220,13 @@ impl MadeByMemory {
         batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if content.contains(&key.table)) || matches!(want, Want::Put(d) if d.kind == core_memory::shapes::KIND_DELETE_MARK))
     }
 
-    /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
+    /// True for a key whose row enters only by a move of Memory's: a claim and an edge carry their approval,
     /// their belief and their writer's class, which the move sets and a draft by hand would choose; an erase-only
-    /// bind (need TASK-ABOUT-READ) is judged by the move against the act's view, which a draft by hand passes by.
-    pub fn only_by_a_move(table: &Name) -> bool {
-        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE, core_memory::TABLE_GOES_WITH].contains(table)
+    /// bind (need TASK-ABOUT-READ) is judged by the move against the act's view, which a draft by hand passes by; a
+    /// text operation (need G37, at an operation's key whatever kind the draft names) is bound to its content and
+    /// its cause, which a draft by hand would forge, and is judged by the move against the document the view gives.
+    pub fn only_by_a_move(key: &RowKey) -> bool {
+        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE, core_memory::TABLE_GOES_WITH].contains(&key.table) || core_memory::text_ops::op_of_key(key).is_some()
     }
 }
 
@@ -276,7 +278,7 @@ impl NarrowedView {
         made.expects.extend(batch.expects.iter().cloned());
         // A move that drafts a claim or an edge, and a restore (it takes an archive mark back, which no body does by hand).
         let restores = batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if key.table == core_memory::shapes::TABLE_ARCHIVED));
-        if restores || MadeByMemory::deletes(batch) || batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
+        if restores || MadeByMemory::deletes(batch) || batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key))) {
             made.moves.push(batch.clone());
         }
     }
@@ -437,6 +439,14 @@ impl NarrowedView {
         self.readers.iter().map(|reader| reader.value_over(&self.worlds_of_row(reader, key, row))).collect()
     }
 
+    /// A row of a document (an old-door edit, a text operation, or the key of one an erase purged) is given where
+    /// the reader is given the entity's document whole (`core_memory::read_document_by_one_reader`).
+    fn document_admits(&self, reader: &Reader, key: &RowKey) -> bool {
+        let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
+        let scope = reader.value_over(&self.worlds_of_document(reader, entity));
+        core_memory::read_document_by_one_reader(&*self.base.borrow(), &scope, entity).is_some()
+    }
+
     /// Memory's read rule for one reader, called, not rewritten. Side rows (a row's lineage, its
     /// mark, its archive mark) are given where the row they are about is given, because Memory's
     /// own moves read them through the view the body hands on (`lineage_for` reads a source's
@@ -456,17 +466,21 @@ impl NarrowedView {
             return core_memory::read_row_by_one_reader(&*self.base.borrow(), &scope, key).is_some();
         }
         if *t == core_memory::shapes::TABLE_DOCUMENT {
-            let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
-            let scope = reader.value_over(&self.worlds_of_document(reader, entity));
-            return core_memory::read_document_by_one_reader(&*self.base.borrow(), &scope, entity).is_some();
+            return self.document_admits(reader, key);
         }
         if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
             let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };
             if !(CONTENT.contains(&about.table) || about.table == core_memory::shapes::TABLE_DOCUMENT) {
                 return false;
             }
-            let Some(about_row) = self.base.borrow().get(&about) else { return false };
-            return self.memory_admits(reader, &about, &about_row);
+            let stands = self.base.borrow().get(&about);
+            return match stands {
+                Some(about_row) => self.memory_admits(reader, &about, &about_row),
+                // The text line's pass 5 (HIGH): the mark of a document row an erase PURGED is given where the
+                // document is, so the text layer reads the erase of an old-door edit and keeps the operations hung
+                // on it (`core_memory::text_ops`). A mark tells that a key was erased, never a word of its row.
+                None => *t == core_memory::shapes::TABLE_MARK && about.table == core_memory::shapes::TABLE_DOCUMENT && self.document_admits(reader, &about),
+            };
         }
         if t.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(t) {
             let worlds = match reader {
@@ -630,10 +644,8 @@ fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
     } else if *t == core_memory::shapes::TABLE_EDGE {
         row.read::<EdgeBody>().map(|b| b.level)
     } else if *t == core_memory::shapes::TABLE_DOCUMENT {
-        row.read::<DocumentEdit>()
-            .and_then(|e| base.get(&RowKey::by_id(core_rows::memory::TABLE_ENTITY, e.entity.0)))
-            .and_then(|r| r.read::<EntityBody>())
-            .map(|b| b.level)
+        // An old-door edit and a text operation (need G37) alike: the level of the entity their KEY names.
+        core_memory::level_of(base, key, row)
     } else {
         return level::UNSTAMPED;
     };

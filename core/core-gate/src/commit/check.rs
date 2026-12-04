@@ -16,6 +16,7 @@ use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_INDEX_OWE
 use core_memory::keys::{entity_of_document_key, row_of_archive_key, row_of_lineage_key};
 use core_rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, TABLE_CLAIM, TABLE_RECORD};
 use core_memory::shapes::{ClaimBody, DocumentEdit, EdgeBody, KIND_DOCUMENT_EDIT, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE};
+use core_memory::text_ops::{KIND_DOCUMENT_OP, OpRow, op_of_key};
 use core_rows::memory::TABLE_ENTITY;
 use core_pack_api::VerbDecl;
 use core_pack::{CORE, CORE_PREFIXES, Tables};
@@ -132,9 +133,9 @@ impl MemorySide {
                         own.insert(d.key.clone());
                     } else if own_kind.is_some_and(|k| k.shape == Shape::Table) {
                         with_lineage.insert(d.key.clone());
-                    } else if let Some(entity) = Some(d).filter(|d| d.kind == KIND_DOCUMENT_EDIT && d.key.table == TABLE_DOCUMENT).and_then(|d| entity_of_document_key(&d.key)) {
-                        // An edit of a document hangs from its entity: a row of the pack's kind in this batch, or one
-                        // already there, whose kind `check_side_rows_over` reads.
+                    } else if let Some(entity) = Some(d).filter(|d| is_document_row(d)).and_then(|d| entity_of_document_key(&d.key)) {
+                        // An edit of a document, and a text operation (need G37), hangs from its entity: a row of the
+                        // pack's kind in this batch, or one already there, whose kind `check_side_rows_over` reads.
                         named.insert(RowKey::by_id(TABLE_ENTITY, entity.0));
                         edited.insert(RowKey::by_id(TABLE_ENTITY, entity.0));
                         with_lineage.insert(d.key.clone());
@@ -335,7 +336,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         return refuse(NOT_YOUR_TABLE, format!("{} expects a row of {} that its batch does not write, its act's view did not give and no move of Memory's expected: a body asks the commit only about its own rows", verb.name, asked.key.table));
     }
     if let Some(drafted) = batch.wants.iter().find_map(|want| match want {
-        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key.table) && !made.made_whole(d, batch) => Some(d),
+        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key) && !made.made_whole(d, batch) => Some(d),
         _ => None,
     }) {
         return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a row of {} that no move of Memory's made in this act, or without the rows and the expectations that move answered beside it: a claim and an edge enter through Memory's moves (`state_claim`, `put_entity_with_claims`), which set their approval, belief and writer; answer with the move's whole batch", verb.name, drafted.key.table));
@@ -347,11 +348,11 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     // Nor a step by hand at a side row of a claim or an edge where the move wrote NO row: a person's accept and a
     // withdrawal read the claim's lineage and write none, and a lineage drafted there would say anew who may read it.
     let put_by_a_move: Vec<&RowKey> = batch.wants.iter().filter_map(|want| match want {
-        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key.table) => Some(&d.key),
+        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key) => Some(&d.key),
         _ => None,
     }).collect();
     let beside_a_moves_row = |want: &Want| match want {
-        Want::Put(Draft { key, .. }) | Want::Delete(key) if row_of_lineage_key(key).is_some_and(|row| MadeByMemory::only_by_a_move(&row.table)) => true,
+        Want::Put(Draft { key, .. }) | Want::Delete(key) if row_of_lineage_key(key).is_some_and(|row| MadeByMemory::only_by_a_move(&row)) => true,
         Want::Put(d) if is_index_table(&d.key.table) => indexed_row_of(&d.key.table, &d.body).is_some_and(|row| put_by_a_move.contains(&&row)),
         Want::Delete(key) if is_index_table(&key.table) => put_by_a_move.iter().any(|row| key.key.ends_with(&encode_row_key(row))),
         _ => false,
@@ -475,7 +476,7 @@ fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &Memory
     // `check_side_rows_over` judge it), and the lineage row of a plain row or of such an edit put in this batch.
     let side_row = (d.kind == KIND_LINEAGE && row_of_lineage_key(&d.key).is_some_and(|r| side.own.contains(&r) || side.with_lineage.contains(&r)))
         || (d.kind == KIND_ARCHIVE_MARK && row_of_archive_key(&d.key).is_some())
-        || (d.kind == KIND_DOCUMENT_EDIT && side.with_lineage.contains(&d.key));
+        || (is_document_row(d) && side.with_lineage.contains(&d.key));
     // Need TASK-ABOUT-READ: a bind's row, taken only as Memory's move made it in this act (`check_side_rows_over`).
     let bind = d.kind == core_memory::KIND_GOES_WITH && d.key.table == core_memory::TABLE_GOES_WITH;
     if side_row || bind || (is_index_table(&d.key.table) && side.admits_index(&Want::Put(d.clone()))) {
@@ -488,9 +489,19 @@ fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &Memory
     )
 }
 
-/// The writer a row of Memory's names, for the tables whose bodies carry one.
-fn writer_of(table: &Name, body: &[u8]) -> Option<Option<Id>> {
+/// A row of a document a pack's batch may hold beside its entity: an old-door edit, or a text operation (need G37)
+/// at an operation's key (which enters only as Memory's move made it, `MadeByMemory::only_by_a_move`).
+fn is_document_row(d: &Draft) -> bool {
+    d.key.table == TABLE_DOCUMENT && (d.kind == KIND_DOCUMENT_EDIT || (d.kind == KIND_DOCUMENT_OP && op_of_key(&d.key).is_some()))
+}
+
+/// The writer a row of Memory's names, for the tables whose bodies carry one; a text operation's (need G37) by its key.
+fn writer_of(key: &RowKey, body: &[u8]) -> Option<Option<Id>> {
     let read = |w: Option<core_rows::memory::Writer>| Some(w.map(|w| w.id));
+    let table = &key.table;
+    if table == &TABLE_DOCUMENT && op_of_key(key).is_some() {
+        return read(postcard::from_bytes::<OpRow>(body).ok().map(|b| b.writer));
+    }
     if table == &TABLE_RECORD {
         read(postcard::from_bytes::<RecordBody>(body).ok().map(|b| b.writer))
     } else if table == &TABLE_CLAIM {
@@ -527,20 +538,20 @@ pub(super) fn check_writers(before: &dyn View, batch: &Batch, who: &Id) -> Resul
     for want in &batch.wants {
         let Want::Put(d) = want else { continue };
         if d.body.is_empty()
-            && writer_of(&d.key.table, &d.body).is_some()
+            && writer_of(&d.key, &d.body).is_some()
             && before.get(&d.key).is_some_and(|old| !old.body.is_empty())
             && erase_begun(before, batch, &d.key)
         {
             continue;
         }
-        let Some(new) = writer_of(&d.key.table, &d.body) else { continue };
+        let Some(new) = writer_of(&d.key, &d.body) else { continue };
         let Some(new) = new else {
             return refuse(WRITER_MISMATCH, format!("a row of {} does not read as Memory's", d.key.table));
         };
         if &new == who {
             continue;
         }
-        let kept = before.get(&d.key).and_then(|old| writer_of(&d.key.table, &old.body)).flatten();
+        let kept = before.get(&d.key).and_then(|old| writer_of(&d.key, &old.body)).flatten();
         if kept != Some(new) {
             return refuse(WRITER_MISMATCH, format!("a row of {} names a writer that is not the act's actor", d.key.table));
         }

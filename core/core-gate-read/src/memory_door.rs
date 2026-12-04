@@ -17,7 +17,8 @@ use core_base::register::{Name, Refusal};
 use core_memory::read::{Filter, Found, Seen};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
-use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query, RecordId, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
+use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
+use core_rows::memory::{ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query, RecordId, Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass};
 use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 
 /// Memory's moves for the body of one act, over the view the Gate made for it, with what the Gate read of the act
@@ -163,6 +164,23 @@ impl ActMemory<'_> {
         }
         Err(Refusal::new(words::NOT_SHOWN, "the document has an edit this reader is not shown, and a body replaces a document whole"))
     }
+
+    /// Need G37: true when the act's own view gives the entity and EVERY row of its document (each old-door edit and
+    /// each text operation, of every line). The view gives a document's rows all or none (`view::memory_admits`), so
+    /// a count against the whole view tells; one row withheld answers false, never a shorter document.
+    fn document_given(&self, entity: EntityId) -> bool {
+        let rows_of = entity.0.to_stored();
+        self.shown(&core_memory::entity_key(entity)) && self.0.whole().scan(&TABLE_DOCUMENT, &rows_of).len() == self.0.scan(&TABLE_DOCUMENT, &rows_of).len()
+    }
+
+    /// Need G37: [`Self::document_given`] for a write, with the one word; and every source the write names is a row
+    /// the act's view gives (one not given and one not there answer the same).
+    fn document_writable(&self, entity: EntityId, written_from: &[RowKey]) -> Result<(), Refusal> {
+        if self.document_given(entity) && written_from.iter().all(|key| self.shown(key)) {
+            return Ok(());
+        }
+        Err(Refusal::new(words::NOT_SHOWN, "no document this reader is given whole, or a source this reader is not shown"))
+    }
 }
 
 impl MemoryCalls for ActMemory<'_> {
@@ -294,6 +312,42 @@ impl MemoryCalls for ActMemory<'_> {
         // As `read_document`: every reader of the act reads the same text, or the act is answered none.
         let texts = values.iter().map(|scope| core_memory::read::read_document_ignoring_archive(&self.0.whole(), scope, entity)).collect::<Option<Vec<String>>>()?;
         texts.windows(2).all(|pair| pair[0] == pair[1]).then(|| texts.into_iter().next()).flatten()
+    }
+    /// Need G37: over the act's own view, never the view handed in, and only where it gives the document whole
+    /// ([`Self::document_given`]); a version with an operation that is erased, not of this entity or not here is
+    /// missing (`core_memory::text_ops::read_at`).
+    fn read_at(&self, _handed: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
+        self.document_given(document.entity).then(|| narrowed::NarrowedMemory.read_at(self.0, document, at)).flatten()
+    }
+    /// Need G37: every read through the ONE view of the act (a pin of many files of one moment).
+    fn read_many_at(&self, handed: &dyn View, at: &[(DocumentId, Option<Version>)]) -> Vec<Option<DocumentRead>> {
+        at.iter().map(|(document, version)| self.read_at(handed, *document, version.as_ref())).collect()
+    }
+    /// Need G37: Memory's `edit_text` over the act's own view, for a kind the calling pack declared, on a document the
+    /// view gives whole, with the act's proved writer; its batch kept for the commit (an operation row enters only as
+    /// a move of Memory's made it in this act).
+    #[allow(clippy::too_many_arguments)]
+    fn edit(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: Source, written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
+        let kind = self.own_kind(kind)?;
+        self.document_writable(document.entity, written_from)?;
+        self.kept(core_memory::edit_text(self.0, kind, &self.proved(cx), document, at, changes, source, written_from), |(_, batch)| batch)
+    }
+    /// Need G37: Memory's `fork_document`, judged as [`Self::edit`] is: a fork never starts at a version the act's
+    /// readers could not read.
+    fn fork_at(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version) -> Result<(DocumentId, Batch), Refusal> {
+        let kind = self.own_kind(kind)?;
+        self.document_writable(document.entity, &[])?;
+        self.kept(core_memory::fork_document(self.0, kind, &self.proved(cx), document, at), |(_, batch)| batch)
+    }
+    /// Need G37: Memory's `import_document`, judged as [`Self::edit`] is, for two lines of ONE entity: a line of
+    /// another entity answers the one word, whoever holds its handle.
+    fn import(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, Batch), Refusal> {
+        let kind = self.own_kind(kind)?;
+        if from.entity != into.entity {
+            return Err(Refusal::new(words::NOT_SHOWN, "an import brings a line of the same entity only"));
+        }
+        self.document_writable(into.entity, &[])?;
+        self.kept(core_memory::import_document(self.0, kind, &self.proved(cx), into, from, at), |(_, batch)| batch)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         narrowed::read_row(view, key)
