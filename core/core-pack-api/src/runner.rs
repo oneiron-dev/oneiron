@@ -18,14 +18,20 @@
 //! the caller journals the answers it gave, never an instance.
 //!
 //! No guest outlives the run of the body that started it: the Gate ends every guest the body left waiting when it
-//! returns. A re-run of the caller (its body runs again after a hold, a refusal or a reopen) REPLAYS its guest:
-//! START with the same request starts a new guest under a NEW instance (an old instance, kept or journalled, reaches
-//! nothing), and each import is asked again at the same step. The Gate keeps the FIRST answer given at each step of
-//! a START while the vault is open and until the act ends for good: a re-run's RESUME at that step hands the guest
-//! that first answer whatever the re-run answers (a `DoneNotAtHand` or a read that changed during the hold; a refusal,
-//! which is no effect, stands only until another answer is given at its step), and an
-//! import that is not the one first asked at its step ends the guest ([`REPLAY_DIVERGED`]) before the caller answers
-//! it. A RESUME answers one import by its instance and step: any other is refused [`STEP_NOT_WAITING`].
+//! returns. A re-run of the caller (its body runs again after a hold or a refusal) REPLAYS its guest: START with the
+//! same request starts a new guest under a NEW instance (an old instance, kept or journalled, reaches nothing), and
+//! each import is asked again at the same step. The Gate keeps, per START, the digest of the import FIRST asked at
+//! each step (never an answer) until the act's commit has landed; an act that ends refused or held keeps them. A
+//! re-run's RESUME hands the guest the answer THIS run gives (a `DoneNotAtHand`, a refusal, bytes of a read that
+//! changed during the hold): bytes the Gate withholds today never reach a guest. An import that is not the one first
+//! asked at its step ends the guest ([`REPLAY_DIVERGED`]) before the caller answers it, and so does a re-run's START
+//! with another request. A RESUME answers one import by its instance and step: any other is refused [`STEP_NOT_WAITING`].
+//!
+//! THE LIMITS of that guard, today: the digests are memory of the open Gate, within its bounds (the Gate's
+//! `MAX_RUNNER_SLOTS` and `MAX_RUNNER_STEPS`). Past a bound the oldest START is forgotten and its re-run's START
+//! answers `Trapped` with [`REPLAY_DIVERGED`]; after a REOPEN of the vault nothing is kept, so a re-run after a reopen
+//! replays with no check of what its guest asked before (an act whose guest asks an effect should end, not wait, when
+//! its replay must be checked across a reopen).
 //!
 //! No privileged default: the core names no interpreter and runs no guest by itself; a host that hands the Gate no
 //! runner refuses every call of the port, and a fence no interpreter of the host is runs nothing (never a weaker

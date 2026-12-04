@@ -11,10 +11,11 @@
 //! [`RunnerStep::OutOfBudget`] with the Setting the caller named. After `Done`, `Trapped` or `OutOfBudget` the instance is gone. Instances live in this program
 //! only: a runner made at a reopen holds none.
 //!
-//! The instance is the handle the act drew (the Gate's join draws it from the act's random bytes), so a re-run of the
-//! act draws the same one: a start on a handle of the same caller's waiting guest drops that guest first, and the
-//! re-run answers the new guest's imports again from what it journalled. A held import is no answer: the caller
-//! waits on it and resumes when it is decided, never with `Refused` (`ImportAnswer::from_inner_call`).
+//! The instance is the one the Gate made for one START (its slot, the open and that slot's generation): a re-run's
+//! START is a new instance, and the Gate ends the old guest first. The Gate holds the act, the step and the imports
+//! of each guest and checks them before it calls this runner; the runner's own checks (a caller's handle, its waiting
+//! step) are a second fence for a caller that is not the Gate, which the Gate's path never trips. A held import is no
+//! answer: the caller waits on it and resumes when it is decided, never with `Refused` (`ImportAnswer::from_inner_call`).
 //!
 //! What it can NOT do: judge an import, call a verb or reach a row (the caller answers the import inside its own act),
 //! stop an interpreter in the middle of a step (a step that returns past its time is not accepted; the interpreter
@@ -84,10 +85,10 @@ impl Runner {
         Ok(Runner { fences: fences.into_iter().collect(), waiting: BTreeMap::new() })
     }
 
-    /// The first step of a guest under `instance`, the handle the act drew; `code` is the code the act read, and
-    /// must be the code `start.guest` names. A guest of the same caller that waits under the handle is dropped
-    /// first (a re-run of the act replays its guest); a handle another act's guest holds is refused
-    /// ([`HANDLE_NOT_YOURS`]), that guest untouched.
+    /// The first step of a guest under `instance` (through the Gate, a new instance for each START); `code` is the
+    /// code the act staged, and must be the code `start.guest` names. A guest of the same caller that waits under
+    /// the handle is dropped first; a handle another caller's guest holds is refused ([`HANDLE_NOT_YOURS`]), that
+    /// guest untouched.
     pub fn start(&mut self, caller: Caller, instance: RunnerInstance, start: &RunnerStart, code: &[u8], budget: &RunnerBudget) -> RunnerStep {
         if self.waiting.get(&instance).is_some_and(|w| w.caller != caller) {
             return RunnerStep::Trapped { word: HANDLE_NOT_YOURS };
