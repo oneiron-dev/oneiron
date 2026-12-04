@@ -7,6 +7,7 @@ use crate::fold::{FoldOutcome, fold_run};
 
 mod crypto_switch; // the encryption switch joined: the policy read at a seal, a seal parked, the inventory's question
 mod switch_drill; // the switch's first test, steps 0 to 2, and the three verbs of a key record
+mod switch_signatures; // the switch's piece 11: a policy act signed format 2, a receipt signed by the machine
 
 use crate::types::Receipt;
 use crate::verbs::VerbBody;
