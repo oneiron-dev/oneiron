@@ -35,6 +35,7 @@ mod own_sealed_row;
 mod pages_after_a_key;
 mod project_erase_reach;
 mod put_again_sources;
+mod put_again_unseen;
 mod paging;
 mod record_in_batch;
 mod restore_sealed;

@@ -131,6 +131,16 @@ impl Lineage {
     /// Need CHID-N8, for a put again of a plain row: [`Lineage::join`] of the older lineage CUT to the sources this
     /// write still names (directly or through a source). Their bands only grow, as a join keeps them; a source only
     /// the older write named is no source of the row any more, and the row's direct sources are this write's.
+    /// Whether this lineage holds the reading of `key` exactly as `other` does: the same mark and the same level
+    /// kept beside it (both absent counts as the same).
+    pub(crate) fn reads_as(&self, other: &Lineage, key: &RowKey) -> bool {
+        self.sources.get(key) == other.sources.get(key) && self.kept_levels.get(key) == other.kept_levels.get(key)
+    }
+    /// Whether `older`, left as it stands, already says all this lineage would: every direct source of this one is
+    /// one of `older`'s, every reading is `older`'s own, and this one is not sealed. Need HEALTH-PUT-AGAIN.
+    pub(crate) fn adds_nothing_to(&self, older: &Lineage) -> bool {
+        self.sealed.is_none() && self.written_from.is_subset(&older.written_from) && self.sources.keys().all(|key| self.reads_as(older, key))
+    }
     pub(crate) fn join_named(&mut self, mut older: Lineage) {
         older.sources.retain(|key, _| self.sources.contains_key(key));
         older.kept_levels.retain(|key, _| self.sources.contains_key(key));
