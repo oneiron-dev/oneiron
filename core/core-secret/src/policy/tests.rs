@@ -1086,3 +1086,32 @@ fn an_act_signed_format_2_may_ask_format_2_of_the_next_and_the_next_is_held_to_i
     assert_eq!(check_line_by_verdict(&before, Some(&asks_3.to_value()), Owner).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
     assert_eq!(check_line_by_verdict(&[], Some(&then.to_value()), Owner).unwrap_err().word, words::POLICY_NOT_NEXT, "the other conditions hold as in check");
 }
+
+/// Piece 11's live door: the rule a Gate that judges by verdict is handed ([`supplied_rules_by_verdict`]) lets a vault
+/// ENTER format 2 (the Owner's act that asks format 2 of the next act passes the supplied check, where the rule of
+/// [`supplied_rules`] refuses it), and the fold's [`signed_at_least`] then holds every act after it to a dual record.
+/// The door: a format named that its verdict does not carry counts for nothing, also on a slot that holds no value.
+#[test]
+fn the_rule_judged_by_verdict_lets_a_vault_enter_format_2_and_holds_the_next_act_to_it() {
+    use core_decls::setting::ChangeSigner::Owner;
+    let by_verdict = supplied_rules_by_verdict();
+    let live = supplied_rules();
+    assert_eq!(by_verdict.len(), live.len());
+    assert!(by_verdict[0].0 == live[0].0 && by_verdict[0].1 == live[0].1, "the same owner and name");
+    let asks = Policy { signed_as: 2, ..next(&Policy::default_of_the_build()) };
+    assert_eq!((live[0].2.check)(&[], Some(&asks.to_value()), Owner).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
+    assert_eq!((by_verdict[0].2.check)(&[], Some(&asks.to_value()), Owner), Ok(()));
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+    let keys = ks.signer_keys(&key).expect("kept here");
+    let verdict = |signature: Option<crate::Signature>| crate::verify_verdict(&keys, Purpose::new("test.policy.act"), b"an act", &signature.expect("kept here"));
+    let classical = verdict(ks.sign(&key, Purpose::new("test.policy.act"), b"an act"));
+    let hash = verdict(ks.sign_for_use(&key, crate::SignatureUse::PolicyAct, Purpose::new("test.policy.act"), b"an act"));
+    let then = Policy { signed_as: 2, ..next(&asks) };
+    assert_eq!((by_verdict[0].2.check)(&[asks.to_value()], Some(&then.to_value()), Owner), Ok(()), "the line is left to the verdict");
+    assert_eq!(signed_at_least(&[asks.to_value()], classical).unwrap_err().word, words::POLICY_SIGNED_BELOW);
+    assert_eq!(signed_at_least(&[asks.to_value()], hash), Ok(()));
+    let restated = Policy::default_of_the_build().to_value();
+    assert_eq!(check_signed(&[], Some(&restated), Owner.signed_in(1), hash).unwrap_err().word, words::POLICY_SIGNED_BELOW, "named format 1, verdict format 2");
+    assert_eq!(check_signed(&[], Some(&restated), Owner.signed_in(2), hash), Ok(()));
+}
