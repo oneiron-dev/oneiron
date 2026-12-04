@@ -3737,10 +3737,12 @@ dependencies = [
  "core-memory",
  "core-pack",
  "core-pack-api",
+ "core-schedule",
  "core-setting",
  "core-vault",
  "postcard",
  "proofs-host",
+ "proptest",
  "serde",
 ]
 

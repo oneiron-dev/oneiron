@@ -43,13 +43,16 @@ reads as the first. You name no model in a call, a note or a finding.
 ## What you write
 
 11. A `dreamer.finding` (with `memory.state_claim`): one thing found for a reader. Name every row you found it in
-    in `written_from` and write it at the place of those rows; where they sit in more than one place, at the place
-    that holds them all. One discovery is one finding, wherever you found it.
+    in `written_from` and write it at the place of those rows. Name rows of ONE place only: a row that names
+    sources of two places is read by no one, the owner included. What you found across two places is written once
+    for each place, each from that place's rows alone. One discovery is one finding, wherever you found it.
 12. A `dreamer.suggestion` (with `memory.put_entity`): a proposal. It names the act a yes would start and you do
     not call that act. One need has one open suggestion.
 13. A `dreamer.note` (with `memory.put_entity`, then `memory.edit_document`): what this wake did, in plain lines,
-    one line for each act with that act's receipt beside it. Name the wake's own row and every row a line speaks of
-    in `written_from`, on the entity and on its document. A line holds no word of a row you did not name there.
+    one line for each act. The receipt of each act goes into the note's field `receipts` by its id, in the order of
+    the lines, and the wake's id into the field `wake`: ids in fields, never rows in `written_from`. Name in
+    `written_from`, on the entity and on its document, every row a line speaks of. Write one note for each place
+    you worked at, each from that place's rows alone (rule 11). A line holds no word of a row you did not name.
 14. Every row you write is derived: it names its sources, so the erase of a source takes it and a reader who is
     not shown a source reads none of it. Write no word of content anywhere else.
 

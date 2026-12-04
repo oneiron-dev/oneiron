@@ -1,15 +1,201 @@
-//! The declaration's own checks: it validates with no body, its pin is stable, and every name sits under the pack's.
+//! The declaration's own checks and the pure parts: the declaration validates with no body and pins its files; the
+//! model's switch has one row for each position; the texts name only what the pack declares and what the Dreamer may
+//! call; the jobs and the agent kept ready are the brief's.
 
-use crate::{PACK, declaration, kinds};
-use core_pack_api::BodyForm;
+use crate::model::{self, TABLE};
+use crate::{PACK, agent, cadence_keys, cleanup_modes, declaration, files, findings, jobs, keys, kinds, line_when_empty, model_switch, resident_dreaming};
+use crate::{agent_when_a_bodyless_pack_brings_one, jobs_when_a_job_names_its_verb};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::schedule::{ArmBy, JobPlace, Late, RunsOn, When};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::{BodyForm, ContentHash};
+use proptest::prelude::*;
+use std::collections::BTreeSet;
 
 #[test]
-fn the_declaration_validates_with_no_body_and_its_pin_is_stable() {
+fn the_declaration_validates_with_no_body_pins_thirteen_files_and_its_pin_is_stable() {
     let d = declaration();
     assert_eq!(core_pack::validate(&d), Ok(()));
     assert_eq!(d.content_hash(), declaration().content_hash());
     assert_eq!((d.name.clone(), d.body), (PACK, BodyForm::None));
     assert!(d.verbs.is_empty() && d.jobs.is_empty() && d.hooks.is_empty() && d.requests.shapes.is_empty(), "nothing runs it");
+    assert!(d.grant_asked.powers.is_empty() && d.agents.is_empty() && d.hears.is_empty() && d.ports_offered.is_empty() && d.ports_filled.is_empty());
     assert_eq!(d.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![kinds::NOTE, kinds::FINDING, kinds::SUGGESTION]);
-    assert!(d.keys.iter().all(|k| k.name.as_str().starts_with("dreamer.") && k.set_by.is_normal()), "keys of its own, none risky");
+    assert_eq!(d.keys.len(), 21);
+    assert!(d.keys.iter().all(|k| k.name.is_under(&PACK) && k.set_by.is_normal()), "keys of its own, none risky (the brief's ruling (a))");
+    let pinned: Vec<_> = d.files.iter().map(|f| (f.path.clone(), f.hash, f.len)).collect();
+    let table = model::table_text();
+    let bytes: Vec<_> = files::ALL.iter().map(|(path, bytes)| (path.to_string(), ContentHash::of(bytes), bytes.len() as u64)).chain([(model::FILE.to_string(), ContentHash::of(table.as_bytes()), table.len() as u64)]).collect();
+    assert_eq!(pinned, bytes, "twelve files on disk and the rendered table, each pinned by the hash of its bytes");
+}
+
+/// The owner's word on the model: ONE key selects the position, the default is the first, and every position of the
+/// key has exactly one row of the one table; the rendered file has one line for each.
+#[test]
+fn every_position_of_the_models_switch_has_one_row_of_the_table_and_the_default_is_the_first() {
+    assert_eq!(TABLE.len(), model_switch::POSITIONS.len());
+    for position in &model_switch::POSITIONS {
+        assert_eq!(TABLE.iter().filter(|row| row.position == *position).count(), 1, "{position} has one row");
+        assert_eq!(model::row(position).map(|row| &row.position), Some(position));
+    }
+    let d = declaration();
+    let switches: Vec<_> = d.keys.iter().filter(|k| k.name == model_switch::KEY).collect();
+    assert_eq!(switches.len(), 1, "one key selects the position");
+    assert_eq!(switches[0].default, Value::Name(model_switch::FIRST), "the default is the first position");
+    assert_eq!(model::row_in_force(&switches[0].default).position, model_switch::FIRST);
+    assert_eq!(model::row_in_force(&Value::Name(model_switch::SECOND)).position, model_switch::SECOND);
+    let text = model::table_text();
+    for row in &TABLE {
+        let lines: Vec<&str> = text.lines().filter(|line| line.starts_with(&format!("{} | ", row.position))).collect();
+        assert_eq!(lines.len(), 1, "one line of the file for {}", row.position);
+        assert!(lines[0].contains(&format!("| {} | {} | {} |", row.model, row.effort, row.thought_budget_tokens)), "{}", lines[0]);
+    }
+    // The first position as the owner's word gives it, and what a call may then ask for.
+    let first = model::row(&model_switch::FIRST).expect("the first position has its row");
+    assert_eq!((first.effort, first.schema_held, first.output_tokens()), ("low", true, first.thought_budget_tokens + first.answer_tokens));
+    assert!(TABLE.iter().all(|row| ["low", "medium", "high"].contains(&row.effort) && !row.model.trim().is_empty() && row.model.len() <= 200), "an effort the hub takes, a name in the catalogue's bound");
+    assert!(d.keys.iter().all(|k| k.name == model_switch::KEY || !k.name.as_str().starts_with("dreamer.model")), "no second key of the model: the effort is a field of the table");
+}
+
+proptest! {
+    /// A value of the switch that names no position, or is no name at all, reads as the default's row: the core takes
+    /// no list of the values a key may hold.
+    #[test]
+    fn a_value_that_names_no_position_reads_as_the_first(word in "[a-z]{1,12}(\\.[a-z]{1,12}){0,3}", number in any::<i64>(), flag in any::<bool>()) {
+        let named = Name::parse(&word).map(Value::Name).unwrap_or(Value::Text(word.clone()));
+        let is_position = model_switch::POSITIONS.iter().any(|p| p.as_str() == word);
+        prop_assume!(!is_position);
+        for value in [named, Value::Text(word), Value::Int(number), Value::Bool(flag), Value::Absent] {
+            prop_assert_eq!(&model::row_in_force(&value).position, &model_switch::FIRST);
+        }
+    }
+}
+
+/// The ten jobs kept ready for G22 are the brief's: nine at their cadence key on the home machine, taken again, late
+/// once then on from now; the resident's per arming at its subject under the power of its own name; each has its
+/// file; the keys they alone read are declared with them and not before.
+#[test]
+fn the_ten_jobs_kept_ready_fire_at_their_cadence_keys_on_the_home_machine_and_the_residents_is_armed_for_one_resident() {
+    let (ready, their_keys) = jobs_when_a_job_names_its_verb();
+    assert_eq!(ready.len(), 10);
+    for job in &ready {
+        assert!(files::of_job(&job.name).is_some_and(|path| files::ALL.iter().any(|(p, _)| *p == path)), "{} has its file", job.name);
+        if job.name == jobs::RESIDENT {
+            assert_eq!((job.when.clone(), job.arm_by.clone(), job.place.clone()), (When::PerArming, ArmBy::Power(jobs::RESIDENT), JobPlace::Subject));
+            assert_ne!(job.runs_on, RunsOn::HomeMachine, "it fires on the machine where it was armed");
+        } else {
+            let When::Setting(cadence) = &job.when else { panic!("{} fires at a cadence key", job.name) };
+            assert!(their_keys.iter().any(|k| k.name == *cadence), "{cadence} is declared with its job");
+            assert_eq!((job.runs_on, job.may_be_taken_again, job.late.clone()), (RunsOn::HomeMachine, true, Late::Run), "{}", job.name);
+        }
+        assert!(!job.wakes_stopped_vault, "no job wakes a stopped vault");
+    }
+    assert_eq!(their_keys.len(), 12, "ten cadences and the two digest keys");
+    let declared = declaration();
+    assert!(their_keys.iter().all(|k| k.name.is_under(&PACK) && k.set_by.is_normal() && !declared.keys.iter().any(|d| d.name == k.name)), "not declared before G22");
+    let mut with_jobs = declaration();
+    with_jobs.keys.extend(their_keys);
+    with_jobs.jobs = ready;
+    assert_eq!(core_pack::validate(&with_jobs).map_err(|r| r.word), Err(core_pack::words::NOTHING_RUNS_IT), "today's build refuses a bodyless pack's job");
+    assert_eq!(jobs::CALLS.as_str(), "dispatch.wake");
+}
+
+/// The Dreamer kept ready for G30: its definition is the pinned file's text, so the digest an Owner taps is that
+/// file's hash; its Grant is the powers of the verbs its files call; the declaration validates with it added.
+#[test]
+fn the_agent_kept_ready_is_the_pinned_definition_with_the_powers_of_the_verbs_its_files_call() {
+    let brought = agent_when_a_bodyless_pack_brings_one();
+    let pinned = declaration().files.into_iter().find(|f| f.path == files::DREAMER).expect("the definition is a pinned file");
+    assert_eq!((brought.name.clone(), brought.digest()), (agent::DREAMER, pinned.hash));
+    assert_eq!(brought.grant.powers, agent::CALLS.iter().map(|(_, power, _)| Name::new(power)).collect::<BTreeSet<_>>());
+    let mut with_the_agent = declaration();
+    with_the_agent.agents = vec![brought];
+    assert_eq!(core_pack::validate(&with_the_agent), Ok(()));
+}
+
+/// The dotted names a text gives in backticks: `a.b`, `a.b.c` in lower case, digits and underscores; a file's name
+/// (an old file a case cites) is none.
+fn dotted_names(text: &str) -> Vec<&str> {
+    let spans = text.split('`').skip(1).step_by(2);
+    let a_file = |span: &str| span.ends_with(".rs") || span.ends_with(".md");
+    spans.filter(|span| span.contains('.') && !span.starts_with('.') && !span.ends_with('.') && !a_file(span) && span.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')).collect()
+}
+
+/// The verbs a file lists under its heading `## Verbs`: the ones its steps call.
+fn verbs_it_calls(text: &str) -> Vec<&str> {
+    text.split_once("\n## Verbs\n").map(|(_, list)| dotted_names(list)).unwrap_or_default()
+}
+
+fn texts() -> Vec<(&'static str, &'static str)> {
+    files::ALL.iter().map(|(path, bytes)| (*path, std::str::from_utf8(bytes).expect("UTF-8"))).collect()
+}
+
+/// The keys and the kind of the care pack that the profile recipe reads.
+// NAMES[companion-care]: copied from its published names.
+const CARE_NAMES: [&str; 7] = ["care.profile", "care.profile.on", "care.profile.every", "care.profile.dense_at", "care.profile.size.compact", "care.profile.size.text", "care.profile.size.narrative"];
+
+/// The sentence 6.9, its text half: "no recipe calls delete or erase" and "the stewardship recipe only drafts". Every
+/// verb a file of the pack names is one the Dreamer may call (`agent::CALLS`) or one it names as the act of a
+/// suggestion and never calls (`agent::NAMED_NEVER_CALLED`); no verb it may call, and no power of its Grant, deletes,
+/// erases, redacts, sends or installs; a file's own list of the verbs it calls holds none of the named-only acts; and
+/// the stewardship recipe names the send as a suggestion's act and lists no send among its calls.
+#[test]
+fn no_recipe_calls_delete_or_erase_and_the_stewardship_recipe_only_drafts() {
+    let may_call: BTreeSet<&str> = agent::CALLS.iter().map(|(verb, _, _)| *verb).collect();
+    let named_only: BTreeSet<&str> = agent::NAMED_NEVER_CALLED.into_iter().collect();
+    let losing = |name: &str| ["delete", "erase", "redact", "send", "install"].iter().any(|word| name.contains(word));
+    assert!(agent::CALLS.iter().all(|(verb, power, _)| !losing(verb) && !losing(power)), "the Dreamer's Grant holds no power to delete, erase, send or install");
+    assert!(named_only.iter().all(|verb| !may_call.contains(verb) && !agent::powers().contains(&Name::parse(verb).expect("a name"))), "a named-only act is no power of the Dreamer's");
+    // The scan sees verbs where the files give them: asserted first, so that the checks below are not blind.
+    let cleanup = texts().into_iter().find(|(path, _)| *path == files::CLEANUP).expect("the cleanup program").1;
+    assert!(dotted_names(cleanup).contains(&"memory.archive") && verbs_it_calls(cleanup).contains(&"memory.archive"), "the cleanup archives");
+    for (path, text) in texts() {
+        if path != files::DREAMER {
+            assert!(!verbs_it_calls(text).is_empty(), "{path} lists the verbs it calls");
+        }
+        for name in dotted_names(text).into_iter().filter(|name| !name.starts_with("dreamer.") && !name.starts_with("care.")) {
+            assert!(may_call.contains(name) || named_only.contains(name), "{path} names `{name}`, which the Dreamer may neither call nor name as a suggestion's act");
+        }
+        for verb in verbs_it_calls(text) {
+            assert!(may_call.contains(verb) && !losing(verb), "{path} lists `{verb}` among its calls");
+        }
+    }
+    let stewardship = texts().into_iter().find(|(path, _)| *path == files::STEWARDSHIP).expect("the stewardship recipe").1;
+    assert!(dotted_names(stewardship).contains(&"channels.send"), "it names the send as the act a yes would start");
+    assert!(dotted_names(stewardship).contains(&"dreamer.suggestion"), "and writes the draft as a suggestion");
+    assert!(!verbs_it_calls(stewardship).iter().any(|verb| verb.starts_with("channels.")), "it calls no verb of the channels");
+    // Every call of the list is used by a file, so the Grant asks for no power that no step needs.
+    for (verb, _, _) in agent::CALLS {
+        assert!(texts().iter().any(|(_, text)| dotted_names(text).contains(&verb)), "`{verb}` is called by no file");
+    }
+}
+
+/// Every name under the pack's own that a file gives is a name the pack declares (a key declared now or with its job,
+/// a kind, a predicate, a value of a key, a job, a position, the agent), and every name of the care pack is one that
+/// pack publishes: a text cannot send the Dreamer to a key or a kind that does not exist.
+#[test]
+fn every_name_of_the_packs_own_that_a_file_gives_is_declared() {
+    let d = declaration();
+    let (ready, their_keys) = jobs_when_a_job_names_its_verb();
+    let mut declared: BTreeSet<String> = d.keys.iter().chain(&their_keys).map(|k| k.name.to_string()).collect();
+    declared.extend(d.kinds.iter().map(|k| k.name.to_string()));
+    declared.extend(ready.iter().map(|j| j.name.to_string()));
+    let values = [line_when_empty::WAIT, line_when_empty::OWN_MACHINE, cleanup_modes::ACT_AND_REPORT, cleanup_modes::LIST_FIRST, resident_dreaming::OWN_MODEL, resident_dreaming::DREAMERS_MODEL, resident_dreaming::OFF, agent::DREAMER];
+    declared.extend(values.iter().chain(&findings::ALL).chain(&model_switch::POSITIONS).map(|n| n.to_string()));
+    assert!(declared.contains(keys::WAKE_WRAP_AFTER_MS.as_str()) && declared.contains(cadence_keys::NIGHT_EVERY.as_str()));
+    let mut read_by_a_file: BTreeSet<&str> = BTreeSet::new();
+    for (path, text) in texts() {
+        for name in dotted_names(text) {
+            if name.starts_with("dreamer.") {
+                assert!(declared.contains(name), "{path} names `{name}`, which the pack does not declare");
+                read_by_a_file.insert(name);
+            } else if name.starts_with("care.") {
+                assert!(CARE_NAMES.contains(&name), "{path} names `{name}`, which the care pack does not publish");
+            }
+        }
+    }
+    // Declare nothing that nothing reads: every key declared today is read by a file.
+    for key in &d.keys {
+        assert!(read_by_a_file.contains(key.name.as_str()), "{} is declared and no file reads it", key.name);
+    }
 }

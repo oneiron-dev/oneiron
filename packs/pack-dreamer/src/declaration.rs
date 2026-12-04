@@ -46,8 +46,9 @@ pub fn agent_when_a_bodyless_pack_brings_one() -> AgentBrought {
 
 /// What a wake did: an entity of Memory's with the lines as its text document, found by its words. ERASE: the erase
 /// of a row it names as a source takes it in the same commit (Memory's lineage); its lineage and archive mark go
-/// with it. THE WRITER OWES: every row a line speaks of, and the wake's own row, in `written_from` on the entity and
-/// on its document; a line holds no word of a row that is not named there.
+/// with it. THE WRITER OWES: every row a line speaks of in `written_from`, on the entity and on its document, all of
+/// ONE place, the note's own (a row naming sources of two places is read by no one: proved through the base host);
+/// a line holds no word of a row that is not named there; a receipt and the wake are ids in fields, never sources.
 fn note() -> KindDecl {
     let mut note = KindDecl::new(kinds::NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     note.indexed.words = true;
@@ -57,7 +58,7 @@ fn note() -> KindDecl {
 
 /// One thing found: a claim of Memory's, a node of the graph walk by its subject. ERASE: as a note's, and the erase
 /// of its subject takes it (a claim is keyed by its subject). THE WRITER OWES: every row the finding was found in, in
-/// `written_from`, and the write at the place of those rows; then a reader not shown a source reads no finding.
+/// `written_from`, all of one place, and the write at that place; then a reader not shown a source reads no finding.
 fn finding() -> KindDecl {
     let mut finding = KindDecl::new(kinds::FINDING, TABLE_CLAIM, Shape::Claim);
     finding.indexed.graph = true;
@@ -66,7 +67,7 @@ fn finding() -> KindDecl {
 }
 
 /// One proposal: an entity of Memory's with no document, not indexed (it is listed, not searched). ERASE: as a
-/// note's. THE WRITER OWES: the rows that show the need, in `written_from`.
+/// note's. THE WRITER OWES: the rows that show the need, in `written_from`, all of one place, the suggestion's own.
 fn suggestion() -> KindDecl {
     let mut suggestion = KindDecl::new(kinds::SUGGESTION, TABLE_ENTITY, Shape::Entity { document: None });
     suggestion.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
