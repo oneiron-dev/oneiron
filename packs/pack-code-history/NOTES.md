@@ -47,7 +47,7 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 
 | Piece | Old lines | Here |
 | --- | --- | --- |
-| The declaration, the kinds and the forms (`CD/types.rs`, `codec.rs`, `mod.rs`; `CR/types.rs`, `mod.rs`, `codec.rs`, `tree_codec.rs`; `CS/mod.rs`) | 451 | 618 (`lib.rs` 160, `declaration.rs` 94, `forms.rs` 364: the forms of 18 verbs are published here for four packs) |
+| The declaration, the kinds and the forms (`CD/types.rs`, `codec.rs`, `mod.rs`; `CR/types.rs`, `mod.rs`, `codec.rs`, `tree_codec.rs`; `CS/mod.rs`) | 451 | 610 (`lib.rs` 151, `declaration.rs` 95, `forms.rs` 364: the forms of 18 verbs are published here for four packs) |
 | Commit, pointer and revert (`CR/storage.rs`, `forks.rs`, `graph.rs`, `commit_metadata.rs`, `queue.rs`, `queue_root.rs`) | 1,537 | about 330 (`rows.rs` 145, the commit, revert, pointer and verify parts of the body) |
 | The advance that gave way (`CR/proposals.rs`) | 261 | about 25 (`code.pointer_moved`; `code.change.open` and `withdraw`) |
 | Symbols as entities, edges in Memory's graph (`CS/codec.rs`, `keys.rs`, `storage.rs`, `manifest_reads.rs`, `types.rs`, `relations.rs`, `validate.rs`) | 2,443 | about 130 (the ingest, `symbols`, the read of symbols) |
