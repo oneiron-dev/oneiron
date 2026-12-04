@@ -3364,6 +3364,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-discovery"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "proofs-host",
+]
+
+[[package]]
 name = "pack-document-seal"
 version = "0.0.1"
 dependencies = [
