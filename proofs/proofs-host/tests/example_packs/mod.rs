@@ -49,6 +49,8 @@ pub mod usher;
 pub mod scouts;
 pub mod relay;
 
+mod bodyless_build_keys;
+mod repeated_notes_in_one_partition;
 mod held_firing_and_refused_work;
 mod job_armed_again_by_its_own_firing;
 mod both_together;
