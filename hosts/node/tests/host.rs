@@ -20,6 +20,7 @@ use proofs_host::{Machine, frame, output_of, owner_call};
 use std::path::Path;
 use std::process::{Command, Output};
 
+mod child;
 mod outside;
 
 /// The Owner asks who is in the vault.

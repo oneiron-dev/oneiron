@@ -12,8 +12,9 @@
 //! request leaves with its one HTTP port ([`outside::HttpPort`]), read from the declarations it is handed: no list
 //! of ports is kept here. A host that reaches nothing fills none, and the Gate says "not available here" at the
 //! call. A server, MCP, a command line and the bindings are generated from the verbs' declarations and are not in
-//! this crate.
+//! this crate. [`child`] is the supervisor of the processes the host starts (an organ, a guest's runner).
 
+pub mod child;
 pub mod outside;
 
 use core_base::register::{Name, Refusal};
