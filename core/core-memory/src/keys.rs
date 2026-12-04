@@ -79,9 +79,26 @@ pub fn document_key_parts(key: &RowKey) -> Option<(EntityId, u64, Id)> {
     (document_key(entity, number, writer) == *key).then_some((entity, number, writer))
 }
 
-/// The entity a document edit or a text operation (need G37) belongs to, from its key.
+/// The entity a document edit, a text operation (need G37) or a layout operation (need G48) belongs to, from its key.
 pub fn entity_of_document_key(key: &RowKey) -> Option<EntityId> {
-    document_key_parts(key).map(|(entity, _, _)| entity).or_else(|| crate::text_ops::op_of_key(key).map(|(entity, _)| entity))
+    let operation = || crate::text_ops::op_of_key(key).or_else(|| crate::layout_ops::layout_op_of_key(key));
+    document_key_parts(key).map(|(entity, _, _)| entity).or_else(|| operation().map(|(entity, _)| entity))
+}
+
+/// The entity of a row of `memory.document` that READS as a row of its document, each by the form its key names: an
+/// edit of the old door, a text operation (need G37), a layout operation (need G48). THE one test of a document row
+/// by its body: what judges, levels or indexes a document row asks here. `None` for any other row (a body of another
+/// form, the emptied body of an erase that has begun). It reads no other row and widens no reader's view.
+pub fn entity_of_document_row(key: &RowKey, row: &core_rows::store::Row) -> Option<EntityId> {
+    use crate::stored::Body;
+    let reads = if document_key_parts(key).is_some() {
+        row.body::<crate::shapes::DocumentEdit>().is_some()
+    } else if crate::text_ops::op_of_key(key).is_some() {
+        row.body::<crate::text_ops::OpRow>().is_some()
+    } else {
+        row.body::<crate::layout_ops::LayoutOpRow>().is_some()
+    };
+    entity_of_document_key(key).filter(|_| reads)
 }
 
 /// The entities a part hangs from, from the part's key: an edit's entity, a claim's subject, an

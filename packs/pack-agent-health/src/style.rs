@@ -6,7 +6,7 @@
 
 use crate::forms::{Moved, StyleNumber, StyleNumbers};
 use core_pack_api::base::fingerprint::Id;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One turn of an agent, as the job reads it: who wrote it, under which model, when, and its words (read in the act,
 /// never stored).
@@ -88,6 +88,28 @@ pub fn has_list(text: &str) -> bool {
 /// A word as the hedge list is matched: lower case, without the marks around it.
 fn word(w: &str) -> String {
     w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase()
+}
+
+/// The stored rows a style act reads again, within the one ceiling of `at_most` histories in all (the second readings
+/// of w4 and w5): each reached row comes with its stored histories (`None`: a row that cannot be counted whole) and
+/// is taken in order while the call's own histories (`called`) and those taken stay within the ceiling. A row that
+/// would pass it, or cannot be counted whole, is left as it stood; the act refuses only when its own histories pass
+/// the ceiling, before this. Answers the histories to read again and the rows left.
+pub fn read_again_within<R: Ord>(at_most: usize, called: &BTreeSet<Id>, rows: impl IntoIterator<Item = (R, Option<Vec<Id>>)>) -> (BTreeSet<Id>, BTreeSet<R>) {
+    let (mut again, mut left) = (BTreeSet::new(), BTreeSet::new());
+    for (row, histories) in rows {
+        let Some(histories) = histories else {
+            left.insert(row);
+            continue;
+        };
+        let added: BTreeSet<Id> = histories.into_iter().filter(|d| !called.contains(d) && !again.contains(d)).collect();
+        if called.len().saturating_add(again.len()).saturating_add(added.len()) > at_most {
+            left.insert(row);
+        } else {
+            again.extend(added);
+        }
+    }
+    (again, left)
 }
 
 /// One row per (agent, model, window): turns are put in windows of `window_s` seconds from the epoch. The rows come

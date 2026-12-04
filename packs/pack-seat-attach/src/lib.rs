@@ -63,6 +63,9 @@ pub mod keys {
     /// How long a carried try waits for the harness's next recorded `alive`, ack or result before it ends as "seat gone", in
     /// milliseconds (`CHOICE[SEATATTACH-lease]`: no old wait stands behind it).
     pub const LEASE_MS: Name = Name::new("seatattach.lease_ms");
+    /// How many tries that ended here with no try of the dispatcher answered so yet are kept with their end
+    /// (`CHOICE[SEATATTACH-ended-kept]`); past it the oldest goes.
+    pub const ENDED_KEPT: Name = Name::new("seatattach.ended_kept");
 }
 
 pub mod words {
@@ -77,14 +80,15 @@ pub mod words {
     pub const AGENT_NOT_NAMED_HERE: Name = Name::new("seatattach.agent_not_named_here");
     /// Another person's attachment of that agent stands here.
     pub const ATTACHED_BY_ANOTHER: Name = Name::new("seatattach.attached_by_another");
-    /// An ack, a result or an `alive` names a try the attachment does not carry, or a hand-over names a run that
-    /// already ended once on this seat.
+    /// An ack, a result or an `alive` names a try the attachment does not carry (or one whose run passed its
+    /// `wrap_at` with no result), or a hand-over names an older try of a run this seat answered with its end.
     pub const NOT_THIS_TRY: Name = Name::new("seatattach.not_this_try");
     /// The attach names an id the act's view shows no person for at this place.
     pub const NO_SUCH_AGENT: Name = Name::new("seatattach.no_such_agent");
     /// A re-attach of a STANDING attachment that carries a try (its result, its lease or a detach ends it first).
     pub const TRY_CARRIED: Name = Name::new("seatattach.try_carried");
-    /// The try ended because its harness made no recorded `alive`, ack or result within `seatattach.lease_ms`, or it was detached.
+    /// The try ended because its harness made no recorded `alive`, ack or result within `seatattach.lease_ms`, its run
+    /// passed its `wrap_at` with no result, or it was detached.
     pub const SEAT_GONE: Name = Name::new("seatattach.seat_gone");
     pub const UNREADABLE: Name = Name::new("seatattach.unreadable");
 }
