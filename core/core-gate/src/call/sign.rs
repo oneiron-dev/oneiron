@@ -163,7 +163,7 @@ pub fn signature_use_of(kind: &Name, payload: &[u8]) -> core_secret::SignatureUs
 }
 
 /// The use this machine signs an act for with a key it keeps: the act's own use when the signer has PINS in
-/// Vault's fold, else a frequent act (format 1). A dual record of a key with no pins proves nothing to any machine
+/// Vault's log (`core_vault::log::signer_pins`, what its append counts by), else a frequent act (format 1). A dual record of a key with no pins proves nothing to any machine
 /// and Vault's frame counts none, so such a key signs classically and the fold's line says what that is worth:
 /// an act on the policy below the line in force is refused there, in the policy's own word.
 pub(crate) fn use_signed_here(pins: Option<&core_secret::SignerKeys>, kind: &Name, payload: &[u8]) -> core_secret::SignatureUse {
@@ -219,8 +219,9 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
         if let Some(device) = own_device_key(gate, read, actor).filter(|_| fixed.is_none() && to_sign.signer == MustSign::ActingKey) {
             let seq = next_seq.entry(device).or_insert_with(|| read.folded.vault.seq_of(&device).map_or(0, |(n, _)| n));
             *seq += 1;
-            // Judged by the device key's pins for the use this act is signed for (a policy act: its dual record).
-            let (use_of, pins) = (signature_use(&to_sign.draft), read.folded.vault.pins_of(&device));
+            // Judged by the device key's pins for the use this act is signed for (a policy act: its dual record). The
+            // pins are the LOG's own (`core_vault::log::signer_pins`), the ones its append counts the act by.
+            let (use_of, pins) = (signature_use(&to_sign.draft), core_vault::log::signer_pins(&read.snapshot, &device));
             let framed = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: device, seq: *seq, parents, at: times.authority, actor: None };
             let act = gate.own_key.signed_as_framed(framed, &|act| device_signed_for(act, use_of, pins.as_ref()))?;
             parents = vec![act.id()];
@@ -234,7 +235,7 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
         let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
         *seq += 1;
         let named = if fixed.is_none() && to_sign.signer == MustSign::ActingKey { named_actor(&read.folded, actor, &public) } else { None };
-        let use_of = use_signed_here(read.folded.vault.pins_of(&public).as_ref(), &to_sign.draft.kind, &to_sign.draft.payload);
+        let use_of = use_signed_here(core_vault::log::signer_pins(&read.snapshot, &public).as_ref(), &to_sign.draft.kind, &to_sign.draft.payload);
         let body = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: public, seq: *seq, parents, at: times.authority, actor: named };
         let act = SignedAct::sign_for_use(body, &gate.keystore, &key, use_of).ok_or_else(|| no_key("the keystore did not sign with the key this act needs"))?;
         parents = vec![act.id()];
