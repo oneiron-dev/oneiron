@@ -37,6 +37,7 @@ pub mod acts;
 pub mod answers;
 pub mod hand_over;
 pub mod key_records;
+pub mod signing_pin;
 pub mod merge;
 pub mod naming;
 pub mod pairing;
@@ -343,6 +344,9 @@ pub struct MachinePart {
     /// (`machine.key_records_named`, `machine.key_records_released`): the inventory's answer as a value of the log.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     capsule_names: BTreeMap<Id, key_records::CapsuleFacts>,
+    /// The ML-DSA-87 key each machine pinned for its receipts, with the acts that pinned it ([`signing_pin`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    signing_pins: BTreeMap<MachineId, BTreeMap<Vec<u8>, BTreeSet<ActId>>>,
 }
 
 impl MachinePart {
@@ -853,6 +857,7 @@ pub fn purposes() -> Vec<(&'static str, Purpose)> {
         ("machine", pairing::PURPOSE_PAIRING_POSSESSION),
         ("machine", pairing::PURPOSE_PIN_PRINT),
         ("machine", KeyRecordId::PURPOSE),
+        ("machine", signing_pin::PURPOSE_SIGNING_PIN),
     ]
 }
 
