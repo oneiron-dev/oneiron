@@ -34,6 +34,8 @@ pub(crate) mod hear_tests;
 #[cfg(test)]
 mod joined;
 #[cfg(test)]
+mod made_with_tests;
+#[cfg(test)]
 pub(crate) mod pack_work_tests;
 #[cfg(test)]
 mod paid_line_of_place;
