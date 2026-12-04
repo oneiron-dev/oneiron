@@ -4,7 +4,9 @@
 
 use crate::forms::{Addressed, AskAgain, AskHow, End, OnceFor, OnceScope, PartArgs, QuoteArgs, TurnPlacing};
 use crate::room_pages::{RoomCursor, rows_after};
-use crate::turn_plan::{Ceilings, ExpectedRow, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, StreamRead, ask_again, plan_head_move, plan_post, resolve_addressed};
+use crate::turn_plan::{Ceilings, ExpectedRow, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, StreamRead, TailRead, ask_again, plan_head_move, plan_post, resolve_addressed};
+use core_pack_api::rows::store::{Expected, RowKey};
+use std::collections::BTreeMap;
 use crate::{declaration, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
@@ -36,12 +38,17 @@ fn ask(writer: u64, act: u64, at: u64, placing: TurnPlacing, text: &str) -> Post
 fn written(standing: &mut Standing, plan: &PostPlan) {
     let messages = plan.messages.iter().map(|message| message.id);
     match &plan.new_turn {
-        Some(row) => standing.turns.push(StandingTurn { id: plan.turn, row: row.clone(), live: true, messages: messages.collect(), end: row.end }),
+        Some(row) => standing.turns.push(StandingTurn { id: plan.turn, row: row.clone(), live: true, messages: messages.collect(), end: row.end, tail: None }),
         None => {
             let turn = standing.turns.iter_mut().find(|turn| turn.id == plan.turn).expect("a post that continues names a standing turn");
             turn.messages.extend(messages);
             turn.end = plan.messages.last().and_then(|message| message.row.end).unwrap_or(turn.end);
+            // A written tail row has a new version: the stand-in makes one from the last message the act wrote.
+            turn.tail = plan.tail.map(|tail| TailRead { last_order: tail.last_order, version: plan.messages.last().map_or(plan.turn, |message| message.id) });
         }
+    }
+    if plan.head_moved {
+        standing.head_version = Some(plan.turn);
     }
     standing.head = plan.head;
     for message in &plan.messages {
@@ -103,7 +110,10 @@ proptest! {
         prop_assert!(one.head_moved && !two.head_moved, "the head moves only from the head the writer read");
         // The move is a value of the plan: the batch expects the head the plan read. Two posts planned from ONE
         // reading of that head both carry it, the Store commits one, and the other is planned again as `two` is.
-        prop_assert_eq!((&one.expects_rows, &two.expects_rows), (&vec![ExpectedRow::Head { read: Some(root.turn) }], &Vec::new()));
+        // The expectation is the head ROW at the version read: the root's post found no head row, the next one the row the root's post wrote.
+        prop_assert_eq!(&root.expects_rows, &vec![ExpectedRow::Head { room: id(100), version: None }]);
+        prop_assert_eq!((&one.expects_rows, &two.expects_rows), (&vec![ExpectedRow::Head { room: id(100), version: Some(root.turn) }], &Vec::new()));
+        prop_assert_eq!(one.expects_rows[0].in_the_store(), (crate::turn_plan::head_key(id(100)), Expected::Version(root.turn)));
         prop_assert_eq!((standing.head, one.main_child, two.main_child), (Some(one.turn), Some((root.turn, one.turn)), None));
         prop_assert_eq!(two.new_turn.as_ref().and_then(|turn| turn.follows), Some(root.turn), "a second child of the same parent: no text is copied");
         let mut by_time: Vec<_> = standing.turns.iter().map(|turn| RoomCursor { at: turn.row.at.0, turn: turn.id }).collect();
@@ -258,6 +268,23 @@ fn an_int_key_whose_value_does_not_read_falls_back_to_its_declared_default_and_n
     assert_eq!(crate::declaration::int_in_force(&d.keys, None, &keys::STREAM_DEFAULT), None, "a key that is no Int has no number");
 }
 
+// A ceiling is `SmallerIsStricter`: a stored 0 and a stored negative number read as 1, never as the default (the
+// loosest value); a value that is no Int reads as the default.
+#[test]
+fn a_ceiling_set_to_zero_or_below_reads_as_one_and_never_as_its_loosest_value() {
+    use core_pack_api::decls::setting::{CompareRule, Value};
+    let d = declaration();
+    let ceilings: Vec<_> = d.keys.iter().filter(|key| key.rule == CompareRule::SmallerIsStricter).map(|key| key.name.clone()).collect();
+    assert_eq!(ceilings, [keys::REPLY_STRIPS_PAGE_MAX, keys::TURN_ADDRESSED_MAX, keys::TURN_PARTS_MAX, keys::STREAM_PARTS_MAX, keys::READ_ROOM_PAGE_MAX]);
+    for key in ceilings {
+        let read = |value: Option<Value>| crate::declaration::ceiling_in_force(&d.keys, value.as_ref(), &key);
+        assert_eq!([0, -1, i64::MIN].map(|set| read(Some(Value::Int(set)))), [Some(1); 3], "{key}");
+        assert_eq!([1, 7].map(|set| read(Some(Value::Int(set)))), [Some(1), Some(7)], "{key}");
+        assert!(read(None) == read(Some(Value::Bool(true))) && read(None).is_some_and(|default| default >= 256), "{key}");
+    }
+    assert_eq!(crate::declaration::ceiling_in_force(&d.keys, Some(&Value::Int(3)), &keys::STREAM_DEFAULT), None, "a key that is no Int has no count");
+}
+
 proptest! {
     // Two ends of one stream (two finishes, or a finish and the deadline's firing) that read the same row plan the
     // same expectation of that row's version, in every shape of post: the Store commits one of them, and the
@@ -274,27 +301,84 @@ proptest! {
         prop_assert!(finish.expects_rows.contains(&ExpectedRow::Stream(read)) && idle.expects_rows.contains(&ExpectedRow::Stream(read)));
         prop_assert!(goes_on || finish.turn != idle.turn, "without the expectation these would be two turns of one text");
         let by_hand = plan_post(&standing, &ask(1, 200, 9, placing(Some(first.turn)), "typed"), LIMITS).expect("a post by hand");
-        prop_assert_eq!(&by_hand.expects_rows, &vec![ExpectedRow::Head { read: Some(first.turn) }], "a post that ends no stream expects only the head it moves");
+        prop_assert_eq!(&by_hand.expects_rows, &vec![ExpectedRow::Head { room: id(100), version: Some(first.turn) }], "a post that ends no stream expects only the head it moves");
+        prop_assert_eq!(ExpectedRow::Stream(read).in_the_store(), (crate::stream_text::stream_key(id(1), id(500)), Expected::Version(id(version))));
 
     }
 
-    // Two posts that continue one turn from one reading both expect the last message they read: one commits, and
-    // the other is planned again on what stands, at the next order.
+    // Two posts that go on with one turn MEET in one row, the turn's tail: each puts it and expects it as it read
+    // it (absent, or at a version). Of two plans made from one reading the Store's rule lets one land; the other is
+    // answered stale and is planned again on what stands, at the next order. The same holds for two flushes of a
+    // stream and for a flush and a post by hand.
     #[test]
-    fn two_posts_that_go_on_with_one_turn_expect_the_last_message_they_read_and_the_second_plans_the_next_order(first_act in 1u64..50, second_act in 50u64..100) {
+    fn of_two_posts_that_go_on_with_one_turn_from_one_reading_the_stores_rule_lets_one_land(first_act in 1u64..50, second_act in 50u64..100, gone_on_before in any::<bool>()) {
         let mut standing = room();
         let first = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(1, 0, 1, placing(None), "cut short") });
         let go_on = |act| PostAsk { end: End::Incomplete, ..ask(1, act, 9, TurnPlacing { continues: Some(first.turn), ..placing(Some(first.turn)) }, "more") };
+        let mut store = Stored::default();
+        if gone_on_before {
+            let before = posted(&mut standing, &go_on(200));
+            prop_assert!(store.lands(&before), "the first post that goes on finds no tail row and puts it");
+        }
+        let read = standing.turns[0].tail.map(|tail| tail.version);
+        prop_assert_eq!(read.is_some(), gone_on_before);
         let here = plan_post(&standing, &go_on(first_act), LIMITS).expect("goes on");
         let there = plan_post(&standing, &go_on(second_act), LIMITS).expect("goes on from the same reading");
-        let read = ExpectedRow::LastMessage { turn: first.turn, last: Some(first.messages[0].id) };
-        prop_assert_eq!((&here.expects_rows, &there.expects_rows), (&vec![read], &vec![read]));
-        prop_assert_eq!(here.messages[0].row.order, there.messages[0].row.order);
+        prop_assert_eq!((&here.expects_rows, &there.expects_rows), (&vec![ExpectedRow::Tail { turn: first.turn, version: read }], &vec![ExpectedRow::Tail { turn: first.turn, version: read }]));
+        prop_assert_eq!((here.tail.map(|tail| tail.last_order), here.messages[0].row.order), (there.tail.map(|tail| tail.last_order), there.messages[0].row.order), "both planned the same order");
+        prop_assert!(store.lands(&here), "one lands");
+        prop_assert!(!store.lands(&there), "and the Store answers the other stale: the tail row is no longer as it read it");
         written(&mut standing, &here);
         let again = plan_post(&standing, &go_on(second_act), LIMITS).expect("planned again on what stands");
-        prop_assert_eq!(&again.expects_rows, &vec![ExpectedRow::LastMessage { turn: first.turn, last: Some(here.messages[0].id) }]);
-        prop_assert_ne!(again.expects_rows[0], read);
         prop_assert_eq!(again.messages[0].row.order, here.messages[0].row.order + 1);
+        prop_assert_eq!(again.tail.map(|tail| tail.last_order), Some(again.messages[0].row.order), "the tail holds the last order, a number");
+        prop_assert!(store.lands(&again));
+    }
+
+    // A stream's saved text is posted by its END (`finish`, `cancel`: judged at the caller's place, which may be
+    // wider than the room; the idle firing: the pack's own act, where no writer is judged) or by a FLUSH. On each
+    // of these paths the plan reads the roster as a value and a writer who is no longer of the room posts nothing.
+    #[test]
+    fn a_streams_saved_text_is_posted_only_while_its_writer_is_of_the_room_on_every_path_that_hands_it_over(writer in 1u64..=5, by_the_idle_firing in any::<bool>(), goes_on in any::<bool>(), version in any::<u64>()) {
+        let mut standing = room();
+        standing.roster.push(RosterMember { person: id(5), handles: Vec::new() });
+        let first = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(writer, 0, 1, placing(None), "the flushed start of the turn") });
+        standing.roster.retain(|member| member.person != id(5) && member.person != id(4));
+        let of_the_room = writer <= 3;
+        let placing_of = || if goes_on { TurnPlacing { continues: Some(first.turn), ..placing(Some(first.turn)) } } else { placing(Some(first.turn)) };
+        // The idle firing and a flush end the turn incomplete; a finish ends it complete.
+        let handed_over = PostAsk { from_stream: Some(StreamRead { writer: id(writer), stream: id(500), version: id(version) }), end: if by_the_idle_firing { End::Incomplete } else { End::Complete }, ..ask(writer, 1, 9, placing_of(), "the saved text") };
+        match plan_post(&standing, &handed_over, LIMITS) {
+            Ok(plan) => prop_assert!(of_the_room && plan.messages.iter().map(|message| message.text.as_str()).collect::<String>() == "the saved text"),
+            Err(refused) => {
+                prop_assert!(!of_the_room, "a writer of the room is not refused: {}", refused.reason());
+                prop_assert_eq!((&refused, refused.word()), (&PlanRefused::WriterLeftRoom(id(writer)), words::NOT_IN_ROOM));
+                prop_assert!(refused.reason().contains("stays saved under its writer"), "the refusal says what becomes of the text");
+            }
+        }
+        // The same post BY HAND is not judged by the plan: the Gate judged that writer's power at the room's place.
+        let by_hand = PostAsk { from_stream: None, ..handed_over };
+        prop_assert!(plan_post(&standing, &by_hand, LIMITS).is_ok());
+    }
+}
+
+/// The Store's rule for a batch's expectations (the core's `Expected`), on the versions of the rows these plans
+/// name: a batch lands only if every row is absent, or at the version, as the plan read it; then the rows it puts
+/// take a new version. The keeper's run hands the same expectations to the real Store.
+#[derive(Default)]
+struct Stored(BTreeMap<RowKey, Id>);
+
+impl Stored {
+    fn lands(&mut self, plan: &PostPlan) -> bool {
+        let holds = plan.expects_rows.iter().map(ExpectedRow::in_the_store).all(|(key, expected)| match expected {
+            Expected::Absent => !self.0.contains_key(&key),
+            Expected::Present => self.0.contains_key(&key),
+            Expected::Version(version) => self.0.get(&key) == Some(&version),
+        });
+        if let (true, Some(tail)) = (holds, plan.tail) {
+            self.0.insert(crate::turn_plan::tail_key(tail.turn), plan.messages.last().map_or(plan.turn, |message| message.id));
+        }
+        holds
     }
 }
 
@@ -346,6 +430,7 @@ fn the_head_moves_only_from_the_head_the_writer_read_to_a_trunk_turn_and_the_sam
     assert_eq!(plan_head_move(&standing, Some(main.turn), id(77)).map_err(|(word, _)| word), Err(words::SHAPE_REFUSED));
     let moved = plan_head_move(&standing, Some(main.turn), fork.turn).expect("the head the writer read stands");
     assert_eq!((moved.head, moved.main_children.clone()), (fork.turn, vec![(root.turn, fork.turn)]), "the fork becomes the main child of its parent");
+    assert_eq!((moved.head_version_read, standing.head_version), (Some(main.turn), Some(main.turn)), "the move expects the head ROW at the version it read: two moves from one reading do not both land");
     standing.head = Some(moved.head);
     let back = plan_head_move(&standing, Some(fork.turn), main.turn).expect("the undo is the same move, swapped");
     assert_eq!((back.head, back.main_children), (main.turn, vec![(root.turn, main.turn)]));

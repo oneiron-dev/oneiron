@@ -85,7 +85,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // It posts a request turn and calls nobody: the author's seat hears the turn and answers in an act of its
         // own. The paid run is that act's, judged there with its own quote and hold: this verb declares no money
         // (a verb that can make money leave names a quote and a payer, and this one takes no hold).
-        // NEED[TALK-N2]: a mark for "it wakes an author whose answer is a paid run".
+        // NEED[TALK-N3]: a mark for "it wakes an author whose answer is a paid run".
         at_the_room(write(verbs::TURN_ASK_AGAIN, form::ASK_AGAIN_ARGS, form::POSTED, Undo::Unstated, powers::POST)),
         // NEED[TALK-N2]: as `talk.turn.post`.
         shown_to_the_room(at_the_room(write(verbs::STREAM_BEGIN, form::STREAM_BEGIN_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST))),
@@ -144,4 +144,15 @@ pub fn int_in_force(keys: &[KeyDecl], in_force: Option<&Value>, key: &Name) -> O
         (_, Some(Value::Int(default))) => Some(*default),
         _ => None,
     }
+}
+
+/// A ceiling's value as a count, never below 1: a stored 0 and a stored negative number both read as 1, the
+/// strictest value of a `SmallerIsStricter` key (a negative number is below every count, so it is no way to the
+/// loosest value). A value that is no Int reads as the key's declared default.
+pub fn ceiling_in_force(keys: &[KeyDecl], in_force: Option<&Value>, key: &Name) -> Option<usize> {
+    let number = match in_force {
+        Some(Value::Int(n)) => int_in_force(keys, None, key).map(|_| *n),
+        _ => int_in_force(keys, None, key),
+    };
+    number.map(|n| usize::try_from(n.max(1)).unwrap_or(usize::MAX))
 }

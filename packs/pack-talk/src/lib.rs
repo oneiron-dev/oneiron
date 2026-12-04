@@ -50,6 +50,9 @@ pub mod kinds {
     pub const HEAD: Name = Name::new("talk.head");
     /// Derived, made again from the turns: the main child of a parent, and a thread's count and last time.
     pub const LINE: Name = Name::new("talk.line");
+    /// Derived, one row for each turn that was gone on with: the order of its last message as a number, no word of
+    /// content. Keyed under the turn, it goes with the turn's erase. Declared with the code that writes it (G50).
+    pub const TURN_TAIL: Name = Name::new("talk.turn.tail");
     /// A turn that arrives in parts, on the machine that takes it: ids, counts and moments, and its saved text as
     /// large bytes that go with the row.
     pub const STREAM: Name = Name::new("talk.stream");
@@ -162,7 +165,8 @@ pub mod words {
     /// hex id of that turn is the text after the last space.
     pub const ALREADY_ANSWERED: Name = Name::new("talk.already_answered");
     /// A person addressed by id is not on the roster of the room (or of the private thread); or a stream is begun by
-    /// a machine's or a pack's own act, which is no person and no agent. Whether the WRITER may post is the Gate's.
+    /// a machine's or a pack's own act, which is no person and no agent; or the writer of a stream's saved text is no
+    /// longer of the room when its end would post it. Whether the WRITER of a post by hand may post is the Gate's.
     pub const NOT_IN_ROOM: Name = Name::new("talk.not_in_room");
     /// The shape of the conversation refuses the append, the span or the move (the text says which rule).
     pub const SHAPE_REFUSED: Name = Name::new("talk.shape_refused");

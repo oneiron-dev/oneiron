@@ -56,6 +56,15 @@ pub fn split_text(text: &str, split_at: usize) -> Vec<&str> {
     pieces
 }
 
+/// Where an append that brings a stream's saved text past `split_at` cuts it: the text before the cut is posted in
+/// that act as the next messages of the stream's turn, and the rest stays saved as the stream's one part. The cut
+/// is the start of the LAST piece of `split_text`, so: nothing is cut while the text is one piece; what stays is
+/// never empty and never over the bound (the stream's end always has a message to carry the end); and the
+/// messages of a stream flushed along the way are exactly the pieces of its whole text split once.
+pub fn flush_cut(text: &str, split_at: usize) -> usize {
+    text.len() - split_text(text, split_at).last().map_or(0, |last| last.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +89,31 @@ mod tests {
             if (0..1_000_000).contains(&after) && last < u64::MAX / 2 {
                 prop_assert_eq!(due.0 - last, after as u64 * 1_000);
             }
+        }
+    }
+
+    proptest! {
+        // The flush of a stream, on values. The state between two appends is only what the rows hold (the messages
+        // already posted, the one saved text), so a close and a reopen between two flushes loses nothing: every
+        // step below is made from those two values alone.
+        #[test]
+        fn a_stream_flushed_along_the_way_posts_every_byte_once_in_order_as_the_pieces_of_its_whole_text(parts in proptest::collection::vec("\\PC{0,24}", 0..12), split_at in 1usize..40) {
+            let (mut posted, mut saved): (Vec<String>, String) = (Vec::new(), String::new());
+            for part in &parts {
+                let arrived = [saved.as_str(), part.as_str()].concat();
+                let cut = flush_cut(&arrived, split_at);
+                prop_assert_eq!(cut > 0, split_text(&arrived, split_at).len() > 1, "a flush is planned exactly when the saved text is past one piece");
+                let (posting, keeping) = arrived.split_at(cut);
+                posted.extend(split_text(posting, split_at).into_iter().map(str::to_string));
+                prop_assert!(arrived.is_empty() || (!keeping.is_empty() && split_text(keeping, split_at).len() == 1), "what stays saved is one piece, never empty");
+                saved = keeping.to_string();
+            }
+            // The stream's end posts what is saved.
+            posted.extend(split_text(&saved, split_at).into_iter().map(str::to_string));
+            let whole = parts.concat();
+            prop_assert_eq!(posted.concat(), whole.clone(), "every byte of every part lands in exactly one message, in order");
+            prop_assert!(posted.iter().all(|message| !message.is_empty() && (message.len() <= split_at || message.chars().count() == 1)), "no message is over the split");
+            prop_assert_eq!(posted, split_text(&whole, split_at).into_iter().map(str::to_string).collect::<Vec<_>>(), "the same messages as the whole text posted at once");
         }
     }
 

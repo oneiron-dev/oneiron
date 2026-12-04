@@ -7,14 +7,15 @@ use crate::turn_plan::{self, Ceilings, PlanRefused, PostAsk};
 use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{Draft, RowKey};
 use core_pack_api::{ActContext, Answer};
 
 /// What a verb asks of the kept rows. The fields are read by the keeper's run (`keep`).
 #[allow(dead_code)]
 pub(crate) enum Ask {
-    /// A turn to write. A stream's end also drops the stream's rows and its deadline in the same commit.
-    Post { ask: Box<PostAsk>, dropping: Vec<RowKey>, disarming: Option<RowKey> },
+    /// A turn to write, or further messages of one. `stream`: the post hands over a stream's saved text.
+    Post { ask: Box<PostAsk>, stream: Option<StreamRows> },
     AskAgain(AskAgainArgs),
     HeadMove(HeadMoveArgs),
     SessionClose(SessionCloseArgs),
@@ -23,12 +24,25 @@ pub(crate) enum Ask {
     Read(Id),
 }
 
+/// What the batch of a post that hands over a stream's saved text does with the stream's own rows, in the SAME
+/// commit as the turn's rows. An end drops them all and disarms the deadline; a flush drops the saved parts, puts
+/// the stream's row and its one kept part again, and arms the deadline again.
+#[allow(dead_code)]
+pub(crate) struct StreamRows {
+    /// The stream row's own place: the turn is written there, never at a caller's wider place.
+    pub place: Place,
+    pub dropping: Vec<RowKey>,
+    pub putting: Vec<Draft>,
+    pub disarming: Option<RowKey>,
+    pub arming: Option<(RowKey, Moment)>,
+}
+
 impl Ask {
     /// The ask of `talk.turn.post`: the writer is the proved actor, the moment the act's.
     pub(crate) fn post(cx: &ActContext, args: &PostArgs, ceilings: Ceilings) -> Result<Ask, Refusal> {
         turn_plan::check_ask(&args.placing, &args.parts, false, ceilings).map_err(refused)?;
         let ask = PostAsk { writer: cx.actor.id, at: cx.at, act: cx.act, placing: args.placing.clone(), parts: args.parts.clone(), end: args.end, asks_again: None, may_be_empty: false, from_stream: None };
-        Ok(Ask::Post { ask: Box::new(ask), dropping: Vec::new(), disarming: None })
+        Ok(Ask::Post { ask: Box::new(ask), stream: None })
     }
 
     fn what(&self) -> &'static str {
@@ -54,9 +68,14 @@ pub(crate) fn refused(refusal: PlanRefused) -> Refusal {
 // through the scoped roster read), calls the plan (`turn_plan::plan_post`; for `Ask::AskAgain`,
 // `turn_plan::ask_again` first; for `Ask::HeadMove`, `turn_plan::plan_head_move`), and answers the batch: the
 // core's rows through the keeper, `talk.head` and `talk.line` (declared then), the expectations of
-// `PostPlan::expects_no_answer` and of `PostPlan::expects_rows` (the stream's row at the version its end read, as
-// `Expected::Version` at `stream_text::stream_key`; the last message of a turn gone on with), the rows of `dropping` deleted, the deadline of `disarming` disarmed, the receipt's
-// word. For a read it cuts a page with `room_pages`, `quote_strips` and `conversation_shape`. A stream that
+// `PostPlan::expects_no_answer` and of `PostPlan::expects_rows` (each one through `ExpectedRow::in_the_store`: the
+// stream's row, this machine's head row and a turn's tail row, each at the VERSION this act read, or absent), the
+// tail row of `PostPlan::tail` put at `turn_plan::tail_key` (`talk.turn.tail`, declared then: derived, the last
+// order as a number), and for a stream (`StreamRows`) its rows dropped and put, its deadline disarmed or armed
+// again, the turn written at the stream row's own place; then the receipt's word (a flush ends in
+// `talk.arriving`). For a stream's end and its flush the plan refuses a writer who is no longer on the roster
+// (`talk.not_in_room`): the refusal is answered as it is, nothing of the stream is dropped, and its saved text
+// stays under its writer until that writer ends the stream from inside the room or is erased. For a read it cuts a page with `room_pages`, `quote_strips` and `conversation_shape`. A stream that
 // `regenerates` is checked here at its end; the old code also checked it at its opening (old FIX 3152), which
 // `talk.stream.begin` owes once turns can be read.
 // NEED[MADE-WITH]: `talk.read.turn_models` answers `model: None` for every turn until the core marks the model

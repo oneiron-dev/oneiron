@@ -41,7 +41,7 @@ impl TalkBody {
 
     /// A ceiling's value as a count: a stored 0 or less reads as 1, as the strictest value of the key.
     pub(crate) fn most(&self, cx: &ActContext, key: &Name) -> Result<usize, Refusal> {
-        Ok(usize::try_from(self.int(cx, key)?.max(1)).unwrap_or(usize::MAX))
+        crate::declaration::ceiling_in_force(&self.decl.keys, cx.settings.get(key), key).ok_or_else(|| no_entry(key))
     }
 
     /// The two ceilings of one post.

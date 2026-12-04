@@ -5,7 +5,8 @@ use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey};
 use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, End, PartArgs, PostArgs, ReadRoomArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, TurnPlacing};
-use pack_talk::{body, declaration, kinds, receipts, verbs, words};
+use core_pack_api::decls::setting::Value;
+use pack_talk::{body, declaration, keys, kinds, receipts, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
 use serde::Serialize;
 
@@ -167,6 +168,12 @@ fn nobody_but_its_writer_at_its_room_appends_to_or_ends_a_stream_and_a_person_wi
     }
     assert_eq!(refused(append(&mut vault, Some(member.key), stream.stream, "words of another", home())).word, words::NO_SUCH_STREAM);
     assert_eq!(refused(append(&mut vault, None, stream.stream, "from another place", elsewhere())).word, words::NO_SUCH_STREAM, "the writer in another place reaches no stream of the room");
+    // An end is cut to the stream row's own place as well: called at a place that does not hold the row, the
+    // writer's own finish and cancel are answered as if there were no stream, and the row stands (counted below).
+    for verb in [verbs::STREAM_FINISH, verbs::STREAM_CANCEL] {
+        let answer = vault.call(None, verb, frame(&StreamEndArgs { stream: stream.stream }), elsewhere());
+        assert_eq!(refused(answer).word, words::NO_SUCH_STREAM, "an end from a place that does not hold the stream's row");
+    }
     let neighbour = vault.let_in("neighbour-d", Some(elsewhere()));
     assert_eq!(refused(append(&mut vault, Some(neighbour.key), stream.stream, "from next door", elsewhere())).word, words::NO_SUCH_STREAM, "another person in another place, with the power there, reaches no stream of the room");
     let no_power = refused(begin(&mut vault, Some(outsider.key), home()));
@@ -251,6 +258,35 @@ fn the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at
     assert!(there.iter().all(|(key, row)| !key.table.as_str().starts_with("talk.stream") || row.body.is_empty()), "no row of the stream is on the second machine");
 }
 
+// Nothing is refused for size: an append that brings a stream's saved text past `talk.message.split_at` plans a
+// flush (the text so far becomes messages of the stream's turn). The flush's write is the keeper's (need G50), so
+// today such an append is refused `talk.keeper_missing` and changes nothing; the stream goes on below the split.
+#[test]
+fn an_append_that_brings_the_saved_text_past_the_split_plans_a_flush_and_until_the_keeper_changes_nothing() {
+    let mut vault = vault();
+    done(vault.set(None, keys::MESSAGE_SPLIT_AT, Value::Int(48)), &core_pack_api::base::register::Name::new("setting.set"));
+    let stream = begun(&mut vault, None);
+    let saved = appended(&mut vault, None, stream.stream, "thirty bytes of a slow answer, ");
+    assert_eq!((saved.parts, saved.bytes), (1, 31));
+    assert_eq!(refused(append(&mut vault, None, stream.stream, "and thirty more that pass it.", home())).word, words::KEEPER_MISSING);
+    let rows = rows_of_the_pack(&mut vault);
+    assert_eq!((in_table(&rows, &kinds::STREAM).len(), in_table(&rows, &kinds::STREAM_PART).len()), (1, 1), "the refused append saved no part and dropped none");
+    let on: StreamSeen = appended(&mut vault, None, stream.stream, "it goes on.");
+    assert_eq!((on.parts, on.bytes), (2, 42), "the stream goes on from what was saved, below the split");
+}
+
+// A ceiling is smaller-is-stricter: a value of 0 or below reads as 1 at the door, never as the loosest value.
+#[test]
+fn a_ceiling_set_below_one_lets_a_stream_save_one_part_and_refuses_the_second_by_the_keys_name() {
+    let mut vault = vault();
+    let set = vault.set(None, keys::STREAM_PARTS_MAX, Value::Int(-5));
+    done(set, &core_pack_api::base::register::Name::new("setting.set"));
+    let stream = begun(&mut vault, None);
+    appended(&mut vault, None, stream.stream, "the one part");
+    let second = refused(append(&mut vault, None, stream.stream, "a second part", home()));
+    assert!(second.word == words::TOO_MANY && second.why.contains("talk.stream.parts_max") && second.why.contains("at most 1"), "{second:?}");
+}
+
 // The door of an agent's own stream: an agent let in the real way, as the proved actor of its own act, begins a
 // stream (its write is held for a person's confirm, as every write of an agent's is), and the row is kept under the
 // agent, so an erase of that agent takes it. A machine's and a pack's own act begin none (NEED[G34] in the body).
@@ -258,13 +294,11 @@ fn the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at
 fn an_agent_that_is_the_proved_actor_of_its_own_act_begins_a_stream_and_its_row_is_kept_under_the_agent() {
     let mut vault = vault();
     let scout = vault.let_in_agent("agent-scout", Some(home()));
-    match begin(&mut vault, Some(scout.key), home()) {
-        CallAnswer::Held { .. } => {
-            let (receipts, refusals) = vault.confirm_every_open_ask();
-            assert!(refusals.is_empty() && receipts.iter().any(|receipt| receipt.verb == verbs::STREAM_BEGIN), "after the yes the agent's begin runs: {refusals:?}");
-        }
-        answer => drop(done(answer, &verbs::STREAM_BEGIN)),
-    }
+    let answer = begin(&mut vault, Some(scout.key), home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "today's core holds an agent's write for a person's yes: {answer:?}");
+    assert!(rows_of_the_pack(&mut vault).is_empty(), "nothing is written while the act is held");
+    let (receipts, refusals) = vault.confirm_every_open_ask();
+    assert!(refusals.is_empty() && receipts.iter().any(|receipt| receipt.verb == verbs::STREAM_BEGIN), "after the yes the agent's begin runs: {refusals:?}");
     let agent: Id = scout.person.into();
     let rows = rows_of_the_pack(&mut vault);
     let streams = in_table(&rows, &kinds::STREAM);

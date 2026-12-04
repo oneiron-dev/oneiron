@@ -14,6 +14,7 @@ use crate::{keys, receipts, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Expected, RowKey};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The purposes the ids of a turn, a message and a session are made under: from the act that wrote them, never
@@ -31,6 +32,35 @@ pub struct StandingTurn {
     pub live: bool,
     pub messages: Vec<Id>,
     pub end: End,
+    /// The turn's tail row as this reading found it; `None`: no post has gone on with the turn yet.
+    pub tail: Option<TailRead>,
+}
+
+/// The tail row of a turn that was gone on with (`talk.turn.tail`), as a plan read it: the order of the turn's last
+/// message as a number, and the row's version. The row holds no word of content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TailRead {
+    pub last_order: u32,
+    pub version: Id,
+}
+
+/// The tail row a post that goes on with a turn puts: the ONE row in which two such posts meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedTail {
+    pub turn: Id,
+    pub last_order: u32,
+}
+
+/// The key of a turn's tail row: the turn's stored key, then `/tail`, so the row goes with an erase of the turn.
+// NEED[G50]: the keeper's forms name the turn row's stored key (today: the turn id's stored bytes). If they give
+// the turn row a count of its own, that row replaces this one.
+pub fn tail_key(turn: Id) -> RowKey {
+    RowKey::new(crate::kinds::TURN_TAIL, [turn.to_stored().as_slice(), b"/tail"].concat())
+}
+
+/// The key of this machine's head row for one room's conversation.
+pub fn head_key(room: Id) -> RowKey {
+    RowKey::new(crate::kinds::HEAD, room.to_stored().to_vec())
 }
 
 /// One person on the roster of the room (or of the private thread the turn is written in), with their handles.
@@ -56,6 +86,8 @@ pub struct Standing {
     pub turns: Vec<StandingTurn>,
     /// This machine's head.
     pub head: Option<Id>,
+    /// The version of this machine's head row (`talk.head`) at this reading; `None`: no head row stands.
+    pub head_version: Option<Id>,
     pub roster: Vec<RosterMember>,
     /// Sessions ended by `talk.session.close`.
     pub closed_sessions: BTreeSet<Id>,
@@ -96,12 +128,25 @@ pub struct StreamRead {
 pub enum ExpectedRow {
     /// The stream's row at the version its end read: two finishes, or a finish and the idle firing, write one turn.
     Stream(StreamRead),
-    /// This machine's head is still the one the plan read: of two posts on one head that both planned to move it,
-    /// one commits; the other is planned again and lands as a second child that moves nothing.
-    Head { read: Option<Id> },
-    /// The turn a post goes on with still ends in the message the writer read (`None`: it held none), so two posts
-    /// that continue one turn never take the same order.
-    LastMessage { turn: Id, last: Option<Id> },
+    /// This machine's head row is still at the version the plan read (`None`: none stood): of two posts on one
+    /// head that both planned to move it, one commits; the other is planned again and lands as a second child that
+    /// moves nothing.
+    Head { room: Id, version: Option<Id> },
+    /// The tail row of the turn a post goes on with is still at the version the plan read (`None`: none stood).
+    /// Every such post puts that row, so two posts that continue one turn from one reading never take the same order.
+    Tail { turn: Id, version: Option<Id> },
+}
+
+impl ExpectedRow {
+    /// The Store's expectation this stands for: the row's key, and the version read or `Absent`.
+    pub fn in_the_store(&self) -> (RowKey, Expected) {
+        let at = |version: &Option<Id>| version.map_or(Expected::Absent, Expected::Version);
+        match self {
+            ExpectedRow::Stream(read) => (crate::stream_text::stream_key(read.writer, read.stream), Expected::Version(read.version)),
+            ExpectedRow::Head { room, version } => (head_key(*room), at(version)),
+            ExpectedRow::Tail { turn, version } => (tail_key(*turn), at(version)),
+        }
+    }
 }
 
 /// A write of a turn, as the plan reads it.
@@ -118,7 +163,7 @@ pub struct PostAsk {
     pub asks_again: Option<AskAgain>,
     /// A stream's end and a request turn may hold no text; a post by hand may not.
     pub may_be_empty: bool,
-    /// Set by a stream's end: the stream's row as that act read it.
+    /// Set by a stream's end and by its flush: the stream's row as that act read it.
     pub from_stream: Option<StreamRead>,
 }
 
@@ -159,6 +204,8 @@ pub struct PostPlan {
     pub expects_no_answer: Vec<OnceKey>,
     /// The rows the batch expects as this plan read them.
     pub expects_rows: Vec<ExpectedRow>,
+    /// The tail row the batch puts: set by every post that goes on with a turn.
+    pub tail: Option<PlannedTail>,
     /// The word the receipt ends in.
     pub word: Name,
 }
@@ -169,6 +216,8 @@ pub enum PlanRefused {
     NothingToPost,
     Link(&'static str),
     NotInRoom(Id),
+    /// The writer of a stream's saved text is no longer of the room when the stream's end or flush would post it.
+    WriterLeftRoom(Id),
     AlreadyAnswered { first: Id },
     Shape(ShapeRefused),
     Message(MessageRefused),
@@ -183,7 +232,7 @@ impl PlanRefused {
         match self {
             PlanRefused::NothingToPost => words::NOTHING_TO_POST,
             PlanRefused::Link(_) | PlanRefused::Message(_) => words::LINK_REFUSED,
-            PlanRefused::NotInRoom(_) => words::NOT_IN_ROOM,
+            PlanRefused::NotInRoom(_) | PlanRefused::WriterLeftRoom(_) => words::NOT_IN_ROOM,
             PlanRefused::AlreadyAnswered { .. } => words::ALREADY_ANSWERED,
             PlanRefused::Shape(_) => words::SHAPE_REFUSED,
             PlanRefused::Quote(_) => words::QUOTE_REFUSED,
@@ -197,6 +246,7 @@ impl PlanRefused {
             PlanRefused::Link(why) | PlanRefused::Quote(why) => (*why).into(),
             PlanRefused::TooMany { key, most, what } => format!("{what} at most {most}: the Setting {key} holds that number"),
             PlanRefused::NotInRoom(person) => format!("a person addressed by id is not on the roster of the room: {}", person.to_hex()),
+            PlanRefused::WriterLeftRoom(person) => format!("the writer of a stream's saved text is no longer on the roster of the room, so the text is not posted; it stays saved under its writer: {}", person.to_hex()),
             PlanRefused::AlreadyAnswered { first } => format!("the turn already has its one answer: {}", first.to_hex()),
             PlanRefused::Shape(refused) => refused.reason().into(),
             PlanRefused::Message(refused) => refused.reason().into(),
@@ -332,12 +382,19 @@ fn check_quotes(ask: &PostAsk, standing: &Standing, shape: &ConversationShape) -
 
 /// The plan of one post: every check in order, then every row it writes. `standing` is read as it stood at the
 /// act's moment; the batch that carries the plan expects every row of `expects_rows` as it was read (the head it
-/// moves, the stream it ends, the last message of a turn it goes on with) and no row under `expects_no_answer`.
+/// moves, the stream it ends or flushes, the tail of a turn it goes on with) and no row under `expects_no_answer`.
 pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<PostPlan, PlanRefused> {
     check_ask(&ask.placing, &ask.parts, ask.may_be_empty, limits.ceilings)?;
     let placing = &ask.placing;
-    // The plan judges no permission: the Gate judged the writer's power at the room's place, and Scope narrows what
-    // the act reads. The roster is read for the people ADDRESSED alone.
+    // A post by hand: the plan judges no permission. The Gate judged the writer's power at the room's place, and
+    // Scope narrows what the act reads; the roster is read for the people ADDRESSED alone.
+    // NEED[ROSTER]: a stream's saved text is different. `talk.stream.finish`, `cancel` and `append` are judged at
+    // the caller's place, which may be wider than the room, and `talk.stream.end_idle` is the pack's own act, where
+    // no writer is judged at all. So for these the roster is read as a value, and a writer who is no longer of
+    // the room posts nothing: the refusal leaves the stream's rows as they were, under their writer.
+    if ask.from_stream.is_some() && !standing.roster.iter().any(|member| member.person == ask.writer) {
+        return Err(PlanRefused::WriterLeftRoom(ask.writer));
+    }
     let mut expects_rows: Vec<ExpectedRow> = ask.from_stream.map(ExpectedRow::Stream).into_iter().collect();
     let addressed_to = resolve_addressed(&standing.roster, &placing.addressed)?;
     let shape = shape_of(standing)?;
@@ -356,8 +413,10 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
             let join = MessageJoin { writer: ask.writer, turn: turn.id, turn_author: Some(turn.row.author), parent_turn: message.row.parent.map(|_| Some(turn.id)), order: message.row.order };
             check_message_joins_turn(&join, &held).map_err(PlanRefused::Message)?;
         }
-        expects_rows.push(ExpectedRow::LastMessage { turn: turn.id, last: turn.messages.last().copied() });
-        return Ok(PostPlan { turn: turn.id, new_turn: None, messages, session: turn.row.session, session_opens: false, conversation_opens: false, head: standing.head, head_moved: false, main_child: None, thread_gained: None, expects_no_answer: Vec::new(), expects_rows, word: receipts::CONTINUED });
+        // The ONE row two posts that go on with this turn meet in: each puts the tail and expects it as it read it.
+        expects_rows.push(ExpectedRow::Tail { turn: turn.id, version: turn.tail.map(|tail| tail.version) });
+        let tail = Some(PlannedTail { turn: turn.id, last_order: messages.last().map_or(first_order.saturating_sub(1), |message| message.row.order) });
+        return Ok(PostPlan { turn: turn.id, new_turn: None, messages, session: turn.row.session, session_opens: false, conversation_opens: false, head: standing.head, head_moved: false, main_child: None, thread_gained: None, expects_no_answer: Vec::new(), expects_rows, tail, word: receipts::CONTINUED });
     }
 
     if let Some(old) = placing.regenerates {
@@ -408,7 +467,7 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     let append = AppendAsk { id: turn, parent: placing.head, thread: placing.thread.is_some(), advance, head: standing.head, placement: Some(SessionPlacement::Ordinary { session }) };
     let appended = shape.plan_append(&append).map_err(PlanRefused::Shape)?;
     if advance {
-        expects_rows.push(ExpectedRow::Head { read: standing.head });
+        expects_rows.push(ExpectedRow::Head { room: placing.room, version: standing.head_version });
     }
     let messages = plan_messages(ask, turn, 0, None, limits.split_at);
     let row = Turn {
@@ -435,7 +494,7 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     } else {
         receipts::POSTED
     };
-    Ok(PostPlan { turn, new_turn: Some(row), messages, session, session_opens, conversation_opens: standing.turns.is_empty(), head: appended.head, head_moved: advance, main_child: appended.mark, thread_gained: placing.thread, expects_no_answer, expects_rows, word })
+    Ok(PostPlan { turn, new_turn: Some(row), messages, session, session_opens, conversation_opens: standing.turns.is_empty(), head: appended.head, head_moved: advance, main_child: appended.mark, thread_gained: placing.thread, expects_no_answer, expects_rows, tail: None, word })
 }
 
 /// What `talk.head.move` writes: this machine's head, and the main child of each parent on the way to it
@@ -444,6 +503,9 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
 pub struct HeadMovePlan {
     pub head: Id,
     pub main_children: Vec<(Id, Id)>,
+    /// The version of this machine's head row the plan read (`None`: none stood): the batch expects the row at
+    /// `head_key` exactly so, and of two moves planned from one reading the Store lets one land.
+    pub head_version_read: Option<Id>,
 }
 
 /// Why a head move is refused: the head is not the one the writer read (`talk.stale_head`), or the shape refuses.
@@ -457,7 +519,7 @@ pub fn plan_head_move(standing: &Standing, from: Option<Id>, to: Id) -> Result<H
         return Err((words::SHAPE_REFUSED, ShapeRefused::HeadEntersThread.reason()));
     }
     let line = shape.main_line_to(to).map_err(|refused| (words::SHAPE_REFUSED, refused.reason()))?;
-    Ok(HeadMovePlan { head: to, main_children: line.marks })
+    Ok(HeadMovePlan { head: to, main_children: line.marks, head_version_read: standing.head_version })
 }
 
 /// The request turn of `talk.turn.ask_again`: no text; it follows the head the caller's machine reads, sits in
