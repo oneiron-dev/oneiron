@@ -1,0 +1,29 @@
+[package]
+name = "pack-ads"
+description = "Ads: what a creative is, and how its measured results and a person's edits decide the next one. Words, skills and three kinds; no body."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack of words, skills and kinds with no body: a declaration, `PACK.md`, the skill files, the rules of measuring
+# and the definitions of its kinds. It names `core-pack-api` and nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+
+# The tests: the declaration's own checks with properties, and the pack in a real, rooted vault through the base host
+# (`proofs-host`).
+[dev-dependencies]
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+core-schedule = { workspace = true }
+core-vault = { workspace = true }
+pack-artifacts = { path = "../pack-artifacts" }
+pack-skills = { path = "../pack-skills" }
+postcard = { workspace = true }
+proofs-host = { workspace = true }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
+proptest = { workspace = true }
