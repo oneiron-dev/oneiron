@@ -1,0 +1,275 @@
+//! The writes: a repository, a commit with its tree, a revert, a pointer's move, a change, a conflict, a capture.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, NewClaim, NewEntity, NewRecord, RecordId, Source, Stake, claim_key, record_key};
+use core_pack_api::rows::scope::{Window, level};
+use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, RowKey};
+use core_pack_api::{Answer, HeardChanges};
+
+use super::{Act, CHAIN_CEILING, Commit, done, invalid, not_there};
+use crate::code_locator::decoded_text;
+use crate::commit_chain::{CommitKind, commit_fold};
+use crate::conflict_claim::{ConflictResolution, OpenConflict, check_branch_label};
+use crate::file_mode::validate_code_file_mode;
+use crate::forms::*;
+use crate::repository_path::{check_repository_path, check_text_field};
+use crate::rows::{CommitStored, check_tree, hex, id_text, manifest, tree_hash, unhex};
+use crate::rust_symbols::{is_rust_source_path, parse_rust_definitions};
+use crate::{keys, kinds, words};
+
+/// The longest name of a repository and the longest text that says where it is or came from (old
+/// `MAX_REPO_REF_BYTES` and the path bound): bounds of the forms' decoders.
+const NAME_MAX_BYTES: usize = 1_024;
+const PLACE_TEXT_MAX_BYTES: usize = 4_096;
+/// A ceiling in code on the bytes of one file the ingest parses (the old `MAX_FILE_BYTES`).
+pub(super) const PARSED_FILE_CEILING: u64 = 64 << 20;
+
+impl Act<'_> {
+    pub(super) fn register(&self, args: RegisterArgs) -> Result<Answer, Refusal> {
+        check_text_field(&args.name, NAME_MAX_BYTES, "a repository's name is 1 to 1,024 bytes").map_err(invalid)?;
+        let mut fields = BTreeMap::new();
+        match &args.kept {
+            Kept::InVault => fields.insert("kept".to_owned(), "vault".to_owned()),
+            Kept::ByPointer { folder } => {
+                check_text_field(folder, PLACE_TEXT_MAX_BYTES, "the folder outside is 1 to 4,096 bytes").map_err(invalid)?;
+                fields.insert("folder".to_owned(), folder.clone());
+                // Data with no copy: the row says that the bytes are in a folder outside the vault.
+                fields.insert("kept".to_owned(), "pointer".to_owned())
+            }
+        };
+        if !args.came_from.is_empty() {
+            check_text_field(&args.came_from, PLACE_TEXT_MAX_BYTES, "where it came from is at most 4,096 bytes").map_err(invalid)?;
+            fields.insert("came_from".to_owned(), args.came_from);
+        }
+        let new = NewEntity { origin: self.cx.act.to_stored().to_vec(), place: self.place, label: args.name, fields, level: level::PRIVATE, document: None, source: Source::UserStated, written_from: Vec::new() };
+        let (EntityId(repository), batch) = self.core.memory().put_entity(self.view, self.kind(&kinds::REPOSITORY), &self.writer(), new)?;
+        done(&RepositoryNamed { repository }, batch, words::REGISTERED)
+    }
+
+    /// The archive of a repository (nothing is deleted), and its restore.
+    pub(super) fn archive(&self, named: RepositoryNamed, archive: bool) -> Result<Answer, Refusal> {
+        let key = Self::repository_key(named.repository);
+        if archive {
+            self.repository(named.repository)?;
+            done(&named, self.core.memory().archive(self.view, &self.writer(), &key)?, words::ARCHIVED)
+        } else {
+            done(&named, self.core.memory().restore(self.view, &self.writer(), &key)?, words::RESTORED)
+        }
+    }
+
+    /// The row of one file content and its bytes, unless the vault already holds them for this repository.
+    fn keep_bytes(&self, repository: Id, bytes: &[u8], kept: &mut BTreeSet<[u8; 32]>, batch: Batch) -> Result<(BlobHash, Batch), Refusal> {
+        let hash = BlobHash::of(bytes);
+        let key = Self::blob_key(repository, &hash.0);
+        if !kept.insert(hash.0) || self.row(&key, &kinds::BLOB).is_some() {
+            return Ok((hash, batch));
+        }
+        let staged = self.core.stage_blob(bytes)?;
+        Ok((hash, batch.put(Draft::of(key.clone(), kinds::BLOB, self.place, &(bytes.len() as u64))).use_blob(key, staged)))
+    }
+
+    /// The tree a caller handed in, checked, with the rows of the bytes it brought.
+    fn tree_handed(&self, repository: Id, handed: TreeHanded) -> Result<(TreeMap, Batch), Refusal> {
+        let (mut tree, mut batch, mut kept) = (TreeMap::new(), Batch::new(), BTreeSet::new());
+        match handed {
+            TreeHanded::Hashes(hashes) => tree = hashes,
+            TreeHanded::Files(files) => {
+                for file in files {
+                    check_repository_path(&file.path).map_err(invalid)?;
+                    validate_code_file_mode(file.mode).map_err(invalid)?;
+                    let (hash, with) = self.keep_bytes(repository, &file.bytes, &mut kept, batch)?;
+                    batch = with;
+                    if tree.insert(file.path, TreePath::Bytes { hash: hash.0, bytes: file.bytes.len() as u64, mode: file.mode }).is_some() {
+                        return Err(Refusal::new(words::INVALID, "a tree names a path once"));
+                    }
+                }
+            }
+        }
+        check_tree(&tree).map_err(invalid)?;
+        Ok((tree, batch))
+    }
+
+    /// The commit's Record and, for a new tree, its snapshot Records, in one batch.
+    fn put_commit(&self, repository: &RowKey, message: String, mut stored: CommitStored, tree: Option<&TreeMap>, mut batch: Batch) -> Result<(Id, Batch), Refusal> {
+        let (memory, writer) = (self.core.memory(), self.writer());
+        let act = self.cx.act.to_stored();
+        let record = |text: String, fields: BTreeMap<String, String>, origin: Vec<u8>| NewRecord { place: self.place, text, fields, source: Source::UserStated, level: level::PRIVATE, written_from: vec![repository.clone()], origin };
+        if let Some(tree) = tree {
+            // The key's value is the size of one part: a larger tree is kept in more Records and is not refused.
+            let part = self.cx.settings.get(&keys::SNAPSHOT_FILES).and_then(Value::as_int).unwrap_or(keys::SNAPSHOT_FILES_DEFAULT).max(1) as usize;
+            let paths: Vec<_> = tree.iter().collect();
+            for (number, paths) in paths.chunks(part).enumerate() {
+                let fields = BTreeMap::from([("repository".to_owned(), id_text(stored.repository))]);
+                let origin = [&act[..], b"/tree/", &(number as u64).to_le_bytes()].concat();
+                let (RecordId(snapshot), with) = memory.put_record(self.view, self.kind(&kinds::SNAPSHOT), &writer, record(manifest(paths.iter().copied()), fields, origin))?;
+                stored.snapshots.push(snapshot);
+                batch = batch.and(with);
+            }
+        }
+        let (RecordId(commit), with) = memory.put_record(self.view, self.kind(&kinds::COMMIT), &writer, record(message, stored.to_fields(), act.to_vec()))?;
+        Ok((commit, batch.and(with)))
+    }
+
+    pub(super) fn commit_record(&self, args: CommitRecordArgs) -> Result<Answer, Refusal> {
+        let repository = self.repository(args.repository)?;
+        let parent = args.parent.map(|parent| self.commit(args.repository, parent)).transpose()?;
+        let (tree, batch) = self.tree_handed(args.repository, args.tree)?;
+        let tree_hash = tree_hash(&args.message, &tree);
+        let fold = commit_fold(CommitKind::Commit, &tree_hash, Some(self.cx.act), parent.as_ref().map(|parent| parent.stored.fold), None);
+        let stored = CommitStored { repository: args.repository, kind: CommitKind::Commit, parent: args.parent, reverted_to: None, snapshots: Vec::new(), tree_hash, fold, receipt: self.cx.act, evidence: args.evidence };
+        let (commit, batch) = self.put_commit(&repository, args.message, stored, Some(&tree), batch)?;
+        done(&CommitRecorded { commit }, batch, words::COMMITTED)
+    }
+
+    /// A revert adds a commit; every commit stays.
+    pub(super) fn revert(&self, args: RevertArgs) -> Result<Answer, Refusal> {
+        let repository = self.repository(args.repository)?;
+        let parent = self.commit(args.repository, args.parent)?;
+        let to = self.commit(args.repository, args.to)?;
+        // The old rule: a revert names its parent or an ancestor of it.
+        let (mut at, mut steps) = (Some(parent.id), 0);
+        while let Some(commit) = at.filter(|commit| *commit != to.id) {
+            steps += 1;
+            at = if steps > CHAIN_CEILING { None } else { self.commit_of_any(commit).and_then(|commit| commit.stored.parent) };
+        }
+        if at.is_none() {
+            return Err(Refusal::new(words::INVALID, "a revert names its parent or an ancestor of it"));
+        }
+        let message = format!("revert to {}", to.id.to_hex());
+        let tree_hash = tree_hash(&message, &self.tree(&to.stored)?);
+        let fold = commit_fold(CommitKind::Revert, &tree_hash, Some(self.cx.act), Some(parent.stored.fold), Some(to.stored.fold));
+        // The tree is the older commit's own: the same snapshot Records, no second copy.
+        let stored = CommitStored { repository: args.repository, kind: CommitKind::Revert, parent: Some(parent.id), reverted_to: Some(to.id), snapshots: to.stored.snapshots.clone(), tree_hash, fold, receipt: self.cx.act, evidence: Vec::new() };
+        let (commit, batch) = self.put_commit(&repository, message, stored, None, Batch::new())?;
+        done(&CommitRecorded { commit }, batch, words::REVERTED)
+    }
+
+    /// One link of the chain computed again: the commit's tree hash from its snapshot, its fold from its parent's.
+    pub(super) fn link_folds(&self, commit: &Commit) -> Result<(), Refusal> {
+        let differs = |what: &str| Refusal::new(words::FOLD_DIFFERS, format!("{what} of the commit {} differs from the stored one", commit.id.short()));
+        if tree_hash(&commit.message, &self.tree(&commit.stored)?) != commit.stored.tree_hash {
+            return Err(differs("the tree's hash"));
+        }
+        let fold_of = |link: Option<Id>| link.map(|id| self.commit(commit.stored.repository, id).map(|commit| commit.stored.fold)).transpose();
+        let fold = commit_fold(commit.stored.kind, &commit.stored.tree_hash, Some(commit.stored.receipt), fold_of(commit.stored.parent)?, fold_of(commit.stored.reverted_to)?);
+        if fold != commit.stored.fold { Err(differs("the fold")) } else { Ok(()) }
+    }
+
+    pub(super) fn pointer_advance(&self, args: PointerAdvanceArgs) -> Result<Answer, Refusal> {
+        self.repository(args.repository)?;
+        if args.pointer != POINTER_HEAD && args.pointer != POINTER_GREEN {
+            check_branch_label(&args.pointer).map_err(invalid)?;
+        }
+        // Only a commit whose link folds is advanced to.
+        self.link_folds(&self.commit(args.repository, args.to)?)?;
+        let key = Self::pointer_key(args.repository, &args.pointer);
+        let stands = self.pointer(args.repository, &args.pointer);
+        let from = stands.as_ref().map(|(_, seen)| seen.to);
+        if from != args.expected {
+            return Err(Refusal::new(words::POINTER_MOVED, format!("the pointer {} does not name the expected commit", args.pointer)));
+        }
+        let seen = PointerSeen { to: args.to, from, moves: stands.as_ref().map_or(0, |(_, seen)| seen.moves) + 1 };
+        // One writer: the move lands only on the row it read.
+        let expected = stands.map_or(Expected::Absent, |(row, _)| Expected::Version(row.version()));
+        let draft = Draft::in_form(key.clone(), kinds::POINTER, self.place, &seen).map_err(|_| Refusal::new(words::INVALID, "the pointer's row does not encode"))?;
+        done(&PointerAdvanced { to: args.to, from }, Batch::new().expect(key, expected).put(draft), words::ADVANCED)
+    }
+
+    pub(super) fn change_open(&self, args: ChangeOpenArgs) -> Result<Answer, Refusal> {
+        let repository = self.repository(args.repository)?;
+        self.commit(args.repository, args.base)?;
+        let fields = BTreeMap::from([("repository".to_owned(), id_text(args.repository)), ("base".to_owned(), id_text(args.base))]);
+        let new = NewRecord { place: self.place, text: args.intent, fields, source: Source::UserStated, level: level::PRIVATE, written_from: vec![repository], origin: self.cx.act.to_stored().to_vec() };
+        let (RecordId(change), batch) = self.core.memory().put_record(self.view, self.kind(&kinds::CHANGE), &self.writer(), new)?;
+        done(&ChangeNamed { change }, batch, words::OPENED)
+    }
+
+    /// A withdrawn change is archived: nothing that gave way is dropped.
+    pub(super) fn change_withdraw(&self, named: ChangeNamed) -> Result<Answer, Refusal> {
+        self.record(named.change, &kinds::CHANGE).ok_or_else(|| not_there("the change"))?;
+        done(&named, self.core.memory().archive(self.view, &self.writer(), &record_key(RecordId(named.change)))?, words::WITHDRAWN)
+    }
+
+    fn conflict_claim(&self, repository: Id, value: Vec<u8>, written_from: Vec<RowKey>) -> NewClaim {
+        NewClaim { subject: EntityId(repository), predicate: kinds::CONFLICT, value: hex(&value), holds: Window::ALWAYS, place: self.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from, origin: self.cx.act.to_stored().to_vec() }
+    }
+
+    /// A conflict is data: a Claim about the repository over the evidence the caller is shown.
+    pub(super) fn conflict_record(&self, args: ConflictRecordArgs) -> Result<Answer, Refusal> {
+        self.repository(args.repository)?;
+        let open = OpenConflict::new(id_text(args.repository), args.branch, args.trees, args.paths, args.proposals).map_err(invalid)?;
+        let new = self.conflict_claim(args.repository, open.to_bytes(), args.evidence);
+        let (ClaimId(conflict), batch) = self.core.memory().state_claim(self.view, self.kind(&kinds::CONFLICT), &self.writer(), new)?;
+        done(&ConflictNamed { conflict }, batch, words::CONFLICT_RECORDED)
+    }
+
+    /// A resolution is a newer claim that names the chosen tree; the open one stays readable.
+    pub(super) fn conflict_resolve(&self, args: ConflictResolveArgs) -> Result<Answer, Refusal> {
+        self.repository(args.repository)?;
+        let key = claim_key(EntityId(args.repository), ClaimId(args.conflict));
+        let claim = self.core.memory().read_row(self.view, &key).and_then(|row| row.read::<ClaimBody>());
+        let open = claim.and_then(|claim| OpenConflict::from_bytes(&unhex(&claim.value)?).ok()).ok_or_else(|| not_there("the open conflict"))?;
+        let resolution = ConflictResolution::new(open.repository(), open.branch(), args.conflict, args.resolved_tree, args.paths).map_err(invalid)?;
+        let new = self.conflict_claim(args.repository, resolution.to_bytes(), Vec::new());
+        let (ClaimId(conflict), batch) = self.core.supersede_own_claim(self.view, self.kind(&kinds::CONFLICT), &self.writer(), &key, new)?;
+        done(&ConflictNamed { conflict }, batch, words::RESOLVED)
+    }
+
+    /// The guard before "data with no copy": the bytes of a tree kept by pointer are copied into the vault.
+    pub(super) fn capture(&self, args: CaptureArgs) -> Result<Answer, Refusal> {
+        self.repository(args.repository)?;
+        let tree = self.tree(&self.commit(args.repository, args.commit)?.stored)?;
+        let (mut batch, mut kept, mut files) = (Batch::new(), BTreeSet::new(), 0);
+        for file in &args.files {
+            let hash = BlobHash::of(&file.bytes).0;
+            if tree.get(&file.path).is_none_or(|TreePath::Bytes { hash: named, .. }| *named != hash) {
+                return Err(Refusal::new(words::INVALID, "a captured file's bytes are not the bytes the commit's tree names for its path"));
+            }
+            let before = kept.len();
+            batch = self.keep_bytes(args.repository, &file.bytes, &mut kept, batch)?.1;
+            files += (kept.len() - before) as u64;
+        }
+        let left_outside = tree.values().filter(|TreePath::Bytes { hash, .. }| !kept.contains(hash) && self.row(&Self::blob_key(args.repository, hash), &kinds::BLOB).is_none()).count() as u64;
+        done(&Captured { commit: args.commit, files, left_outside }, batch, words::CAPTURED)
+    }
+
+    /// The entry that hears a pointer's move. For the green pointer of a repository it reads the files that
+    /// changed since the commit it last read and keeps what it found, once for the commit green names now.
+    // CHOICE[CODEH-8]: the job and its verb are this one entry.
+    // NEED[G37], NEED[G45]: the symbols as entities with cursor spans, and their edges in one batch, are not written.
+    pub(super) fn ingest(&self, input: &[u8]) -> Result<Answer, Refusal> {
+        let heard = HeardChanges::read(input)?;
+        let (mut batch, mut seen, mut ran) = (Batch::new(), BTreeSet::new(), 0u64);
+        for change in heard.changes.iter().filter(|change| change.kind == kinds::POINTER && change.key.key.ends_with(b"/green")) {
+            let Some(repository) = change.key.key.get(..33).and_then(Id::from_stored).filter(|_| seen.insert(change.key.clone())) else { continue };
+            // The row as it stands now: a late run runs once, at the newest. A row that is gone is not read.
+            let Some(row) = self.view.get(&change.key) else { continue };
+            let at = Act { decl: self.decl, cx: self.cx, view: self.view, core: self.core, place: row.place };
+            let Some((_, green)) = at.pointer(repository, POINTER_GREEN) else { continue };
+            let key = RowKey::new(kinds::INGEST, [&repository.to_stored()[..], b"/ingest"].concat());
+            let before = at.row(&key, &kinds::INGEST).and_then(|row| row.read_in_form::<Ingested>().ok());
+            if before.is_some_and(|before| before.commit == green.to) {
+                continue;
+            }
+            let Ok(tree) = at.commit(repository, green.to).and_then(|commit| at.tree(&commit.stored)) else { continue };
+            let older = before.and_then(|before| at.commit(repository, before.commit).and_then(|commit| at.tree(&commit.stored)).ok()).unwrap_or_default();
+            let (mut files, mut symbols) = (0, 0);
+            for (path, TreePath::Bytes { hash, bytes, .. }) in tree.iter().filter(|(path, entry)| older.get(*path) != Some(entry)) {
+                files += 1;
+                if is_rust_source_path(path) && *bytes <= PARSED_FILE_CEILING {
+                    let source = at.file_bytes(repository, hash, 0, *bytes).ok();
+                    symbols += source.as_deref().and_then(decoded_text).and_then(|text| parse_rust_definitions(path, text).ok()).map_or(0, |found| found.len() as u64);
+                }
+            }
+            let kept = Ingested { commit: green.to, runs: before.map_or(0, |before| before.runs) + 1, files, symbols };
+            let draft = Draft::in_form(key, kinds::INGEST, row.place, &kept).map_err(|_| Refusal::new(words::INVALID, "the ingest's row does not encode"))?;
+            batch = batch.put(draft);
+            ran += 1;
+        }
+        Ok(Answer { output: postcard::to_allocvec(&ran).expect("plain data"), batch, ..Answer::default() })
+    }
+}

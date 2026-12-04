@@ -22,7 +22,7 @@ fn form(last: &str) -> Name {
 pub fn declared_kinds() -> Vec<KindDecl> {
     let record = |name: Name| KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(name, TABLE_RECORD, Shape::Record) };
     let mut repository = KindDecl::new(kinds::REPOSITORY, TABLE_ENTITY, Shape::Entity { document: None });
-    repository.erased_with = vec![kinds::POINTER, kinds::INGEST, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    repository.erased_with = vec![kinds::POINTER, kinds::INGEST, kinds::BLOB, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     vec![
         repository,
         record(kinds::SNAPSHOT),
@@ -31,6 +31,7 @@ pub fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::CONFLICT, TABLE_CLAIM, Shape::Claim),
         KindDecl::new(kinds::POINTER, kinds::POINTER, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
         KindDecl::new(kinds::INGEST, kinds::INGEST, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
+        KindDecl::new(kinds::BLOB, kinds::BLOB, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
     ]
 }
 
@@ -43,7 +44,8 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         // CHOICE[CODEH-9]: the archive and the withdrawal are declared verbs, because an undo is a declared verb.
         write(verbs::REPO_REGISTER, "register", "repository", verbs::REPO_ARCHIVE),
         write(verbs::REPO_CAPTURE, "capture", "captured", verbs::REPO_ARCHIVE),
-        write(verbs::REPO_ARCHIVE, "repository", "repository", verbs::REPO_REGISTER),
+        write(verbs::REPO_ARCHIVE, "repository", "repository", verbs::REPO_RESTORE),
+        write(verbs::REPO_RESTORE, "repository", "repository", verbs::REPO_ARCHIVE),
         write(verbs::CHANGE_OPEN, "change_open", "change", verbs::CHANGE_WITHDRAW),
         write(verbs::CHANGE_WITHDRAW, "change", "change", verbs::CHANGE_OPEN),
         write(verbs::COMMIT_RECORD, "commit_record", "commit", verbs::REVERT),
@@ -77,7 +79,7 @@ pub fn declaration() -> Declaration {
     // The work no person starts: the ingest that hears a pointer's move, the filler's entry, and the read that
     // reaches the rows both look at.
     d.grant_asked = GrantAsked { powers: [verbs::SYMBOLS_INGEST, verbs::ARTIFACT_VERSIONS, powers::READ].into_iter().collect() };
-    let member = [verbs::REPO_REGISTER, verbs::REPO_CAPTURE, verbs::CHANGE_OPEN, verbs::CHANGE_WITHDRAW, verbs::COMMIT_RECORD, verbs::REVERT, verbs::CONFLICT_RECORD, verbs::CONFLICT_RESOLVE, verbs::READ, verbs::DIFF, verbs::BLAME, verbs::VERIFY, verbs::POINTER_READ];
+    let member = [verbs::REPO_REGISTER, verbs::REPO_CAPTURE, verbs::REPO_RESTORE, verbs::CHANGE_OPEN, verbs::CHANGE_WITHDRAW, verbs::COMMIT_RECORD, verbs::REVERT, verbs::CONFLICT_RECORD, verbs::CONFLICT_RESOLVE, verbs::READ, verbs::DIFF, verbs::BLAME, verbs::VERIFY, verbs::POINTER_READ];
     d.words = Words {
         purposes: vec![Name::new(crate::commit_chain::COMMIT_FOLD_PURPOSE.as_str())],
         receipt_words: words::RECEIPT_WORDS.to_vec(),

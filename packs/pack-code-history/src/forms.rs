@@ -78,7 +78,7 @@ pub struct CaptureArgs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Captured {
     pub commit: Id,
-    /// Paths whose bytes this call brought in.
+    /// File contents this call brought into the vault (two paths with the same bytes are one content).
     pub files: u64,
     /// Paths of the commit's tree whose bytes are still outside.
     pub left_outside: u64,

@@ -9,6 +9,7 @@
 
 pub mod cjs_symbols;
 pub mod code_locator;
+pub mod body;
 pub mod code_refusal;
 pub mod commit_chain;
 pub mod conflict_claim;
@@ -17,10 +18,15 @@ pub mod file_mode;
 pub mod forms;
 pub mod line_index;
 pub mod repository_path;
+pub mod rows;
 pub mod rust_symbols;
 pub mod semantic_diff;
 pub mod tree_partition;
 
+#[cfg(test)]
+mod tests;
+
+pub use body::{CodeBody, body};
 pub use declaration::declaration;
 
 use core_pack_api::base::register::Name;
@@ -43,6 +49,9 @@ pub mod kinds {
     pub const CHANGE: Name = Name::new("code.change");
     /// A conflict: a Claim about the repository; a resolution is a newer claim that replaces it.
     pub const CONFLICT: Name = Name::new("code.conflict");
+    /// The bytes of one file content of a repository: a row of the table `code.blob`, keyed
+    /// `<the repository's stored id>/<the 32 bytes of the hash>`; its body is the length, and it uses the bytes.
+    pub const BLOB: Name = Name::new("code.blob");
     /// What the ingest last made for a repository: a row of the table `code.ingest`, keyed
     /// `<the repository's stored id>/ingest`; ids and counts only.
     pub const INGEST: Name = Name::new("code.ingest");
@@ -53,6 +62,7 @@ pub mod verbs {
     pub const REPO_REGISTER: Name = Name::new("code.repo.register");
     pub const REPO_CAPTURE: Name = Name::new("code.repo.capture");
     pub const REPO_ARCHIVE: Name = Name::new("code.repo.archive");
+    pub const REPO_RESTORE: Name = Name::new("code.repo.restore");
     pub const READ: Name = Name::new("code.read");
     pub const DIFF: Name = Name::new("code.diff");
     pub const BLAME: Name = Name::new("code.blame");
@@ -103,7 +113,8 @@ pub mod words {
     pub const REVERTED: Name = Name::new("code.reverted");
     pub const CONFLICT_RECORDED: Name = Name::new("code.conflict_recorded");
     pub const RESOLVED: Name = Name::new("code.resolved");
-    pub const RECEIPT_WORDS: &[Name] = &[REGISTERED, CAPTURED, ARCHIVED, OPENED, WITHDRAWN, COMMITTED, ADVANCED, REVERTED, CONFLICT_RECORDED, RESOLVED];
+    pub const RESTORED: Name = Name::new("code.restored");
+    pub const RECEIPT_WORDS: &[Name] = &[RESTORED, REGISTERED, CAPTURED, ARCHIVED, OPENED, WITHDRAWN, COMMITTED, ADVANCED, REVERTED, CONFLICT_RECORDED, RESOLVED];
 }
 
 /// The one effect its writes reach: the pack's rows change. Unguarded.
