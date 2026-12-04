@@ -99,8 +99,8 @@ impl StoreFiles for CutFiles {
     }
 }
 
-fn open_cut(dir: &Path, fk: &Arc<FileKey>) -> (Arc<CutFiles>, Store, WriteHandle) {
-    let files = Arc::new(CutFiles { inner: FolderFiles::new(dir), cut: AtomicBool::new(false) });
+fn open_cut(dir: &Path, fk: &Arc<FileKey>, cut: bool) -> (Arc<CutFiles>, Store, WriteHandle) {
+    let files = Arc::new(CutFiles { inner: FolderFiles::new(dir), cut: AtomicBool::new(cut) });
     let (store, w) = Store::open_on(files.clone(), fk.clone(), BUILD).unwrap();
     (files, store, w)
 }
@@ -239,9 +239,14 @@ fn g38_a_folder_save_stages_digests_and_moves_no_pointer() {
 
     let l2 = lease("area", "machine-1", "try-2");
     w.materialize_folder(&id("machine-1"), &l2, std::slice::from_ref(&a)).unwrap();
-    std::fs::write(w.folder_place(&l2).unwrap().join("note.txt"), b"unsaved").unwrap();
+    let root = w.folder_place(&l2).unwrap();
+    std::fs::create_dir(root.join("shut")).unwrap();
+    std::fs::write(root.join("shut/note.txt"), b"unsaved").unwrap();
+    // The holder takes the rights away from a folder of its own: the end still removes it.
+    std::fs::set_permissions(root.join("shut"), std::os::unix::fs::PermissionsExt::from_mode(0o500)).unwrap();
     let ended = w.revoke_folder(&l2, FolderEnd::Drop).unwrap();
-    assert_eq!(ended.lost, vec!["note.txt".to_string()], "a dropped change is named");
+    assert_eq!(ended.lost, vec!["shut/note.txt".to_string()], "a dropped change is named");
+    assert!(!root.exists());
 }
 
 /// The promise of the owed cleanup: a revoke ends the lease at once, and when the removal of its
@@ -253,7 +258,7 @@ fn g38_a_crash_mid_cleanup_finishes_at_the_next_open() {
     let l = lease("area", "machine-1", "try-1");
     let root;
     {
-        let (files, _store, mut w) = open_cut(dir.path(), &fk);
+        let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
         let a = source(&mut w, "src-a", "a.txt", b"bytes of a");
         ops(&mut w, vec![put_op("area")]).unwrap();
         w.materialize_folder(&id("machine-1"), &l, &[a]).unwrap();
@@ -272,7 +277,7 @@ fn g38_a_crash_mid_cleanup_finishes_at_the_next_open() {
     // A lay cut half way: the mark of the owed cleanup was written first.
     let laid_at = dir.path().join("folders").join(l.id().to_hex());
     {
-        let (files, _store, mut w) = open_cut(dir.path(), &fk);
+        let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
         let b = source(&mut w, "src-b", "first.txt", b"bytes of b");
         let second = FolderEntry { relative_path: "second.txt".into(), ..b.clone() };
         files.cut.store(true, Ordering::SeqCst);
@@ -297,7 +302,7 @@ fn g38_after_an_erase_no_byte_of_the_erased_row_stays_in_any_folder() {
     let one = lease("area-1", "machine-1", "try-1");
     let two = lease("area-2", "machine-1", "try-1");
     {
-        let (files, _store, mut w) = open_cut(dir.path(), &fk);
+        let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
         let a = source(&mut w, "src-a", "a.txt", erased);
         let b = source(&mut w, "src-b", "b.txt", b"bytes of b");
         ops(&mut w, vec![put_op("area-1"), put_op("area-2")]).unwrap();
@@ -306,11 +311,19 @@ fn g38_after_an_erase_no_byte_of_the_erased_row_stays_in_any_folder() {
         std::fs::copy(w.folder_place(&one).unwrap().join("a.txt"), w.folder_place(&one).unwrap().join("copy.txt")).unwrap();
         assert_eq!(w.folder_copies_of(&key("src-a")).unwrap().len(), 3);
 
-        // The erase of the source: its commit stands; the removal is cut, so the store stops.
+        // The erase of the source: its commit stands; the removal is cut, and what is left is shown.
         files.cut.store(true, Ordering::SeqCst);
-        assert_eq!(ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap_err().word, words::STOPPED);
-        assert!(any_file_holds(&dir.path().join("folders"), erased), "the crash left the bytes");
-        assert_eq!(ops(&mut w, vec![put_op("c")]).unwrap_err().word, words::STOPPED);
+        ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
+        assert!(any_file_holds(&dir.path().join("folders"), erased), "the cut left the bytes");
+        assert_eq!(w.folder_copies_of(&key("src-a")).unwrap().len(), 3, "the erase is not done while a copy stands");
+    }
+    {
+        // An open whose removals are still cut opens all the same: a holder never keeps the vault shut.
+        let (files, _store, mut w) = open_cut(dir.path(), &fk, true);
+        assert_eq!(w.folder_copies_of(&key("src-a")).unwrap().len(), 3);
+        files.cut.store(false, Ordering::SeqCst);
+        w.finish_owed_folders().unwrap();
+        assert!(w.folder_copies_of(&key("src-a")).unwrap().is_empty(), "a tick finishes it");
     }
     let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
     assert!(!any_file_holds(&dir.path().join("folders"), erased), "no byte of the erased row in any folder");

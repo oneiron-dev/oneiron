@@ -306,7 +306,13 @@ impl StoreFiles for FolderFiles {
     }
     fn remove_tree(&self, under: &str) -> io::Result<()> {
         let _held = self.writing()?;
-        match fs::remove_dir_all(self.path(under)) {
+        let tree = self.path(under);
+        let removed = match fs::remove_dir_all(&tree) {
+            // A holder of a materialized folder took the rights away: give them back, once.
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => open_up(&tree).and_then(|()| fs::remove_dir_all(&tree)),
+            other => other,
+        };
+        match removed {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             other => other?,
         }
@@ -360,6 +366,32 @@ fn read_beneath(root: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     Ok(Some(bytes))
+}
+
+/// Gives the owner every right on each folder of the tree at `path`, taking no link, so a folder
+/// whose rights were taken away can be emptied.
+#[cfg(unix)]
+fn open_up(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut todo = vec![path.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        if !fs::symlink_metadata(&at)?.file_type().is_dir() {
+            continue;
+        }
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o700))?;
+        for entry in fs::read_dir(&at)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                todo.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn open_up(_: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(unix)]

@@ -336,55 +336,72 @@ impl WriteHandle {
         finish_cleanup(files, &hex)
     }
 
-    /// Finishes every cleanup owed on disk (a revoke or an erase that stopped half way). The open
-    /// of a store does it first; the Gate may call it at a tick.
+    /// Finishes what the folders still owe: every cleanup owed on disk (a revoke, or a lay cut half
+    /// way) and the reach of every row the moment no longer has (an erase whose removal was cut).
+    /// Each is tried, and the first refusal is given after the others ran. The open of a store calls
+    /// it and opens even when it refuses (a holder must not keep the vault shut); the Gate calls it
+    /// again at a tick until [`WriteHandle::folder_copies_of`] of an erased row is empty.
     pub fn finish_owed_folders(&mut self) -> Result<(), Refusal> {
         self.inner_alive()?;
         let Ok(files) = self.folder_files() else { return Ok(()) };
         if !files.exists(FOLDERS).map_err(|e| io("look for the folder of folders", e))? {
             return Ok(());
         }
+        let mut first = None;
         for name in files.list(FOLDERS).map_err(|e| io("list the folder of folders", e))? {
-            if let Some(hex) = name.strip_suffix(".owed") {
-                finish_cleanup(files.as_ref(), hex)?;
+            let done = if let Some(hex) = name.strip_suffix(".owed") {
+                finish_cleanup(files.as_ref(), hex)
             } else if name.ends_with(".tmp") {
-                files.remove(&format!("{FOLDERS}/{name}")).map_err(|e| io("remove a half-written manifest", e))?;
+                files.remove(&format!("{FOLDERS}/{name}")).map_err(|e| io("remove a half-written manifest", e))
+            } else {
+                Ok(())
+            };
+            if let Err(refused) = done {
+                first.get_or_insert(refused);
             }
         }
-        Ok(())
+        let rows = hold(self.state()).rows.clone();
+        if let Err(refused) = self.reach_folders(&|row| !rows.contains_key(row)) {
+            first.get_or_insert(refused);
+        }
+        first.map_or(Ok(()), Err)
     }
 
-    /// At open, for the writer: finishes every owed cleanup, takes the live folders from their
-    /// manifests, removes a folder no manifest names, and reaches every row the moment no longer
-    /// has (an erase whose cleanup a crash cut).
+    /// At open, for the writer: takes the live folders from their manifests (a folder whose cleanup
+    /// is owed is not live), owes the cleanup of a folder whose manifest cannot be read or that no
+    /// manifest names, then finishes what is owed ([`WriteHandle::finish_owed_folders`]). Only a
+    /// manifest that cannot be read off the disk refuses the open.
     pub(crate) fn open_folders(&mut self) -> Result<(), Refusal> {
-        self.finish_owed_folders()?;
         let Ok(files) = self.folder_files() else { return Ok(()) };
         if !files.exists(FOLDERS).map_err(|e| io("look for the folder of folders", e))? {
             return Ok(());
         }
-        for name in files.list(FOLDERS).map_err(|e| io("list the folder of folders", e))? {
-            let Some(hex) = name.strip_suffix(".lease") else { continue };
+        let names = files.list(FOLDERS).map_err(|e| io("list the folder of folders", e))?;
+        let owed: BTreeSet<&str> = names.iter().filter_map(|n| n.strip_suffix(".owed")).collect();
+        let mut unkept = Vec::new();
+        for name in &names {
+            let Some(hex) = name.strip_suffix(".lease").filter(|hex| !owed.contains(hex)) else { continue };
             let stored = files.read(&format!("{FOLDERS}/{name}")).map_err(|e| io("read a folder's manifest", e))?.unwrap_or_default();
             match core_rows::form::decode::<Laid>(&stored) {
                 Ok(laid) if laid.lease.id().to_hex() == hex => {
                     self.folders.insert(laid.lease.id(), laid);
                 }
                 // A manifest that cannot be read names no bytes to keep: the folder goes.
-                _ => {
-                    write_whole(files.as_ref(), FOLDERS, &format!("{hex}.owed"), &[])?;
-                    finish_cleanup(files.as_ref(), hex)?;
-                }
+                _ => unkept.push(hex.to_string()),
             }
         }
-        let named: BTreeSet<String> = self.folders.keys().map(Id::to_hex).collect();
+        let live: BTreeSet<String> = self.folders.keys().map(Id::to_hex).collect();
         for dir in files.list_folders(FOLDERS).map_err(|e| io("list the folder of folders", e))? {
-            if !named.contains(&dir) {
-                files.remove_tree(&dir_of(&dir)).map_err(|e| io("remove a folder no manifest names", e))?;
+            if !live.contains(&dir) && !owed.contains(dir.as_str()) && !unkept.contains(&dir) {
+                unkept.push(dir);
             }
         }
-        let rows = hold(self.state()).rows.clone();
-        self.reach_folders(&|row| !rows.contains_key(row))
+        for hex in unkept {
+            // A mark not written now is written at the next open: the folder is served to nobody.
+            let _ = write_whole(files.as_ref(), FOLDERS, &format!("{hex}.owed"), &[]);
+        }
+        let _ = self.finish_owed_folders();
+        Ok(())
     }
 
     /// An erase reaches every folder: a live folder whose own row is `gone` ends with its bytes; a

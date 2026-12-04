@@ -606,10 +606,10 @@ impl WriteHandle {
             // A file that cannot be removed now is removed by the sweep of the next open.
             let _ = inner.engine.remove_blob(hash);
         }
-        // A delete reaches every materialized folder (need G38). The commit stands; when the
-        // removal fails the store stops, and the next open finishes it from the moment's rows.
-        if !deleted.is_empty() && self.reach_folders(&|row| deleted.contains(row)).is_err() {
-            inner.engine.seam().stop();
+        // A delete reaches every materialized folder (need G38). The commit stands; what a removal
+        // could not do stays in `folder_copies_of`, and `finish_owed_folders` (a tick, the next open) does it.
+        if !deleted.is_empty() {
+            let _ = self.reach_folders(&|row| deleted.contains(row));
         }
         inner.engine.seam().reached(CommitStep::BlobsFreed)?;
         Ok((Committed { seq }, bodies))
