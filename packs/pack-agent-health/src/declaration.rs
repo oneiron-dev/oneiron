@@ -105,8 +105,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::SEAL_DRAW, form::DRAW_ARGS, form::DRAWN, REVERSIBLE_WORK, Undo::OneWay, &fx),
         // A later completion by another checker stands beside this one.
         VerbDecl::write(verbs::CHECK_COMPLETE, form::COMPLETE_ARGS, form::CHECKED, REVERSIBLE_WORK, Undo::Unstated, &fx),
-        // A row of numbers is written again by the next run over the same turns; a drift's card is settled.
-        VerbDecl::write(verbs::STYLE, form::STYLE_ARGS, form::STYLED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::CARD_SETTLE }, &fx),
+        // No verb undoes it: a row of numbers is written again by the next run over the same turns, and a settle
+        // dismisses a drift's card but takes no row (a run that finds no drift writes rows and no card).
+        VerbDecl::write(verbs::STYLE, form::STYLE_ARGS, form::STYLED, REVERSIBLE_WORK, Undo::Unstated, &fx),
     ]
 }
 

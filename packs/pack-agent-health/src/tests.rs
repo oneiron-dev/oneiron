@@ -404,3 +404,12 @@ proptest! {
         prop_assert_eq!(style::drifts(&rows, 200), style::drifts(&styled(&shuffled, &b), 200));
     }
 }
+
+/// The undo `health.style` declares undoes: none is named, since a settle takes no style row and a run that finds no
+/// drift writes rows and no card (the second reading of w1).
+#[test]
+fn health_style_declares_no_undo_that_would_undo_nothing() {
+    let verbs = crate::declaration().verbs;
+    let style = verbs.iter().find(|v| v.name == crate::verbs::STYLE).expect("declared");
+    assert!(matches!(style.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", style.access);
+}
