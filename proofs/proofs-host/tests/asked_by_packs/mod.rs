@@ -16,7 +16,7 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
-use pack_notes::forms::{PutArgs, PutOutput};
+use proofs_test_client::forms::{PutArgs, PutOutput};
 use proofs_host::{Build, Unit, UnitClass, Vault, refused, setting_key_power};
 
 fn home() -> Place {
@@ -27,12 +27,12 @@ fn home() -> Place {
 /// archive comes back, the same row, in the empty copy of a new machine; a row written after the archive does not.
 #[test]
 fn a_packs_row_in_the_owners_archive_comes_back_on_a_new_machine_and_a_later_one_does_not() {
-    let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
-    vault.install(&pack_notes::declaration());
-    let kept: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: "kept in the archive".into() }, home());
+    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()));
+    vault.install(&proofs_test_client::declaration());
+    let kept: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: "kept in the archive".into() }, home());
     let archive = vault.archive();
     assert!(archive.contains_key("manifest.json"), "the archive's files: {:?}", archive.keys());
-    let later: PutOutput = vault.owner(pack_notes::verbs::PUT, &PutArgs { text: "written after the archive".into() }, home());
+    let later: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: "written after the archive".into() }, home());
     let mut restored = vault.restore_on_a_new_machine(archive);
     let (here, there) = (vault.stored_rows(), restored.stored_rows());
     let row_of = |rows: &[(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)], note: Id| rows.iter().find(|(key, _)| *key == record_key(RecordId(note))).map(|(_, row)| row.clone());

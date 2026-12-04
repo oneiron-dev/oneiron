@@ -25,8 +25,8 @@ fn documents(vault: &mut Vault) -> usize {
 /// stored, before or after a reopen: no writer's upkeep can expect a count another writer wrote.
 #[test]
 fn repeated_notes_of_two_writers_at_one_place_all_land_and_no_shared_count_is_stored() {
-    let mut vault = Vault::open(Build::default().with_pack(pack_notes::declaration(), pack_notes::body()));
-    vault.install(&pack_notes::declaration());
+    let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()));
+    vault.install(&proofs_test_client::declaration());
     let member = vault.let_in("a member", Some(super::home()));
     let documents_before = documents(&mut vault);
     let mut notes = Vec::new();

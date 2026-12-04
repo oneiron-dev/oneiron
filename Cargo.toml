@@ -74,9 +74,9 @@ webpki-roots = "1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 
 # The canary packs: the two packs whose tests a change of the core runs before a merge (`tools/test_change.py`; every
-# pack's tests run after the merge). Why these two: notes is the smallest pack; mail has a wire, a login, a send and a job.
+# pack's tests run after the merge). Why these two: the test client is the smallest pack; mail has a wire, a login, a send and a job.
 [workspace.metadata.tests]
-canary_packs = ["pack-notes", "pack-mail"]
+canary_packs = ["proofs-test-client", "pack-mail"]
 # The member every test build of tools/test_change.py selects beside the members it tests: it names, as dev-dependencies,
 # the outside crates that one member alone would build with other features than the whole workspace
 # (tools/workspace_hack.py writes it and checks it), so that no selection builds them, and the crates above them, again.
