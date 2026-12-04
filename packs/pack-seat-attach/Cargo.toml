@@ -15,4 +15,5 @@ postcard = { workspace = true }
 
 [dev-dependencies]
 proofs-host = { workspace = true }
+core-vault = { workspace = true }
 proptest = { workspace = true }

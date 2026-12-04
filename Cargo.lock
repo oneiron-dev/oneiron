@@ -3961,6 +3961,7 @@ name = "pack-seat-attach"
 version = "0.0.1"
 dependencies = [
  "core-pack-api",
+ "core-vault",
  "postcard",
  "proofs-host",
  "proptest",
