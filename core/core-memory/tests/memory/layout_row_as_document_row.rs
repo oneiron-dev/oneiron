@@ -6,11 +6,11 @@
 use super::body_moves::{Vault, everyone, human, id, page, page_kind, record, record_kind, whole};
 use super::text_ops::{read, replace};
 use super::erased_with::register;
-use core_memory::layout_ops::{edit_layout, layout_op_of_key};
+use core_memory::layout_ops::{KIND_LAYOUT_OP, LayoutOpRow, edit_layout, layout_op_key, layout_op_of_key, read_layout};
 use core_memory::narrowed::ScopedMemory;
 use core_memory::*;
 use core_rows::document::{DocumentId, Version};
-use core_rows::layout::{CellValue, ContainerId, DocumentLayout, LayoutChange};
+use core_rows::layout::{CellValue, ContainerId, DocumentLayout, LayoutChange, LayoutOp};
 use core_rows::memory::{MemoryCalls, Query};
 use core_rows::scope::{Moment, ReaderScope, Window, level};
 use core_rows::store::{Batch, KindDecl, RowKey, View, Want};
@@ -149,4 +149,20 @@ fn an_entity_whose_sealed_layout_row_goes_is_owed_its_index_entry_and_is_found_a
         v.apply(&human(51), built);
         assert_eq!(found(&v, &everyone(), "heron"), [entity_key(doc.entity)], "the entity is found again (by an erase: {by_erase})");
     }
+}
+
+/// The LOW line on `layout_ops`: a row under a layout key whose id is NOT the hash of its content is no operation and is
+/// left out, as the module says, even where it names another layout: it refuses no reader the document.
+#[test]
+fn a_row_whose_id_is_not_its_hash_is_no_operation_whatever_layout_it_names() {
+    let mut v = Vault::new();
+    let source = record(&mut v, 10, "a sighting", "act-1/1");
+    let (doc, key, _) = page_with_a_layout_op(&mut v, 0, &source);
+    let place = v.view().get(&key).expect("the layout row").place;
+    let change = LayoutChange::Set { map: ContainerId::root(doc.entity), name: "A1".into(), value: None };
+    let forged = LayoutOpRow { op: LayoutOp { document: doc, layout: DocumentLayout::Tree, cause: Version::default(), change }, writer: human(40).writer, source: Source::UserStated, at: Moment(40) };
+    let at = layout_op_key(doc.entity, core_rows::document::OpId::of(&[b"not the hash of the row"]));
+    v.apply(&human(40), Batch::new().put(stored::draft(at, KIND_LAYOUT_OP, place, &forged)));
+    let read = read_layout(&v.view(), &map_kind(), doc, None, None).expect("the map reads without the row that is no operation");
+    assert_eq!(read.containers[&ContainerId::root(doc.entity)].cells.get("A1"), Some(&CellValue::Value("12".into())));
 }

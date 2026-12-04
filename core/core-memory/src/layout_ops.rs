@@ -107,10 +107,13 @@ pub fn layout_ops(view: &dyn View, entity: EntityId, layout: DocumentLayout) -> 
             continue;
         }
         let body = row.body::<LayoutOpRow>().ok_or_else(|| mismatch("a layout operation of a layout this build does not read"))?;
+        if layout_op_id(&body) != id {
+            continue;
+        }
         if body.op.layout != layout || !fits(layout, &body.op.change) {
             return Err(mismatch("a layout operation written under another layout than the kind's"));
         }
-        if of == entity && body.op.document == DocumentId::head(entity) && layout_op_id(&body) == id {
+        if of == entity && body.op.document == DocumentId::head(entity) {
             ops.insert(id, body.op);
         }
     }
@@ -133,13 +136,13 @@ struct Folding<'a> {
 }
 
 impl<'a> Folding<'a> {
-    /// Takes a map out and every map named in its cells, so a cell set to a map again starts empty.
+    /// Takes a map out and every map named in its cells, so a cell set to a map again starts empty. One walk with a
+    /// list of maps to take, so a map nested as deep as one writer likes ends no reader's fold.
     fn drop_map(&mut self, map: ContainerId) {
-        let Some(cells) = self.maps.remove(&map) else { return };
-        for (name, value) in cells {
-            if value == CellValue::Map {
-                self.drop_map(ContainerId::named(map, &name));
-            }
+        let mut todo = vec![map];
+        while let Some(map) = todo.pop() {
+            let Some(cells) = self.maps.remove(&map) else { continue };
+            todo.extend(cells.into_iter().filter(|(_, value)| *value == CellValue::Map).map(|(name, _)| ContainerId::named(map, &name)));
         }
     }
     /// True when `node` stands under `under` (or is it), by the parents as they are now.
