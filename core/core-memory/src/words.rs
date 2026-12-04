@@ -2,6 +2,11 @@
 
 use core_base::register::Name;
 
+/// Need G48: the kind declares no document layout that fits its shape, so no layout is read or written for it.
+pub const LAYOUT_NOT_DECLARED: Name = Name::new("memory.layout_not_declared");
+/// Need G48: a layout row of a layout this build does not read, or of another layout than the kind's, or a change the
+/// kind's layout does not hold: refused, never read as a weaker form.
+pub const LAYOUT_MISMATCH: Name = Name::new("memory.layout_mismatch");
 /// The kind handed to a move is not of the shape that move writes, or not in Memory's table for it.
 pub const WRONG_SHAPE: Name = Name::new("memory.wrong_shape");
 /// A row with this id is already there; a record is immutable evidence and is never put twice.

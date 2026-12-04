@@ -1,0 +1,32 @@
+//! The documents pack in a real, rooted vault through the base host: what of its gate (the brief, section 6) holds
+//! today. The entity with a text document is another pack's: a small test pack (`pages`) owns it here.
+
+mod gate;
+mod pages;
+
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::document::DocumentId;
+use core_pack_api::rows::memory::EntityId;
+use core_pack_api::rows::scope::Place;
+use pack_document_editing::{body, declaration};
+use proofs_host::{Build, Vault};
+
+const TEST: Purpose = Purpose::new("documents.real_vault_test");
+
+pub fn home() -> Place {
+    Place::whole_world(Id::of(TEST, &[b"home world"]))
+}
+
+/// A rooted vault with the test pack that owns pages and this pack, both installed by the core's verb.
+pub fn vault() -> Vault {
+    let mut vault = Vault::open(Build::default().with_pack(pages::declaration(), pages::body()).with_pack(declaration(), body()));
+    vault.install(&pages::declaration());
+    vault.install(&declaration());
+    vault
+}
+
+/// A page with its first text, written by the Owner through the owning pack's verb.
+pub fn page(vault: &mut Vault, name: &str, text: &str) -> DocumentId {
+    let id: Id = vault.owner(pages::WRITE, &pages::PageArgs { name: name.into(), text: text.into() }, home());
+    DocumentId::head(EntityId(id))
+}

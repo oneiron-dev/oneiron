@@ -56,6 +56,17 @@ pub struct DocumentEdit {
     pub insert: String,
     pub writer: Writer,
     pub source: Source,
+    /// The number of the key of its writer's edit before it that the machine which wrote it held (need G37, the
+    /// fourth reading's MED): the cause of its link in the head's line, so one writer's late edit from a second machine
+    /// joins no version read before it. `None` for the writer's first edit and for an edit written before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "number_if_kept")]
+    pub follows: Option<u64>,
+}
+
+/// The reader of the last field of an edit: the number where one was written, else none.
+// TRIAL[cw-c-layout-1]: a body of Memory is positional, so an edit written before the field ENDS where the field would begin; as `crate::marks`' kind_if_kept, this reads the end of the bytes as "none". When Memory's bodies are stored forms with names, `default` alone does it.
+fn number_if_kept<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<u64>, D::Error> {
+    Ok(Option::<u64>::deserialize(reader).unwrap_or_default())
 }
 
 /// The key of an entity (the same key [`crate::entity_draft`] writes).
@@ -218,11 +229,8 @@ pub fn level_of(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
     } else if *t == TABLE_EDGE {
         row.body::<EdgeBody>().map(|b| b.level)
     } else if *t == TABLE_DOCUMENT {
-        // An edit, and a text operation (need G37), has the level of its entity.
-        if row.body::<DocumentEdit>().is_none() && row.body::<crate::text_ops::OpRow>().is_none() {
-            return None;
-        }
-        let entity = view.get(&entity_key(crate::keys::entity_of_document_key(key)?))?;
+        // An edit, a text operation (need G37) and a layout operation (need G48) have the level of their entity.
+        let entity = view.get(&entity_key(crate::keys::entity_of_document_row(key, row)?))?;
         entity.body::<EntityBody>().map(|b| b.level)
     } else {
         None

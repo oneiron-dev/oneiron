@@ -63,6 +63,7 @@ pub mod index;
 pub mod indexing;
 pub mod keys;
 mod kinds;
+pub mod layout_ops;
 pub mod life;
 pub mod lineage;
 pub mod marks;
@@ -107,7 +108,7 @@ pub use narrowed::{ReaderScope, ScopeSeal};
 pub use moves::{
     AdmitsImport, DeleteCause, DocumentChange, NewClaim, NewEdge, NewEntity, NewRecord, WayIn, accept_claim, admit_way_in, archive,
     close_erase_case, confirm_erase, delete, delete_with, document_text, drop_by_retention, edit_document, edit_text, erase_begin, erase_taken,
-    fork_document, import_document,
+    fork_and_edit, fork_document, import_document,
     erase_taken_with, purge,
     put_edge, put_entity, put_record, redact, reject_claim, restore, set_edge_weight, state_claim, supersede_claim,
     sweep_done, withdraw_claim,

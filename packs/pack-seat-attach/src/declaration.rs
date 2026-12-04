@@ -1,4 +1,4 @@
-//! The declaration of the seat: data only. Two kinds (the attachment, the log of `alive` calls), six verbs, three entries of the port `dispatch.seat`, two keys.
+//! The declaration of the seat: data only. Two kinds (the attachment, the log of `alive` calls), six verbs, three entries of the port `dispatch.seat`, three keys.
 
 use crate::forms::names as form;
 use crate::{ATTACHMENT_ROWS, PACK, keys, kinds, outside, verbs, words};
@@ -18,6 +18,12 @@ pub const WAKES_PAGE: i64 = 256;
 /// waits are a helper's 5 s and a poll's 8 s (`wake_adapters/delivery.rs`, `mcp_bridge/wake.rs`). A NORMAL key.
 // CHOICE[SEATATTACH-lease]
 pub const LEASE_MS: i64 = 300_000;
+/// Ended tries kept with their end until their run's next try is answered with it (a detach ended them, or a try of
+/// another run came), the carried try counted. Under `agent-dispatch`'s mend such a run's next try is due at once (its
+/// lease lapsed), so a few cover every case. No end is ever dropped: while they are full, a new run is given back
+/// (`GaveBack`) until the dispatcher has heard one. A NORMAL key.
+// CHOICE[SEATATTACH-ended-kept]
+pub const ENDED_KEPT: i64 = 8;
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -51,7 +57,7 @@ pub fn declaration() -> Declaration {
         VerbDecl::write(verbs::SEAT_NOTE, form::SEAT_NOTE, form::SEAT_NOTED, REVERSIBLE_WORK, Undo::Unstated, &[ATTACHMENT_ROWS]).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
     ];
     d.ports_filled = vec![outside::DISPATCH_SEAT];
-    d.keys = vec![int(keys::WAKES_PAGE, WAKES_PAGE), int(keys::LEASE_MS, LEASE_MS)];
+    d.keys = vec![int(keys::WAKES_PAGE, WAKES_PAGE), int(keys::LEASE_MS, LEASE_MS), int(keys::ENDED_KEPT, ENDED_KEPT)];
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: vec![words::ATTACHED, words::DETACHED, words::TAKEN, words::ENDED],
