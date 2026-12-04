@@ -163,6 +163,66 @@ fn an_answer_by_a_model_outside_the_admitted_list_is_marked_once_and_the_person_
     let _: Kit = did(&mut vault, None, verbs::KIT_COMPILE, &KitCompileArgs { person: me, situation: String::new(), room_tokens: 1_000, reader: "a reader".into(), leaves_to: LeavesTo::Home });
 }
 
+/// The four a pack owes, for the seat's rows: used with no step by hand; the same after a close, a reopen and
+/// ticks; a member of the same world who is not the person is refused though the preset gives him the verbs, and a
+/// member of another world sees no seat of this one.
+#[test]
+fn a_persons_seats_and_marks_stand_after_a_reopen_and_are_read_by_the_person_and_an_owner_alone() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    owner_sets(&mut vault, keys::SEAT_ADMIT_WITHOUT_VERDICT, Value::Bool(true));
+    let _: SeatWritten = decode(&done(admit(&mut vault, &SeatAdmitArgs { person: me, model: MODEL_A.into(), kit: None, verdict: None }), &verbs::SEAT_ADMIT).0);
+    let check = AnswerCheckArgs { person: me, act: Id::of(TEST, &[b"an act"]), model: MODEL_B.into(), answered: None };
+    let _: AnswerChecked = did(&mut vault, None, verbs::ANSWER_CHECK, &check);
+    let before = (seats(&mut vault, me), did::<Unadmitted>(&mut vault, None, verbs::UNADMITTED_LIST, &OfPerson { person: me }));
+    assert_eq!((before.0.len(), before.1.answers.len()), (1, 1));
+    vault.reopen();
+    let (_, refusals) = vault.ticks_and_refusals(3);
+    assert_eq!(refusals, [], "no job of the pack refuses");
+    assert_eq!((seats(&mut vault, me), did::<Unadmitted>(&mut vault, None, verbs::UNADMITTED_LIST, &OfPerson { person: me })), before, "the same after a close, a reopen and ticks");
+
+    // Robin is a member of the same world: the preset gives a member the three reads, and the body refuses him.
+    let robin = vault.let_in("Robin", Some(home()));
+    for verb in [verbs::SEAT_LIST, verbs::SEAT_THING, verbs::UNADMITTED_LIST] {
+        let refusal = refused(vault.call(Some(robin.key), verb.clone(), framed(&OfPerson { person: me }, home()), home()));
+        assert_eq!(refusal.word, words::NOT_THE_SUBJECT, "{verb} of another's seat");
+    }
+    // A member of another world reads their own seats there: none of this world's.
+    let outsider = vault.let_in("an outsider", Some(super::elsewhere()));
+    let theirs: Id = outsider.person.into();
+    let own: Seats = decode(&done(vault.call(Some(outsider.key), verbs::SEAT_LIST, framed(&OfPerson { person: theirs }, super::elsewhere()), super::elsewhere()), &verbs::SEAT_LIST).0);
+    assert!(own.seats.is_empty());
+    let refusal = refused(vault.call(Some(outsider.key), verbs::SEAT_LIST, framed(&OfPerson { person: me }, super::elsewhere()), super::elsewhere()));
+    assert_eq!(refusal.word, words::NOT_THE_SUBJECT);
+    // A member admits nobody: the admit is an Owner's.
+    match admit_as(&mut vault, robin, &SeatAdmitArgs { person: robin.person.into(), model: MODEL_B.into(), kit: None, verdict: None }) {
+        CallAnswer::Refused { .. } => {}
+        other => panic!("a member's admit is refused: {other:?}"),
+    }
+    assert_eq!(rows_of_kind(&mut vault, &kinds::SEAT), 1);
+}
+
+fn admit_as(vault: &mut Vault, who: proofs_host::LetIn, args: &SeatAdmitArgs) -> CallAnswer {
+    vault.call(Some(who.key), verbs::SEAT_ADMIT, framed(args, home()), home())
+}
+
+/// An erase reaches a probe whole, with this pack's body switched off: its question and its lines are in no row.
+#[test]
+fn the_owners_erase_of_a_probe_with_the_pack_switched_off_leaves_no_row_holding_its_words() {
+    let mut vault = installed();
+    let me: Id = vault.owner_person().into();
+    let line = "zq-erase-must-line";
+    let stored_line = core_pack_api::base::hex::encode(&postcard::to_allocvec(&vec![line.to_string()]).expect("plain data"));
+    let probe: ProbeWritten = did(&mut vault, None, verbs::PROBE_ADD, &ProbeArgs { person: me, asks: "zq-erase-probe-token: what do you do first?".into(), must: vec![line.into()], must_not: Vec::new() });
+    let (question, lines) = (vault.tables_holding(b"zq-erase-probe-token"), vault.tables_holding(stored_line.as_bytes()));
+    vault.reopen();
+    assert!(question.iter().any(|table| table.starts_with("memory.record")) && !lines.is_empty(), "the probe's row holds its words first: {question:?} {lines:?}");
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&probe.probe, home());
+    let after = (vault.tables_holding(b"zq-erase-probe-token"), vault.tables_holding(stored_line.as_bytes()));
+    assert_eq!(after, (Vec::new(), Vec::new()), "no row holds the probe's question or its lines after the erase");
+}
+
 // ---- the campaign: the real experiment loop, the real model pack, a filler of the model's slot ------------------
 
 const WIRE: &str = "wire";
@@ -361,6 +421,12 @@ fn with_the_owners_give_of_the_model_verbs_to_the_loop_a_pass_verdict_admits_and
     assert_eq!(refusal.word, words::SEAT_NEEDS_VERDICT);
     assert!(format!("{refusal:?}").contains(keys::SEAT_ADMIT_WITHOUT_VERDICT.as_str()));
 
+    // A version that names another model than its offer serves is no run of that version: nothing is measured.
+    let (_, mislabelled) = bed.fork(&mut vault, "stand-in/unlisted@9", "offer-c");
+    let refusal = refused(vault.owner_answer(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate: mislabelled, cohort: bed.development }, home()));
+    assert_eq!(refusal.word, words::PROBE_NOT_ASKED);
+    assert!(refusal.why.contains("another model"), "{refusal:?}");
+
     // A PASS: B says what the probes must hold.
     let (version_b, passed) = bed.verdict_of(&mut vault, MODEL_B, "offer-b", "held b");
     assert_eq!(passed.word, xp::VerdictWord::Better);
@@ -378,6 +444,12 @@ fn with_the_owners_give_of_the_model_verbs_to_the_loop_a_pass_verdict_admits_and
     // The seat in use is B now.
     let seat_now: SeatThing = did(&mut vault, None, verbs::SEAT_THING, &OfPerson { person: me });
     assert_eq!(seat_now.incumbent, version_b.hash);
-    // The answers of the runs are kept as records written from their probes.
-    assert!(rows_of_kind(&mut vault, &kinds::PROBE_ANSWER) >= 4, "each run kept its answer");
+    // The answers of the runs are kept as records written from their probes: the erase of a probe takes the
+    // answers both versions gave to it.
+    let answers = rows_of_kind(&mut vault, &kinds::PROBE_ANSWER);
+    assert!(answers >= 4, "each run kept its answer: {answers}");
+    let probes: Probes = did(&mut vault, None, verbs::PROBE_LIST, &OfPerson { person: me });
+    let one = probes.probes.iter().find(|probe| probe.stored.asks.starts_with("probe held b 0")).expect("a probe of B's sealed cohort");
+    vault.erase(&one.probe, home());
+    assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE_ANSWER), answers - 2, "the incumbent's and the candidate's answer to the erased probe are gone");
 }

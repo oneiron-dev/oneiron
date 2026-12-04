@@ -285,9 +285,9 @@ impl ClaimWrite<'_> {
 
     /// `persona.seat.run`, the entry of `experiment.target.run`: ONE probe asked of ONE version. The probe is read
     /// under the entry's own view; the kit is compiled for the probe's question and for where the offer runs (an
-    /// offer whose place the model pack does not show is a hosted one); the version's offer is asked once, off the
-    /// record, with the kit and the question; an offer that served another model than the version names is no run
-    /// of this version. The answer is kept as a record written from the probe, and what fixed code measures of it
+    /// offer whose place the model pack does not show is a hosted one, and a hosted offer is not probed: the kit
+    /// serves it no row today); the version's offer is asked once, off the record, with the kit and the question; an
+    /// offer that served another model than the version names is no run of this version. The answer is kept as a record written from the probe, and what fixed code measures of it
     /// is reported by the names of a goal's axes.
     pub fn seat_run(&self, kind: &KindDecl, request: RunRequest) -> Result<Answer, Refusal> {
         let person = self.person_of(&request.thing)?;
@@ -310,6 +310,11 @@ impl ClaimWrite<'_> {
         };
         let compiled = self.kit_compile(KitCompileArgs { person, situation: probe.text.clone(), room_tokens: u32::MAX, reader: version.offer.clone(), leaves_to })?;
         let kit: Kit = decode(&compiled.output, "the kit")?;
+        // A verdict is for (model, kit): a candidate with a host is served no row of the person until the may-leave
+        // rule (the plan's N7), and a probe asked without the kit would be a verdict on another candidate.
+        if kit.cut.iter().any(|cut| cut.why == words::MAY_LEAVE_NOT_BUILT) {
+            return Err(not_asked(format!("the offer runs at a provider with a host, which is served no row of a kit yet ({})", words::MAY_LEAVE_NOT_BUILT)));
+        }
 
         let text = |text: &str| vec![Part::Text { text: text.to_string(), signature: None }];
         let mut messages = Vec::new();
