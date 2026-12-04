@@ -4,8 +4,12 @@
 //! A body names a model or a kit only with its answer (`Answer::served_by_model`, `Answer::handed_kit`), and only
 //! the body of a verb whose declaration lists the effect for it; from any other verb the act is refused. The
 //! Gate keeps the last of each on the try the act is a step of (`core_run::keep_made_with`), in the act's own
-//! commit, and from then on every receipt of that try says it, the receipt of a refusal too. An act that is a
-//! step of no try says what its own answer named and hands nothing on: a person's own act says none.
+//! commit, and from then on every receipt of that try says it, the receipt of a refusal and of a hold too. An
+//! act that is a step of no try says what its own answer named and hands nothing on: a person's own act says none.
+//!
+//! Not built: an act that was held and is resumed is a step of no try (`Flight::work_of_try`), so the receipt of
+//! its end says none; the receipt of its hold, under the same call id, says what the try kept then. The held row
+//! is written by position and cannot grow by the field that would freeze it.
 
 use super::Flight;
 use crate::types::{Origin, ReadState, Times};
@@ -29,7 +33,7 @@ fn open_try(view: &dyn View, f: &Flight) -> Option<core_run::TryRow> {
     core_run::read_work(view, f.work_of_try()?).and_then(|work| work.open_try()).and_then(|open| core_run::read_try(view, open))
 }
 
-/// What the try of this act keeps: what the receipt of a refusal of the act says.
+/// What the try of this act keeps: what the receipt of a refusal or of a hold of the act says.
 pub(super) fn kept(view: &dyn View, f: &Flight) -> Option<MadeWith> {
     open_try(view, f).as_ref().and_then(core_run::TryRow::made_with)
 }

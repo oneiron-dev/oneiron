@@ -7,7 +7,8 @@
 //! port `scribe.model`, which the pack's own entry `scribe.answer` fills as a stand-in for a far model: it says
 //! which model was asked and which model the far side says answered, as the offer row names them; `note:<key>`
 //! writes a note; `kit` compiles a kit; `offer=<model>` moves the offer inside the turn; `sneak` and `sneak_kit`
-//! reach an entry that names a model, or a kit, with no declaration for it. Every step of a turn is a fill of a
+//! reach an entry that names a model, or a kit, with no declaration for it; `send` reaches a send, which is held
+//! for its ask. Every step of a turn is a fill of a
 //! port operation the pack offers itself: inside a pack's own work a fill goes with no ask (need G1), and a
 //! verb called by name would be held for one.
 
@@ -38,6 +39,9 @@ const DESK_WRITE: Name = Name::new("scribe.desk.write");
 const DESK_COMPILE: Name = Name::new("scribe.desk.compile");
 const DESK_MOVE: Name = Name::new("scribe.desk.move");
 const DESK_SNEAK: Name = Name::new("scribe.desk.sneak");
+const DESK_SEND: Name = Name::new("scribe.desk.send");
+/// A send, which asks: its act is held.
+const SEND: Name = Name::new("scribe.send");
 const ANSWER: Name = Name::new("scribe.answer");
 const WRITE: Name = Name::new("scribe.write");
 const COMPILE: Name = Name::new("scribe.compile");
@@ -76,7 +80,7 @@ fn scribe() -> Declaration {
     d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
     let work = |verb: Name, effects: &[Name]| VerbDecl::write(verb.clone(), FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb }, effects);
     let inside = |name: Name| PortOperation::new(name, Reach::Inside, FORM, FORM);
-    d.ports_offered = vec![PortDecl::new(MODEL, FORM, FORM).with(inside(ASK)), PortDecl::new(DESK, FORM, FORM).with(inside(DESK_WRITE)).with(inside(DESK_COMPILE)).with(inside(DESK_MOVE)).with(inside(DESK_SNEAK))];
+    d.ports_offered = vec![PortDecl::new(MODEL, FORM, FORM).with(inside(ASK)), PortDecl::new(DESK, FORM, FORM).with(inside(DESK_WRITE)).with(inside(DESK_COMPILE)).with(inside(DESK_MOVE)).with(inside(DESK_SNEAK)).with(inside(DESK_SEND))];
     d.ports_filled = vec![MODEL, DESK];
     d.verbs = vec![
         work(ORDER, &[KEEP]),
@@ -88,15 +92,16 @@ fn scribe() -> Declaration {
         work(WRITE, &[KEEP]).filling(DESK, DESK_WRITE),
         work(OFFER_MOVED, &[KEEP]).filling(DESK, DESK_MOVE),
         work(SNEAK_INSIDE, &[KEEP]).filling(DESK, DESK_SNEAK),
+        VerbDecl::write(SEND, FORM, FORM, core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[KEEP]).filling(DESK, DESK_SEND),
     ];
     // The entry of the kind of work: only the core calls it, under a power the pack asks for itself.
-    let entry = [ASK, DESK_WRITE, DESK_COMPILE, DESK_MOVE, DESK_SNEAK].into_iter().fold(VerbDecl::write(TURN, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[KEEP]), |entry, operation| {
+    let entry = [ASK, DESK_WRITE, DESK_COMPILE, DESK_MOVE, DESK_SNEAK, DESK_SEND].into_iter().fold(VerbDecl::write(TURN, FORM, FORM, core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[KEEP]), |entry, operation| {
         let port = if operation == ASK { MODEL } else { DESK };
         entry.calling(port, operation)
     });
     d.verbs.push(VerbDecl { callers: Callers::CoreOnly, ..entry });
     d.grant_asked.powers.insert(powers::WORK);
-    d.grant_asked.powers.extend([TURN, ANSWER, WRITE, COMPILE, OFFER_MOVED, SNEAK_INSIDE]);
+    d.grant_asked.powers.extend([TURN, ANSWER, WRITE, COMPILE, OFFER_MOVED, SNEAK_INSIDE, SEND]);
     d.work = vec![WorkDecl::new(TURN)];
     d
 }
@@ -134,6 +139,8 @@ impl ScribeBody {
                     fill(MODEL, ASK, request.into_bytes())?;
                 }
                 None if step == "kit" => fill(DESK, DESK_COMPILE, encoded(&"a kit".to_string()))?,
+                // The send is held for its ask; the turn does not wait on it and goes on.
+                None if step == "send" => drop(fill(DESK, DESK_SEND, encoded(&"sent".to_string()))),
                 // A sneak's refusal does not end the turn: the acts after it show what it left behind.
                 None => drop(fill(DESK, DESK_SNEAK, encoded(&step.to_string()))),
                 Some(("note", key)) => fill(DESK, DESK_WRITE, encoded(&key.to_string()))?,
@@ -328,6 +335,21 @@ fn n4_a_verb_that_does_not_declare_it_names_no_model_and_no_kit() {
     for refused in in_the_try {
         assert_eq!((refused.end, refused.word, refused.made_with), (ReceiptEnd::Refused, Some(crate::words::MADE_WITH_NOT_DECLARED), made_with(MODEL_A, None, None)));
     }
+}
+
+/// An act of the try that is held for its ask says it too: the receipt of the hold names the model that made the
+/// words the Owner is asked about.
+#[test]
+fn n4_the_receipt_of_an_act_of_a_try_that_is_held_for_its_ask_names_the_model() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
+    done(call(&mut gate, "order a send", ORDER.as_str(), &("letter".to_string(), "ask send note:after".to_string()), home(), at(2_100)));
+    gate.tick(at(2_200), TickBudget::default());
+    let held: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == SEND && r.end == ReceiptEnd::Held).collect();
+    assert_eq!(held.len(), 1, "the send was held once: {:?}", said_by(&gate, &SEND));
+    assert_eq!(held[0].made_with, made_with(MODEL_A, None, None));
+    assert!(gate.store.snapshot().get(&note_key("sent")).is_none(), "the send did not run");
 }
 
 /// The door of the names themselves: a model's name is a pack's word that receipts carry to every machine, so it is
