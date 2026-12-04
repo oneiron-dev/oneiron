@@ -71,13 +71,15 @@ mod tests_key_records;
 mod tests_key_records_second_run;
 #[cfg(test)]
 mod tests_active_set;
+#[cfg(test)]
+mod tests_capsule_names;
 
 pub use acts::{ACT_KINDS, Answer, AnswerProof, END_KINDS, Handed, JobEnded, MachineFold, STANDING_MACHINE, SignerProves, ends, fold_act};
 pub use hand_over::NextHome;
 pub use key_records::{
     KEY_RECORD_INVARIANTS, KEY_RECORD_LIFE, KeyMaterial, KeyRecord, KeyRecordId,
-    KeyRecordMove, KeyRecordRef, KeyRecordState, KeyStated, LiveCapsules, PURPOSE_RECEIVES_SEALED, Recipient, RecipientRole,
-    key_activation_draft, key_record_draft, key_retirement_draft,
+    KeyRecordMove, KeyRecordRef, KeyRecordState, KeyRecordsNamed, KeyRecordsReleased, KeyStated, LiveCapsules, PURPOSE_RECEIVES_SEALED, Recipient, RecipientRole,
+    key_activation_draft, key_record_draft, key_records_named_draft, key_records_released_draft, key_retirement_draft,
 };
 pub use answers::{answer_later, confirm_held, let_drop};
 pub use naming::{AgentReach, agent_reach};
@@ -337,6 +339,10 @@ pub struct MachinePart {
     /// The key records of every recipient ([`key_records`]): the acts taken in, as facts.
     #[serde(default, skip_serializing_if = "key_records::KeyRecords::is_empty")]
     key_records: key_records::KeyRecords,
+    /// The capsules that name key records, by the capsule's id, with the acts that named and released each
+    /// (`machine.key_records_named`, `machine.key_records_released`): the inventory's answer as a value of the log.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    capsule_names: BTreeMap<Id, key_records::CapsuleFacts>,
 }
 
 impl MachinePart {
