@@ -84,6 +84,8 @@ mod receive_redaction_tests;
 #[cfg(test)]
 mod receive_vector_tests;
 #[cfg(test)]
+mod text_ops_tests;
+#[cfg(test)]
 mod delete_marks_tests;
 #[cfg(test)]
 mod path_tests;
@@ -95,6 +97,10 @@ mod bytes_tests;
 mod merge_ring_tests;
 #[cfg(test)]
 mod opened_one_row_tests;
+#[cfg(test)]
+mod lineage_of_two_writes_tests;
+#[cfg(test)]
+mod lineage_follows_its_row_tests;
 
 pub use residence::{RESIDENCE_LEVELS, ResidenceLevelRow, level_row, residence_level};
 

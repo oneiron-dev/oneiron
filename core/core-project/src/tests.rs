@@ -19,6 +19,7 @@ use core_rows::store::{Batch, Change, Draft, Stamp};
 use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod fold_unfolded;
 mod rooting;
 mod slice_order;
 

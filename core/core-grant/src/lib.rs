@@ -27,6 +27,7 @@
 //! [`GrantPart::standing_acts`], [`judge_at`], [`judge_on_machine`] with [`AgentReach`],
 //! [`pass::pass_of_ask`] and the pass moves of an ask, [`fold::PassMakeForAsk`].
 
+pub mod access;
 pub mod ends;
 pub mod fold;
 pub mod judge;
@@ -35,6 +36,7 @@ pub mod replay;
 pub mod rule;
 pub mod share;
 pub mod pass;
+pub mod pact;
 pub mod role_table;
 pub mod rows;
 mod types;
@@ -82,11 +84,12 @@ pub mod words {
     /// The Owner is fixed by structure: a person, the whole vault, no end, every power.
     pub const OWNER_BY_STRUCTURE: Name = Name::new("grant.owner_by_structure");
     pub const NOT_YOURS_TO_TAKE_BACK: Name = Name::new("grant.not_yours_to_take_back");
-    /// The last Owner can never be removed (GR-5).
+    /// The take-back of the last Owner's Grant (GR-5); no Setting lets it through.
     pub const LAST_OWNER: Name = Name::new("grant.last_owner");
     /// An end where the kind may carry none, or an end before the give (GR-7).
     pub const END_NOT_ALLOWED: Name = Name::new("grant.end_not_allowed");
-    pub const END_TOO_FAR: Name = Name::new("grant.end_too_far");
+    /// A Grant of an app or agent left unused past `grant.agent_access_pauses_after_unused_ms`: paused, not ended.
+    pub const PAUSED: Name = Name::new("grant.paused");
     /// A lapse, or a pass's end, before the end it states.
     pub const LAPSE_EARLY: Name = Name::new("grant.lapse_early");
     pub const LINE_MAXIMUM_WIDER: Name = Name::new("grant.line_maximum_wider");
@@ -130,16 +133,21 @@ pub mod words {
     pub const NOT_THE_WORKS_HOLDER: Name = Name::new("grant.not_the_works_holder");
     /// The nonce of a presented proof was spent before: the request is a replay (GR11).
     pub const NONCE_SPENT: Name = Name::new("grant.nonce_spent");
+    /// Pact terms that do not hold on their own: one vault twice, out of order, the other vault no party, epoch 0
+    /// (need G52).
+    pub const PACT_TERMS_MALFORMED: Name = Name::new("grant.pact_terms_malformed");
+    /// A pact move without the Owner's own proof it needs, by the key record its terms name (need G52).
+    pub const PACT_PROOF_INVALID: Name = Name::new("grant.pact_proof_invalid");
 
     pub const ALL: &[Name] = &[
         MISSING_POWER, NOT_STANDING, ROLE_TABLE_MISSING, ROLE_TABLE_UNREADABLE, UNKNOWN_ROLE, GIVER_LACKS_POWER,
         OWN_WIDENING, OWNER_ONLY, OWNER_BY_STRUCTURE, NOT_YOURS_TO_TAKE_BACK, LAST_OWNER, END_NOT_ALLOWED,
-        END_TOO_FAR, LAPSE_EARLY, LINE_MAXIMUM_WIDER, CONCURRENT_TAKE_BACK, UNKNOWN_GRANT, EMPTY_GIVE,
+        PAUSED, LAPSE_EARLY, LINE_MAXIMUM_WIDER, CONCURRENT_TAKE_BACK, UNKNOWN_GRANT, EMPTY_GIVE,
         PAYLOAD_UNREADABLE, NOT_A_KIND_OF_GRANT, SIGNER_UNKNOWN, FIRST_GRANTS_TWICE, OWN_DATA_NOT_THEIRS,
         NO_CHAIN_TO_OWNER, UNKNOWN_PASS, PASS_EXISTS, PASS_NOT_LIVE, PASS_BOUND, PASS_BOUND_ELSEWHERE,
         PASS_WRONG_MACHINE, PASS_MOVES_BY_ROWS, UNKNOWN_PACT, PACT_NOT_STANDING, GUEST_NEVER_WIDENS, ROW_UNREADABLE,
         OWNER_KEY_REQUIRED, HOST_STANDS_FOR_NOBODY, MACHINE_NOT_NAMED, PASS_OF_ANOTHER_ASK, LINE_NOT_THE_GIVERS,
-        NOT_THE_WORKS_HOLDER, NONCE_SPENT,
+        NOT_THE_WORKS_HOLDER, NONCE_SPENT, PACT_TERMS_MALFORMED, PACT_PROOF_INVALID,
     ];
 }
 
@@ -223,5 +231,7 @@ pub fn kinds() -> Vec<KindDecl> {
         live(KindDecl::new(rows::KIND_PASS, rows::TABLE_PASS, Shape::Table)),
         live(KindDecl::new(replay::KIND_NONCE, replay::TABLE_NONCE, Shape::Table).stays_on_one_machine(replay::NONCE_ROWS_STAY)),
         live(KindDecl::new(rows::KIND_GUEST, rows::TABLE_GUEST, Shape::Table)),
+        // A Grant's last use travels: a use on any machine of the vault keeps its Grant from pausing on another.
+        live(KindDecl::new(access::KIND_LAST_USE, access::TABLE_LAST_USE, Shape::Table)),
     ]
 }

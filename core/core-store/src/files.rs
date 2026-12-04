@@ -286,6 +286,8 @@ impl StoreFiles for FolderFiles {
     }
 }
 
+pub use core_rows::store::words::STAGING_NOT_WRITTEN;
+
 pub(crate) fn io(what: &str, e: std::io::Error) -> Refusal {
     Refusal::new(words::IO, format!("could not {what}: {}", e.kind()))
 }
@@ -409,9 +411,18 @@ impl BlobFiles {
         format!("{BLOB_FOLDER}/{}", hash.to_hex())
     }
 
+    /// Seals and writes the part. When a write fails, its temporary file and its file are removed: then the refusal
+    /// is [`STAGING_NOT_WRITTEN`] and nothing of the part is left; when a removal fails too, the write's own refusal
+    /// (the engine then stops, and the next open sweeps what no row uses).
     pub fn stage(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
         let sealed = self.key.seal(blob_piece(hash), plain);
-        write_whole(self.files.as_ref(), BLOB_FOLDER, &hash.to_hex(), &sealed)
+        let name = Self::name(hash);
+        write_whole(self.files.as_ref(), BLOB_FOLDER, &hash.to_hex(), &sealed).map_err(|failed| {
+            match self.files.remove(&format!("{name}.tmp")).and_then(|()| self.files.remove(&name)) {
+                Ok(()) => Refusal::new(STAGING_NOT_WRITTEN, format!("large bytes could not be staged on the disk ({}); nothing of them is kept", failed.why)),
+                Err(_) => failed,
+            }
+        })
     }
 
     pub fn has(&self, hash: &BlobHash) -> bool {

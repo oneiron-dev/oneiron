@@ -26,31 +26,8 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The standing of a signed slot (step 3, 1.7; ARCH-0086 1.6 "Fold states").
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SlotStanding {
-    /// No act on the slot yet (not a state of step 3's table: the start of every slot).
-    Empty,
-    /// Every head counts in full and every value is here.
-    Settled,
-    /// A head waits for a proof, a yes or a holder's tap; it changes nothing meanwhile.
-    Pending,
-    /// The log proves a head and this machine's own counting keeps it back: a safe move here.
-    Held,
-    /// Two acts that did not see each other, on a key with no order, give different values.
-    Conflict,
-    /// Not a standing of its own in step 3: a value that does not decode or does not fit its key.
-    Unreadable,
-}
-
-impl SlotStanding {
-    /// The worse of two standings, for a read that several rows take part in: a row in conflict or that cannot be read
-    /// is never hidden by a healthy one (SG-2).
-    pub fn worse(self, other: SlotStanding) -> SlotStanding {
-        let rank = |s: SlotStanding| s as u8;
-        if rank(other) > rank(self) { other } else { self }
-    }
-}
+/// The standing of a signed slot is a form of the seam (a pack reads it in the answer of `setting.read`): defined once there.
+pub use core_decls::setting::SlotStanding;
 
 /// The moves of a signed slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +193,9 @@ pub(crate) struct SettingAct<'a> {
     pub id: Id,
     pub kind: &'a Name,
     pub payload: &'a [u8],
+    /// The line the act's own signature meets, as the Gate's fold judged it (`SuppliedRule::check_signed`); `None`
+    /// where it was not judged.
+    pub line: Option<u8>,
 }
 
 /// Doubt about an entry whose decider and power are proved (ARCH-0086 1.6, "What an act counts for").
@@ -305,6 +285,11 @@ struct SlotAct {
     /// rooting. Left out of the bytes when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     rooting: bool,
+    /// The line the act's own signature meets, as the Gate's fold judged it ([`crate::SettingFold::fold_act_at_line`]):
+    /// handed to the check its key's notion supplies for a judged signature (`SuppliedRule::check_signed`) every time
+    /// the slot is judged. Kept for a key that names a supplied rule. Left out of the bytes when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -377,7 +362,7 @@ impl SettingPart {
                 Some(v) => ActValue::Bytes(encode_value(&v)),
                 None => ActValue::Unreadable,
             };
-            let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full, signer: None, also_saw: Vec::new(), rooting: false };
+            let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full, signer: None, also_saw: Vec::new(), rooting: false, line: None };
             part.slots.entry(slot).or_default().acts.insert(row.stamp.basis, act);
         }
         crate::mark::marks_from_rows(view, &mut part);
@@ -540,7 +525,10 @@ impl Judging<'_> {
             let counts = !self.overruled.contains(&id) && (act.rooting || act.signer.is_none_or(|signer| {
                 let (before, reading) = self.kept.replaced_by(self.decl, &seen);
                 let after = reading.own(act).as_value(self.decl);
-                (self.rule.check)(&before, after.as_ref(), signer).is_ok()
+                match (act.line, self.rule.check_signed) {
+                    (Some(line), Some(check_signed)) => check_signed(&before, after.as_ref(), signer.signed_in(line)).is_ok(),
+                    _ => (self.rule.check)(&before, after.as_ref(), signer).is_ok(),
+                }
             }));
             if counts {
                 self.refused.remove(&id);
@@ -828,7 +816,8 @@ pub(crate) fn fold_act_per_key(
         // write goes unchecked only when the Gate proved the act, it is a batch act, and it is the first act on its
         // place (it names none as seen and was written after none). Kept as the signer is, so two builds hold one act alike.
         let rooting = rootings_batch && checked && *act.kind == ACT_BATCH && w.seen.is_empty() && also_saw.is_empty();
-        slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw, rooting });
+        let line = act.line.filter(|_| decl.is_none_or(|d| d.supplied_rule.is_some()));
+        slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw, rooting, line });
         if let (Some(decl), Some((from, heads, counting))) = (decl, before) {
             let counted = slot.counted(decl, rule);
             let by = match counted.acts.get(&act.id) {
@@ -938,7 +927,8 @@ pub fn projection(view: &dyn View, part: &SettingPart, keys: &KeyTable) -> Batch
 /// the part holds no move of it (left from before the root, or written by no signed act). The open loosens nothing:
 /// such a row STAYS, and is read as it stands, where its removal would loosen (a value stricter than the accepted
 /// default at the vault, a bound below the vault, a row that cannot be read, a mark of risky on a key declared
-/// normal) or cannot be compared on a key that has an order; any other is removed WITH its entry in the list of
+/// normal) or cannot be compared on a key that has an order, and on a key with no order where it reads the key's
+/// declared strictest (it holds it, or cannot be read); any other is removed WITH its entry in the list of
 /// changes ([`record_change`]; the entry names no Grant, and its stamp is the open's commit), never without one. It
 /// keeps what the fold never writes: a row of a `sync: install` key, a value at a row of a pack's kind that no slot
 /// holds (a row with no making is never signed) and every row of a key this build does not know. It may share the
@@ -959,7 +949,13 @@ pub fn projection_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable, 
     };
     for (slot, decl, stored) in stored_values(view, keys).filter(|(slot, ..)| slot.place.row().is_none() && !part.slots.contains_key(slot)) {
         let of = change_of(decl, keys.supplied(&slot.key), slot.place, &stored, None, &default_of(decl));
-        if !matches!(of, ChangeOf::Value { direction: Direction::Loosens | Direction::CannotCompare, .. }) {
+        let stays = match &of {
+            ChangeOf::Value { direction: Direction::Loosens | Direction::CannotCompare, .. } => true,
+            // A key with no order declares one stricter side, its strictest: a row that reads it stays.
+            ChangeOf::Value { direction: Direction::Changed, from, .. } => from.as_ref() == Some(&decl.strictest),
+            _ => false,
+        };
+        if !stays {
             batch = removal(batch, value_row_key(&slot.key, &slot.place), &slot.key, of);
         }
     }

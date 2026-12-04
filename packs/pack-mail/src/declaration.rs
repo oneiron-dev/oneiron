@@ -8,7 +8,7 @@ use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STA
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
-use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
+use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
@@ -57,7 +57,14 @@ fn declared_kinds() -> Vec<KindDecl> {
         record(kinds::MESSAGE, vec![KIND_LINEAGE, KIND_ARCHIVE_MARK]),
         table(kinds::MESSAGE_STATE, kinds::TABLE_MESSAGE_STATE),
         record(kinds::DRAFT, vec![KIND_LINEAGE, KIND_ARCHIVE_MARK]),
-        table(kinds::OUTGOING, kinds::TABLE_OUTGOING),
+        // The parts of a draft stand once, in a row of the current revision keyed under the outgoing row's id: the
+        // erase and the delete of the outgoing row take them, and so does the erase of the revision's record or of a
+        // row a part was written from (their lineage).
+        // An outgoing row is read by the readers of its sources: it is written from its account's row, so whoever
+        // may read the account at the row's place may read the row, and a pack that hears the kind is told of its
+        // changes (its send's end too) only where its own act may read it.
+        KindDecl { erased_with: vec![kinds::DRAFT_PARTS], readers: ReaderRule::ReadersOfSources, ..table(kinds::OUTGOING, kinds::TABLE_OUTGOING) },
+        table(kinds::DRAFT_PARTS, kinds::TABLE_DRAFT_PARTS),
         table(kinds::IMPORT, kinds::TABLE_IMPORT),
         table(kinds::SEARCH_LOG, kinds::TABLE_SEARCH_LOG),
     ]
@@ -112,6 +119,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // writes a new revision from the words it is handed, not the one that was discarded.
         write(verbs::DRAFT_PUT, form::DRAFT_ARGS, form::DRAFT_OUTPUT, Undo::Unstated, &[effects::DRAFT_ROWS]),
         VerbDecl::read(verbs::DRAFT_READ, form::OUTGOING_REF, form::DRAFT_VIEW),
+        // The parts of a draft are a revision of their own: the next one, with the words of the one named.
+        write(verbs::DRAFT_PUT_PARTS, form::DRAFT_PARTS, form::DRAFT_OUTPUT, Undo::Unstated, &[effects::DRAFT_ROWS]),
+        VerbDecl::read(verbs::DRAFT_READ_PARTS, form::OUTGOING_REF, form::DRAFT_PARTS),
         write(verbs::DRAFT_DISCARD, form::OUTGOING_REF, form::DRAFT_OUTPUT, Undo::Unstated, &[effects::DRAFT_ROWS]),
         send,
         outcome,
@@ -183,7 +193,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
     use verbs::*;
-    let drafting = vec![ACCOUNT_LIST, THREAD_LIST, THREAD_READ, MESSAGE_FIND, ATTACHMENT_READ, DRAFT_READ, DRAFT_PUT, DRAFT_DISCARD];
+    let drafting = vec![ACCOUNT_LIST, THREAD_LIST, THREAD_READ, MESSAGE_FIND, ATTACHMENT_READ, DRAFT_READ, DRAFT_PUT, DRAFT_DISCARD, DRAFT_PUT_PARTS, DRAFT_READ_PARTS];
     let member: Vec<Name> = drafting.iter().cloned().chain([MESSAGE_SEND, MESSAGE_SEARCH, ARCHIVE_IMPORT]).collect();
     let admin: Vec<Name> = member.iter().cloned().chain([ACCOUNT_CONNECT, ACCOUNT_DISCONNECT, SEARCH_ORGANISATION]).collect();
     vec![RolePreset { role: ADMIN, powers: admin }, RolePreset { role: MEMBER, powers: member }, RolePreset { role: DELEGATE, powers: drafting }]

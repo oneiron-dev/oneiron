@@ -43,7 +43,8 @@ pub enum FrozenActor {
 }
 
 impl FrozenActor {
-    pub(crate) fn freeze(actor: &ProvedActor) -> FrozenActor {
+    opened! {
+    pub fn freeze(actor: &ProvedActor) -> FrozenActor {
         match actor {
             ProvedActor::Person(p) => FrozenActor::Person(*p),
             ProvedActor::Machine(m) => FrozenActor::Machine(m.0),
@@ -54,8 +55,10 @@ impl FrozenActor {
             ProvedActor::Invitee { proved, invitation, kind } => FrozenActor::Invitee { proved: *proved, invitation: *invitation, kind: *kind },
         }
     }
+    }
 
-    pub(crate) fn thaw(&self) -> ProvedActor {
+    opened! {
+    pub fn thaw(&self) -> ProvedActor {
         match self {
             FrozenActor::Person(p) => ProvedActor::Person(*p),
             FrozenActor::Machine(m) => ProvedActor::Machine(core_machine::MachineId(*m)),
@@ -69,6 +72,7 @@ impl FrozenActor {
             },
             FrozenActor::Invitee { proved, invitation, kind } => ProvedActor::Invitee { proved: *proved, invitation: *invitation, kind: *kind },
         }
+    }
     }
 }
 
@@ -88,46 +92,208 @@ pub enum FrozenOrigin {
     /// (`Origin::Nested::in_fill`) and the outer audience that narrows its view (`Origin::Nested::audience`). A
     /// case of its own, the last, written only when one of the two is there: a row written before it reads as before.
     NestedCarrying { outer: CallId, chain: Vec<Holder>, in_fill: u8, audience: Vec<core_pack_api::Audience> },
-    /// A fill that is bound to a row (`types::Fill::bound`): the fill as [`FrozenOrigin::Fills`] keeps it, the row,
-    /// and the version of the row the fill was admitted at. A case of its own, the last, for the same reason.
+    /// An act that is bound to a row (`Origin::Nested::bound`): the act as one of the cases above keeps it (`fill`: a
+    /// fill, a verb called under one, or this case again for one more row), the row, and the version of the row the
+    /// act was admitted at. A case of its own, the last, for the same reason.
     BoundFill { fill: Box<FrozenOrigin>, row: RowKey, revision: Id },
+    /// An act with the rows its request may have been made from (`Origin::Nested::read`): the act as one of the
+    /// cases above keeps it, and each row with the version served. A case of its own, the last, written only when
+    /// there is such a row: a row written before it reads as before.
+    ReadRows { act: Box<FrozenOrigin>, rows: Vec<(RowKey, Id)> },
+    /// A held act whose call named the rows its run will bind (`ActInput::binds`, need BOUND-KEYS): the act as one of
+    /// the cases above keeps it, and each named row as the CALLER'S view gave it at the ask (`None`: not there for the
+    /// caller, absent or not given alike), sorted by key. The yes runs the act only while each still stands so in the
+    /// caller's view (need MQ-N9), and an act below it bound to one goes under the yes ([`Cover`]). A case of its own,
+    /// the last, written only when the call named a row.
+    NamedRows { act: Box<FrozenOrigin>, rows: Vec<(RowKey, Option<Id>)> },
+    /// A held act a pack's body called: the act as one of the cases above keeps it, and that pack, which the resume
+    /// hands on as `CoreFacts::called_by`. A case of its own, the last, written only
+    /// when a body made the call.
+    CalledBy { act: Box<FrozenOrigin>, pack: Name },
+    /// A held act whose call (a person's, or a body's of another pack) named rows of the CALLED pack's own kinds that
+    /// it declares nameable by its callers (`Declaration::named_by_callers`, need MR-11): the act as one of the cases
+    /// above keeps it, the called pack, and each such row as the CALLED verb's view gave it at the ask (`None`: that
+    /// view gave none, absent from the vault or not given alike), sorted by key.
+    /// The yes runs the act only while each still stands so in that view (an absent one still not given: one put and
+    /// taken away between the ask and the yes has no version to tell, and passes), and an act
+    /// below it bound to one goes under the yes ([`Cover`]). A case of its own, the last, written only when the call
+    /// named such a row.
+    CalleeRows { act: Box<FrozenOrigin>, pack: Name, rows: Vec<(RowKey, Option<Id>)> },
+}
+
+/// The called pack's side of a held call's named rows (need MR-11): the pack, the tables of its kinds it declares
+/// nameable by its callers, whether a row of its other kinds is refused (a body of ANOTHER pack made the call), the
+/// called verb's own view.
+pub(crate) struct CalleeSight<'a> {
+    pub pack: Name,
+    pub nameable: Vec<Name>,
+    pub others_refused: bool,
+    pub view: &'a dyn View,
+}
+
+/// The called pack of a held call, the tables of its kinds its callers may name (`Declaration::named_by_callers`,
+/// read from the build's declarations; a kind the mark names that the declaration does not declare marks nothing),
+/// and whether a row of its other kinds is refused: yes when a body of another pack made the call; no for a person's
+/// direct call, whose caller's view is the called verb's already. `None` for a call of the core's verb and for a
+/// pack's call of its own verb: their named rows are read through the caller's view alone.
+pub(crate) fn callee_of(gate: &Gate, owner: &Name, by_pack: Option<&Name>) -> Option<(Name, Vec<Name>, bool)> {
+    if *owner == core_pack::CORE || by_pack == Some(owner) {
+        return None;
+    }
+    let declared = gate.compiled.iter().find(|d| d.name == *owner);
+    let nameable = declared.map(|d| d.kinds.iter().filter(|k| d.named_by_callers.contains(&k.name)).map(|k| k.table.clone()).collect()).unwrap_or_default();
+    Some((owner.clone(), nameable, by_pack.is_some()))
 }
 
 impl FrozenOrigin {
-    pub(crate) fn freeze(origin: &Origin) -> FrozenOrigin {
-        match origin {
+    opened! {
+    pub fn freeze(origin: &Origin) -> FrozenOrigin {
+        let act = match origin {
             Origin::Job { pack, job, work } => FrozenOrigin::Job { pack: pack.clone(), job: job.clone(), work: *work },
-            Origin::Nested { outer, chain, fills: None, in_fill: 0, audience } if audience.is_empty() => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
-            Origin::Nested { outer, chain, fills: None, in_fill, audience } => FrozenOrigin::NestedCarrying { outer: *outer, chain: chain.clone(), in_fill: *in_fill, audience: audience.clone() },
-            Origin::Nested { outer, chain, fills: Some(fill), audience, .. } => {
-                let fills = FrozenOrigin::Fills { outer: *outer, chain: chain.clone(), port: fill.line.port.clone(), operation: fill.line.operation.clone(), by_pack: fill.by_pack.clone(), by_verb: fill.by_verb.clone(), depth: fill.depth, asked: fill.on_the_way.asked.clone(), power: fill.on_the_way.power.clone(), reach: fill.on_the_way.reach, audience: audience.clone() };
-                match &fill.bound {
-                    Some((row, revision)) => FrozenOrigin::BoundFill { fill: Box::new(fills), row: row.clone(), revision: *revision },
-                    None => fills,
-                }
-            }
+            Origin::Nested { outer, chain, fills: None, in_fill: 0, audience, .. } if audience.is_empty() => FrozenOrigin::Nested { outer: *outer, chain: chain.clone() },
+            Origin::Nested { outer, chain, fills: None, in_fill, audience, .. } => FrozenOrigin::NestedCarrying { outer: *outer, chain: chain.clone(), in_fill: *in_fill, audience: audience.clone() },
+            Origin::Nested { outer, chain, fills: Some(fill), audience, .. } => FrozenOrigin::Fills { outer: *outer, chain: chain.clone(), port: fill.line.port.clone(), operation: fill.line.operation.clone(), by_pack: fill.by_pack.clone(), by_verb: fill.by_verb.clone(), depth: fill.depth, asked: fill.on_the_way.asked.clone(), power: fill.on_the_way.power.clone(), reach: fill.on_the_way.reach, audience: audience.clone() },
             // An outcome told is never held: its judgement (`outcome_is_told`) is never handed to Check-in and answers go or a refusal.
             // Nor is a try of a pack's work (need G4): its entry is judged as the entry that hears is, and is refused where an act would be held.
             Origin::Host | Origin::HeldResume(_) | Origin::Outcome { .. } | Origin::Work { .. } | Origin::FirstCommit | Origin::Rooting => FrozenOrigin::Host,
+        };
+        // One case around the act for each row it is bound to, the first row innermost.
+        let bound = match origin {
+            Origin::Nested { bound, .. } => &bound[..],
+            _ => &[],
+        };
+        let act = bound.iter().fold(act, |fill, (row, revision)| FrozenOrigin::BoundFill { fill: Box::new(fill), row: row.clone(), revision: *revision });
+        match origin {
+            Origin::Nested { read, .. } if !read.is_empty() => FrozenOrigin::ReadRows { act: Box::new(act), rows: read.clone() },
+            _ => act,
         }
     }
+    }
 
-    pub(crate) fn thaw(&self) -> Origin {
+    opened! {
+    pub fn thaw(&self) -> Origin {
         match self {
             FrozenOrigin::Host => Origin::Host,
             FrozenOrigin::Job { pack, job, work } => Origin::Job { pack: pack.clone(), job: job.clone(), work: *work },
-            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: 0, audience: Vec::new() },
-            FrozenOrigin::NestedCarrying { outer, chain, in_fill, audience } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: *in_fill, audience: audience.clone() },
+            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new() },
+            FrozenOrigin::NestedCarrying { outer, chain, in_fill, audience } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: *in_fill, audience: audience.clone(), bound: Vec::new(), read: Vec::new() },
             FrozenOrigin::Fills { outer, chain, port, operation, by_pack, by_verb, depth, asked, power, reach, audience } => {
                 let on_the_way = crate::types::OnTheWay { asked: asked.clone(), power: power.clone(), reach: *reach };
-                let fill = crate::types::Fill { line: core_pack_api::PortCall::new(port.clone(), operation.clone()), by_pack: by_pack.clone(), by_verb: by_verb.clone(), depth: *depth, on_the_way, bound: None };
-                Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone() }
+                let fill = crate::types::Fill { line: core_pack_api::PortCall::new(port.clone(), operation.clone()), by_pack: by_pack.clone(), by_verb: by_verb.clone(), depth: *depth, on_the_way };
+                Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone(), bound: Vec::new(), read: Vec::new() }
             }
             FrozenOrigin::BoundFill { fill, row, revision } => match fill.thaw() {
-                Origin::Nested { outer, chain, fills: Some(fills), in_fill, audience } => Origin::Nested { outer, chain, fills: Some(crate::types::Fill { bound: Some((row.clone(), *revision)), ..fills }), in_fill, audience },
+                Origin::Nested { outer, chain, fills, in_fill, audience, mut bound, read } => {
+                    bound.push((row.clone(), *revision));
+                    Origin::Nested { outer, chain, fills, in_fill, audience, bound, read }
+                }
                 other => other,
             },
+            FrozenOrigin::ReadRows { act, rows } => match act.thaw() {
+                Origin::Nested { outer, chain, fills, in_fill, audience, bound, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read: rows.clone() },
+                other => other,
+            },
+            FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.thaw(),
         }
+    }
+    }
+
+    /// The held act's origin with the pack whose body made the call, when one did.
+    pub(crate) fn calling(self, by_pack: Option<&Name>) -> FrozenOrigin {
+        match by_pack {
+            Some(pack) => FrozenOrigin::CalledBy { act: Box::new(self), pack: pack.clone() },
+            None => self,
+        }
+    }
+
+    /// The pack whose body called the held act (`CoreFacts::called_by` at its resume).
+    pub(crate) fn called_by(&self) -> Option<Name> {
+        match self {
+            FrozenOrigin::CalledBy { pack, .. } => Some(pack.clone()),
+            FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.called_by(),
+            _ => None,
+        }
+    }
+
+    /// The held act's origin with the rows its call `input` names (`ActInput::binds`), each as the caller's `view`
+    /// (`Judged::callers_view`) gives it at the ask; the origin as it is when the call names none (or its frame is not
+    /// the core's). A row the caller's view does not give is frozen as one not there, with no word of its own: the
+    /// ask tells the caller nothing of a row it cannot read. `core_verb_by_no_pack`: the held verb is the core's own
+    /// and no pack's body called it, so no view is the caller's but the whole vault's: a call that names rows is
+    /// refused (`pack.input_frame`), whatever the rows are. `callee`: a row of the CALLED pack's own kind, when a body
+    /// of another pack made the call (need MR-11), is frozen through the called verb's view instead (a row that view
+    /// does not give as an absent one, whether the vault holds it or not), and refused (`gate.named_row_not_nameable`)
+    /// when its kind is not declared nameable by the pack's callers.
+    pub(crate) fn naming(self, input: &[u8], view: &dyn View, core_verb_by_no_pack: bool, callee: Option<CalleeSight<'_>>) -> Result<FrozenOrigin, Refusal> {
+        let mut named = postcard::from_bytes::<core_pack_api::ActInput>(input).map(|frame| frame.binds).unwrap_or_default();
+        if !named.is_empty() && core_verb_by_no_pack {
+            return Err(Refusal::new(core_pack_api::words::INPUT_FRAME, "a call of the core's own verb that no pack's body made names no row its run binds"));
+        }
+        named.sort();
+        named.dedup();
+        let (theirs, ours): (Vec<RowKey>, Vec<RowKey>) = named.into_iter().partition(|row| callee.as_ref().is_some_and(|c| row.table.is_under(&c.pack) && (c.others_refused || c.nameable.contains(&row.table))));
+        let rows: Vec<(RowKey, Option<Id>)> = ours.into_iter().map(|row| {
+            let given = view.get(&row).map(|stands| stands.version());
+            (row, given)
+        }).collect();
+        let act = match rows.is_empty() {
+            true => self,
+            false => FrozenOrigin::NamedRows { act: Box::new(self), rows },
+        };
+        let Some(callee) = callee.filter(|_| !theirs.is_empty()) else { return Ok(act) };
+        let mut rows = Vec::with_capacity(theirs.len());
+        for row in theirs {
+            if !callee.nameable.contains(&row.table) {
+                return Err(Refusal::new(super::words::NAMED_ROW_NOT_NAMEABLE, format!("the call names a row of {}, a kind {} does not declare nameable by its callers", row.table, callee.pack)));
+            }
+            // A row that view does not give is frozen as absent, whether the vault holds it or not: no tell.
+            rows.push((row.clone(), callee.view.get(&row).map(|stands| stands.version())));
+        }
+        Ok(FrozenOrigin::CalleeRows { act: Box::new(act), pack: callee.pack, rows })
+    }
+
+    /// True while every row the held act's call named stands as it was given at the ask: a row read through the
+    /// caller's view, through the caller's view now (`Judged::callers_view` of the resumed act; a row the caller
+    /// cannot read counts as not there at both ends), and a row of the called pack's nameable kind, through the
+    /// called verb's view now (`Judged::view`), one absent at the ask still not given by it. True when the call named
+    /// none.
+    pub(crate) fn named_rows_stand(&self, caller: &dyn View, callee: &dyn View) -> bool {
+        let callers = self.named_rows().iter().all(|(row, given)| caller.get(row).map(|stands| stands.version()) == *given);
+        let theirs = |(row, given): &(RowKey, Option<Id>)| match given {
+            Some(version) => callee.get(row).is_some_and(|stands| stands.version() == *version),
+            None => callee.get(row).is_none(),
+        };
+        callers && self.callee_rows().is_none_or(|(_, rows)| rows.iter().all(theirs))
+    }
+
+    /// The rows the held act's call named that were read through the caller's view, each with the version that view
+    /// gave at the ask (`None`: not there for the caller): what the ask shows the person asked (`checkin.open_asks`).
+    pub(crate) fn named_rows(&self) -> Vec<(RowKey, Option<Id>)> {
+        match self {
+            FrozenOrigin::NamedRows { rows, .. } => rows.clone(),
+            FrozenOrigin::CalleeRows { act, .. } => act.named_rows(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The called pack and the rows of its nameable kinds the held act's call named, each with the version the called
+    /// verb's view gave at the ask (need MR-11). The ask shows the person only their keys and the pack's name: the
+    /// version is not the caller's to read.
+    pub(crate) fn callee_rows(&self) -> Option<(&Name, &[(RowKey, Option<Id>)])> {
+        match self {
+            FrozenOrigin::CalleeRows { pack, rows, .. } => Some((pack, rows)),
+            _ => None,
+        }
+    }
+
+    /// The rows the held act's call named that the ask carried, by key: the rows an act below it bound to one goes
+    /// under the yes for ([`Cover`]). A row read through the caller's view and not there for it covers nothing (absent
+    /// and not given look alike there): a fill bound to it asks again. A row of the called pack's nameable kind covers
+    /// also when it was absent at the ask (a row that view did not give was refused, so absent is all `None` says);
+    /// the run the yes starts may put it, as the cover's limit says.
+    fn named(&self) -> Vec<RowKey> {
+        let theirs = self.callee_rows().map(|(_, rows)| rows.iter().map(|(row, _)| row.clone()).collect()).unwrap_or_else(Vec::new);
+        self.named_rows().into_iter().filter(|(_, shown)| shown.is_some()).map(|(row, _)| row).chain(theirs).collect()
     }
 
     /// The outer act of an act a body started, whatever else its origin carries.
@@ -135,19 +301,205 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::Nested { outer, .. } | FrozenOrigin::Fills { outer, .. } | FrozenOrigin::NestedCarrying { outer, .. } => Some(*outer),
             FrozenOrigin::BoundFill { fill, .. } => fill.outer(),
+            FrozenOrigin::ReadRows { act, .. } | FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.outer(),
             FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
         }
     }
 
-    /// False when the act is a fill bound to a row that is gone, or that no longer stands at the version the fill
-    /// was admitted at (the packs' need CHAN-R5): such an act is not resumed, it ends refused.
-    pub(crate) fn bound_row_stands(&self, view: &dyn View) -> bool {
+    /// False when the act is bound to a row that is gone, or that no longer stands at the version the act was
+    /// admitted at (the packs' need CHAN-R5): its own fill's row, or the row of a fill it was started under, at any
+    /// depth. False too when a row its request may have been made from was erased, or redacted since it was served
+    /// (the packs' need TAG-N8). The rows its call named are not read here: the resume reads them through the
+    /// caller's view ([`Self::named_rows_stand`], need MQ-N9). Such an act is not resumed, it ends refused.
+    pub(crate) fn rows_stand(&self, view: &dyn View) -> bool {
         match self {
-            FrozenOrigin::BoundFill { row, revision, .. } => view.get(row).is_some_and(|stands| stands.version() == *revision),
+            FrozenOrigin::BoundFill { fill, row, revision } => stands_at(view, row, revision) && fill.rows_stand(view),
+            FrozenOrigin::ReadRows { act, rows } => rows.iter().all(|(row, revision)| read_stands(view, row, revision)) && act.rows_stand(view),
+            FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.rows_stand(view),
+            FrozenOrigin::CalledBy { act, .. } => act.rows_stand(view),
             _ => true,
         }
     }
+
+    /// True when the act is bound to `key` or may have been made from it.
+    pub(crate) fn names_row(&self, key: &RowKey) -> bool {
+        match self {
+            FrozenOrigin::BoundFill { fill, row, .. } => row == key || fill.names_row(key),
+            FrozenOrigin::ReadRows { act, rows } => rows.iter().any(|(row, _)| row == key) || act.names_row(key),
+            FrozenOrigin::NamedRows { act, rows } | FrozenOrigin::CalleeRows { act, rows, .. } => rows.iter().any(|(row, _)| row == key) || act.names_row(key),
+            FrozenOrigin::CalledBy { act, .. } => act.names_row(key),
+            _ => false,
+        }
+    }
 }
+
+/// The one judgement of a bound row: it is there, at the version the act was admitted at.
+pub(crate) fn stands_at(view: &dyn View, row: &RowKey, revision: &Id) -> bool {
+    view.get(row).is_some_and(|stands| stands.version() == *revision)
+}
+
+/// The one judgement of a row an act's request may have been made from: it was not erased, and not redacted since
+/// it was served at `revision`. Memory's mark says which: a row with no mark, or one that was only deleted, stands
+/// however it changed, so an act ends for the two moves that take words back and for no other change.
+/// The limit: the mark does not say which version it was written beside, so a row that was redacted BEFORE it was
+/// served, and changed since for another reason, ends the act too (the safe side: the act is asked for again).
+/// The window is closed for Memory's erase and redaction ONLY: a pack's own act of the class erase that deletes rows
+/// of its own tables writes no Memory mark (its activity entry names one row), so such a row counts as only deleted
+/// and stands; a held act or an open intent made from it goes on.
+pub(crate) fn read_stands(view: &dyn View, row: &RowKey, revision: &Id) -> bool {
+    match core_memory::mark_of(view, row) {
+        Some(core_memory::Mark::Erased { .. }) => false,
+        Some(core_memory::Mark::Redacted { .. }) => stands_at(view, row, revision),
+        Some(core_memory::Mark::Deleted { .. }) | None => true,
+    }
+}
+
+/// The fan-out's ruling REDACTION-SWEEP: the commit by which a redaction lands, made here or arrived, owes the
+/// sweep an erase makes ([`crate::kinds::WORK_REDACTION_SWEEP`]), one marker for each redacted row that an act of
+/// this machine names: a held or waiting act (its origin), or an act that is done and whose measurement row says
+/// it read the row (its kept answer and its hooks' notes may hold the words). The marker's key is the row's. A
+/// redaction of a row no such act names owes nothing.
+pub(crate) fn owed_by_a_redaction(view: &dyn View, batch: &Batch, arrived: &[core_rows::store::Op]) -> Batch {
+    use core_rows::store::{Op, Want};
+    let redacted = |key: &RowKey, kind: &Name| Some(key).filter(|_| *kind == core_memory::shapes::KIND_REDACTION_MARK).and_then(core_memory::row_of_mark_key);
+    let made = batch.wants.iter().filter_map(|want| match want {
+        Want::Put(draft) => redacted(&draft.key, &draft.kind),
+        _ => None,
+    });
+    let came = arrived.iter().filter_map(|op| match op {
+        Op::Put { key, row } => redacted(key, &row.kind),
+        _ => None,
+    });
+    let rows: Vec<RowKey> = made.chain(came).collect();
+    if rows.is_empty() {
+        return Batch::new();
+    }
+    let held = view.scan(&TABLE_HELD, &[]).into_iter().filter_map(|(_, row)| row.read::<HeldAct>()).map(|act| act.origin);
+    let waiting: Vec<super::WaitingAct> = view.scan(&crate::kinds::TABLE_WAITING, &[]).into_iter().filter_map(|(_, row)| row.read::<super::WaitingAct>()).collect();
+    // A waiting act is asked for the rows its handed answer was made from too; an intent, for the row it is bound to.
+    let handed: Vec<RowKey> = waiting.iter().flat_map(|act| act.handed.iter().flat_map(|handed| handed.read.iter().map(|(row, _)| row.clone()))).collect();
+    let origins: Vec<FrozenOrigin> = held.chain(waiting.into_iter().map(|act| act.origin)).collect();
+    let read: Vec<RowKey> = view.scan(&crate::kinds::TABLE_MEASUREMENT, &[]).into_iter().filter_map(|(_, row)| row.read::<super::Measurement>()).flat_map(|measured| measured.served).collect();
+    let named = rows.into_iter().filter(|row| read.contains(row) || handed.contains(row) || origins.iter().any(|origin| origin.names_row(row)) || !crate::effect::drop_kept_of_row(view, row).is_empty());
+    named.fold(Batch::new(), |batch, row| batch.owe(crate::kinds::WORK_REDACTION_SWEEP, postcard::to_allocvec(&row).expect("a row's key encodes")))
+}
+
+/// Ruling R1 of the Gate's chain (the packs' needs TAG-N10, CHAN-R1, GPU-N1): what the Owner's yes to a held act
+/// covers below it, in the run that the yes starts. An act its own chain starts goes with no second ask when it is of
+/// the same class (or of the laxest class, reversible work, and of the held act's own pack: need CHID-N6), reaches no guarded effect the ask did not name, makes no more money leave than the ask named (in
+/// its unit) together with the held act's own hold and every act gone under this yes before it (everything that
+/// leaves under one yes is at most what the yes named), is a verb of the held act's own pack or the fill of an
+/// operation a verb on the chain lists, is bound only to rows the ask carried (a row the held act is bound to, at the
+/// revision it froze, or a row its call named, `ActInput::binds`, need BOUND-KEYS: a named row the yes found changed
+/// since the ask runs nothing, `FrozenOrigin::rows_stand`), and is the first act of its verb under this yes (the held
+/// act is the first of its own; a second act of the same verb is another request, except a failover: one whose earlier
+/// acts of that verb under this yes sent no request out themselves, and that is no fill). Anything else asks again: a row
+/// bound that the ask did not carry asks again, however long it stood. The limit: a named row this run puts after the
+/// yes passes whatever it puts. The cover is handed on only from the held act and from an act it covered
+/// (`FromOuter::covered`). It can NOT reach: an act below an act of the chain that went with no ask (another pack's
+/// verb), a later run of the held act (after it waited), a try of a pack's work, or an act whose wait is no ask (a
+/// refusal stays a refusal).
+#[derive(Clone)]
+pub(crate) struct Cover {
+    pack: Name,
+    class: Name,
+    reaches: Vec<Name>,
+    money: Option<(Name, u64)>,
+    /// The rows the held act is bound to, each at the revision it froze.
+    bound: Vec<(RowKey, Id)>,
+    /// The rows the held act's call named (`FrozenOrigin::NamedRows`), standing at the yes as at the ask.
+    named: Vec<RowKey>,
+    /// The acts gone under this yes so far, the held act first, shared down the chain; written where an act goes on
+    /// ([`Cover::spend`]).
+    spent: std::rc::Rc<std::cell::RefCell<Vec<Spent>>>,
+}
+
+/// One act gone under a yes: its verb, its call, the act whose body called it (`Origin::Nested::outer`), the money it
+/// held, and whether a request left through it: itself or an act below it (the held act counts as one that did).
+#[derive(Clone, Debug)]
+struct Spent {
+    verb: Name,
+    call: CallId,
+    outer: Option<CallId>,
+    held: Option<(Name, u64)>,
+    sent: bool,
+}
+
+fn held_money(judged: &Judged) -> Option<(Name, u64)> {
+    match &judged.money {
+        judge::Money::Hold { unit, amount, .. } => Some((unit.clone(), *amount)),
+        _ => None,
+    }
+}
+
+impl Cover {
+    /// The cover of the yes to `held`, resumed and judged now on `now`; none for a read.
+    pub(crate) fn of(held: &HeldAct, judged: &Judged, origin: &Origin) -> Option<Cover> {
+        let core_pack_api::Access::Write { class, .. } = &judged.verb.access else { return None };
+        let bound = match origin {
+            Origin::Nested { bound, .. } => bound.clone(),
+            _ => Vec::new(),
+        };
+        let own = Spent { verb: held.verb.clone(), call: held.call, outer: None, held: held_money(judged), sent: true };
+        Some(Cover { pack: judged.owner.clone(), class: class.clone(), reaches: held.reaches.clone(), money: held_money(judged), bound, named: held.origin.named(), spent: std::rc::Rc::new(std::cell::RefCell::new(vec![own])) })
+    }
+
+    /// True when the act judged with `facts` would ask and this yes covers it (the rules above). It reads what went
+    /// under the yes so far and writes nothing: the act judged again (after a hook's rewrite) is the same request.
+    pub(crate) fn covers(&self, facts: &judge::WaitFacts, judged: &Judged, origin: &Origin) -> bool {
+        let Origin::Nested { fills, bound, .. } = origin else { return false };
+        let spent = self.spent.borrow();
+        let before: Vec<&Spent> = spent.iter().filter(|gone| gone.call != judged.call).collect();
+        let named = facts.act.guarded(facts.actor.kind).into_iter().all(|g| self.reaches.contains(&g.name()));
+        let money = match held_money(judged) {
+            Some((unit, amount)) => self.money.as_ref().is_some_and(|(u, cap)| *u == unit && before.iter().filter_map(|gone| gone.held.as_ref().filter(|(v, _)| *v == unit)).fold(amount, |sum, (_, a)| sum.saturating_add(*a)) <= *cap),
+            None => true,
+        };
+        let rows = bound.iter().all(|row| self.bound.contains(row) || self.named.contains(&row.0));
+        let again = self.another_request(&judged.verb.name, judged.call, fills.is_some());
+        // Need CHID-N6: an act of the held act's own pack of the laxest class (reversible work) goes under a yes to
+        // any class; never one of another pack, never a stricter class.
+        let class = facts.act.class == self.class || (judged.owner == self.pack && facts.act.class == core_checkin::classes::REVERSIBLE_WORK);
+        class && named && money && (judged.owner == self.pack || fills.is_some()) && rows && !again
+    }
+
+    /// A failover: a second act of a verb through whose earlier acts under this yes no request left goes on; a second
+    /// fill of the same entry, or a second act of a verb through which a request left, is another request.
+    fn another_request(&self, verb: &Name, call: CallId, fill: bool) -> bool {
+        self.spent.borrow().iter().any(|gone| gone.call != call && gone.verb == *verb && (gone.sent || fill))
+    }
+
+    /// The act judged as `judged`, started under `origin`, goes on under this yes: written where it goes on, once for
+    /// its call.
+    pub(crate) fn spend(&self, judged: &Judged, origin: &Origin) {
+        let mut spent = self.spent.borrow_mut();
+        if !spent.iter().any(|gone| gone.call == judged.call) {
+            let outer = match origin {
+                Origin::Nested { outer, .. } => Some(*outer),
+                _ => None,
+            };
+            spent.push(Spent { verb: judged.verb.name.clone(), call: judged.call, outer, held: held_money(judged), sent: false });
+        }
+    }
+
+    /// The act `call` gone under this yes sent a request out itself (its answer carries one): the request left
+    /// through it and through every act above it under this yes (the attempt whose fill sent, and so on up).
+    pub(crate) fn sent(&self, call: CallId) {
+        let mut spent = self.spent.borrow_mut();
+        let mut next = Some(call);
+        while let Some(call) = next.take() {
+            // An act already marked had every act above it marked with it.
+            next = spent.iter_mut().find(|gone| gone.call == call && !gone.sent).and_then(|gone| {
+                gone.sent = true;
+                gone.outer
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "cover_tests.rs"]
+mod cover_tests;
 
 /// A row of `gate.held`, keyed by the held id. It stays on this machine (CK-11).
 // TRIAL[gate-g6-10]: the design's held act keeps "its preview"; a preview needs the body run at hold time on a view, and nothing says what a preview of a pack's opaque batch is; not built.
@@ -198,6 +550,14 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         Ok(facts) => facts,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
+    let by_pack = f.from_outer.by_pack.as_ref();
+    let core_verb_by_no_pack = judged.owner == core_pack::CORE && by_pack.is_none();
+    let callees_view = judged.view(read);
+    let callee = callee_of(gate, &judged.owner, by_pack).map(|(pack, nameable, others_refused)| CalleeSight { pack, nameable, others_refused, view: &callees_view });
+    let origin = match FrozenOrigin::freeze(&f.origin).calling(by_pack).naming(&f.input, &judged.callers_view(read, by_pack), core_verb_by_no_pack, callee) {
+        Ok(origin) => origin,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
     let pack = match &f.actor {
         ProvedActor::Pack(name) => Some(judge::pack_holder(name).id),
         _ => None,
@@ -218,6 +578,9 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         Ok(opened) => opened,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
+    if let Some(r) = super::refused_for_a_packs_input(read, f) {
+        return refuse(gate, f, Some(judged), r, Stage::Judging, times);
+    }
     let row = HeldAct {
         id: facts.held,
         call: f.call,
@@ -226,7 +589,7 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         place: f.place,
         actor: FrozenActor::freeze(&f.actor),
         for_whom: f.for_whom,
-        origin: FrozenOrigin::freeze(&f.origin),
+        origin,
         request: f.request,
         effect: facts.act.effect,
         ask: ask.id,
@@ -246,7 +609,8 @@ pub(super) fn hold_act(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &J
         clear: Vec::new(),
         keep_answer: None,
     };
-    match crate::commit::commit_call_at(gate, plan, times, f.request) {
+    // Need N4: the receipt of the hold says what made the words the ask is about, as the try keeps it at the hold.
+    match crate::commit::commit_made_with_at(gate, plan, times, Some(f.request), super::made_with::kept(&read.snapshot, f)) {
         Ok(done) => CallAnswer::Held { held: row.id, receipt: done.receipt },
         Err(r) => CallAnswer::Refused { refusal: r, receipt: None },
     }

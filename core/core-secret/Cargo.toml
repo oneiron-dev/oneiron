@@ -13,6 +13,8 @@ row = 6
 core-base = { workspace = true }
 core-decls = { workspace = true }
 core-rows = { workspace = true }
+# The scan of a stored row reads its record (core-rows' stored form) as a tree of values: the reader core-base writes with.
+rmpv = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
 # Every primitive (the cipher, the signature, the key agreement) is the leaf's: this crate names none of its own.

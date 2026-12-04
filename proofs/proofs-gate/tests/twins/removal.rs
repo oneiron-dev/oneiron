@@ -7,7 +7,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::TABLE_RECORD;
 use core_pack_api::rows::scope::{Axis, Place, Window, level};
 use core_pack_api::rows::store::RowKey;
-use pack_notes::forms::ListArgs;
+use proofs_test_client::forms::ListArgs;
 use proofs_gate::scene::{ReaderOf, Scene, record};
 use proofs_gate::{GateTwins, Who, decode, encode, id};
 
@@ -37,7 +37,7 @@ fn the_reader_sees_the_same(twins: &GateTwins, garden: Place, key: &RowKey) {
         (memory_verbs::READ_BY_PLACE, encode(&TableSelection { table: TABLE_RECORD, limit: 0 })),
         (memory_verbs::READ_BY_TIME, encode(&TimeSelection { table: TABLE_RECORD, written: Window::ALWAYS, limit: 0 })),
         (memory_verbs::SEARCH, encode(&SearchQuery { words: Some("seeds".into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 })),
-        (pack_notes::verbs::LIST, encode(&ListArgs { count: None })),
+        (proofs_test_client::verbs::LIST, encode(&ListArgs { count: None })),
     ];
     for (verb, question) in reads {
         let asked = twins.ask(&verb, question, garden);

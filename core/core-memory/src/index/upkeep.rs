@@ -234,6 +234,17 @@ impl<'v> Upkeep<'v> {
         for (row, space) in std::mem::take(&mut self.gone_nodes) {
             self.batch.wants.push(node_gone(&space, &row));
         }
+        // Need CASE-INDEX-STRIKE: ONE step at each key, the last. A row indexed again takes its entries out and puts
+        // them back at the same keys (its postings, its word document); the Store keeps the later step, so the
+        // earlier one changes nothing, and the Gate takes no move whose own steps differ at one key.
+        let key_of = |want: &Want| match want {
+            Want::Put(draft) => Some(draft.key.clone()),
+            Want::Delete(key) => Some(key.clone()),
+            Want::Owe { .. } => None,
+        };
+        let last: BTreeMap<RowKey, usize> = self.batch.wants.iter().enumerate().filter_map(|(at, want)| key_of(want).map(|key| (key, at))).collect();
+        let wants = std::mem::take(&mut self.batch.wants);
+        self.batch.wants = wants.into_iter().enumerate().filter(|(at, want)| key_of(want).is_none_or(|key| last.get(&key) == Some(at))).map(|(_, want)| want).collect();
         self.batch
     }
 }
