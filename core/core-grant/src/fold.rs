@@ -403,6 +403,10 @@ impl GrantPart {
     pub fn pact(&self, id: &PactId) -> Option<&Pact> {
         self.pacts.get(id)
     }
+    /// The scoped read of one pact ([`crate::pact::view`], need G52): its own record, nothing else of the vault.
+    pub fn pact_view(&self, id: &PactId) -> Option<core_decls::grant::PactView> {
+        self.pacts.get(id).map(crate::pact::view)
+    }
     /// The pass that carries an ask's go, if one was made ([`crate::pass::pass_of_ask`]).
     pub fn pass_of_ask(&self, ask: Id) -> Option<&Pass> {
         self.passes.get(&pass_of_ask(ask))

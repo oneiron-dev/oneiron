@@ -175,7 +175,8 @@ pub struct Pact {
     pub id: PactId,
     /// The other vault's id.
     pub peer_vault: Id,
-    /// The Owner who made it.
+    /// The Owner who made it. For a pact of two-Owner terms: the least of this vault's Owners who moved it, or
+    /// the other vault's id while only the other Owner has.
     pub made_by: PersonId,
     pub standing: bool,
     pub guests: BTreeMap<GrantId, GuestGrant>,

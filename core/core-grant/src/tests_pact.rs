@@ -188,7 +188,7 @@ fn an_offer_grants_nothing() {
     let terms = t.terms(1, &[("north", R)], &[]);
     let offer = t.offer(&terms);
     t.fold(&offer).unwrap();
-    assert_eq!(t.state(), PactState::Offered);
+    assert_eq!(t.v.part.pact_view(&t.pact()).map(|v| v.state), Some(PactState::Offered));
     let gg = GuestGive { pact: t.pact(), guest: id("guest"), powers: [GuestPower::Read].into(), place: project("north") };
     let give = t.act("alice", act_kinds::GUEST_GIVE, payload(&gg));
     assert_eq!(t.fold(&give).unwrap_err().word, words::PACT_NOT_STANDING);

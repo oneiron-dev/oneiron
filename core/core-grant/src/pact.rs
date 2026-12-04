@@ -219,12 +219,17 @@ fn in_force(ceiling: &PactTerms, moves: &PactMoves) -> PactTerms {
     terms
 }
 
+/// The highest epoch signed by both Owners (0 when none) and every set of terms signed in it.
+fn highest(m: &PactMoves) -> (u64, Vec<&PactTerms>) {
+    let epoch = m.signed.iter().map(|t| t.epoch).max().unwrap_or(0);
+    (epoch, m.signed.iter().filter(|t| t.epoch == epoch).collect())
+}
+
 /// The scoped read of one pact (need G52): its state, epoch, signed ceiling, terms in force and open offers.
 /// It reads the pact's own record, never the vault's Grants, roster or rows.
 pub fn view(pact: &Pact) -> PactView {
     let m = &pact.moves;
-    let epoch = m.signed.iter().map(|t| t.epoch).max().unwrap_or(0);
-    let top: Vec<&PactTerms> = m.signed.iter().filter(|t| t.epoch == epoch).collect();
+    let (epoch, top) = highest(m);
     let counts = |(kind, proof): &(PactEndKind, Option<PactProof>)| {
         let message = PactEnding { pact: pact.id, kind: *kind }.signed_bytes();
         proof.as_ref().is_none_or(|proof| m.signed.iter().any(|t| proves(t, proof, PURPOSE_PACT_ENDING, &message))).then_some(*kind)
@@ -251,13 +256,16 @@ pub fn view(pact: &Pact) -> PactView {
     }
 }
 
-/// Whether a live pact's terms in force let the other vault's guests use `power` at `place`: inside what THIS
+/// Whether a STANDING pact's terms in force let the other vault's guests use `power` at `place`: inside what THIS
 /// vault shows the other. A pact made by `grant.act.pact_make` has no terms and is judged by its guest Grants alone.
+/// Standing already says no end counts, so no proof is checked again here.
 pub(crate) fn lets_guest(pact: &Pact, power: GuestPower, place: &Place) -> bool {
     if pact.moves.is_empty() {
         return true;
     }
-    let Some(terms) = view(pact).in_force else { return false };
+    let (_, top) = highest(&pact.moves);
+    let [ceiling] = top[..] else { return false };
+    let terms = in_force(ceiling, &pact.moves);
     let Some(peer) = terms.party_of(&pact.peer_vault) else { return false };
     terms.shows[1 - peer].iter().any(|s| s.powers.contains(&power) && place.is_inside(&s.place))
 }
