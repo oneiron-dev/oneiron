@@ -74,7 +74,7 @@ fn an_unplaceable_operation_is_skipped_and_named_and_the_head_still_reads() {
     assert_eq!(head.skipped, vec![bad], "the read names the operation it could not place");
     let ops = op_rows(&v.view(), doc.entity).into_iter().map(|(id, (_, _, row))| (id, row.op)).collect();
     let set = core_memory::text_ops::closure(&ops, &head.version).expect("closed");
-    let folded = core_memory::text_ops::fold(&core_memory::text_ops::legacy_base(&v.view(), doc.entity), &ops, &set).expect("the set folds");
+    let folded = core_memory::text_ops::fold(&core_memory::text_ops::legacy_base(&v.view(), doc.entity, &core_memory::text_ops::anchors(&ops)), &ops, &set).expect("the set folds");
     assert_eq!(folded.skipped, vec![bad], "the fold names the operation it skipped");
     edit(&mut v, 70, doc, &head.version, vec![replace(&head, 0, 3, "a")]);
     assert_eq!(read(&v, doc, None).text, "a plan holds", "the document still takes an edit on top of it");
@@ -239,4 +239,23 @@ fn an_operation_whose_cause_is_not_here_waits_and_the_head_still_reads() {
     edit(&mut v, 70, doc, &head.version, vec![replace(&head, 0, 3, "a")]);
     assert_eq!(read(&v, doc, None).text, "a plan holds", "the document still takes an edit");
     assert_eq!(document_text(&v.view(), doc.entity), "a plan holds", "the old door reads the same head");
+}
+
+/// MED of the second reading of run 2: a head that leaves out an operation waiting for its cause says so, by the
+/// operation's id; a read at a pinned version names none.
+#[test]
+fn a_head_that_leaves_out_a_waiting_operation_names_it() {
+    let mut v = Vault::new();
+    let doc = a_page(&mut v, "act-1/page", "the plan");
+    let r = read(&v, doc, None);
+    let (v1, batch) = edit(&mut v, 20, doc, &r.version, vec![replace(&r, 8, 8, " holds")]);
+    assert!(read(&v, doc, None).waiting.is_empty(), "nothing waits");
+    let mut dangling = first_op(&batch);
+    dangling.op.cause = Version::of([v1.heads[0], OpId::of(&[b"never carried here"])]);
+    dangling.op.insert = "zebra ".into();
+    dangling.at = core_rows::scope::Moment(55);
+    let waiting = arrive(&mut v, doc, dangling);
+    let head = read(&v, doc, None);
+    assert_eq!((head.text.as_str(), head.waiting.clone()), ("the plan holds", vec![waiting]), "the older text, with the operation that waits named");
+    assert!(read(&v, doc, Some(&v1)).waiting.is_empty(), "a pinned read names none");
 }
