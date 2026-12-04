@@ -119,6 +119,9 @@ fn a_fork_and_an_import_land_while_the_head_moves() {
     let rh = read(&v, head, None);
     edit(&mut v, 31, head, &rh.version, vec![replace(&rh, 0, 0, "zero ")]);
     assert_eq!(read(&v, fork, None).text, "alpha gamma", "the head's later edit is not in the fork");
+    let fork_now = read(&v, fork, None);
+    let joined_by_an_edit = edit_text(&v.view(), &page_kind(), &human(33), head, &fork_now.version, vec![replace(&fork_now, 0, 0, "x")], Source::UserStated, &[]);
+    assert!(joined_by_an_edit.is_err(), "an edit of the head at the fork's version would join the fork without an import's check");
     assert_eq!(read(&v, head, None).text, "zero alpha beta", "the fork's edit is not in the head");
 
     // The old door edits the head too: one head, written as an operation beside the others.
@@ -148,7 +151,8 @@ fn a_fork_and_an_import_land_while_the_head_moves() {
     assert!(import_document(&v.view(), &page_kind(), &human(51), fork, fork, &head_now).is_err(), "a version the source line does not hold is no source");
 }
 
-/// An operation's row rewritten as an erase empties it: its words go, its length stays.
+/// An erase begun on an operation, its row then rewritten emptied (its words gone, its length kept), as an
+/// erase that keeps the places of a document's later characters would leave it.
 fn empty_the_operation(v: &mut Vault, document: DocumentId, version: &Version) {
     let op = version.heads[0];
     let key = op_key(document.entity, op);
@@ -156,6 +160,10 @@ fn empty_the_operation(v: &mut Vault, document: DocumentId, version: &Version) {
     let mut body: OpRow = row.read().expect("an operation");
     body.op.emptied = body.op.insert.chars().count() as u32;
     body.op.insert.clear();
+    let unmarked = core_memory::stored::draft(key.clone(), KIND_DOCUMENT_OP, row.place, &body);
+    assert!(core_memory::text_ops::op_rows(&{ let mut w = Vault::new(); w.apply(&human(1), Batch::new().put(unmarked)); w.view() }, document.entity).is_empty(), "an emptied operation under no mark is no operation");
+    let (_, begun) = erase_begin(&v.view(), &human(89), &key).expect("the erase begins");
+    v.apply(&human(89), begun);
     let draft = core_memory::stored::draft(key, KIND_DOCUMENT_OP, row.place, &body);
     v.apply(&human(90), Batch::new().put(draft));
 }

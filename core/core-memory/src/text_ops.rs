@@ -60,15 +60,20 @@ pub fn op_of_key(key: &RowKey) -> Option<(EntityId, OpId)> {
 }
 
 /// Every operation row of an entity the view gives, by id. A row whose body does not read as an operation, or
-/// whose id is not the hash of its content (a word an erase emptied keeps its id: `emptied` says so), is left
-/// out: a version that names it is missing.
+/// whose id is not the hash of its content, is left out: a version that names it is missing. An emptied
+/// operation (no words, its length kept) can no longer prove its id, so it is taken only under a mark that
+/// keeps its key out (an erase or a delete): no row of another machine's making hides words or deletes by it.
 pub fn op_rows(view: &dyn View, entity: EntityId) -> BTreeMap<OpId, (RowKey, Row, OpRow)> {
     let mut ops = BTreeMap::new();
     for (k, row) in view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()) {
         let key = RowKey::new(TABLE_DOCUMENT, k);
         let Some((of, id)) = op_of_key(&key) else { continue };
         let Some(body) = row.body::<OpRow>() else { continue };
-        let bound = if body.op.emptied > 0 { body.op.insert.is_empty() } else { op_id(&body) == id };
+        let bound = if body.op.emptied > 0 {
+            body.op.insert.is_empty() && crate::marks::mark_of(view, &key).is_some_and(|mark| mark.keeps_out())
+        } else {
+            op_id(&body) == id
+        };
         if of == entity && body.op.document.entity == entity && bound {
             ops.insert(id, (key, row, body));
         }
@@ -342,11 +347,17 @@ pub fn version_after(view: &dyn View, document: DocumentId, made: &[(OpId, OpRow
     line_version(&ops, document)
 }
 
-/// The fold of `at` for a write: refused as missing where the reader is not given it whole.
-pub fn folded_at(view: &dyn View, entity: EntityId, at: &Version) -> Result<Folded, Refusal> {
-    let ops = ops_of(view, entity);
+/// The fold of `at` for a write on the line `document`: refused as missing where `at` is not a version of that line
+/// (every operation of it reached from the line as it stands: an edit of the head at a fork's version would join the
+/// fork without an import's check) or is not here whole.
+pub fn folded_at(view: &dyn View, document: DocumentId, at: &Version) -> Result<Folded, Refusal> {
+    let ops = ops_of(view, document.entity);
+    let line = closure(&ops, &line_version(&ops, document).ok_or_else(missing)?).ok_or_else(missing)?;
+    if !at.heads.iter().all(|head| line.contains(head)) {
+        return Err(missing());
+    }
     let set = closure(&ops, at).ok_or_else(missing)?;
-    fold(&legacy_base(view, entity), &ops, &set).ok_or_else(missing)
+    fold(&legacy_base(view, document.entity), &ops, &set).ok_or_else(missing)
 }
 
 /// The old door's splice as operations at the head: `edit`'s offset and length, read on the head as it stands.
@@ -354,7 +365,7 @@ pub fn ops_for_splice(view: &dyn View, edit: &DocumentEdit, cx: &WriteContext) -
     let head = DocumentId::head(edit.entity);
     let ops = ops_of(view, edit.entity);
     let at = line_version(&ops, head).ok_or_else(no_such_row)?;
-    let folded = folded_at(view, edit.entity, &at)?;
+    let folded = folded_at(view, head, &at)?;
     let read = DocumentRead { text: folded.text.clone(), version: at.clone(), places: folded.places.clone() };
     let change = TextChange { from: read.cursor(edit.offset), to: read.cursor(edit.offset.saturating_add(edit.remove)), insert: edit.insert.clone() };
     ops_for(head, &at, &folded, &[change], cx, edit.source)

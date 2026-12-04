@@ -400,7 +400,7 @@ pub fn edit_text(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: 
     source_fits_writer(cx.writer.class, source)?;
     let (row, body) = document_entity(view, kind, document.entity)?;
     crate::text_ops::read_at(view, document, None).ok_or_else(no_such_row)?;
-    let folded = crate::text_ops::folded_at(view, document.entity, at)?;
+    let folded = crate::text_ops::folded_at(view, document, at)?;
     let made = crate::text_ops::ops_for(document, at, &folded, &changes, cx, source)?;
     let lineage = lineage_for(view, written_from)?;
     write_ops(view, kind, cx, document, &row, &body, &made, &lineage)
@@ -410,7 +410,7 @@ pub fn edit_text(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: 
 pub fn fork_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version) -> Result<(DocumentId, Batch), Refusal> {
     let (row, body) = document_entity(view, kind, document.entity)?;
     crate::text_ops::read_at(view, document, None).ok_or_else(no_such_row)?;
-    crate::text_ops::folded_at(view, document.entity, at)?;
+    crate::text_ops::folded_at(view, document, at)?;
     let (fork, id, op) = crate::text_ops::fork_op(document, at, cx);
     let (_, batch) = write_ops(view, kind, cx, fork, &row, &body, &[(id, op)], &Lineage::default())?;
     Ok((fork, batch))
@@ -419,7 +419,7 @@ pub fn fork_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, docume
 /// Need G37: brings `at` of the line `from` into the line `into` of the same entity (see `MemoryCalls::import`).
 pub fn import_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, Batch), Refusal> {
     let (row, body) = document_entity(view, kind, into.entity)?;
-    crate::text_ops::folded_at(view, into.entity, at)?;
+    crate::text_ops::folded_at(view, from, at)?;
     let made = [crate::text_ops::import_op(view, into, from, at, cx)?];
     write_ops(view, kind, cx, into, &row, &body, &made, &Lineage::default())
 }
