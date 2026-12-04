@@ -374,6 +374,28 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     Ok(PostPlan { turn, new_turn: Some(row), messages, session, session_opens, conversation_opens: standing.turns.is_empty(), head: appended.head, head_moved: advance, main_child: appended.mark, thread_gained: placing.thread, expects_no_answer, word })
 }
 
+/// What `talk.head.move` writes: this machine's head, and the main child of each parent on the way to it
+/// (`talk.line`). The head moves only from the head the writer read (TALK-I2), to a live turn of the trunk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadMovePlan {
+    pub head: Id,
+    pub main_children: Vec<(Id, Id)>,
+}
+
+/// Why a head move is refused: the head is not the one the writer read (`talk.stale_head`), or the shape refuses.
+pub fn plan_head_move(standing: &Standing, from: Option<Id>, to: Id) -> Result<HeadMovePlan, (Name, &'static str)> {
+    if standing.head != from {
+        return Err((words::STALE_HEAD, ShapeRefused::StaleHead.reason()));
+    }
+    let shape = shape_of(standing).map_err(|refused| (refused.word(), "the conversation's records do not make a shape"))?;
+    let turn = standing.turns.iter().find(|turn| turn.id == to && turn.live).ok_or((words::SHAPE_REFUSED, ShapeRefused::NotInConversation.reason()))?;
+    if turn.row.thread.is_some() {
+        return Err((words::SHAPE_REFUSED, ShapeRefused::HeadEntersThread.reason()));
+    }
+    let line = shape.main_line_to(to).map_err(|refused| (words::SHAPE_REFUSED, refused.reason()))?;
+    Ok(HeadMovePlan { head: to, main_children: line.marks })
+}
+
 /// The request turn of `talk.turn.ask_again`: no text; it follows the head the caller's machine reads, sits in
 /// the old turn's thread and addresses the old turn's author. It calls nobody: the author's seat hears it.
 pub fn ask_again(standing: &Standing, writer: Id, at: Moment, act: Id, room: Id, ask: AskAgain) -> Result<PostAsk, PlanRefused> {

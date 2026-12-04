@@ -215,6 +215,35 @@ fn a_part_whose_text_holds_a_planted_secret_meets_the_cores_scan_before_it_is_st
     assert_eq!(appended(&mut vault, None, stream.stream, PARTS[1]).parts, 2, "and the stream goes on");
 }
 
+// Sentences 7 and 8, the halves that stand today: the saved text of a stream is in no change that travels, and it
+// exists on one machine. A note written at the same place reaches the second machine, so the check can see.
+#[test]
+fn the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at_the_same_place_travels() {
+    const SAVED: &str = "saved words about a heron on the weir";
+    const NOTE: &str = "a note about the ferry timetable";
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(pack_notes::declaration(), pack_notes::body()));
+    vault.install(&declaration());
+    vault.install(&pack_notes::declaration());
+    let mut second = vault.pair_a_second_machine();
+    vault.give_a_full_copy(&mut second);
+    let stream = begun(&mut vault, None);
+    appended(&mut vault, None, stream.stream, SAVED);
+    let _: pack_notes::forms::PutOutput = vault.owner(pack_notes::verbs::PUT, &pack_notes::forms::PutArgs { text: NOTE.to_string() }, home());
+    vault.ticks(4);
+    vault.exchange_with(&mut second);
+    let holding = |vault: &mut Vault, words: &str| {
+        let tables = vault.tables_holding(words.as_bytes());
+        vault.reopen();
+        tables
+    };
+    assert_eq!(holding(&mut vault, SAVED), ["talk.stream.part (talk.stream.part)"], "the saved text sits in the part's row on the machine that took it");
+    assert!(!holding(&mut second, NOTE).is_empty(), "the second machine holds a full copy: the note reached it");
+    assert!(holding(&mut second, SAVED).is_empty(), "and the stream's saved text did not");
+    let there = second.stored_rows();
+    second.reopen();
+    assert!(there.iter().all(|(key, row)| !key.table.as_str().starts_with("talk.stream") || row.body.is_empty()), "no row of the stream is on the second machine");
+}
+
 // Sentence 9. The declared half is whole; through the Gate the request turn is planned and not written (need G50).
 #[test]
 fn talk_turn_ask_again_takes_no_hold_and_makes_no_paid_call_and_no_verb_touches_a_grant_a_key_or_a_roster() {

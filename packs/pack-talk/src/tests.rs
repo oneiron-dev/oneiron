@@ -4,7 +4,7 @@
 
 use crate::forms::{Addressed, AskAgain, AskHow, End, OnceFor, OnceScope, PartArgs, QuoteArgs, TurnPlacing};
 use crate::room_pages::{RoomCursor, rows_after};
-use crate::turn_plan::{Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, ask_again, plan_post, resolve_addressed};
+use crate::turn_plan::{Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, ask_again, plan_head_move, plan_post, resolve_addressed};
 use crate::{declaration, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
@@ -221,6 +221,26 @@ fn a_reply_in_a_thread_never_moves_the_head_and_follows_its_thread() {
     assert_eq!(plan_post(&standing, &in_thread(Some(other.turn), 4), LIMITS).map_err(|refused| refused.word()), Err(words::SHAPE_REFUSED), "a reply follows the trunk turn or a turn of the same thread");
     assert_eq!(plan_post(&standing, &ask(2, 5, 30, TurnPlacing { thread: Some(first.turn), ..placing(Some(first.turn)) }, "x"), LIMITS).map_err(|refused| refused.word()), Err(words::SHAPE_REFUSED), "a thread hangs off a trunk turn");
     assert_eq!(plan_post(&standing, &ask(1, 6, 40, placing(Some(first.turn)), "x"), LIMITS).map_err(|refused| refused.word()), Err(words::SHAPE_REFUSED), "a trunk turn does not follow a thread's turn");
+}
+
+// `talk.head.move`: the head moves only from the head the writer read, to a turn of the trunk; its undo is the
+// same move with the two swapped.
+#[test]
+fn the_head_moves_only_from_the_head_the_writer_read_to_a_trunk_turn_and_the_same_move_swapped_undoes_it() {
+    let mut standing = room();
+    let root = posted(&mut standing, &ask(1, 0, 1, placing(None), "the first turn"));
+    let main = posted(&mut standing, &ask(1, 1, 2, placing(Some(root.turn)), "the main answer"));
+    let fork = posted(&mut standing, &ask(2, 2, 3, placing(Some(root.turn)), "another answer"));
+    let reply = posted(&mut standing, &ask(2, 3, 4, TurnPlacing { thread: Some(main.turn), ..placing(Some(main.turn)) }, "in a thread"));
+    assert_eq!(standing.head, Some(main.turn));
+    assert_eq!(plan_head_move(&standing, Some(root.turn), fork.turn).map_err(|(word, _)| word), Err(words::STALE_HEAD));
+    assert_eq!(plan_head_move(&standing, Some(main.turn), reply.turn).map_err(|(word, _)| word), Err(words::SHAPE_REFUSED), "the head never enters a thread");
+    assert_eq!(plan_head_move(&standing, Some(main.turn), id(77)).map_err(|(word, _)| word), Err(words::SHAPE_REFUSED));
+    let moved = plan_head_move(&standing, Some(main.turn), fork.turn).expect("the head the writer read stands");
+    assert_eq!((moved.head, moved.main_children.clone()), (fork.turn, vec![(root.turn, fork.turn)]), "the fork becomes the main child of its parent");
+    standing.head = Some(moved.head);
+    let back = plan_head_move(&standing, Some(fork.turn), main.turn).expect("the undo is the same move, swapped");
+    assert_eq!((back.head, back.main_children), (main.turn, vec![(root.turn, main.turn)]));
 }
 
 // Sentence 9, on the plan: the request turn holds no text, addresses the old turn's author and names the old turn.

@@ -51,10 +51,13 @@ pub(crate) fn refused(refusal: PlanRefused) -> Refusal {
 /// The rows of a conversation, read and written.
 // NEED[G50] NEED[ROSTER]: the keeper's run fills this ONE function and changes no verb. For a write it reads what
 // stands (`turn_plan::Standing`: the room's turns and this machine's `talk.head` through the view, the roster
-// through the scoped roster read), calls `turn_plan::plan_post` (for `Ask::AskAgain`, `turn_plan::ask_again`
-// first), and answers the batch: the core's rows through the keeper, `talk.head` and `talk.line`, the expectations
-// of `PostPlan::expects_no_answer`, the rows of `dropping` deleted, the deadline of `disarming` disarmed, the
-// receipt's word. For a read it cuts a page with `room_pages`, `quote_strips` and `conversation_shape`.
+// through the scoped roster read), calls the plan (`turn_plan::plan_post`; for `Ask::AskAgain`,
+// `turn_plan::ask_again` first; for `Ask::HeadMove`, `turn_plan::plan_head_move`), and answers the batch: the
+// core's rows through the keeper, `talk.head` and `talk.line` (declared then), the expectations of
+// `PostPlan::expects_no_answer`, the rows of `dropping` deleted, the deadline of `disarming` disarmed, the receipt's
+// word. For a read it cuts a page with `room_pages`, `quote_strips` and `conversation_shape`. A stream that
+// `regenerates` is checked here at its end; the old code also checked it at its opening (old FIX 3152), which
+// `talk.stream.begin` owes once turns can be read.
 // CHOICE[S1-Q1]: A, this pack is the one writer of the four kinds; until the core admits it, nothing is written.
 pub(crate) fn keep(_call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
     Err(refuse(words::KEEPER_MISSING, format!("the core does not yet admit this pack as the writer of a conversation's rows: {}", ask.what())))

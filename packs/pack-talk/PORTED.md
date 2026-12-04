@@ -1,10 +1,9 @@
 # pack-talk: the pure rules ported ahead of the first build
 
-The pack `talk` cannot make its first build yet (it waits for the core's need G50, the write of the core's four
-kinds by one pack, and for a read of a room's roster). This crate holds what does not depend on the core: rules that
-take values and give values. No declaration, body, verb, job or test through the Gate is here; the spine builder
-calls these functions from the body. Old paths are relative to the old repository at `fc850abbb26`; old lines are the
-stretches each module stands for. Every refusal keeps the old text in `reason()`.
+These modules were ported before the pack's first build: rules that take values and give values, called by the
+spine (`NOTES.md` says what the first build added around them and what waits for the core). Old paths are relative
+to the old repository at `fc850abbb26`; old lines are the stretches each module stands for. Every refusal keeps the
+old text in `reason()`.
 
 ## Modules
 
