@@ -387,15 +387,8 @@ fn write_ops(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: Docu
     let entity = document.entity;
     let version = loaded.version_after(view, document, made).ok_or_else(no_such_row)?;
     let batch = with_ops(Batch::new(), entity, row.place, made, lineage);
-    let ekey = entity_key(entity);
-    let mut ix = Upkeep::new(view);
-    let own = lineage_carried(view, &ekey);
-    let head_text = loaded.head_text_with(view, entity, made);
-    let mut doc = IndexDoc::new(ekey.clone(), row.place, row.stamp.when, body.level);
-    doc.text = Some(crate::indexing::entity_words(body, head_text));
-    doc.sources = entity_sources(view, entity, body.level, &own, Some(PendingEdit { place: row.place, at: cx.at, lineage }));
-    index_into(&mut ix, kind, &doc);
-    Ok((version, batch.and(ix.finish())))
+    let words = crate::indexing::entity_words(body, loaded.head_text_with(view, entity, made));
+    Ok((version, batch.and(entry_with_document_rows(view, kind, cx, entity, (row, body), words, lineage))))
 }
 
 /// Need G37: one edit of `document` made at the version `at` (see `MemoryCalls::edit`), through the view as given:
@@ -479,15 +472,22 @@ pub fn edit_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, entity
     let edit = DocumentEdit { entity, offset: change.offset, remove: change.remove, insert: change.insert, writer: cx.writer, source: change.source, follows: None };
     let lineage = lineage_for(view, &change.written_from)?;
     let batch = with_edit(Batch::new(), view, cx, row.place, &edit, &lineage)?;
-    // The entity's row is not rewritten, so its entry keeps the entity's own moment; the new edit
-    // is one more source of the indexed text (a sealed one admits no one).
+    Ok(batch.and(entry_with_document_rows(view, kind, cx, entity, (&row, &body), entity_text(view, entity, &body, Some(&edit)), &lineage)))
+}
+
+/// The entity's index entry made again for rows of its document written in the same batch (an edit, text operations,
+/// layout operations): `words` as the entry will hold them, and the new rows as one more source of them, at the
+/// entity's place, the write's moment and their `lineage` (a sealed one admits no one). The entity's row is not
+/// rewritten, so its entry keeps the entity's own moment.
+pub(crate) fn entry_with_document_rows(view: &dyn View, kind: &KindDecl, cx: &WriteContext, entity: EntityId, (row, body): (&Row, &EntityBody), words: String, lineage: &Lineage) -> Batch {
+    let ekey = entity_key(entity);
     let mut ix = Upkeep::new(view);
     let own = lineage_carried(view, &ekey);
-    let mut doc = IndexDoc::new(ekey.clone(), row.place, row.stamp.when, body.level);
-    doc.text = Some(entity_text(view, entity, &body, Some(&edit)));
-    doc.sources = entity_sources(view, entity, body.level, &own, Some(PendingEdit { place: row.place, at: cx.at, lineage: &lineage }));
+    let mut doc = IndexDoc::new(ekey, row.place, row.stamp.when, body.level);
+    doc.text = Some(words);
+    doc.sources = entity_sources(view, entity, body.level, &own, Some(PendingEdit { place: row.place, at: cx.at, lineage }));
     index_into(&mut ix, kind, &doc);
-    Ok(batch.and(ix.finish()))
+    ix.finish()
 }
 
 /// The edits of the old door of an entity's document, in order (a text operation's row is not one).

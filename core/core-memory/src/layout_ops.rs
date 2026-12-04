@@ -337,7 +337,7 @@ pub fn read_layout(view: &dyn View, kind: &KindDecl, document: DocumentId, at: O
 pub fn edit_layout(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<LayoutChange>, source: Source, written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
     source_fits_writer(cx.writer.class, source)?;
     let layout = declared(kind)?;
-    let (row, _) = crate::moves::document_entity(view, kind, document.entity)?;
+    let (row, body) = crate::moves::document_entity(view, kind, document.entity)?;
     if document.fork.is_some() {
         return Err(crate::text_ops::missing());
     }
@@ -365,6 +365,12 @@ pub fn edit_layout(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document
         batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_LAYOUT_OP, row.place, &made));
         batch = crate::moves::with_lineage(batch, &key, row.place, &lineage);
         cause = Version::of([id]);
+    }
+    // The new rows are sources of the entity's entry as every row of its document is (`crate::indexing::entity_sources`):
+    // a reader not given their sources finds the entity by no word, as `read_layout` withholds the document from them.
+    if cause != *at {
+        let words = crate::indexing::entity_text(view, document.entity, &body, None);
+        batch = batch.and(crate::moves::entry_with_document_rows(view, kind, cx, document.entity, (&row, &body), words, &lineage));
     }
     Ok((cause, batch))
 }
