@@ -25,6 +25,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The kind of an operation's row, in `memory.document` beside the edits of the old door.
 pub const KIND_DOCUMENT_OP: Name = Name::new("memory.document_op");
 
+/// The most characters one operation inserts (or, emptied, keeps the places of). A longer insert is written as a
+/// chain of operations; an arrived row past it is skipped, so no stored length makes a read walk more than this.
+pub const MOST_CHARS_OF_ONE_OP: u32 = 1 << 16;
+
 /// The stored body of an operation's row: the operation, who wrote it, where its words came from, and when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpRow {
@@ -86,21 +90,29 @@ fn ops_of(view: &dyn View, entity: EntityId) -> BTreeMap<OpId, DocumentOp> {
     op_rows(view, entity).into_iter().map(|(id, (_, _, row))| (id, row.op)).collect()
 }
 
-/// True when an operation stands for the entity: then the document is the fold, and the old door writes one.
+/// True when an operation stands for the entity (a row [`op_rows`] reads as one, not any row at an operation's
+/// key): then the document is the fold, and the old door writes one.
 pub fn has_ops(view: &dyn View, entity: EntityId) -> bool {
-    view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()).into_iter().any(|(k, _)| op_of_key(&RowKey::new(TABLE_DOCUMENT, k)).is_some())
+    !op_rows(view, entity).is_empty()
 }
 
 /// The characters of the edits of the old door, folded in their order, each with a place of its own: the
-/// operation id of an edit is a hash of its key, and a character's index is its index in that edit's text.
-pub fn legacy_base(view: &dyn View, entity: EntityId) -> Vec<(CharId, char)> {
-    let mut seq: Vec<(CharId, char)> = Vec::new();
+/// operation id of an edit is a hash of its key, and a character's index is its index in that edit's text. A
+/// character an edit took out stays where it stood, hidden (`None`), as the fold keeps a deleted one: an operation
+/// anchored on it keeps its place whatever edit of the old door arrives later from a machine without operations.
+pub fn legacy_base(view: &dyn View, entity: EntityId) -> Vec<(CharId, Option<char>)> {
+    let mut seq: Vec<(CharId, Option<char>)> = Vec::new();
     for (key, _, edit) in document_edits(view, entity) {
         let op = OpId::of(&[b"legacy", &key.key]);
-        let start = edit.offset.min(seq.len());
-        let end = start.saturating_add(edit.remove).min(seq.len());
-        let new = edit.insert.chars().enumerate().map(|(i, c)| (CharId { op, index: i as u32 }, c));
-        seq.splice(start..end, new);
+        let shown: Vec<usize> = seq.iter().enumerate().filter(|(_, (_, c))| c.is_some()).map(|(i, _)| i).collect();
+        let start = edit.offset.min(shown.len());
+        let end = start.saturating_add(edit.remove).min(shown.len());
+        for &i in &shown[start..end] {
+            seq[i].1 = None;
+        }
+        let at = shown.get(start).copied().unwrap_or(seq.len());
+        let new: Vec<(CharId, Option<char>)> = edit.insert.chars().enumerate().map(|(i, c)| (CharId { op, index: i as u32 }, Some(c))).collect();
+        seq.splice(at..at, new);
     }
     seq
 }
@@ -146,6 +158,8 @@ pub struct Folded {
     pub text: String,
     pub places: Vec<CharId>,
     pub order: Vec<(CharId, bool)>,
+    /// The operations of the set the fold could not place, by id: each is left out whole, never the end of the read.
+    pub skipped: Vec<OpId>,
 }
 
 /// The causal depth of each operation: one more than the deepest of its causes. `None` for a ring or a cause that
@@ -186,9 +200,11 @@ fn depths(ops: &BTreeMap<OpId, &DocumentOp>) -> Option<BTreeMap<OpId, u64>> {
 /// THE fold of a text document: the base characters of the old door, then every operation of `set`, which must be
 /// closed under cause (see [`closure`]). A run of inserted characters goes just after its anchor, before every run
 /// anchored there by a shallower operation, and two runs of one depth go in the order of their ids, highest first:
-/// so the text is the same whatever order the operations came in. `None` when an operation's anchor is not a
-/// character of the fold (it cannot be placed), or the set is not closed.
-pub fn fold(base: &[(CharId, char)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>) -> Option<Folded> {
+/// so the text is the same whatever order the operations came in. An operation that cannot be placed (its anchor is
+/// no character placed before it, or it holds more than [`MOST_CHARS_OF_ONE_OP`]) is left out whole and named in
+/// [`Folded::skipped`]: one arrived row never ends the read. A read walks the characters that exist, never a stored
+/// span. `None` only when the set is not closed.
+pub fn fold(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>) -> Option<Folded> {
     let chosen: BTreeMap<OpId, &DocumentOp> = set.iter().map(|id| ops.get(id).map(|op| (*id, op))).collect::<Option<_>>()?;
     let depth = depths(&chosen)?;
     // Each character: its anchor's place, its own (depth, op) priority, and its char when shown.
@@ -196,34 +212,46 @@ pub fn fold(base: &[(CharId, char)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTr
     let mut children: BTreeMap<Option<CharId>, Vec<(u64, OpId, CharId)>> = BTreeMap::new();
     let mut previous = None;
     for (place, c) in base {
-        chars.insert(*place, Some(*c));
+        chars.insert(*place, *c);
         children.entry(previous).or_default().push((0, place.op, *place));
         previous = Some(*place);
     }
-    for (id, op) in &chosen {
-        let len = if op.emptied > 0 { op.emptied } else { op.insert.chars().count() as u32 };
+    // In causal order, so an anchor is placed before every run that hangs on it.
+    let mut in_order: Vec<(u64, OpId)> = chosen.keys().map(|id| (depth[id], *id)).collect();
+    in_order.sort();
+    let (mut placed, mut skipped) = (Vec::new(), Vec::new());
+    for (d, id) in in_order {
+        let op = chosen[&id];
+        let len = if op.emptied > 0 { op.emptied } else { u32::try_from(op.insert.chars().count()).unwrap_or(u32::MAX) };
+        if len > MOST_CHARS_OF_ONE_OP || op.after.is_some_and(|after| !chars.contains_key(&after)) {
+            skipped.push(id);
+            continue;
+        }
         let mut anchor = op.after;
         let mut text = op.insert.chars();
         for index in 0..len {
-            let place = CharId { op: *id, index };
+            let place = CharId { op: id, index };
             chars.insert(place, if op.emptied > 0 { None } else { text.next() });
-            children.entry(anchor).or_default().push((depth[id], *id, place));
+            children.entry(anchor).or_default().push((d, id, place));
             anchor = Some(place);
         }
+        placed.push(op);
     }
-    for op in chosen.values() {
-        if let Some(after) = op.after {
-            if !chars.contains_key(&after) {
-                return None;
-            }
-        }
-        for span in &op.delete {
-            for index in span.from..span.to {
-                chars.entry(CharId { op: span.op, index }).and_modify(|c| *c = None);
-            }
+    // Every span of every placed operation, merged, then walked over the characters that exist.
+    let mut spans: Vec<(OpId, u32, u32)> = placed.iter().flat_map(|op| &op.delete).map(|s| (s.op, s.from, s.to)).collect();
+    spans.sort();
+    let mut walked: Option<(OpId, u32)> = None;
+    for (op, from, to) in spans {
+        let from = match walked {
+            Some((of, until)) if of == op => from.max(until),
+            _ => from,
+        };
+        if from < to {
+            chars.range_mut(CharId { op, index: from }..CharId { op, index: to }).for_each(|(_, c)| *c = None);
+            walked = Some((op, to));
         }
     }
-    let mut folded = Folded::default();
+    let mut folded = Folded { skipped, ..Folded::default() };
     let mut stack: Vec<CharId> = Vec::new();
     let push = |stack: &mut Vec<CharId>, at: Option<CharId>| {
         if let Some(kids) = children.get(&at) {
@@ -282,7 +310,9 @@ fn position(folded: &Folded, cursor: &Cursor) -> Option<usize> {
     }
 }
 
-fn missing() -> Refusal {
+/// The refusal of a version, a cursor or a document the reader is not given (`memory.not_shown`, as
+/// `MemoryCalls::edit` names it).
+pub(crate) fn missing() -> Refusal {
     Refusal::new(words::NOT_SHOWN, "no such version of this document is given to this reader")
 }
 
@@ -304,11 +334,22 @@ pub fn ops_for(document: DocumentId, at: &Version, folded: &Folded, changes: &[T
                 _ => delete.push(CharSpan { op: place.op, from: place.index, to: place.index + 1 }),
             }
         }
-        let op = DocumentOp { document, cause: cause.clone(), after: change.from.after, insert: change.insert.clone(), delete, emptied: 0, opens_fork: false };
-        let row = OpRow { op, writer: cx.writer, source, at: cx.at };
-        let id = op_id(&row);
-        cause = Version::of([id]);
-        made.push((id, row));
+        // An insert longer than one operation holds goes as a chain: each piece just after the last of the one before.
+        let text: Vec<char> = change.insert.chars().collect();
+        let mut pieces: Vec<String> = text.chunks(MOST_CHARS_OF_ONE_OP as usize).map(|piece| piece.iter().collect()).collect();
+        if pieces.is_empty() {
+            pieces.push(String::new());
+        }
+        let (mut after, mut delete) = (change.from.after, Some(delete));
+        for insert in pieces {
+            let last = (insert.chars().count() as u32).checked_sub(1);
+            let op = DocumentOp { document, cause: cause.clone(), after, insert, delete: delete.take().unwrap_or_default(), emptied: 0, opens_fork: false };
+            let row = OpRow { op, writer: cx.writer, source, at: cx.at };
+            let id = op_id(&row);
+            cause = Version::of([id]);
+            after = last.map(|index| CharId { op: id, index });
+            made.push((id, row));
+        }
     }
     Ok(made)
 }

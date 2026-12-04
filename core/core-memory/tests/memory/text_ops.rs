@@ -14,29 +14,29 @@ use core_scope::Sight;
 use proptest::prelude::*;
 
 /// A page whose document reads `text`, put through the old door (one edit of the old form).
-fn a_page(v: &mut Vault, origin: &str, text: &str) -> DocumentId {
+pub(super) fn a_page(v: &mut Vault, origin: &str, text: &str) -> DocumentId {
     let (entity, batch) = put_entity_with_document(&v.view(), &|_| true, &page_kind(), &human(10), page(origin, Some(text), vec![])).expect("the page");
     v.apply(&human(10), batch);
     DocumentId::head(entity)
 }
 
-fn read(v: &Vault, document: DocumentId, at: Option<&Version>) -> DocumentRead {
+pub(super) fn read(v: &Vault, document: DocumentId, at: Option<&Version>) -> DocumentRead {
     read_at(&v.view(), document, at).expect("the document reads")
 }
 
 /// The change that replaces the characters `from..to` of a read with `insert`.
-fn replace(r: &DocumentRead, from: usize, to: usize, insert: &str) -> TextChange {
+pub(super) fn replace(r: &DocumentRead, from: usize, to: usize, insert: &str) -> TextChange {
     TextChange { from: r.cursor(from), to: r.cursor(to), insert: insert.into() }
 }
 
-fn edit(v: &mut Vault, at_moment: u64, document: DocumentId, at: &Version, changes: Vec<TextChange>) -> (Version, Batch) {
+pub(super) fn edit(v: &mut Vault, at_moment: u64, document: DocumentId, at: &Version, changes: Vec<TextChange>) -> (Version, Batch) {
     let (version, batch) = edit_text(&v.view(), &page_kind(), &human(at_moment), document, at, changes, Source::UserStated, &[]).expect("the edit");
     v.apply(&human(at_moment), batch.clone());
     (version, batch)
 }
 
 /// The rows of `memory.document` a batch puts: what one machine carries to another for a document.
-fn op_rows_of(batch: &Batch) -> Batch {
+pub(super) fn op_rows_of(batch: &Batch) -> Batch {
     batch.wants.iter().fold(Batch::new(), |b, want| match want {
         Want::Put(d) if d.key.table == TABLE_DOCUMENT => b.put(d.clone()),
         _ => b,
@@ -44,7 +44,7 @@ fn op_rows_of(batch: &Batch) -> Batch {
 }
 
 /// Two copies of one vault: the same page on both.
-fn two_machines(text: &str) -> (Vault, Vault, DocumentId) {
+pub(super) fn two_machines(text: &str) -> (Vault, Vault, DocumentId) {
     let (mut a, mut b) = (Vault::new(), Vault::new());
     let doc = a_page(&mut a, "act-1/page", text);
     assert_eq!(a_page(&mut b, "act-1/page", text), doc);
@@ -153,7 +153,7 @@ fn a_fork_and_an_import_land_while_the_head_moves() {
 
 /// An erase begun on an operation, its row then rewritten emptied (its words gone, its length kept), as an
 /// erase that keeps the places of a document's later characters would leave it.
-fn empty_the_operation(v: &mut Vault, document: DocumentId, version: &Version) {
+pub(super) fn empty_the_operation(v: &mut Vault, document: DocumentId, version: &Version) {
     let op = version.heads[0];
     let key = op_key(document.entity, op);
     let row = v.view().get(&key).expect("the operation's row");
