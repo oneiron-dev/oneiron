@@ -40,7 +40,7 @@ fn a_new_receipt_is_signed_ed25519_and_ml_dsa_87_and_names_its_parts() {
     let (key, other) = (ks.generate(), ks.generate());
     let pinned = ks.signer_keys(&key).expect("kept here");
     let first = receipt(1, &pinned.classical);
-    let signed = sign_receipt(&first, &ks, &key).expect("kept here");
+    let signed = sign_receipt(&first, &[], &ks, &key).expect("kept here");
     assert_eq!(signed.parts_named(), &[SignaturePart::Classical, SignaturePart::Lattice]);
     assert_eq!(verify_receipt(&first, &signed, &pinned), SignatureVerdict::Dual(DualSuite::Ed25519MlDsa87));
     assert_eq!(verify_receipt(&receipt(2, &pinned.classical), &signed, &pinned), SignatureVerdict::Refused, "another receipt");
@@ -48,7 +48,7 @@ fn a_new_receipt_is_signed_ed25519_and_ml_dsa_87_and_names_its_parts() {
     assert_eq!(verify_receipt(&changed, &signed, &pinned), SignatureVerdict::Refused, "a changed head");
     let others = ks.signer_keys(&other).expect("kept here");
     assert_eq!(verify_receipt(&first, &signed, &others), SignatureVerdict::Refused, "another machine's pins");
-    assert!(sign_receipt(&first, &ks, &other).is_none(), "no key signs another machine's receipt");
+    assert!(sign_receipt(&first, &[], &ks, &other).is_none(), "no key signs another machine's receipt");
     let of_other = receipt(1, &others.classical);
     let hash_dual = ks.sign_for_use(&other, SignatureUse::Root, PURPOSE_RECEIPT_SIGNATURE, &head_bytes(&of_other)).expect("kept here");
     let not_a_receipts = ReceiptSignature { receipt: of_other.id, signer: others.classical, signature: hash_dual, lines: None };
@@ -71,5 +71,5 @@ fn an_old_ed25519_only_receipt_still_verifies_marked_legacy() {
     let verdict = verify_receipt(&old, &signed, &pinned);
     assert_eq!((verdict, signed.parts_named()), (SignatureVerdict::LegacyClassicalOnly, &[SignaturePart::Classical][..]));
     assert!(verdict.is_legacy() && !verdict.meets(core_secret::rule_of(SignatureUse::Receipt)));
-    assert_ne!(verdict, verify_receipt(&old, &sign_receipt(&old, &ks, &key).expect("kept here"), &pinned));
+    assert_ne!(verdict, verify_receipt(&old, &sign_receipt(&old, &[], &ks, &key).expect("kept here"), &pinned));
 }

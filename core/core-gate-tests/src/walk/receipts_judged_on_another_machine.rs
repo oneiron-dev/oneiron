@@ -63,24 +63,35 @@ fn a_receipt_that_travels_is_judged_on_the_other_machine_by_the_signers_trusted_
     let travelling = |id: &crate::types::ReceiptId| core_rows::store::View::scan(&view, &crate::kinds::TABLE_RECEIPT_LINE, &id.0.to_stored());
     let with_a_line = receipts.iter().find(|receipt| !travelling(&receipt.id).is_empty()).expect("a receipt of B's with a line that travels");
     let (dropped, _) = travelling(&with_a_line.id).remove(0);
-    let one_line_fewer = WithoutOneRow { view: &view, table: crate::kinds::TABLE_RECEIPT_LINE, key: dropped };
+    let one_line_fewer = WithOneRowAltered { view: &view, table: crate::kinds::TABLE_RECEIPT_LINE, key: dropped.clone(), instead: None };
     assert_eq!(receipt_verdict(&view, &a.folded, with_a_line), ReceiptJudged::By(dual), "every line here");
     assert_eq!(receipt_verdict(&one_line_fewer, &a.folded, with_a_line), ReceiptJudged::LinesNotProved(dual), "a line dropped on the way");
+    // The lines' kind and read class are signed too (the second readings of the switch's join 3, MED receipt.rs:72):
+    // a line whose read class was changed on the way, which would narrow what a reader is shown, is not proved.
+    let row = core_rows::store::View::get(&view, &core_rows::store::RowKey::new(crate::kinds::TABLE_RECEIPT_LINE, dropped.clone())).expect("the line");
+    let mut line: crate::commit::ReceiptLine = row.read().expect("a line");
+    line.read_class = Some(line.read_class.map_or(1, |class| class.wrapping_add(1)));
+    let instead = core_rows::store::Row { body: postcard::to_allocvec(&line).expect("a line encodes"), ..row };
+    let reclassed = WithOneRowAltered { view: &view, table: crate::kinds::TABLE_RECEIPT_LINE, key: dropped, instead: Some(instead) };
+    assert_eq!(receipt_verdict(&reclassed, &a.folded, with_a_line), ReceiptJudged::LinesNotProved(dual), "a line's read class changed on the way");
 }
 
-/// A view with one row of one table left out, as a line dropped on the way would leave it.
-struct WithoutOneRow<'a> {
+/// A view with one row of one table left out (`instead` none), as a line dropped on the way would leave it, or
+/// given as another row, as a line changed on the way would be.
+struct WithOneRowAltered<'a> {
     view: &'a dyn core_rows::store::View,
     table: core_base::register::Name,
     key: Vec<u8>,
+    instead: Option<core_rows::store::Row>,
 }
 
-impl core_rows::store::View for WithoutOneRow<'_> {
+impl core_rows::store::View for WithOneRowAltered<'_> {
     fn get(&self, key: &core_rows::store::RowKey) -> Option<core_rows::store::Row> {
-        self.view.get(key).filter(|_| !(key.table == self.table && key.key == self.key))
+        if key.table == self.table && key.key == self.key { self.instead.clone() } else { self.view.get(key) }
     }
     fn scan(&self, table: &core_base::register::Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_rows::store::Row)> {
-        self.view.scan(table, prefix).into_iter().filter(|(key, _)| !(*table == self.table && *key == self.key)).collect()
+        let altered = |(key, row): (Vec<u8>, core_rows::store::Row)| if *table == self.table && key == self.key { self.instead.clone().map(|row| (key, row)) } else { Some((key, row)) };
+        self.view.scan(table, prefix).into_iter().filter_map(altered).collect()
     }
     fn seq(&self) -> u64 {
         self.view.seq()
