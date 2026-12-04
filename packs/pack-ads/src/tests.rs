@@ -45,6 +45,17 @@ fn each_file_is_declared_at_its_path_and_each_skill_names_itself() {
     }
 }
 
+/// What `skills` will read once G14 hands it these files: each shipped skill reads in exactly the form its reader
+/// takes (`pack_skills::skill_file::read_skill_file`), under its folder's name, with a description a run is shown.
+#[test]
+fn each_skill_file_reads_in_the_form_skills_reads_under_its_folders_name() {
+    for (name, (_, bytes)) in SKILLS.iter().zip(&FILES[3..]) {
+        let read = pack_skills::skill_file::read_skill_file(std::str::from_utf8(bytes).expect("UTF-8")).unwrap_or_else(|f| panic!("{name}: {f:?}"));
+        assert_eq!((read.name.as_str(), read.version.as_deref()), (*name, Some("0.1.0")));
+        assert!(!read.description.is_empty() && read.call.is_none(), "{name}");
+    }
+}
+
 /// ADS-I1, the part the declaration carries: each result keeps its five definitions as fields of its own; no field,
 /// kind or read of this pack holds a total (the pack declares no verb, so no read at all).
 #[test]
