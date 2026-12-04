@@ -53,9 +53,11 @@ pub(super) fn owed(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[O
             continue;
         }
         // The one named kind of wait the Gate keeps: an act parked because its seal waits for the encryption policy
-        // (`secret.seal_waits_for_policy`). ANY change of the row of a key that clears it (its value or what stands
-        // on it) owes each parked act its next run, in this commit; that run reads the policy again.
-        if !woken && decl.on_change.waits_cleared.contains(&core_secret::policy::WAIT_SEAL_FOR_POLICY) && view.get(key).map(|row| row.body) != body.map(<[u8]>::to_vec) {
+        // (`secret.seal_waits_for_policy`). ANY change of the row of the policy's key (its value or what stands on
+        // it) owes each parked act its next run, in this commit; that run reads the policy again. Only the policy's
+        // own key wakes them: a pack's key that names the wait in its hook wakes nothing.
+        let clears_the_seals = slot.key == core_secret::policy::KEY_CRYPTO_POLICY && decl.on_change.waits_cleared.contains(&core_secret::policy::WAIT_SEAL_FOR_POLICY);
+        if !woken && clears_the_seals && view.get(key).map(|row| row.body) != body.map(<[u8]>::to_vec) {
             out = crate::call::wake_parked(view, out);
             woken = true;
         }
