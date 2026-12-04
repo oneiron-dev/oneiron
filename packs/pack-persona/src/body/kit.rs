@@ -12,7 +12,7 @@ use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{ApprovalState, WriterClass};
+use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::store::RowKey;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,7 +37,7 @@ impl ClaimWrite<'_> {
     /// own word first, as the standing block ranks them); the rulings that stand (not replaced) and are about
     /// nothing in particular or about a subject the situation names; the live cases nearest the situation; the
     /// exchanges whose words the reader is shown, the approved ones first and then the nearest, a corrected one
-    /// never (it is a case to be, not an example). A case that waits is not served. Then the room cuts: the smaller of
+    /// never (it is a case to be, not an example). A case that waits is not served: a live claim is an approved one. Then the room cuts: the smaller of
     /// the caller's `room_tokens` and the Setting `persona.kit.room`.
     ///
     /// `reader` and `leaves_to` change no byte today: no row carries a mark of where it may go until the plan's N7.
@@ -66,7 +66,6 @@ impl ClaimWrite<'_> {
         let cases: Vec<(Row, std::cmp::Reverse<Option<_>>, String)> = claims
             .live_about(&kinds::CASE, &person)
             .into_iter()
-            .filter(|case| case.claim.approval == ApprovalState::Approved)
             .map(|live| {
                 let (text, _) = case::rendered(&live.claim.value, &mut |quote| turn::at_span(&shelf.turn(&quote.said_in)?, quote.start, quote.len).map(str::to_owned));
                 ((live.key, live.version), std::cmp::Reverse(live.claim.believed.from), text)

@@ -414,6 +414,9 @@ fn under_person_a_person_states_and_accepts_a_case_into_their_own_casebook_alone
     assert_eq!(stated.state, ClaimState::Live, "a person's case about themself is live at birth under `person`");
     let accepted: CaseWritten = did(&mut vault, None, verbs::CASE_ACCEPT, &CaseRef { claim: waiting.claim });
     assert_eq!(accepted.state, ClaimState::Live, "the Owner accepts into any casebook");
+    // An agent takes no LIVE case out of its own casebook: its strike reaches its own proposal while it waits, no more.
+    assert_eq!(agent_refused(&mut vault, wren, verbs::CASE_STRIKE, &CaseRef { claim: accepted.claim.clone() }), words::NOT_THE_SUBJECT);
+    assert!(cases(&mut vault, person).iter().any(|case| case.claim == accepted.claim && case.state == ClaimState::Live), "the live case stands");
 }
 
 /// A PERSON'S RULING BOOK IS THEIRS (the second finding): a ruling is added by the person it was said to, or by an
