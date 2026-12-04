@@ -227,6 +227,16 @@ pub fn verify_verdict(keys: &SignerKeys, purpose: Purpose, message: &[u8], signa
     }
 }
 
+/// The parts a signature NAMES, read from its format and its record's suite without a key: what a reader shows
+/// beside the verdict ([`verify_verdict`] proves them). Empty for a format or a record this build does not read.
+pub fn parts_named(signature: &Signature) -> &'static [SignaturePart] {
+    match signature.format() {
+        crate::SIGNATURE_FORMAT => &[SignaturePart::Classical],
+        SIGNATURE_FORMAT_DUAL => leaf_crypto::SignatureRecord::parse(signature.record()).ok().and_then(|record| DualSuite::of_leaf(record.suite())).map_or(&[], DualSuite::parts),
+        _ => &[],
+    }
+}
+
 fn verify_dual(keys: &SignerKeys, purpose: Purpose, message: &[u8], record: &[u8]) -> Option<DualSuite> {
     let record = leaf_crypto::SignatureRecord::parse(record).ok()?;
     let dual = DualSuite::of_leaf(record.suite())?;
