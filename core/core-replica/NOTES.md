@@ -7,8 +7,8 @@ builder, copy `build/w6/replica-3/core`): what the builders above and beside Rep
 
 ## The core wave of 4 Dec, run "a delete that travels" (need ART-N5: an unpublish brought back by the exchange)
 
-check_s: 0.68 | test_s: 3.57 | rust_lines: 14714 (from `tools/crate_seconds.sh core-replica`, run on the builders' host beside
-other builds, not on the measuring machine; workspace_s 3.80)
+check_s: 0.53 | test_s: 3.20 | rust_lines: 14872 (from `tools/crate_seconds.sh core-replica`, run on the builders' host beside
+other builds, not on the measuring machine; workspace_s 2.13)
 
 - cdt-1 | FAULT | heavy | mended in this crate; the Gate's half is a patch of the run's lead (`call.rs`, `write`): A BODY'S
   PLAIN DELETE TRAVELS. The first join of Replica's delete mark to a body's batch was taken out because the mark kept its
