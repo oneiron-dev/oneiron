@@ -11,9 +11,9 @@
 //! else, the bytes exactly as the old encoder writes them (shortest forms), schema 1; the parents sorted, each once,
 //! at most 32 (a frontier join names any number); at most 8 co-signers, ordered by key, none the signer; a genesis
 //! with no parent, no vault id and no co-signer, every other entry with its vault id; every signature over the
-//! pinned transcript. Then the kind's payload, as `decode_op` and `validate_op` read it: twelve kinds are checked
-//! ([`CHECKED_LOG_KINDS`]); every other kind's payload is not checked yet, so a well-formed, well-signed entry of one
-//! of the other 37 kinds is REFUSED by its kind's name
+//! pinned transcript. Then the kind's payload, as `decode_op` and `validate_op` read it: the kinds of
+//! [`CHECKED_LOG_KINDS`] are checked; every other kind's payload is not checked yet, so a well-formed, well-signed
+//! entry of any other kind is REFUSED by its kind's name
 //! ([`ImportRefusal::NotCheckedYet`]), never passed. A key is Ed25519 (strong) or P-256 (its canonical compressed
 //! form), and a signature is checked as `crypto.rs` checks it: Ed25519 `verify_strict`, or P-256 ECDSA over SHA-256
 //! with 64 raw bytes r || s whose s lies in the low half. A passkey's assertion in its envelope (a P-256 signature of
@@ -43,9 +43,19 @@ pub const OLD_LOG_KINDS: [&str; 49] = [
 ];
 
 /// The kinds whose payload this reader checks; every other kind of [`OLD_LOG_KINDS`] is refused by its name.
-pub const CHECKED_LOG_KINDS: [&str; 12] = [
+pub const CHECKED_LOG_KINDS: [&str; 13] = [
     "genesis", "slip_revoke", "slip_consume", "slip_grant_revoke", "removal_archive_consume", "enroll_device",
-    "revoke_device", "rotate_key", "re_root", "bind_actor", "rebind_actor", "revoke_actor",
+    "revoke_device", "rotate_key", "re_root", "bind_actor", "rebind_actor", "revoke_actor", "device_succession",
+];
+
+/// The kinds of an owner act, by their name on disk (`OwnerActKind::as_str` of
+/// crates/oneiron-authority/src/authority/owner_act.rs).
+pub const OLD_OWNER_ACT_KINDS: [&str; 25] = [
+    "world_privacy", "machine_answer", "machine_removal", "pairing", "custody_transition", "world_key_request",
+    "root_request", "topology_seal", "checkpoint_policy", "grant_travel", "policy_setting", "export", "home_node_pick",
+    "conversation_training", "grant_mint", "grant_revoke", "owner_key_enrollment", "free_time_policy", "access_grant",
+    "origin_cut", "device_succession", "model_binding_propose", "restored_machine_join", "runner_continue",
+    "hook_transcript_import",
 ];
 
 /// The keys of an entry, in the old encoder's order (`AUTHORITY_ENTRY_KEYS`).
@@ -124,6 +134,29 @@ pub enum OldLogOp {
     RebindActor { key: OldKey, actor: OldEntityId, class: &'static str, epoch: u64 },
     /// The binding of `key` withdrawn at `epoch` (not zero).
     RevokeActor { key: OldKey, epoch: u64 },
+    /// The owner's own act that `successor` takes over client `client` of `machine` from the device whose key was
+    /// `device_key`; the act's target is the id the old engine derives from the client and that key.
+    DeviceSuccession { act: OldOwnerAct, machine: OldEntityId, client: u64, device_key: [u8; 32], successor: OldEntityId },
+}
+
+/// `OwnerAct`: one act of an owner, as the op that carries it records it. Read as it was; nothing here acts on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OldOwnerAct {
+    /// The person whose will it is.
+    pub owner: OldEntityId,
+    /// `None` for the owner's own act (`by: owner`); the agent and the Grant it acted under otherwise.
+    pub agent: Option<(OldEntityId, OldEntityId)>,
+    /// Where the say-so reached the carrier (this_install, linked_device, hosted_console): audit only, as it was.
+    pub surface: &'static str,
+    /// The relaying machine of a linked_device surface.
+    pub surface_machine: Option<OldEntityId>,
+    /// One of [`OLD_OWNER_ACT_KINDS`].
+    pub act: &'static str,
+    pub target: OldEntityId,
+    /// The target's revision the deciding surface showed.
+    pub seen: [u8; 32],
+    /// The ask receipt, when the owner said yes to an agent's proposal.
+    pub answer: Option<OldEntityId>,
 }
 
 /// `DeviceAuthority`: a key, its transport binding, its attestation, tier and role bits.
@@ -330,8 +363,77 @@ fn payload(kind: &str, op: &Value) -> Result<OldLogOp, ImportRefusal> {
             let epoch = epoch.as_u64().filter(|epoch| *epoch != 0).ok_or_else(|| refuse("an actor epoch is not zero"))?;
             OldLogOp::RevokeActor { key: key(authority_key)?, epoch }
         }
+        "device_succession" => {
+            // crates/oneiron-authority/src/authority/device_succession.rs: `decode_device_succession`, `validate`,
+            // `validate_entry`.
+            let [_, act, machine, client, device_key, successor] =
+                ordered(op, ["kind", "act", "machine", "client", "device_key", "successor"], shape)?;
+            let act = owner_act(act)?;
+            let client = client.as_u64().filter(|client| *client != 0).ok_or_else(|| refuse("a succession's client is not zero"))?;
+            let device_key = hash(device_key)?;
+            let target = derived_id("oneiron/device-succession-target/v1", &[&client.to_le_bytes(), &device_key]);
+            if act.act != kind || act.agent.is_some() || act.answer.is_some() || act.target != target {
+                return Err(refuse("a succession carries the owner's own act on the client's derived id"));
+            }
+            OldLogOp::DeviceSuccession { act, machine: lower_hex_id(machine)?, client, device_key, successor: lower_hex_id(successor)? }
+        }
         _ => return Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))),
     })
+}
+
+/// `decode_owner_act`: the ten keys in the encoder's order; `by` owner with no agent and no Grant, or agent with
+/// both; `surface` this_install or hosted_console with no machine, or linked_device with one; an act kind of
+/// [`OLD_OWNER_ACT_KINDS`]; every id 32 lower hex digits.
+fn owner_act(value: &Value) -> Result<OldOwnerAct, ImportRefusal> {
+    let keys = ["owner", "by", "agent", "grant", "surface", "surface_machine", "act", "target", "seen", "answer"];
+    let [owner, by, agent, grant, surface, surface_machine, act, target, seen, answer] =
+        ordered(value, keys, "an owner act's keys are not its ten keys in the encoder's order")?;
+    let optional = |value: &Value| match value {
+        Value::Nil => Ok(None),
+        value => lower_hex_id(value).map(Some),
+    };
+    let agent = match (by.as_str(), optional(agent)?, optional(grant)?) {
+        (Some("owner"), None, None) => None,
+        (Some("agent"), Some(agent), Some(grant)) => Some((agent, grant)),
+        _ => return Err(refuse("an owner act is by the owner alone, or by an agent with its Grant")),
+    };
+    let surface_machine = optional(surface_machine)?;
+    let surface = match (surface.as_str(), surface_machine) {
+        (Some("this_install"), None) => "this_install",
+        (Some("hosted_console"), None) => "hosted_console",
+        (Some("linked_device"), Some(_)) => "linked_device",
+        _ => return Err(refuse("an owner act's surface is this_install, hosted_console, or linked_device with its machine")),
+    };
+    let act = OLD_OWNER_ACT_KINDS
+        .into_iter()
+        .find(|known| act.as_str() == Some(known))
+        .ok_or_else(|| refuse("an owner act's kind is not one of the 25"))?;
+    Ok(OldOwnerAct {
+        owner: lower_hex_id(owner)?,
+        agent,
+        surface,
+        surface_machine,
+        act,
+        target: lower_hex_id(target)?,
+        seen: hash(seen)?,
+        answer: optional(answer)?,
+    })
+}
+
+/// `EntityId::derive` of crates/oneiron-contracts/src/entity_id.rs: BLAKE3 in derive-key mode under `domain`, each
+/// part as its u64 little-endian length and its bytes; the first 16 bytes with the version and variant bits set.
+/// Such an id is never a sentinel.
+fn derived_id(domain: &str, parts: &[&[u8]]) -> OldEntityId {
+    let mut hasher = blake3::Hasher::new_derive_key(domain);
+    for part in parts {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+    bytes[6] = (bytes[6] & 0x0F) | 0x80;
+    bytes[8] = (bytes[8] & 0x3F) | 0x80;
+    OldEntityId(bytes)
 }
 
 /// An id written as 32 lower hex digits, not a sentinel (`EntityId::from_hex` and `to_hex() == text`).

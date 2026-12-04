@@ -423,3 +423,72 @@ fn each_checked_kind_reads_and_holds_its_rules() {
     assert!(matches!(revoke(5), Ok(OldLogOp::RevokeActor { epoch: 5, .. })));
     assert!(revoke(0).is_err());
 }
+
+/// An owner's own act from this install, as the old encoder lays it out (`owner_act_value`), its keys in order.
+fn owner_act_entries(act: &str, target: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        ("owner", Value::from("7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b")),
+        ("by", Value::from("owner")),
+        ("agent", Value::Nil),
+        ("grant", Value::Nil),
+        ("surface", Value::from("this_install")),
+        ("surface_machine", Value::Nil),
+        ("act", Value::from(act)),
+        ("target", Value::from(target)),
+        ("seen", Value::Binary(vec![0; 32])),
+        ("answer", Value::Nil),
+    ]
+}
+
+#[test]
+fn a_device_succession_carries_the_owners_own_act_on_the_clients_derived_id() {
+    let (client, device_key) = (3_u64, [0x44_u8; 32]);
+    // The target as the old engine derives it (`device_succession_target`, `EntityId::derive`), written out here.
+    let mut hasher = blake3::Hasher::new_derive_key("oneiron/device-succession-target/v1");
+    for part in [&client.to_le_bytes()[..], &device_key[..]] {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    let mut target = hasher.finalize().as_bytes()[..16].to_vec();
+    target[6] = (target[6] & 0x0F) | 0x80;
+    target[8] = (target[8] & 0x3F) | 0x80;
+    let target: String = target.iter().map(|byte| format!("{byte:02x}")).collect();
+    let succession = |act: Vec<(&'static str, Value)>, client: u64| {
+        with_op("device_succession", vec![
+            ("act", map(act)),
+            ("machine", Value::from("7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d")),
+            ("client", Value::from(client)),
+            ("device_key", Value::Binary(device_key.to_vec())),
+            ("successor", Value::from("7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e")),
+        ])
+    };
+    let read = succession(owner_act_entries("device_succession", &target), client).unwrap();
+    let OldLogOp::DeviceSuccession { act, client: 3, .. } = read else { panic!("{read:?}") };
+    assert_eq!((act.act, act.agent, act.surface, act.answer), ("device_succession", None, "this_install", None));
+
+    // Each break of the old rules is refused: another target, another act kind, an agent's act, an answered ask, client
+    // zero, an act kind the old engine did not name, a linked device with no machine, a key out of order.
+    let mut breaks = vec![
+        (owner_act_entries("device_succession", "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c"), client),
+        (owner_act_entries("origin_cut", &target), client),
+        (owner_act_entries("device_succession", &target), 0),
+        (owner_act_entries("made_up_act", &target), client),
+    ];
+    let mut by_agent = owner_act_entries("device_succession", &target);
+    by_agent[1].1 = Value::from("agent");
+    by_agent[2].1 = Value::from("7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a");
+    by_agent[3].1 = Value::from("797979797979797979797979797979ff");
+    breaks.push((by_agent, client));
+    let mut answered = owner_act_entries("device_succession", &target);
+    answered[9].1 = Value::from("7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a");
+    breaks.push((answered, client));
+    let mut linked = owner_act_entries("device_succession", &target);
+    linked[4].1 = Value::from("linked_device");
+    breaks.push((linked, client));
+    let mut swapped = owner_act_entries("device_succession", &target);
+    swapped.swap(7, 8);
+    breaks.push((swapped, client));
+    for (at, (act, client)) in breaks.into_iter().enumerate() {
+        assert!(matches!(succession(act, client), Err(ImportRefusal::OldBodyRefused { .. })), "break {at}");
+    }
+}
