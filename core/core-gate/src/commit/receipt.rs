@@ -61,8 +61,8 @@ pub struct ReceiptSignature {
 
 /// What a copy that holds a place opens that place's commitment with ([`ReceiptSignature::place_commitments`]): the
 /// salt drawn for it when the receipt was signed. A row AT that place ([`KIND_RECEIPT_PLACE_OPENING`]), so only the
-/// readers of that place hold it; it names no row and no other place, and it goes with that place's rows: once they
-/// are erased, the commitment at the head's place confirms no guess of what stood there.
+/// readers of that place hold it, beside that place's lines (which name the same keys in clear there); it names no row
+/// and no other place, and gives a copy that does not hold that place nothing to confirm a guess with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlaceOpening {
     pub receipt: ReceiptId,
@@ -173,8 +173,8 @@ fn lines_held(view: &dyn View, id: &ReceiptId, signed: &ReceiptSignature) -> Opt
 
 /// Signs a receipt's head and its lines that travel with a kept key, as the rule of receipts writes
 /// (`core_secret::SignatureUse::Receipt`): Ed25519 + ML-DSA-87; with it, the opening of each place's commitment, drawn
-/// here, to be stored at that place, in the order of the commitments. `None` when the key is not kept here, or is not the key of the machine the head
-/// names (`core_machine::MachineId::of_key`): a machine signs its own receipts only.
+/// here, to be stored at that place, in the order of the commitments. `None` when the key is not kept here, or is not
+/// the key of the machine the head names (`core_machine::MachineId::of_key`): a machine signs its own receipts only.
 pub fn sign_receipt(receipt: &Receipt, travelling: &[(Place, ReceiptLine)], keystore: &Keystore, key: &KeyHandle) -> Option<(ReceiptSignature, Vec<(Place, PlaceOpening)>)> {
     let signer = keystore.public(key).filter(|signer| core_machine::MachineId::of_key(signer).0 == receipt.machine)?;
     let opened = |(place, lines): (Place, Vec<&ReceiptLine>)| {
