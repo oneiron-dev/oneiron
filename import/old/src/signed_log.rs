@@ -92,7 +92,7 @@ pub enum OldLogOp {
     EnrollDevice { device: OldDevice },
     RevokeDevice { key: [u8; 32] },
     RotateKey { old_key: [u8; 32], new_device: OldDevice },
-    /// A new root device; it can consent for the vault (owner or admin).
+    /// A new root device; it holds the owner or the admin role.
     ReRoot { new_device: OldDevice },
 }
 
@@ -235,7 +235,7 @@ fn payload(kind: &str, op: &Value) -> Result<OldLogOp, ImportRefusal> {
                 _ => return Err(refuse("a recovery step's outcome is saved or dismissed")),
             };
             OldLogOp::Genesis {
-                device: consenting(device(device_value)?)?,
+                device: root_capable(device(device_value)?)?,
                 genesis_nonce: nonzero(nonce)?,
                 recovery_commitment: nonzero(commitment)?,
                 recovery_saved,
@@ -276,7 +276,7 @@ fn payload(kind: &str, op: &Value) -> Result<OldLogOp, ImportRefusal> {
         }
         "re_root" => {
             let [_, new] = ordered(op, ["kind", "new_device"], shape)?;
-            OldLogOp::ReRoot { new_device: consenting(device(new)?)? }
+            OldLogOp::ReRoot { new_device: root_capable(device(new)?)? }
         }
         _ => return Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))),
     })
@@ -336,8 +336,8 @@ fn device(value: &Value) -> Result<OldDevice, ImportRefusal> {
     })
 }
 
-/// `can_authority_consent`: the owner or the admin role.
-fn consenting(device: OldDevice) -> Result<OldDevice, ImportRefusal> {
+/// `DeviceAuthority`'s check that a root device holds the owner or the admin role.
+fn root_capable(device: OldDevice) -> Result<OldDevice, ImportRefusal> {
     if device.roles & 0x03 == 0 {
         return Err(refuse("a root device holds the owner or the admin role"));
     }

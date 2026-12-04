@@ -321,6 +321,6 @@ fn each_checked_kind_reads_and_holds_its_rules() {
     assert!(with_op("rotate_key", vec![("old_key", key_value(&signer)), ("new_device", device_value(&other, 0x01))]).is_ok());
     assert!(with_op("rotate_key", vec![("old_key", key_value(&other)), ("new_device", device_value(&other, 0x01))]).is_err());
     assert!(matches!(with_op("re_root", vec![("new_device", device_value(&other, 0x02))]), Ok(OldLogOp::ReRoot { .. })));
-    assert!(with_op("re_root", vec![("new_device", device_value(&other, 0x04))]).is_err(), "a root consents");
+    assert!(with_op("re_root", vec![("new_device", device_value(&other, 0x04))]).is_err(), "a root holds the owner or the admin role");
     assert!(with_op("slip_revoke", vec![("slip_id", slip()), ("made_up", Value::Nil)]).is_err());
 }
