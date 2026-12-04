@@ -10,7 +10,7 @@ use rand_core::{TryCryptoRng, TryRng};
 use sha2::block_api::compress512;
 use slh_dsa::Sha2_256s;
 
-use super::{ED25519_STACK_WIPE, SLHDSA_STACK_WIPE, SigningKey};
+use super::{ED25519_STACK_WIPE, MLDSA87_STACK_WIPE, SLHDSA_STACK_WIPE, SigningKey};
 use crate::stack_probe;
 
 /// The SHA-512 initial hash value (FIPS 180-4, 5.3.5).
@@ -115,6 +115,60 @@ fn record_signing_leaves_no_signing_secret_below_its_caller() {
 
     assert!(bare.depth() <= SLHDSA_STACK_WIPE);
     assert!(ed_bare.depth() <= ED25519_STACK_WIPE);
+    assert!(
+        secrets
+            .iter()
+            .any(|(_, bytes)| bare.depth_of(bytes).is_some()),
+        "the probe must see what the bare signer leaves"
+    );
+    for (name, bytes) in &secrets {
+        assert_eq!(wiped.depth_of(bytes), None, "{name} left on the stack");
+    }
+}
+
+/// The stack promise for ML-DSA-87: the bare signer leaves its hedge (`rnd`) or the
+/// key's `K` below its caller, `sign_message` leaves neither, and the wipe covers all
+/// the signer reached. `K` is the last 32 bytes FIPS 204 KeyGen_internal squeezes from
+/// H(xi || k || l), with k = 8 and l = 7 for ML-DSA-87.
+#[test]
+fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
+    use sha3::Shake256;
+    use sha3::digest::{ExtendableOutput, Update, XofReader};
+
+    let xi = ladder(11);
+    let mut squeezed = [0u8; 32 + 64 + 32];
+    let mut h = Shake256::default();
+    h.update(&xi);
+    h.update(&[8, 7]);
+    h.finalize_xof().read(&mut squeezed);
+    let k = squeezed[96..].to_vec();
+    let key = SigningKey::mldsa87_from_seed(&xi);
+    let mut rnd = [0u8; 32];
+    LadderRng.try_fill_bytes(&mut rnd).expect("ladder");
+    let span = MLDSA87_STACK_WIPE + 64 * 1024;
+
+    let bare = stack_probe::run(span, &mut || {
+        key.sign_message_inner(b"record transcript", &mut LadderRng)
+            .expect("sign");
+    });
+    let wiped = stack_probe::run(span, &mut || {
+        key.sign_message(b"record transcript", &mut LadderRng)
+            .expect("sign");
+    });
+    let secrets = [("K", k), ("rnd", rnd.to_vec())];
+    eprintln!(
+        "ml-dsa-87: signing reached {} bytes below its caller; the wipe covers {}",
+        bare.depth(),
+        MLDSA87_STACK_WIPE
+    );
+    for (name, bytes) in &secrets {
+        eprintln!(
+            "ml-dsa-87: {name}: bare {:?}, wiped {:?}",
+            bare.depth_of(bytes),
+            wiped.depth_of(bytes)
+        );
+    }
+    assert!(bare.depth() <= MLDSA87_STACK_WIPE);
     assert!(
         secrets
             .iter()

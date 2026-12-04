@@ -296,3 +296,20 @@ fn slhdsa_sha2_256s_acvp_sigver_and_siggen() {
         .expect("sign");
     assert_eq!(sig.to_vec(), hex_field(&v, n, "signature"));
 }
+
+/// ML-DSA-87 KeyGen (FIPS 204 Algorithm 6) through the leaf's own key: the IETF LAMPS
+/// example key, its seed `00 01 .. 1f`, gives the published 2,592-byte public key, and
+/// the leaf's reader takes that key back unchanged.
+#[test]
+fn mldsa87_lamps_example_keygen() {
+    let v = vectors();
+    let n = "mldsa87_keygen_lamps";
+    let seed = arr32(&hex_field(&v, n, "seed"));
+    let public = leaf_crypto::SigningKey::mldsa87_from_seed(&seed)
+        .verifying_key()
+        .to_bytes();
+    assert_eq!(public, hex_field(&v, n, "pk"));
+    let read = leaf_crypto::VerifyingKey::from_bytes(leaf_crypto::SuiteId::SIG_MLDSA87_V1, &public)
+        .expect("the published key reads");
+    assert_eq!(read.to_bytes(), public);
+}
