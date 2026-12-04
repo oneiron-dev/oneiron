@@ -1,10 +1,58 @@
-# pack-talk: notes of the first build (a build ahead of the core's keeper)
+# pack-talk: notes of the first build and of its mend run (a build ahead of the core's keeper)
+
+## The mend run after the second reading
+A second reader read the first build; this run mended its lines. What changed, in one place:
+- Sentence 9 is NOT PASSED (G50). An act the body refuses proves no "no hold": its door is named for what it proves
+  today, the declaration and a refusal before any row.
+- No verb declares a loss, and that is the true declaration (the lead's ruling): in the core a loss mark is a rule.
+  `SecretLeaving` is the hand-over of a kept value and `MoneyLeaving` asks a quote and a payer; a post hands over no
+  kept value and `talk.turn.ask_again` pays nothing itself. The guard of "a secret leaving" on a post is the core's
+  write-time scan at the put (sentence 7; proved on a stream's part today). The mark the brief's losses would need
+  is filed as TALK-N2 and marked `// NEED[TALK-N2]` at the four verbs.
+- `talk.turn.post`, `talk.stream.begin` and `talk.room.link_origin` declare `ShownTo::Input { people, contacts }`.
+  The Gate fills the audience itself, from the roster of the room (or private thread) whose place is the act's
+  place; people a caller's frame names are added to it. The pack reads no roster for it.
+- The plan judges no permission: its refusal of a writer the roster does not list is gone. The Gate judges the
+  power `talk.turn.post` at the room's place and Scope narrows the view. ROSTER stays the need of
+  `resolve_addressed` (typed handles, a person addressed by id) and of the reader's side of sentence 5.
+- A plan names the rows its batch expects exactly as it read them (`PostPlan::expects_rows`): the stream's row at
+  the version its end read (two finishes, or a finish and the deadline's firing, write one turn), the last message
+  of a turn gone on with (two posts that continue one turn never take one order), and the head a post moves. An
+  end of a stream that saved no text expects the row's version in its batch today.
+- A retry is a sibling of the old turn at ITS parent (in a thread: a reply to the old turn, in that thread) and
+  never moves the head; another parent is refused `talk.link_refused`. The request turn of `talk.turn.ask_again`
+  moves no head either: the old `conversation/turn_actions.rs` queued an attempt and wrote no turn, so the head
+  stayed where it was. The request turn follows the head its caller's machine reads (in a thread: the thread's
+  tip) as a child off the main line; the reader moves the head with `talk.head.move`.
+- The four ceilings are Setting keys, NORMAL, at the old numbers, and a refusal names its key and the value:
+  `talk.turn.addressed_max` 4096, `talk.turn.parts_max` 4096, `talk.stream.parts_max` 1048576 (all three refuse
+  `talk.too_many`), `talk.read.room_page_max` 256 (a larger ask is served that many, the rest by the cursor).
+  The old 1 MiB on one stream's saved text is the key `talk.message.split_at` (default 1048576): past it the text
+  is split at the turn and nothing is refused (the brief's choice).
+- An Int key whose value does not read as a number of 0 or more reads at its declared default, never at 0.
+- `talk.stream.begin` refuses a machine's and a pack's own act (an author is never taken from the input; the saved
+  text is kept under its writer and goes with that person's erase), and its text says so. `// NEED[G34]`: an
+  agent's reply that arrives in parts through a seat's bridge is a carried call; nothing is built for it. An agent
+  that is the proved actor of its own act begins a stream today (proved through the base host).
+- `talk.read.turn_models` answers `model: None` behind one marked place, `// NEED[MADE-WITH]` in `body/kept.rs`.
+- NOT built, by the lead's ruling: turns as Records of kinds of this pack's own. The pack waits for G50.
+
+Code that no verb reaches until the keeper lands (kept, with its tests, for that run): `quote_strips` (170 lines),
+`turn_preview` (109 lines), the cuts of `room_pages` other than `served_page_rows`, and in `turn_plan` everything
+but `check_ask`. `#[allow(dead_code)]` sits on `Call::core` and on `Ask` for the same reason.
+
+Twins of the reading's lines that this run found and left, each for the keeper's run or the lead:
+- `room_pages::THREAD_LIST_ROWS` (64, an old bound) is a constant that no code reads; it becomes a key with the
+  read that uses it. `turn_preview::SNIPPET_SCALARS` (50) is the ported preview's length, no refusal.
+- `conversation_shape::SHAPE_RECORDS_MAX` (1,000,000) is a ceiling in code; its refusal now names it.
+- Two first posts planned from one reading both open the conversation and a session each: the keeper's batch must
+  expect the conversation's record absent, and a row that changes with the room's latest turn.
 
 ## What a next run does first
 1. When the core admits this pack as the writer of a conversation's kinds (need G50) and gives the scoped roster read
    (need ROSTER): fill ONE function, `body/kept.rs` `keep`. Its comment lists the steps. It reads what stands as
    `turn_plan::Standing`, calls the plans that are already proved (`plan_post`, `ask_again`, `plan_head_move`), and
-   answers the batch. No verb changes. Then declare `talk.head` and `talk.line` with the code that writes them, add
+   answers the batch, with every expectation of `PostPlan::expects_rows` and `expects_no_answer`. No verb changes. Then declare `talk.head` and `talk.line` with the code that writes them, add
    the two indexes of `once_for` as the keeper allows them, and take the forms of the four kinds from the core
    (`forms::Turn` and `forms::Message` are this pack's proposal of their fields).
 2. Turn each sentence of the gate into its door through the base host. The plan-level tests in `src/tests.rs` are
@@ -14,12 +62,14 @@
    human, an agent, or outside): the plan takes the writer as a value, and today the body hands in `cx.actor.id`.
 
 ## The three numbers (on the builders' machine, shared with other builds)
-- Lines of Rust: 2,678 of code, tests apart (1,018 of them the six modules ported before this build, `PORTED.md`),
-  and 1,190 of tests. This build added 1,660 lines of code and 712 of tests. The old code the whole crate
+- Lines of Rust: 2,781 of code, tests apart (1,018 of them the six modules ported before this build, `PORTED.md`),
+  and 1,307 of tests. The first build added 1,660 lines of code and 712 of tests; the mend run added 103 of code
+  (180 in, 77 out) and 117 of tests. The old code the whole crate
   stands for so far: about 8,900 lines (the table below); the brief's row is 25,015 lines, of which 9,902 are dropped.
 - The check after a one-line edit, three runs: 0.97, 0.39, 0.39 s. The tests after a one-line edit
   (`tools/test_change.py pack-talk`), three runs: 61.1 s (the first, which built the test programs again), 7.1 s, 5.5 s.
-  60 tests: 48 in the crate (properties and the declaration), 12 through the base host in ONE binary.
+  After the mend run: the check 0.5 s, the tests 6.9 s. 65 tests: 51 in the crate (properties and the
+  declaration), 14 through the base host in ONE binary.
   `tools/crate_seconds.sh` was not run: it checks the whole workspace, on a machine seven builders share.
 - Files opened outside the crate: about 75 (see the hand-in).
 
@@ -29,15 +79,15 @@ plan, not a door: it does not pass the sentence.
 
 | # | sentence | state | test, or the need |
 |---|---|---|---|
-| 1 | a member posts and reads back; two posts on one head both show, in time order, the head moved once | NOT PASSED | G50, ROSTER. Held on values: `two_posts_on_the_same_head_both_stand_in_time_order_and_the_head_moves_once` |
+| 1 | a member posts and reads back; two posts on one head both show, in time order, the head moved once | NOT PASSED | G50. Held on values: `two_posts_on_the_same_head_both_stand_in_time_order_and_the_head_moves_once` |
 | 2 | `once_for`: a second answer is refused with `talk.already_answered`, naming the first; scope all too | NOT PASSED | G50. Held on values: `once_for_refuses_a_second_answer_and_names_the_first` |
 | 3 | a stream, three parts, a stop; after the reopen and a tick the turn is written, incomplete; `continues` adds messages | NOT PASSED | G50 (the turn's write). Through the base host today: `after_a_close_and_a_reopen_the_three_saved_parts_stand_and_the_streams_deadline_still_fires`. Held on values: `a_post_that_continues_an_incomplete_turn_adds_messages_to_that_turn_and_writes_no_turn` |
 | 4 | a turn that `regenerates` leaves the old one readable; `talk.read.replies` gives both | NOT PASSED | G50. Held on values: `a_turn_that_regenerates_another_is_a_new_turn_and_the_old_one_stays` |
-| 5 | a member who joined later does not read the older quoted message; a reader off the roster reads no turn | NOT PASSED | G50, ROSTER. Held on values (the writer's side only): `a_writer_off_the_roster_posts_nothing_and_the_people_addressed_are_resolved_under_the_roster` |
+| 5 | a member who joined later does not read the older quoted message; a reader off the roster reads no turn | NOT PASSED | G50, ROSTER (the reader's side, and typed handles). Held on values (the people addressed only): `the_plan_judges_no_writer_and_the_people_addressed_are_resolved_under_the_roster` |
 | 6 | erasing a turn erases its messages, its rows in `talk.line` and its place in the strips | NOT PASSED | G50 |
 | 7 | a turn with a planted secret meets the scan before it is stored; a stream's saved text is in no change that travels | NOT PASSED | G50 for a turn's text. The second clause PASSES: `the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at_the_same_place_travels`. The scan meets a stream's part today: `a_part_whose_text_holds_a_planted_secret_meets_the_cores_scan_before_it_is_stored` |
 | 8 | a stream's saved text exists on one machine until the turn is written; the job writes it at the latest `talk.stream.idle_after` after the last part | NOT PASSED | G50 (the job's write). The first clause as in 7. The deadline itself: `an_open_streams_one_deadline_is_armed_at_the_begin_moved_by_each_append_and_fires_idle_after_the_last_part` |
-| 9 | `talk.turn.ask_again` takes no hold and makes no paid call; no verb touches a Grant, a key or a roster | PASSED, as far as its turn's write | `talk_turn_ask_again_takes_no_hold_and_makes_no_paid_call_and_no_verb_touches_a_grant_a_key_or_a_roster` (the declaration, and the act through the Gate: judged, run, nothing reserved, no work after it). LIMIT: no line is open in the test's vault, so "no hold" rests on the declaration (no verb names a quote or a payer) and on the act not being held. The request turn is planned and NOT written (G50); on values: `ask_again_plans_a_turn_with_no_text_that_addresses_the_author_and_names_the_old_turn` |
+| 9 | `talk.turn.ask_again` takes no hold and makes no paid call; no verb touches a Grant, a key or a roster | NOT PASSED | G50. Held on the declaration (no verb names money, a port, a loss or a guarded effect, and none is a Grant's, a key's or a roster's): `no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_is_refused_keeper_missing_before_any_row`. Through the Gate the act is refused before any row, which proves no "no hold"; the keeper's run proves it after a request turn that is written, in a vault with an open line. Held on values: `ask_again_plans_a_turn_with_no_text_that_addresses_the_author_and_names_the_old_turn` |
 
 The four every pack owes, for the rows this build writes (a stream's):
 1. Installed and used with no step by hand: `installed_with_no_step_by_hand_a_stream_is_begun_and_each_part_is_saved_in_order_before_it_is_shown`.
@@ -57,8 +107,9 @@ and `the_real_board_builds_a_frame_through_this_packs_entry_and_the_rooms_sectio
 - G81 (a deadline for one subject) and G44 (armed again in the commit of an append): BUILT, used and proved
   (`Answer::arming`; the append's batch and the new deadline are one commit).
 - The write-time scan: BUILT for a pack's put, proved on a stream's part. G1 (a port filled): BUILT, used.
-- The mark of a key: BUILT; the seven keys are NORMAL.
-- G50 and the roster read: missing; they block sentences 1 to 8.
+- The mark of a key: BUILT; the eleven keys are NORMAL.
+- G50: missing; it blocks sentences 1 to 9. The roster read: missing; it blocks typed handles and the reader's
+  side of sentence 5.
 - G10 (the mode a pack's own act meets): the deadline's firing ran with no ask. G42 (one act that stays open):
   not there; a stream is four verbs, each an act with its own receipt. G126, G197, G203: not met by this build.
 
@@ -109,8 +160,10 @@ Rules of the old stream code, case by case:
   wrote them (`two_machines_that_go_on_with_the_same_turn_make_two_messages_with_two_ids`). A part's key holds its
   order in its stream: the row stays on one machine, and the append expects the version of the stream's row it read.
 - An act stays where it was judged: every put and delete is at `cx.place` or at the place of a row inside it.
-- Ceilings in code, each named in its refusal (`talk.too_many`): 4,096 people addressed, 4,096 parts of a post,
-  1,048,576 parts of a stream (`a_count_the_caller_chose_meets_a_ceiling_in_code_that_the_refusal_names`).
+- The counts a caller chooses meet a Setting, and the refusal (`talk.too_many`) names the key and its value: people
+  addressed, parts of a post, parts of a stream
+  (`a_count_the_caller_chose_meets_the_value_of_a_setting_and_the_refusal_names_the_key_that_lets_it_through`).
+  One ceiling in code, named in its refusal: `SHAPE_RECORDS_MAX`, the records one conversation's shape is built from.
 
 ## What stays after an erase, and why
 - Of the pack's rows: nothing. `talk.stream` and `talk.stream.part` are keyed under their writer's id and go with
@@ -133,7 +186,7 @@ Rules of the old stream code, case by case:
 - Six keys are declared and read by no code until the keeper: `talk.session.idle_after`,
   `talk.message.split_at` (the plan takes both as `turn_plan::Limits`), `talk.thread.fresh_for`,
   `talk.reply_strips.page_max`, `talk.read.turn_models_max`, `talk.stream.default`. They are declared now because
-  other packs build against the seven names.
+  other packs build against the names. Five are read today: `talk.stream.idle_after` and the four ceilings.
 - Receipt words: `talk.arriving` is the one word an act ends in today. `talk.posted`, `talk.incomplete`,
   `talk.continued`, `talk.regenerated` and `talk.asked_again` are chosen by the plan and written by the keeper's
   run; `talk.complete` (a stream finished) and `talk.head_moved` are ended in by no code yet. All eight are declared
@@ -147,22 +200,16 @@ Rules of the old stream code, case by case:
 - The reads' pages: the rules are ported (`room_pages`, `quote_strips`, `conversation_shape`, `turn_preview`); the
   code that turns stored turns into a page is NOT STARTED. Which ported rule binds which of the six reads is read
   from `workspace_roster/rooms/history/pages.rs` with turns to read; it is the keeper's run's.
-- Where `talk.read.turn_models` reads a model's name from is not settled (a line for the lead): a turn's row holds
-  none.
-- The guard of `talk.stream.begin` against an actor that is no person is NOT proved through the base host: the
+- `talk.read.turn_models` answers no model's name (`// NEED[MADE-WITH]`): the core is gaining the mark of the
+  model that made a row; this pack reads no row of another pack for it.
+- The refusal of `talk.stream.begin` for a machine's or a pack's own act is NOT proved through the base host: the
   set-up's calling pack names no place in its inner call, so it cannot reach a verb whose place is read from the
-  input.
+  input. The agent's door is proved:
+  `an_agent_that_is_the_proved_actor_of_its_own_act_begins_a_stream_and_its_row_is_kept_under_the_agent`.
 
 ## Doubts for the second reader
-- NO verb declares a loss, against the brief (a secret leaving on the post and the stream; money leaving, by one
-  step, on `talk.turn.ask_again`). The core as built reads `SecretLeaving` as "this verb hands a kept value over"
-  and refuses such a verb on a copy that has not joined, where a post must go on; and a verb that can make money
-  leave must name a quote and a payer, while sentence 9 says this one takes no hold. A pasted secret meets the scan
-  at the put (proved on a part); the paid run is the answering seat's own act.
-- `talk.stream.begin` refuses an act whose proved actor is no person (a machine's call, a pack's own job) with
-  `talk.not_in_room`: its saved text would be keyed under an id that no person's erase reaches. So a pack that
-  streams an agent's reply from its OWN job cannot begin a stream today; how such an act proves the agent it writes
-  as is open (a line for the lead).
+- RULED by the lead (see the mend run above): no verb declares a loss (TALK-N2 is filed); `talk.stream.begin`
+  refuses a machine's and a pack's own act (`// NEED[G34]`).
 - The room named in the arguments (`TurnPlacing::room`) is not yet compared with the place the Gate judged the act
   at. The keeper's run reads the roster AT THE ACT'S PLACE and refuses a room that is not that place's.
 - The verb's arguments are positional: a field added to a form changes the bytes a caller sends. Three changes were
@@ -183,6 +230,11 @@ Rules of the old stream code, case by case:
 
 ## The names other packs lean on
 - The power of a post: `talk.turn.post`. The power of a read: `talk.read.room`.
+- A frame of `talk.turn.post`, `talk.stream.begin` and `talk.room.link_origin` may name an audience of people and
+  contacts (`ActInput::audience`); every other verb refuses one (`pack.input_frame`).
+- The four ceilings: `talk.turn.addressed_max`, `talk.turn.parts_max`, `talk.stream.parts_max`,
+  `talk.read.room_page_max`; `talk.too_many` names the key. A post that `regenerates` names the old turn's parent
+  as its `head` (in a thread: the old turn) or is refused `talk.link_refused`.
 - `talk.turn.post`: `PostArgs { placing: TurnPlacing, parts: Vec<PartArgs>, end: End }` to `Posted { turn,
   messages, session, head, head_moved, end }`. `TurnPlacing { room, thread, head, answers, addressed, once_for,
   continues, regenerates, started_session }`; every form is in `src/forms.rs`, postcard, fields in that order.
