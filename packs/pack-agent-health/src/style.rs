@@ -5,7 +5,9 @@
 //! A drift is a number that moved past `health.style.drift_per_mille` between the rows of two models of one agent.
 
 use crate::forms::{Moved, StyleNumber, StyleNumbers};
+use crate::words;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
 use std::collections::BTreeMap;
 
 /// One turn of an agent, as the job reads it: who wrote it, under which model, when, and its words (read in the act,
@@ -92,6 +94,16 @@ fn word(w: &str) -> String {
 
 /// One row per (agent, model, window): turns are put in windows of `window_s` seconds from the epoch. The rows come
 /// in the order (agent, first turn, model), the same for the turns in any order.
+/// One style act reads at most `at_most` histories in all: the call's (`called`) and those the stored rows it reaches
+/// name, read again (`again`). Past it the act is refused `health.input_too_large`, before the re-read (the second
+/// reading of w4: the re-read had no ceiling).
+pub fn reads_within(at_most: usize, called: usize, again: usize) -> Result<(), Refusal> {
+    if called.saturating_add(again) > at_most {
+        return Err(Refusal::new(words::INPUT_TOO_LARGE, format!("at most {at_most} histories read in one call, the stored rows' read again included")));
+    }
+    Ok(())
+}
+
 pub fn windows(turns: &[StyledTurn<'_>], window_s: i64, hedges: &[String]) -> Vec<Window> {
     let window_s = window_s.max(1);
     let mut groups: BTreeMap<(Id, &str, i64), Vec<&StyledTurn<'_>>> = BTreeMap::new();

@@ -5,11 +5,11 @@
 
 use super::{HealthBody, answer, card_key, encode, nested_read, unencodable, writer_of};
 use crate::cards::{self, CardRow, Finding};
-use crate::forms::{CardRef, Sign, STYLE_DOCUMENTS_AT_MOST, StyleArgs, StyleRow, Styled, import};
+use crate::forms::{CardRef, ModelDrift, Sign, STYLE_DOCUMENTS_AT_MOST, StyleArgs, StyleRow, Styled, import};
 use crate::style::{self, StyledTurn, Window};
 use crate::{keys, kinds, others, receipts, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
@@ -21,6 +21,8 @@ const AGENT_SPEAKER: &str = "assistant";
 /// The longest model's name a row keeps, in bytes; a turn stating a longer one counts as unstated (a row is small).
 const MODEL_AT_MOST: usize = 200;
 const STYLE_ROW: Purpose = Purpose::new("health.style_row");
+/// The core's word for a row this act may not make or name as a source (core-memory's `memory.not_shown`).
+const MEMORY_NOT_SHOWN: Name = Name::new("memory.not_shown");
 
 impl HealthBody {
     pub(super) fn style(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: StyleArgs) -> Result<Answer, Refusal> {
@@ -69,6 +71,9 @@ impl HealthBody {
             }
         }
         out.rows_left = left.len() as u32;
+        // Every history the act reads counts against the one ceiling (the second reading of w4): the stored rows'
+        // histories read again with the call's, refused before the re-read.
+        style::reads_within(STYLE_DOCUMENTS_AT_MOST, documents.len(), again.len())?;
         let read_again = match read_turns(core, &again)? {
             Ok(read) => read,
             Err(held) => return Ok(Answer::waiting_on(held)),
@@ -120,7 +125,7 @@ impl HealthBody {
         // The card's sources are every history its numbers came from: those it named before (a put again replaces
         // them), and each compared row's, stored rows included, so that the erase of any of them reaches the card.
         let mut sources: Vec<RowKey> = core.memory().sources_of(view, &key).map(|s| s.shown).unwrap_or_default();
-        let mut card_unwritable = false;
+        let (mut card_unwritable, mut found_drifts) = (false, Vec::new());
         for found in style::drifts(&rows, drift) {
             let (from, to) = (style_key(agent, found.before.1, &found.before.0), style_key(agent, found.after.1, &found.after.0));
             let finding = Finding {
@@ -141,30 +146,34 @@ impl HealthBody {
                 match core.memory().sources_of(view, &style_key(agent, start_s, model)) {
                     Some(stored) if stored.not_shown == 0 => sources.extend(stored.shown),
                     None if read.is_some() => {}
-                    // A standing card never refuses the whole act (the second reading of w3): it is left as it stood.
-                    _ if before.is_some() => card_unwritable = true,
-                    _ => return Err(Refusal::new(words::SOURCES_NOT_SHOWN, format!("a style row of {model} names a history this act is not shown: the card would not name every history its numbers came from"))),
+                    // A compared row names a history this act is not shown: the card could not name every history its
+                    // numbers came from. It is left, standing or not, and never refuses the act (the second readings
+                    // of w3 and w4).
+                    _ => card_unwritable = true,
                 }
             }
             out.drifts += 1;
+            found_drifts.push(ModelDrift { from: found.before.0.clone(), to: found.after.0.clone() });
         }
         if let Some(card) = card.filter(|c| before.as_ref().is_none_or(|b| CardRow { updated_at: b.updated_at, ..c.clone() } != *b)) {
             if !card_unwritable {
                 let draft = Draft::in_form(key, kinds::CARD, cx.place, &card).map_err(|_| unencodable())?;
                 sources.sort();
                 sources.dedup();
-                // A card that stands and cannot be written again (a history it names is not shown to this act) is left
-                // as it stood; the call's rows are written all the same. A new card that cannot be written refuses.
+                // The core's not-shown word alone leaves the card (a history it names, or the card that stands, is not
+                // shown to this act) and the call's rows are written all the same; every other refusal refuses the act.
                 match core.memory().put_table_row(view, kind(kinds::CARD), &writer, draft, &sources) {
                     Ok(written) => {
                         let done = Answer { output: encode(&out), batch: batch.and(written), ..Answer::default() };
                         return Ok(done.ending_in(receipts::CARD_OPENED));
                     }
-                    Err(refusal) if before.is_none() => return Err(refusal),
-                    Err(_) => {}
+                    Err(refusal) if refusal.word == MEMORY_NOT_SHOWN => {}
+                    Err(refusal) => return Err(refusal),
                 }
             }
+            // A left card reaches nobody: the answer names the drifts it would have recorded.
             out.card_left = true;
+            out.drifts_left = found_drifts;
         }
         let done = Answer { output: encode(&out), batch, ..Answer::default() };
         Ok(if out.rows > 0 { done.ending_in(receipts::STYLED) } else { done })

@@ -413,3 +413,14 @@ fn health_style_declares_no_undo_that_would_undo_nothing() {
     let style = verbs.iter().find(|v| v.name == crate::verbs::STYLE).expect("declared");
     assert!(matches!(style.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", style.access);
 }
+
+/// The second reading of w4: one style act reads at most the ceiling's histories IN ALL, the stored rows' histories
+/// read again counted with the call's (before, the re-read had no ceiling). Past it the act is refused
+/// `health.input_too_large`; the body asks before the re-read.
+#[test]
+fn a_style_act_that_would_read_again_past_the_ceiling_is_refused_input_too_large() {
+    assert!(style::reads_within(4, 2, 2).is_ok(), "at the ceiling");
+    assert_eq!(style::reads_within(4, 2, 3).map_err(|r| r.word), Err(crate::words::INPUT_TOO_LARGE), "the re-read passes it");
+    assert_eq!(style::reads_within(4, 0, 5).map_err(|r| r.word), Err(crate::words::INPUT_TOO_LARGE), "the re-read alone passes it");
+    assert_eq!(style::reads_within(4, usize::MAX, 1).map_err(|r| r.word), Err(crate::words::INPUT_TOO_LARGE), "no overflow");
+}

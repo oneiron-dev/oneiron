@@ -476,8 +476,8 @@ pub struct StyleArgs {
 /// The ceiling of `StyleArgs::documents` (refused `health.input_too_large` past it).
 pub const STYLE_DOCUMENTS_AT_MOST: usize = 256;
 
-/// What `health.style` answers: counts only.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What `health.style` answers: counts, and the models of the drifts a left card would have recorded.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Styled {
     /// Turns read with a stated model and time.
     pub turns: u32,
@@ -488,9 +488,19 @@ pub struct Styled {
     /// Style rows this call's histories reach that were left as they stood: a history a stored row counts is not shown
     /// to this act (or no longer proved the agent's), so the row could not count every history that made it.
     pub rows_left: u32,
-    /// The drift card stands as it was: writing it again would have dropped a history it names that this act is not
-    /// shown. The rows of the call are written all the same.
+    /// The drift card was not written: a history its numbers came from is not shown to this act. A card that stands
+    /// stands as it was; none is opened. The rows of the call are written all the same.
     pub card_left: bool,
+    /// When the card is left, the drifts it would have recorded, each by its two models: a left card reaches nobody,
+    /// so the caller's answer names them. Empty when the card is written.
+    pub drifts_left: Vec<ModelDrift>,
+}
+
+/// A drift of the style numbers from the row of one model to the row of the next.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelDrift {
+    pub from: String,
+    pub to: String,
 }
 
 /// The style numbers of one agent's turns under one model in one window: numbers only, no word of a turn.

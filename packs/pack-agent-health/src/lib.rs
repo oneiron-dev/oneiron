@@ -156,9 +156,6 @@ pub mod words {
     pub const NO_DRAFTER: Name = Name::new("health.no_drafter");
     /// A nested call of another pack's verb was refused: that pack is not installed or refused the call.
     pub const NESTED_CALL_REFUSED: Name = Name::new("health.nested_call_refused");
-    /// A stored style row a drift compares names a history this act is not shown: the drift's card could not name
-    /// every history its numbers came from.
-    pub const SOURCES_NOT_SHOWN: Name = Name::new("health.sources_not_shown");
     /// A history named to `health.style` was not imported by the agent named: its turns are not proved the agent's.
     pub const HISTORY_NOT_PROVED: Name = Name::new("health.history_not_proved");
     /// The body was called by a name that is not one of its entries.
@@ -178,7 +175,6 @@ pub mod words {
         RATE_OUT_OF_RANGE,
         NO_DRAFTER,
         NESTED_CALL_REFUSED,
-        SOURCES_NOT_SHOWN,
         HISTORY_NOT_PROVED,
         NO_SUCH_ENTRY,
     ];
