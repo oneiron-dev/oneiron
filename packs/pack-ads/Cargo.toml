@@ -21,5 +21,8 @@ core-gate = { workspace = true }
 core-pack = { workspace = true }
 core-schedule = { workspace = true }
 core-vault = { workspace = true }
+pack-artifacts = { path = "../pack-artifacts" }
+postcard = { workspace = true }
 proofs-host = { workspace = true }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proptest = { workspace = true }

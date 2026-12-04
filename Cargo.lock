@@ -2919,7 +2919,10 @@ dependencies = [
  "core-pack-api",
  "core-schedule",
  "core-vault",
+ "pack-artifacts",
+ "postcard",
  "proofs-host",
+ "proofs-test-client",
  "proptest",
 ]
 
