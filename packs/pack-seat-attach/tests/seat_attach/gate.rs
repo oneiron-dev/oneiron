@@ -363,6 +363,8 @@ fn s4_a_try_whose_run_passed_its_wrap_ends_as_seat_gone_and_an_alive_past_it_is_
     assert!(matches!(hand(&mut vault, &next).end, SeatEnd::Parked { .. }), "before the wrap the agent's alive keeps the try");
     let _ = vault.tick_after(lease * 3 / 4);
     assert_eq!(refused(alive(&mut vault)).word, words::NOT_THIS_TRY, "past the wrap the agent's alive is refused");
+    let taken: WakesTaken = decode(&done(vault.call_as(&agent.key, verbs::TAKE, &TakeArgs { agent: a, cursor: 0 }, home()), &verbs::TAKE).0);
+    assert_eq!((taken.run, taken.wakes.len()), (None, 0), "past the wrap a take hands no wake of that try");
     let log = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::ALIVE_LOG).count();
     vault.reopen();
     assert_eq!(log, 0, "a refused alive leaves no row");

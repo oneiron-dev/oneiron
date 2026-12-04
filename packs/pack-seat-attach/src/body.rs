@@ -127,10 +127,11 @@ impl SeatAttach {
         Ok(Answer { output: encode(&Detached { agent: args.agent, ended }), batch, ..Answer::default() }.ending_in(words::DETACHED))
     }
 
-    /// A plain read: it refuses nothing of an idle seat and leaves no row (the lease is `alive`'s).
+    /// A plain read: it refuses nothing of an idle seat and leaves no row (the lease is `alive`'s). A try with a result,
+    /// or whose run passed its `wrap_at`, hands no wake.
     fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TakeArgs) -> Result<Answer, Refusal> {
         let (_, a) = self.bound(cx, view, core, &args.agent)?;
-        let taken = match a.carried.as_ref().filter(|c| c.end.is_none()) {
+        let taken = match a.carried.as_ref().filter(|c| c.end.is_none() && !lease::past_wrap(c, cx.at)) {
             Some(c) => {
                 let (wakes, cursor) = lease::page_from(a.handed, &c.wakes, args.cursor, self.int(cx, &keys::WAKES_PAGE));
                 WakesTaken { run: Some(c.id), wakes, cursor }
