@@ -1,7 +1,7 @@
 # pack-vault-federation (`fed`): notes of the first build
 
 Three numbers, on the builders' machine: 2,054 lines of Rust, tests apart (714 of them written in this build, and 98 of `pact_terms.rs` written again: the
-declaration, the forms, the body; the rest are the pure rules ported ahead, `PORTED.md`), and 936 lines of tests,
+declaration, the forms, the body; the rest are the pure rules ported ahead, `PORTED.md`), and 941 lines of tests,
 against 9,795 old lines of the rows this pack carries (the PORT and REWRITE rows of the brief's section 3, summed
 in the table below; the brief counts 40,476 for the whole map row, of which 29,428 are the core's). `cargo check -p pack-vault-federation` after a one-line edit: 0.87 s (the
 median of three in ONE run of `tools/crate_seconds.sh`; the workspace's check after such an edit 1.71 s; the tool was
@@ -34,7 +34,7 @@ No sentence is passed whole in this build: every one of them needs a second vaul
 | 4 | NOT PASSED: G52-J6; the stale mark G59, G96, G2 | none (the rule of the mark is `received_place`, on values) | everything |
 | 5 | NOT PASSED: G59, G19 | none | everything |
 | 6 | NOT PASSED: G59, G19, G5; ON VALUES ONLY | `an_ask_answered_decline_with_a_reason_is_declined_at_the_sender_and_erases_nothing_on_values`; `a_delete_asked_by_a_peer_for_a_row_that_peer_did_not_deliver_is_refused_on_values` | no row: a row of `fed.delivered` or `fed.unsend` cannot exist truthfully before a delivery does, so neither kind is declared and neither half goes through the Gate |
-| 7 | PART: the unsigned half PASSED; the signed half NOT PASSED: G52-J6 | `a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_offer`: the Owner's offer stands and his accept and end reach the body; a member by the role alone is refused at the Grant (`grant.missing_power`) at offer, accept, end and read; a member whom the Owner gave the four powers by name is refused by the body (`fed.owner_only`); the stored rows are one offer, as the Owner left it. `a_member_reads_no_offer_and_no_link_by_the_cores_reads_nor_by_the_packs_read_given_by_name`: neither member is given the offer by the core's own reads | that a member cannot SIGN a pact's act: accept and end are closed for everyone |
+| 7 | PART: the unsigned half PASSED; the signed half NOT PASSED: G52-J6 | `a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_offer`: the Owner's offer stands and his accept and end reach the body; a member by the role alone is refused at the Grant (`grant.missing_power`) at offer, accept, end and read; a member whom the Owner gave the four powers by name is refused by the body (`fed.owner_only`); the stored rows are one offer, as the Owner left it, and no stored row of any table holds the terms a member handed in. `a_member_reads_no_offer_and_no_link_by_the_cores_reads_nor_by_the_packs_read_given_by_name`: neither member is given the offer by the core's own reads | that a member cannot SIGN a pact's act: accept and end are closed for everyone |
 | 8 | PART: the first half PASSED; the second NOT PASSED: G59 | `an_erase_of_a_person_removes_their_person_link_from_every_stored_row`: the other vault's id of the person is found in the link's stored row; with the body switched off, after the erase of the person's row no stored row of any table holds it and no row of the pack's kinds stands | a received place: none exists |
 | 9 | NOT PASSED: G59, G8 | none | everything; the key `fed.received.stays_foreign` is declared RISKY and read by no code yet |
 

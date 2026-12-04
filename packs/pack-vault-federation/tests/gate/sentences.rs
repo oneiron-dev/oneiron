@@ -218,7 +218,7 @@ fn closed_reopened_and_ticked_the_offer_the_invite_and_the_link_read_the_same_on
 /// offer stands, and his accept and end reach the body (its own word says they are closed). A member in the same
 /// place holds no power of the pack's and is refused at the Grant. A member whom the Owner GAVE the four powers by
 /// name, at the whole vault, is refused by the body: these are the Owner's own. After all of it the one offer
-/// stands as the Owner left it.
+/// stands as the Owner left it, and no stored row of any table holds the terms a member handed in.
 #[test]
 fn a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_offer() {
     let mut vault = vault();
@@ -239,6 +239,11 @@ fn a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_of
         assert_eq!(refusal_word(&mut vault, who, verbs::READ, &()), word, "read");
     }
     assert_eq!(offers(&mut vault), vec![(made.offer, OfferOrigin::MadeHere, OfferState::Open)]);
+    // Nothing of the terms a member handed in is stored anywhere (a scan that sees the Owner's own opening).
+    let theirs = vault.tables_holding(&id("opening-of-a-member").to_stored());
+    assert!(vault.tables_holding(&id("opening-1").to_stored()).contains(&"fed.offer (fed.offer)".to_string()));
+    assert_eq!(theirs, Vec::<String>::new(), "no stored row of any table holds the terms a member handed in");
+    vault.reopen();
     assert_eq!(rows_of_the_pack(&mut vault), vec!["fed.offer (fed.offer)".to_string()], "no member's call left a row");
 }
 
