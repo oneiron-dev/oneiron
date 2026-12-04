@@ -32,6 +32,11 @@ impl HealthBody {
         };
         // A history named twice is read once: its turns count once.
         let documents: BTreeSet<Id> = args.documents.iter().copied().collect();
+        // The agent of a history is proved by a row, never by the caller's word (the second reading of w1): a history
+        // counts as the agent's only when the agent itself imported it, as the Gate stamped its document.
+        if let Some(document) = documents.iter().find(|&&d| view.get(&RowKey::by_id(TABLE_ENTITY, d)).map(|row| row.stamp.who) != Some(agent)) {
+            return Err(Refusal::new(words::HISTORY_NOT_PROVED, format!("the history {document:?} was not imported by the agent named: its turns are not proved the agent's")));
+        }
         let mut read = Vec::new();
         for &document in &documents {
             match nested_read::<_, import::ReadAnswer>(core, &others::IMPORT_READ, &import::Read::Turns { document })? {
@@ -87,7 +92,9 @@ impl HealthBody {
         let key = card_key(&reference, cx.place);
         let mut card: Option<CardRow> = view.get(&key).and_then(|row| row.read_in_form::<CardRow>().ok());
         let before = card.clone();
-        let mut sources = Vec::new();
+        // The card's sources are every history its numbers came from: those it named before (a put again replaces
+        // them), and each compared row's, stored rows included, so that the erase of any of them reaches the card.
+        let mut sources: Vec<RowKey> = core.memory().sources_of(view, &key).map(|s| s.shown).unwrap_or_default();
         for found in style::drifts(&rows, drift) {
             let (from, to) = (style_key(agent, found.before.1, &found.before.0), style_key(agent, found.after.1, &found.after.0));
             let finding = Finding {
@@ -102,9 +109,14 @@ impl HealthBody {
             let (mut merged, _) = cards::merge(card.take(), &finding, &told, owner, &owners, cx.at);
             merged.moved = found.moved;
             card = Some(merged);
-            // Its sources are the histories the two rows count, as far as this act read them.
             for (start_s, model) in [&found.before, &found.after].map(|(m, s)| (*s, m.as_str())) {
-                sources.extend(written_from.get(&(start_s, model)).into_iter().flatten().map(|&d| RowKey::by_id(TABLE_ENTITY, d)));
+                let read = written_from.get(&(start_s, model));
+                sources.extend(read.into_iter().flatten().map(|&d| RowKey::by_id(TABLE_ENTITY, d)));
+                match core.memory().sources_of(view, &style_key(agent, start_s, model)) {
+                    Some(stored) if stored.not_shown == 0 => sources.extend(stored.shown),
+                    None if read.is_some() => {}
+                    _ => return Err(Refusal::new(words::SOURCES_NOT_SHOWN, format!("a style row of {model} names a history this act is not shown: the card would not name every history its numbers came from"))),
+                }
             }
             out.drifts += 1;
         }
