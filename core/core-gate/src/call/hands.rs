@@ -458,7 +458,13 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         // the naming of its key records signed with the act's commit. After the commit: the offer's word, then the image.
         Step::HandOverHome => {
             let (answer, handed) = replica::hand_over_on_compare_step(gate, read, &cx, input)?;
-            let acts = sign_drafts(gate, read, &judged.actor, &answer.acts, times)?;
+            // The naming of the capsule's key records is THIS MACHINE's word for what it sealed (Machine's fold counts
+            // a release from its namer): signed with this machine's own key, never the acting key, so an Owner whose
+            // key is on a device is not asked to sign a frame that the next run's fresh seal changes.
+            let me = core_machine::MachineId(read.machine);
+            let key = replica::machine_key_here(&gate.keystore, &read.folded.machine, me)?;
+            let public = gate.keystore.public(&key).ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "this machine's own key is not in the keystore here"))?;
+            let acts = super::sign::sign_drafts_with(gate, read, &ProvedActor::Machine(me), (key, public), &answer.acts, times)?;
             let mut out = plain(answer.output, answer.batch, &view);
             out.acts = acts;
             out.after = After::OfferLeaves(Box::new(handed));
