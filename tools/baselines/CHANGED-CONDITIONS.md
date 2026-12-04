@@ -479,3 +479,7 @@ another hash under them is refused at install, for a removed pack too.
   the library's card (a plain row read by the readers of its sources) is now told to the hearing pack and read, beside
   the shelf, because the pack may read its page (need CHID-N4 = CRM-N1); before, a kind with that rule was told to no
   hearer. The name is kept as the rule asks.
+- core-memory `text_ops_mend::an_unplaceable_operation_is_skipped_and_named_and_the_head_still_reads`: the fold it
+  builds by hand is asked of `Loaded::folded_at`, not of `closure` over the operation rows alone: a version now names
+  the old door's edits it was read on (each a link of the head's line, need G37, the HALF of the second reading of
+  run 2), so the rows alone are no closed set. Its assertions are as they were. The name is kept as the rule asks.

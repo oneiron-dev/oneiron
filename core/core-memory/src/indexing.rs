@@ -14,7 +14,7 @@ use crate::index::{IndexDoc, RowEntries, TABLE_ROW, Upkeep, encode_row_key};
 use crate::life::{ApprovalState, PresenceState};
 use crate::lineage::{Lineage, SourceMark, canonical_marks, lineage_carried};
 use crate::marks::presence;
-use crate::moves::{document_edits, splice};
+use crate::moves::splice;
 use crate::shapes::{ClaimBody, DocumentEdit, EdgeBody, RecordBody, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_RECORD, entity_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
@@ -82,7 +82,7 @@ impl View for Without<'_> {
 /// nothing changes).
 pub(crate) fn reindex_entities_losing_edits(view: &dyn View, ix: &mut Upkeep<'_>, gone: &[RowKey]) {
     let gone: BTreeSet<RowKey> = gone.iter().cloned().collect();
-    let reads = |key: &&RowKey| key.table == TABLE_DOCUMENT && view.get(key).is_some_and(|row| row.body::<DocumentEdit>().is_some());
+    let reads = |key: &&RowKey| key.table == TABLE_DOCUMENT && view.get(key).is_some_and(|row| row.body::<DocumentEdit>().is_some() || row.body::<crate::text_ops::OpRow>().is_some());
     let entities: BTreeSet<EntityId> = gone.iter().filter(reads).filter_map(crate::keys::entity_of_document_key).filter(|entity| !gone.contains(&entity_key(*entity))).collect();
     let left = Without { view, gone: &gone };
     for id in entities {
@@ -91,7 +91,7 @@ pub(crate) fn reindex_entities_losing_edits(view: &dyn View, ix: &mut Upkeep<'_>
         // kind is not at hand here, so the entry is owed, and the tick builds it as the kind declares. While
         // another edit that stays is sealed, the entity stays out as that seal left it: nothing is owed.
         let Some(indexed) = indexed_before(view, &entity) else {
-            if !document_edits(&left, id).iter().any(|(edit, _, _)| lineage_carried(view, edit).sealed.is_some()) {
+            if !crate::moves::document_rows(&left, id).iter().any(|(edit, _)| lineage_carried(view, edit).sealed.is_some()) {
                 ix.owe(&entity);
             }
             continue;
@@ -110,6 +110,11 @@ pub(crate) fn entity_text(view: &dyn View, entity: EntityId, body: &EntityBody, 
     if let Some(e) = pending {
         doc = splice(&doc, e.offset, e.remove, &e.insert);
     }
+    entity_words(body, doc)
+}
+
+/// The words of an entity's index entry: its label, its fields, its document.
+pub(crate) fn entity_words(body: &EntityBody, doc: String) -> String {
     let mut parts = vec![body.label.clone()];
     parts.extend(body.fields.values().cloned());
     if !doc.is_empty() {
@@ -142,7 +147,7 @@ pub(crate) struct PendingEdit<'a> {
 // TRIAL[memory-17]: a reader who may see an entity but not one edit of its document finds the entity by no word, its label included.
 pub(crate) fn entity_sources(view: &dyn View, entity: EntityId, level: u8, own: &Lineage, pending: Option<PendingEdit<'_>>) -> Vec<SourceMark> {
     let mut marks = lineage_marks(own);
-    for (key, row, _) in document_edits(view, entity) {
+    for (key, row) in crate::moves::document_rows(view, entity) {
         marks.push(SourceMark::Seen { place: row.place, written: row.stamp.when, level });
         marks.extend(lineage_marks(&lineage_carried(view, &key)));
     }
@@ -228,7 +233,8 @@ pub fn index_arrived_many(view: &dyn View, rows: &[RowKey], kinds: &Register<Kin
 /// entity's; any other row its own. `None` for an edit that does not read as one.
 fn indexed_key_of(view: &dyn View, row: &RowKey) -> Option<RowKey> {
     if row.table == TABLE_DOCUMENT {
-        return view.get(row).and_then(|r| r.body::<DocumentEdit>()).map(|edit| entity_key(edit.entity));
+        let reads = view.get(row).is_some_and(|r| r.body::<DocumentEdit>().is_some() || r.body::<crate::text_ops::OpRow>().is_some());
+        return crate::keys::entity_of_document_key(row).filter(|_| reads).map(entity_key);
     }
     Some(row.clone())
 }
