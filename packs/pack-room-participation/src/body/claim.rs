@@ -5,7 +5,7 @@
 
 use super::{RoomBody, acts_for, encode, id_of_key, over_bound, unreadable, within_ceiling, write_context};
 use crate::claim_line::{ClaimMove, Line, LineRow, ReleaseMove, addressed_admits, claim_move, holds_a_task_on_some_page, read_line, release_move, slot_scope};
-use crate::forms::{ClaimArgs, ClaimStored, Claimed, OnceFor, OnceScope, ReleaseArgs, Released, TASKS_ROLE_TASK, TasksListArgs, Turn, task_page};
+use crate::forms::{ClaimArgs, ClaimStored, Claimed, OnceFor, OnceScope, ReleaseArgs, Released, TASK_PAGES_CEILING, TASKS_ROLE_TASK, TasksListArgs, Turn, task_page};
 use crate::posture::PostureMode;
 use crate::{keys, kinds, leans_on, receipts, words};
 use core_pack_api::base::fingerprint::Id;
@@ -77,9 +77,10 @@ fn turn_of(turn_row: &Row) -> Option<Turn> {
 /// left, so a rightful holder is never refused because other tasks sort first. Anything but a done answer that
 /// reads is "none": a refused or held read admits nobody. `tasks.list` acts at the call's place, the place this
 /// claim was judged at (its frame names none), and the Gate lets the read through only where BOTH the actor's
-/// Grant and this pack's own give `tasks.list` (the declaration asks for it).
-fn holds_open_task(core: &dyn CoreCalls, origin: Id, agent: Id) -> bool {
-    holds_a_task_on_some_page(|after| {
+/// Grant and this pack's own give `tasks.list` (the declaration asks for it). `None`: more pages came than the
+/// walk's ceiling takes.
+fn holds_open_task(core: &dyn CoreCalls, origin: Id, agent: Id) -> Option<bool> {
+    holds_a_task_on_some_page(TASK_PAGES_CEILING, |after| {
         // NAMES[tasks]: `ListArgs` spelt again; of `TasksSeen` the length of its list and, where it is empty, `next`.
         let asked = TasksListArgs { asked: Some(agent), origin: Some(origin), role: Some(TASKS_ROLE_TASK), live_only: true, count: 1, after: after.copied() };
         match core.call_verb(&leans_on::TASKS_LIST, &ActInput { args: encode(&asked), ..ActInput::default() }.encode()) {
@@ -115,8 +116,14 @@ pub(crate) fn claim(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dy
     // the task is asked for an agent only (`addressed_admits`).
     let is_a_person = core.memory().writer().is_some_and(|writer| writer.class == WriterClass::Human);
     let origin = stands.as_ref().and_then(|turn| turn.thread).unwrap_or(turn);
-    if !addressed_admits(addressed, &agent, is_a_person, || holds_open_task(core, origin, agent)) {
-        return Err(not_addressed());
+    let mut pages_over_ceiling = false;
+    let task_ground = || holds_open_task(core, origin, agent).unwrap_or_else(|| {
+        pages_over_ceiling = true;
+        false
+    });
+    if !addressed_admits(addressed, &agent, is_a_person, task_ground) {
+        // Past the ceiling of the walk the answer is the bound's word with its ceiling, never "not addressed".
+        return Err(if pages_over_ceiling { over_bound("the tasks at that place fill more pages of tasks.list than one claim asks (4096 pages)") } else { not_addressed() });
     }
     if body.posture(cx, core, agent).mode == PostureMode::Silent {
         return Err(Refusal::new(words::POSTURE_HOLDS, format!("the agent's posture there is silent: the key {} lets it speak", keys::POSTURE)));

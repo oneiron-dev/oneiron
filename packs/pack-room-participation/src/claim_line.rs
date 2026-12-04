@@ -114,18 +114,21 @@ pub enum TaskPage<C> {
 }
 
 /// The task ground over EVERY page of a paged list: `page_after` asks the page after a cursor (`None`: the first;
-/// it answers `None` when the read is refused or does not read). True at the first page that holds a task; false
-/// when the last page held none. No page is skipped and none is taken for the whole: a holder whose task sorts
-/// after any number of other rows is found. A cursor that does not move on is no walk in order and ends it.
-pub fn holds_a_task_on_some_page<C: Ord>(mut page_after: impl FnMut(Option<&C>) -> Option<TaskPage<C>>) -> bool {
+/// it answers `None` when the read is refused or does not read). `Some(true)` at the first page that holds a
+/// task; `Some(false)` when the last page held none. No page is skipped and none is taken for the whole: a holder
+/// whose task sorts after any number of other rows is found. A cursor that does not move on is no walk in order
+/// and ends it. `pages_most` is the walk's ceiling in code, set high (it keeps the process alive, it is no
+/// policy): `None` when more pages than that came, which is never "no task".
+pub fn holds_a_task_on_some_page<C: Ord>(pages_most: usize, mut page_after: impl FnMut(Option<&C>) -> Option<TaskPage<C>>) -> Option<bool> {
     let mut after: Option<C> = None;
-    loop {
+    for _ in 0..pages_most {
         match page_after(after.as_ref()) {
-            Some(TaskPage::Holds) => return true,
+            Some(TaskPage::Holds) => return Some(true),
             Some(TaskPage::GoOnAfter(next)) if after.as_ref().is_none_or(|after| next > *after) => after = Some(next),
-            _ => return false,
+            _ => return Some(false),
         }
     }
+    None
 }
 
 /// What the hook reads of one agent's post that says which turn it answers.

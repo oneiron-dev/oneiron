@@ -32,8 +32,8 @@ the key is the published one to the byte. The task ground asks EVERY page of `ta
 only), and is an agent's alone (the old door gave a person none). A claim reads no row of its own from the view.
 The hook's scope lookup scans the line once. A door on a paired second machine proves that both rows stay at
 the meeting. Its tests, 72 (57 in `src/`, 15 doors): 3.9 and 3.4 s in two runs on the builders' machine under a load of 11; with 71 of them 2.3 s
-in one run under a load of 13, and once 33.4 s (the doors' binary took 32.1 s; not seen again, its cause not
-found). Lines this run (`git diff --numstat` of the code commits): code 107 added and 51 taken out; tests 221 added and 35 taken out.
+in one run under a load of 13. Under load the same tests take far longer: 58.7 s once at a load of 123 (other
+builds on the machine), and 33.4 s once (the doors' binary 32.1 s). Lines this run (`git diff --numstat` of the code commits): code 107 added and 51 taken out; tests 221 added and 35 taken out.
 
 What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`). It builds
 everything that needs neither the core's scoped roster read (ROSTER), nor a pack's close hook of a try (G89), nor a
@@ -141,7 +141,9 @@ before G50.
   the place's tasks in one call and filters after, so EVERY page is asked, from `next` to `next`, until one holds
   a task or none is left: a holder is never refused because other tasks sort first
   (`the_task_ground_follows_next_through_every_page_of_tasks_list_so_a_holder_behind_other_tasks_is_found`, with a
-  stand-in answer in two pages spelt as `tasks`' own `TasksSeen`). THE COST: one read of `tasks` for each 4,096
+  stand-in answer in two pages spelt as `tasks`' own `TasksSeen`). The walk has a ceiling in code, set high (4,096
+  pages: 16.7 million tasks at one place); past it a claim answers `room.over_bound` with that ceiling, never
+  `room.not_addressed`. THE COST: one read of `tasks` for each 4,096
   tasks at the claim's place, ended ones included, inside a claim of an agent the turn does not name; a lookup by
   origin in `tasks`' names would make it one read (a line for the lead, no need of the core). An open ask that names it is no
   ground, and neither is a goal, a milestone or a habit assigned to it (`ListArgs` filters by one role). A

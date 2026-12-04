@@ -371,6 +371,10 @@ pub struct TasksListArgs {
 /// `tasks`' `Role::Task`, the first of its roles: a task someone holds, which an ask is not. NAMES[tasks]
 pub const TASKS_ROLE_TASK: u8 = 0;
 
+/// The ceiling of the task ground's walk over the pages of `tasks.list`, in code and set high (4,096 pages of
+/// 4,096 tasks each): past it a claim is refused with the word of the bound, never as "not addressed".
+pub const TASK_PAGES_CEILING: usize = 4_096;
+
 /// What the task ground reads of `tasks`' `TasksSeen { tasks, more, unreadable, next }`: the length of its list
 /// and, where the list is empty (the three fields after it then follow the length at once), its `next`, the cursor
 /// of the page after. `None`: the bytes do not read as that form. NAMES[tasks]

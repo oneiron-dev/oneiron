@@ -420,22 +420,32 @@ fn the_task_ground_follows_next_through_every_page_of_tasks_list_so_a_holder_beh
     let asked = std::cell::RefCell::new(Vec::new());
     let two_pages = |last: Vec<u8>| {
         asked.borrow_mut().clear();
-        holds_a_task_on_some_page(|after: Option<&Id>| {
+        holds_a_task_on_some_page(crate::forms::TASK_PAGES_CEILING, |after: Option<&Id>| {
             asked.borrow_mut().push(after.copied());
             task_page(&if after.is_none() { page(Some(cursor)) } else { last.clone() })
         })
     };
-    assert!(two_pages(with_a_task.clone()), "the task on the second page admits its holder");
+    assert_eq!(two_pages(with_a_task.clone()), Some(true), "the task on the second page admits its holder");
     assert_eq!(*asked.borrow(), vec![None, Some(cursor)], "the second page is asked after the first page's `next`");
-    assert!(!two_pages(page(None)), "no task on any page: no ground");
+    assert_eq!(two_pages(page(None)), Some(false), "no task on any page: no ground");
     assert_eq!(asked.borrow().len(), 2, "every page was asked before the answer was no");
-    assert!(!holds_a_task_on_some_page(|_: Option<&Id>| None::<TaskPage<Id>>), "a refused read admits nobody");
+    assert_eq!(holds_a_task_on_some_page(9, |_: Option<&Id>| None::<TaskPage<Id>>), Some(false), "a refused read admits nobody");
     let mut pages = 0;
-    assert!(!holds_a_task_on_some_page(|_: Option<&Id>| {
+    let stuck = holds_a_task_on_some_page(9, |_: Option<&Id>| {
         pages += 1;
         Some(TaskPage::GoOnAfter(if pages == 1 { later } else { cursor }))
-    }));
-    assert_eq!(pages, 2, "a cursor that does not move on ends the walk");
+    });
+    assert_eq!((stuck, pages), (Some(false), 2), "a cursor that does not move on ends the walk");
+    // The walk's ceiling, in code and set high: pages that never end are "over the ceiling", which a claim answers
+    // with the word of the bound, never "no task"; a task on the last page the ceiling takes is still found.
+    let walk = |pages_most: usize, task_on: u32| {
+        let mut at = 0u32;
+        holds_a_task_on_some_page(pages_most, |_: Option<&u32>| {
+            at += 1;
+            Some(if at == task_on { TaskPage::Holds } else { TaskPage::GoOnAfter(at) })
+        })
+    };
+    assert_eq!((walk(5, 0), walk(5, 5), walk(5, 6)), (None, Some(true), None));
 }
 
 /// The key of a row of the claim line is the published one: the turn's stored id (33 bytes), `/claim/`, the
