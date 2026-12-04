@@ -2,7 +2,7 @@
 //! A diary read with a reason (NOTE-I4): every read of another's diary states its reason in one
 //! non-empty line; the record the author reads keeps it trimmed. Who may read, the author's review
 //! and the record are the Gate's, Check-in's and the spine's (lines 145 to 228 of the old file).
-// CHOICE[NOTE-6] a diary read is a write with a record until G118.
+// CHOICE[NOTE-6] a diary read is a read the Gate records (`VerbDecl::logged_in`): the body writes nothing.
 
 /// The reason is empty or spans more than one line (`notes.reason_missing`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
