@@ -26,10 +26,12 @@ use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Row, RowKey, View};
 pub struct ActMemory<'a>(&'a NarrowedView, Option<ImportFacts>);
 
 /// What the door is handed of the act to judge the Owner's import admission (need CAL-N1): the machine the act
-/// runs on, and the vault's Owners who are in, as the fold this act was judged on reads them.
+/// runs on, and the vault's Owners who are in, as the fold this act was judged on reads them; and (need DOCED-KIND)
+/// the power the act was judged on, for a kind's `writer_admission`.
 pub struct ImportFacts {
     pub machine: core_base::fingerprint::Id,
     pub owners: Vec<core_base::fingerprint::Id>,
+    pub judged: Name,
 }
 
 impl NarrowedView {
@@ -89,6 +91,17 @@ impl ActMemory<'_> {
     fn source_kind_in_batch(&self, name: &Name) -> bool {
         let kinds = &self.0.tables().kinds;
         self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner)
+    }
+
+    /// Need DOCED-KIND: [`Self::own_kind`], or a kind of ANOTHER pack whose `writer_admission` admits the power this
+    /// act was judged on (`KindDecl::admits_writer`), for the moves that write a text document or a record. A door
+    /// made with no facts of its act admits no other pack's kind.
+    fn writable_kind(&self, handed: &KindDecl) -> Result<&KindDecl, Refusal> {
+        let (BodyOf::Pack(pack), Some(facts)) = (self.0.body(), &self.1) else { return self.own_kind(handed) };
+        match self.0.tables().kinds.get(&handed.name) {
+            Some(kind) if kind.admits_writer(pack, &facts.judged) => Ok(kind),
+            _ => self.own_kind(handed),
+        }
     }
 
     /// True when the calling pack declared the kind of this name.
@@ -195,7 +208,7 @@ impl ActMemory<'_> {
 
 impl MemoryCalls for ActMemory<'_> {
     fn put_record(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {
-        self.kept(core_memory::put_record(self.0, self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
+        self.kept(core_memory::put_record(self.0, self.writable_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
     }
     fn archive(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
         self.kept(core_memory::archive(self.0, &self.proved(cx), key), |batch| batch)
@@ -335,21 +348,21 @@ impl MemoryCalls for ActMemory<'_> {
     /// a move of Memory's made it in this act).
     #[allow(clippy::too_many_arguments)]
     fn edit(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: Source, written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
-        let kind = self.own_kind(kind)?;
+        let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, written_from)?;
         self.kept(core_memory::edit_text(self.0, kind, &self.proved(cx), document, at, changes, source, written_from), |(_, batch)| batch)
     }
     /// Need G37: Memory's `fork_document`, judged as [`Self::edit`] is: a fork never starts at a version the act's
     /// readers could not read.
     fn fork_at(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version) -> Result<(DocumentId, Batch), Refusal> {
-        let kind = self.own_kind(kind)?;
+        let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, &[])?;
         self.kept(core_memory::fork_document(self.0, kind, &self.proved(cx), document, at), |(_, batch)| batch)
     }
     /// Need G37: Memory's `import_document`, judged as [`Self::edit`] is, for two lines of ONE entity: a line of
     /// another entity answers the one word, whoever holds its handle.
     fn import(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, Batch), Refusal> {
-        let kind = self.own_kind(kind)?;
+        let kind = self.writable_kind(kind)?;
         if from.entity != into.entity {
             return Err(Refusal::new(words::NOT_SHOWN, "an import brings a line of the same entity only"));
         }

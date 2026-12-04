@@ -20,6 +20,7 @@ const PAGE: Name = Name::new("pages.page");
 const INKS: Name = Name::new("inks");
 const HEAD_MOVE: Name = Name::new("pages.head_move");
 const REMARK: Name = Name::new("pages.remark");
+const NOTE: Name = Name::new("pages.note");
 
 /// What every verb of the two packs is handed; each reads its part.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -47,9 +48,11 @@ struct Seen {
     skipped: Vec<OpId>,
 }
 
-/// A page: an entity kind with a text document, its words in the word index.
+/// A page: an entity kind with a text document, its words in the word index, whose document the pack `inks` may
+/// edit by its verb `inks.edit` alone (need DOCED-KIND).
 fn page_kind() -> KindDecl {
-    KindDecl { indexed: core_rows::store::Indexed { words: true, vector: false, graph: false }, ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
+    let indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
+    KindDecl { indexed, writer_admission: vec![Name::new("inks.edit")], ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
 }
 
 fn declaration(pack: Name) -> Declaration {
@@ -57,16 +60,21 @@ fn declaration(pack: Name) -> Declaration {
     d.body = BodyForm::Compiled;
     let of = |item: &str| Name::parse(&format!("{pack}.{item}")).expect("a name of a test pack");
     if pack == PAGES {
-        d.kinds = vec![page_kind(), KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table), remark_kind()];
+        d.kinds = vec![page_kind(), KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table), remark_kind(), note_kind()];
     }
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two"].into_iter().map(write).collect();
+    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two", "keep"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
     d
+}
+
+/// A record kind of `pages` that the pack `inks` may put by its verb `inks.keep` (need DOCED-KIND).
+fn note_kind() -> KindDecl {
+    KindDecl { writer_admission: vec![Name::new("inks.keep")], ..KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record) }
 }
 
 /// A claim kind of the pack whose words the word index holds.
@@ -171,6 +179,11 @@ impl CompiledBody for PagesBody {
                 let (_, first) = self.edit(cx, view, core, &Ask { text: "one ".into(), ..ask.clone() })?;
                 let (_, second) = self.edit(cx, view, core, &Ask { name: ask.text.clone(), text: "two ".into(), ..ask.clone() })?;
                 answer(Vec::new(), first.and(second))
+            }
+            "keep" => {
+                let new = core_rows::memory::NewRecord { place: cx.place, text: ask.text.clone(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.clone().into_bytes() };
+                let (id, batch) = memory.put_record(view, &note_kind(), &writer(cx), new)?;
+                answer(encode(&core_rows::memory::record_key(id)), batch)
             }
             "unsay" => answer(Vec::new(), memory.withdraw_claim(view, &writer(cx), ask.key.as_ref().ok_or_else(bad)?)?),
             // Memory's own edit, and beside it a text operation drafted by hand: the made one's row with other words,
@@ -278,16 +291,17 @@ fn j3_a_pack_edits_forks_and_imports_a_page_through_the_gate_and_it_reads_the_sa
     assert_eq!(pinned.map(|seen| seen.text), Some("grey cat".to_string()));
 }
 
-/// A caller the door does not admit: another pack's body edits, forks and imports no page of `pages` (the kind is
-/// not its own), and a version or a line of another entity is refused as one not shown.
+/// Need DOCED-KIND: another pack writes a page of `pages` only by the power the page's kind admits: `inks.edit`
+/// edits it (the door and the commit take it), `inks.fork` and `inks.import` are refused as a kind not theirs; and
+/// a version of another entity is refused as one not shown.
 #[test]
-fn j3_another_pack_edits_forks_and_imports_no_page_of_the_first_and_no_line_of_another_entity_is_imported() {
+fn j3_another_pack_edits_a_page_only_by_the_power_its_kind_admits_and_imports_no_line_of_another_entity() {
     let f = Folders::new();
     let mut gate = with_pages(&f);
     done(ask(&mut gate, "put p", "pages.put", &Ask { text: "grey cat".into(), ..named("p") }, 4_000));
     done(ask(&mut gate, "put q", "pages.put", &Ask { text: "blue dog".into(), ..named("q") }, 4_010));
     let before = read(&mut gate, "read p", "pages.read", &named("p"), 4_020).expect("p reads");
-    for verb in ["inks.edit", "inks.fork", "inks.import"] {
+    for verb in ["inks.fork", "inks.import"] {
         let (refusal, _) = refused(ask(&mut gate, verb, verb, &Ask { text: "ink".into(), ..named("p") }, 4_100));
         assert_eq!(refusal.word, core_memory::words::WRONG_SHAPE, "{verb}: {refusal}");
     }
@@ -296,6 +310,14 @@ fn j3_another_pack_edits_forks_and_imports_no_page_of_the_first_and_no_line_of_a
     let (refusal, _) = refused(ask(&mut gate, "import q's version", "pages.import", &Ask { at: Some(q_version), ..named("p") }, 4_300));
     assert_eq!(refusal.word, core_memory::words::NOT_SHOWN, "{refusal}");
     assert_eq!(read(&mut gate, "read p again", "pages.read", &named("p"), 4_400), Some(before), "no refused move changed the page");
+    // No other move of another pack's kind: a put of a page is refused.
+    let (refusal, _) = refused(ask(&mut gate, "inks.put", "inks.put", &Ask { text: "a page of ink".into(), ..named("r") }, 4_450));
+    assert_eq!(refusal.word, core_memory::words::WRONG_SHAPE, "{refusal}");
+    // A record of the kind that admits `inks.keep` lands, by Memory's move.
+    let note: RowKey = done_as(ask(&mut gate, "inks.keep", "inks.keep", &Ask { text: "a note in ink".into(), ..named("n") }, 4_460));
+    assert_eq!(gate.store.snapshot().get(&note).map(|row| row.kind), Some(NOTE));
+    let _: DocVersion = done_as(ask(&mut gate, "inks.edit", "inks.edit", &Ask { text: "inked ".into(), ..named("p") }, 4_500));
+    assert_eq!(read(&mut gate, "read p inked", "pages.read", &named("p"), 4_600).map(|seen| seen.text), Some("inked grey cat".to_string()), "the admitted editor's change landed");
 }
 
 /// A text operation enters only as Memory's move made it in this act: a hand-drafted one beside a real edit, and a

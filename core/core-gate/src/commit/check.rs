@@ -59,11 +59,11 @@ fn is_index_table(table: &Name) -> bool {
 }
 
 /// The tables of Memory's content that hold a kind the pack declared (of Memory's shape).
-fn own_memory_tables(owner: &Name, tables: &Tables) -> BTreeSet<Name> {
+fn own_memory_tables(owner: &Name, power: &Name, tables: &Tables) -> BTreeSet<Name> {
     tables
         .kinds
         .iter()
-        .filter(|k| &k.owner == owner && shape_table_fits(&k.what.table, &k.what.shape).is_some())
+        .filter(|k| (&k.owner == owner || k.what.admits_writer(owner, power)) && shape_table_fits(&k.what.table, &k.what.shape).is_some())
         .map(|k| k.what.table.clone())
         .collect()
 }
@@ -120,7 +120,7 @@ struct MemorySide {
 }
 
 impl MemorySide {
-    fn of(owner: &Name, batch: &Batch, tables: &Tables) -> MemorySide {
+    fn of(owner: &Name, power: &Name, batch: &Batch, tables: &Tables) -> MemorySide {
         let mut own = BTreeSet::new();
         let mut named = BTreeSet::new();
         let mut with_lineage = BTreeSet::new();
@@ -128,7 +128,7 @@ impl MemorySide {
         for want in &batch.wants {
             match want {
                 Want::Put(d) => {
-                    let own_kind = tables.kinds.get(&d.kind).filter(|k| tables.kinds.owner_of(&d.kind) == Some(owner) && k.table == d.key.table);
+                    let own_kind = tables.kinds.get(&d.kind).filter(|k| (tables.kinds.owner_of(&d.kind) == Some(owner) || admitted(owner, power, k, Shape::Record)) && k.table == d.key.table);
                     if own_kind.is_some_and(|k| shape_table_fits(&k.table, &k.shape).is_some()) {
                         own.insert(d.key.clone());
                     } else if own_kind.is_some_and(|k| k.shape == Shape::Table) {
@@ -158,8 +158,8 @@ impl MemorySide {
     /// An archive mark of a row this batch does not put is let through only for a row in a table
     /// that holds a kind the pack declared; its own kind is the store's to tell.
     // TRIAL[gate-j7c-2]: `check_batch` is handed no view, so the kind of a row already there (an archive's row) cannot be read: a row named but not put passes when its table holds one of the pack's kinds; `check_side_rows_over` reads the kind, and call.rs must call it.
-    fn check(&self, owner: &Name, tables: &Tables) -> Result<(), Refusal> {
-        let mine = own_memory_tables(owner, tables);
+    fn check(&self, owner: &Name, power: &Name, tables: &Tables) -> Result<(), Refusal> {
+        let mine = own_memory_tables(owner, power, tables);
         for row in self.named.iter().filter(|r| !self.own.contains(*r)) {
             if !(CONTENT_TABLES.contains(&row.table) && mine.contains(&row.table)) {
                 return refuse(NOT_YOUR_TABLE, format!("the pack {owner} writes Memory's side rows only of rows of its own kinds; {} is not", row.table));
@@ -221,14 +221,14 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
         return refuse(crate::call::words::LARGE_BYTES_USE_REFUSED, format!("{} binds large bytes to a row of {} that its batch does not put", verb.name, u.key.table));
     }
     let core = owner == &CORE;
-    let side = MemorySide::of(owner, batch, tables);
+    let side = MemorySide::of(owner, &verb.power, batch, tables);
     if !core {
-        side.check(owner, tables)?;
+        side.check(owner, &verb.power, tables)?;
     }
 
     for want in &batch.wants {
         match want {
-            Want::Put(d) => check_put(owner, core, d, tables, &side)?,
+            Want::Put(d) => check_put(owner, &verb.power, core, d, tables, &side)?,
             Want::Delete(key) => {
                 if let Some(p) = NO_BODY_WRITES.iter().find(|p| key.table.is_under(p)) {
                     return refuse(NOT_YOUR_TABLE, format!("no body deletes a row of {p}'s tables"));
@@ -385,10 +385,12 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
             return refuse(OUTSIDE_THE_PLACE, format!("{} answered with a row of {} to write {cure}", verb.name, key.table));
         }
     }
-    let side = MemorySide::of(owner, by_hand, tables);
+    let side = MemorySide::of(owner, &verb.power, by_hand, tables);
     for row in side.named.iter().filter(|r| !side.own.contains(*r)) {
         let kind = view.get(row).map(|r| r.kind);
-        if kind.as_ref().and_then(|k| tables.kinds.owner_of(k)) != Some(owner) {
+        // Need DOCED-KIND: the document of another pack's entity whose kind admits this act's power.
+        let admitted_document = side.edited.contains(row) && kind.as_ref().and_then(|k| tables.kinds.get(k)).is_some_and(|k| matches!(k.shape, Shape::Entity { document: Some(_) }) && k.admits_writer(owner, &verb.power));
+        if kind.as_ref().and_then(|k| tables.kinds.owner_of(k)) != Some(owner) && !admitted_document {
             let whose = kind.as_ref().and_then(|k| tables.kinds.owner_of(k)).map_or("nobody", |n| n.as_str());
             return refuse(NOT_YOUR_TABLE, format!("the pack {owner} writes Memory's side rows only of rows of its own kinds; that row is {whose}'s"));
         }
@@ -446,7 +448,13 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     Ok(())
 }
 
-fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &MemorySide) -> Result<(), Refusal> {
+/// Need DOCED-KIND: true when `kind`, of the shape `shape`, is another pack's kind whose `writer_admission` admits an
+/// act of `owner` judged on `power` (`KindDecl::admits_writer`).
+fn admitted(owner: &Name, power: &Name, kind: &core_rows::store::KindDecl, shape: Shape) -> bool {
+    kind.shape == shape && kind.admits_writer(owner, power)
+}
+
+fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, tables: &Tables, side: &MemorySide) -> Result<(), Refusal> {
     let Some(kind) = tables.kinds.get(&d.kind) else {
         return refuse(KIND_NOT_DECLARED, format!("no declaration in force declares the kind {}", d.kind));
     };
@@ -462,7 +470,8 @@ fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &Memory
     if let Some(p) = core_only(&d.key.table) {
         return refuse(NOT_YOUR_TABLE, format!("only the core's verb for it writes {p}'s tables (DESIGN.md 4.4)"));
     }
-    if tables.kinds.owner_of(&d.kind) == Some(owner) {
+    // A record of another pack's kind that admits this act (need DOCED-KIND) is taken as the pack's own record.
+    if tables.kinds.owner_of(&d.kind) == Some(owner) || admitted(owner, power, kind, Shape::Record) {
         return match shape_table_fits(&kind.table, &kind.shape) {
             Some(false) => refuse(NOT_YOUR_TABLE, format!("the kind {} does not have the shape of {}", d.kind, kind.table)),
             _ => Ok(()),

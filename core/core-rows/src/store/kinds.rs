@@ -187,6 +187,15 @@ pub struct KindDecl {
     /// so a declaration written before the field keeps its bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub goes_with: Vec<Name>,
+    /// Need DOCED-KIND (run J3, need G45): the acts of ANOTHER pack that write rows of this kind through Memory's
+    /// doors: an entity's text document (`MemoryCalls::edit`, `fork_at`, `import`) and a record
+    /// (`MemoryCalls::put_record`). Each entry is a power (`documents.edit`), or a pack's name for every power under
+    /// it (`documents`); the act must have been judged on such a power of the calling pack. Empty (the default):
+    /// only the declaring pack writes. It gives nobody a read, and no other move (an entity's facts, a claim, an
+    /// edge, a delete, an archive) of another pack. Left out of the stored form when empty, so a declaration
+    /// written before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writer_admission: Vec<Name>,
 }
 
 impl KindDecl {
@@ -207,7 +216,13 @@ impl KindDecl {
             readers: ReaderRule::Undeclared,
             personal_export_setting: None,
             goes_with: Vec::new(),
+            writer_admission: Vec::new(),
         }
+    }
+    /// Need DOCED-KIND: true when an act judged on `power` of the pack `pack` writes this kind's rows by
+    /// [`KindDecl::writer_admission`]: the power is the pack's own, and an entry names it or the pack.
+    pub fn admits_writer(&self, pack: &Name, power: &Name) -> bool {
+        power.is_under(pack) && self.writer_admission.iter().any(|admitted| power.is_under(admitted))
     }
     /// This kind with its rows declared as going with the rows of `kinds` (see the field `goes_with`).
     pub fn goes_with(mut self, kinds: &[Name]) -> KindDecl {
