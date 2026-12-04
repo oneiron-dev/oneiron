@@ -436,6 +436,13 @@ fn on_the_bench_the_edits_of_one_call_land_as_one_or_not_at_all_and_name_their_s
     assert_eq!(word(b.call::<_, Edited>("alder", verbs::EDIT, &overlap)), words::ANCHOR_DETACHED);
     assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk");
 
+    // An insert that lands inside the span a LATER replace of the call quotes: the old verb, one after another,
+    // found that span no longer reading its quote. Nothing lands.
+    let stood = b.anchor("alder", head, "stood");
+    let inside = EditArgs { document: head, edits: vec![edit(Placement::InsertAfterAnchor, &stood, " still"), edit(Placement::ReplaceQuotedSpan, &stood_in, "waded through")], sources: Vec::new() };
+    assert_eq!(word(b.call::<_, Edited>("alder", verbs::EDIT, &inside)), words::ANCHOR_DETACHED);
+    assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk");
+
     // A source that is no row the writer is shown refuses the call with the core's own word, and nothing lands.
     let unseen = RowKey::new(TABLE_ENTITY, id("no such row").to_stored().to_vec());
     let from_nowhere = EditArgs { document: head, edits: vec![edit(Placement::ReplaceQuotedSpan, &shallows, "reeds")], sources: vec![unseen] };
@@ -489,8 +496,6 @@ fn on_the_bench_an_accept_brings_one_fork_in_and_forks_accepted_one_by_one_chain
     let whole = |how| AcceptArgs::Proposal { entity: head.entity, proposal: first.proposal, how, each: Vec::new() };
     assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &whole(AcceptHow::Merge))), words::ONE_FORK_IN_AN_ACCEPT);
     assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &whole(AcceptHow::Switch))), words::BASE_MOVED, "the second switch meets the head the first moved");
-    let twice = AcceptArgs::Proposal { entity: head.entity, proposal: first.proposal, how: AcceptHow::Merge, each: vec![(first.fork, Verdict::Reject), (first.fork, Verdict::Accept(AcceptHow::Merge))] };
-    assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &twice)), words::FORK_NOT_OPEN, "one verdict for a fork");
     let (now, forks, _, moves) = b.tree(head, true);
     assert_eq!((b.text(head).text.as_str(), now == start, moves.len()), (HERON, true, 0), "a refused accept records nothing");
     assert!(forks.len() == 2 && forks.iter().all(|f| f.state == ForkState::Open), "and both forks are open: {forks:?}");
@@ -516,12 +521,12 @@ fn on_the_bench_an_accept_brings_one_fork_in_and_forks_accepted_one_by_one_chain
     assert_eq!(b.text(head).text, after_one.text, "the head reads as before the second accept, the first accept's text in it");
 }
 
-/// `documents.write_whole` with `documents.diff.wait` 0: the whole text is kept as a rewrite fork that joins the
-/// CALLER'S proposal (old `verbs.rs` lines 271 to 276), the head is as it was, and the answer names the verb that
-/// takes the fork back. The fork's text in the same act waits for the core (DOCED-FORK-TEXT): a text that says
-/// something new is refused by the core today, and nothing lands.
+/// `documents.write_whole` with `documents.diff.wait` 0 goes the way of a rewrite fork and reads the CALLER'S
+/// proposal by the rule of a join (old `verbs.rs` lines 271 to 276): another's proposal is refused. The fork's
+/// text in the act that opens it waits for the core (DOCED-FORK-TEXT): the core refuses it today and nothing
+/// lands, so that the fork joined, and the answer that names `documents.withdraw`, are NOT proved here.
 #[test]
-fn on_the_bench_a_whole_text_kept_as_a_rewrite_fork_joins_the_callers_proposal_and_names_the_verb_that_takes_it_back() {
+fn on_the_bench_a_whole_text_with_no_wait_reads_the_callers_proposal_and_its_fork_waits_for_the_core() {
     let mut b = Bench::new();
     let head = b.page("page/heron", HERON);
     let first = b.fork("birch", head, None);

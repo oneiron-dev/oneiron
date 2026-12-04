@@ -124,11 +124,15 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
             if pending.is_empty() {
                 return Err(Refusal::new(words::NO_SUCH_PROPOSAL, "the proposal has no open fork shown to this act"));
             }
-            // No count bounds a proposal (FIX 8822, FIX 9844): the verdicts are found by their fork, each once.
-            let (named, each): (usize, BTreeMap<_, _>) = (each.len(), each.into_iter().collect());
-            let open: std::collections::BTreeSet<_> = pending.iter().map(|p| p.fork).collect();
-            if each.len() != named || each.keys().any(|fork| !open.contains(fork)) {
-                return Err(Refusal::new(words::FORK_NOT_OPEN, "a verdict names a fork that is no open fork of this proposal, or one fork twice"));
+            // No count bounds a proposal (FIX 8822, FIX 9844): the verdicts are found by their fork in a map (the
+            // first one named for a fork holds, as before).
+            let mut verdicts = BTreeMap::new();
+            for (fork, verdict) in each {
+                verdicts.entry(fork).or_insert(verdict);
+            }
+            let (each, open): (_, std::collections::BTreeSet<_>) = (verdicts, pending.iter().map(|p| p.fork).collect());
+            if each.keys().any(|fork| !open.contains(fork)) {
+                return Err(Refusal::new(words::FORK_NOT_OPEN, "a verdict names a fork that is no open fork of this proposal"));
             }
             let each_fork = act.body.setting(act.cx, &keys::REVIEW_EACH_FORK).as_bool().unwrap_or(false);
             if each_fork && each.len() != open.len() {
@@ -242,7 +246,8 @@ pub(super) fn archive(act: &Act, args: ForkRef, how: Archive) -> Result<Answer, 
     let base = HeadAt { document: &row.fork, version: &row.base };
     plan_fork_settlement(Settlement::Reject, row.state == ForkState::Open, base, base).map_err(refusal_of)?;
     // A withdraw takes back what its caller did: the opener its fork, and the one who reopened an archived fork
-    // that reopen, which restores the state the fork had (CHOICE[DOCED-11]).
+    // that reopen, which restores the state the fork had (CHOICE[DOCED-11]; an opener who reopened its own fork
+    // takes the reopen back).
     let reopen_taken_back = row.reopened.filter(|reopened| how == Archive::Withdraw && reopened.by == act.cx.actor);
     if how == Archive::Withdraw && row.opener != act.cx.actor && reopen_taken_back.is_none() {
         return Err(Refusal::new(words::NOT_THE_OPENER, "only the fork's opener withdraws it, and the one who reopened it takes that reopen back; a holder of documents.reject rejects it"));

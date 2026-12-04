@@ -34,30 +34,24 @@ function allocates more than its input holds.
   anchor's operations (`within`, FIX 3464): the core's handle answers both; the twins' citation and document
   fields: they were the pin row's, and an anchor is now a value in the citing pack's row; a span past the end is
   detached (the old cursors could not give one).
-- `fork_settlement` | `crates/oneiron/src/entity_doc/forks.rs` lines 438 to 474 and 680 to 791 (149 old lines; 82
+- `fork_settlement` | `crates/oneiron/src/entity_doc/forks.rs` lines 438 to 474 and 680 to 791 (149 old lines; 116
   new) | `plan_fork_settlement<D: PartialEq, V: PartialEq>(settlement: Settlement, fork_is_pending: bool, fork_base: HeadAt<&D, &V>, head_now: HeadAt<&D, &V>) -> Result<HeadChange, SettleRefusal>`;
-  `settle_proposal<F, T>(proposal_is_settled: bool, pending_forks: impl IntoIterator<Item = F>, settle_one: impl FnMut(F) -> Result<T, SettleRefusal>) -> Result<Vec<T>, SettleRefusal>`;
+  `plan_accept<F, D: PartialEq, V: PartialEq + Clone, R: From<SettleRefusal>>(head_document: &D, head: V, forks: impl IntoIterator<Item = ForkToSettle<F, D, V>>, bring_in: impl FnMut(&F, &V) -> Result<V, R>) -> Result<Vec<AcceptStep<F, V>>, R>`
+  (the forks of one accept in order, each planned on the head the one before it left);
   `Settlement::{Merge, Switch, Reject}`, `HeadChange::{Kept, ForkMergedIn, SwitchedToFork}`,
   `SettleRefusal::{AlreadySettled, BaseMoved}`, `HeadAt<D, V> { document: D, version: V }`.
   Not kept: the use restriction on merge and switch (old line 688: a held entity refuses all but a reject): the
   Gate's; the opener's own verdict (`refuse_opener_verdict`, CK-2) and the actor's standing: judged before a body
   runs (DROP row); the deletion of the fork's text at every settlement (old line 780): a reject now archives the fork
   (CHOICE[DOCED-4]), which is the spine's; the receipt rows: a `documents.head_move` row now.
-- `earliest_opening` | `crates/oneiron/src/edit_distance/proposal_text.rs` lines 308 to 317 and 485 to 531 (57 old
-  lines; 38 new) | `earliest_opening<V>(openings: &[V], compare: impl FnMut(&V, &V) -> Option<Ordering>) -> Result<usize, OpeningRefusal>`;
-  `OpeningRefusal::{NoOpening, Incomparable}`. Not kept: the old scan compared every opening with every other
-  (quadratic); two linear passes give the same index. A comparison the core cannot make is incomparable (the old
-  file refused it with another word).
-- `change_attribution` | `crates/oneiron/src/edit_distance/proposal_text.rs` lines 364 to 381 and 411 to 439 (47
-  old lines; 54 new) | `attribute_change<A>(stamp: ChangeStamp<A>, writer_binding: Option<A>) -> ChangeAuthor<A>`;
-  `sources_in_first_seen_order<I: Ord + Copy>(per_change: impl IntoIterator<Item = impl IntoIterator<Item = I>>) -> Vec<I>`;
-  `ChangeStamp::{Absent, NamesNoOne, Resolved { actor, honored }}`,
-  `ChangeAuthor::{Stamped, Registered, NamesNoOne, DevicePeer}`. Not kept: reading the stamp out of a commit
-  message and resolving its token: the stamp is the operation's, from the core's handle (REWRITE row).
+- NOT IN THE CRATE until the core gives the writer of each operation (need DOCED-WRITER): the earliest opening
+  (`crates/oneiron/src/edit_distance/proposal_text.rs` lines 308 to 317 and 485 to 531) and the attribution of a
+  change (the same file, lines 364 to 381 and 411 to 439). Both were ported over plain values by the first build
+  and had no caller: nothing that no verb reaches stays in the crate. They come back with their caller.
 
 ## The numbered fixes of the ported lines
 - Tested as named cases: FIX 1227 (`anchored_edit`), FIX 853 and FIX 3464 (`anchor_resolution`), FIX 8822
-  (`fork_settlement`), FIX 10930, FIX 10933 and FIX 11350 (`change_attribution`).
+  (`fork_settlement`), FIX 9848 (`anchored_edit`). FIX 10930, FIX 10933 and FIX 11350 wait with the attribution of a change (DOCED-WRITER).
 - FIX 3520 (`pins.rs` line 34, a pin whose actor was erased is whole): an anchor carries no actor, so no erase can
   make it less than whole; `anchor_is_whole` takes none.
 - FIX 5132 (`forks.rs` line 760, a switched head reaches the other machines after the commit): the Replica's, not a
@@ -83,5 +77,5 @@ function allocates more than its input holds.
   fork of the core's. The receipt's admission (`receipts.rs` lines 60 to 171: the moment matches the commit, the token
   names the process, a generated birth names a prompt and a trigger, FIX 9810) and `birth_process`: the provenance
   forms are the core's; the spine decides how a fork's writer and inputs are read from them.
-- `proposal_text/tests.rs` (569 lines): its cases for attribution and the earliest opening stand in
-  `change_attribution` and `earliest_opening`; its replay and reopen cases need the core's handle.
+- `proposal_text/tests.rs` (569 lines): its cases for attribution and the earliest opening wait with those
+  two ports (DOCED-WRITER); its replay and reopen cases need the core's handle.

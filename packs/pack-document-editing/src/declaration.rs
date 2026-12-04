@@ -23,9 +23,10 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 // CHOICE[DOCED-12]: the brief's "Also declared" names two things this declaration does not carry. (1) A `hears`
 // for operations that arrive on a document that is no longer the head: in the core's text layer an operation made
 // on an older version lands beside the later ones and one fold joins them, so nothing strands and nothing is
-// heard (and a declared `hears` wakes nothing today: the need G2). (2) The Grant the pack asks for itself (`documents.fork`, for the proposal it would open for those
-// stranded operations): with nothing heard, the pack opens no proposal of its own and acts under no power of its
-// own. Should the core's text layer one day strand an operation, both are declared then, with its need.
+// heard (and a declared `hears` wakes nothing today: the need G2). (2) The Grant the pack asks for itself
+// (`documents.fork`, for the proposal it would open for those stranded operations): with nothing heard, the pack
+// opens no proposal of its own and acts under no power of its own. Should the core's text layer one day strand
+// an operation, both are declared then, with its need.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     // The body is on the path of every edit of a document.
@@ -56,8 +57,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_ROWS];
     let write = |name: Name, input: Name, output: Name, undo: Name| VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::ByVerb { verb: undo }, &fx);
     // An edit is undone by the inverse edit, made from its answer alone: the answer carries where each text landed
-    // at the version after and the text it took out (content, so the Gate does not keep the answer; a caller that
-    // lost it reads the two versions the receipt's document moved between).
+    // at the version after and the text it took out (content, so the Gate does not keep the answer).
     let mut edit = write(verbs::EDIT, form::EDIT_ARGS, form::EDITED, verbs::EDIT);
     edit.answer_not_kept = true;
     vec![
