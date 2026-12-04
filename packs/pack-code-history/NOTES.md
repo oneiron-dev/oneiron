@@ -3,9 +3,9 @@
 The three numbers, on the builders' machine while other builds ran (load 19 to 77): `cargo check -p pack-code-history`
 after a one-line edit 0.67 s (the median of three, one run of `tools/crate_seconds.sh`; the whole workspace's check after
 such an edit 4.04 s); the tests 2.42 s by the same tool, and 1.9 to 8.2 s over seventeen runs after an edit of
-`tools/test_change.py pack-code-history` (70 tests: 54 of the pure parts and the declaration, 16 through the base host);
-5,224 lines of Rust. Of them 1,569 are the spine built here (declaration, forms, stored forms, body), 2,132 the pure
-parts ported before it (`PORTED.md`) and 1,523 tests (811 of them this build's). The COLD check is over 10 s because of
+`tools/test_change.py pack-code-history` (71 tests: 54 of the pure parts and the declaration, 17 through the base host);
+5,262 lines of Rust. Of them 1,571 are the spine built here (declaration, forms, stored forms, body), 2,132 the pure
+parts ported before it (`PORTED.md`) and 1,559 tests (847 of them this build's). The COLD check is over 10 s because of
 the two grammars: 36.1 s right after a merge of the core (one run), and by the earlier measurement 12.8 s with the Rust
 grammar alone and about 51 s with the CommonJS one; nothing is behind a feature.
 
@@ -25,7 +25,7 @@ document handles (G37), and the code says where it joins (`NEED[G37]`). No secon
 | 4 | Closed after a commit and before its advance: the commit stands, the same advance lands once, the ingest owed for the newest green runs once | PASSED on one machine; across two machines NOT PASSED: G86 | `gate::closed_after_a_commit_and_before_its_advance_the_commit_stands_the_same_advance_lands_once_and_the_ingest_owed_for_the_newest_green_runs_once` |
 | 5 | A file renamed while a fork of it is open; the blame names each actor for its own unit | NOT PASSED: G37. Built without it: the blame by unit over commits (`owed::a_blame_names_for_each_unit_the_commit_that_last_changed_it_and_who_recorded_it`) | none |
 | 6 | A reader who may not read the project gets nothing from `code.read`, `code.diff`, `code.blame`, `code.verify` | PASSED (also `code.pointer.read`; in the project without the power, in another place with it) | `gate::a_reader_who_may_not_read_the_repositorys_project_gets_nothing_from_read_diff_blame_and_verify_no_path_no_symbol_no_commits_receipt` |
-| 7 | Erase one file: its document, forks, symbols, edges and index entries go; a read at an older commit answers `code.version_missing` for that path | NOT PASSED: G37. Its edge part needs no second act: G45 is met by Memory's edge move. Built without it: the erase of a whole repository (below) | none |
+| 7 | Erase one file: its document, forks, symbols, edges and index entries go; a read at an older commit answers `code.version_missing` for that path | NOT PASSED: G37. Its edge part needs no second act: G45 is met by Memory's edge move. Built without it: the erase of a whole repository (below), and the erase of one file's BYTES with the symbols read from them and their edges (`owed::an_erase_of_one_files_bytes_takes_the_symbols_read_from_them_and_their_edges_and_a_read_of_that_path_answers_version_missing_while_the_rest_is_served`) | none |
 | 8 | A repository kept by pointer says so in its row; after `code.repo.capture` every path is read from the vault. No paid call, nothing sends | PASSED | `gate::a_repository_kept_by_pointer_says_so_in_its_row_and_after_a_capture_every_path_of_its_snapshot_is_read_from_the_vault`, and `tests::no_verb_moves_money_calls_a_port_or_sends_and_no_key_is_risky` |
 | 9 | A conflict recorded; an edit of a conflicted path still lands; a resolve writes a newer claim and the first stays readable | PASSED (the evidence is rows the act is shown; a row it is not shown is refused) | `gate::a_conflict_is_recorded_over_evidence_the_act_is_shown_an_edit_of_a_conflicted_path_still_lands_and_resolve_writes_a_newer_claim_while_the_first_stays_readable` |
 
@@ -61,6 +61,10 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 
 - After the erase of a REPOSITORY: no row and no large bytes of the pack's (the scan above). The core's own rows keep
   ids, as for every pack.
+- After the erase of ONE FILE's bytes (the row of the kind `code.blob`): the bytes, the symbols read from them and
+  the edges of those symbols are gone, and a read of that path answers `code.version_missing`. The commits that
+  named the file still name its path, the plain hash of its bytes and their length: whoever holds the same bytes
+  can tell that they were there. A symbol is written from its repository and from the bytes it was read from.
 - After an erase of ONE COMMIT's Record: its message and its link are gone. The Records that hold its tree (paths,
   hashes, lengths) and the rows of its files' bytes stay: another commit (a revert) may name the same tree, and they
   go with the repository or with an erase of their own. `code.verify` over a chain that passed through the erased
@@ -99,8 +103,8 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 ## Choices built and marked (the brief's section 9)
 
 `CHOICE[CODEH-1]` a repository is a row in a project: every row of it sits at its own place. `CHOICE[CODEH-2]`
-"tested" is evidence the caller hands in. `CHOICE[CODEH-4]` symbols are written from their repository; edges are
-made again at each ingest. `CHOICE[CODEH-8]` the job and its verb are one entry, `code.symbols.ingest`.
+"tested" is evidence the caller hands in. `CHOICE[CODEH-4]` symbols are written from their repository and their file's bytes;
+edges are made again at each ingest. `CHOICE[CODEH-8]` the job and its verb are one entry, `code.symbols.ingest`.
 `CHOICE[CODEH-9]` the archive and the withdrawal are declared verbs (and `code.repo.restore` is added: the
 archive's true undo). `CHOICE[CODEH-10]` bytes that are gone are a missing version of that path.
 

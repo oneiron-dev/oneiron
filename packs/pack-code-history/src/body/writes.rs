@@ -325,7 +325,9 @@ impl Act<'_> {
             // an edit above a symbol does not move its id.
             let origin = Id::of(SYMBOL_ID, &[&repository.to_stored(), path.as_bytes(), kind.as_bytes(), name.as_bytes(), &ordinal.to_le_bytes()]);
             let fields = BTreeMap::from([("repository".to_owned(), id_text(repository)), ("path".to_owned(), (*path).clone()), ("kind".to_owned(), (*kind).to_owned()), ("lines".to_owned(), format!("{start}-{end}"))]);
-            let new = NewEntity { origin: origin.to_stored().to_vec(), place: self.place, label: name.clone(), fields, level: level::PRIVATE, document: None, source: Source::Inferred, written_from: vec![source.clone()] };
+            // A symbol is written from its repository and from the bytes it was read from: an erase of either takes it.
+            let written_from: Vec<RowKey> = std::iter::once(source.clone()).chain(tree.get(*path).map(|TreePath::Bytes { hash, .. }| Self::blob_key(repository, hash))).collect();
+            let new = NewEntity { origin: origin.to_stored().to_vec(), place: self.place, label: name.clone(), fields, level: level::PRIVATE, document: None, source: Source::Inferred, written_from };
             let (id, with) = memory.put_entity(self.view, self.kind(&kinds::SYMBOL), &writer, new)?;
             ids.push(id);
             batch = batch.and(with);

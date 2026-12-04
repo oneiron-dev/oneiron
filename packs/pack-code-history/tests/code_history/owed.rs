@@ -217,3 +217,39 @@ fn a_diff_names_the_paths_and_the_unit_that_changed_a_read_answers_a_stretch_and
     assert_eq!(word(asked(&mut vault, verbs::POINTER_ADVANCE, &advance_args(repository, POINTER_HEAD, None, theirs))), words::NOT_THERE);
     assert_eq!(word(asked(&mut vault, verbs::POINTER_ADVANCE, &advance_args(repository, "-not-a-label", None, second))), words::INVALID);
 }
+
+/// The erase of ONE file content's bytes. (Not sentence 7 of the gate, which erases a file with its document and
+/// forks and waits for the core's document handles: this is its half over bytes.) The bytes, the symbols read from
+/// them and the edges of those symbols are gone; a read of that path at the commit answers `code.version_missing`,
+/// the tree still names the path, and every other path is served.
+#[test]
+fn an_erase_of_one_files_bytes_takes_the_symbols_read_from_them_and_their_edges_and_a_read_of_that_path_answers_version_missing_while_the_rest_is_served() {
+    use core_pack_api::rows::store::BlobHash;
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let erased = "pub fn marker_whimbrel() { marker_turnstone(); kept(); }\npub fn marker_turnstone() {}\n";
+    let of = [("src/erased.rs", erased), ("src/kept.rs", "pub fn kept() {}\n")];
+    let first = commit(&mut vault, repository, None, "first", &of);
+    advance(&mut vault, repository, POINTER_GREEN, None, first);
+    vault.ticks(3);
+    let (symbols, edges) = super::gate::symbols_and_edges(&mut vault);
+    assert_eq!((symbols.len(), edges.len()), (3, 4), "three symbols, two neighbours and two mentions before the erase: {symbols:?} {edges:?}");
+    assert!(!vault.large_bytes_holding(b"marker_whimbrel").is_empty(), "the file's bytes are stored before the erase");
+    vault.reopen();
+
+    let bytes_row = RowKey::new(kinds::BLOB, [&repository.to_stored()[..], b"/", &BlobHash::of(erased.as_bytes()).0[..]].concat());
+    vault.erase(&bytes_row, home());
+    let held = vault.large_bytes_holding(b"marker_whimbrel");
+    assert!(held.is_empty(), "large bytes that still hold the erased file: {held:?}");
+    for marker in ["marker_whimbrel", "marker_turnstone"] {
+        let held = vault.tables_holding(marker.as_bytes());
+        assert!(held.is_empty(), "rows that still hold {marker:?}: {held:?}");
+    }
+    vault.reopen();
+    assert_eq!(super::gate::symbols_and_edges(&mut vault), (vec!["kept".to_owned()], Vec::new()), "the symbols read from the erased bytes and their edges are gone");
+
+    let read = |path: &str| ReadArgs { repository, at: At::Commit(first), what: ReadWhat::File { path: path.into(), from: 0, len: u64::MAX } };
+    assert_eq!(word(asked(&mut vault, verbs::READ, &read("src/erased.rs"))), pack_code_history::words::VERSION_MISSING);
+    assert_eq!(file_at(&mut vault, repository, first, "src/kept.rs"), b"pub fn kept() {}\n", "the rest is served");
+    assert_eq!(tree_at(&mut vault, repository, At::Commit(first)).1, hashes(&of), "the commit still names the path and the hash of what was there");
+}

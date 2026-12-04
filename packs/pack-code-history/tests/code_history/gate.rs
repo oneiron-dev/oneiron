@@ -270,7 +270,7 @@ fn a_conflict_is_recorded_over_evidence_the_act_is_shown_an_edit_of_a_conflicted
 }
 
 /// The labels of the stored symbols, and the stored edges as (from's label, relation, to's label), each sorted.
-fn symbols_and_edges(vault: &mut Vault) -> (Vec<String>, Vec<(String, String, String)>) {
+pub fn symbols_and_edges(vault: &mut Vault) -> (Vec<String>, Vec<(String, String, String)>) {
     use core_pack_api::rows::memory::EdgeBody;
     let rows = vault.stored_rows();
     vault.reopen();
