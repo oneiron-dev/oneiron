@@ -13,8 +13,9 @@ use core_pack_api::{ActorClass, BodyForm, Callers, Declaration, EffectDecl, File
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
 
-/// Today's values, read from the old code (old `rooms/offers.rs`, `OFFER_IDLE_EXPIRY_SECONDS`; old
-/// `rooms/speaking.rs`, `ROOM_SPEAKING_TURN_LIMIT`).
+/// Today's values, read from the old code: `ROOM_OFFER_IDLE_SECS` (24 hours; old
+/// `crates/oneiron-records/src/context_board/room_offer.rs`) and `ROOM_SPEAKING_TURNS` (16; old
+/// `crates/oneiron/src/workspace_roster/rooms/speaking.rs`).
 pub const OFFER_IDLE_AFTER_S: i64 = 86_400;
 pub const WHO_TURNS_MAX: i64 = 16;
 
@@ -88,7 +89,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A vote is replaced by a new vote of the same member.
         at_the_input(VerbDecl::write(verbs::OFFER_VOTE, form::OFFER_VOTE_ARGS, form::CARD_MOVED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::OFFER_VOTE }, &fx), verbs::OFFER_POST),
         // A reopened card ages out again: no verb takes the reopening back.
-        at_the_input(VerbDecl::write(verbs::OFFER_REOPEN, form::CARD_REF, form::CARD_MOVED, REVERSIBLE_WORK, Undo::Unstated, &fx), verbs::OFFER_ANSWER),
+        at_the_input(VerbDecl::write(verbs::OFFER_REOPEN, form::OFFER_REOPEN_ARGS, form::CARD_MOVED, REVERSIBLE_WORK, Undo::Unstated, &fx), verbs::OFFER_ANSWER),
         at_the_input(VerbDecl::write(verbs::OFFER_WITHDRAW, form::CARD_REF, form::CARD_MOVED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::OFFER_POST }, &fx), verbs::OFFER_POST),
         VerbDecl::read(verbs::WHO, form::WHO_ARGS, form::WHO),
         // The entry that hears `talk.turn`: only the core calls it; it asks `dispatch.wake` for each agent a turn wakes.

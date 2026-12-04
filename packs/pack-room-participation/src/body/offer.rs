@@ -4,9 +4,9 @@
 //! takes it. Its answers and votes are written from the card and keyed under the same agent: they go with it.
 
 use super::{RoomBody, encode, over_bound, unreadable, write_context};
-use crate::card::{age_due, state, tally};
+use crate::card::{VoteMove, age_due, one_line, state, tally, vote_move};
 use crate::declaration::OFFER_IDLE_AFTER_S;
-use crate::forms::{AnswerStored, CardEnd, CardMoved, CardRef, CardState, OFFER_LINE_BYTES, OfferAnswerArgs, OfferPostArgs, OfferStored, OfferVoteArgs, Offered, PURPOSE_CARD, ROWS_READ_CEILING, SHARE_MAX, VoteStored};
+use crate::forms::{AnswerStored, CardEnd, CardMoved, CardRef, CardState, OfferAnswerArgs, OfferPostArgs, OfferReopenArgs, OfferStored, OfferVoteArgs, Offered, PURPOSE_CARD, ROWS_READ_CEILING, SHARE_MAX, VoteStored};
 use crate::{PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -94,14 +94,27 @@ fn put_card(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCa
     Ok(batch.expect(key, read.map_or(Expected::Absent, |row| Expected::Version(row.version()))))
 }
 
+/// When the card's age is due, were it open: its fixed deadline, else the idle time after its last engagement.
+fn due_of(body: &RoomBody, cx: &ActContext, stored: &OfferStored, state: CardState) -> Option<u64> {
+    let idle_after = body.seconds(cx, &keys::OFFER_IDLE_AFTER, OFFER_IDLE_AFTER_S);
+    age_due(stored.thread.is_none(), state, stored.deadline.map(|deadline| deadline.0), stored.engaged_at.0, idle_after)
+}
+
 /// The answer that also arms the card's age where one is due, or disarms it where a deadline stood.
 fn with_age(body: &RoomBody, cx: &ActContext, answer: Answer, stored: &OfferStored, now: CardState, had_deadline: bool) -> Answer {
     let key = card_key(&card_of(stored));
-    let idle_after = body.seconds(cx, &keys::OFFER_IDLE_AFTER, OFFER_IDLE_AFTER_S);
-    match age_due(stored.thread.is_none(), now, stored.deadline.map(|deadline| deadline.0), cx.at.0, idle_after) {
+    match due_of(body, cx, stored, now) {
         Some(due) => answer.arming(verbs::OFFER_AGE, key, Moment(due)),
         None if had_deadline => answer.disarming(verbs::OFFER_AGE, key),
         None => answer,
+    }
+}
+
+/// A fixed deadline is a future moment, on a room-wide card only: a thread's card ends with its thread.
+fn check_deadline(cx: &ActContext, room_wide: bool, deadline: Option<Moment>) -> Result<(), Refusal> {
+    match deadline {
+        Some(deadline) if !room_wide || deadline <= cx.at => Err(over_bound("a deadline is a future moment, on a room-wide card only")),
+        _ => Ok(()),
     }
 }
 
@@ -112,9 +125,8 @@ fn moved(card: &CardRef, epoch: u32, state: CardState, batch: Batch, word: Optio
 /// `room.offer.post`: the card, or the next epoch of a card that stands (a newer card of the same agent for the
 /// same thread takes the place of the old one; its old answers and votes do not count).
 pub(crate) fn post(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OfferPostArgs) -> Result<Answer, Refusal> {
-    if args.offers.len() > OFFER_LINE_BYTES {
-        return Err(over_bound("the one line a card offers is at most 280 bytes"));
-    }
+    let offers = one_line(&args.offers).ok_or_else(|| unreadable("what a card offers is one line of text"))?.to_string();
+    check_deadline(cx, args.thread.is_none(), args.deadline)?;
     if args.share > SHARE_MAX {
         return Err(over_bound("a share is thousandths of the payer's line: at most 1000"));
     }
@@ -125,12 +137,13 @@ pub(crate) fn post(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn
         room: args.room,
         thread: args.thread,
         agent: args.agent,
-        offers: args.offers,
+        offers,
         artifact: args.artifact,
         share: args.share,
         epoch,
         source: args.source,
         posted_at: cx.at,
+        engaged_at: cx.at,
         deadline: args.deadline,
         ended: None,
     };
@@ -175,31 +188,54 @@ pub(crate) fn answer(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
     Ok(with_age(body, cx, answer, &stored, after(args.yes), true))
 }
 
-/// `room.offer.vote`: a member's advisory vote on an open room-wide card; a new vote of the same member takes the
-/// place of the old one, and the card's age is armed again.
+/// `room.offer.vote`: a member's advisory ballot on a room-wide card. A new or changed ballot engages the card:
+/// its age runs again from now. The same ballot again changes nothing. A card that has ended takes no ballot and
+/// is answered as it stands; one whose age was due takes none and reads "aged out" from this act on.
 pub(crate) fn vote(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OfferVoteArgs) -> Result<Answer, Refusal> {
-    let (_, stored, _, state) = open_card(cx, view, &args.card, Some(args.epoch))?;
-    if state != CardState::Open || stored.thread.is_some() {
-        return Err(not_open("a vote is taken on an open room-wide card"));
+    let (row, stored, engagement, state) = open_card(cx, view, &args.card, Some(args.epoch))?;
+    if stored.thread.is_some() {
+        return Err(not_open("a vote is cast on a room-wide card only"));
+    }
+    if state != CardState::Open {
+        return Ok(moved(&args.card, stored.epoch, state, Batch::new(), None));
     }
     let by = cx.actor.id;
-    let key = vote_key(&args.card, stored.epoch, &by);
-    let row = VoteStored { card: card_id(&args.card), epoch: stored.epoch, by, ballot: args.ballot, at: cx.at };
-    let draft = Draft::in_form(key, kinds::VOTE, cx.place, &row).map_err(|_| unreadable("the vote does not encode"))?;
-    let batch = core.memory().put_table_row_in_batch(view, body.kind(&kinds::VOTE), &write_context(cx), draft, &[card_key(&args.card)], &Batch::new())?;
-    Ok(with_age(body, cx, moved(&args.card, stored.epoch, state, batch, None), &stored, state, true))
+    let held = engagement.votes.iter().find(|vote| vote.by == by).map(|vote| (vote.ballot, vote.revision));
+    match vote_move(due_of(body, cx, &stored, state), cx.at.0, held, args.ballot) {
+        VoteMove::AgesOut => {
+            let aged = OfferStored { ended: Some(CardEnd::AgedOut), ..stored };
+            Ok(moved(&args.card, aged.epoch, CardState::AgedOut, put_card(body, cx, view, core, &aged, Some(&row))?, Some(receipts::AGED_OUT)))
+        }
+        VoteMove::Unchanged => Ok(moved(&args.card, stored.epoch, state, Batch::new(), None)),
+        VoteMove::Cast { revision } => {
+            // FIX 3323: the ballot is stamped past the one it replaces.
+            let ballot = VoteStored { card: card_id(&args.card), epoch: stored.epoch, by, ballot: args.ballot, revision, at: cx.at };
+            let draft = Draft::in_form(vote_key(&args.card, stored.epoch, &by), kinds::VOTE, cx.place, &ballot).map_err(|_| unreadable("the vote does not encode"))?;
+            let engaged = OfferStored { engaged_at: stored.engaged_at.max(cx.at), ..stored };
+            let card = put_card(body, cx, view, core, &engaged, Some(&row))?;
+            let batch = core.memory().put_table_row_in_batch(view, body.kind(&kinds::VOTE), &write_context(cx), draft, &[card_key(&args.card)], &card)?.and(card);
+            Ok(with_age(body, cx, moved(&args.card, engaged.epoch, state, batch, None), &engaged, state, true))
+        }
+    }
 }
 
-/// `room.offer.reopen`: an aged-out card opens at its next epoch; old votes and answers do not count, and its age
-/// runs again from now (a fixed deadline that has passed is not kept).
-pub(crate) fn reopen(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, card: CardRef) -> Result<Answer, Refusal> {
-    let (row, stored, _, state) = open_card(cx, view, &card, None)?;
-    if state != CardState::AgedOut {
-        return Err(not_open("only a card that aged out is reopened"));
+/// `room.offer.reopen`: an aged-out room-wide card opens at its next epoch, from now: old votes and answers do not
+/// count, and it runs for the idle time or to the deadline named here (the old one is never carried over). A card
+/// that is open already is answered as it stands; an answered or withdrawn card does not reopen.
+pub(crate) fn reopen(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OfferReopenArgs) -> Result<Answer, Refusal> {
+    let (row, stored, _, state) = open_card(cx, view, &args.card, None)?;
+    if stored.thread.is_some() {
+        return Err(not_open("only a room-wide card reopens"));
     }
-    let reopened = OfferStored { epoch: stored.epoch.saturating_add(1), ended: None, deadline: stored.deadline.filter(|deadline| *deadline > cx.at), ..stored };
+    match state {
+        CardState::AgedOut => {}
+        CardState::Open => return Ok(moved(&args.card, stored.epoch, state, Batch::new(), None)),
+        _ => return Err(not_open("an answered or withdrawn card does not reopen")),
+    }
+    check_deadline(cx, true, args.deadline)?;
+    let reopened = OfferStored { epoch: stored.epoch.saturating_add(1), ended: None, engaged_at: cx.at, deadline: args.deadline, ..stored };
     let batch = put_card(body, cx, view, core, &reopened, Some(&row))?;
-    Ok(with_age(body, cx, moved(&card, reopened.epoch, CardState::Open, batch, None), &reopened, CardState::Open, false))
+    Ok(with_age(body, cx, moved(&args.card, reopened.epoch, CardState::Open, batch, None), &reopened, CardState::Open, false))
 }
 
 /// `room.offer.withdraw`: the poster takes an open card back.

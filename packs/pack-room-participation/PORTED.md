@@ -1,9 +1,9 @@
-# What this build of `pack-room-participation` ported, ahead of the pack's first build
+# What `pack-room-participation` ported from the old engine (its pure rules)
 
-The pack cannot make its first build yet (its brief, section 5: a heard change of `talk.turn` reaching a body, need G2,
-and a body's read of a room's roster). This build holds only its PURE rules: each module takes plain values and gives
-plain values, with no row, no call of the core, no clock and no state. The spine builder writes the declaration, the
-body, the verbs, the jobs and the hook, and calls these functions. Old paths are relative to the old repository at
+These modules were ported ahead of the pack's first build and hold its PURE rules: each takes plain values and gives
+plain values, with no row, no call of the core, no clock and no state. The first build wrote the declaration, the
+body, the verbs, the job and the hook around them (`NOTES.md` says what it built and what waits), with three more
+pure modules of its own: `claim_line`, `card`, `wake_plan`. Old paths are relative to the old repository at
 commit fc850abbb26; lines are `wc -l` there. Ids are type parameters (`A` an actor, `T` a turn, `R` a row, `K` a task,
 `P` a project): the spine hands in the core's own key types.
 

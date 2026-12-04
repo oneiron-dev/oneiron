@@ -1,7 +1,7 @@
 //! The declaration and the pure rules of this build on their own: each rule as a property or a case. (The ported
 //! modules carry their own cases beside them.)
 
-use crate::card::{age_due, state, tally};
+use crate::card::{VoteMove, age_due, one_line, state, tally, vote_move};
 use crate::claim_line::{ClaimMove, Line, LineRow, PostOnALine, ReleaseMove, SkipFor, claim_move, guard_post, read_line, release_move, slot_scope};
 use crate::forms::{Ballot, CardEnd, CardState, OnceScope};
 use crate::wake_plan::{HeardTurn, RoomValues, wakes_of_a_stretch};
@@ -213,7 +213,21 @@ fn the_slot_is_the_agents_own_when_the_turn_names_it_and_the_turns_one_slot_when
     assert_eq!(slot_scope(&['a', 'b'], &'a'), OnceScope::Author);
     assert_eq!(slot_scope(&['b'], &'a'), OnceScope::All);
     assert_eq!(slot_scope::<char>(&[], &'a'), OnceScope::All);
-    assert_eq!(tally([Ballot::For, Ballot::Against, Ballot::For, Ballot::Abstain]), (2, 1));
+}
+
+/// The card's rules kept from the old code: what it offers is one line; the votes are shown as counts, never
+/// who (FIX 2091); a changed ballot is stamped past the one it replaces (FIX 3323), the same ballot again changes
+/// nothing, and a card whose age was due takes no ballot.
+#[test]
+fn a_card_offers_one_line_and_a_changed_ballot_is_stamped_past_the_one_it_replaces() {
+    assert_eq!(one_line("  offers the tide tables \n"), Some("offers the tide tables"));
+    assert_eq!((one_line("   "), one_line("two\nlines"), one_line("a carriage\rreturn")), (None, None, None));
+    assert_eq!(tally([Ballot::For, Ballot::Against, Ballot::For]), (2, 1));
+    assert_eq!(vote_move(Some(100), 99, None, Ballot::For), VoteMove::Cast { revision: 1 });
+    assert_eq!(vote_move(Some(100), 99, Some((Ballot::For, 1)), Ballot::Against), VoteMove::Cast { revision: 2 });
+    assert_eq!(vote_move(Some(100), 99, Some((Ballot::For, 7)), Ballot::For), VoteMove::Unchanged);
+    assert_eq!(vote_move(Some(100), 100, Some((Ballot::For, 7)), Ballot::Against), VoteMove::AgesOut, "a ballot never reopens a card whose time is up");
+    assert_eq!(vote_move(None, 100, None, Ballot::Against), VoteMove::Cast { revision: 1 });
 }
 
 // ---- the wakes of a stretch ----

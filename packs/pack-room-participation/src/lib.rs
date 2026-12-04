@@ -123,15 +123,14 @@ pub mod words {
     pub const NO_SUCH_CARD: Name = Name::new("room.no_such_card");
     /// The card is not open at that epoch (answered, aged out, withdrawn, or a newer epoch stands).
     pub const CARD_NOT_OPEN: Name = Name::new("room.card_not_open");
-    /// A text, a list or a number in the input is over the bound of the form; the text names the bound.
+    /// A list or a number in the input is over the bound of the form, or a deadline is not a future moment on a
+    /// room-wide card; the text names the bound.
     pub const OVER_BOUND: Name = Name::new("room.over_bound");
     /// The input's arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("room.input_unreadable");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("room.no_such_entry");
-    /// The core's scoped roster read is not there yet: the verb cannot say who stands in the room.
-    pub const ROSTER_MISSING: Name = Name::new("room.roster_missing");
-    pub const ALL: &[Name] = &[NOT_IN_THREAD, LINE_HELD, POSTURE_HOLDS, SLOT_SCOPE, NO_SUCH_CARD, CARD_NOT_OPEN, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH_ENTRY, ROSTER_MISSING];
+    pub const ALL: &[Name] = &[NOT_IN_THREAD, LINE_HELD, POSTURE_HOLDS, SLOT_SCOPE, NO_SUCH_CARD, CARD_NOT_OPEN, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH_ENTRY];
 }
 
 /// The names of other packs this pack leans on, spelt again (a pack's crate names no other pack's crate).

@@ -18,6 +18,7 @@ pub mod names {
     pub const OFFERED: Name = Name::new("room.form.offered");
     pub const OFFER_ANSWER_ARGS: Name = Name::new("room.form.offer_answer_args");
     pub const OFFER_VOTE_ARGS: Name = Name::new("room.form.offer_vote_args");
+    pub const OFFER_REOPEN_ARGS: Name = Name::new("room.form.offer_reopen_args");
     pub const CARD_REF: Name = Name::new("room.form.card_ref");
     pub const CARD_MOVED: Name = Name::new("room.form.card_moved");
     pub const WHO_ARGS: Name = Name::new("room.form.who_args");
@@ -27,9 +28,6 @@ pub mod names {
     pub const ARMED: Name = Name::new("room.form.armed");
 }
 
-/// The most bytes of the one line a card says it offers: a ceiling in code (the old card's summary bound,
-/// `OFFER_SUMMARY_MAX_BYTES` of `rooms/offers.rs`).
-pub const OFFER_LINE_BYTES: usize = 280;
 /// A share is thousandths of the payer's line: at most the whole line.
 pub const SHARE_MAX: u32 = 1000;
 /// The most rows of one card (answers, votes) or of one turn's claim line a verb reads: a ceiling in code.
@@ -108,9 +106,10 @@ pub struct ClaimStored {
 
 /// `room.offer.post`: the agent asks to come into `thread` of `room` (`None`: into the room, a room-wide card).
 /// `source` is the row the card is written from, whose readers read the card and whose erase takes it: the
-/// thread's trunk turn for a thread's card, the row the offer answers for a room-wide one. `offers` is one line;
-/// `artifact` a reference. `share` (thousandths) is what it asks of the payer's line the frame names; `deadline` is
-/// the poster's own fixed deadline, in place of the age.
+/// thread's trunk turn for a thread's card, the row the offer answers for a room-wide one. `offers` is one sentence
+/// on one line (trimmed; not empty, no line break); `artifact` a reference. `share` (thousandths) is what it asks of
+/// the payer's line; `deadline` is the poster's own fixed deadline in place of the idle time: a future moment, on a
+/// room-wide card only (a thread's card ends with its thread).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferPostArgs {
     pub room: Id,
@@ -140,15 +139,15 @@ pub struct OfferAnswerArgs {
     pub with_history: bool,
 }
 
-/// An advisory vote.
+/// An advisory ballot: join, or not now. It keeps the card open and admits no one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Ballot {
     For,
     Against,
-    Abstain,
 }
 
-/// `room.offer.vote`: a member's advisory vote on a room-wide card; a new vote of the same member replaces the old.
+/// `room.offer.vote`: a member's advisory vote on a room-wide card; a changed vote of the same member replaces the
+/// old one, the same vote again changes nothing, and a card that has ended takes none and is answered as it stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferVoteArgs {
     pub card: CardRef,
@@ -157,12 +156,20 @@ pub struct OfferVoteArgs {
 }
 
 /// A card, named by what makes its id: the room, the thread (`None`: a room-wide card) and the agent. It is the
-/// whole input of `room.offer.reopen` and `room.offer.withdraw`.
+/// whole input of `room.offer.withdraw`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardRef {
     pub room: Id,
     pub thread: Option<Id>,
     pub agent: Id,
+}
+
+/// `room.offer.reopen`: an aged-out room-wide card opens again from now, for the idle time or to the fixed deadline
+/// named here (a future moment); the old deadline is never carried over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferReopenArgs {
+    pub card: CardRef,
+    pub deadline: Option<Moment>,
 }
 
 /// What a card reads as, from its rows (nothing of it is stored).
@@ -200,6 +207,8 @@ pub struct OfferStored {
     /// The row the card is written from: named again at every write of the card.
     pub source: RowKey,
     pub posted_at: Moment,
+    /// The card's post or reopening, or the last new or changed vote that engaged it since.
+    pub engaged_at: Moment,
     pub deadline: Option<Moment>,
     /// The end the pack wrote, where it wrote one: aged out (by the job) or withdrawn (by the poster).
     pub ended: Option<CardEnd>,
@@ -229,6 +238,8 @@ pub struct VoteStored {
     pub epoch: u32,
     pub by: Id,
     pub ballot: Ballot,
+    /// One above the ballot it replaced, so an older copy carried in later is told from it.
+    pub revision: u32,
     pub at: Moment,
 }
 

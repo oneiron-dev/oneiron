@@ -4,7 +4,7 @@ use crate::{answer_of, home, own_acts, owner, room, rows_of_the_pack, turn, vaul
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
-use pack_room_participation::forms::{Ballot, CardMoved, CardRef, CardState, ClaimArgs, Claimed, OfferAnswerArgs, OfferPostArgs, OfferVoteArgs, Offered};
+use pack_room_participation::forms::{Ballot, CardMoved, CardRef, CardState, ClaimArgs, Claimed, OfferAnswerArgs, OfferPostArgs, OfferReopenArgs, OfferVoteArgs, Offered};
 use pack_room_participation::{PACK, card_id, declaration, verbs};
 use proofs_host::{Vault, done, refused};
 
@@ -76,11 +76,14 @@ fn a_cards_age_deadline_fires_once_after_a_close_a_reopen_and_a_tick() {
     let later = vault.ticks(3);
     assert_eq!((own_acts(&fired, &verbs::OFFER_AGE), own_acts(&later, &verbs::OFFER_AGE)), (1, 0), "once, as the pack's own act, and never again");
     assert_eq!(who(&mut vault, &[]).cards[0].state, CardState::AgedOut);
-    let late = refused(answer_of(&mut vault, verbs::OFFER_VOTE, &OfferVoteArgs { card: card(agent), epoch: 1, ballot: Ballot::For }));
-    assert_eq!(late.word.as_str(), "room.card_not_open");
+    let late: CardMoved = owner(&mut vault, verbs::OFFER_VOTE, &OfferVoteArgs { card: card(agent), epoch: 1, ballot: Ballot::For });
+    assert_eq!(late.state, CardState::AgedOut, "a card that has ended takes no ballot and is never reopened by one");
+    assert_eq!(rows_of_the_pack(&mut vault)[3], 0, "the late ballot wrote no vote");
 
-    let reopened: CardMoved = owner(&mut vault, verbs::OFFER_REOPEN, &card(agent));
+    let reopened: CardMoved = owner(&mut vault, verbs::OFFER_REOPEN, &OfferReopenArgs { card: card(agent), deadline: None });
     assert_eq!((reopened.epoch, reopened.state), (2, CardState::Open), "one act reopens it, at the next epoch");
+    let second_click: CardMoved = owner(&mut vault, verbs::OFFER_REOPEN, &OfferReopenArgs { card: card(agent), deadline: None });
+    assert_eq!(second_click, reopened, "a second click on an open card renews nothing");
     let again = vault.tick_after(IDLE_MS).receipts;
     assert_eq!(own_acts(&again, &verbs::OFFER_AGE), 1, "the reopened card's own deadline fires once");
     assert_eq!(rows_of_the_pack(&mut vault)[1], 1, "one current card for each agent and thread");
@@ -139,7 +142,10 @@ fn with_the_nudge_off_no_wake_is_made_without_a_new_turn_and_the_pack_writes_no_
     let _: CardMoved = owner(&mut vault, verbs::OFFER_VOTE, &OfferVoteArgs { card: card(agent), epoch: 1, ballot: Ballot::For });
     receipts.extend(vault.ticks(3));
     receipts.extend(vault.tick_after(IDLE_MS).receipts);
-    let _: CardMoved = owner(&mut vault, verbs::OFFER_REOPEN, &card(agent));
+    let _: CardMoved = owner(&mut vault, verbs::OFFER_REOPEN, &OfferReopenArgs { card: card(agent), deadline: None });
+    // An answer that names the epoch a newer one replaced is answered by neither yes nor no (old FIX 3322).
+    let stale = refused(answer_of(&mut vault, verbs::OFFER_ANSWER, &OfferAnswerArgs { card: card(agent), epoch: 1, yes: true, with_history: false }));
+    assert_eq!(stale.word.as_str(), "room.card_not_open");
     let answer = answer_of(&mut vault, verbs::OFFER_ANSWER, &OfferAnswerArgs { card: card(agent), epoch: 2, yes: true, with_history: true });
     vault.done_or_confirmed(answer, &verbs::OFFER_ANSWER);
     receipts.extend(vault.ticks(3));
