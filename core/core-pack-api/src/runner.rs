@@ -4,8 +4,8 @@
 //! The port is [`PORT`] (`gate.sandbox_runner`), with three operations, each inside the vault's machines:
 //! [`START`] takes a [`RunnerStart`], [`RESUME`] takes a [`RunnerResume`], both answer a [`RunnerStep`]; [`DROP`]
 //! takes a [`RunnerDrop`] and answers empty bytes. A pack calls them as every port operation, with
-//! [`crate::CoreCalls::call_port`] and `PortCall::new(runner::PORT, runner::START).filled_by(<the runner pack>)`; a runner
-//! pack fills them with verbs that say `fills` them. [`port_decl`] is the core's declaration of the port.
+//! [`crate::CoreCalls::call_port`] and `PortCall::new(runner::PORT, runner::START).filled_by(<the runner pack>)`;
+//! a runner pack fills them with verbs that say `fills` them. [`port_decl`] is the core's declaration of the port.
 //!
 //! What the forms can NOT reach, for every operation: a guest has no way out but its imports, and every import comes
 //! back to the act that started the guest ([`RunnerStep::Import`]), never to the runner pack, which judges no effect
@@ -99,7 +99,7 @@ impl RunnerInstance {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerStart {
-    /// The plain hash of the guest's code, staged by the calling act.
+    /// The plain hash of the guest's code: bytes the calling act can read.
     pub guest: ContentHash,
     #[serde(with = "core_rows::form::bytes")]
     pub input: Vec<u8>,
