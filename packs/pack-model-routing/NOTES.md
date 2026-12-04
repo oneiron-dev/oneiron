@@ -954,6 +954,7 @@ opened outside this folder in this run: 1 (`proofs/proofs-host/src/vault.rs`). O
   the word of a call that sent nothing reads them; which offers are asked comes from the kept binding alone.
 
 ## The nineteenth run (the core wave's run R5 of the continuity plan, after landing 116): the receipt names the model
+(The twentieth run took the provider's said name off the receipt again: its lines on `answered` below are history.)
 The numbers, measured on the builders' machine: 37 lines of code added and 5 taken out (`src/body/mod.rs`,
 `src/body/attempt.rs`, `src/body/walk.rs`, `src/declaration.rs`), 175 lines of tests added and 2 taken out (two doors
 through the base host in `tests/model_routing/made_with.rs`, with a small test pack whose try asks the model; one unit
@@ -975,9 +976,8 @@ this pack and `pack-correction-record`: 189 passed, 0 failed (build 94 s on a lo
   provider said is cut to the bound on a character's edge (the attempt already cut it to 50 characters).
 - THE DOORS. `made_with::a_try_that_asks_model_a_and_writes_a_note_names_a_on_the_notes_receipt_and_after_the_offer_moves_to_b_the_next_receipt_names_b_and_the_first_keeps_its_bytes`
   (the plan's first two sentences; every stored receipt keeps its bytes across the move) and
-  `made_with::a_filler_that_says_another_model_answered_puts_that_model_in_the_receipts_answered_and_its_own_name_for_the_model_asked_puts_none`
-  (the third). Both fail with the model left off the answer (checked by hand in this run). Unit:
-  `tests::a_served_answer_names_only_what_a_receipt_can_carry_and_the_providers_own_name_for_the_model_asked_is_no_switch`.
+  a door of the third, which the twentieth run replaced (the provider's name left the receipt: see that run).
+  Both failed with the model left off the answer (checked by hand in this run). The unit test went the same way.
 - WHAT A CALLER OF A TRY NEEDS, found by the doors: (1) a call of `model.generate` BY NAME inside a pack's work is held
   for an ask unless the Owner's row "reversible work never asks" stands (the test writes it with the core's verb, as
   other packs' tests do); a held call that goes on names the model on its own receipt only (a limit of landing 116 the
@@ -987,3 +987,29 @@ this pack and `pack-correction-record`: 189 passed, 0 failed (build 94 s on a lo
   outside a try, the receipts of the `model.generate` and the attempt below it say it, and the choice's does not. A
   model name of a provider shaped like a key is refused by Secret's scan as the core does (the whole attempt is
   refused); the pack cannot call the scan to leave it out (need N7's `first_secret_pattern`).
+
+## The twentieth run (a mend run of the second reading of the nineteenth run): what changed and why
+- THE PROVIDER'S NAME LEAVES THE RECEIPT (reading MED attempt.rs:201). The name a provider SAID answered is outside
+  input that arrives after the request left. On a receipt, a name the Gate's secret scan refuses refused the WHOLE
+  attempt, the act that sent: the answer, its health and its cooldown rows were lost and a retry would send again.
+  `body::served_by(answer, model)` now names only the catalogue's model id (scanned when its row was put); the said
+  name stays in `ServedBy::model_answered` in the call's answer. The walk is the twin (its sub-act sent): the same.
+  So the nineteenth run's "`answered` is a switch" no longer reaches a receipt: the plan's third sentence is NOT
+  PASSED until MR-SAID-DROP. Doors: `made_with::a_filler_that_says_another_model_answered_is_served_its_receipts_name_the_catalogues_model_alone_and_the_calls_answer_carries_the_said_name`
+  (a 60-character said name; it fails on the nineteenth run's bodies) and, pinned as TODAY'S,
+  `made_with::a_filler_that_says_a_key_shaped_name_answered_still_has_its_call_refused_whole_today_by_the_scan_of_the_kept_answer`:
+  the Gate ALSO scans the answer the act keeps, and `AttemptAnswered` carries the said name, so a key-shaped name
+  still refuses the attempt whole (as it did before the nineteenth run). Leaving the name out of the answer would
+  drop a rule of old `models/served.rs`; the core's drop (MR-SAID-DROP, or N7's `first_secret_pattern`) mends both.
+- ONE BOUND FOR THE PROVIDER'S NAME (reading LOW mod.rs:105-112): the attempt's cut to 50 characters stands; the
+  second cut, the blank check and `*said != model` in `served_by` went with the said name. The unit test keeps the
+  one guard left: a catalogue id a receipt cannot carry names nothing (reading LOW tests.rs:345, folded into the door
+  above as its 60-character case).
+- THE TRY WHERE REVERSIBLE WORK ASKS (reading MED made_with.rs:77). The reading said the note's receipt would name no
+  model; the code does less: the try's model call is held for the Owner's yes, and the Gate refuses a try's entry
+  that would wait on a held inner act (`gate.work_entry_guarded`, "a try ends in one commit"). No note is written and
+  no receipt names a model. Pinned as TODAY'S by
+  `made_with::a_try_whose_model_call_would_wait_for_the_owners_yes_is_refused_whole_today_writes_no_note_and_names_no_model`;
+  the first sentence is PASSED with reversible work never asking; the gap is MR-HELD-MADE-WITH.
+- `pack-correction-record`: the nineteenth run's removal of `CaptureArgs.model_pin` is reverted (the tally by model
+  counted every new draft under the empty pin); the pin goes, read from the receipt, after CORR-MADE-WITH lands.
