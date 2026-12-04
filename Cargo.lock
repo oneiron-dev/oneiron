@@ -4218,6 +4218,7 @@ dependencies = [
  "core-vault",
  "pack-artifacts",
  "pack-context-board",
+ "pack-document-editing",
  "postcard",
  "proofs-host",
  "proptest",

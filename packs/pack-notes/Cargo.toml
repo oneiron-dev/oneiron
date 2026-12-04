@@ -16,7 +16,8 @@ postcard = { workspace = true }
 
 # The pack's tests: the pure parts (in each module and `src/tests.rs`) and the pack in a real, rooted vault through
 # the base host (`tests/notes/`, ONE binary), with the set-up of `proofs-host`. The two packs whose ports this pack
-# fills are named for the tests alone: each asks this pack's entries through its own verbs.
+# fills are named for the tests alone: each asks this pack's entries through its own verbs. `pack-document-editing`
+# is named for the tests alone too: the hook `notes.sealed_head` is run before its two verbs.
 [dev-dependencies]
 core-gate = { workspace = true }
 core-grant = { workspace = true }
@@ -24,6 +25,7 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 pack-artifacts = { path = "../pack-artifacts" }
 pack-context-board = { path = "../pack-context-board" }
+pack-document-editing = { path = "../pack-document-editing" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 

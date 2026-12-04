@@ -61,3 +61,45 @@ fn fix_2401_through_the_gate_an_edit_of_a_document_that_is_no_note_and_of_an_uns
     }
     assert_eq!(reached_since(&reached), Vec::<Name>::new());
 }
+
+/// The same cases before the REAL pack `document-editing`, named for this test alone. The forms this folder's
+/// stand-in carries are that pack's own, byte for byte (each is encoded, read as the real type and encoded again).
+/// "Not stopped by the hook" is read from the answer: the call is done or refused with another word than the
+/// Gate's `gate.skipped_by_hook`; what the real body and the text layer's door answer is not this pack's (G37-DOOR).
+#[test]
+fn fix_2401_before_the_real_pack_document_editing_an_edit_of_a_sealed_notes_head_is_skipped_with_notes_sealed_and_an_edit_of_a_document_that_is_no_note_of_an_unsealed_note_and_of_a_fork_is_not_stopped_by_the_hook() {
+    use core_gate::types::CallAnswer;
+    use pack_document_editing::forms::{EditArgs, WriteWholeArgs};
+    use pack_document_editing::verbs::{EDIT as REAL_EDIT, WRITE_WHOLE as REAL_WRITE_WHOLE};
+    let real = pack_document_editing::declaration();
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(real.clone(), pack_document_editing::body()));
+    vault.install(&declaration());
+    vault.install(&real);
+    let (open, sealed, no_note) = (create(&mut vault, "handoff", "Open", "water the seedlings", home()), create(&mut vault, "handoff", "Shut", "the frost came early", home()), an_id("a document of another pack"));
+    let _: NoteState = vault.owner(verbs::SEAL, &NoteNamed { note: sealed }, home());
+    fn as_the_real_form<S: serde::Serialize, R: serde::Serialize + serde::de::DeserializeOwned>(stand_in: &S) -> R {
+        let bytes = postcard::to_allocvec(stand_in).expect("plain data");
+        let real: R = postcard::from_bytes(&bytes).expect("the stand-in's form reads as the real pack's");
+        assert_eq!(postcard::to_allocvec(&real).expect("plain data"), bytes, "and encodes to the same bytes");
+        real
+    }
+    let edit = |document: DocumentId| -> EditArgs { as_the_real_form(&an_edit(document, note_key(open))) };
+    let whole = |entity| -> WriteWholeArgs { as_the_real_form(&a_whole_text(entity)) };
+    let stopped_by_the_hook = |answer: CallAnswer| match answer {
+        CallAnswer::Refused { refusal, .. } if refusal.word.as_str() == "gate.skipped_by_hook" => Some(refusal),
+        _ => None,
+    };
+    let head = |entity| DocumentId::head(EntityId(entity));
+    let fork = DocumentId { entity: EntityId(sealed), fork: Some(OpId::of(&[b"a fork"])) };
+    for document in [head(no_note), head(open), fork] {
+        let stopped = stopped_by_the_hook(vault.owner_answer(REAL_EDIT, &edit(document), home()));
+        assert!(stopped.is_none(), "an edit of {document:?} is not the hook's to stop: {stopped:?}");
+    }
+    for entity in [no_note, open] {
+        let stopped = stopped_by_the_hook(vault.owner_answer(REAL_WRITE_WHOLE, &whole(entity), home()));
+        assert!(stopped.is_none(), "{stopped:?}");
+    }
+    let stopped_edit = stopped_by_the_hook(vault.owner_answer(REAL_EDIT, &edit(head(sealed)), home())).expect("the hook stops an edit of the sealed head");
+    let stopped_whole = stopped_by_the_hook(vault.owner_answer(REAL_WRITE_WHOLE, &whole(sealed), home())).expect("the hook stops a whole write of the sealed head");
+    assert!(stopped_edit.why.starts_with(words::SEALED.as_str()) && stopped_whole.why.starts_with(words::SEALED.as_str()), "{stopped_edit} / {stopped_whole}");
+}
