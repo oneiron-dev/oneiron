@@ -135,8 +135,10 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// holds every power by his own proof.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET, verbs::TURN_LIST, verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST, verbs::KIT_COMPILE];
-    // An agent keeps its own exchanges, cases and rulings, and accepts a case where the Setting lets it; whose book a
-    // write lands in is the body's rule (`own_book`). The Owner holds every power by his own proof.
+    // An agent keeps its own exchanges and cases, and accepts a case where the Setting lets it; whose book a write
+    // lands in is the body's rule (`own_book`). `ruling.add` stays in the preset so that an agent's add is refused by
+    // the body with the word that says why (`persona.ruling_is_the_owners`): a ruling is an Owner's alone. The Owner
+    // holds every power by his own proof.
     // The strike is the undo `case.propose` names: the proposer takes back its own case while it waits (the body
     // refuses every other strike of an agent's).
     let keeps = [verbs::EXCHANGE_ADD, verbs::EXCHANGE_ADD_ALL, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD];

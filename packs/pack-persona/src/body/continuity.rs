@@ -370,8 +370,9 @@ impl ClaimWrite<'_> {
     }
 
     /// `persona.case.list`: the live cases of `person`, each with its quotes read now from their turns through the
-    /// reader's view; and the ones that wait, for an Owner, for the one who proposed each and for the person they
-    /// are about: a case is served to no other reader before its accept. A struck case is not listed.
+    /// reader's view; and the ones that wait, for an Owner, for the person they are about, and for the one who
+    /// proposed each when that one may read the book at all (a reader the Owner names): a case is served to no other
+    /// reader before its accept. A struck case is not listed.
     pub fn case_list(&self, person: Id, owner: bool) -> Result<Answer, Refusal> {
         let filter = Filter { kinds: vec![kinds::CASE], inside: Some(self.cx.place), ..Filter::default() };
         let claims = self.claims();
