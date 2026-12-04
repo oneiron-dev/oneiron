@@ -78,6 +78,10 @@ enum Do {
     ResumeGiven { instance: RunnerInstance, step: u32 },
     /// DROPs `instance`.
     DropGiven { instance: RunnerInstance },
+    /// Stages the plan's code and STARTs a guest of it by a call that names this pack as the port's filler.
+    StartNamingAFiller,
+    /// Stages the plan's code and STARTs a guest of it by a call that names the act's own place.
+    StartAtAPlace,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -269,6 +273,14 @@ impl CompiledBody for Body {
                 }
                 Do::DropGiven { instance } => {
                     call(runner::DROP, RunnerDrop { instance }.encode(), &mut seen);
+                }
+                Do::StartNamingAFiller | Do::StartAtAPlace => {
+                    let line = if matches!(does, Do::StartNamingAFiller) { port(runner::START).filled_by(PACK) } else { port(runner::START).at(cx.place) };
+                    let start = RunnerStart::new(ContentHash(core.stage_blob(plan.code.as_bytes())?.0), b"in".to_vec(), LINES, vec![SEARCH]);
+                    seen.push(match core.call_port(&line, &start.encode(), None) {
+                        PortAnswer::Refused(refusal) => Err(refusal.word.as_str().to_string()),
+                        other => Ok(format!("{other:?}").into_bytes()),
+                    });
                 }
             }
         }
@@ -528,6 +540,17 @@ fn a_replayed_guest_that_asks_otherwise_at_a_step_is_ended_before_the_caller_ans
     assert_eq!(step(&seen[0]), RunnerStep::Trapped { word: runner::REPLAY_DIVERGED }, "{seen:?}");
     let seen = act(&m, &mut host, "another act", &does).expect("done");
     assert!(matches!(step(&seen[0]), RunnerStep::Import { .. }), "another act is no replay: {seen:?}");
+}
+
+/// The doors of a START that names a filler or a place (the Gate's own refusals; the host's runner never sees them):
+/// the port's one filler is the host's runner, and a guest runs at the place of the act that starts it.
+#[test]
+fn a_start_that_names_a_filler_or_a_place_runs_nothing() {
+    let (m, guests) = (Machine::new(), Arc::new(Guests::default()));
+    let mut host = installed(&m, &guests);
+    let seen = act(&m, &mut host, "names a filler and a place", &plan(vec![Do::StartNamingAFiller, Do::StartAtAPlace])).expect("done");
+    refused_with(&seen[0], core_gate::words::NOT_AVAILABLE_HERE);
+    refused_with(&seen[1], core_gate::words::NOT_AVAILABLE_HERE);
 }
 
 /// The door of a host with no runner: every call of the port is refused, and nothing runs.
