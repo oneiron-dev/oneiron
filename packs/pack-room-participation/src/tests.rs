@@ -463,6 +463,17 @@ fn the_cards_part_of_who_carries_the_word_of_the_bound_alone_when_the_card_read_
     assert_eq!(crate::body::who::cards_part(vec![(); ROWS_READ_CEILING + 1]), (Vec::new(), Some(crate::words::OVER_BOUND)));
 }
 
+/// A turn's line grows by one row for each claim and release, and its ceiling refuses with its key: the refusal of
+/// a claim or a release on a line over the ceiling carries the word of the bound and names the Setting that lets
+/// an agent's post through without a claim. (On plain values: a door would take 4,097 writes, each held for a yes.)
+#[test]
+fn a_claim_on_a_line_over_its_ceiling_is_refused_with_the_word_of_the_bound_and_the_key_that_lets_a_post_through() {
+    use crate::forms::ROWS_READ_CEILING;
+    let refused = crate::body::claim::naming_the_key(crate::body::within_ceiling(ROWS_READ_CEILING + 1, "the line of that turn holds more rows than one read takes (4096)").unwrap_err());
+    assert_eq!(refused.word, crate::words::OVER_BOUND);
+    assert!(refused.why.contains("(4096)") && refused.why.contains(keys::CLAIM_BEFORE_SPEAKING.as_str()), "{}", refused.why);
+}
+
 /// A read at its ceiling is refused, never cut: one row more than the ceiling was read.
 #[test]
 fn a_read_longer_than_its_ceiling_is_refused_with_the_word_of_the_bound() {

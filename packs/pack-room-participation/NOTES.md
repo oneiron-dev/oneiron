@@ -19,11 +19,21 @@ and 105 taken out (44 and 4 of them in `src/tests.rs`).
 THE THIRD RUN, a second mend (five lines of a reading; the hand-in names each): the old claim door is whole again
 (an agent with no name in the turn and no task claims no turn, the unnamed one included; a person still may); the
 task ground asks `tasks` with the turn's own origin and for a task the agent holds, and the pack's Grant asks for
-`tasks.list` (the read was refused inside every claim before); the line keeps one row for each agent and turn;
+`tasks.list` (the read was refused inside every claim before); the line keeps one row for each agent and turn (taken back in the fourth run);
 `room.who` answers its line part when the card read is over its bound. The test agents hold a real task of the
 pack `tasks` (a dev-dependency of the tests). Its tests, 67 (54 in `src/`, 13 doors): 5.8 s in one run on the
 builders' machine under a load of 13; the first run, which built `tasks` for the tests, 11.2 s. Lines this run
 (`git diff --numstat` of the code commit): code 87 added and 55 taken out; tests 152 added and 25 taken out.
+
+THE FOURTH RUN, the last mend (one MED and five LOW lines of a reading; the hand-in names each). The claim line is
+rows that are NEVER CHANGED again: a claim and a release are each a new row with the generation in its key (the
+third run's one row for each agent, written again, set aside two rules of the pack's brief and is taken back), and
+the key is the published one to the byte. The task ground asks EVERY page of `tasks.list` (it read the first
+only), and is an agent's alone (the old door gave a person none). A claim reads no row of its own from the view.
+The hook's scope lookup scans the line once. Its tests, 71 (57 in `src/`, 14 doors): 2.3 s in one run on the
+builders' machine under a load of 13, and once 33.4 s (the doors' binary took 32.1 s in the run before it; not
+seen again, its cause not found); 3.5 s with 70 of them. Lines this run (`git diff --numstat` of the code
+commits): code 107 added and 51 taken out; tests 171 added and 35 taken out.
 
 What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`). It builds
 everything that needs neither the core's scoped roster read (ROSTER), nor a pack's close hook of a try (G89), nor a
@@ -123,9 +133,17 @@ before G50.
 - "Not addressed" (the old claim door, ARCH-0006a, kept whole): an agent claims a turn only when the turn names
   it or it holds an open task of the turn's thread; so it claims no turn that names others and none that names
   nobody. A person (the PROVED class of the act's actor, `MemoryCalls::writer`; a class that is not proved is no
-  person) still may claim a turn that names nobody, and stands as an agent does on a turn that names others. The
+  person) still may claim a turn that names nobody; on a turn that names others a person is admitted only when it
+  is named: the task ground is an AGENT's alone and is never asked for a person (the old door gave a person none,
+  old `workspace_roster/rooms/participation.rs`, `held_task_in_txn`; the third run asked it for a person too). The
   task ground is `tasks.list` as the actor's own call at the claim's place: `asked` the actor, `origin` the turn's
-  thread, or the turn's own id where it opens one, `role` Task: a task it HOLDS. An open ask that names it is no
+  thread, or the turn's own id where it opens one, `role` Task: a task it HOLDS. `tasks` walks at most 4,096 of
+  the place's tasks in one call and filters after, so EVERY page is asked, from `next` to `next`, until one holds
+  a task or none is left: a holder is never refused because other tasks sort first
+  (`the_task_ground_follows_next_through_every_page_of_tasks_list_so_a_holder_behind_other_tasks_is_found`, with a
+  stand-in answer in two pages spelt as `tasks`' own `TasksSeen`). THE COST: one read of `tasks` for each 4,096
+  tasks at the claim's place, ended ones included, inside a claim of an agent the turn does not name; a lookup by
+  origin in `tasks`' names would make it one read (a line for the lead, no need of the core). An open ask that names it is no
   ground, and neither is a goal, a milestone or a habit assigned to it (`ListArgs` filters by one role). A
   refused or held read admits nobody, and the Gate lets the read through only where the actor's Grant AND the
   pack's own give `tasks.list`: the declaration asks for it since the third run (before it, the read was refused
@@ -136,20 +154,30 @@ before G50.
   the unnamed turn and the task ground, through the Gate with a real task of `tasks`
   (`an_agent_with_no_task_claims_no_turn_that_names_nobody_a_person_may_and_the_holder_of_its_task_may`). The door
   of a turn that NAMES agents waits for G50 (no real turn names anybody); its rule is proved on plain values.
-- THE LINE KEEPS ONE ROW FOR EACH AGENT AND TURN (the lead's ruling in the third run; no new cap). Its key is the
-  turn's id, `/claim/`, the agent's id; it holds the generation the agent last took the line at and whether it
-  freed it since. A claim and a release write that row again, so a line grows with the agents that took it and
-  never by repeating: claim and release in a loop cannot fill a line (it held a row for each generation taken and
-  one for each freed, and past 4,096 rows every claim and every post on that turn was refused). A line over its
-  ceiling now takes 4,097 agents on one turn. One answer changed: a release of an EARLIER generation of the same
-  agent, after it took the line again, is refused `room.slot_scope` (it was answered "freed already"); the
-  release of its current generation, repeated, is answered the same. No vault holds rows of the earlier keys.
+- A CLAIM IS ROWS THAT ARE NEVER CHANGED AND MEET AS A SET (the brief's REWRITE row; restored in the fourth run,
+  which takes back the third run's one row for each agent). A claim and a release are each ONE NEW ROW, written
+  at the act's place and expecting no row at its key: the turn's stored id, `/claim/`, the agent's stored id, the
+  generation in 8 big-endian bytes, then `/h` (holds) or `/f` (frees). On two machines nothing is written at the
+  meeting and both rows stay; the line's winner is the pure rule over the set, the same on every machine
+  (`a_claim_and_a_release_each_add_one_row_none_is_changed_and_two_machines_rows_meet_to_one_line`,
+  `the_line_reads_the_same_in_whatever_order_its_rows_arrive`). A release of a generation the agent freed before
+  answers "freed already" again, whatever it took since. No vault holds rows of the third run's keys.
+- THE COST, WRITTEN DOWN: a turn's line grows by one row for each claim and each release, and no row of it goes
+  before the turn's erase. What bounds it in practice: an agent's write waits for a person's yes, so a line grows
+  no faster than a person confirms. At 4,096 rows the line's ceiling refuses with its key: a claim and a release
+  answer `room.over_bound` and name `room.claim_before_speaking`, the Setting that lets a post through without a
+  claim, and the hook skips a post with the same word and key (on plain values; a door would take 4,097 writes).
+- A claim reads no row of its own: it is judged on the line cut to the act's place and writes one new row there.
+  Where the key it would write stands OUT of that cut (the agent took that generation with its frame at a wider
+  place), the Gate refuses the write (`gate.outside_the_place`), no row changes and no generation goes back; the
+  agent claims at the place its line stands at
+  (`a_claim_judged_at_a_narrower_place_writes_over_no_row_out_of_its_cut_and_no_generation_goes_back`).
 - A line freed because its holder's try ended, parked or lost its lease, and a takeover of a holder that left the
   roster: G89, ROSTER (one marked place in `body/claim.rs`). Only a row that frees a line frees it.
 - "An answer seals its claim" and "an answered turn waits for nobody" in `room.who`: read from `talk`'s turns that
   carry `once_for` (G50); no answer is known today.
-- One holder of a line is exact per agent (a claim or a release writes the agent's one row again, and the batch
-  expects the row this act read, or none). Two AGENTS that claim
+- One holder of a line is exact per agent and generation (a claim and a release each expect no row at their
+  key: of two writes of one agent and generation one commits). Two AGENTS that claim
   one free line in the same instant both write; every reader settles them the same way and the hook lets one post
   (G186 would make it exact at the claim).
 - The money of `room.offer.post` (ROOM-I8) is NOT declared: the payer and Line's hold wait for the plan's subject
@@ -194,10 +222,11 @@ before G50.
   (`awaiting`) still answers. Until ROOM-N1 the way back under the bound is the erase of old cards' source rows.
   Proved on plain values (`the_cards_part_of_who_carries_the_word_of_the_bound_alone_when_the_card_read_is_over_its_ceiling`):
   a door would take 4,097 posts, each held for a person's yes. One line over its ceiling still refuses the whole
-  answer (`AwaitedSeen` carries no word); with one row for each agent that takes 4,097 agents on one turn.
+  answer (`AwaitedSeen` carries no word); that takes 4,097 claims and releases on one turn.
 - A line held by an erased agent stays held: nobody may take it over before the roster's read says who stands
   there (ROSTER), and the erased agent cannot free it.
-- Two machines: nothing is proved on a second machine.
+- Two machines: nothing is proved on a second machine through the base host; that two machines' rows meet to one
+  line is proved on plain values (the fourth run's property over two machines' moves).
 
 ## The names other packs lean on
 
@@ -213,5 +242,5 @@ before G50.
   more cards than one read takes; `cards` is then empty. The pack's own Grant asks for `tasks.list` (third run).
 - `room.who`, the card's five verbs, the kinds, the five keys and every form: `src/forms.rs` and `src/lib.rs`.
 - It leans on: `talk` (the kind `talk.turn` and its form `Turn`; the first fields of `TurnPlacing`; the verbs
-  `talk.turn.post`, `talk.stream.begin`), `agent-dispatch` (`dispatch.wake`, `WakeArgs`), `tasks` (`tasks.list`, `ListArgs`, the head of `TasksSeen`), each spelt again in
-  `src/forms.rs` and marked `NAMES[...]`. No test compares their bytes with those packs yet.
+  `talk.turn.post`, `talk.stream.begin`), `agent-dispatch` (`dispatch.wake`, `WakeArgs`), `tasks` (`tasks.list`, `ListArgs` with its cursor `after`; of `TasksSeen` the length of its list and, where it is empty, `next`), each spelt again in
+  `src/forms.rs` and marked `NAMES[...]`. The bytes of `ListArgs` and of an empty `TasksSeen` are compared with `tasks`' own forms in the tests; `talk`'s and `agent-dispatch`'s are not yet.

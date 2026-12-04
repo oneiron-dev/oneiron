@@ -89,6 +89,12 @@ fn holds_open_task(core: &dyn CoreCalls, origin: Id, agent: Id) -> bool {
     })
 }
 
+/// A line over its ceiling refuses a claim and a release with the word of the bound AND the Setting that lets an
+/// agent's post through without a claim: the refusal names its key.
+pub(crate) fn naming_the_key(refusal: Refusal) -> Refusal {
+    Refusal::new(refusal.word, format!("{}; the key {} lets a post through without a claim", refusal.why, keys::CLAIM_BEFORE_SPEAKING))
+}
+
 fn not_addressed() -> Refusal {
     Refusal::new(words::NOT_ADDRESSED, "the turn does not name this agent, and it holds no open task of the turn's thread: an agent claims no turn that names others, and none that names nobody")
 }
@@ -115,13 +121,13 @@ pub(crate) fn claim(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dy
     if body.posture(cx, core, agent).mode == PostureMode::Silent {
         return Err(Refusal::new(words::POSTURE_HOLDS, format!("the agent's posture there is silent: the key {} lets it speak", keys::POSTURE)));
     }
-    let rows = line_rows(view, Some(&cx.place), &turn)?;
+    let rows = line_rows(view, Some(&cx.place), &turn).map_err(naming_the_key)?;
     let claimed = |scope: OnceScope, generation: u64| Claimed { once_for: OnceFor { turn, scope }, generation };
     // NEED[ROSTER], NEED[G89]: a holder that lost its place on the roster or in the audience, or whose try ended,
     // has released the line (`speech_grounds::claim_holder_released`); until the roster's read and the close hook
     // of a try are there, only a row that frees the line frees it.
     let holder_released = false;
-    match claim_move(&line_of(&rows)?, &agent, holder_released) {
+    match claim_move(&line_of(&rows).map_err(naming_the_key)?, &agent, holder_released) {
         ClaimMove::Take { generation } => {
             let scope = slot_scope(addressed, &agent);
             let batch = put_claim(body, cx, view, core, &args.turn, &ClaimStored { turn, agent, generation, frees: false, at: cx.at, scope })?;
@@ -141,7 +147,7 @@ pub(crate) fn claim(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dy
 pub(crate) fn release(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ReleaseArgs) -> Result<Answer, Refusal> {
     let agent = acts_for(cx, args.agent)?;
     let turn = id_of_key(&args.turn).ok_or_else(|| unreadable("the key of the turn begins with no id"))?;
-    let stored_rows = line_rows(view, Some(&cx.place), &turn)?;
+    let stored_rows = line_rows(view, Some(&cx.place), &turn).map_err(naming_the_key)?;
     let rows: Vec<LineRow<Id>> = stored_rows.iter().map(as_line_row).collect();
     let released = Answer { output: encode(&Released { turn, generation: args.generation }), ends_in: Some(receipts::RELEASED), ..Answer::default() };
     match release_move(&rows, &agent, args.generation) {
