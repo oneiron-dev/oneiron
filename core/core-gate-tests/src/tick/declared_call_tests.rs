@@ -5,7 +5,9 @@
 //! Two packs. `bell` has a body and one verb, `bell.ring`, that writes one line of `bell.rung` for each call: the
 //! fields it was handed and who the act was judged for. `clock` has NO body: it declares the job `clock.chime`, which
 //! calls `bell.ring` with the arming's subject, the pack's own Setting `clock.model` and the pin of its own file
-//! `recipes/chime.md`, switched by `clock.chime.on`, armed by a holder of `memory.write` where it fires.
+//! `recipes/chime.md`, switched by `clock.chime.on`, armed by a holder of `memory.write` where it fires. Its subject is
+//! a Memory entity the Owner put at home, which bob is shown. `bell.toll` does the same as `bell.ring`, is one-way and
+//! reaches a guarded effect, so its firing is held for a yes.
 
 use crate::g1::{at, call, call_framed, call_signed_at, done, refused, second_person};
 use crate::open::{OpenArgs, Start, StoreAt, vault_place};
@@ -26,6 +28,8 @@ use std::sync::Arc;
 const BELL: Name = Name::new("bell");
 const RUNG: Name = Name::new("bell.rung");
 const RING: Name = Name::new("bell.ring");
+const TOLL: Name = Name::new("bell.toll");
+const LOUD: Name = Name::new("bell.loud");
 const FORM: Name = Name::new("bell.form");
 const CLOCK: Name = Name::new("clock");
 const CHIME: Name = Name::new("clock.chime");
@@ -38,8 +42,26 @@ fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.gate.declared"), &[b"home world"]))
 }
 
+/// The id of the entity the Owner puts at a place under `origin` ([`put_entity`]).
+fn entity(origin: &[u8]) -> Id {
+    core_memory::entity_id(&core_memory::contact::KIND_CONTACT, origin).0
+}
+
 fn subject() -> Id {
-    Id::of(Purpose::new("test.gate.declared"), &[b"the market"])
+    entity(b"the market")
+}
+
+/// The Owner puts the entity of `origin` at `place`, through `memory.put_entity`.
+fn put_entity(gate: &mut Gate, origin: &[u8], place: Place, ms: u64) {
+    let input = crate::core_body::part_a::memory::PutEntityInput {
+        kind: core_memory::contact::KIND_CONTACT,
+        origin: origin.to_vec(),
+        label: "a market".into(),
+        fields: Default::default(),
+        level: core_rows::scope::level::PRIVATE,
+        written_from: Vec::new(),
+    };
+    done(call(gate, &format!("the entity {}", String::from_utf8_lossy(origin)), "memory.put_entity", &input, place, at(ms)));
 }
 
 fn bell() -> Declaration {
@@ -47,8 +69,11 @@ fn bell() -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(RUNG, RUNG, Shape::Table)];
     let keep = Name::new("bell.keep");
-    d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
-    d.verbs = vec![VerbDecl::write(RING, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: RING }, &[keep])];
+    d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }, EffectDecl { name: LOUD, guarded: true }];
+    d.verbs = vec![
+        VerbDecl::write(RING, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: RING }, &[keep]),
+        VerbDecl::write(TOLL, FORM, FORM, core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[LOUD]),
+    ];
     d
 }
 
@@ -57,22 +82,27 @@ fn clock_with(job: JobDecl) -> Declaration {
     let mut d = Declaration::new(CLOCK, Version::new(1, 0, 0));
     d.body = BodyForm::None;
     d.keys = vec![
-        KeyDecl::new(ON, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter),
+        KeyDecl::new(ON, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter).at(&[core_decls::setting::PlaceKind::Vault, core_decls::setting::PlaceKind::Project]),
         KeyDecl::new(MODEL, Value::Name(Name::new("clock.small")), Value::Name(Name::new("clock.small")), CompareRule::NotComparable),
     ];
     d.files = vec![FileDecl::of(RECIPE, RECIPE_BYTES)];
     // The power of the verb its job calls, asked for itself (a power is the verb's own name).
     d.grant_asked.powers.insert(RING);
+    d.grant_asked.powers.insert(TOLL);
     d.jobs = vec![job];
     d
 }
 
 fn chime() -> JobDecl {
+    chime_calling(RING)
+}
+
+fn chime_calling(verb: Name) -> JobDecl {
     JobDecl::new(CHIME, When::PerArming)
         .at_its_subject()
         .armed_under(powers::WORK)
         .may_be_taken_again()
-        .calls(RING, vec![ArgSource::Subject, ArgSource::Setting(MODEL), ArgSource::FilePin(RECIPE.into())])
+        .calls(verb, vec![ArgSource::Subject, ArgSource::Setting(MODEL), ArgSource::FilePin(RECIPE.into())])
         .switched_by(ON)
 }
 
@@ -129,6 +159,7 @@ fn installed(dir: &tempfile::TempDir, job: JobDecl) -> Vault {
     let (person, device, key) = second_person(&mut gate);
     let role = crate::core_body::part_b::grant::RoleArgs { holder: core_decls::grant::Holder::person(person), role: core_decls::grant::roles::MEMBER, reach: core_grant::Reach::At(home()) };
     done(call(&mut gate, "member for bob", "grant.give_role", &role, home(), at(1_400)));
+    put_entity(&mut gate, b"the market", home(), 1_450);
     for (n, decl) in [bell(), clock_with(job)].into_iter().enumerate() {
         let frame = ActInput { args: decl.encode(), ..ActInput::default() };
         done(call_framed(&mut gate, &format!("install {}", decl.name), &Name::new("pack.install"), frame, vault_place(), at(1_500 + n as u64)));
@@ -208,15 +239,20 @@ fn g22_an_armer_whose_role_no_longer_gives_the_arming_power_fires_nothing() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut v = installed(&dir, chime());
     done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
-    let Value::Map(mut roles) = core_grant::default_role_table() else { panic!("the role table is a map") };
-    let Some(Value::List(member)) = roles.get_mut(core_decls::grant::roles::MEMBER.as_str()) else { panic!("a member row") };
-    member.retain(|p| p != &Value::Name(powers::WORK));
-    let narrower = core_decls::setting::SlotValue { key: core_grant::KEY_ROLE_TABLE, place: core_setting::SettingPlace::Vault, value: Value::Map(roles) };
-    done(call(&mut v.gate, "member without memory.write", "setting.set", &narrower, vault_place(), at(2_100)));
+    member_without(&mut v.gate, powers::WORK, 2_100);
     for ms in [5_000, 5_100, 90_000] {
         v.gate.tick(at(ms), TickBudget::default());
     }
     assert!(rung(&v.gate).is_empty(), "the verb was never called: {:?}", rung(&v.gate));
+}
+
+/// The Owner takes `power` out of the member role; bob's member Grant stands.
+fn member_without(gate: &mut Gate, power: Name, ms: u64) {
+    let Value::Map(mut roles) = core_grant::default_role_table() else { panic!("the role table is a map") };
+    let Some(Value::List(member)) = roles.get_mut(core_decls::grant::roles::MEMBER.as_str()) else { panic!("a member row") };
+    member.retain(|p| p != &Value::Name(power.clone()));
+    let narrower = core_decls::setting::SlotValue { key: core_grant::KEY_ROLE_TABLE, place: core_setting::SettingPlace::Vault, value: Value::Map(roles) };
+    done(call(gate, &format!("member without {power}"), "setting.set", &narrower, vault_place(), at(ms)));
 }
 
 /// A firing cut off by a crash right after its act landed is taken again after the reopen: the act is the same act
@@ -294,4 +330,139 @@ fn g22_the_call_takes_the_settings_value_at_the_firing_and_the_due_row_holds_no_
     }
     quiet_tick(&mut v.gate, 5_000);
     assert_eq!(rung(&v.gate), ["about=true model=clock.large pin=true clock=true here=true"]);
+}
+
+/// Bob holds a power at home and nothing elsewhere; the Owner put a second entity in a world bob is not shown.
+fn elsewhere() -> Place {
+    Place::whole_world(Id::of(Purpose::new("test.gate.declared"), &[b"elsewhere"]))
+}
+
+fn arming_about(subject: Id, trigger: Trigger) -> crate::core_body::part_a::schedule::ArmJob {
+    crate::core_body::part_a::schedule::ArmJob { job: CHIME, subject: Some(subject), trigger: Some(trigger) }
+}
+
+/// The failures of the chime's due row: a firing refused by its armer's check counts one and keeps the row (C35).
+fn failures(gate: &Gate) -> Vec<u32> {
+    gate.store.snapshot().scan(&core_schedule::TABLE_DUE, b"").into_iter().filter_map(|(_, row)| core_schedule::DueRow::from_row(&row)).filter(|row| row.key().job == CHIME).map(|row| row.failures()).collect()
+}
+
+/// Need G22, the subject: a person arms a job only for an entity they are shown. An entity in a place bob is not shown
+/// and an id no entity has get the same word and the same text, and nothing is armed; the entity bob is shown arms.
+#[test]
+fn g22_a_subject_the_armer_is_not_shown_is_refused_as_one_that_does_not_stand() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut v = installed(&dir, chime());
+    put_entity(&mut v.gate, b"the far market", elsewhere(), 1_600);
+    let unseen = refused(bobs_call(&mut v, "bob arms the far market", "schedule.arm", &arming_about(entity(b"the far market"), Trigger::At(Moment(5_000))), home(), 2_000));
+    let absent = refused(bobs_call(&mut v, "bob arms nothing", "schedule.arm", &arming_about(entity(b"no market"), Trigger::At(Moment(5_000))), home(), 2_010));
+    assert_eq!(unseen.word, core_schedule::words::NOT_ARMABLE, "{unseen}");
+    assert_eq!((&unseen.word, unseen.to_string()), (&absent.word, absent.to_string()), "one answer for out of sight and absent");
+    assert_eq!(due_rows(&v.gate), 0);
+    done(bobs_call(&mut v, "bob arms his market", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_020));
+    quiet_tick(&mut v.gate, 5_000);
+    assert_eq!(rung(&v.gate), [ONE_LINE]);
+}
+
+/// Need G22: the subject is judged again at every firing, as the armer is shown it then. The Owner takes `memory.read`
+/// out of the member role after bob armed (he still holds `memory.write`, the arming power): the firing lapses,
+/// nothing is called, and the row is refused once and kept.
+#[test]
+fn g22_a_subject_narrowed_from_the_armer_between_arming_and_firing_calls_nothing() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut v = installed(&dir, chime());
+    done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
+    member_without(&mut v.gate, powers::READ, 2_100);
+    for ms in [5_000, 5_100] {
+        v.gate.tick(at(ms), TickBudget::default());
+    }
+    assert!(rung(&v.gate).is_empty(), "the verb was never called: {:?}", rung(&v.gate));
+    assert_eq!(failures(&v.gate), [1], "refused once, the row kept");
+}
+
+/// Need G22: an entity erased after the arming is no subject any more: the firing calls nothing.
+#[test]
+fn g22_a_subject_erased_between_arming_and_firing_calls_nothing() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut v = installed(&dir, chime());
+    done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
+    let key = core_memory::entity_key(core_rows::memory::EntityId(subject()));
+    let held = match call(&mut v.gate, "the Owner erases the market", "memory.erase", &key, home(), at(2_100)) {
+        crate::types::CallAnswer::Held { held, .. } => held,
+        other => panic!("an Owner's erase is held for his own confirm: {other:?}"),
+    };
+    crate::walk::bench::confirm_held(&mut v.gate, &held, at(2_200), |gate, a, t| call(gate, "his own confirm", "checkin.answer", a, vault_place(), t));
+    assert!(v.gate.store.snapshot().get(&key).is_none_or(|row| row.body.is_empty()), "the entity is erased");
+    for ms in [5_000, 5_100] {
+        v.gate.tick(at(ms), TickBudget::default());
+    }
+    assert!(rung(&v.gate).is_empty(), "the verb was never called: {:?}", rung(&v.gate));
+    assert_eq!(failures(&v.gate), [1]);
+}
+
+/// A firing held for a yes is judged again when the yes comes: with bob's arming power taken out of the member role
+/// while it waited, the yes sends nothing. The same vault without the change sends the call once on the yes.
+#[test]
+fn g22_a_held_firing_whose_armer_lost_the_power_while_it_waited_is_not_sent_on_the_yes() {
+    for lose in [false, true] {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut v = installed(&dir, chime_calling(TOLL));
+        done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
+        v.gate.tick(at(5_000), TickBudget::default());
+        assert!(rung(&v.gate).is_empty(), "held for a yes");
+        let asks: Vec<crate::core_body::part_b::checkin::OpenAskSeen> =
+            postcard::from_bytes(&done(call(&mut v.gate, "asks", "checkin.open_asks", &(), vault_place(), at(5_100))).0).expect("the open asks");
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        if lose {
+            member_without(&mut v.gate, powers::WORK, 5_150);
+        }
+        let yes = crate::core_body::part_b::checkin::AnswerArgs { ask: asks[0].ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: asks[0].effect };
+        done(call(&mut v.gate, "the yes", "checkin.answer", &yes, vault_place(), at(5_200)));
+        for ms in [5_201, 5_202, 5_203, 9_000] {
+            v.gate.tick(at(ms), TickBudget::default());
+        }
+        assert_eq!(rung(&v.gate).len(), usize::from(!lose), "lost the power: {lose}; {:?}", rung(&v.gate));
+    }
+}
+
+/// A paid job a person arms fires once per arming: a trigger of their own that repeats is refused, a moment is armed.
+#[test]
+fn g22_a_person_arms_a_paid_job_for_one_moment_only() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut v = installed(&dir, chime().paid());
+    let every = refused(bobs_call(&mut v, "bob arms every ms", "schedule.arm", &arming(Trigger::Every { period_ms: 1, first: None }), home(), 2_000));
+    assert_eq!(every.word, core_schedule::words::WRONG_TRIGGER, "{every}");
+    assert_eq!(due_rows(&v.gate), 0);
+    done(bobs_call(&mut v, "bob arms once", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_010));
+    assert_eq!(due_rows(&v.gate), 1);
+}
+
+/// The door judges a declared call under its target's own power, whatever power the job names: the tick's check is
+/// not the only guard, so a firing that reaches the door by any other way still needs the target's power.
+#[test]
+fn g22_the_door_judges_a_declared_call_under_its_targets_own_power() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let v = installed(&dir, chime().under_power(powers::WORK));
+    let read = v.gate.read_state(at(3_000));
+    let ring = read.verbs.get(&RING).expect("bell.ring is in force").entry.decl.clone();
+    let origin = crate::types::Origin::Job { pack: CLOCK, job: CHIME, work: Id::of(Purpose::new("test.gate.declared"), &[b"a work"]) };
+    let firing = judge::firing_power(&read, &origin, &ring, &home()).expect("a pack's firing");
+    assert_eq!(firing.power, RING, "the target's own power, not the job's {}", powers::WORK);
+}
+
+/// "Not leaked to a caller that is not shown it": what bob is shown of the due row, armed by him, at its due time and
+/// before it fires, holds neither the Setting's value the call takes nor the recipe's pin.
+#[test]
+fn g22_what_the_armer_is_shown_of_the_due_row_holds_no_source() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut v = installed(&dir, chime());
+    done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
+    let large = core_decls::setting::SlotValue { key: MODEL, place: core_setting::SettingPlace::Vault, value: Value::Name(Name::new("clock.large")) };
+    done(call(&mut v.gate, "the model", "setting.set", &large, vault_place(), at(2_100)));
+    let frame = ActInput { args: postcard::to_allocvec(&crate::core_body::part_a::schedule::Nothing).expect("encodes"), ..ActInput::default() };
+    let (shown, _) = done(call_signed_at(&mut v.gate, &v.bob.0, &v.bob.1, "bob reads what is due", &Name::new("schedule.read_due"), frame, home(), at(5_000)));
+    let listed: Vec<crate::core_body::part_a::schedule::DueShown> = postcard::from_bytes(&shown).expect("the due list");
+    assert_eq!(listed.iter().map(|d| (d.job.clone(), d.subject)).collect::<Vec<_>>(), [(CHIME, Some(subject()))], "bob is shown his row");
+    for secret in [b"clock.large".as_slice(), b"clock.small", &ContentHash::of(RECIPE_BYTES).0] {
+        assert!(!shown.windows(secret.len()).any(|w| w == secret), "what bob is shown holds no source");
+    }
 }
