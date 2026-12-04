@@ -220,15 +220,17 @@ impl SignedAct {
         ActId::of(&[&self.body.canonical(), &sig])
     }
 
-    /// True when the signature is the signer's over this body. Says nothing about standing.
+    /// True when the signature is the signer's over this body, by what the act itself carries: a first act that pins
+    /// keys as a dual signature under them, any other act by the classical key alone ([`Self::counts`] with no pins).
+    /// Says nothing about standing.
     pub fn verify(&self) -> bool {
-        core_secret::verify(&self.body.signer, PURPOSE_ACT_SIGNATURE, &self.body.canonical(), &self.signature)
+        self.counts(None)
     }
 
     /// Card T1: this act as `core_rows`' one plain value, for every notion's `FoldRule`. `None` unless the signature
     /// is the signer's over the body: only Vault's verification hands an act on.
     pub fn parts(&self) -> Option<ActParts> {
-        self.counts(None).then(|| self.parts_as_framed())
+        self.verify().then(|| self.parts_as_framed())
     }
 
     /// Whether the frame counts this act's signature. A first act that pins keys ([`Self::own_pins`]) counts only as
@@ -239,7 +241,7 @@ impl SignedAct {
         match (self.own_pins(), pinned) {
             (Some(own), _) => self.verify_verdict(&own).meets(core_secret::rule_of(SignatureUse::Root)),
             (None, Some(keys)) => self.verify_verdict(keys) != SignatureVerdict::Refused,
-            (None, None) => self.verify(),
+            (None, None) => core_secret::verify(&self.body.signer, PURPOSE_ACT_SIGNATURE, &self.body.canonical(), &self.signature),
         }
     }
 

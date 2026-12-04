@@ -160,7 +160,7 @@ pub struct PairingPin {
 /// given at pairing.
 pub fn check_first_act(first: &SignedAct, pin: &PairingPin) -> Result<(), Refusal> {
     let b = &first.body;
-    if !first.counts(None) {
+    if !first.verify() {
         return Err(Refusal::new(words::BAD_SIGNATURE, "the first act's signature does not verify"));
     }
     if b.vault.is_some() || b.kind != KIND_FIRST_ACT || b.seq != 1 || !b.parents.is_empty() {
