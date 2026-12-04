@@ -184,10 +184,10 @@ fn corr_made_with_the_version_shown_names_its_model_and_every_other_reads_none()
 
 /// The door of need PERSONA-N5-RECEIPT-READ, read by its pack: the pack is judged whoever's hand starts the act.
 /// With no yes of the person's, neither the person's own hand nor an Owner's reads them; an Owner's hand never
-/// reads another person (Bob) nor one who is not in the vault, and the same word answers all of them. Under the
-/// person's yes the pack reads the acts a model answered in her own call (not a pack's own work), oldest first,
-/// page by page, in her own act and in the pack's own work; inside another person's act (Bob's, with a Grant
-/// to call the verb) it is refused. A body that calls the pack's verb is judged as well, and answers when both
+/// reads another person (Bob) nor one who is not in the vault (nor does the pack's own work), and the same word
+/// answers all of them. Under the person's yes the pack reads the acts a model answered in her own call (not a
+/// pack's own work), oldest first, page by page, in her own act and in the pack's own work; inside another person's
+/// act (Bob's, with a Grant to call the verb) it is refused. A body that calls the pack's verb is judged as well, and answers when both
 /// packs hold the yes. A take-back of the yes ends the read on every path.
 #[test]
 fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
@@ -218,11 +218,13 @@ fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
     assert_eq!(read(&mut gate, "ann reads past the last", ann, last, 2_720), Ok(Vec::new()), "nothing after the last act");
     assert_eq!(read(&mut gate, "the owner reads bob again", bob.0, None, 2_730), not_shown, "her yes is not bob's");
 
-    let in_own_work = |gate: &mut Gate, key: &str, ms: u64| {
-        turn(gate, key, &format!("{READ_IN_OWN_WORK}{}", ann.to_hex()), ms);
+    let in_own_work = |gate: &mut Gate, key: &str, person: Id, ms: u64| {
+        turn(gate, key, &format!("{READ_IN_OWN_WORK}{}", person.to_hex()), ms);
         ["answered_in_own_work", "refused_in_own_work"].map(|note| gate.store.snapshot().get(&note_key(note)).is_some())
     };
-    assert_eq!(in_own_work(&mut gate, "own work reads", 2_740), [true, false], "the pack with her yes, in its own work");
+    assert_eq!(in_own_work(&mut gate, "own work reads a stranger", stranger, 2_735), [false, true], "a person who is not in the vault, in the pack's own work too");
+    done(call(&mut gate, "drop the refusal's note", DROP_NOTE.as_str(), &"refused_in_own_work".to_string(), home(), at(2_737)));
+    assert_eq!(in_own_work(&mut gate, "own work reads", ann, 2_740), [true, false], "the pack with her yes, in its own work");
 
     let to_call = core_decls::grant::Give::new(core_decls::grant::Holder::person(bob), None, [MODELS_OF].into(), core_decls::grant::Reach::At(home()), core_decls::grant::GrantKind::Ordinary);
     done(call(&mut gate, "bob may call the verb", "grant.give", &to_call, vault_place(), at(2_750)));
@@ -241,7 +243,7 @@ fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
     done(call(&mut gate, "ann takes it back", "grant.take_back", &core_grant::fold::TakeBack { grant }, vault_place(), at(3_200)));
     assert_eq!(read(&mut gate, "ann reads after the take-back", ann, None, 3_300), not_shown, "a yes taken back ends the read");
     assert_eq!(asked_by_a_body(&mut gate, "forger asks after the take-back", 3_310), not_shown, "the pack that was taken back, called by one that still holds a yes");
-    assert_eq!(in_own_work(&mut gate, "own work reads again", 3_400), [true, true], "and in its own work");
+    assert_eq!(in_own_work(&mut gate, "own work reads again", ann, 3_400), [true, true], "and in its own work");
 }
 
 /// The door of need MR-SAID-DROP: a body asks Secret's scan before it puts a value; a name shaped like a key is
