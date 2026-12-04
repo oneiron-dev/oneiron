@@ -144,9 +144,26 @@ fn key_for(gate: &Gate, read: &ReadState, actor: &ProvedActor, signer: MustSign)
 /// The use a draft's signature is made for (the switch's design, part 12): an act that writes the crypto policy is a
 /// policy act, signed in format 2 under its rule; every other act is a frequent act, signed as before.
 fn signature_use(draft: &ActDraft) -> core_secret::SignatureUse {
-    let writes_the_policy = draft.kind == core_setting::ACT_SET
-        && core_setting::SettingActPayload::decode(&draft.payload).is_some_and(|payload| payload.writes.iter().any(|write| write.key == core_secret::policy::KEY_CRYPTO_POLICY));
+    signature_use_of(&draft.kind, &draft.payload)
+}
+
+/// [`signature_use`] of an act's kind and payload: also what a caller's own device is told to sign a frame for
+/// (`Gate::acts_to_sign`), so the device writes the record the use's rule asks.
+pub fn signature_use_of(kind: &Name, payload: &[u8]) -> core_secret::SignatureUse {
+    let writes_the_policy = *kind == core_setting::ACT_SET
+        && core_setting::SettingActPayload::decode(payload).is_some_and(|payload| payload.writes.iter().any(|write| write.key == core_secret::policy::KEY_CRYPTO_POLICY));
     if writes_the_policy { core_secret::SignatureUse::PolicyAct } else { core_secret::SignatureUse::FrequentAct }
+}
+
+/// Whether an act a caller's own device handed in counts as signed FOR THE USE it was asked for, by the device
+/// key's TRUSTED pins as this machine's fold holds them (never by a key the act carries): with pins, an act of a
+/// use that writes a dual record must be that record under the pinned keys, and any other act counts as the
+/// frame counts it; a key with no pins signs format 1 alone, and the fold's line decides what that is worth.
+pub(crate) fn device_signed_for(act: &SignedAct, use_of: core_secret::SignatureUse, pins: Option<&core_secret::SignerKeys>) -> bool {
+    match pins {
+        Some(pinned) if core_secret::rule_of(use_of).written.is_some() => act.verify_verdict(pinned).meets(core_secret::rule_of(use_of)),
+        pinned => act.counts(pinned),
+    }
 }
 
 /// Signs the drafts in order, each with the key [`DraftToSign::of`] names for it. The first names
@@ -187,8 +204,10 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
         if let Some(device) = own_device_key(gate, read, actor).filter(|_| fixed.is_none() && to_sign.signer == MustSign::ActingKey) {
             let seq = next_seq.entry(device).or_insert_with(|| read.folded.vault.seq_of(&device).map_or(0, |(n, _)| n));
             *seq += 1;
+            // Judged by the device key's pins for the use this act is signed for (a policy act: its dual record).
+            let (use_of, pins) = (signature_use(&to_sign.draft), read.folded.vault.pins_of(&device));
             let framed = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: device, seq: *seq, parents, at: times.authority, actor: None };
-            let act = gate.own_key.signed_as_framed(framed)?;
+            let act = gate.own_key.signed_as_framed(framed, &|act| device_signed_for(act, use_of, pins.as_ref()))?;
             parents = vec![act.id()];
             out.push(act);
             continue;
@@ -283,13 +302,13 @@ impl OwnKeyActs {
     }
     /// The act the device signed over exactly `framed` (its own moment of signing apart), or the refusal that asks
     /// for it, with the frame kept.
-    fn signed_as_framed(&self, framed: ActBody) -> Result<SignedAct, Refusal> {
+    fn signed_as_framed(&self, framed: ActBody, signed_for_its_use: &dyn Fn(&SignedAct) -> bool) -> Result<SignedAct, Refusal> {
         let mut state = self.state();
         let Some(call) = state.running else {
             return Err(no_key("the key that must sign this act is on the caller's own device, and only a host's call asks a device to sign"));
         };
         let asked_here = |body: &ActBody| state.asked.as_ref().is_some_and(|(asked, frames)| *asked == call && frames.contains(body));
-        let fits = |act: &&SignedAct| act.body.at <= framed.at && act.body == ActBody { at: act.body.at, ..framed.clone() } && asked_here(&act.body) && act.verify();
+        let fits = |act: &&SignedAct| act.body.at <= framed.at && act.body == ActBody { at: act.body.at, ..framed.clone() } && asked_here(&act.body) && signed_for_its_use(act);
         if let Some(act) = state.handed.as_ref().filter(|(handed, _)| *handed == call).and_then(|(_, acts)| acts.iter().find(fits)) {
             return Ok(act.clone());
         }
@@ -301,3 +320,7 @@ impl OwnKeyActs {
         Err(Refusal::new(crate::words::SIGN_THIS_FIRST, "this act is signed by the key on the caller's own device: sign the bytes this Gate keeps for the call, hand them in, and tell the same call again"))
     }
 }
+
+#[cfg(test)]
+#[path = "sign_device_tests.rs"]
+mod sign_device_tests;
