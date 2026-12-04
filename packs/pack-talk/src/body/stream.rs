@@ -91,20 +91,22 @@ pub(crate) fn begin(call: &Call<'_>, args: StreamBeginArgs) -> Result<Answer, Re
 
 /// `talk.stream.append`: the part is saved under the next order, and the deadline moves. An empty text saves no
 /// part and only moves the deadline (the old keep-alive). The batch expects the stream's row as it was read, so two
-/// appends that read the same count cannot both take one order.
+/// appends that read the same count cannot both take one order. A part that brings the saved text past
+/// `talk.message.split_at` is not saved beside the others: the append flushes (`flush`).
 pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, Refusal> {
     let cx = call.cx;
     let key = stream_key(cx.actor.id, args.stream);
     let (stored, mut row) = open_stream(call, &key).ok_or_else(no_such_stream)?;
     let mut batch = Batch::new().expect(key.clone(), Expected::Version(stored.version()));
     if !args.text.is_empty() {
-        let most = call.body.most(cx, &keys::STREAM_PARTS_MAX)?;
-        if usize::try_from(row.parts).unwrap_or(usize::MAX) >= most {
-            return Err(kept::refused(turn_plan::PlanRefused::TooMany { key: keys::STREAM_PARTS_MAX, most, what: "the parts one stream saves are" }));
-        }
+        // The flush comes first: it leaves the stream one saved part, so a part that flushes is never one too many.
         let split_at = usize::try_from(call.body.int(cx, &keys::MESSAGE_SPLIT_AT)?).unwrap_or(usize::MAX);
         if row.bytes.saturating_add(args.text.len() as u64) > split_at as u64 {
             return flush(call, key, stored, row, &args.text, split_at);
+        }
+        let most = call.body.most(cx, &keys::STREAM_PARTS_MAX)?;
+        if usize::try_from(row.parts).unwrap_or(usize::MAX) >= most {
+            return Err(kept::refused(turn_plan::PlanRefused::TooMany { key: keys::STREAM_PARTS_MAX, most, what: "the parts one stream saves are" }));
         }
         batch = batch.put(Draft::in_form(part_key(&key, row.parts), kinds::STREAM_PART, stored.place, &PartRow { text: args.text.clone() }).map_err(|_| unreadable("the part's row"))?);
         row.parts = row.parts.saturating_add(1);
