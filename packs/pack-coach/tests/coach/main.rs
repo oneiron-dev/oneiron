@@ -3,19 +3,29 @@
 //! verb. One test per sentence of the gate, or per key part of one, that can pass on the core as it is (the brief's
 //! section 6), named as the sentence; the sentences that wait are NOT PASSED in `NOTES.md` with their needs, and have
 //! no test here. No agent is made by hand and no Grant is given to an agent: there is no Coach in the vault yet (G30).
+//! A note is written by the OWNER through the core's Memory verbs, as the Coach's definition says the Coach writes it
+//! (the halves of 6.7 and 6.8 that pass on the core as it is; the Coach as the writer waits: CORE-WRITES-PACK-ROWS).
 
+use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY, PutEntityInput, READ_DOCUMENT, READ_ROW, STATE_CLAIM, SeenRow, StateClaimInput};
 use core_gate::core_body::part_a::setting::{READ, SET, ValueInForce};
 use core_gate::types::{CallAnswer, Receipt};
 use core_grant::Reach;
+use core_memory::shapes::TABLE_DOCUMENT;
+use core_pack_api::ActInput;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, HolderKind};
-use core_pack_api::decls::schedule::Trigger;
+use core_pack_api::decls::grant::{Holder, HolderKind, powers};
+use core_pack_api::decls::people::PersonId;
+use core_pack_api::decls::schedule::{Late, LapseAfter, Trigger};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::memory::{EntityId, Source, Stake, TABLE_ENTITY};
+use core_pack_api::rows::scope::{Place, Window, level};
+use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ContentHash, Declaration};
 use pack_coach::declaration::{FILES, jobs_waiting_for_g22};
-use pack_coach::{JOBS, PACK, declaration, keys, kinds, when_empty};
-use proofs_host::{Build, LetIn, Machine, Vault, refused};
+use pack_coach::{JOBS, PACK, declaration, fields, jobs, keys, kinds, verbs, when_empty};
+use proofs_host::{Build, LetIn, Machine, Vault, decode, done, refused};
+use serde::Serialize;
 
 const DAY_MS: u64 = 86_400_000;
 
@@ -88,7 +98,6 @@ fn the_pack_is_installed_with_no_body_its_kind_keys_and_files_are_in_the_catalog
         assert_eq!(read.value, key.default, "{} is in force at its default", key.name);
         assert_eq!(read.mark.map(|m| m.is_normal()), Some(key.name != keys::LINE_WHEN_EMPTY), "{} carries its declared mark", key.name);
     }
-    assert_eq!(in_force(&mut vault, &keys::DISTILL_ON).value, Value::Bool(false), "distill ships switched off");
 
     for job in &JOBS {
         assert_eq!(refused(vault.owner_answer(job.name.clone(), &(), log_place())).word, core_gate::words::NO_SUCH_VERB, "{} is no verb", job.name);
@@ -96,29 +105,47 @@ fn the_pack_is_installed_with_no_body_its_kind_keys_and_files_are_in_the_catalog
     let ticks = vault.tick_reports(4);
     assert!(ticks.iter().all(|t| t.refused.is_empty()), "a tick refuses nothing of a pack with no body");
     assert_nothing_of_the_pack(&ticks.into_iter().flat_map(|t| t.receipts).collect::<Vec<_>>());
-    let stored = vault.stored_rows();
-    for (key, row) in &stored {
+    for (key, row) in vault.stored_rows() {
         assert_ne!(row.kind, kinds::NOTE, "no note is written");
         assert!(!key.table.as_str().starts_with("coach."), "no table of the pack's: {}", key.table);
     }
+    vault.reopen();
     // A name as a stored row holds it (postcard: its length, then its bytes). A key's name is held (by its default and
     // the catalogue: the look is not blind); no job's name is held by any row: nothing of the Coach is armed or due.
-    let holds = |name: &Name| {
-        let encoded = postcard::to_allocvec(name).expect("a name encodes");
-        stored.iter().any(|(key, row)| [&key.key[..], &row.body[..]].iter().any(|bytes| bytes.windows(encoded.len()).any(|w| w == encoded.as_slice())))
+    let mut held_by = |name: &Name| {
+        let tables = vault.tables_holding(&postcard::to_allocvec(name).expect("a name encodes"));
+        vault.reopen();
+        tables
     };
-    assert!(holds(&keys::ISSUES_EVERY), "a key's name is found where it is stored");
+    assert!(!held_by(&keys::ISSUES_EVERY).is_empty(), "a key's name is found where it is stored");
     for job in &JOBS {
-        assert!(!holds(&job.name), "no row holds the job {}", job.name);
+        assert_eq!(held_by(&job.name), Vec::<String>::new(), "no row holds the job {}", job.name);
+        assert_eq!(held_by(&job.on), Vec::<String>::new(), "no row holds the switch {}: it is declared with G22", job.on);
     }
 }
 
-/// THE DOOR THAT TURNS WHEN G22 LANDS: a build that declares the Coach's eight jobs for its pack with no body does not
-/// open today (`pack.nothing_runs_it`). The day a declarative job can name a verb, this test is the one to change.
+/// THE DOOR THAT TURNS WHEN G22 LANDS (not a sentence passed: a refusal of today's build): a build that declares the
+/// Coach's eight jobs, each paid and under `dispatch.wake`, with their eight switches (on but for the three whose
+/// recipe waits for another pack's verbs), for its pack with no body does not open today (`pack.nothing_runs_it`).
+/// The day a declarative job can name a verb, this test is the one to change, and with it two shapes it pins:
+/// `coach.tune` lapses after ONE FIXED DAY (86,400,000 ms), not after one cadence of `coach.tune.every`, until
+/// COACH-LAPSE-CADENCE lands; and a switch arms nothing until COACH-JOB-SWITCH lands.
 #[test]
 fn todays_build_refuses_the_coachs_jobs_for_a_pack_with_no_body() {
+    let waiting = jobs_waiting_for_g22(declaration());
+    assert_eq!(waiting.jobs.len(), 8);
+    assert!(waiting.jobs.iter().all(|j| j.power == Some(verbs::DISPATCH_WAKE) && j.paid), "every job is paid and wakes under dispatch.wake");
+    for job in &waiting.jobs {
+        let lapse = if job.name == jobs::TUNE { Late::Lapse(LapseAfter::Fixed { ms: DAY_MS }) } else { Late::Run };
+        assert_eq!(job.late, lapse, "{}: tune lapses after one fixed day (COACH-LAPSE-CADENCE), the others run late once", job.name);
+    }
+    for job in &JOBS {
+        let switch = waiting.keys.iter().find(|k| k.name == job.on).expect("each job's switch is declared with it");
+        let off = [jobs::DISTILL, jobs::JUDGMENTS, jobs::TUNE].contains(&job.name);
+        assert_eq!(switch.default, Value::Bool(!off), "{} ships {}", job.on, if off { "off" } else { "on" });
+    }
     let machine = Machine::new();
-    let opening = proofs_host::Opening { compiled: vec![jobs_waiting_for_g22(declaration())], ..machine.opening() };
+    let opening = proofs_host::Opening { compiled: vec![waiting], ..machine.opening() };
     let refusal = match proofs_host::Host::open(opening) {
         Ok(_) => panic!("a build with the jobs of a bodyless pack opens: G22 landed, turn this test"),
         Err(refusal) => refusal,
@@ -178,16 +205,15 @@ fn coach_line_when_empty_at_wait_holds_across_a_reopen() {
 #[test]
 fn the_cadence_keys_hold_across_a_close_and_a_reopen_and_a_tick_owes_nothing_of_this_pack() {
     let mut vault = vault();
-    for (key, value) in [(keys::ISSUES_EVERY, every(DAY_MS / 2)), (keys::TUNE_EVERY, every(7 * DAY_MS)), (keys::SEATS_ON, Value::Bool(false))] {
+    for (key, value) in [(keys::ISSUES_EVERY, every(DAY_MS / 2)), (keys::TUNE_EVERY, every(7 * DAY_MS)), (keys::TUNE_BATCH, Value::Int(64))] {
         let set = vault.set_signed(None, key, value);
         vault.done_or_confirmed(set, &SET);
     }
     vault.reopen();
     assert_eq!(in_force(&mut vault, &keys::ISSUES_EVERY).value, every(DAY_MS / 2));
     assert_eq!(in_force(&mut vault, &keys::TUNE_EVERY).value, every(7 * DAY_MS));
-    assert_eq!(in_force(&mut vault, &keys::SEATS_ON).value, Value::Bool(false), "one job off");
+    assert_eq!(in_force(&mut vault, &keys::TUNE_BATCH).value, Value::Int(64), "a number a recipe reads");
     assert_eq!(in_force(&mut vault, &keys::AUDITS_EVERY).value, every(DAY_MS), "a cadence nobody set keeps its default");
-    assert_eq!(in_force(&mut vault, &keys::AUDITS_ON).value, Value::Bool(true), "and the others stay on");
     let ticks = vault.tick_reports(4);
     assert!(ticks.iter().all(|t| t.refused.is_empty()));
     assert_nothing_of_the_pack(&ticks.into_iter().flat_map(|t| t.receipts).collect::<Vec<_>>());
@@ -202,4 +228,150 @@ fn a_member_without_the_grant_for_settings_changes_no_key_of_the_coach() {
     let tried = vault.set_signed(Some(member.key), keys::IMPROVE_MIN_OUTCOMES, Value::Int(1));
     assert_eq!(refused(tried).word, core_grant::words::MISSING_POWER, "a member with no power for Settings is refused");
     assert_eq!(in_force(&mut vault, &keys::IMPROVE_MIN_OUTCOMES).value, Value::Int(5));
+}
+
+// ---------------------------------------------------------------------------------------------
+// A note written as the Coach owes it, by the Owner through the core's Memory verbs (6.7 and 6.8, their halves)
+// ---------------------------------------------------------------------------------------------
+
+/// A place of the vault's for content rows.
+fn home() -> Place {
+    Place::whole_world(Id::of(Purpose::new("coach.tests"), &[b"home"]))
+}
+
+/// Another place of the vault's, which a member given a reach at `home` does not reach.
+fn elsewhere() -> Place {
+    Place::whole_world(Id::of(Purpose::new("coach.tests"), &[b"elsewhere"]))
+}
+
+/// One of Memory's own verbs, called by the Owner at `place` (the verb reads its place from the input).
+fn owner_memory<T: Serialize, O: serde::de::DeserializeOwned>(vault: &mut Vault, place: Place, verb: Name, args: &T) -> O {
+    let input = ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() };
+    decode(&done(vault.owner_frame(verb.clone(), input, place), &verb).0)
+}
+
+/// The Owner states one claim about `about` at `place` with the core's own verb: a row a note is written from (as a
+/// wake's note cites the rows its lines speak of). Its id is made from `origin`.
+fn owner_states_claim(vault: &mut Vault, about: PersonId, origin: &[u8], place: Place) -> RowKey {
+    let claim = StateClaimInput {
+        kind: Name::new("memory.claim"),
+        subject: EntityId(about.0),
+        predicate: Name::new("coach.tests_noted"),
+        value: "a row a wake read".into(),
+        holds: Window::ALWAYS,
+        source: Source::UserStated,
+        stake: Stake::Ordinary,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: origin.to_vec(),
+    };
+    owner_memory(vault, place, STATE_CLAIM, &claim)
+}
+
+/// A `coach.note` as the definition says a wake writes it: its six fields with `memory.put_entity`, then its plain
+/// lines as its document with `memory.edit_document` (a DERIVED text), both citing `sources` in `written_from`. The
+/// run's id is `run` (hex); the one line holds `line`.
+fn owner_writes_note(vault: &mut Vault, origin: &[u8], (run, line): (&str, &str), sources: Vec<RowKey>) -> (RowKey, EntityId) {
+    let fields = [
+        (fields::JOB, "coach.issues"),
+        (fields::OCCURRENCE, "1700000000000"),
+        (fields::RECIPE, pack_coach::files::ISSUES),
+        (fields::RECIPE_HASH, "00"),
+        (fields::RUN, run),
+        (fields::END, fields::ends::WRAPPED),
+    ];
+    let put = PutEntityInput {
+        kind: kinds::NOTE,
+        origin: origin.to_vec(),
+        label: "a wake of the Coach".into(),
+        fields: fields.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        level: level::PRIVATE,
+        written_from: sources.clone(),
+    };
+    let note: RowKey = owner_memory(vault, home(), PUT_ENTITY, &put);
+    let entity = EntityId(Id::from_stored(&note.key).expect("an entity's key is its id"));
+    let edit = EditDocumentInput { entity, offset: 0, remove: 0, insert: format!("{line}: filed one finding, receipt cited"), source: Source::Inferred, written_from: sources };
+    let edited: RowKey = owner_memory(vault, home(), EDIT_DOCUMENT, &edit);
+    assert_eq!(edited, note, "the lines are the same note's document");
+    (note, entity)
+}
+
+/// What a member, signed by their own device, is shown of a row at `home` through Memory's own read, and of its
+/// document.
+fn member_sees(vault: &mut Vault, member: &LetIn, (note, entity): &(RowKey, EntityId)) -> (Option<SeenRow>, Option<String>) {
+    let row = decode(&done(vault.call_signed(&member.key, READ_ROW, note, home()), &READ_ROW).0);
+    let document = decode(&done(vault.call_signed(&member.key, READ_DOCUMENT, entity, home()), &READ_DOCUMENT).0);
+    (row, document)
+}
+
+fn owner_sees(vault: &mut Vault, (note, entity): &(RowKey, EntityId)) -> (Option<SeenRow>, Option<String>) {
+    (vault.owner(READ_ROW, note, home()), vault.owner(READ_DOCUMENT, entity, home()))
+}
+
+/// The tables whose stored rows hold `bytes` (the scan of every stored row; the vault is opened again after it).
+fn tables_holding(vault: &mut Vault, bytes: &str) -> Vec<String> {
+    let tables = vault.tables_holding(bytes.as_bytes());
+    vault.reopen();
+    tables
+}
+
+/// 6.7, THE HALF THAT PASSES ON THE CORE AS IT IS (the writer is the Owner; "the Coach is the writer" and "the Coach
+/// reads nothing in a member's private vault" wait: CORE-WRITES-PACK-ROWS, G30): a note names in `written_from` the
+/// rows it speaks of. Two notes at one place, one citing a row at that place, the other also a row at another place;
+/// both are stored (the scan finds their lines). One member, tried at that place twice: WITHOUT the power to read he
+/// is refused (`grant.missing_power`); WITH `memory.read` there he reads the note whose every source he is shown, and
+/// NO note, nor its lines, one of whose sources the read at that place does not show (the Owner neither: a read shows
+/// what its place shows).
+#[test]
+fn a_reader_who_is_not_shown_one_of_a_notes_sources_reads_no_note() {
+    let mut vault = vault();
+    let (about, reader) = (vault.let_in("a person", None), vault.let_in("a reader", None));
+    let shown = owner_states_claim(&mut vault, about.person, b"claim/shown", home());
+    let hidden = owner_states_claim(&mut vault, about.person, b"claim/hidden", elsewhere());
+    let open = owner_writes_note(&mut vault, b"note/every-source-shown", ("0a0b0c0d", "wren-line"), vec![shown.clone()]);
+    let narrowed = owner_writes_note(&mut vault, b"note/one-source-elsewhere", ("0e0f1011", "finch-line"), vec![shown, hidden]);
+    for line in ["wren-line", "finch-line"] {
+        let tables = tables_holding(&mut vault, line);
+        assert!(tables.iter().any(|t| t.starts_with(&format!("{TABLE_DOCUMENT} "))), "{line} is stored: the look is not blind: {tables:?}");
+    }
+
+    let refusal = refused(vault.call_signed(&reader.key, READ_ROW, &narrowed.0, home()));
+    assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "without the power, no read at all");
+
+    vault.give(Holder::person(reader.person), None, &[powers::READ], Reach::At(home()));
+    let (row, document) = member_sees(&mut vault, &reader, &open);
+    assert!(row.is_some() && document.is_some_and(|d| d.contains("wren-line")), "every source shown: he reads the note and its lines");
+    let (row, document) = member_sees(&mut vault, &reader, &narrowed);
+    assert!(row.is_none() && document.is_none(), "one source not shown: he reads no note and no line");
+    let (row, document) = owner_sees(&mut vault, &narrowed);
+    assert!(row.is_none() && document.is_none(), "nor the Owner, by a read at the place that does not show the source");
+    assert!(owner_sees(&mut vault, &open).0.is_some(), "the Owner reads the note whose source the place shows");
+}
+
+/// 6.8, THE HALF THAT PASSES ON THE CORE AS IT IS (the writer is the Owner; "the Coach is the writer" waits:
+/// CORE-WRITES-PACK-ROWS, G30): a note names the row its line speaks of; first, where its words sit (the run's id in
+/// the note's entity row, its line in its document's row); the Owner erases that row; then the note reads as nothing
+/// to the Owner and to a member who read it before, its lines too, and NO stored row holds a word of it.
+#[test]
+fn an_erase_of_a_row_a_note_cites_reaches_the_note_and_no_stored_row_holds_a_word_of_it() {
+    let mut vault = vault();
+    let (about, reader) = (vault.let_in("a person", None), vault.let_in("a reader", None));
+    vault.give(Holder::person(reader.person), None, &[powers::READ], Reach::At(home()));
+    let claim = owner_states_claim(&mut vault, about.person, b"claim/erased", home());
+    let (run, line) = ("5eab1e0f9b1d", "plover-line");
+    let note = owner_writes_note(&mut vault, b"note/erased-with-its-source", (run, line), vec![claim.clone()]);
+    assert!(owner_sees(&mut vault, &note).0.is_some() && member_sees(&mut vault, &reader, &note).0.is_some(), "both read it before the erase");
+    for (word, table) in [(run, TABLE_ENTITY), (line, TABLE_DOCUMENT)] {
+        let tables = tables_holding(&mut vault, word);
+        assert!(tables.iter().any(|t| t.starts_with(&format!("{table} "))), "{word} sits in {table} before the erase: {tables:?}");
+    }
+
+    vault.erase(&claim, home());
+    let (row, document) = owner_sees(&mut vault, &note);
+    assert!(row.is_none() && document.is_none(), "the Owner reads no note and no line");
+    let (row, document) = member_sees(&mut vault, &reader, &note);
+    assert!(row.is_none() && document.is_none(), "nor the member who read it");
+    for word in [run, line] {
+        assert_eq!(tables_holding(&mut vault, word), Vec::<String>::new(), "no stored row holds {word}");
+    }
 }
