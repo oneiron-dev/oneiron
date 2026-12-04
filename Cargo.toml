@@ -7,7 +7,7 @@
 # tools/   the order check, the boundary lint, the budget check, the timing scripts (tools/README.md)
 [workspace]
 resolver = "3"
-members = ["core/*", "leaves/*", "packs/*", "proofs/*", "hosts/*"]
+members = ["core/*", "leaves/*", "packs/*", "proofs/*", "hosts/*", "workspace-hack"]
 
 [workspace.package]
 version = "0.0.1"
@@ -77,6 +77,10 @@ rcgen = { version = "0.14", default-features = false, features = ["crypto", "rin
 # pack's tests run after the merge). Why these two: notes is the smallest pack; mail has a wire, a login, a send and a job.
 [workspace.metadata.tests]
 canary_packs = ["pack-notes", "pack-mail"]
+# The member every test build of tools/test_change.py selects beside the members it tests: it names, as dev-dependencies,
+# the outside crates that one member alone would build with other features than the whole workspace
+# (tools/workspace_hack.py writes it and checks it), so that no selection builds them, and the crates above them, again.
+unify_features_with = "workspace-hack"
 
 [profile.dev]
 debug = "line-tables-only"
