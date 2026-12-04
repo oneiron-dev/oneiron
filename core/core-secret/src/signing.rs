@@ -244,6 +244,19 @@ pub fn parts_named(signature: &Signature) -> &'static [SignaturePart] {
     }
 }
 
+/// Whether the CLASSICAL part of a format-2 signature verifies under `classical`, which needs no pin: what a log
+/// asks of a dual act whose signer's pins it does not hold yet, before it holds the act aside. It proves that part
+/// alone and is never a verdict: the act counts only by [`verify_verdict`] against the pins. False for format 1 and
+/// for a record this build does not read.
+pub fn classical_part_verifies(classical: &PublicKey, purpose: Purpose, message: &[u8], signature: &Signature) -> bool {
+    let Some(record) = (signature.format() == SIGNATURE_FORMAT_DUAL).then(|| leaf_crypto::SignatureRecord::parse(signature.record()).ok()).flatten() else { return false };
+    let Some(dual) = DualSuite::of_leaf(record.suite()) else { return false };
+    let Ok(key) = leaf_crypto::VerifyingKey::from_bytes(SuiteId::SIG_ED25519_V1, classical.as_bytes()) else { return false };
+    let signer = classical.id().to_stored();
+    let policy = leaf_crypto::VerifyPolicy { suite: dual.leaf_suite(), purpose: crate::RECORD_PURPOSE, signer: &signer, min_epoch: crate::RECORD_EPOCH };
+    record.verify_one(&signed_bytes_dual(purpose, message), &policy, &signer, &key).is_ok()
+}
+
 fn verify_dual(keys: &SignerKeys, purpose: Purpose, message: &[u8], record: &[u8]) -> Option<DualSuite> {
     let record = leaf_crypto::SignatureRecord::parse(record).ok()?;
     let dual = DualSuite::of_leaf(record.suite())?;

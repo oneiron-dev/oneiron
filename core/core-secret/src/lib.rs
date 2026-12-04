@@ -89,7 +89,7 @@ pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore};
 /// The id and the facts of an algorithm of the catalogue, through the one door to the leaf: a crate above Secret names
 /// `core_secret::AlgorithmId` (`AlgorithmId::X25519`, `AlgorithmId::ML_KEM_1024`, ...) and never the leaf.
 pub use rule::{AlgorithmFacts, AlgorithmId};
-pub use signing::{DualSuite, SIGNATURE_FORMAT_DUAL, SIGNATURE_RULES, SignaturePart, SignatureRule, SignatureUse, SignatureVerdict, SignerKeys, parts_named, rule_of, verify_verdict};
+pub use signing::{DualSuite, SIGNATURE_FORMAT_DUAL, SIGNATURE_RULES, SignaturePart, SignatureRule, SignatureUse, SignatureVerdict, SignerKeys, classical_part_verifies, parts_named, rule_of, verify_verdict};
 
 /// The stored form of an [`AlgorithmId`], for a field of a stored or signed form:
 /// `#[serde(with = "core_secret::algorithm_id_form")] algorithm: AlgorithmId`. The leaf's id has no
