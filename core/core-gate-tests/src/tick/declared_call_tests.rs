@@ -566,3 +566,68 @@ fn g22_a_paid_declared_job_taken_again_after_a_crash_holds_once_and_spends_once(
     let seen: crate::core_body::part_b::line::LineSeen = postcard::from_bytes(&done(call(&mut gate, "read the line", "line.read", &line, vault_place(), at(300_000))).0).expect("the line");
     assert_eq!((seen.held, seen.spent), (0, 5), "one spend of the price");
 }
+
+#[derive(serde::Serialize)]
+struct CardProposal {
+    card: core_project::moves::NewCard,
+    shown_to: core_people::PersonId,
+}
+
+#[derive(serde::Serialize)]
+struct StartInput {
+    card: core_project::CardId,
+    signed: Option<core_project::SignedRevision>,
+}
+
+#[derive(serde::Deserialize)]
+struct Started {
+    project: core_project::ProjectId,
+    #[allow(dead_code)]
+    home_room: Id,
+}
+
+/// A project in the root project at home, started by the Owner with a signed birth (a rooted vault), and its place.
+fn a_project_at_home(gate: &mut Gate) -> (Id, Place) {
+    let ann = gate.first_person().expect("the Owner");
+    let root = core_project::read::root_project(&gate.store.snapshot()).expect("the root project");
+    let card = core_project::moves::NewCard {
+        name: "market".into(),
+        goal: None,
+        lead: None,
+        board: vec![ann],
+        members: Vec::new(),
+        parents: vec![root],
+        world: home().world,
+        slice: core_project::Slice::default(),
+    };
+    let id: core_project::CardId = postcard::from_bytes(&done(call(gate, "propose the market", "project.propose", &CardProposal { card, shown_to: ann }, vault_place(), at(1_600))).0).expect("the card");
+    let card_row = core_project::moves::card(&gate.store.snapshot(), id).expect("the card");
+    let key = gate.signing_key.expect("the owner's key");
+    let birth = core_project::SignedRevision::sign(core_project::moves::birth_of(&card_row), ann, &gate.keystore, &key).expect("signed");
+    let started: Started = postcard::from_bytes(&done(call(gate, "start the market", "project.start", &StartInput { card: id, signed: Some(birth) }, vault_place(), at(1_610))).0).expect("started");
+    let place = core_project::read::read_in_force(&gate.store.snapshot(), started.project).expect("in force").place;
+    (started.project.0, place)
+}
+
+/// Need COACH-JOB-SWITCH where the job fires: a switch set off at the project the arming fires in stops its firing
+/// there, though the vault's value is on; the row ends. The same vault with no project value fires once.
+#[test]
+fn g22_a_switch_set_off_at_the_project_the_job_fires_in_stops_its_firing() {
+    for off in [false, true] {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut v = installed(&dir, chime());
+        let (project, place) = a_project_at_home(&mut v.gate);
+        put_entity(&mut v.gate, b"the project's market", place, 1_620);
+        done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming_about(entity(b"the project's market"), Trigger::At(Moment(5_000))), place, 2_000));
+        if off {
+            let there = core_decls::setting::SlotValue { key: ON, place: core_setting::SettingPlace::Project(project), value: Value::Bool(false) };
+            done(call(&mut v.gate, "switch off in the project", "setting.set", &there, place, at(2_100)));
+        }
+        quiet_tick(&mut v.gate, 5_000);
+        quiet_tick(&mut v.gate, 5_001);
+        assert_eq!(rung(&v.gate).len(), usize::from(!off), "off in the project: {off}");
+        if off {
+            assert_eq!(due_rows(&v.gate), 0, "the row ends");
+        }
+    }
+}
