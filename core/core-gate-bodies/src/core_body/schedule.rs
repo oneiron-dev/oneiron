@@ -143,8 +143,12 @@ fn run_now(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_
 /// The job, when the caller holds the power that arms it where it fires (the act's place for a job at its subject,
 /// the vault's level for one about nothing), with the Grant that gives it. A job only the core arms, a job no pack
 /// declares and a caller without the power get one word and one answer: whether the job exists is not told.
+fn not_armable(job: &Name) -> Refusal {
+    Refusal::new(core_schedule::words::NOT_ARMABLE, format!("no job {job} is armed by a holder of a power here"))
+}
+
 fn armable_by(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, job: &Name) -> Result<(JobDecl, Option<Id>), Refusal> {
-    let no = || Refusal::new(core_schedule::words::NOT_ARMABLE, format!("no job {job} is armed by a holder of a power here"));
+    let no = || not_armable(job);
     let decl = facts.tables.jobs.get(job).ok_or_else(no)?;
     let core_schedule::ArmBy::Power(power) = &decl.arm_by else { return Err(no()) };
     let reach = match decl.place {
@@ -161,10 +165,21 @@ fn armable_by(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, job: &Nam
     Ok((decl.clone(), grant))
 }
 
-/// Arms the job for the caller: the row is kept at the act's place and names the caller as its armer.
+/// Arms the job for the caller: the row is kept at the act's place and names the caller as its armer. A subject is
+/// a Memory entity the caller is shown, judged by the caller's own proved scope (`subject_shown`); one the caller is
+/// not shown gets the word and the answer of a job they may not arm, so whether it stands is not told. The tick asks
+/// the same of the armer again at every firing.
 fn arm(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ArmJob = args(&arm_decl(), cx, input)?;
     let (job, grant) = armable_by(cx, view, facts, &a.job)?;
+    if a.subject.is_some_and(|subject| !core_gate_read::judge::subject_shown(view, &cx.scope, subject)) {
+        return Err(not_armable(&a.job));
+    }
+    // A paid job a person arms with a trigger of their own fires once per arming: a cadence of their choosing would
+    // hold money at the tick's rate. A paid job that repeats takes the cadence its pack declares.
+    if job.paid && a.trigger.as_ref().is_some_and(|t| !t.is_once()) {
+        return Err(Refusal::new(core_schedule::words::WRONG_TRIGGER, format!("the job {} is paid: a person arms it for one moment", a.job)));
+    }
     let mut in_force = core_schedule::InForce::new();
     for key in job.keys() {
         if facts.tables.keys.get(&key).is_some() {
