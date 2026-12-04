@@ -795,6 +795,13 @@ mod seat {
             for another in [seat::hash(&id("another"), &model, Some(&kit)), seat::hash(&person, &format!("{model}0"), Some(&kit)), seat::hash(&person, &model, None), seat::no_model(&person)] {
                 prop_assert_ne!(hash, another);
             }
+            // A kit's choice is named by each of its three numbers.
+            let choice = crate::forms::KitChoice { cases: words.len() as u32, exchanges: 20, room_tokens: 8_000 };
+            let chosen = seat::kit_id(&choice);
+            prop_assert_eq!(chosen, seat::kit_id(&choice));
+            for another in [crate::forms::KitChoice { cases: choice.cases + 1, ..choice }, crate::forms::KitChoice { exchanges: 21, ..choice }, crate::forms::KitChoice { room_tokens: 8_001, ..choice }] {
+                prop_assert_ne!(chosen, seat::kit_id(&another));
+            }
         }
     }
 }

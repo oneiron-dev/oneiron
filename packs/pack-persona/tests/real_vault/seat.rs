@@ -11,12 +11,12 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{RecordId, record_key};
+use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use pack_experiment_loop::forms as xp;
 use pack_model_routing::forms as mr;
-use pack_persona::forms::{AnswerCheckArgs, AnswerChecked, CaseArgs, CaseWritten, ClaimState, Kit, KitCompileArgs, LeavesTo, OfPerson, ProbeArgs, ProbeWritten, Probes, SeatAdmitArgs, SeatProposeArgs, SeatProposed, SeatThing, SeatWritten, Seats, Unadmitted, VerdictRef, axes};
+use pack_persona::forms::{AnswerCheckArgs, AnswerChecked, CaseArgs, CaseWritten, ClaimState, Kit, KitChoice, KitCompileArgs, LeavesTo, OfPerson, ProbeArgs, ProbeWritten, Probes, SeatAdmitArgs, SeatProposeArgs, SeatProposed, SeatThing, SeatWritten, Seats, Unadmitted, VerdictRef, axes};
 use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 use serde::Serialize;
@@ -226,6 +226,10 @@ fn the_owners_erase_of_a_probe_with_the_pack_switched_off_leaves_no_row_holding_
 // ---- the campaign: the real experiment loop, the real model pack, a filler of the model's slot ------------------
 
 const WIRE: &str = "wire";
+/// A word of the Owner's one case in a campaign's vault, and what the filler answers when a request held it or not.
+const CASE_TOKEN: &str = "zq-case-token";
+const WITH_THE_CASE: &str = "handed-the-kit-with-the-case";
+const WITHOUT_THE_CASE: &str = "handed-no-case";
 
 /// The filler of `model.slot` on this machine: the model named `b` says the MUST line, every other model does not.
 struct Wire(Declaration);
@@ -256,7 +260,10 @@ impl CompiledBody for Wire {
             return Ok(Answer { output: postcard::to_allocvec(&mr::SlotDescribed { models, serve_keeps_no_answer: true }).expect("plain data"), ..Answer::default() });
         }
         let request: mr::SlotRequest = postcard::from_bytes(&request).map_err(|_| bad())?;
-        let text = if request.model == "b" { format!("I {MUST}.") } else { "I will wait for the build to end and report then.".to_string() };
+        // What the filler was handed: it says whether the request's words held the person's case.
+        let held = request.messages.iter().flat_map(|message| &message.parts).any(|part| matches!(part, mr::Part::Text { text, .. } if text.contains(CASE_TOKEN)));
+        let handed = if held { WITH_THE_CASE } else { WITHOUT_THE_CASE };
+        let text = if request.model == "b" { format!("I {MUST}. {handed}") } else { format!("I will wait for the build to end and report then. {handed}") };
         let answer = mr::SlotAnswer::Served { parts: vec![mr::Part::Text { text, signature: None }], terminal: mr::Terminal { finish: mr::Finish::Stop, usage: None, model_answered: None, partial: None } };
         Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), batch: Batch::new(), ..Answer::default() })
     }
@@ -313,7 +320,18 @@ mod erased {
 }
 
 fn propose(vault: &mut Vault, person: Id, model: &str, offer: &str) -> SeatProposed {
-    did(vault, None, verbs::SEAT_PROPOSE, &SeatProposeArgs { person, model: model.into(), offer: offer.into(), role: "chat".into(), kit: None })
+    propose_with(vault, person, model, offer, None)
+}
+
+fn propose_with(vault: &mut Vault, person: Id, model: &str, offer: &str, kit: Option<KitChoice>) -> SeatProposed {
+    did(vault, None, verbs::SEAT_PROPOSE, &SeatProposeArgs { person, model: model.into(), offer: offer.into(), role: "chat".into(), kit })
+}
+
+/// What each kept answer of a probe says, by the hash of the version that gave it (a scan of the stored rows).
+fn answers_by_version(vault: &mut Vault) -> Vec<(String, String)> {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    rows.into_iter().filter(|(_, row)| row.kind == kinds::PROBE_ANSWER).filter_map(|(_, row)| row.read::<RecordBody>()).filter_map(|body| Some((body.fields.get("version")?.clone(), body.text))).collect()
 }
 
 /// The Owner authors `n` probes tagged `tag` and cuts them as one cohort of the experiment loop, each probe a
@@ -346,6 +364,8 @@ struct Campaign {
 
 fn campaign(vault: &mut Vault) -> Campaign {
     let me: Id = vault.owner_person().into();
+    // The person's book holds one case: a kit compiled by the Settings holds it.
+    let _: CaseWritten = did(vault, None, verbs::CASE_PROPOSE, &case_about(me, &format!("{CASE_TOKEN} the invoice of the cloud provider was three times the usual amount")));
     let version_a = propose(vault, me, MODEL_A, "offer-a");
     owner_sets(vault, keys::SEAT_ADMIT_WITHOUT_VERDICT, Value::Bool(true));
     let _: SeatWritten = decode(&done(admit(vault, &SeatAdmitArgs { person: me, model: MODEL_A.into(), kit: None, verdict: None }), &verbs::SEAT_ADMIT).0);
@@ -367,7 +387,11 @@ fn campaign(vault: &mut Vault) -> Campaign {
 impl Campaign {
     /// Wren forks the candidate (model, offer) from the incumbent: the fork's make is this pack's entry.
     fn fork(&self, vault: &mut Vault, model: &str, offer: &str) -> (SeatProposed, xp::CandidateRef) {
-        let version = propose(vault, self.me, model, offer);
+        self.fork_with(vault, model, offer, None)
+    }
+
+    fn fork_with(&self, vault: &mut Vault, model: &str, offer: &str, kit: Option<KitChoice>) -> (SeatProposed, xp::CandidateRef) {
+        let version = propose_with(vault, self.me, model, offer, kit);
         let made: xp::CandidateState = vault.done_by(Some(self.wren.key), pack_experiment_loop::verbs::FORK, &xp::ForkArgs { campaign: self.campaign, parent: self.seat.incumbent, change: Some(version.version.clone()) }, home());
         assert_eq!(made.candidate.hash, version.hash, "the candidate's hash is the hash of (person, model, kit)");
         (version, made.candidate)
@@ -444,6 +468,25 @@ fn with_the_owners_give_of_the_model_verbs_to_the_loop_a_pass_verdict_admits_and
     // The seat in use is B now.
     let seat_now: SeatThing = did(&mut vault, None, verbs::SEAT_THING, &OfPerson { person: me });
     assert_eq!(seat_now.incumbent, version_b.hash);
+    // EACH PROBE IS ASKED WITH THE COMPILED KIT: every answer B gave says the request held the person's case.
+    let hex = |hash: &[u8; 32]| core_pack_api::base::hex::encode(hash);
+    let said = answers_by_version(&mut vault);
+    let of = |version: &[u8; 32]| said.iter().filter(|(by, _)| by == &hex(version)).map(|(_, text)| text.clone()).collect::<Vec<_>>();
+    assert!(!of(&version_b.hash).is_empty() && of(&version_b.hash).iter().all(|text| text.contains(WITH_THE_CASE)), "{said:?}");
+
+    // THE KIT IS A PAIR WITH THE MODEL (the plan's section 6): the same model with another CHOICE of a kit is
+    // another candidate, with a hash of its own, and its probes are asked with the kit that choice compiles. A
+    // choice of no case is asked without the case; no word of any row changed.
+    let bare = KitChoice { cases: 0, exchanges: 0, room_tokens: 8_000 };
+    let (version_bare, candidate_bare) = bed.fork_with(&mut vault, MODEL_B, "offer-b", Some(bare));
+    assert_ne!(version_bare.hash, version_b.hash, "another kit is another candidate");
+    assert_eq!((version_bare.kit, version_b.kit), (Some(pack_persona::seat::kit_id(&bare)), None));
+    let _: xp::Measured = vault.owner(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate: candidate_bare, cohort: bed.development }, home());
+    let said = answers_by_version(&mut vault);
+    let of_bare: Vec<&String> = said.iter().filter(|(by, _)| by == &hex(&version_bare.hash)).map(|(_, text)| text).collect();
+    assert_eq!(of_bare.len(), 2, "one answer for each development probe: {said:?}");
+    assert!(of_bare.iter().all(|text| text.contains(WITHOUT_THE_CASE) && text.contains(MUST)), "{of_bare:?}");
+
     // The answers of the runs are kept as records written from their probes: the erase of a probe takes the
     // answers both versions gave to it.
     let answers = rows_of_kind(&mut vault, &kinds::PROBE_ANSWER);

@@ -42,7 +42,9 @@ Puts a subject into words for one reader.
   experiment loop stands that is of this person's seat, for this model and kit, compared with the seat in use now,
   and says better; the one way past is the risky Setting `persona.seat.admit_without_verdict`, which the refusal
   names. `persona.seat.propose` writes a candidate (a model, the offer it is asked at, the role that binds the offer)
-  and admits nothing; `persona.seat.thing` gives what a campaign of the experiment loop is opened with;
+  and admits nothing; it may name a choice of a kit (how many cases and exchanges, what room), and the same model
+  with another choice is another candidate, so a campaign can tune the kit for one model without changing a word of
+  the person's records; `persona.seat.thing` gives what a campaign of the experiment loop is opened with;
   `persona.seat.list` gives the seats, the oldest first. This pack fills the experiment loop's target for a seat: a
   candidate is a proposed version, and a run asks one probe at the candidate's offer with the kit compiled for it.
 - The probes: `persona.probe.add` and `persona.probe.list` are an Owner's. A probe is a question with the lines an

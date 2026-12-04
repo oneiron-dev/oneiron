@@ -8,7 +8,7 @@ use super::read;
 use super::writes::ClaimWrite;
 use crate::card::{hex, unhex};
 use crate::experiment_forms::{CandidateRef, CompareBytes, CompareRequest, Made, MakeRequest, Ran, RunRequest, VerdictAsk, Verdicts};
-use crate::forms::{AnswerCheckArgs, AnswerChecked, KitCompileArgs, Kit, LeavesTo, ProbeArgs, ProbeSeen, ProbeWritten, Probes, SeatAdmitArgs, SeatHash, SeatProposeArgs, SeatProposed, SeatSeen, SeatThing, SeatWritten, Seats, Unadmitted, UnadmittedSeen};
+use crate::forms::{AnswerCheckArgs, AnswerChecked, KitChoice, KitCompileArgs, Kit, LeavesTo, ProbeArgs, ProbeSeen, ProbeWritten, Probes, SeatAdmitArgs, SeatHash, SeatProposeArgs, SeatProposed, SeatSeen, SeatThing, SeatWritten, Seats, Unadmitted, UnadmittedSeen};
 use crate::model_forms::{self, AttemptAnswered, AttemptAsked, Bind, CallAsked, CallKind, Locality, Message, OffersAsked, OffersShown, Part, Role, SlotAnswer};
 use crate::{PACK, experiment, keys, kinds, seat, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -32,6 +32,8 @@ struct Version {
     model: String,
     offer: String,
     role: String,
+    /// The kit's choice the version is probed with, and its id: the kit a seat and the hash name.
+    choice: Option<KitChoice>,
     kit: Option<Id>,
     hash: SeatHash,
 }
@@ -76,8 +78,9 @@ impl ClaimWrite<'_> {
     fn versions(&self, person: &Id) -> Vec<Version> {
         let own = |body: &RecordBody| body.writer.id == *person || self.is_an_owner(&body.writer.id);
         let read = |(key, _, body): (RowKey, Id, RecordBody)| {
-            let (offer, role, kit) = (body.fields.get("offer")?.clone(), body.fields.get("role")?.clone(), dec::<Id>(&body.fields, "kit"));
-            Some(Version { key, hash: seat::hash(person, &body.text, kit.as_ref()), model: body.text, offer, role, kit })
+            let (offer, role, choice) = (body.fields.get("offer")?.clone(), body.fields.get("role")?.clone(), dec::<KitChoice>(&body.fields, "choice"));
+            let kit = choice.as_ref().map(seat::kit_id);
+            Some(Version { key, hash: seat::hash(person, &body.text, kit.as_ref()), model: body.text, offer, role, choice, kit })
         };
         self.records(&kinds::SEAT_VERSION, person).into_iter().filter(|(_, _, body)| own(body)).filter_map(read).collect()
     }
@@ -125,9 +128,10 @@ impl ClaimWrite<'_> {
         let origin = [args.person.to_stored().as_slice(), &postcard::to_allocvec(&self.cx.place).expect("plain data encodes")].concat();
         let subject = NewEntity { origin, place: self.cx.place, label: String::new(), fields: [(SUBJECT_FIELD.to_string(), subject_field(&args.person))].into(), level: level::PRIVATE, document: None, source, written_from: Vec::new() };
         let (entity, batch) = self.memory.put_entity(self.view, self.subject_kind, &cx, subject)?;
-        let hash = seat::hash(&args.person, &args.model, args.kit.as_ref());
-        let stored = fields(&args.person, &[("offer", Some(args.offer.clone())), ("role", Some(args.role.clone())), ("kit", args.kit.as_ref().map(enc))]);
-        let proposed = |version: RowKey| SeatProposed { version, hash, thing: RowKey::by_id(TABLE_ENTITY, entity.0), incumbent: self.incumbent(&args.person) };
+        let kit = args.kit.as_ref().map(seat::kit_id);
+        let hash = seat::hash(&args.person, &args.model, kit.as_ref());
+        let stored = fields(&args.person, &[("offer", Some(args.offer.clone())), ("role", Some(args.role.clone())), ("choice", args.kit.as_ref().map(enc))]);
+        let proposed = |version: RowKey| SeatProposed { version, hash, thing: RowKey::by_id(TABLE_ENTITY, entity.0), incumbent: self.incumbent(&args.person), kit };
         match self.seat_record(kind, args.model.clone(), stored, Vec::new(), hash.to_vec(), level::PRIVATE)? {
             Some((version, put)) => Ok(done(&proposed(version), batch.and(put))),
             None => {
@@ -284,7 +288,8 @@ impl ClaimWrite<'_> {
     }
 
     /// `persona.seat.run`, the entry of `experiment.target.run`: ONE probe asked of ONE version. The probe is read
-    /// under the entry's own view; the kit is compiled for the probe's question and for where the offer runs (an
+    /// under the entry's own view; the kit is compiled for the probe's question, by the version's choice of a kit
+    /// when it names one, and for where the offer runs (an
     /// offer whose place the model pack does not show is a hosted one, and a hosted offer is not probed: the kit
     /// serves it no row today); the version's offer is asked once, off the record, with the kit and the question; an
     /// offer that served another model than the version names is no run of this version. The answer is kept as a record written from the probe, and what fixed code measures of it
@@ -308,7 +313,7 @@ impl ClaimWrite<'_> {
             Some(Locality::OwnServer) => LeavesTo::OwnMachines,
             Some(Locality::ThirdParty) | None => LeavesTo::Hosted,
         };
-        let compiled = self.kit_compile(KitCompileArgs { person, situation: probe.text.clone(), room_tokens: u32::MAX, reader: version.offer.clone(), leaves_to })?;
+        let compiled = self.kit_compile_by(KitCompileArgs { person, situation: probe.text.clone(), room_tokens: u32::MAX, reader: version.offer.clone(), leaves_to }, version.choice)?;
         let kit: Kit = decode(&compiled.output, "the kit")?;
         // A verdict is for (model, kit): a candidate with a host is served no row of the person until the may-leave
         // rule (the plan's N7), and a probe asked without the kit would be a verdict on another candidate.

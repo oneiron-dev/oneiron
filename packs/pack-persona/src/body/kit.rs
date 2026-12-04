@@ -5,7 +5,7 @@
 use super::continuity::not_the_packs;
 use super::read;
 use super::writes::ClaimWrite;
-use crate::forms::{Kit, KitCompileArgs, KitCut, KitPart, KitSection, LeavesTo, Signal};
+use crate::forms::{Kit, KitChoice, KitCompileArgs, KitCut, KitPart, KitSection, LeavesTo, Signal};
 use crate::kit::{self, Chosen};
 use crate::{case, declaration, keys, kinds, standing, turn, words};
 use core_pack_api::Answer;
@@ -48,6 +48,15 @@ impl ClaimWrite<'_> {
     /// at a provider with a host, or of a locality the caller does not know) is served NO row until the plan's N7
     /// marks which rows may leave: every row is in `cut` with `persona.may_leave_not_built`.
     pub fn kit_compile(&self, args: KitCompileArgs) -> Result<Answer, Refusal> {
+        self.kit_compile_by(args, None)
+    }
+
+    /// [`ClaimWrite::kit_compile`] by a CHOICE (a version of a seat names one): the choice's counts stand in for the
+    /// Settings `persona.kit.cases` and `persona.kit.exchanges`, and its room narrows the room; the Setting
+    /// `persona.kit.room` bounds every kit. Which rows are chosen changes; no word of a row and no order does.
+    pub(super) fn kit_compile_by(&self, args: KitCompileArgs, choice: Option<KitChoice>) -> Result<Answer, Refusal> {
+        let count = |chosen: Option<u32>, key: &Name, default: i64| chosen.map_or_else(|| self.most(key, default), |n| n as usize);
+        let (most_cases, most_exchanges) = (count(choice.map(|c| c.cases), &keys::KIT_CASES, declaration::KIT_CASES), count(choice.map(|c| c.exchanges), &keys::KIT_EXCHANGES, declaration::KIT_EXCHANGES));
         let (shelf, claims, person) = (self.shelf(), self.claims(), args.person);
         let mut chosen: Vec<Chosen<Row>> = Vec::new();
         let mut put = |section: KitSection, row: Row, text: String| chosen.push(Chosen { section, row, text });
@@ -89,7 +98,7 @@ impl ClaimWrite<'_> {
             .collect();
         let near = kit::nearness(&args.situation, &cases.iter().map(|(_, _, text)| text.as_str()).collect::<Vec<_>>());
         let cases: Vec<_> = cases.into_iter().zip(near).collect();
-        let (served, past) = first(cases, |((row, newest, _), near)| (std::cmp::Reverse(*near), *newest, row.0.clone()), self.most(&keys::KIT_CASES, declaration::KIT_CASES));
+        let (served, past) = first(cases, |((row, newest, _), near)| (std::cmp::Reverse(*near), *newest, row.0.clone()), most_cases);
         for ((row, _, text), _) in served {
             put(KitSection::Case, row, text);
         }
@@ -115,7 +124,7 @@ impl ClaimWrite<'_> {
         let exchanges = examples;
         let near = kit::nearness(&args.situation, &exchanges.iter().map(|(_, _, _, text)| text.as_str()).collect::<Vec<_>>());
         let exchanges: Vec<_> = exchanges.into_iter().zip(near).collect();
-        let (served, past) = first(exchanges, |((row, signal, newest, _), near)| (*signal, std::cmp::Reverse(*near), *newest, row.0.clone()), self.most(&keys::KIT_EXCHANGES, declaration::KIT_EXCHANGES));
+        let (served, past) = first(exchanges, |((row, signal, newest, _), near)| (*signal, std::cmp::Reverse(*near), *newest, row.0.clone()), most_exchanges);
         for ((row, _, _, text), _) in served {
             put(KitSection::Exchange, row, text);
         }
@@ -126,7 +135,7 @@ impl ClaimWrite<'_> {
         let (why, (text, taken)) = match args.leaves_to {
             LeavesTo::Hosted => (words::MAY_LEAVE_NOT_BUILT, (String::new(), vec![false; chosen.len()])),
             LeavesTo::Home | LeavesTo::OwnMachines => {
-                let room = args.room_tokens.min(u32::try_from(self.most(&keys::KIT_ROOM, declaration::KIT_ROOM)).unwrap_or(u32::MAX));
+                let room = args.room_tokens.min(u32::try_from(self.most(&keys::KIT_ROOM, declaration::KIT_ROOM)).unwrap_or(u32::MAX)).min(choice.map_or(u32::MAX, |c| c.room_tokens));
                 (words::KIT_CUT_ROOM, kit::lay_out(&chosen, room))
             }
         };

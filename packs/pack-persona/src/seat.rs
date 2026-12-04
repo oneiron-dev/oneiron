@@ -3,13 +3,14 @@
 //! the casebook. What fixed code measures of a probe's answer is here; what a judge must grade is not built.
 
 use crate::experiment_forms::{RunMeasure, VerdictShown, VerdictWord};
-use crate::forms::{SeatHash, axes};
+use crate::forms::{KitChoice, SeatHash, axes};
 use crate::kit;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::RowKey;
 
 const SEAT_HASH: Purpose = Purpose::new("persona.seat.hash");
+const KIT_CHOICE: Purpose = Purpose::new("persona.kit.choice");
 const OUTPUT: Purpose = Purpose::new("experiment.output");
 /// The top of a measure: parts per million.
 pub const MILLION: u32 = 1_000_000;
@@ -20,6 +21,11 @@ pub const NAME_BYTES: usize = 200;
 pub fn hash(person: &Id, model: &str, kit: Option<&Id>) -> SeatHash {
     let kit = kit.map(|kit| kit.to_stored().to_vec()).unwrap_or_default();
     *Id::of(SEAT_HASH, &[&person.to_stored(), model.as_bytes(), &kit]).as_bytes()
+}
+
+/// The id of a kit's choice: what a seat and a candidate's hash name as the kit.
+pub fn kit_id(choice: &KitChoice) -> Id {
+    Id::of(KIT_CHOICE, &[&choice.cases.to_be_bytes(), &choice.exchanges.to_be_bytes(), &choice.room_tokens.to_be_bytes()])
 }
 
 /// The hash of a seat nobody sits on: the incumbent of a person admitted on no model.

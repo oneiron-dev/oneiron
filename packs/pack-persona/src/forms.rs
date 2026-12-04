@@ -473,6 +473,16 @@ pub struct VerdictRef {
     pub verdict: Id,
 }
 
+/// The CHOICE of a kit for one model: how many of the nearest cases and of the exchanges it holds, and the room it
+/// takes. It changes no word of any row: only which rows a kit holds. Its id (`seat::kit_id`) is the `kit` a seat,
+/// a verdict's candidate and a receipt name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KitChoice {
+    pub cases: u32,
+    pub exchanges: u32,
+    pub room_tokens: u32,
+}
+
 /// The input of `persona.seat.propose`: one candidate version of a person's seat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeatProposeArgs {
@@ -482,8 +492,9 @@ pub struct SeatProposeArgs {
     /// The offer the model is asked at, by its name at the model pack, and the role that binds the offer.
     pub offer: String,
     pub role: String,
-    /// The kit the version is probed with; `None`: the kit as `persona.kit.compile` gives it for each probe.
-    pub kit: Option<Id>,
+    /// The kit's choice the version is probed with: the run compiles the kit of each probe by it. `None`: by the
+    /// Settings `persona.kit.cases`, `persona.kit.exchanges` and `persona.kit.room`, as `persona.kit.compile` does.
+    pub kit: Option<KitChoice>,
 }
 
 /// The output of `persona.seat.propose`.
@@ -495,6 +506,8 @@ pub struct SeatProposed {
     /// The person's seat as a campaign names it, and the hash of the version in use.
     pub thing: RowKey,
     pub incumbent: SeatHash,
+    /// The id of the version's kit choice: what `persona.seat.admit` is given as `kit`. `None`: the Settings' kit.
+    pub kit: Option<Id>,
 }
 
 /// The input of `persona.seat.admit`.
@@ -504,7 +517,7 @@ pub struct SeatAdmitArgs {
     /// The model, by its name in the catalogue of models (`family/name@revision`): what a receipt's `made_with`
     /// names. At most 200 bytes.
     pub model: String,
-    /// The kit the model was probed with; `None`: the kit as `persona.kit.compile` gives it for each probe.
+    /// The id of the kit's choice the model was probed with (`SeatProposed::kit`); `None`: the Settings' kit.
     pub kit: Option<Id>,
     /// The verdict the admit rests on; `None` is refused unless the risky Setting lets it through.
     pub verdict: Option<VerdictRef>,
