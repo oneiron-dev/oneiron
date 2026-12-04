@@ -405,6 +405,10 @@ pub struct HeardChange {
 /// and as the verb of the same name with [`crate::Callers::CoreOnly`]; it is never held and must reach no
 /// guarded effect. It can NOT reach: a row its own acts could not read, the bytes of any row through this value,
 /// a plain delete of a row it was never told of, or any input a caller chose (only the core makes this).
+/// A stretch is BOUNDED and may end between two commits that belong together (a turn and its message): past the
+/// core's read-on of 4,096 feed entries, at the job's own bound, or between two ticks. An entry that hears must give
+/// the same result when the second change comes in a later stretch: it guards by its own rows, never by one stretch
+/// per turn. A try again after a refusal is the same act, handed the stretch as it stands then.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeardChanges {
     pub changes: Vec<HeardChange>,
