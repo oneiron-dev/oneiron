@@ -13,7 +13,7 @@
 
 ## The three numbers (on the builders' machine, shared with other builds)
 - Lines of Rust: 2,678 of code, tests apart (1,018 of them the six modules ported before this build, `PORTED.md`),
-  and 1,187 of tests. This build added 1,660 lines of code and 709 of tests. The old code the whole crate
+  and 1,190 of tests. This build added 1,660 lines of code and 712 of tests. The old code the whole crate
   stands for so far: about 8,900 lines (the table below); the brief's row is 25,015 lines, of which 9,902 are dropped.
 - The check after a one-line edit, three runs: 0.97, 0.39, 0.39 s. The tests after a one-line edit
   (`tools/test_change.py pack-talk`), three runs: 61.1 s (the first, which built the test programs again), 7.1 s, 5.5 s.
