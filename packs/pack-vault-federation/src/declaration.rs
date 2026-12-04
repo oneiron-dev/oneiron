@@ -1,12 +1,11 @@
 //! The declaration of the vault-federation pack: data only; the core works on it alone.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, keys, kinds, verbs, words};
+use crate::{EFFECT_ROWS, PACK, keys, kinds, others, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::memory::TABLE_CLAIM;
-use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -17,12 +16,13 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    // Two plain tables of ids, key records, places and states (no word of content: an erase reaches neither), and
-    // the link as a Claim of Memory's about the person here, which goes with that person's erase.
+    // Three tables of the pack's own: ids, key records, places and states, no word of content. No erase reaches an
+    // offer or an invite, and neither holds a person's id. A link is keyed under its person and written from that
+    // person's row: it goes with the person's erase, and the body's view gives it only to a reader of that row.
     d.kinds = vec![
         KindDecl::new(kinds::OFFER, kinds::OFFER, Shape::Table),
         KindDecl::new(kinds::INVITE, kinds::INVITE, Shape::Table),
-        KindDecl::new(kinds::PERSON_LINK, TABLE_CLAIM, Shape::Claim),
+        KindDecl::new(kinds::PERSON_LINK, kinds::PERSON_LINK, Shape::Table).read_by(ReaderRule::ReadersOfSources).goes_with(&[others::PERSON]),
     ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
@@ -48,9 +48,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::ACCEPT, form::ACCEPT_ARGS, form::NOTHING),
         VerbDecl::read(verbs::END, form::END_ARGS, form::NOTHING),
         write(verbs::LINK_PUT, form::LINK_ARGS, form::LINK_ANSWER, verbs::LINK_REMOVE),
-        // A confirmation is taken back by removing the link; no verb puts a confirmed link back to proposed.
+        // No verb takes a confirmation back to proposed, and a removed link put again is proposed, not what it
+        // was: neither names an undo.
         VerbDecl::write(verbs::LINK_CONFIRM, form::LINK_ARGS, form::LINK_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]),
-        write(verbs::LINK_REMOVE, form::LINK_ARGS, form::LINK_ANSWER, verbs::LINK_PUT),
+        VerbDecl::write(verbs::LINK_REMOVE, form::LINK_ARGS, form::LINK_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]),
         VerbDecl::read(verbs::READ, form::NOTHING, form::READ_ANSWER),
     ]
 }

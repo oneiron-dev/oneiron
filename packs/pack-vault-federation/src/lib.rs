@@ -38,8 +38,8 @@ pub mod kinds {
     pub const OFFER: Name = Name::new("fed.offer");
     /// An invite: the hash of a link's token, who made it, its state. A plain table of the pack's.
     pub const INVITE: Name = Name::new("fed.invite");
-    /// "This person here and that person in the other vault are one": a Claim of Memory's about the person here,
-    /// written from that person's row, so an erase of the person takes it.
+    /// "This person here and that person in the other vault are one": a table of the pack's, keyed under the person
+    /// here and written from that person's row, so an erase of the person takes it. Ids and a state.
     pub const PERSON_LINK: Name = Name::new("fed.person_link");
 }
 
@@ -95,9 +95,6 @@ pub mod others {
     /// The fact of a shown `people.person` entity that says whether they are in the vault (`in`, `out`).
     pub const PERSON_STANDING: &str = "standing";
 }
-
-/// The predicate of a person link's claim.
-pub const PREDICATE_SAME_PERSON: Name = Name::new("fed.same_person_as");
 
 /// The words a refusal of this pack ends in.
 pub mod words {

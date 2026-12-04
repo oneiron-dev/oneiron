@@ -1,67 +1,51 @@
-//! The link between one person in both vaults (old `crates/oneiron/src/federation/coreference.rs`): a Claim of
-//! Memory's about the person HERE, written from that person's own row, so an erase of the person takes it. It
-//! says only that the two are one: it pools no claims, carries no weight, and is shared with no vault in this
-//! build. Memory's own rule says whether a stated link is believed at once or waits for a person's yes.
+//! The link between one person in both vaults (old `crates/oneiron/src/federation/coreference.rs`): a row of the
+//! pack's own table, keyed under the person HERE and written from that person's own row, so an erase of the person
+//! takes it. Ids and a state: it says only that the two are one, pools no claims, carries no weight, and is shared
+//! with no vault in this build. It is NOT a Claim of Memory's: the core's own reads give a Claim to every member
+//! who reaches its place, and a link is the Owner's to read (`fed.read`).
 
-use super::{Act, done, owner_decided, unreadable};
-use crate::forms::{LinkAnswer, LinkArgs, LinkSeen, LinkStateSeen};
-use crate::{PREDICATE_SAME_PERSON, kinds, others, words};
-use core_pack_api::base::fingerprint::Id;
+use super::{Act, done, own_row, owner_decided, unreadable};
+use crate::forms::{Link, LinkAnswer, LinkArgs, LinkStateSeen};
+use crate::{kinds, others, words};
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, ClaimId, EntityId, Filter, NewClaim, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, WriteContext, claim_key, read_entity};
-use core_pack_api::rows::scope::{Window, level};
-use core_pack_api::rows::store::{Batch, KindDecl, Row, RowKey, Want};
+use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, WriteContext, read_entity};
+use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use core_pack_api::Answer;
 
-/// The other vault's person as a claim's value holds them: two ids in hex. Ids, no word.
-fn other(args: &LinkArgs) -> String {
-    format!("{}/{}", args.vault.to_hex(), args.there.to_hex())
+/// The part of a link's key after its person: of the place, the other vault and that vault's id of the person.
+const PURPOSE_LINK: Purpose = Purpose::new("fed.person_link");
+
+/// The key of the link of `args` at the call's place: the stored id of the person here, then `/` and a
+/// fingerprint. It hangs on the person's own row.
+fn key(act: &Act, args: &LinkArgs) -> RowKey {
+    let place = postcard::to_allocvec(&act.cx.place).expect("a place is plain data");
+    let rest = Id::of(PURPOSE_LINK, &[&place, &args.vault.to_stored(), &args.there.to_stored()]);
+    RowKey::new(kinds::PERSON_LINK, [&args.here.to_stored()[..], b"/", &rest.to_stored()[..]].concat())
 }
 
-fn kind<'a>(act: &'a Act) -> &'a KindDecl {
-    act.d.kinds.iter().find(|kind| kind.name == kinds::PERSON_LINK).expect("a kind of the pack")
-}
-
-fn write_context(act: &Act) -> Result<WriteContext, Refusal> {
+/// Writes the link in `state`, from the person's own row: Memory's move brings the lineage, so the reader rule and
+/// an erase of the person reach the row. A person whose row the act is not shown refuses the move.
+fn set(act: &Act, args: &LinkArgs, state: LinkStateSeen) -> Result<Answer, Refusal> {
     let writer = act.core.memory().writer().ok_or_else(|| Refusal::new(words::OWNER_ONLY, "a link is written by the Owner, and this act has no proved writer"))?;
-    Ok(WriteContext { writer, at: act.cx.at })
+    let row = Link { persons: *args, state, changed_at: act.cx.at };
+    let draft = Draft::in_form(key(act, args), kinds::PERSON_LINK, act.cx.place, &row).map_err(|_| unreadable("a link"))?;
+    let kind = act.d.kinds.iter().find(|kind| kind.name == kinds::PERSON_LINK).expect("a kind of the pack");
+    let batch = act.core.memory().put_table_row(act.view, kind, &WriteContext { writer, at: act.cx.at }, draft, &[RowKey::by_id(TABLE_ENTITY, args.here)])?;
+    Ok(done(&LinkAnswer { state }, batch))
 }
 
-fn state_of(claim: &ClaimBody) -> LinkStateSeen {
-    match (claim.belief, claim.approval) {
-        (BeliefState::Believed, ApprovalState::Approved | ApprovalState::Written) => LinkStateSeen::Confirmed,
-        (BeliefState::Believed, ApprovalState::Proposed) => LinkStateSeen::Proposed,
-        _ => LinkStateSeen::Removed,
-    }
+/// The state of the link of `args` when it stands (proposed or confirmed) at the call's place.
+fn standing(act: &Act, args: &LinkArgs) -> Result<Option<LinkStateSeen>, Refusal> {
+    Ok(own_row::<Link>(act, &key(act, args))?.map(|link| link.state).filter(|state| *state != LinkStateSeen::Removed))
 }
 
-fn read_link(row: &Row) -> Result<ClaimBody, Refusal> {
-    row.read::<ClaimBody>().ok_or_else(|| unreadable("a stored link"))
+fn no_such_link() -> Refusal {
+    Refusal::new(words::NO_SUCH_LINK, "no link of that person to that person of the other vault stands here")
 }
 
-/// The link of `args` that stands (proposed or confirmed) among the claims about the person here that the act's
-/// view gives inside the call's place: its key and its claim.
-fn standing(act: &Act, args: &LinkArgs) -> Result<Option<(RowKey, ClaimBody)>, Refusal> {
-    let value = other(args);
-    for (key, row) in act.view.scan(&TABLE_CLAIM, &args.here.to_stored()) {
-        if row.kind != kinds::PERSON_LINK || !row.place.is_inside(&act.cx.place) {
-            continue;
-        }
-        let claim = read_link(&row)?;
-        if claim.predicate == PREDICATE_SAME_PERSON && claim.value == value && state_of(&claim) != LinkStateSeen::Removed {
-            return Ok(Some((RowKey::new(TABLE_CLAIM, key), claim)));
-        }
-    }
-    Ok(None)
-}
-
-/// The id of the claim at `key` (a claim's key is its subject's id, then its own).
-fn claim_of(key: &RowKey) -> Result<ClaimId, Refusal> {
-    key.key.get(33..).and_then(Id::from_stored).map(ClaimId).ok_or_else(|| unreadable("a stored link's key"))
-}
-
-/// `fed.link.put`: the Owner states that a person of this vault, whose row he is shown and who is in, and a
-/// person of another vault are one. Stating a link that stands writes nothing.
+/// `fed.link.put`: a link is PROPOSED between a person of this vault, whose row the act is shown here and who is
+/// in, and a person of another vault. Proposing a link that stands writes nothing and answers its state.
 pub fn put(act: &Act, args: LinkArgs) -> Result<Answer, Refusal> {
     owner_decided(act)?;
     let person = read_entity(act.view, &EntityId(args.here)).filter(|(row, entity)| {
@@ -70,64 +54,31 @@ pub fn put(act: &Act, args: LinkArgs) -> Result<Answer, Refusal> {
     if person.is_none() {
         return Err(Refusal::new(words::NO_SUCH_PERSON, "no person by that id who is in the vault at this place"));
     }
-    if let Some((key, claim)) = standing(act, &args)? {
-        return Ok(done(&LinkAnswer { link: claim_of(&key)?.0, state: state_of(&claim) }, Batch::new()));
+    match standing(act, &args)? {
+        Some(state) => Ok(done(&LinkAnswer { state }, Batch::new())),
+        None => set(act, &args, LinkStateSeen::Proposed),
     }
-    let new = NewClaim {
-        subject: EntityId(args.here),
-        predicate: PREDICATE_SAME_PERSON,
-        value: other(&args),
-        holds: Window::ALWAYS,
-        place: act.cx.place,
-        source: Source::UserStated,
-        stake: Stake::Ordinary,
-        // The strictest band of the place: a link tells that the Owner knows this person in another vault.
-        level: level::RESTRICTED,
-        written_from: vec![RowKey::by_id(TABLE_ENTITY, args.here)],
-        // One link for each act that states one: a link stated again after its removal is a new claim.
-        origin: act.cx.act.to_stored().to_vec(),
-    };
-    let (claim, batch) = act.core.memory().state_claim(act.view, kind(act), &write_context(act)?, new)?;
-    let key = claim_key(EntityId(args.here), claim);
-    let drafted = batch.wants.iter().find_map(|want| match want {
-        Want::Put(draft) if draft.key == key => postcard::from_bytes::<ClaimBody>(&draft.body).ok(),
-        _ => None,
-    });
-    let state = drafted.as_ref().map(state_of).ok_or_else(|| unreadable("the link Memory drafted"))?;
-    Ok(done(&LinkAnswer { link: claim.0, state }, batch))
 }
 
-/// `fed.link.confirm`: the Owner's yes to a link that waits for one (Memory's accept). A confirmed link stands.
+/// `fed.link.confirm`: the Owner confirms a link that stands; nothing else confirms one (old lines 44 to 75).
 pub fn confirm(act: &Act, args: LinkArgs) -> Result<Answer, Refusal> {
     owner_decided(act)?;
-    let Some((key, claim)) = standing(act, &args)? else { return Err(no_such_link()) };
-    let id = claim_of(&key)?;
-    let batch = match state_of(&claim) {
-        LinkStateSeen::Proposed => act.core.memory().accept_claim(act.view, kind(act), &write_context(act)?, EntityId(args.here), id)?,
-        _ => Batch::new(),
-    };
-    Ok(done(&LinkAnswer { link: id.0, state: LinkStateSeen::Confirmed }, batch))
+    match standing(act, &args)?.ok_or_else(no_such_link)? {
+        LinkStateSeen::Confirmed => Ok(done(&LinkAnswer { state: LinkStateSeen::Confirmed }, Batch::new())),
+        _ => set(act, &args, LinkStateSeen::Confirmed),
+    }
 }
 
-/// `fed.link.remove`: the Owner withdraws the link. Memory closes the claim and keeps it as history; an erase of
-/// the person takes it.
+/// `fed.link.remove`: the Owner removes a link that stands. Its row stays, removed (ids and a state), until the
+/// person's erase: a row a body deletes comes back from a second machine, a state does not.
 pub fn remove(act: &Act, args: LinkArgs) -> Result<Answer, Refusal> {
     owner_decided(act)?;
-    let Some((key, _)) = standing(act, &args)? else { return Err(no_such_link()) };
-    let batch = act.core.memory().withdraw_claim(act.view, &write_context(act)?, &key)?;
-    Ok(done(&LinkAnswer { link: claim_of(&key)?.0, state: LinkStateSeen::Removed }, batch))
+    standing(act, &args)?.ok_or_else(no_such_link)?;
+    set(act, &args, LinkStateSeen::Removed)
 }
 
-fn no_such_link() -> Refusal {
-    Refusal::new(words::NO_SUCH_LINK, "no link of that person to that person of the other vault stands here")
-}
-
-/// The links inside the call's place that the act's view gives, removed ones too (they are history).
-pub fn links(act: &Act) -> Result<Vec<LinkSeen>, Refusal> {
-    let filter = Filter { kinds: vec![kinds::PERSON_LINK], inside: Some(act.cx.place), written: Window::ALWAYS };
-    let seen = act.core.memory().read_rows(act.view, &TABLE_CLAIM, &filter, usize::MAX);
-    seen.into_iter().map(|seen| {
-        let claim = read_link(&seen.row)?;
-        Ok(LinkSeen { link: claim_of(&seen.key)?.0, here: claim.subject.0, other: claim.value.clone(), state: state_of(&claim) })
-    }).collect()
+/// The links inside the call's place, removed ones too.
+pub fn links(act: &Act) -> Result<Vec<Link>, Refusal> {
+    let inside = act.view.scan(&kinds::PERSON_LINK, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&act.cx.place));
+    inside.map(|(_, row)| row.read_in_form::<Link>().map_err(|_| unreadable("a stored link"))).collect()
 }

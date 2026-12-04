@@ -13,4 +13,5 @@ grant nothing.
 In this build nothing leaves the vault: no offer is sent, nothing is delivered and nothing arrives.
 `fed.accept` and `fed.end` are closed (`fed.pact_act_not_joined`) until the core offers Grant's signed acts.
 
-Only an Owner calls these verbs. A link between two persons pools no claims: it says only that the two are one.
+Only an Owner calls these verbs, by his own call. A link between two persons pools no claims: it says only that
+the two are one. It is proposed when put and confirmed only by the Owner; it goes with the erase of the person here.

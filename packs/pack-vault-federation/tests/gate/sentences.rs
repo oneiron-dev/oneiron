@@ -8,7 +8,7 @@ use core_pack_api::decls::grant::{GuestPower, Holder, PactEndKind, PactParty, Pa
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
-use pack_vault_federation::forms::{AcceptArgs, EndArgs, InviteAnswer, InviteRef, InviteState, LinkAnswer, LinkArgs, LinkSeen, LinkStateSeen, OfferAnswer, OfferArgs, OfferOrigin, OfferRef, OfferState, ReadAnswer, RedeemArgs};
+use pack_vault_federation::forms::{AcceptArgs, EndArgs, InviteAnswer, InviteRef, InviteState, LinkAnswer, LinkArgs, LinkStateSeen, OfferAnswer, OfferArgs, OfferOrigin, OfferRef, OfferState, ReadAnswer, RedeemArgs};
 use pack_vault_federation::{PACK, body, declaration, verbs};
 use proofs_host::{Build, LetIn, Vault, done, refused};
 use serde::Serialize;
@@ -207,50 +207,82 @@ fn a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_of
     assert_eq!(rows_of_the_pack(&mut vault), vec!["fed.offer (fed.offer)".to_string()], "no member's call left a row");
 }
 
-/// A link's life: the Owner states it and it stands; his yes leaves it confirmed; removed, it reads removed and
-/// can be removed no more; stated again it stands again. A person who is not in the vault is no person to link.
+/// A link's life: put, it is proposed; the Owner confirms it and nothing else does; put again while it stands,
+/// nothing changes; removed, it reads removed and can be neither removed nor confirmed; put again it is proposed
+/// again. A person who is not in the vault is no person to link.
 #[test]
-fn a_link_stands_is_confirmed_is_removed_and_stated_again_stands_again() {
+fn a_link_is_proposed_confirmed_by_the_owner_removed_and_proposed_again() {
     let mut vault = vault();
     let person = vault.let_in("person-p", Some(level())).person.0;
     let link = LinkArgs { here: person, vault: id("vault-b"), there: id("that person there") };
+    let states = |vault: &mut Vault| read(vault).links.iter().map(|seen| (seen.persons, seen.state)).collect::<Vec<_>>();
     let put: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
-    assert_ne!(put.state, LinkStateSeen::Removed);
+    assert_eq!(put.state, LinkStateSeen::Proposed);
     let confirmed: LinkAnswer = vault.owner(verbs::LINK_CONFIRM, &link, level());
-    assert_eq!((confirmed.link, confirmed.state), (put.link, LinkStateSeen::Confirmed));
+    assert_eq!(confirmed.state, LinkStateSeen::Confirmed);
+    let stands: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
+    assert_eq!(stands.state, LinkStateSeen::Confirmed, "a put of a link that stands leaves it as it is");
+    assert_eq!(states(&mut vault), vec![(link, LinkStateSeen::Confirmed)]);
     let removed: LinkAnswer = vault.owner(verbs::LINK_REMOVE, &link, level());
-    assert_eq!((removed.link, removed.state), (put.link, LinkStateSeen::Removed));
-    assert_eq!(read(&mut vault).links.iter().map(|seen| (seen.link, seen.state)).collect::<Vec<_>>(), vec![(put.link, LinkStateSeen::Removed)]);
+    assert_eq!(removed.state, LinkStateSeen::Removed);
+    assert_eq!(states(&mut vault), vec![(link, LinkStateSeen::Removed)]);
     assert_eq!(refused(vault.owner_answer(verbs::LINK_REMOVE, &link, level())).word.as_str(), "fed.no_such_link");
+    assert_eq!(refused(vault.owner_answer(verbs::LINK_CONFIRM, &link, level())).word.as_str(), "fed.no_such_link");
     let again: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
-    assert_ne!(again.state, LinkStateSeen::Removed);
-    let standing: Vec<Id> = read(&mut vault).links.iter().filter(|seen| seen.state != LinkStateSeen::Removed).map(|seen| seen.link).collect();
-    assert_eq!(standing, vec![again.link]);
+    assert_eq!(again.state, LinkStateSeen::Proposed);
+    assert_eq!(states(&mut vault), vec![(link, LinkStateSeen::Proposed)]);
     let nobody = LinkArgs { here: id("nobody of this vault"), ..link };
     assert_eq!(refused(vault.owner_answer(verbs::LINK_PUT, &nobody, level())).word.as_str(), "fed.no_such_person");
 }
 
+/// Owed 3, for every row of the pack: a second reader who must not see does not see. The offer and the link are
+/// stored (found by their kinds in the stored rows) and the Owner's `fed.read` shows both. A member at the same
+/// place, by the role alone, is given neither by the core's own reads (by kind, by key); a member whom the Owner
+/// gave those reads and `fed.read` by name, over the whole vault, is given neither as well, and the pack's read
+/// refuses him.
+#[test]
+fn a_member_reads_no_offer_and_no_link_by_the_cores_reads_nor_by_the_packs_read_given_by_name() {
+    use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SeenRow};
+    let mut vault = vault();
+    let person = vault.let_in("person-p", Some(level())).person.0;
+    let link = LinkArgs { here: person, vault: id("vault-b"), there: id("that person there") };
+    let _: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
+    offer(&mut vault, &terms("opening-1"));
+    let shown = read(&mut vault);
+    assert_eq!((shown.offers.len(), shown.links.len()), (1, 1), "the Owner reads both");
+    let stored: Vec<(RowKey, Name)> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind.as_str().starts_with("fed.")).map(|(key, row)| (key, row.kind)).collect();
+    vault.reopen();
+    assert_eq!(stored.iter().map(|(_, kind)| kind.as_str()).collect::<BTreeSet<_>>(), ["fed.offer", "fed.person_link"].into(), "both rows are stored");
+    let plain = vault.let_in("member-m", Some(level()));
+    let given = vault.let_in("member-n", Some(level()));
+    vault.give(Holder::person(given.person), None, &[memory_verbs::READ_BY_KIND, memory_verbs::READ_ROW, verbs::READ], Reach::Vault);
+    for (who, word) in [(&plain, "grant.missing_power"), (&given, "fed.owner_only")] {
+        for (key, kind) in &stored {
+            let by_kind = KindSelection { kind: kind.clone(), limit: 0 };
+            assert!(vault.done_by::<_, Vec<SeenRow>>(Some(who.key), memory_verbs::READ_BY_KIND, &by_kind, level()).is_empty(), "no {kind} by its kind");
+            assert!(vault.done_by::<_, Option<SeenRow>>(Some(who.key), memory_verbs::READ_ROW, key, level()).is_none(), "no {kind} by its key");
+        }
+        assert_eq!(refusal_word(&mut vault, who, verbs::READ, &()), word);
+    }
+}
+
 /// Sentence 8, its first half, and owed 4 (an erase reaches everything, with the body switched off): an erase of a
-/// person removes their `fed.person_link`. The link's distinctive bytes (the other vault's id and its id of the
-/// person, as the claim's value holds them) are found in the claim's stored row first; after the erase of the
-/// person's row no stored row of any table holds them, and no row of the kind stands.
+/// person removes their `fed.person_link`. The link's distinctive bytes (the other vault's id of the person, as the
+/// row stores it) are found in the link's stored row first; after the erase of the person's row no stored row of
+/// any table holds them, and no row of the pack's kinds stands.
 #[test]
 fn an_erase_of_a_person_removes_their_person_link_from_every_stored_row() {
     let mut vault = vault();
     let person = vault.let_in("person-p", Some(level())).person.0;
     let link = LinkArgs { here: person, vault: id("vault-b"), there: id("that person there") };
-    let put: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
-    let other = format!("{}/{}", link.vault.to_hex(), link.there.to_hex());
-    assert_eq!(read(&mut vault).links, vec![LinkSeen { link: put.link, here: person, other: other.clone(), state: put.state }]);
-    let before = vault.tables_holding(other.as_bytes());
-    assert!(before.contains(&"memory.claim (fed.person_link)".to_string()), "the link's bytes sit in its claim before the erase: {before:?}");
-    assert_eq!(rows_of_the_pack(&mut vault), vec!["memory.claim (fed.person_link)".to_string()]);
+    let _: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
+    let _: LinkAnswer = vault.owner(verbs::LINK_CONFIRM, &link, level());
+    let there = link.there.to_stored();
+    let before = vault.tables_holding(&there);
+    assert!(before.contains(&"fed.person_link (fed.person_link)".to_string()), "the link's bytes sit in its row before the erase: {before:?}");
+    assert_eq!(rows_of_the_pack(&mut vault), vec!["fed.person_link (fed.person_link)".to_string()]);
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, level()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, person), level());
-    assert_eq!(vault.tables_holding(other.as_bytes()), Vec::<String>::new(), "no stored row holds the link's value after the erase");
-    // The claim's own id (a fingerprint of the person, the predicate and the act; no word of the link) stays in
-    // two tables of the CORE's and in no other: the erase marks that keep an erased key shut, and receipt lines.
-    let naming: BTreeSet<String> = vault.tables_holding(&put.link.to_stored()).into_iter().collect();
-    assert_eq!(naming, ["gate.receipt_line (gate.receipt_line)".to_string(), "memory.mark (memory.erase_mark)".to_string()].into(), "only the core's erase marks and receipt lines name the erased claim");
+    assert_eq!(vault.tables_holding(&there), Vec::<String>::new(), "no stored row holds the other vault's person after the erase");
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no row of the pack's kinds stands after the erase of the person");
 }

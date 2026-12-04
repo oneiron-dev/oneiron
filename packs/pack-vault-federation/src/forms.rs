@@ -134,15 +134,14 @@ pub struct LinkArgs {
     pub there: Id,
 }
 
-/// What the three link verbs answer.
+/// What the three link verbs answer: a state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkAnswer {
-    /// The id of the claim that holds the link.
-    pub link: Id,
     pub state: LinkStateSeen,
 }
 
-/// A link's state as a read shows it. A link is shared with no vault in this build.
+/// A link's state. `Proposed`: put, not yet confirmed by the Owner. `Confirmed`: by the Owner; nothing else
+/// confirms a link. A link is shared with no vault in this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkStateSeen {
     Proposed,
@@ -150,14 +149,12 @@ pub enum LinkStateSeen {
     Removed,
 }
 
-/// One link as `fed.read` shows it: the claim's id, the person here, the other vault's id and its id of the person
-/// (as the claim's value holds them: two ids in hex, parted by `/`), and the state.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LinkSeen {
-    pub link: Id,
-    pub here: Id,
-    pub other: String,
+/// The stored row of `fed.person_link`, and a link as `fed.read` shows it: ids, a state and a moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub persons: LinkArgs,
     pub state: LinkStateSeen,
+    pub changed_at: Moment,
 }
 
 /// `fed.read` (input `fed.form.nothing`, the unit `()`): the offers, invites and links at the call's place.
@@ -165,5 +162,5 @@ pub struct LinkSeen {
 pub struct ReadAnswer {
     pub offers: Vec<(Id, Offer)>,
     pub invites: Vec<Invite>,
-    pub links: Vec<LinkSeen>,
+    pub links: Vec<Link>,
 }
