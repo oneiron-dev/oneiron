@@ -7,8 +7,9 @@ A person who holds an agent attaches a harness (their own coding tool, another a
   first, at most `seatattach.wakes.page` at a time; read on with the cursor it answers. Before a try is handed:
   nothing. A plain read: it keeps no lease and leaves no row, so a harness may poll it while idle.
 - `seatattach.alive { agent, run }`: the keep-alive WHILE THE HARNESS WORKS ON A TRY. The vault records each one; it
-  is answered only while that try is carried here (refused `seatattach.not_this_try` otherwise, and a refused call
-  leaves no row). Its answer says whether the try's result has landed.
+  is answered only while that try is carried here and its run has not passed its own end (`wrap_at`) with no result
+  (refused `seatattach.not_this_try` otherwise, and a refused call leaves no row). Its answer says whether the try's
+  result has landed.
 - `seatattach.wakes.ack { agent, run, wakes }`: the wakes taken, by id. A repeat marks nothing. Before the result
   every ack renews the lease; after it an ack changes nothing.
 - `seatattach.result { agent, run, end, streams }`: how the try ended and what it left (each stream's mark is kept,
@@ -16,8 +17,10 @@ A person who holds an agent attaches a harness (their own coding tool, another a
 - `seatattach.detach { agent }`: the attachment ends; a carried try ends at once as "seat gone" (or with the end the
   harness handed), and an attach may follow at once. The ended try does not come back; the task stays.
 
-A carried try whose harness makes no recorded `alive`, no ack and no result for `seatattach.lease_ms` ends as "seat
-gone" at the dispatcher's next try. A run that ended once on this seat is never carried again.
+A carried try whose harness makes no recorded `alive`, no ack and no result for `seatattach.lease_ms`, or whose run
+passes its own end (`wrap_at`) with no result, ends as "seat gone" at the dispatcher's next try. A try that ended
+here before the dispatcher heard it (a detach, or a try of another run) is answered with its kept end at its run's
+next try. A run that ended once on this seat is never carried again.
 
 THE HARNESS'S DUTY. A harness that calls as the agent sees, in the answer of its own ack or result call, whether the
 vault did it at once or HELD it for the Owner's yes (an agent's one-way write asks the Owner when he is silent). A

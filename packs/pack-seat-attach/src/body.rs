@@ -59,7 +59,7 @@ fn put(read: Option<&Row>, row: &AttachmentRow) -> Result<Batch, Refusal> {
 /// The recorded `alive` calls of `a`'s agent (rows the Gate left in `seatattach.alive_log`, keyed by the act): ALL
 /// their keys, to delete in the attachment's write, and the newest moment. An `alive` is recorded only when answered,
 /// so only while a try of the agent is carried here; and every hand-over and detach deletes them, so the table holds
-/// at most one lease of calls for each carried try. One before this attachment's own `at` belongs to an earlier one.
+/// the calls of one hand-over interval for each carried try. One before this attachment's own `at` belongs to an earlier one.
 fn recorded_alive(view: &dyn View, a: &AttachmentRow) -> (Vec<RowKey>, Option<Moment>) {
     let mut keys = Vec::new();
     let mut newest: Option<Moment> = None;
@@ -175,7 +175,7 @@ impl SeatAttach {
         let (lease, kept) = (lease::lease_of(self.int(cx, &keys::LEASE_MS)), lease::kept_of(self.int(cx, &keys::ENDED_KEPT)));
         let (answer, changed) = lease::hand_over(&mut a, request, cx.at, lease, kept, newest)?;
         // Every hand-over, a parked one included, copies the newest `alive` into the row (`last_call`) and deletes all
-        // of the agent's recorded calls in its write: the log holds at most one lease of calls per carried try.
+        // of the agent's recorded calls in its write: the log holds one hand-over interval of calls per carried try.
         let batch = if changed || !calls.is_empty() { and_deleted(put(Some(&read), &a)?, calls) } else { Batch::new() };
         let ended = !matches!(answer.end, crate::forms::SeatEnd::Parked { .. });
         let answer = Answer { output: encode(&answer), batch, ..Answer::default() };
