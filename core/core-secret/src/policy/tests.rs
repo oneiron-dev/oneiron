@@ -48,16 +48,9 @@ fn policy(revision: u64, kept: ClassPolicy, others: ClassPolicy) -> Policy {
     Policy { revision, classes: [kept, others.clone(), others], ..Policy::default_of_the_build() }
 }
 
-/// The next revision that changes nothing: every class reads its written list at the new epoch too.
+/// The next revision that changes nothing ([`Policy::next_revision`]).
 fn next(before: &Policy) -> Policy {
-    let mut after = Policy { revision: before.revision + 1, closes: None, ..before.clone() };
-    for class in &mut after.classes {
-        match class.read.iter_mut().find(|span| span.list == class.written && span.to == before.revision) {
-            Some(span) => span.to = after.revision,
-            None => class.read.push(Span { list: class.written.clone(), from: after.revision, to: after.revision }),
-        }
-    }
-    after
+    before.next_revision()
 }
 
 /// The drill's revision 2: a window in "kept for years" (rule Three, FrodoKEM added, today's list leaving).
@@ -1056,6 +1049,30 @@ fn drill_10_iii_an_act_signed_below_the_line_of_the_revision_before_is_refused()
     assert_eq!(signed_at_least(&[Policy::default_of_the_build().to_value()], classical), Ok(()));
     let refusal = signed_at_least(&before, classical).unwrap_err();
     assert!(refusal.why.contains("legacy classical-only"), "{}", refusal.why);
+}
+
+/// The door of an unreadable head (the second readings of the switch's join 2): a head of the policy whose value
+/// states no line this build reads (a malformed value, the absent value a clear or an unreadable row reads as) never
+/// falls to the default format 1; it asks the strictest line this build makes, so a legacy mark and a dual record
+/// that is not hash-based are refused, and a dual record of the policy's rule counts.
+#[test]
+fn an_unreadable_head_of_the_policy_asks_the_strictest_line_not_the_default() {
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+    let keys = ks.signer_keys(&key).expect("kept here");
+    let purpose = Purpose::new("test.policy.act");
+    let verdict = |signature: Option<crate::Signature>| crate::verify_verdict(&keys, purpose, b"an act", &signature.expect("kept here"));
+    let classical = verdict(ks.sign(&key, purpose, b"an act"));
+    let lattice = verdict(ks.sign_for_use(&key, crate::SignatureUse::Receipt, purpose, b"an act"));
+    let hash = verdict(ks.sign_for_use(&key, crate::SignatureUse::PolicyAct, purpose, b"an act"));
+    let malformed = Value::Map(BTreeMap::from([("revision".to_string(), Value::Int(2))]));
+    for head in [Value::Absent, malformed, Value::Int(7)] {
+        for below in [classical, lattice] {
+            assert_eq!(signed_at_least(std::slice::from_ref(&head), below).unwrap_err().word, words::POLICY_SIGNED_BELOW, "{head:?} {below:?}");
+        }
+        assert_eq!(signed_at_least(&[head.clone(), Policy::default_of_the_build().to_value()], classical).unwrap_err().word, words::POLICY_SIGNED_BELOW);
+        assert_eq!(signed_at_least(&[head], hash), Ok(()));
+    }
 }
 
 /// The door the format closed: an act on the policy that asks format 2 of the next act counts when the act itself is

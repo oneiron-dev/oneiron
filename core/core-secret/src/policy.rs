@@ -330,6 +330,20 @@ fn refused(word: Name, why: impl Into<String>) -> Refusal {
 }
 
 impl Policy {
+    /// The next revision that changes nothing: one revision higher, no close, and every class reads its written list
+    /// at the new epoch too (the span that ended at this revision goes on, or a new one starts). What it can NOT
+    /// reach: an act or a row; it makes a value that an act may state.
+    pub fn next_revision(&self) -> Policy {
+        let mut after = Policy { revision: self.revision + 1, closes: None, ..self.clone() };
+        for class in &mut after.classes {
+            match class.read.iter_mut().find(|span| span.list == class.written && span.to == self.revision) {
+                Some(span) => span.to = after.revision,
+                None => class.read.push(Span { list: class.written.clone(), from: after.revision, to: after.revision }),
+            }
+        }
+        after
+    }
+
     /// Revision 1, the declared default: today's rule and today's two parts (X25519, ML-KEM-1024) in every class,
     /// today's payload cipher, today's signature format. No other algorithm of the catalogue is in it.
     pub fn default_of_the_build() -> Policy {
@@ -619,10 +633,12 @@ fn signed_as_asked(asked: impl Iterator<Item = u8>, carried: u8) -> Result<(), R
 /// follows; revision 1 where the place holds none), whoever signed it. A line of format 2 is met only by a dual
 /// record that meets the rule of acts on this policy ([`crate::SignatureUse::PolicyAct`]: classical and
 /// hash-based); a legacy format-1 mark never meets it. The act's own value plays no part, so an act that lowers the
-/// line is judged by the line it lowers. A head no grammar's fields read is a line this build cannot see: refused.
+/// line is judged by the line it lowers. A head no grammar's fields read (an unreadable value, a clear, the absent
+/// value) never falls to the default format: as the key's absent end is its strictest, it asks the strictest line
+/// this build makes, format 2 of the policy's rule, so only a dual record of that rule states the policy after it.
 pub fn signed_at_least(before: &[Value], verdict: crate::SignatureVerdict) -> Result<(), Refusal> {
-    let lines = before.iter().map(|head| kept_fields(head).map(|(_, line)| line)).collect::<Option<Vec<u8>>>();
-    let asked = lines.ok_or_else(|| refused(words::POLICY_SIGNED_BELOW, "a head of the policy states no signature line this build can read"))?.into_iter().max().unwrap_or(crate::SIGNATURE_FORMAT);
+    let line_of = |head: &Value| kept_fields(head).map_or(crate::SIGNATURE_FORMAT_DUAL, |(_, line)| line);
+    let asked = before.iter().map(line_of).max().unwrap_or(crate::SIGNATURE_FORMAT);
     let rule = crate::rule_of(crate::SignatureUse::PolicyAct);
     // A line of format 2 or above asks for a dual record of the policy's rule; a line of format 1 takes any that verifies.
     let meets = verdict.format().is_some_and(|format| format >= asked && (asked < crate::SIGNATURE_FORMAT_DUAL || verdict.meets(rule)));
