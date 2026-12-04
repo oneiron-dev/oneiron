@@ -18,7 +18,7 @@
 //! (join J5). Nothing here reads a Setting or judges who may see a row: the Gate does, before.
 
 use crate::engine::hold;
-use crate::files::{StoreFiles, io, write_whole};
+use crate::files::{BlobFiles, StoreFiles, io, write_whole};
 use crate::{BlobHash, RowKey, WriteHandle};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
@@ -380,11 +380,16 @@ impl WriteHandle {
                 if files.exists(&path).map_err(|e| io("look for a file", e))? {
                     return Err(clash(&entry.relative_path));
                 }
+                let too_large = || Refusal::new(folder_words::FILE_TOO_LARGE, format!("the file {:?} is over {} bytes; it is not laid", entry.relative_path, crate::FOLDER_FILE_MOST));
+                // The bound is asked of the sealed file first: a source over it is never read into memory.
+                if BlobFiles::sealed_over(files.as_ref(), &entry.hash, crate::FOLDER_FILE_MOST) {
+                    return Err(too_large());
+                }
                 let bytes = self.inner_blob(&entry.hash)?.ok_or_else(|| {
                     Refusal::new(folder_words::NOT_ADMITTED, format!("the bytes of {:?} are not kept on this machine", entry.relative_path))
                 })?;
                 if bytes.len() as u64 > crate::FOLDER_FILE_MOST {
-                    return Err(Refusal::new(folder_words::FILE_TOO_LARGE, format!("the file {:?} is over {} bytes; it is not laid", entry.relative_path, crate::FOLDER_FILE_MOST)));
+                    return Err(too_large());
                 }
                 files.write_new(&path, &bytes).map_err(|e| io("lay a folder's file", e))?;
             }

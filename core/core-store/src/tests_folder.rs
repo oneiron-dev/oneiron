@@ -123,6 +123,9 @@ impl StoreFiles for CutFiles {
         self.note("read", under);
         self.inner().read_beneath(under, name)
     }
+    fn size(&self, name: &str) -> io::Result<Option<u64>> {
+        self.inner().size(name)
+    }
     fn walk_beneath(&self, under: &str) -> io::Result<Vec<PathBuf>> {
         self.note("walk", under);
         self.inner().walk_beneath(under)
@@ -492,6 +495,24 @@ fn g38_a_name_with_a_parent_part_is_refused_at_the_file_boundary() {
         let read = files.read_beneath("under", Path::new(name));
         assert!(!matches!(read, Ok(Some(_))), "{name:?} read a file outside the folder");
     }
+}
+
+/// The door of a source over the bound (the outside reading of run 3): the lay asks the length of
+/// the sealed file before it reads it, so a source over the bound is refused with the word of
+/// the bound, never read into memory first.
+#[test]
+fn g38_a_source_over_the_bound_is_refused_before_it_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
+    let a = source(&mut w, "src-a", "a.txt", b"bytes of a");
+    ops(&mut w, vec![put_op("area")]).unwrap();
+    // The sealed file of the source, grown over the bound on the disk (no test writes 256 MiB).
+    std::fs::OpenOptions::new().write(true).open(blob_file(dir.path(), b"bytes of a")).unwrap().set_len(FOLDER_FILE_MOST + 8192).unwrap();
+    let l = lease("area", "machine-1", "try-1");
+    assert_eq!(w.materialize_folder(&id("machine-1"), &l, &[a]).unwrap_err().word, folder_words::FILE_TOO_LARGE);
+    assert_eq!(files.logged("rename").iter().filter(|line| line.ends_with(".lease")).count(), 0, "no lease was made live");
+    assert_eq!(std::fs::read_dir(dir.path().join("folders")).unwrap().count(), 0, "the refused lay left nothing");
 }
 
 /// The promise of a lay that answered (the outside reading of run 3): every folder it made is

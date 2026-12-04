@@ -75,6 +75,9 @@ impl StoreFiles for StepFiles {
     fn read_beneath(&self, under: &str, name: &Path) -> std::io::Result<Option<Vec<u8>>> {
         self.folder()?.read_beneath(under, name)
     }
+    fn size(&self, name: &str) -> std::io::Result<Option<u64>> {
+        self.folder()?.size(name)
+    }
     fn walk_beneath(&self, under: &str) -> std::io::Result<Vec<std::path::PathBuf>> {
         self.folder()?.walk_beneath(under)
     }

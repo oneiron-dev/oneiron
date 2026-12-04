@@ -77,6 +77,12 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
         let _ = (under, name);
         Err(io::Error::from(ErrorKind::Unsupported))
     }
+    /// The length in bytes of the file `name`, without reading it; `None` when it is not there.
+    /// A value that cannot say refuses, and its caller then bounds nothing before a read. Need G38.
+    fn size(&self, name: &str) -> io::Result<Option<u64>> {
+        let _ = name;
+        Err(io::Error::from(ErrorKind::Unsupported))
+    }
     /// Every plain file in the tree of the folder `under`, by its path inside it (parts joined by
     /// `/`), in path order: each folder is opened from its held parent with no link followed, so a
     /// folder the holder swaps for a link while the walk runs is neither listed nor entered. A
@@ -346,6 +352,13 @@ impl StoreFiles for FolderFiles {
             return Err(io::Error::new(ErrorKind::FileTooLarge, "a folder's file grew over the bound of a read"));
         }
         Ok(Some(bytes))
+    }
+    fn size(&self, name: &str) -> io::Result<Option<u64>> {
+        match fs::metadata(self.path(name)) {
+            Ok(seen) => Ok(Some(seen.len())),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
     fn walk_beneath(&self, under: &str) -> io::Result<Vec<PathBuf>> {
         beneath::walk(&self.path(under))
@@ -735,6 +748,10 @@ pub(crate) fn blob_piece(hash: &BlobHash) -> u64 {
     u64::from_le_bytes(first) | BLOB_PIECE_BIT
 }
 
+/// More bytes than sealing one part adds to it: a sealed file longer than a bound plus this holds
+/// a plain part over the bound.
+const SEAL_ADDS_UNDER: u64 = 4096;
+
 /// Large bytes beside the rows: `blobs/<hex of the hash>`, one sealed file per BLAKE3 hash of the
 /// plain bytes, the same for every engine on disk.
 pub(crate) struct BlobFiles {
@@ -767,6 +784,13 @@ impl BlobFiles {
                 Err(_) => failed,
             }
         })
+    }
+
+    /// True when the sealed file of `hash` is longer than a plain part of `most` bytes can seal to
+    /// (a seal adds less than [`SEAL_ADDS_UNDER`]), asked of the files without reading it; false
+    /// when the files cannot say.
+    pub fn sealed_over(files: &dyn StoreFiles, hash: &BlobHash, most: u64) -> bool {
+        files.size(&Self::name(hash)).ok().flatten().is_some_and(|len| len > most + SEAL_ADDS_UNDER)
     }
 
     pub fn has(&self, hash: &BlobHash) -> bool {
