@@ -321,7 +321,7 @@ impl ClaimWrite<'_> {
             Some(Locality::OwnServer) => LeavesTo::OwnMachines,
             Some(Locality::ThirdParty) | None => LeavesTo::Hosted,
         };
-        // THE OFFER DECIDES, before any row is read for a kit: the probe is the Owner's sealed question, and an offer
+        // THE OFFER DECIDES, before any row is read for a kit: the probe is the Owner's held-out question, and an offer
         // with a host (or one the model pack does not show) is asked nothing until the may-leave rule (the plan's N7)
         // says what may leave. An empty book makes no difference: the question itself would leave.
         if leaves_to == LeavesTo::Hosted {
