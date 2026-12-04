@@ -141,14 +141,56 @@ fn frontier(ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>) -> Version {
     Version::of(set.iter().copied().filter(|id| !named.contains(id)))
 }
 
-/// The version a line stands at now: its operations and what they reach. `None` for a fork no operation opened.
-pub fn line_version(ops: &BTreeMap<OpId, DocumentOp>, document: DocumentId) -> Option<Version> {
-    if let Some(fork) = document.fork {
-        ops.get(&fork).filter(|op| op.opens_fork && op.document.entity == document.entity)?;
+/// The operations of `ops` whose causes are all here, through every cause; one pass, each operation once. An
+/// operation with a cause that is not here (not yet carried, never made, erased) or in a ring is not among them.
+fn complete(ops: &BTreeMap<OpId, DocumentOp>) -> BTreeSet<OpId> {
+    let mut done: BTreeMap<OpId, bool> = BTreeMap::new();
+    let mut open: BTreeSet<OpId> = BTreeSet::new();
+    for start in ops.keys() {
+        let mut stack = vec![(*start, false)];
+        while let Some((id, expanded)) = stack.pop() {
+            let Some(op) = ops.get(&id) else {
+                done.insert(id, false);
+                continue;
+            };
+            if expanded {
+                done.insert(id, op.cause.heads.iter().all(|c| done.get(c).copied().unwrap_or(false)));
+                open.remove(&id);
+            } else if !done.contains_key(&id) && open.insert(id) {
+                stack.push((id, true));
+                stack.extend(op.cause.heads.iter().filter(|c| !done.contains_key(*c) && !open.contains(*c)).map(|c| (*c, false)));
+            }
+        }
     }
-    let own: BTreeSet<OpId> = ops.iter().filter(|(id, op)| line_of(**id, op) == document).map(|(id, _)| *id).collect();
+    done.into_iter().filter_map(|(id, ok)| ok.then_some(id)).collect()
+}
+
+/// The version a line stands at now, and whether an operation of the line waits: the line's operations whose
+/// causes are all here ([`complete`]) and what they reach. An operation that waits for a cause is of no line until
+/// the cause comes, so one arrived row never ends a line. `None` for a fork no such operation opened.
+fn line_and_waits(ops: &BTreeMap<OpId, DocumentOp>, document: DocumentId) -> Option<(Version, bool)> {
+    let complete = complete(ops);
+    if let Some(fork) = document.fork {
+        ops.get(&fork).filter(|op| op.opens_fork && op.document.entity == document.entity && complete.contains(&fork))?;
+    }
+    let (own, waits): (Vec<OpId>, Vec<OpId>) = ops.iter().filter(|(id, op)| line_of(**id, op) == document).map(|(id, _)| *id).partition(|id| complete.contains(id));
     let all = closure(ops, &Version::of(own))?;
-    Some(frontier(ops, &all))
+    Some((frontier(ops, &all), !waits.is_empty()))
+}
+
+/// The version a line stands at now (see [`line_and_waits`]).
+pub fn line_version(ops: &BTreeMap<OpId, DocumentOp>, document: DocumentId) -> Option<Version> {
+    line_and_waits(ops, document).map(|(version, _)| version)
+}
+
+/// [`line_version`] judged on the view: `None` also where an operation of the line waits and a cause some
+/// operation names was taken by an erase (a mark keeps its key out): a line that holds an erased operation is
+/// missing, never read without it.
+fn line_now(view: &dyn View, ops: &BTreeMap<OpId, DocumentOp>, document: DocumentId) -> Option<Version> {
+    let (version, waits) = line_and_waits(ops, document)?;
+    let erased = |id: &OpId| crate::marks::mark_of(view, &op_key(document.entity, *id)).is_some_and(|mark| mark.keeps_out());
+    let cut = waits && ops.values().flat_map(|op| &op.cause.heads).any(|c| !ops.contains_key(c) && erased(c));
+    (!cut).then_some(version)
 }
 
 /// A document folded: its text, the place of each character shown, and every character in order with whether
@@ -281,7 +323,7 @@ pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> O
     let ops = ops_of(view, document.entity);
     let version = match at {
         Some(at) => at.clone(),
-        None => line_version(&ops, document)?,
+        None => line_now(view, &ops, document)?,
     };
     let set = closure(&ops, &version)?;
     let folded = fold(&legacy_base(view, document.entity), &ops, &set)?;
@@ -297,7 +339,7 @@ pub fn head_text(view: &dyn View, entity: EntityId) -> String {
 pub fn head_text_with(view: &dyn View, entity: EntityId, made: &[(OpId, OpRow)]) -> String {
     let mut ops = ops_of(view, entity);
     ops.extend(made.iter().map(|(id, row)| (*id, row.op.clone())));
-    let folded = line_version(&ops, DocumentId::head(entity)).and_then(|at| fold(&legacy_base(view, entity), &ops, &closure(&ops, &at)?));
+    let folded = line_now(view, &ops, DocumentId::head(entity)).and_then(|at| fold(&legacy_base(view, entity), &ops, &closure(&ops, &at)?));
     folded.map(|f| f.text).unwrap_or_default()
 }
 
@@ -369,12 +411,12 @@ pub fn import_op(view: &dyn View, into: DocumentId, from: DocumentId, at: &Versi
         return Err(missing());
     }
     let ops = ops_of(view, into.entity);
-    let source_now = line_version(&ops, from).ok_or_else(missing)?;
+    let source_now = line_now(view, &ops, from).ok_or_else(missing)?;
     let source_held = closure(&ops, &source_now).ok_or_else(missing)?;
     if !at.heads.iter().all(|h| source_held.contains(h)) || closure(&ops, at).is_none() {
         return Err(missing());
     }
-    let target = line_version(&ops, into).ok_or_else(missing)?;
+    let target = line_now(view, &ops, into).ok_or_else(missing)?;
     let cause = Version::of(target.heads.iter().chain(&at.heads).copied());
     let op = DocumentOp { document: into, cause, after: None, insert: String::new(), delete: Vec::new(), emptied: 0, opens_fork: false };
     let row = OpRow { op, writer: cx.writer, source: Source::UserStated, at: cx.at };
@@ -385,7 +427,7 @@ pub fn import_op(view: &dyn View, into: DocumentId, from: DocumentId, at: &Versi
 pub fn version_after(view: &dyn View, document: DocumentId, made: &[(OpId, OpRow)]) -> Option<Version> {
     let mut ops = ops_of(view, document.entity);
     ops.extend(made.iter().map(|(id, row)| (*id, row.op.clone())));
-    line_version(&ops, document)
+    line_now(view, &ops, document)
 }
 
 /// The fold of `at` for a write on the line `document`: refused as missing where `at` is not a version of that line
@@ -393,7 +435,7 @@ pub fn version_after(view: &dyn View, document: DocumentId, made: &[(OpId, OpRow
 /// fork without an import's check) or is not here whole.
 pub fn folded_at(view: &dyn View, document: DocumentId, at: &Version) -> Result<Folded, Refusal> {
     let ops = ops_of(view, document.entity);
-    let line = closure(&ops, &line_version(&ops, document).ok_or_else(missing)?).ok_or_else(missing)?;
+    let line = closure(&ops, &line_now(view, &ops, document).ok_or_else(missing)?).ok_or_else(missing)?;
     if !at.heads.iter().all(|head| line.contains(head)) {
         return Err(missing());
     }
@@ -405,7 +447,7 @@ pub fn folded_at(view: &dyn View, document: DocumentId, at: &Version) -> Result<
 pub fn ops_for_splice(view: &dyn View, edit: &DocumentEdit, cx: &WriteContext) -> Result<Vec<(OpId, OpRow)>, Refusal> {
     let head = DocumentId::head(edit.entity);
     let ops = ops_of(view, edit.entity);
-    let at = line_version(&ops, head).ok_or_else(no_such_row)?;
+    let at = line_now(view, &ops, head).ok_or_else(no_such_row)?;
     let folded = folded_at(view, head, &at)?;
     let read = DocumentRead { text: folded.text.clone(), version: at.clone(), places: folded.places.clone() };
     let change = TextChange { from: read.cursor(edit.offset), to: read.cursor(edit.offset.saturating_add(edit.remove)), insert: edit.insert.clone() };

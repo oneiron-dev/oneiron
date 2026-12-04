@@ -213,3 +213,28 @@ fn the_trusted_door_refuses_every_write_on_a_document() {
     assert_eq!(NarrowedMemory.fork_at(&view, &page_kind(), &human(40), head, &before).unwrap_err().word, word);
     assert_eq!(NarrowedMemory.import(&view, &page_kind(), &human(40), head, fork, &fork_at).unwrap_err().word, word);
 }
+
+/// The twin through the cause: an arrived operation whose cause names no operation here (and no erase took one)
+/// waits, left out of its line; the head reads and takes an edit. Only a version that names it is missing.
+#[test]
+fn an_operation_whose_cause_is_not_here_waits_and_the_head_still_reads() {
+    let mut v = Vault::new();
+    let doc = a_page(&mut v, "act-1/page", "the plan");
+    let r = read(&v, doc, None);
+    let (v1, batch) = edit(&mut v, 20, doc, &r.version, vec![replace(&r, 8, 8, " holds")]);
+    let mut dangling = first_op(&batch);
+    dangling.op.cause = Version::of([v1.heads[0], OpId::of(&[b"never carried here"])]);
+    dangling.op.after = None;
+    dangling.op.insert = "zebra ".into();
+    dangling.op.delete = vec![];
+    dangling.at = core_rows::scope::Moment(55);
+    let waiting = arrive(&mut v, doc, dangling);
+
+    let head = read(&v, doc, None);
+    assert_eq!(head.text, "the plan holds", "the head reads without the operation that waits for its cause");
+    assert_eq!(head.version, v1);
+    assert_eq!(core_memory::text_ops::read_at(&v.view(), doc, Some(&Version::of([waiting]))), None, "a version that names it is missing");
+    edit(&mut v, 70, doc, &head.version, vec![replace(&head, 0, 3, "a")]);
+    assert_eq!(read(&v, doc, None).text, "a plan holds", "the document still takes an edit");
+    assert_eq!(document_text(&v.view(), doc.entity), "a plan holds", "the old door reads the same head");
+}
