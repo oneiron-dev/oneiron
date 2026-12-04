@@ -347,8 +347,9 @@ fn held_result_door(alive_kept: bool) {
 /// Sentence 4, the ceiling of `alive` for a job's run (the third reading's LOW, the fourth's MED), with the agent's
 /// key on both sides of the deadline. Before `wrap_at` the agent's `alive` is answered with the deadline and keeps the
 /// try; past it `alive` is still answered with the deadline but renews nothing, and a take hands no wake. `result`: the
-/// harness's result, HELD for the Owner (SEATATTACH-N4), is let through past the wrap. With it the try ends as the
-/// harness said; without it the next hand-over ends the try as "seat gone" though an `alive` came within the lease.
+/// harness's ack and result, HELD for the Owner (SEATATTACH-N4), are let through past the wrap. With them the try ends
+/// as the harness said with its wake done; without them the next hand-over ends the try as "seat gone" though an
+/// `alive` came within the lease.
 fn wrap_door(result: bool) {
     let mut vault = installed(LIVE);
     let agent = vault.let_in_agent("an agent", Some(home()));
@@ -358,9 +359,13 @@ fn wrap_door(result: bool) {
     let wrap_at = Some(core_pack_api::rows::scope::Moment(vault.now() + lease));
     let first = SeatRun { wrap_at, ..the_try(a, 1, 0, vec![wake("a job's wake", a)]) };
     hand(&mut vault, &first);
-    let held = result.then(|| match vault.call_as(&agent.key, verbs::RESULT, &ResultArgs { agent: a, run: first.id, end: HarnessEnd::Ended, streams: Vec::new() }, home()) {
+    let held_of = |answer: CallAnswer| match answer {
         CallAnswer::Held { held, .. } => held,
-        other => panic!("the agent's result asks on silence: {other:?}"),
+        other => panic!("the agent's one-way write asks on silence: {other:?}"),
+    };
+    let held = result.then(|| {
+        let ack = held_of(vault.call_as(&agent.key, verbs::ACK, &AckArgs { agent: a, run: first.id, wakes: vec![id("a job's wake")] }, home()));
+        (ack, held_of(vault.call_as(&agent.key, verbs::RESULT, &ResultArgs { agent: a, run: first.id, end: HarnessEnd::Ended, streams: Vec::new() }, home())))
     });
     let alive = |vault: &mut Vault| -> Alive { decode(&done(vault.call_as(&agent.key, verbs::ALIVE, &AliveArgs { agent: a, run: first.id }, home()), &verbs::ALIVE).0) };
     let _ = vault.tick_after(lease * 3 / 4);
@@ -371,15 +376,17 @@ fn wrap_door(result: bool) {
     assert_eq!(alive(&mut vault), Alive { run: first.id, result: false, wrap_at }, "past the wrap the alive is answered and shows the deadline it passed");
     let taken: WakesTaken = decode(&done(vault.call_as(&agent.key, verbs::TAKE, &TakeArgs { agent: a, cursor: 0 }, home()), &verbs::TAKE).0);
     assert_eq!((taken.run, taken.wakes.len()), (None, 0), "past the wrap a take hands no wake of that try");
-    if let Some(held) = held {
-        vault.answer_the_ask_of(held);
+    if let Some((ack, result)) = held {
+        vault.answer_the_ask_of(ack);
+        let (_, ack_refusals) = vault.ticks_and_refusals(8);
+        vault.answer_the_ask_of(result);
         let (_, refusals) = vault.ticks_and_refusals(8);
-        assert!(refusals.is_empty(), "the result past the wrap lands: {refusals:?}");
+        assert!(ack_refusals.is_empty() && refusals.is_empty(), "the ack and the result past the wrap land: {ack_refusals:?} {refusals:?}");
         assert!(alive(&mut vault).result, "the harness sees its result");
     }
     let end = hand(&mut vault, &the_try_after(&next));
     if result {
-        assert_eq!((end.end, end.undone), (SeatEnd::Ended, vec![id("a job's wake")]), "the result after the wrap is judged as after a lapsed lease: it stands");
+        assert_eq!((end.end, end.undone), (SeatEnd::Ended, Vec::new()), "the ack and the result after the wrap are judged as after a lapsed lease: they stand");
     } else {
         assert_eq!((end.end, end.undone), (SeatEnd::Failed { word: words::SEAT_GONE }, vec![id("a job's wake")]), "an alive within the lease renewed nothing past the wrap");
     }
@@ -391,7 +398,7 @@ fn s4_past_its_wrap_a_try_with_no_result_ends_as_seat_gone_though_the_agents_ali
 }
 
 #[test]
-fn s4_a_result_let_through_past_the_wrap_lands_and_the_try_ends_as_the_harness_said() {
+fn s4_an_ack_and_a_result_let_through_past_the_wrap_land_and_the_try_ends_as_the_harness_said() {
     wrap_door(true);
 }
 

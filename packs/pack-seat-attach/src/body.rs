@@ -180,7 +180,8 @@ impl SeatAttach {
         // hand-over interval of calls per carried try. A give-back changes nothing (the port's names), so writes nothing.
         let gave_back = answer.end == crate::forms::SeatEnd::GaveBack;
         let batch = if !gave_back && (changed || !calls.is_empty()) { and_deleted(put(Some(&read), &a)?, calls) } else { Batch::new() };
-        let ended = !matches!(answer.end, crate::forms::SeatEnd::Parked { .. });
+        // A park and a give-back end nothing: no receipt of an end.
+        let ended = !(gave_back || matches!(answer.end, crate::forms::SeatEnd::Parked { .. }));
         let answer = Answer { output: encode(&answer), batch, ..Answer::default() };
         Ok(if ended { answer.ending_in(words::ENDED) } else { answer })
     }
