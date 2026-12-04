@@ -164,11 +164,17 @@ fn after_an_agents_erase_no_answer_names_it_as_the_holder_of_a_line() {
     let turn = turn(&mut vault, "who can look at the pump");
     write_as(&mut vault, &leaves, verbs::CLAIM, &claim(&turn, erased)).expect("claimed");
     assert_eq!(who(&mut vault, std::slice::from_ref(&turn)).awaiting, vec![AwaitedSeen { turn: id_of(&turn), holder: Some(erased) }], "before the erase the holder is named");
+    // The Owner is shown an agent's own row: his own claim (as himself) is refused with the holder's name while that
+    // row stands, so the same refusal after the erase has a name it could give.
+    let owner_id = vault.owner_person().0;
+    let named = refused(answer_of(&mut vault, verbs::CLAIM, &claim(&turn, owner_id)));
+    assert!(named.word.as_str() == "room.line_held" && named.why.ends_with(&erased.to_hex()), "before the erase the refusal names the holder: {}", named.why);
 
     vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, erased), core_vault::log::log_place());
     assert_eq!(who(&mut vault, std::slice::from_ref(&turn)).awaiting, Vec::new(), "no answer of room.who names the erased agent");
     let held = write_as(&mut vault, &stays, verbs::CLAIM, &claim(&turn, second)).expect_err("held");
     assert_eq!(held.word.as_str(), "room.line_held", "the line is still held: only the roster's read may say that its holder is gone");
-    assert!(!held.why.contains(&erased.to_hex()), "the refusal names no erased agent: {}", held.why);
+    let unnamed = refused(answer_of(&mut vault, verbs::CLAIM, &claim(&turn, owner_id)));
+    assert!(unnamed.word.as_str() == "room.line_held" && !unnamed.why.contains(&erased.to_hex()), "the refusal names no erased agent, to the Owner either: {}", unnamed.why);
     assert_eq!(rows_of_the_pack(&mut vault)[0], 1, "the claim row of the standing turn stays (need ROOM-N1)");
 }
