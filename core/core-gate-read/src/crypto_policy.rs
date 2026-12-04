@@ -11,17 +11,13 @@
 //!   nothing, needs no key and can NOT reach a capsule's bytes: a registration holds none.
 
 use core_base::fingerprint::Id;
-use core_base::register::Name;
 use core_decls::setting::{SlotStanding, Value};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, RowKey, View};
-use core_secret::inventory::KIND_CAPSULE_REGISTRATION;
+use core_secret::inventory::{KIND_CAPSULE_REGISTRATION, TABLE_CAPSULE_REGISTRATION};
 use core_secret::policy::KEY_CRYPTO_POLICY;
 use core_secret::{PolicyRead, PolicyStanding, Registration};
 use core_setting::{KeyTable, ReadAt};
-
-/// The table of the registrations: one row for each capsule that is live, keyed by the capsule's id.
-pub const TABLE_CAPSULE_REGISTRATION: Name = Name::new("secret.capsule_registration");
 
 /// THE ONE READ of the encryption policy: Setting's value in force of `vault.crypto_policy` at the vault with the
 /// standing of its slot, and whether this copy has joined a live machine (`joined`; a restored copy that has not

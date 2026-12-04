@@ -4,7 +4,8 @@
 use super::super::testing::*;
 use super::*;
 use core_base::fingerprint::{Id, Purpose};
-use core_gate_read::crypto_policy::{TABLE_CAPSULE_REGISTRATION, store_registration};
+use core_gate_read::crypto_policy::store_registration;
+use core_secret::inventory::TABLE_CAPSULE_REGISTRATION;
 use core_rows::store::{Draft, RowKey};
 use core_secret::{Keystore, PolicyRead};
 

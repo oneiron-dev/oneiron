@@ -560,14 +560,17 @@ pub const INVARIANTS: &[Invariant] = &[
 pub struct KindOfRow {
     pub name: Name,
     pub table: Name,
-    /// The reason its rows stay on one machine (every Secret kind stays: SE-2).
+    /// The reason its rows stay on one machine (the custody's kinds stay: SE-2); empty for a kind whose rows TRAVEL.
     pub stays_on_one_machine: &'static str,
 }
 
-/// Secret's kinds of row. Both stay on the machine that holds the custody (SE-2; ARCH-0069
-/// `#custody-seal-built`: "raw custody rows stay out of replication").
+/// Secret's kinds of row. The custody's two stay on the machine that holds the custody (SE-2; ARCH-0069
+/// `#custody-seal-built`: "raw custody rows stay out of replication"). A capsule's registration TRAVELS with the
+/// vault's rows (the encryption switch's design, part 9), so every machine answers the question "which live rows
+/// are not under read" from the same rows; it holds no key byte and no plain byte.
 pub fn kinds() -> Vec<KindOfRow> {
     vec![
+        KindOfRow { name: inventory::KIND_CAPSULE_REGISTRATION, table: inventory::TABLE_CAPSULE_REGISTRATION, stays_on_one_machine: "" },
         KindOfRow {
             name: custody::KIND_CUSTODY_RECORD,
             table: custody::TABLE_CUSTODY,

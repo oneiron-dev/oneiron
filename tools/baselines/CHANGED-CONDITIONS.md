@@ -493,3 +493,7 @@ another hash under them is refused at install, for a removed pack too.
   root's pins with that root's proof (`part::PinnedRootHandedOn`); the tests' hand-overs are made so (`handed_on`), with
   every assertion kept. In `t1_...`, the frame's parts are compared with the act's framed parts (a format-2 act has no
   parts without its signer's pins), and the non-root's refused hand-over stays format 1. Names kept as the rule asks.
+- core-secret `tests::se_2_custody_rows_stay_on_one_machine`: Secret's `kinds()` now holds a third kind, a capsule's
+  registration (`secret.capsule_registration`, the encryption switch's inventory), which TRAVELS and holds no key byte;
+  the test still holds SE-2 for the custody's two kinds (each stays on one machine, with its reason) and counts three
+  kinds in all. Before, the Gate declared that kind beside the list. The name is kept as the rule asks.

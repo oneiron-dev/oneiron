@@ -161,9 +161,15 @@ fn scope_kind(k: core_scope::ScopeKind) -> KindDecl {
     decl
 }
 
-/// Secret cannot name `KindDecl` (TRIAL[secret-1]): every kind of Secret stays on one machine (SE-2).
+/// Secret cannot name `KindDecl` (TRIAL[secret-1]): the custody's kinds stay on one machine (SE-2) and a capsule's
+/// registration travels (Secret's `kinds()` says which, by the reason it gives or leaves empty). At a restore over a
+/// live vault the LIVE vault's rows stand for every kind of Secret's: for the inventory too, since an image's rows
+/// would bring back the registration of a capsule that ended since and drop the one of a capsule sealed since.
 fn secret_kind(k: core_secret::KindOfRow) -> KindDecl {
-    let mut decl = KindDecl::new(k.name, k.table, Shape::Table).stays_on_one_machine(k.stays_on_one_machine);
+    let mut decl = KindDecl::new(k.name, k.table, Shape::Table);
+    if !k.stays_on_one_machine.is_empty() {
+        decl = decl.stays_on_one_machine(k.stays_on_one_machine);
+    }
     decl.over_live = OverLive::Live;
     decl
 }
@@ -318,15 +324,6 @@ fn scope_part() -> NotionPart {
 fn secret_part() -> NotionPart {
     let mut p = empty("secret");
     p.part.kinds = core_secret::kinds().into_iter().map(secret_kind).collect();
-    // The inventory of capsules (the encryption switch's design, part 9): a registration is stored beside what
-    // carries its capsule and travels with the vault's rows, so each machine answers the question "which live rows
-    // are not under read" from the same rows. It holds no key byte and no plain byte.
-    // A restore over a live vault keeps the LIVE vault's registrations, as it keeps every other kind of Secret's:
-    // the inventory says which capsules are live now. An image's rows would bring back the registration of a
-    // capsule that ended since, and drop the one of a capsule sealed since: the question would answer the past.
-    let mut registration = KindDecl::new(core_secret::inventory::KIND_CAPSULE_REGISTRATION, core_gate_read::crypto_policy::TABLE_CAPSULE_REGISTRATION, Shape::Table);
-    registration.over_live = OverLive::Live;
-    p.part.kinds.push(registration);
     p.part.keys = core_secret::settings::setting_keys().into_iter().chain([core_secret::renewal::renew_ahead_key(), core_secret::scan::scan_allows_pattern_key()]).collect();
     p.part.effects = vec![effect(effects::SECRET)];
     p.part.words.error_words = core_secret::words();
