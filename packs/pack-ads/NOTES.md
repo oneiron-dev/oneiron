@@ -1,9 +1,11 @@
 # pack-ads: notes of the first build (Sat 5 Dec 2026)
 
-- **Lines of Rust**: 280 of code (`src/lib.rs` 58, `src/declaration.rs` 59, `src/forms.rs` 163), 340 of tests
-  (`src/tests.rs` 120, `tests/ads/` 222). Old code it stands for: none (brief section 3: no old code).
-- **Check**: `cargo check -p pack-ads` after a one-line edit, on the builders' machine: see HAND-IN (crate_seconds).
-- **Tests**: `python3 -I tools/test_change.py pack-ads`: 15 passed, 0 failed, 0 ignored, 1.5 s after a warm build.
+- **Lines of Rust**: 283 of code (`src/lib.rs` 58, `src/declaration.rs` 55, `src/forms.rs` 170), 355 of tests
+  (`src/tests.rs` 133, `tests/ads/` 222). Old code it stands for: none (brief section 3: no old code).
+- **Check**: `cargo check -p pack-ads` after a one-line edit: 0.16 s (median of three, `tools/crate_seconds.sh`, on the
+  builders' machine under a load near 90); the workspace's check after it 0.32 s.
+- **Tests**: 1.46 s (`crate_seconds.sh`); `python3 -I tools/test_change.py pack-ads`: 16 passed, 0 failed, 0
+  ignored, 1.6 s after a warm build.
 
 The pack has NO body (`// CHOICE[ADS-1]`): a declaration, three kinds of Memory's, eight files, pure forms. It
 names `core-pack-api` and nothing else of the core. It declares no verb, key, job, hook, port, request, effect,
@@ -15,11 +17,14 @@ sealed format, word or Grant asked.
 | 1 | installs with no body; kinds and files in the catalogue, pinned by hash; no row, no job | PASSED | `the_pack_installs_with_no_body_its_kinds_and_files_in_the_catalogue_pinned_by_hash_and_writes_no_row_and_arms_no_job` |
 | 2 | skills found by `skills`; an upgrade shows the new text; a removal takes the skills, rows stay | NOT PASSED | G14 |
 | 3 | an agent makes three variants with a draft claim each; a person approves one; an outside edit is a new version | NOT PASSED | CORE-WRITES-PACK-ROWS |
-| 4 | results from two platforms keep their own definitions; no row or read holds a total | PART: the declaration's part PASSED; the rows NOT PASSED | `each_result_keeps_its_own_definitions_and_no_kind_field_or_read_of_this_pack_holds_a_total` (+ properties in `src/tests.rs`); CORE-WRITES-PACK-ROWS, G139 |
+| 4 | results from two platforms keep their own definitions; no row or read holds a total | PART: the declaration's part PASSED; the rows NOT PASSED | `each_result_keeps_its_own_definitions_and_no_kind_field_or_read_of_this_pack_holds_a_total` (+ properties in `src/tests.rs`: a total only where all five definitions are given and match); CORE-WRITES-PACK-ROWS, G139 |
 | 5 | after a close, a reopen and a tick claims and results read the same, and nothing ran | PART: the pack's part PASSED; the rows NOT PASSED | `after_a_close_a_reopen_and_a_tick_nothing_of_this_pack_ran_and_nothing_is_owed`; CORE-WRITES-PACK-ROWS |
 | 6 | a second reader with no power at the artifact's place sees no creative and no result | NOT PASSED | CORE-WRITES-PACK-ROWS |
 | 7 | erase the artifact: its claim and its results go in the erase's commit | NOT PASSED | CORE-WRITES-PACK-ROWS (results also G139) |
 | 8 | no effect reached: nothing published, nothing spent; no other loss reached | PASSED | `no_effect_is_reached_so_nothing_is_published_or_spent_and_no_other_loss_is_reached` |
+
+Ready for sentence 2 (passes nothing of it): `each_skill_file_reads_in_the_form_skills_reads_under_its_folders_name`
+reads each shipped `SKILL.md` with the reader of `pack-skills` (a landed pack, a dev-dependency).
 
 One PROTOTYPE, which passes no sentence:
 `prototype_the_cores_memory_verb_refuses_an_owners_ads_creative_claim_on_his_artifact_today`: the Owner uploads a
@@ -34,7 +39,7 @@ The four every pack owes (guide, part 6): installed with no step by hand (senten
 ## Old lines
 | piece | old lines | new lines |
 |---|---|---|
-| declaration, forms, files | 0 (no old code; a script outside the engine is not ported, brief section 3) | 280 of Rust, 8 text files |
+| declaration, forms, files | 0 (no old code; a script outside the engine is not ported, brief section 3) | 283 of Rust, 8 text files |
 
 ## Writers, and what stays after an erase
 - `ads.creative`: a Claim in `memory.claim`; subject the artifact's entity; `written_from = [artifact]`. The claim's key

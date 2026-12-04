@@ -147,12 +147,12 @@ pub mod reference_fields {
 pub struct Definitions(pub [String; 5]);
 
 impl Definitions {
-    /// The definitions of one result's fields; `None` when one is missing (a result without its definitions is
-    /// added to nothing).
+    /// The definitions of one result's fields; `None` when one is missing or empty (a result without its
+    /// definitions is added to nothing: two empty currencies are not one currency).
     pub fn of(fields: &BTreeMap<String, String>) -> Option<Definitions> {
         let mut out: [String; 5] = Default::default();
         for (slot, name) in out.iter_mut().zip(result_fields::DEFINITIONS) {
-            *slot = fields.get(name)?.clone();
+            *slot = fields.get(name).filter(|v| !v.is_empty())?.clone();
         }
         Some(Definitions(out))
     }

@@ -126,6 +126,8 @@ proptest! {
 }
 
 #[test]
-fn no_total_over_no_results() {
+fn no_total_over_no_results_and_none_over_an_empty_definition() {
     assert!(!total_allowed(&[]));
+    let empty_currency = result(&["purchase", "7d", "click", "", "UTC"]);
+    assert!(!total_allowed(&[empty_currency.clone(), empty_currency]), "two empty currencies are not one currency");
 }
