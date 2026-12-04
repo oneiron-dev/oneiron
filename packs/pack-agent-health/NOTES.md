@@ -8,7 +8,7 @@
   pack is 5,500 against 11,111 old lines.
 - `cargo check -p pack-agent-health` after a warm one-line edit: 0.78 s; its tests (`tools/test_change.py`): build 1.2 s,
   run 0.9 s (on a shared machine, load 15).
-- The run that added the style numbers (the continuity plan's need N8): 470 lines of code (net) and 192 of tests;
+- The run that added the style numbers (the continuity plan's need N8): 472 lines of code (net) and 192 of tests;
   `cargo check -p pack-agent-health` after a one-line edit 8.6 s at load 89 on the 32-thread machine (0.78 s at
   load 15 before); the pack's 47 tests run in 6.6 s (`tools/test_change.py`, load 77), the import of 800 turns being most of it.
 - Tests: 38 (19 pure, 19 through the base host), one test binary. The base-host tests install the landed packs `tasks`
