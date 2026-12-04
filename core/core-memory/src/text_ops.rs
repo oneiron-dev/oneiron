@@ -162,6 +162,24 @@ fn anchors(ops: &BTreeMap<OpId, DocumentOp>) -> BTreeSet<CharId> {
     ops.values().filter_map(|op| op.after).collect()
 }
 
+/// What the walks over operations need of one: the operations it names as its cause. One walk serves the text
+/// operations and the layout operations (need G48, `crate::layout_ops`).
+pub trait Caused {
+    fn causes(&self) -> &[OpId];
+}
+
+impl Caused for DocumentOp {
+    fn causes(&self) -> &[OpId] {
+        &self.cause.heads
+    }
+}
+
+impl<T: Caused> Caused for &T {
+    fn causes(&self) -> &[OpId] {
+        (*self).causes()
+    }
+}
+
 /// Which line an operation is of: the fork it opens, or the line it was written on.
 fn line_of(id: OpId, op: &DocumentOp) -> DocumentId {
     if op.opens_fork { DocumentId { entity: op.document.entity, fork: Some(id) } } else { op.document }
@@ -169,26 +187,26 @@ fn line_of(id: OpId, op: &DocumentOp) -> DocumentId {
 
 /// The operations a version holds: its frontier and every operation their causes reach. `None` when one of them
 /// is not among `ops` (erased, not shown, or of another entity): the version is missing, never read in part.
-pub fn closure(ops: &BTreeMap<OpId, DocumentOp>, version: &Version) -> Option<BTreeSet<OpId>> {
+pub fn closure<T: Caused>(ops: &BTreeMap<OpId, T>, version: &Version) -> Option<BTreeSet<OpId>> {
     let mut held = BTreeSet::new();
     let mut todo: Vec<OpId> = version.heads.clone();
     while let Some(id) = todo.pop() {
         if held.insert(id) {
-            todo.extend(ops.get(&id)?.cause.heads.iter().copied());
+            todo.extend(ops.get(&id)?.causes().iter().copied());
         }
     }
     Some(held)
 }
 
 /// The frontier of a set of operations: those no other of the set names as its cause.
-fn frontier(ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>) -> Version {
-    let named: BTreeSet<OpId> = set.iter().flat_map(|id| ops[id].cause.heads.iter().copied()).collect();
+pub(crate) fn frontier<T: Caused>(ops: &BTreeMap<OpId, T>, set: &BTreeSet<OpId>) -> Version {
+    let named: BTreeSet<OpId> = set.iter().flat_map(|id| ops[id].causes().iter().copied()).collect();
     Version::of(set.iter().copied().filter(|id| !named.contains(id)))
 }
 
 /// The operations of `ops` whose causes are all here, through every cause; one pass, each operation once. An
 /// operation with a cause that is not here (not yet carried, never made, erased) or in a ring is not among them.
-fn complete(ops: &BTreeMap<OpId, DocumentOp>) -> BTreeSet<OpId> {
+pub(crate) fn complete<T: Caused>(ops: &BTreeMap<OpId, T>) -> BTreeSet<OpId> {
     let mut done: BTreeMap<OpId, bool> = BTreeMap::new();
     let mut open: BTreeSet<OpId> = BTreeSet::new();
     for start in ops.keys() {
@@ -199,11 +217,11 @@ fn complete(ops: &BTreeMap<OpId, DocumentOp>) -> BTreeSet<OpId> {
                 continue;
             };
             if expanded {
-                done.insert(id, op.cause.heads.iter().all(|c| done.get(c).copied().unwrap_or(false)));
+                done.insert(id, op.causes().iter().all(|c| done.get(c).copied().unwrap_or(false)));
                 open.remove(&id);
             } else if !done.contains_key(&id) && open.insert(id) {
                 stack.push((id, true));
-                stack.extend(op.cause.heads.iter().filter(|c| !done.contains_key(*c) && !open.contains(*c)).map(|c| (*c, false)));
+                stack.extend(op.causes().iter().filter(|c| !done.contains_key(*c) && !open.contains(*c)).map(|c| (*c, false)));
             }
         }
     }
@@ -251,7 +269,7 @@ pub struct Folded {
 
 /// The causal depth of each operation: one more than the deepest of its causes. `None` for a ring or a cause that
 /// is not among `ops`.
-fn depths(ops: &BTreeMap<OpId, &DocumentOp>) -> Option<BTreeMap<OpId, u64>> {
+pub(crate) fn depths<T: Caused>(ops: &BTreeMap<OpId, T>) -> Option<BTreeMap<OpId, u64>> {
     let mut depth: BTreeMap<OpId, u64> = BTreeMap::new();
     let mut open: BTreeSet<OpId> = BTreeSet::new();
     for start in ops.keys() {
@@ -259,7 +277,7 @@ fn depths(ops: &BTreeMap<OpId, &DocumentOp>) -> Option<BTreeMap<OpId, u64>> {
         while let Some((id, expanded)) = stack.pop() {
             let op = ops.get(&id)?;
             if expanded {
-                let d = 1 + op.cause.heads.iter().map(|c| depth[c]).max().unwrap_or(0);
+                let d = 1 + op.causes().iter().map(|c| depth[c]).max().unwrap_or(0);
                 depth.insert(id, d);
                 open.remove(&id);
                 continue;
@@ -271,7 +289,7 @@ fn depths(ops: &BTreeMap<OpId, &DocumentOp>) -> Option<BTreeMap<OpId, u64>> {
                 return None;
             }
             stack.push((id, true));
-            for cause in &op.cause.heads {
+            for cause in op.causes() {
                 if open.contains(cause) {
                     return None;
                 }

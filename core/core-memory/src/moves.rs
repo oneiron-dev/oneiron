@@ -111,7 +111,7 @@ fn shown_or_archived(view: &dyn View, key: &RowKey) -> bool {
     matches!(presence(view, key), Some(PS::Shown | PS::Archived))
 }
 
-fn with_lineage(batch: Batch, key: &RowKey, place: Place, lineage: &Lineage) -> Batch {
+pub(crate) fn with_lineage(batch: Batch, key: &RowKey, place: Place, lineage: &Lineage) -> Batch {
     if lineage.written_from.is_empty() { batch } else { batch.put(lineage_draft(key, place, lineage)) }
 }
 
@@ -367,7 +367,7 @@ fn with_ops(mut batch: Batch, entity: EntityId, place: Place, made: &[(OpId, OpR
 }
 
 /// The entity of a document a write reaches: of `kind`, which declares a text document, and shown.
-fn document_entity(view: &dyn View, kind: &KindDecl, entity: EntityId) -> Result<(Row, EntityBody), Refusal> {
+pub(crate) fn document_entity(view: &dyn View, kind: &KindDecl, entity: EntityId) -> Result<(Row, EntityBody), Refusal> {
     check_shape(kind, &TABLE_ENTITY, kind.shape == Shape::Entity { document: Some(DocumentForm::Text) })?;
     let (row, body) = read_entity(view, &entity).ok_or_else(no_such_row)?;
     if body.kind != kind.name {

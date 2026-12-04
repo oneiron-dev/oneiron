@@ -63,6 +63,7 @@ pub mod index;
 pub mod indexing;
 pub mod keys;
 mod kinds;
+pub mod layout_ops;
 pub mod life;
 pub mod lineage;
 pub mod marks;

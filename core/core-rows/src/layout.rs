@@ -123,22 +123,25 @@ pub struct MarkRun {
 }
 
 /// One container as a read gives it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ContainerRead {
-    /// The marks of a marked text, run by run over the text read beside them.
-    Marks(Vec<MarkRun>),
-    /// The cells of a map that hold something, by name.
-    Map(BTreeMap<String, CellValue>),
-    /// The children of a list or a tree node, in order.
-    Children(Vec<ContainerId>),
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ContainerRead {
+    /// The cells that hold something, by name: of a map (a map's root, a cell's map, a list's or a tree's child).
+    pub cells: BTreeMap<String, CellValue>,
+    /// The children, in order: of a list's root, of a tree's root and of a tree's node.
+    pub children: Vec<ContainerId>,
 }
 
 /// A document's layout as a read at one version gives it: the layout version (a pin to read it at again), every
-/// container that stands, by id, and what could not be placed.
+/// container that stands (reached from the root through cells and children), by id, the marks of a marked text over
+/// the text read beside them, and what could not be placed.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct LayoutRead {
     pub version: Version,
     pub containers: BTreeMap<ContainerId, ContainerRead>,
+    /// The marks of a marked text, run by run over `text`; empty for every other layout.
+    pub marks: Vec<MarkRun>,
+    /// The text the marks run over (need G37's read of the same document); `None` for every other layout.
+    pub text: Option<crate::document::DocumentRead>,
     /// The operations of the version that change nothing they may change (a move that would put a node inside
     /// itself, a change of a container that is not there or was removed): each is left out whole and named here.
     pub skipped: Vec<OpId>,
