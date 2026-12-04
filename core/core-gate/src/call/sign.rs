@@ -141,6 +141,14 @@ fn key_for(gate: &Gate, read: &ReadState, actor: &ProvedActor, signer: MustSign)
     }
 }
 
+/// The use a draft's signature is made for (the switch's design, part 12): an act that writes the crypto policy is a
+/// policy act, signed in format 2 under its rule; every other act is a frequent act, signed as before.
+fn signature_use(draft: &ActDraft) -> core_secret::SignatureUse {
+    let writes_the_policy = draft.kind == core_setting::ACT_SET
+        && core_setting::SettingActPayload::decode(&draft.payload).is_some_and(|payload| payload.writes.iter().any(|write| write.key == core_secret::policy::KEY_CRYPTO_POLICY));
+    if writes_the_policy { core_secret::SignatureUse::PolicyAct } else { core_secret::SignatureUse::FrequentAct }
+}
+
 /// Signs the drafts in order, each with the key [`DraftToSign::of`] names for it. The first names
 /// the heads of the log as its parents; each later one names the one before; each signer's
 /// number counts on from its last act in the log and from the drafts it signed before in this run.
@@ -192,8 +200,9 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
         let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
         *seq += 1;
         let named = if fixed.is_none() && to_sign.signer == MustSign::ActingKey { named_actor(&read.folded, actor, &public) } else { None };
+        let use_of = signature_use(&to_sign.draft);
         let body = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: public, seq: *seq, parents, at: times.authority, actor: named };
-        let act = SignedAct::sign(body, &gate.keystore, &key).ok_or_else(|| no_key("the keystore did not sign with the key this act needs"))?;
+        let act = SignedAct::sign_for_use(body, &gate.keystore, &key, use_of).ok_or_else(|| no_key("the keystore did not sign with the key this act needs"))?;
         parents = vec![act.id()];
         out.push(act);
     }
