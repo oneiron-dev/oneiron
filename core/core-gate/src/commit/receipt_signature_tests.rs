@@ -26,6 +26,7 @@ fn receipt(at: u64, machine: &PublicKey) -> Receipt {
         acts: Vec::new(),
         outer: None,
         proved: None,
+        made_with: None,
     }
 }
 
