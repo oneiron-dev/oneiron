@@ -1,7 +1,7 @@
 # Written by `python3 -I tools/workspace_hack.py --write`: do not edit by hand (without --write it checks this file).
 # Every outside crate that one member alone would build with other features than the whole workspace does, with the
-# workspace's features, as dev-dependencies: tools/test_change.py adds this member to every test build it starts, so
-# that a change of the members it selects builds none of these crates again. A shipped build never sees it.
+# workspace's features (dev-dependencies for the target, build-dependencies for the host): tools/test_change.py adds
+# this member to every test build it starts, so that no selection builds these crates again. A shipped build never sees it.
 [package]
 name = "workspace-hack"
 description = "Test equipment: names outside crates with the workspace's features so that every test build unifies them the same way. Holds no code."

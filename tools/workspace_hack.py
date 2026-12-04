@@ -20,8 +20,10 @@ Usage
 The land step runs `python3 -I tools/workspace_hack.py --write` before it commits a changed Cargo.toml or Cargo.lock
 (then `cargo metadata --offline` once, so Cargo.lock holds the member). Targets: x86_64-unknown-linux-gnu (the build
 hosts) and aarch64-apple-darwin (the Macs); a crate whose features are the same on both stands in [dev-dependencies],
-one that differs stands in each target's own table. The features are read with `cargo tree` (target side only:
-normal and dev edges, no proc-macro, no build script), whose resolver is the one `cargo test` uses.
+one that differs stands in each target's own table. The features are read with `cargo tree`, whose resolver is the one
+`cargo test` uses: the target side from normal and dev edges without proc-macros (named as dev-dependencies); the host
+side, what the whole graph (proc-macro and build edges) flips beyond that, named as build-dependencies with the union
+of the host's and the target's features (Cargo's resolver unifies them although the member has no build script).
 
 Exit codes: 0 the file is as written (or was written); 1 it differs; 2 cargo failed or a bad argument.
 """
@@ -36,8 +38,8 @@ TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin")
 LINE = re.compile(r"^(\S+) v(\S+)( \([^)]*\))? \[(.*)\]( \(\*\))?$")  # `name vX.Y.Z [f1,f2]`; members and git crates carry `(source)`
 HEADER = """# Written by `python3 -I tools/workspace_hack.py --write`: do not edit by hand (without --write it checks this file).
 # Every outside crate that one member alone would build with other features than the whole workspace does, with the
-# workspace's features, as dev-dependencies: tools/test_change.py adds this member to every test build it starts, so
-# that a change of the members it selects builds none of these crates again. A shipped build never sees it.
+# workspace's features (dev-dependencies for the target, build-dependencies for the host): tools/test_change.py adds
+# this member to every test build it starts, so that no selection builds these crates again. A shipped build never sees it.
 [package]
 name = "{name}"
 description = "Test equipment: names outside crates with the workspace's features so that every test build unifies them the same way. Holds no code."
