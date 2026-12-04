@@ -3597,6 +3597,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-code-workspace"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "pack-code-history",
+ "pack-tasks",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-commitments"
 version = "0.0.1"
 dependencies = [
@@ -4280,15 +4299,20 @@ dependencies = [
 name = "pack-persona"
 version = "0.0.1"
 dependencies = [
+ "core-checkin",
  "core-gate",
  "core-grant",
  "core-pack",
  "core-pack-api",
  "core-vault",
  "pack-context-board",
+ "pack-experiment-loop",
+ "pack-model-routing",
  "pack-source-import",
+ "pack-tasks",
  "postcard",
  "proofs-host",
+ "proofs-test-client",
  "proptest",
  "serde",
 ]
