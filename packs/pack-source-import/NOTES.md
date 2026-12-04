@@ -1,4 +1,49 @@
-# pack-source-import: notes after the run that states a turn's model (continuity plan, run R2)
+# pack-source-import: notes after the run that keeps a growing history one document (core wave, run w2)
+
+## The run that keeps a growing history one document (TURN-AFTER-SUPERSEDE), and the mends of the reading of R2
+Why: a session log that grew landed as a NEW document and the old one was archived; another pack cannot read an
+archived document of this kind, so every exchange, quote or ruling that named a turn of the old one read no words after
+the next import of a live session.
+1. THE GROW. A run that finds an item changed asks first whether its turns only GREW: the document stands as it landed
+   (no person edited it), the turns it holds are the first turns of the new read, each the same speaker, time and words
+   (`StoredTurn` compared), and there are more. Then the SAME document is put again (`put_entity` under the origin of
+   the batch that first landed it: the entity id stays), its original and text are the new turns, the side list is
+   restated, and the row `import.landed` gains a version (`versions: Vec<VersionRow { batch, turns }>`, absent when
+   empty, so a row written before reads as it was). Version N holds the first `turns` turns of every later one; a
+   turn's segment id is the item and its place, so it stays. A turn rewritten or taken out (or a document, or an
+   edited one) lands a new document beside the archived one, as before. `Ran::grown` (at the END of `Ran`) counts the
+   grown items; they are ALSO counted in `counts.superseded`, so a reader of the earlier form reads the same counts,
+   and `superseded - grown` is the rewritten ones: the answer says which.
+2. THE UNDO of a batch that grew a document cuts it back to the version before (its first `turns` turns, put again
+   under the same id) and gives the item's row back to the batch before. A document landed before versions were kept
+   reads as one version (`batch: None`) and grows like the others (its first batch is found among the item's batches
+   by the entity id it makes).
+3. `Read::Versions { document }` -> `VersionsSeen { document, versions: Vec<VersionSeen { version, batch, turns }> }`.
+4. THE PORT'S TURN FORM (the reading's MED): `ItemContent::Turns` holds `SourceTurn { speaker, at_ms, text }` again,
+   the form the port had before run R2 (postcard is positional: a field added inside a Vec breaks every filler that
+   mirrors the form). A filler that states models uses `ItemContent::TurnsAndModels { turns, models: Vec<(u32, String)> }`,
+   the variant at the END. `Turn` (five fields) stays the form of `Read::Turns`.
+5. THE READING'S LOW LINES: a run that brings a document back from the archive (after an undo or a retraction, or an
+   earlier version) restates the models as a run that finds it standing does (one helper, `run::restated`); pairs pass
+   over a slash command typed with arguments (`/model <name>`, a user turn by the decoder); the Codex decoder finds a
+   reply's model with one cursor walked with the messages (it was a scan back from the end for each reply); PACK.md
+   says an undo leaves the models a run stated. NOT done: the pre-existing line (an item erased here whose file
+   CHANGED is counted known, with no word that new words were held back): its test asserts the count by name, and a
+   new word of `LeftOutWhy` is a name for the lead first.
+Tests (each red-capable; the restore test was seen red with its fix taken out): in the vault,
+a_live_session_imported_three_times_keeps_one_document_and_gains_a_version_at_each_import,
+a_reference_to_a_turn_of_version_1_reads_the_same_bytes_at_version_3, a_rewritten_history_still_lands_as_a_new_document_and_says_so,
+undoing_the_batch_that_grew_a_document_cuts_it_back_to_the_version_before,
+a_filler_that_encodes_the_ports_first_turn_form_lands_its_turns_and_one_that_states_models_hands_them_beside (the test
+pack encodes the turns with a mirror of the first form, and a second item with the new variant),
+the_pairs_take_the_last_reply_pass_over_a_typed_command_and_end_at_another_speaker,
+a_history_brought_back_from_the_archive_by_a_run_that_states_its_models_reads_with_them.
+Measured on the builders' machine (JOBS=4, load 33 to 39): check after a one-line edit 1.0 s; tests 107 (54 in `src/`,
+53 through the Gate in ONE binary), run 3.4 s. This run added 203 lines of code (21 taken out) and 209 of tests (3
+taken out). Nothing ported: no old line stands for it.
+What stays after an erase: unchanged. The versions are a field of `import.landed` under the document (batch ids and
+counts alone, no word); the erase of the one document takes every version's words, its originals (each put bound
+its bytes to the same row) and the row with the side list and the versions.
 
 ## The run that states a turn's model and reads the owner's exchanges (on the landed pack)
 Why: a person's exchanges with the owner are evidence of their voice. Each must say which model wrote it (a silent
@@ -420,6 +465,11 @@ sorted, so such an id is not the old engine's. Neither is reached by a format th
   connector pack would; it is no stand-in of an outside service, and none is reached.
 
 ## Names others lean on (the forms are in `src/forms.rs`)
+- Changed in the run that keeps a growing history one document (each at the END of its form): `ItemContent::Turns`
+  holds `SourceTurn { speaker, at_ms, text }` (the port's form before R2); `ItemContent` gains
+  `TurnsAndModels { turns, models: Vec<(u32, String)> }`; `Read` gains `Versions { document }` and `ReadAnswer` gains
+  `Versions(VersionsSeen)`; new forms `VersionsSeen { document, versions }` and `VersionSeen { version, batch: Option<Id>, turns }`;
+  `Ran` gains `grown: u32`. No new kind, verb, Setting or port.
 - Changed in the run that states a turn's model (each at the END of its form): `Turn` gains `model: Option<String>`
   and `segment: String`; `Read` gains `Pairs { document }` and `ReadAnswer` gains `Pairs(PairsSeen)`; new forms
   `PairsSeen { document, pairs }` and `Pair { asked, said, next, model }`. No new kind, verb, Setting or port.
