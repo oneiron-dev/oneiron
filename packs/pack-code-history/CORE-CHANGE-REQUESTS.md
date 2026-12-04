@@ -2,7 +2,12 @@
 
 `id | the signature or behaviour needed | why, in ten words | which sentence it blocks`
 
-No need was filed in this build. The needs the pack's brief lists by their id, as they stand against the core today:
+Filed by the mend run after the second reading:
+
+- CODEH-N1 | `MemoryCalls::read_rows` (or `read_rows_after`) that filters on one named field of an Entity, or an Entity's key under a prefix its pack chooses | the ingest reads one repository's symbols, not the project's | none (a cost: the reading's line on the ingest)
+- CODEH-N2 | after the erase of a person, a row they wrote no longer names them: its `stamp.who` reads as an erased actor (or the body is told that the id is erased) | an erased author is still named by blame | the clause "an erased author is not kept" of the commit rules (FIX 6258, 6868, 7348, 7390): NOT PASSED
+
+The needs the pack's brief lists by their id, as they stand against the core today:
 
 - G37 | a document with versions, cursors and forks, and a read of many documents each at a named version as one moment | a file as a document is the pack's second half | 6.1, 6.5, 6.7 (NOT PASSED)
 - G86 | a kind declares its rule of merge: `code.pointer` has one writer, and the write that gives way comes back as a change | two machines move one pointer | 6.4 across machines (its part on one machine is passed)

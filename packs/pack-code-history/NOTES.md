@@ -20,7 +20,7 @@ document handles (G37), and the code says where it joins (`NEED[G37]`). No secon
 | # | The sentence, short | State | The test (`tests/code_history/`) |
 | --- | --- | --- | --- |
 | 1 | Three files edited as documents, committed, edited again: the read at the commit and the live read differ | NOT PASSED: G37 | none |
-| 2 | Two advances from one old value: one lands naming both commits, the other answers `code.pointer_moved` and loses nothing; a repeat gets the first answer | PASSED | `gate::of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_answers_pointer_moved_and_loses_nothing_and_a_repeat_gets_the_first_answer` |
+| 2 | Two advances from one old value: one lands naming both commits, the other answers `code.pointer_moved` and loses nothing; a repeat gets the first answer | PASSED, the two commits BY THE ANSWER; the receipt holds the word (a receipt row holds no answer: it names the pointer's row that changed and the pack's word `code.advanced`, and the test asserts that it names no commit) | `gate::of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_answers_pointer_moved_and_loses_nothing_and_a_repeat_gets_the_first_answer` |
 | 3 | A revert: the head's tree is the old tree, every commit stays, `code.verify` folds the chain; one commit row changed below the Gate answers `code.fold_differs` | PASSED, on trees of bytes | `gate::after_a_revert_the_heads_tree_is_the_old_tree_every_commit_is_still_there_verify_folds_the_chain_and_a_commit_row_changed_below_the_gate_answers_fold_differs` |
 | 4 | Closed after a commit and before its advance: the commit stands, the same advance lands once, the ingest owed for the newest green runs once | PASSED on one machine; across two machines NOT PASSED: G86 | `gate::closed_after_a_commit_and_before_its_advance_the_commit_stands_the_same_advance_lands_once_and_the_ingest_owed_for_the_newest_green_runs_once` |
 | 5 | A file renamed while a fork of it is open; the blame names each actor for its own unit | NOT PASSED: G37. Built without it: the blame by unit over commits (`owed::a_blame_names_for_each_unit_the_commit_that_last_changed_it_and_who_recorded_it`) | none |
@@ -34,6 +34,13 @@ What every pack owes: installed and used with no step by hand (every test's firs
 (`owed::an_erase_of_the_repository_takes_its_commits_trees_pointers_changes_conflicts_and_bytes_with_the_body_switched_off`:
 every stored row and the large bytes are scanned for the repository's name, its folder, a message, a path, an
 intent and a symbol, after asserting where they sit before).
+
+Doors of the second reading (`tests/code_history/mends.rs`, `src/unit_blame.rs`, `src/tests.rs`): an advance folds
+every link back to the commit its pointer stands on, and a parent row changed below the Gate stops it; a file past
+`code.file.document_bytes`, or whose tree names a huge length, is one unit and no byte of it is read; a pack that
+lists `code.blob` in `hears` is told nothing of a file; a walk past `code.chain.commits` answers
+`code.chain_too_long`; a restore of a repository that is not archived answers `code.not_there`; the one-pass blame
+against its plain definition (a property that also counts the files read).
 
 Doors beside the gate: the symbols and edges in the ingest's one act, and their delete when green moves; CommonJS
 files; a symbol's id (two repositories share none, an edit above moves none); the key `code.snapshot.files`; the
@@ -70,6 +77,8 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   go with the repository or with an erase of their own. `code.verify` over a chain that passed through the erased
   commit answers `code.fold_differs` and names the commit that is gone. The erase of one FILE at every commit is
   sentence 7 and waits for G37.
+- After the erase of an ACTOR: the stamp of every row they wrote keeps their id (the core's; need CODEH-N2), so a
+  blame and a commit's read still name it.
 - A write's kept answer holds ids and counts. A refusal's text holds a rule or the short form of an id, never a
   path, a message or a pointer's name. The ingest's row (`code.ingest`) holds an id and three counts.
 - A row a body DELETED comes back from another machine at the next exchange (the guide's limit): the symbols and
@@ -78,7 +87,9 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 ## What is NOT done, each with its reason
 
 - A file as a document: the kind `code.file`, a live read, forks under a change, blame and diff by operation, a
-  path's mode and presence as operations, the keys `code.file.document_bytes` and `code.index.at`. G37 (and G192).
+  path's mode and presence as operations. G37 (and G192). The keys `code.file.document_bytes` and `code.index.at` are
+  declared with today's values: the first is read (a file past it is not read as text by the ingest, the diff and the
+  blame, and nothing is refused); the second is not read yet, the ingest reads the tested tree whatever it holds.
 - A pointer moved on two machines. G86. The design's way until then (one machine writes a repository's pointers and
   the move is refused elsewhere) is NOT built either: a body is not told which machine it runs on. Two machines that
   move one pointer while apart meet by the core's rule for a plain row, and the write that gives way is not kept.
@@ -93,14 +104,29 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   again on each machine) is not built.
 - A repository's row keeps how it was registered: after a capture it still says `pointer`. `Captured.left_outside`
   and `code.read` say what the vault holds.
-- An advance computes ONE link again (the commit's tree hash and its fold from its parent's stored fold);
-  `code.verify` computes the whole chain.
+- An advance computes again every link from its target back to the commit the pointer stands on now (a first
+  advance, or one to a commit that is no descendant of it, back to the root). What it does NOT see: a row changed
+  below the commit the pointer stands on, and the commit a revert names when that one lies below it (its stored fold
+  is taken as it stands). `code.verify` computes the whole chain and finds both.
+- AFTER THE ERASE OF AN ACTOR, `code.blame` and a commit read by `code.read` still name their id: it is the stamp of
+  the commit's row, which the Gate writes and an erase of the person does not change. Need CODEH-N2; the clause "an
+  erased author is not kept" of the old cases (FIX 6258, 6868, 7348, 7390) is NOT PASSED. The door was written and
+  failed; it is not in the tests.
+- The ingest reads the symbols of the whole project once for a stretch (not once for each repository that moved) and
+  the edges of its own repository by their key's prefix. One repository's symbols alone need a read that filters on
+  a field: need CODEH-N1.
+- A walk of a chain past `code.chain.commits` (today's 4,000,000) is refused with `code.chain_too_long`: a verify, an
+  advance's fold, a blame that is still following a unit, a revert's ancestor rule, the versions of a repository.
+- `code.repo.capture` checks a file's hash against the tree, not the length the tree names: a tree handed in by
+  hashes may name another length, and such a file is then never read as text (a line for the lead).
 - A stranded advance does not become a change by itself: the caller that was answered `code.pointer_moved` opens one.
 - An ingest that Memory refuses for one repository leaves that repository as it was and is not tried again until its
   green pointer moves again (one refusal would stop the stretch for every other repository).
-- The trees of a conflict claim are 40-hex object ids (the ported rule); the vault's own tree hash is 32 bytes.
-- The evidence of a commit is kept, never judged (`CHOICE[CODEH-2]`). The undo verbs of capture, withdraw and
-  resolve are the brief's and are doubted (a line for the lead).
+- The evidence of a commit is kept, never judged (`CHOICE[CODEH-2]`).
+- The three undo verbs stay as the brief names them (the lead's ruling). What each undo does NOT take back:
+  `code.repo.archive` after a capture puts the repository out of reach and leaves the captured bytes in the vault;
+  `code.change.open` after a withdrawal opens a NEW change and leaves the withdrawn one archived;
+  `code.conflict.record` after a resolve records a NEW conflict and leaves the resolution believed.
 - `PACK.md`, the text for models: the brief declares no file; none is shipped.
 - No test on two machines. The door for a row changed below the Gate opens the closed Store itself (six lines of the
   test): the set-up has no helper for it.
@@ -118,8 +144,12 @@ archive's true undo). `CHOICE[CODEH-10]` bytes that are gone are a missing versi
 `src/forms.rs` holds every form; `src/lib.rs` every name. Other packs call `code.pointer.read` (head and green),
 `code.commit.record`, `code.pointer.advance`, `code.revert`, `code.read`, `code.diff`, `code.conflict.record`,
 `code.conflict.resolve`, `code.change.open`, `code.repo.register`, `code.repo.capture`; they hear the kind
-`code.pointer`; `artifacts` calls the entry `code.artifact.versions` once the Owner names this pack as the filler
+`code.pointer`, the ONE kind with a reader rule (`code.blob` and `code.ingest` declare none: a pack that lists them
+in `hears` is told nothing); `artifacts` calls the entry `code.artifact.versions` once the Owner names this pack as the filler
 of the kind `code.repository`. A pointer's row: table `code.pointer`, key the repository's stored id, `/`, the name.
 A power is its verb's own name. A member's preset holds the reads and the writes of code (the design's `code.read`
 and `code.write`). Given by name, not by a role: `code.pointer.advance` (the design's `code.head.advance`) and
 `code.repo.register`, `code.repo.capture`, `code.repo.archive`, `code.repo.restore` (its `code.admin`).
+A conflict's three trees, its resolved tree and a code locator's commit are named by Git's 40-hex id or by a vault
+tree's hash (64 hex), each by its exact length. Keys: `code.snapshot.files`, `code.file.document_bytes`,
+`code.index.at`, `code.chain.commits`. The error word `code.chain_too_long` joined.
