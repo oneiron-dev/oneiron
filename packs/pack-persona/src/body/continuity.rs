@@ -6,7 +6,7 @@ use super::claims::subject_field;
 use super::writes::{ClaimWrite, Stance, written};
 use super::read;
 use crate::card::{hex, unhex};
-use crate::declaration::ACCEPT_BY_OWNER;
+use crate::declaration::{ACCEPT_BY_OWNER, ACCEPT_BY_PERSON};
 use crate::forms::{CaseArgs, CaseRef, CaseSeen, CaseWritten, Cases, ClaimState, ExchangeArgs, ExchangeSeen, ExchangeWritten, Exchanges, RulingArgs, RulingSeen, RulingWritten, Rulings, TurnListArgs, TurnRef, TurnSeen, Turns, predicates};
 use crate::{case, keys, kinds, turn, words};
 use core_pack_api::Answer;
@@ -57,7 +57,7 @@ fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
 }
 
 fn owners_alone() -> Refusal {
-    Refusal::new(words::ACCEPT_IS_THE_OWNERS, format!("the Setting {} is `{ACCEPT_BY_OWNER}`: an Owner alone makes a case live", keys::CASE_ACCEPT_BY))
+    Refusal::new(words::ACCEPT_IS_THE_OWNERS, format!("the Setting {} is `{ACCEPT_BY_OWNER}`: an Owner alone makes a case live; `{ACCEPT_BY_PERSON}` lets the person state its own", keys::CASE_ACCEPT_BY))
 }
 
 impl ClaimWrite<'_> {
@@ -182,8 +182,9 @@ impl ClaimWrite<'_> {
         read(&Rulings { rulings })
     }
 
+    /// True unless the Setting in force says `person`: the default and every unknown value are the Owner's side.
     fn accept_by_owner(&self) -> bool {
-        self.cx.settings.get(&keys::CASE_ACCEPT_BY).and_then(Value::as_text) == Some(ACCEPT_BY_OWNER)
+        self.cx.settings.get(&keys::CASE_ACCEPT_BY).and_then(Value::as_text) != Some(ACCEPT_BY_PERSON)
     }
 
     /// `persona.case.propose`: each quote passes the quote door, then the case is stated as ONE claim of Memory's
@@ -216,11 +217,15 @@ impl ClaimWrite<'_> {
         written(&CaseWritten { claim, state }, state, batch)
     }
 
-    /// `persona.case.accept`: a case that waits becomes live. Who may: under `owner`, an Owner; under `person`,
-    /// whoever holds the verb's power (the person itself, a companion, an admin). Memory's own door still stands.
+    /// `persona.case.accept`: a case that waits becomes live. Who may: under `owner`, an Owner; under `person`, a
+    /// person who holds the verb's power. An agent's accept under `person` (the person itself, a companion) is not
+    /// built: Memory takes an accept from a human alone, and the refusal names that need.
     pub fn case_accept(&self, kind: &KindDecl, args: CaseRef, owner: bool) -> Result<Answer, Refusal> {
         if self.accept_by_owner() && !owner {
             return Err(owners_alone());
+        }
+        if self.write_context().writer.class != WriterClass::Human {
+            return Err(Refusal::new(words::AGENT_ACCEPT_NOT_BUILT, format!("under {} = `{ACCEPT_BY_PERSON}` an agent's accept of a case is not built: Memory takes an accept from a human alone (need CASE-ACCEPT-AGENT)", keys::CASE_ACCEPT_BY)));
         }
         let (claim, batch) = self.accept(kind, &args.claim, false)?;
         written(&CaseWritten { claim, state: ClaimState::Live }, ClaimState::Live, batch)

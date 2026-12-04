@@ -427,15 +427,15 @@ mod continuity {
     }
 
     /// The names other runs build on: an exchange and a ruling are records, a case is a claim, and who makes a case
-    /// live is one normal Setting whose default is `person`.
+    /// live is one normal Setting whose default is `owner`.
     #[test]
-    fn the_three_kinds_are_declared_and_who_accepts_a_case_is_one_normal_setting_that_defaults_to_person() {
+    fn the_three_kinds_are_declared_and_who_accepts_a_case_is_one_normal_setting_that_defaults_to_owner() {
         let d = declaration();
         let shape = |name| d.kinds.iter().find(|kind| kind.name == name).map(|kind| kind.shape.clone());
         assert_eq!((shape(kinds::EXCHANGE), shape(kinds::CASE), shape(kinds::RULING)), (Some(Shape::Record), Some(Shape::Claim), Some(Shape::Record)));
         let key = d.keys.iter().find(|key| key.name == keys::CASE_ACCEPT_BY).expect("the Setting is declared");
         assert!(key.set_by.is_normal());
-        assert_eq!(key.default, Value::Text("person".into()));
+        assert_eq!(key.default, Value::Text("owner".into()));
     }
 
     proptest! {

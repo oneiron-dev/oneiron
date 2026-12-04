@@ -106,8 +106,10 @@ pub mod keys {
     /// RISKY: with `persona.snapshot.restricted` also on, a claim of a band above the restricted one may enter a
     /// live Owner's card. It only narrows: a claim of an unclear band enters under no key.
     pub const SNAPSHOT_TOP_BAND: Name = Name::new("persona.snapshot.top_band");
-    /// Who makes a case live. `person` (the default): a case the person states about itself is live at once,
-    /// and whoever holds `persona.case.accept` accepts another's proposal. `owner`: every case waits for an Owner.
+    /// Who makes a case live. `owner` (the default): every case of an agent waits for an Owner's accept. `person`:
+    /// a case the person states about itself is live at once, and a person who holds `persona.case.accept` accepts
+    /// another's proposal; an AGENT's accept of one is not built (`persona.agent_accept_not_built`). Any other
+    /// value reads as `owner`.
     pub const CASE_ACCEPT_BY: Name = Name::new("persona.case.accept_by");
 }
 
@@ -149,9 +151,13 @@ pub mod words {
     pub const TURN_NOT_SHOWN: Name = Name::new("persona.turn_not_shown");
     /// The Setting `persona.case.accept_by` is `owner`: an Owner alone makes a case live.
     pub const ACCEPT_IS_THE_OWNERS: Name = Name::new("persona.accept_is_the_owners");
+    /// Under `persona.case.accept_by` = `person` an agent (the person itself, a companion) would accept a case
+    /// another proposed: not built, since Memory takes an accept from a human alone (need CASE-ACCEPT-AGENT). A
+    /// person's accept is taken; the case goes on waiting.
+    pub const AGENT_ACCEPT_NOT_BUILT: Name = Name::new("persona.agent_accept_not_built");
 
     pub const RECEIPTS: &[Name] = &[PROPOSED, EXPORTED];
-    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT, QUOTE_NOT_VERBATIM, TURN_NOT_SHOWN, ACCEPT_IS_THE_OWNERS];
+    pub const ERRORS: &[Name] = &[STALE_STAMP, INPUT_UNREADABLE, NO_SUCH_ENTRY, VALUE_REFUSED, FROM_LATER, NO_SUCH_ROW, NOT_A_PERSON, NOT_THE_SUBJECT, CONTACT_CARD_NOT_BUILT, QUOTE_NOT_VERBATIM, TURN_NOT_SHOWN, ACCEPT_IS_THE_OWNERS, AGENT_ACCEPT_NOT_BUILT];
 }
 
 /// The compiled body a host adds beside [`declaration`].

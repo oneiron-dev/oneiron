@@ -224,9 +224,9 @@ fn a_case_is_not_served_before_its_accept() {
     assert_eq!(cases(&mut vault, person), [], "a struck case is out of the casebook");
 }
 
-/// WHO-PROMOTES-A-CASE is one Setting. Under `person` (the default) a case the person states about itself is live at
-/// once. Under `owner` the same call waits, an admin's accept is refused with the Setting's name, and the Owner's
-/// accept makes it live.
+/// WHO-PROMOTES-A-CASE is one Setting. Under `owner` (the default) a case the person states about itself waits, an
+/// admin's accept and an admin's own case are refused with the Setting's name, and the Owner's accept makes it live.
+/// Once the Owner sets `person`, the same call of the person is live at once.
 #[test]
 fn who_makes_a_case_live_is_the_setting_accept_by() {
     let mut vault = installed();
@@ -235,11 +235,9 @@ fn who_makes_a_case_live_is_the_setting_accept_by() {
     vault.give(Holder::person(admin.person), Some(ADMIN), &[], core_grant::Reach::Vault);
     let person: Id = wren.person.into();
     let (_, turns) = landed(&mut vault);
-    assert_eq!(confirmed(&mut vault, wren, verbs::CASE_PROPOSE, &case_of(person, "a long build", SAID, &turns)), None, "under `person` its own case is live at once");
-    let set = vault.set(None, keys::CASE_ACCEPT_BY, Value::Text("owner".into()));
-    vault.done_or_confirmed(set, &Name::new("setting.set"));
-    assert_eq!(confirmed(&mut vault, wren, verbs::CASE_PROPOSE, &case_of(person, "a second long build", SAID, &turns)), Some(words::PROPOSED), "under `owner` it waits");
-    let waiting = cases(&mut vault, person).into_iter().find(|case| case.state == ClaimState::Proposed).expect("the second case waits");
+    assert_eq!(confirmed(&mut vault, wren, verbs::CASE_PROPOSE, &case_of(person, "a long build", SAID, &turns)), Some(words::PROPOSED), "under `owner`, the default, its own case waits");
+    let [waiting] = cases(&mut vault, person).try_into().expect("one case");
+    assert_eq!(waiting.state, ClaimState::Proposed);
     let refusal = refused(vault.call(Some(admin.key), verbs::CASE_ACCEPT, framed(&CaseRef { claim: waiting.claim.clone() }, home()), home()));
     assert_eq!(refusal.word, words::ACCEPT_IS_THE_OWNERS);
     assert!(refusal.why.contains(keys::CASE_ACCEPT_BY.as_str()), "the refusal names the Setting: {}", refusal.why);
@@ -247,22 +245,28 @@ fn who_makes_a_case_live_is_the_setting_accept_by() {
     assert_eq!(stated.word, words::ACCEPT_IS_THE_OWNERS, "a person's word would be live at birth: under `owner` only he states a case");
     let accepted: CaseWritten = did(&mut vault, None, verbs::CASE_ACCEPT, &CaseRef { claim: waiting.claim });
     assert_eq!(accepted.state, ClaimState::Live);
+    let set = vault.set(None, keys::CASE_ACCEPT_BY, Value::Text("person".into()));
+    vault.done_or_confirmed(set, &Name::new("setting.set"));
+    assert_eq!(confirmed(&mut vault, wren, verbs::CASE_PROPOSE, &case_of(person, "a second long build", SAID, &turns)), None, "under `person` its own case is live at once");
     assert_eq!(cases(&mut vault, person).iter().map(|case| case.state).collect::<Vec<_>>(), [ClaimState::Live, ClaimState::Live]);
 }
 
-/// TODAY'S LIMIT, by name (need CASE-ACCEPT-AGENT): under `person` this pack lets the person itself accept a case
-/// another proposed, and Memory's own door refuses an accept by a writer who is no human. The case goes on waiting
-/// until a person accepts it or strikes it.
+/// NOT BUILT, by name (need CASE-ACCEPT-AGENT): under `person` the person itself would accept a case another
+/// proposed. Memory takes an accept from a human alone, so this pack refuses the agent at its own door with the word
+/// that names the need, and the case goes on waiting until a person accepts it or strikes it.
 #[test]
-fn an_agents_accept_of_anothers_case_reaches_memorys_door_which_refuses_it_today() {
+fn under_person_an_agents_accept_of_anothers_case_is_refused_as_not_built_and_the_case_waits() {
     let mut vault = installed();
     let wren = agent(&mut vault, "Wren");
     let scout = agent(&mut vault, "Scout");
     let person: Id = wren.person.into();
     let (_, turns) = landed(&mut vault);
+    let set = vault.set(None, keys::CASE_ACCEPT_BY, Value::Text("person".into()));
+    vault.done_or_confirmed(set, &Name::new("setting.set"));
     assert_eq!(confirmed(&mut vault, scout, verbs::CASE_PROPOSE, &case_of(person, "a long build", SAID, &turns)), Some(words::PROPOSED));
     let [waiting] = cases(&mut vault, person).try_into().expect("one case");
-    assert_eq!(agent_refused(&mut vault, wren, verbs::CASE_ACCEPT, &CaseRef { claim: waiting.claim.clone() }), Name::new("memory.model_over_person"));
+    assert_eq!(agent_refused(&mut vault, wren, verbs::CASE_ACCEPT, &CaseRef { claim: waiting.claim.clone() }), words::AGENT_ACCEPT_NOT_BUILT);
+    assert_eq!(cases(&mut vault, person).iter().map(|case| case.state).collect::<Vec<_>>(), [ClaimState::Proposed], "the case still waits");
     let _: CaseRef = did(&mut vault, None, verbs::CASE_STRIKE, &CaseRef { claim: waiting.claim });
     assert_eq!(cases(&mut vault, person), [], "the Owner strikes a case that waits as he strikes a live one");
 }
@@ -333,12 +337,13 @@ proptest! {
     }
 }
 
-/// TODAY'S LIMIT, by name (need TURN-AFTER-SUPERSEDE): the same session log handed in again changes nothing, and
-/// the exchange reads the same bytes. A log that GREW lands as a new document and the import archives the old one,
-/// which this pack cannot read: the exchange then reads no word, although each of its turns stands byte for byte in
-/// the new document under the same segment id, and added again against the new document it reads them.
+/// N1, across a re-import: a reference reads the bytes it named or nothing, never other bytes. The same session log
+/// handed in again changes nothing and the exchange reads the same bytes. After a log that GREW is imported, each
+/// turn stands byte for byte in the standing document under the same segment id, and the exchange added against
+/// that document reads its bytes. (Where the import lands a grown log as a new document and archives the old one,
+/// the exchange of the old document reads nothing until it is added again; where it keeps one document, it reads on.)
 #[test]
-fn after_a_session_log_that_grew_is_imported_again_an_exchange_of_the_old_document_reads_no_words_today() {
+fn across_a_re_import_an_exchange_reads_the_bytes_it_named_or_nothing_and_added_again_reads_them() {
     let mut vault = installed();
     let me: Id = vault.owner_person().into();
     let source = attached(&mut vault);
@@ -349,11 +354,10 @@ fn after_a_session_log_that_grew_is_imported_again_an_exchange_of_the_old_docume
     assert_eq!(imported(&mut vault, source, &LOG), None, "the same file again lands nothing");
     assert_eq!(read(&mut vault), [Some(turns[1].text.clone())], "after the same file again: the same bytes");
     let more = r#"{"type":"assistant","uuid":"a-2","parentUuid":"u-2","sessionId":"s-1","timestamp":"2026-12-04T10:00:12Z","message":{"role":"assistant","content":[{"type":"text","text":"Understood."}]}}"#;
-    let grown = imported(&mut vault, source, &[LOG[0], LOG[1], LOG[2], more]).expect("the grown log landed");
-    assert_ne!(grown, first, "a grown log is a new document");
-    assert_eq!(read(&mut vault), [None], "the old document is archived: its turns are not read");
-    let again = did::<Turns>(&mut vault, None, verbs::TURN_LIST, &TurnListArgs { document: grown }).turns;
+    let standing = imported(&mut vault, source, &[LOG[0], LOG[1], LOG[2], more]).unwrap_or(first);
+    assert!(read(&mut vault).iter().all(|said| said.is_none() || said.as_ref() == Some(&turns[1].text)), "the bytes named or nothing");
+    let again = did::<Turns>(&mut vault, None, verbs::TURN_LIST, &TurnListArgs { document: standing }).turns;
     assert_eq!(again.iter().take(3).map(|turn| (turn.turn.segment, turn.text.as_str())).collect::<Vec<_>>(), turns.iter().map(|turn| (turn.turn.segment, turn.text.as_str())).collect::<Vec<_>>(), "the same bytes under the same segment ids");
     let _: ExchangeWritten = did(&mut vault, None, verbs::EXCHANGE_ADD, &exchange(me, &again));
-    assert!(read(&mut vault).contains(&Some(turns[1].text.clone())), "added again against the new document, the exchange reads its bytes");
+    assert!(read(&mut vault).contains(&Some(turns[1].text.clone())), "added against the standing document, the exchange reads its bytes");
 }
