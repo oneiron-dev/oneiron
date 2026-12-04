@@ -10,14 +10,14 @@ use core_gate::CallAnswer;
 use core_gate::types::{Receipt, ReceiptEnd};
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::HolderKind;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::{Holder, HolderKind, Reach};
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use pack_room_participation::forms::{Who, WhoArgs};
 use pack_room_participation::{body, declaration, kinds, verbs};
-use proofs_host::{Build, Vault, decode, done};
+use proofs_host::{Build, LetIn, Vault, decode, done};
 use proofs_test_client::forms::{PutArgs, PutOutput};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -70,6 +70,34 @@ pub fn answer_of<T: Serialize>(vault: &mut Vault, verb: Name, args: &T) -> CallA
 /// The Owner's call of a write of this pack at the room's place, which must be done: its output.
 pub fn owner<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T) -> O {
     decode(&done(answer_of(vault, verb.clone(), args), &verb).0)
+}
+
+/// An agent of the room: let in at the room's place, holding there the two powers a resident agent's Grant holds
+/// (the role preset of `delegate`): the line and a card.
+pub fn agent(vault: &mut Vault, label: &str) -> LetIn {
+    let agent = vault.let_in_agent(label, Some(home()));
+    vault.give(Holder::person(agent.person), None, &[verbs::CLAIM, verbs::OFFER_POST], Reach::At(home()));
+    agent
+}
+
+/// What a write of this pack at the room's place comes to when `who` calls it AS ITSELF. An agent's write is held
+/// for a person's confirm, and its body runs after the yes: `Ok` when the act was applied, `Err` with the refusal
+/// of the door or of the body.
+pub fn write_as<T: Serialize>(vault: &mut Vault, who: &LetIn, verb: Name, args: &T) -> Result<(), Refusal> {
+    match vault.call(Some(who.key), verb.clone(), at(args, home()), home()) {
+        CallAnswer::Done { .. } => Ok(()),
+        CallAnswer::Refused { refusal, .. } => Err(refusal),
+        _held => {
+            let (receipts, refused) = vault.confirm_every_open_ask();
+            match refused.into_iter().next() {
+                Some(refusal) => Err(refusal),
+                None => {
+                    assert!(receipts.iter().any(|receipt| receipt.verb == verb && receipt.end == ReceiptEnd::Applied), "the confirmed {verb} was applied: {receipts:?}");
+                    Ok(())
+                }
+            }
+        }
+    }
 }
 
 pub fn who(vault: &mut Vault, turns: &[RowKey]) -> Who {

@@ -4,7 +4,7 @@
 
 use super::claim::{line_of, line_rows};
 use super::{RoomBody, encode, id_of_key, over_bound};
-use crate::claim_line::{PostOnALine, SkipFor, guard_post};
+use crate::claim_line::{PostOnALine, PostRead, SkipFor, guard_agent_post};
 use crate::forms::{Cause, PlacingHead, Turn, WakeArgs, Wakes};
 use crate::wake_plan::{HeardTurn, RoomValues, wakes_of_a_stretch};
 use crate::{keys, leans_on, receipts, words};
@@ -62,31 +62,44 @@ pub(crate) fn heard(_body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
     Ok(Answer { output: encode(&Wakes { turns: stretch.len() as u32, wakes: asked }), ends_in: Some(word), ..Answer::default() })
 }
 
-/// The hook `room.guard_speech`, before `talk.turn.post` and `talk.stream.begin`, for agents: a post that says
-/// which turn it answers goes on only from the holder of that turn's line, with `once_for` in the scope of its
-/// claim. Anything it cannot read is let go on: the hook only refuses more, and `talk` and the Gate judge the rest.
+/// The hook `room.guard_speech`, before `talk.turn.post` and `talk.stream.begin`, for agents (the Gate runs it for
+/// no human's post): a post goes on only from the holder of the line of the turn it answers, with `once_for` in
+/// the scope of its claim. It fails CLOSED: with `room.claim_before_speaking` on, a post that carries no
+/// `once_for`, whose arguments do not decode, or whose line is over its ceiling is skipped, never let through.
 pub(crate) fn guard_speech(body: &RoomBody, cx: &ActContext, view: &dyn View, point: &HookPoint) -> HookOutcome {
-    // The proved actor of the post is the agent; an act whose actor is no person names no agent to guard (a seat's
-    // act under another pack's holder: need G34).
+    // NEED[G34]: the proved actor of the post is the agent. An act whose actor is no person names no agent to guard
+    // (a seat's act under another pack's holder); the Gate hands this hook an agent's own act only.
     if cx.actor.kind != HolderKind::Person {
         return HookOutcome::Continue;
     }
     let agent = cx.actor.id;
+    let claim_before_speaking = body.setting(cx, &keys::CLAIM_BEFORE_SPEAKING).as_bool().unwrap_or(true);
     let args = postcard::from_bytes::<ActInput>(&point.args).map(|frame| frame.args).unwrap_or_else(|_| point.args.clone());
-    let Ok((placing, _)) = postcard::take_from_bytes::<PlacingHead>(&args) else { return HookOutcome::Continue };
     // NEED[ROSTER]: "the agent may not speak there" (ROOM-I2: it is named, holds a task, or may chime and is the
     // host or takes part; `speech_grounds::ground_to_speak`) is judged from the roster's read and skips with
     // `room.not_in_thread`; until it is there this hook guards the line and the slot's scope only.
-    let Some(once_for) = placing.once_for else { return HookOutcome::Continue };
-    let Ok(rows) = line_rows(view, None, &once_for.turn) else { return HookOutcome::Continue };
-    let Ok(line) = line_of(&rows) else { return HookOutcome::Continue };
-    let freed = |generation: u64| rows.iter().any(|row| row.frees && row.agent == agent && row.generation == generation);
-    let claimed_scope = rows.iter().filter(|row| !row.frees && row.agent == agent && !freed(row.generation)).max_by_key(|row| row.generation).map(|row| row.scope);
-    let claim_before_speaking = body.setting(cx, &keys::CLAIM_BEFORE_SPEAKING).as_bool().unwrap_or(true);
-    let reason = match guard_post(&line, &PostOnALine { agent: &agent, scope: once_for.scope, claimed_scope, claim_before_speaking }) {
+    let rows;
+    let read = match postcard::take_from_bytes::<PlacingHead>(&args).map(|(placing, _)| placing.once_for) {
+        Err(_) => PostRead::Unreadable,
+        Ok(None) => PostRead::NoOnceFor,
+        Ok(Some(once_for)) => match line_rows(view, None, &once_for.turn).and_then(|read| line_of(&read).map(|line| (read, line))) {
+            Err(_) => PostRead::LineOverCeiling,
+            Ok((read, line)) => {
+                rows = read;
+                let freed = |generation: u64| rows.iter().any(|row| row.frees && row.agent == agent && row.generation == generation);
+                let claimed_scope = rows.iter().filter(|row| !row.frees && row.agent == agent && !freed(row.generation)).max_by_key(|row| row.generation).map(|row| row.scope);
+                PostRead::OnALine(line, PostOnALine { agent: &agent, scope: once_for.scope, claimed_scope, claim_before_speaking })
+            }
+        },
+    };
+    let lets_through = format!("the key {} lets a post through", keys::CLAIM_BEFORE_SPEAKING);
+    let reason = match guard_agent_post(&read, claim_before_speaking) {
         None => return HookOutcome::Continue,
         Some(SkipFor::SlotScope) => format!("{}: the post's once_for is not in the scope of the slot its claim answered with", words::SLOT_SCOPE),
-        Some(SkipFor::LineHeld(None)) => format!("{}: the agent does not hold the line of the turn it answers; call room.claim first (the key {} lets a post through)", words::LINE_HELD, keys::CLAIM_BEFORE_SPEAKING),
+        Some(SkipFor::NoOnceFor) => format!("{}: the post lacks once_for in the scope of its slot; call room.claim and post with the once_for it answers ({lets_through})", words::SLOT_SCOPE),
+        Some(SkipFor::Unreadable) => format!("{}: the post's arguments do not read as the head of a post ({lets_through})", words::INPUT_UNREADABLE),
+        Some(SkipFor::LineOverCeiling) => format!("{}: the line of the turn it answers holds more rows than one read takes (4096) ({lets_through})", words::OVER_BOUND),
+        Some(SkipFor::LineHeld(None)) => format!("{}: the agent does not hold the line of the turn it answers; call room.claim first ({lets_through})", words::LINE_HELD),
         Some(SkipFor::LineHeld(Some(holder))) if super::shown(view, holder) => format!("{}: the line of the turn it answers is held by {}", words::LINE_HELD, holder.to_hex()),
         Some(SkipFor::LineHeld(Some(_))) => format!("{}: the line of the turn it answers is held by an agent this act is not shown", words::LINE_HELD),
     };

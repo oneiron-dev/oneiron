@@ -3,11 +3,11 @@
 //! turn) and keyed under its agent's id: the source's readers read it, and an erase of the source or of the agent
 //! takes it. Its answers and votes are written from the card and keyed under the same agent: they go with it.
 
-use super::{RoomBody, encode, over_bound, unreadable, write_context};
+use super::{RoomBody, acts_for, encode, id_of_key, over_bound, unreadable, within_ceiling, write_context};
 use crate::card::{VoteMove, age_due, one_line, state, tally, vote_move};
 use crate::declaration::OFFER_IDLE_AFTER_S;
-use crate::forms::{AnswerStored, CardEnd, OFFER_LINE_CEILING, CardMoved, CardRef, CardState, OfferAnswerArgs, OfferPostArgs, OfferReopenArgs, OfferStored, OfferVoteArgs, Offered, PURPOSE_CARD, ROWS_READ_CEILING, SHARE_MAX, VoteStored};
-use crate::{PACK, keys, kinds, receipts, verbs, words};
+use crate::forms::{AnswerStored, CardEnd, OFFER_LINE_CEILING, CardMoved, CardRef, CardState, OfferAnswerArgs, OfferPostArgs, OfferReopenArgs, OfferStored, OfferVoteArgs, Offered, PURPOSE_CARD, Turn, VoteStored};
+use crate::{PACK, keys, kinds, leans_on, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Moment;
@@ -62,9 +62,7 @@ pub(crate) struct Engagement {
 pub(crate) fn engagement(view: &dyn View, card: &CardRef, epoch: u32) -> Result<Engagement, Refusal> {
     let answers = view.scan(&kinds::OFFER_ANSWER, &rows_prefix(card, "answer", epoch));
     let votes = view.scan(&kinds::VOTE, &rows_prefix(card, "vote", epoch));
-    if answers.len() > ROWS_READ_CEILING || votes.len() > ROWS_READ_CEILING {
-        return Err(over_bound("the card holds more answers or votes than one read takes (4096)"));
-    }
+    within_ceiling(answers.len().max(votes.len()), "the card holds more answers or votes than one read takes (4096)")?;
     Ok(Engagement {
         answers: answers.into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect(),
         votes: votes.into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect(),
@@ -122,27 +120,52 @@ fn moved(card: &CardRef, epoch: u32, state: CardState, batch: Batch, word: Optio
     Answer { output: encode(&CardMoved { card: card_id(card), epoch, state }), batch, ends_in: word, ..Answer::default() }
 }
 
+/// The row a card is written from is the trunk turn of the thread the card names (the old rule: "an offer names
+/// its thread by the thread's root turn", old `crates/oneiron/src/workspace_roster/rooms/offers.rs`), shown at the
+/// act's place: the card's readers are then that thread's. A thread is named by its trunk turn's id, which the
+/// turn's key begins with; a turn of `talk` says its room, which must be the card's, and a thread's trunk turn
+/// stands in the trunk.
+// NEED[G50]: a row that is no turn of `talk` says no room; until `talk`'s real turns exist the room of such a row
+// is not read. NEED[ROSTER]: a room-wide card is written from the room's own row once the roster's read gives it.
+fn source_is_the_threads(cx: &ActContext, view: &dyn View, args: &OfferPostArgs) -> Result<(), Refusal> {
+    let refuse = |what: &str| Refusal::new(words::NOT_IN_THREAD, what);
+    let row = view.get(&args.source).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(|| refuse("no row is shown at the card's source at this place"))?;
+    if args.thread.is_some_and(|thread| id_of_key(&args.source) != Some(thread)) {
+        return Err(refuse("a thread's card is written from the trunk turn of the thread it names"));
+    }
+    if row.kind == leans_on::TALK_TURN {
+        let turn = row.read_in_form::<Turn>().map_err(|_| refuse("the card's source does not read as a turn"))?;
+        if turn.room != args.room || (args.thread.is_some() && turn.thread.is_some()) {
+            return Err(refuse("the card's source is no trunk turn of the room the card names"));
+        }
+    }
+    Ok(())
+}
+
 /// `room.offer.post`: the card, or the next epoch of a card that stands (a newer card of the same agent for the
 /// same thread takes the place of the old one; its old answers and votes do not count).
 pub(crate) fn post(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: OfferPostArgs) -> Result<Answer, Refusal> {
+    let agent = acts_for(cx, args.agent)?;
     if args.offers.len() > OFFER_LINE_CEILING {
         return Err(over_bound("what a card offers is read up to the ceiling of 65536 bytes"));
     }
     let offers = one_line(&args.offers).ok_or_else(|| unreadable("what a card offers is one line of text"))?.to_string();
     check_deadline(cx, args.thread.is_none(), args.deadline)?;
-    if args.share > SHARE_MAX {
-        return Err(over_bound("a share is thousandths of the payer's line: at most 1000"));
+    // NEED[the plan's subject controls]: a share is a maximum on the payer's line, and the Gate settles the payer
+    // before the card exists; no verb can name a payer today, so a card carries no share: none is stored or shown.
+    if args.share > 0 {
+        return Err(over_bound("a card carries no share until the Gate can settle its payer (the plan's subject controls): post it with a share of 0"));
     }
-    let card = CardRef { room: args.room, thread: args.thread, agent: args.agent };
+    source_is_the_threads(cx, view, &args)?;
+    let card = CardRef { room: args.room, thread: args.thread, agent };
     let read = read_card(cx, view, &card_key(&card));
     let epoch = read.as_ref().map_or(1, |(_, old)| old.epoch.saturating_add(1));
     let stored = OfferStored {
         room: args.room,
         thread: args.thread,
-        agent: args.agent,
+        agent,
         offers,
         artifact: args.artifact,
-        share: args.share,
         epoch,
         source: args.source,
         posted_at: cx.at,
@@ -243,8 +266,9 @@ pub(crate) fn reopen(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &d
     Ok(with_age(body, cx, moved(&args.card, reopened.epoch, CardState::Open, batch, None), &reopened, CardState::Open, false))
 }
 
-/// `room.offer.withdraw`: the poster takes an open card back.
+/// `room.offer.withdraw`: the poster takes an open card back: the card's own agent, as the proved actor.
 pub(crate) fn withdraw(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, card: CardRef) -> Result<Answer, Refusal> {
+    acts_for(cx, card.agent)?;
     let (row, stored, _, state) = open_card(cx, view, &card, None)?;
     if state == CardState::Withdrawn {
         return Ok(moved(&card, stored.epoch, state, Batch::new(), None));

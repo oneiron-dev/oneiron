@@ -161,6 +161,24 @@ pub(crate) fn shown(view: &dyn View, agent: Id) -> bool {
     view.get(&RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, agent)).is_some()
 }
 
+/// The agent a verb acts for: the PROVED ACTOR of the act, never a name from the input (a body trusts no input for
+/// whose act it is). The input still names the agent; a name that is not the actor's is refused, the Owner's call
+/// included: the old door let a claim go only by its own actor, and filed an offer only for the agent's own actor.
+// NEED[G34]: an agent that acts through a seat is not the proved actor today (the act proves the seat's holder),
+// so such an act is refused here; no agent id is read from the input "for a seat".
+pub(crate) fn acts_for(cx: &ActContext, named: Id) -> Result<Id, Refusal> {
+    if cx.actor.kind == HolderKind::Person && cx.actor.id == named {
+        return Ok(named);
+    }
+    Err(Refusal::new(words::NOT_THE_ACTOR, "the input names another agent than the proved actor of this act: an agent takes and frees its own line and posts and withdraws its own card"))
+}
+
+/// Refuses a read that came back longer than its ceiling: `rows` is what a read of at most one more than
+/// [`crate::forms::ROWS_READ_CEILING`] gave.
+pub(crate) fn within_ceiling(rows: usize, what: &str) -> Result<(), Refusal> {
+    if rows > crate::forms::ROWS_READ_CEILING { Err(over_bound(what)) } else { Ok(()) }
+}
+
 /// The writer of a row: the proved caller, by its kind.
 pub(crate) fn write_context(cx: &ActContext) -> WriteContext {
     let class = match cx.actor.kind {

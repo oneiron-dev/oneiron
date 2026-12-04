@@ -31,8 +31,6 @@ pub mod names {
 /// The most bytes of the one line a card offers that a post is read with: a ceiling in code, set high (the old card
 /// kept its line whole and had no cap; this one keeps the process alive and is no policy).
 pub const OFFER_LINE_CEILING: usize = 1 << 16;
-/// A share is thousandths of the payer's line: at most the whole line.
-pub const SHARE_MAX: u32 = 1000;
 /// The most rows of one card (answers, votes) or of one turn's claim line a verb reads: a ceiling in code.
 pub const ROWS_READ_CEILING: usize = 4096;
 
@@ -110,8 +108,8 @@ pub struct ClaimStored {
 /// `room.offer.post`: the agent asks to come into `thread` of `room` (`None`: into the room, a room-wide card).
 /// `source` is the row the card is written from, whose readers read the card and whose erase takes it: the
 /// thread's trunk turn for a thread's card, the row the offer answers for a room-wide one. `offers` is one sentence
-/// on one line (trimmed; not empty, no line break); `artifact` a reference. `share` (thousandths) is what it asks of
-/// the payer's line; `deadline` is the poster's own fixed deadline in place of the idle time: a future moment, on a
+/// on one line (trimmed; not empty, no line break); `artifact` a reference. `share` (thousandths of the payer's line)
+/// is 0: a card carries no share until the Gate can settle its payer, and a share above 0 is refused; `deadline` is the poster's own fixed deadline in place of the idle time: a future moment, on a
 /// room-wide card only (a thread's card ends with its thread).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferPostArgs {
@@ -205,7 +203,6 @@ pub struct OfferStored {
     pub agent: Id,
     pub offers: String,
     pub artifact: Option<RowKey>,
-    pub share: u32,
     pub epoch: u32,
     /// The row the card is written from: named again at every write of the card.
     pub source: RowKey,
@@ -274,7 +271,6 @@ pub struct CardSeen {
     pub epoch: u32,
     pub state: CardState,
     pub offers: String,
-    pub share: u32,
     pub yes: u32,
     pub no: u32,
     pub votes_for: u32,
@@ -355,6 +351,18 @@ pub struct PlacingHead {
     pub answers: Option<Id>,
     pub addressed: Vec<Addressed>,
     pub once_for: Option<OnceFor>,
+}
+
+/// `tasks`' `ListArgs`: the open tasks of one person made from one thread. `role` is left `None` (its form is that
+/// pack's; `None` is one byte whatever the form). NAMES[tasks]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TasksListArgs {
+    pub asked: Option<Id>,
+    pub origin: Option<Id>,
+    pub role: Option<u8>,
+    pub live_only: bool,
+    pub count: u32,
+    pub after: Option<Id>,
 }
 
 /// `agent-dispatch`'s `Cause` and `WakeArgs`. This pack names the agent and the cause; the line, the class, the

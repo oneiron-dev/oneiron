@@ -110,14 +110,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         // The stricter of two stands, by the order of `posture::PostureMode`; no order the core can merge by.
         KeyDecl::new(keys::POSTURE, name("chime"), name("silent"), CompareRule::NotComparable).at(&wide),
         KeyDecl::new(keys::BAR, name("medium"), name("high"), CompareRule::NotComparable).at(&wide),
-        // CHOICE[S3-Q1]: answer B, `host_then_companion`, is the default.
-        KeyDecl::new(keys::UNNAMED_WAKE, name("host_then_companion"), name("nobody"), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
-        // The host's pin: an agent's id as hex; empty (the default): the walk finds the host. (An absent value
-        // needs an order to stand in, and two pins have none.)
-        KeyDecl::new(keys::HOST, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        // The brief's keys `room.unnamed_wake`, `room.host` and `room.nudge_after` are declared by the run that
+        // reads them (NEED[ROSTER]): nothing is declared that no code reads.
         KeyDecl::new(keys::OFFER_IDLE_AFTER, Value::Int(OFFER_IDLE_AFTER_S), Value::Int(0), CompareRule::SmallerIsStricter),
-        // Off spends nothing: 0 is the default and the strictest.
-        KeyDecl::new(keys::NUDGE_AFTER, Value::Int(0), Value::Int(0), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
         KeyDecl::new(keys::WHO_TURNS_MAX, Value::Int(WHO_TURNS_MAX), Value::Int(1), CompareRule::SmallerIsStricter),
         // CHOICE[ROOM-guard]: the hook's skip for the line is a default, and this key (on) is the guard.
         KeyDecl::new(keys::CLAIM_BEFORE_SPEAKING, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter),

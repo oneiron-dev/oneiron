@@ -71,21 +71,16 @@ pub mod verbs {
 /// Its one hook: before `talk`'s two post verbs, for agents only.
 pub const HOOK_GUARD_SPEECH: Name = Name::new("room.guard_speech");
 
-/// Its eight Setting keys, all NORMAL.
+/// Its five Setting keys, all NORMAL. Three more of the brief (`room.unnamed_wake`, `room.host`, `room.nudge_after`)
+/// are declared by the run that reads them, with the roster's read: nothing is declared that no code reads.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// `chime` (default), `asked_only`, `silent`; where two values meet the stricter stands.
     pub const POSTURE: Name = Name::new("room.posture");
     /// `low`, `medium` (default), `high`; refuses nothing by default.
     pub const BAR: Name = Name::new("room.bar");
-    /// `host_then_companion` (default), `nobody`, `always_someone`.
-    pub const UNNAMED_WAKE: Name = Name::new("room.unnamed_wake");
-    /// The Owner's pin of a room's host: the agent's id as hex; empty (the default): the host is found by the walk.
-    pub const HOST: Name = Name::new("room.host");
     /// Seconds after which a room-wide card with no engagement ages out (default 86400).
     pub const OFFER_IDLE_AFTER: Name = Name::new("room.offer.idle_after");
-    /// Seconds after which a quiet thread that holds an open task wakes the host; 0 (default): off.
-    pub const NUDGE_AFTER: Name = Name::new("room.nudge_after");
     /// How many recent turns `room.who` reads for who holds the next answer (default 16).
     pub const WHO_TURNS_MAX: Name = Name::new("room.who.turns_max");
     /// The guard of the hook (default true); off: an agent's post is not skipped for the line.
@@ -111,8 +106,14 @@ pub mod receipts {
 /// The words a refusal of this pack, or a skip of its hook, can end in.
 pub mod words {
     use core_pack_api::base::register::Name;
-    /// The agent is not part of the thread (or the room) it claims, offers or posts in.
+    /// The agent is not part of the thread (or the room) it claims, offers or posts in; or the row a card is written
+    /// from is not the trunk turn of the thread the card names.
     pub const NOT_IN_THREAD: Name = Name::new("room.not_in_thread");
+    /// The input names another agent than the proved actor of the act: the line and a card are taken, freed, posted
+    /// and withdrawn by their own agent alone.
+    pub const NOT_THE_ACTOR: Name = Name::new("room.not_the_actor");
+    /// The turn names others, and the agent is not named and holds no open task of its thread.
+    pub const NOT_ADDRESSED: Name = Name::new("room.not_addressed");
     /// Another agent holds the line of that turn; the text names the holder (hex) after the last space.
     pub const LINE_HELD: Name = Name::new("room.line_held");
     /// The agent's posture there holds it back (`asked_only`, `silent`); the text names the key `room.posture`.
@@ -130,7 +131,7 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("room.input_unreadable");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("room.no_such_entry");
-    pub const ALL: &[Name] = &[NOT_IN_THREAD, LINE_HELD, POSTURE_HOLDS, SLOT_SCOPE, NO_SUCH_CARD, CARD_NOT_OPEN, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH_ENTRY];
+    pub const ALL: &[Name] = &[NOT_IN_THREAD, NOT_THE_ACTOR, NOT_ADDRESSED, LINE_HELD, POSTURE_HOLDS, SLOT_SCOPE, NO_SUCH_CARD, CARD_NOT_OPEN, OVER_BOUND, INPUT_UNREADABLE, NO_SUCH_ENTRY];
 }
 
 /// The names of other packs this pack leans on, spelt again (a pack's crate names no other pack's crate).
@@ -143,6 +144,8 @@ pub mod leans_on {
     pub const TALK_STREAM_BEGIN: Name = Name::new("talk.stream.begin");
     /// `talk`'s key of how long a thread stays fresh, read by its published name and never declared here. NAMES[talk]
     pub const TALK_THREAD_FRESH_FOR: Name = Name::new("talk.thread.fresh_for");
+    /// `tasks`' read of the tasks at the call's place: who holds an open task of a thread. NAMES[tasks]
+    pub const TASKS_LIST: Name = Name::new("tasks.list");
     /// `agent-dispatch`'s wake. NAMES[agent-dispatch]
     pub const DISPATCH_WAKE: Name = Name::new("dispatch.wake");
 }

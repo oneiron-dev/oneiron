@@ -3,7 +3,7 @@
 
 use super::claim::{line_of, line_rows};
 use super::offer::{counts, engagement, state_of};
-use super::{RoomBody, encode, id_of_key};
+use super::{RoomBody, encode, id_of_key, within_ceiling};
 use crate::claim_line::Line;
 use crate::declaration::WHO_TURNS_MAX;
 use crate::forms::{AwaitedSeen, CardRef, CardSeen, OfferStored, ROWS_READ_CEILING, Turn, Who, WhoArgs};
@@ -34,8 +34,12 @@ pub(crate) fn who(body: &RoomBody, cx: &ActContext, view: &dyn View, args: WhoAr
 
     // The cards of the room the view gives, in key order. The table is keyed under each card's agent (an erase of
     // the agent takes its cards by that key), so the room's cards are found by reading it, at most one read's rows.
+    // NEED[ROOM-N1]: cards keyed by room would be read by the room's prefix. A table with more cards than one read
+    // takes is refused, never cut in silence: a room whose cards sort late would read as holding none.
     let mut cards = Vec::new();
-    for (_, row) in view.scan_range(&kinds::OFFER, &[], None, ROWS_READ_CEILING) {
+    let stored_cards = view.scan_range(&kinds::OFFER, &[], None, ROWS_READ_CEILING + 1);
+    within_ceiling(stored_cards.len(), "the vault holds more cards than one read of room.who takes (4096); cards are read by room once need ROOM-N1 is built")?;
+    for (_, row) in stored_cards {
         let Some(stored) = Some(&row).filter(|row| row.kind == kinds::OFFER && row.place.is_inside(&cx.place)).and_then(|row| row.read_in_form::<OfferStored>().ok()) else { continue };
         if stored.room != args.room || args.thread.is_some_and(|thread| stored.thread != Some(thread)) {
             continue;
@@ -43,7 +47,7 @@ pub(crate) fn who(body: &RoomBody, cx: &ActContext, view: &dyn View, args: WhoAr
         let card = CardRef { room: stored.room, thread: stored.thread, agent: stored.agent };
         let engagement = engagement(view, &card, stored.epoch)?;
         let (yes, no, votes_for, votes_against) = counts(&engagement);
-        cards.push(CardSeen { card: super::card_id(&card), agent: stored.agent, thread: stored.thread, epoch: stored.epoch, state: state_of(&stored, &engagement), offers: stored.offers, share: stored.share, yes, no, votes_for, votes_against });
+        cards.push(CardSeen { card: super::card_id(&card), agent: stored.agent, thread: stored.thread, epoch: stored.epoch, state: state_of(&stored, &engagement), offers: stored.offers, yes, no, votes_for, votes_against });
     }
     // NEED[ROSTER]: the host (`host_walk::room_host`) and who takes part (`speech_grounds::participants`) are worked
     // out from the roster's read; until it is there the answer says `None` for both, never a guess.

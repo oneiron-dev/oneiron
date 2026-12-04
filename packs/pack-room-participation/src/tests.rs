@@ -21,11 +21,12 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
     assert!(d.kinds.iter().all(|kind| kind.readers == ReaderRule::ReadersOfSources && kind.reader_rule_fits()), "every row is read by the readers of the row it is written from");
     let card_rows = [kinds::OFFER, kinds::OFFER_ANSWER, kinds::VOTE];
     assert!(d.kinds.iter().filter(|kind| card_rows.contains(&kind.name)).all(|kind| kind.goes_with == vec![crate::declaration::PERSON]), "a card and its rows go with the erase of their agent");
-    assert_eq!(d.keys.len(), 8, "the eight keys");
-    assert!(d.keys.iter().all(|key| key.set_by == SetBy::default()), "the eight keys are normal");
+    assert_eq!(d.keys.len(), 5, "the five keys a verb or the hook reads");
+    assert!(d.keys.iter().all(|key| key.set_by == SetBy::default()), "the five keys are normal");
+    // Nothing is declared that no code reads: the three keys of the roster's run are not here yet.
+    assert!(d.keys.iter().all(|key| !["room.unnamed_wake", "room.host", "room.nudge_after"].contains(&key.name.as_str())));
     let default = |name| d.keys.iter().find(|key| key.name == name).expect("declared").default.clone();
-    assert_eq!(default(keys::UNNAMED_WAKE), Value::Name(core_pack_api::base::register::Name::new("host_then_companion")), "S3-Q1 B is the default");
-    assert_eq!((default(keys::NUDGE_AFTER), default(keys::OFFER_IDLE_AFTER), default(keys::WHO_TURNS_MAX), default(keys::CLAIM_BEFORE_SPEAKING)), (Value::Int(0), Value::Int(86_400), Value::Int(16), Value::Bool(true)));
+    assert_eq!((default(keys::OFFER_IDLE_AFTER), default(keys::WHO_TURNS_MAX), default(keys::CLAIM_BEFORE_SPEAKING)), (Value::Int(86_400), Value::Int(16), Value::Bool(true)));
     // No key of `talk` is declared twice: its freshness key is read by its published name.
     assert!(d.keys.iter().all(|key| key.name != leans_on::TALK_THREAD_FRESH_FOR));
     // Every undo names a declared verb, and a power is a declared verb's name.
@@ -303,4 +304,43 @@ proptest! {
             }
         }
     }
+}
+
+/// The hook fails closed (the old guard refused every post of an agent that named no claimed turn): with
+/// `room.claim_before_speaking` on, an agent's post that carries no `once_for`, that does not decode, or whose
+/// line is over its ceiling is skipped; with the key off the same three go on. A post placed on a line is judged
+/// by the line's rule whatever the three say.
+#[test]
+fn with_the_guard_on_an_agents_post_with_no_once_for_or_that_cannot_be_read_is_skipped() {
+    use crate::claim_line::{PostRead, guard_agent_post};
+    let unplaced: [(PostRead<'_, u8>, SkipFor<u8>); 3] = [(PostRead::NoOnceFor, SkipFor::NoOnceFor), (PostRead::Unreadable, SkipFor::Unreadable), (PostRead::LineOverCeiling, SkipFor::LineOverCeiling)];
+    for (read, skip) in unplaced {
+        assert_eq!(guard_agent_post(&read, true), Some(skip), "with the guard on it is skipped");
+        assert_eq!(guard_agent_post(&read, false), None, "the key lets it through");
+    }
+    let (holder, other) = (1u8, 2u8);
+    let line = Line::Held { holder, generation: 1, next: 2 };
+    let post = |agent: &'static u8| PostOnALine { agent, scope: crate::forms::OnceScope::All, claimed_scope: None, claim_before_speaking: true };
+    assert_eq!(guard_agent_post(&PostRead::OnALine(line.clone(), post(&1)), true), None, "the holder posts");
+    assert_eq!(guard_agent_post(&PostRead::OnALine(line, post(&2)), true), Some(SkipFor::LineHeld(Some(holder))), "another agent is skipped: {other}");
+}
+
+/// The old claim door's "not addressed": a turn that names nobody admits anybody; a turn that names others admits
+/// the named and a holder of an open task of its thread, and nobody else; the task is asked only when it decides.
+#[test]
+fn a_turn_that_names_others_admits_only_the_named_and_a_holder_of_an_open_task() {
+    use crate::claim_line::addressed_admits;
+    let never = || -> bool { panic!("the task is not asked when the names decide") };
+    assert!(addressed_admits::<u8>(&[], &7, never), "a turn that names nobody");
+    assert!(addressed_admits(&[3, 7], &7, never), "a named agent");
+    assert!(!addressed_admits(&[3, 4], &7, || false), "not named, no task: not addressed");
+    assert!(addressed_admits(&[3, 4], &7, || true), "not named, an open task of the thread");
+}
+
+/// A read at its ceiling is refused, never cut: one row more than the ceiling was read.
+#[test]
+fn a_read_longer_than_its_ceiling_is_refused_with_the_word_of_the_bound() {
+    use crate::forms::ROWS_READ_CEILING;
+    assert!(crate::body::within_ceiling(ROWS_READ_CEILING, "a full read").is_ok());
+    assert_eq!(crate::body::within_ceiling(ROWS_READ_CEILING + 1, "over").unwrap_err().word, crate::words::OVER_BOUND);
 }

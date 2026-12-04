@@ -87,6 +87,15 @@ pub fn slot_scope<A: PartialEq>(addressed: &[A], agent: &A) -> OnceScope {
     if addressed.contains(agent) { OnceScope::Author } else { OnceScope::All }
 }
 
+/// Whether a turn admits a claim of `agent` (the old claim door's "not addressed", old
+/// `crates/oneiron/src/workspace_roster/rooms/mod.rs`): a turn that names nobody admits anybody; a turn that names
+/// others admits those it names, and an agent that holds an open task of its thread.
+// NEED[ROSTER]: the old door's third ground, "it leads the room", and which of the named are agents, are the
+// roster's to say; until its read is there a turn that names anybody admits only the named and a task's holder.
+pub fn addressed_admits<A: PartialEq>(addressed: &[A], agent: &A, holds_open_task: impl FnOnce() -> bool) -> bool {
+    addressed.is_empty() || addressed.contains(agent) || holds_open_task()
+}
+
 /// What the hook reads of one agent's post that says which turn it answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostOnALine<'a, A> {
@@ -106,6 +115,40 @@ pub enum SkipFor<A> {
     LineHeld(Option<A>),
     /// Its `once_for` is not in the scope of its slot.
     SlotScope,
+    /// It carries no `once_for`: it says no slot it answers.
+    NoOnceFor,
+    /// Its arguments do not decode as the head of a post.
+    Unreadable,
+    /// The line of the turn it answers holds more rows than one read takes.
+    LineOverCeiling,
+}
+
+/// What the hook could read of an agent's post.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostRead<'a, A> {
+    /// Its arguments do not decode as the head of a post.
+    Unreadable,
+    /// It carries no `once_for`.
+    NoOnceFor,
+    /// It answers a turn whose line holds more rows than one read takes.
+    LineOverCeiling,
+    /// It answers a turn whose line was read.
+    OnALine(Line<A>, PostOnALine<'a, A>),
+}
+
+/// The hook's whole rule for an agent's post. It fails CLOSED: with the guard on, a post the hook cannot place on
+/// a line is skipped, as the old guard refused every post of an agent that named no claimed turn (old
+/// `crates/oneiron/src/workspace_roster/rooms/witness.rs`, `reply_to.ok_or_else(invalid)`).
+// NEED[ROSTER]: the old guard's one exception, the first turn of an agent whose offer card was accepted (it lands
+// in place of a claim), is judged from the roster's read of the add; until then that turn takes a claim too.
+pub fn guard_agent_post<A: Ord + Clone>(read: &PostRead<'_, A>, claim_before_speaking: bool) -> Option<SkipFor<A>> {
+    match read {
+        PostRead::OnALine(line, post) => guard_post(line, post),
+        _ if !claim_before_speaking => None,
+        PostRead::Unreadable => Some(SkipFor::Unreadable),
+        PostRead::NoOnceFor => Some(SkipFor::NoOnceFor),
+        PostRead::LineOverCeiling => Some(SkipFor::LineOverCeiling),
+    }
 }
 
 /// The hook's rule for the line (the design's part 3.4): with the guard on, a post that answers a turn is let
