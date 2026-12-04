@@ -24,6 +24,9 @@ use std::collections::BTreeMap;
 /// The purpose `model-routing` binds the writer's call to.
 pub const WRITER_PURPOSE: &str = "consolidation";
 
+/// `model-routing`'s word for a call that may have been sent and whose answer is not confirmed (its names file).
+const MODEL_NOT_CONFIRMED: core_pack_api::base::register::Name = core_pack_api::base::register::Name::new("model.not_confirmed");
+
 /// The sentence of a call that WAS made (and may be paid) whose reply is not the contract's.
 const REPLY_DOES_NOT_READ: &str = "the writer was called and answered, and its reply does not read as the writer's contract: no text is made up";
 
@@ -35,7 +38,7 @@ pub(super) enum Composing {
     Landed(EntityId, Batch),
     /// The writer's call waits for an ask (money leaving).
     Held(HeldAct),
-    /// The writer's call was held, then made once, and its answer (kept nowhere) is not handed to this run.
+    /// The writer's call was held, then made once, and its answer (kept nowhere, handed once) is not at this run.
     AnswerNotAtHand,
     /// No writer answered, or its reply does not read: no text is made up. The sentence says which, with the
     /// word the writer's call was refused with.
@@ -59,13 +62,18 @@ impl At<'_> {
         }
         let keep = standing.map(|s| s.field(F_KEEP)).unwrap_or_default();
         let texts: Vec<&str> = read.iter().map(|r| r.text.as_str()).collect();
-        let answered: CallAnswered = match self.call(&calls::MODEL_GENERATE, &self.writer_call(purpose, &keep, &texts)) {
+        // The place's fill turn is named (the hub's names, section 0a): a request held first for a person's yes
+        // is asked ONCE, and that yes carries the hub's walk and the writer's fill below it.
+        let fill_turn = RowKey::new(calls::MODEL_FILL, postcard::to_allocvec(&self.cx.place).expect("plain data"));
+        let answered: CallAnswered = match self.call_naming(&calls::MODEL_GENERATE, &self.writer_call(purpose, &keep, &texts), vec![fill_turn]) {
             InnerCall::Done(bytes) => match postcard::from_bytes(&bytes) {
                 Ok(answered) => answered,
                 Err(_) => return Ok(Composing::NoWriter(REPLY_DOES_NOT_READ.into())),
             },
             InnerCall::Held(held) => return Ok(Composing::Held(held)),
             InnerCall::DoneNotAtHand(_) => return Ok(Composing::AnswerNotAtHand),
+            // The hub's word for a call that may have been sent: this pack never calls the writer again by itself.
+            InnerCall::Refused(refusal) if refusal.word == MODEL_NOT_CONFIRMED => return Ok(Composing::NoWriter(format!("{}: the writer's call may have been made and its answer is not confirmed; no text is made up and this pack does not call the writer again by itself", refusal.word))),
             InnerCall::Refused(refusal) => return Ok(Composing::NoWriter(format!("{}: the writer's call was refused, no writer answered and no text is made up", refusal.word))),
         };
         // The durable name of a record: its key's own bytes (its id), in hex. No label of the call lands.
@@ -125,6 +133,7 @@ impl At<'_> {
             schema: Some(schema()),
             deadline: None,
             nobody_waits: true,
+            voice: None,
         }
     }
 

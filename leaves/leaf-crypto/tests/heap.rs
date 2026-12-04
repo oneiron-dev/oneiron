@@ -333,3 +333,17 @@ fn the_frodokem_provider_frees_no_key_and_no_secret_unwiped() {
         "the crate's one unwiped buffer (see this test's doc)"
     );
 }
+
+/// One byte over or under ML-DSA-87's public key is refused before a byte is
+/// allocated for it: the length is checked on the borrowed slice.
+#[test]
+fn an_mldsa87_key_one_byte_off_allocates_nothing() {
+    for len in [2_591, 2_593] {
+        let bytes = vec![0u8; len];
+        let (read, allocated, _) = watched(&[], || {
+            leaf_crypto::VerifyingKey::from_bytes(SuiteId::SIG_MLDSA87_V1, &bytes).is_err()
+        });
+        assert!(read, "a key of {len} bytes is refused");
+        assert_eq!(allocated, 0, "a key of {len} bytes made the reader allocate");
+    }
+}

@@ -1,0 +1,33 @@
+[package]
+name = "pack-channel-identity"
+description = "Which outside address or number speaks for whom: its two lives, who holds it, which one speaks on a thread."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. This first run holds the pure rules only (values in,
+# values out); the declaration and the body come with the pack's first build.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+# The pack's tests: the pure rules with properties (`src/tests.rs`) and the pack in a real, rooted vault through the
+# Gate (`tests/identity/`, one binary), on the set-up of `proofs-host`. `proofs-test-client` gives the tests a row that
+# stands for a thread; `pack-native-mail` is the real filler of the port, asked once; only the tests see these crates.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-setting = { workspace = true }
+core-vault = { workspace = true }
+# The pack whose deliveries this one hears, beside it in the door of the hearing.
+pack-channels = { path = "../pack-channels" }
+pack-native-mail = { path = "../pack-native-mail" }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
+proofs-host = { workspace = true }
+proptest = { workspace = true }

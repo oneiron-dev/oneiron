@@ -6,9 +6,11 @@ against the third-pass Store. Step 3, part 1.19, the row "pilot, first in time":
 - Where: `proofs/store-pilot/` in the trial core.
 - Tool: `proptest` 1.12.0 and `proptest-state-machine` 0.9.0, from the installed sources in
   the tools' folder for proptest. One model, one system under test, no other tool.
-- Run: `PROPTEST_CASES=2000 nice -n 10 cargo test -p proof-store-pilot -- --nocapture the_store_holds`. A real disk:
-  `STORE_PILOT_TMPDIR=<folder>`. The LMDB engine: `--features lmdb` and `STORE_PILOT_ENGINE=lmdb`. Without
-  `PROPTEST_CASES` the main run is 16 cases, so the workspace's tests stay quick. The logs: `runs/`.
+- Run: `nice -n 10 cargo test -p proof-store-pilot -- --nocapture the_store_holds`. A real disk:
+  `STORE_PILOT_TMPDIR=<folder>`. The LMDB engine: `--features lmdb` and `STORE_PILOT_ENGINE=lmdb`. The main run
+  is `CASES_BEFORE_MERGE` cases (16, a constant in `src/tests.rs`), so the tests a change runs stay quick; a longer
+  run is a change of that line (the runs under `runs/` set the count with `PROPTEST_CASES`, which the source no
+  longer reads). The logs: `runs/`.
 
 ## What is checked
 
@@ -17,10 +19,10 @@ against the third-pass Store. Step 3, part 1.19, the row "pilot, first in time":
 stops a commit or a compaction after any named step; the Store has no build flag for it. Nothing else is mocked; the
 pilot calls only the public door.
 
-**The model** (`src/model.rs`, 280 lines) is what the door must answer and hold, written from the Store's contract (its doc
+**The model** (`src/model.rs`, 328 lines) is what the door must answer and hold, written from the Store's contract (its doc
 comments and `NOTES.md`) and step 3, part 1.3, never from the Store's code: plain maps of rows and markers, a counter for
-marker tokens, the feed as a list, the prune floor, the cursors, the set of kinds known, the uses of each blob and the files
-beside the rows. Each step of a change is applied in order and sees the steps before it; any refusal refuses the whole change.
+marker tokens, the feed as a list, the prune floor, the cursors, the set of kinds known, the uses of each blob, the files
+beside the rows and the blobs staged and not bound since (need G3, PF-3 below). Each step of a change is applied in order and sees the steps before it; any refusal refuses the whole change.
 Where several rules refuse one call the contract does not say which word wins, so the model gives the set of words it allows.
 Since the third pass the model holds the lead's two rules of PF-1's mend (below). Two parts of the model are its own reading of
 a contract sentence: the bodies a proof of commit lists ("at each key, the last put of the change, unless a delete of that key
@@ -87,6 +89,10 @@ would fail there.
 | w3 | third pass | LMDB, ext4 | 200 | 5,932 | 933 | 33.7 s | none |
 | w3 | third pass, PF-2 mended | LMDB, tmpfs | 2,000 | 61,660 | 9,705 | 44.0 s | none |
 | w3 | third pass, PF-2 mended | LMDB, ext4 | 2,000 | 62,018 | 9,640 | 338.7 s | none |
+| fan-out | PF-3 mended (model) | journal, btrfs | 2,000 | 59,587 | 9,088 | 577.2 s | none |
+| fan-out | PF-3 mended (model) | LMDB, tmpfs | 2,000 | 61,676 | 9,441 | 7.8 s | none |
+| fan-out | PF-3 mended (model) | journal, tmpfs | 20,000 | 606,914 | 92,982 | 63.8 s | none |
+| fan-out | PF-3 mended (model) | LMDB, tmpfs | 20,000 | 608,853 | 93,711 | 90.7 s | none |
 
 The w2 runs left out the keys a reader passed unseen (PF-1), so that the run could look on for other faults. The w3 runs compare
 every key, and have the second wave's moves (proofs, compactions and their crashes, the bounded scan). "Crash points armed"
@@ -156,6 +162,19 @@ new fault, **PF-2, a fault of the Store's code** (`crates/store/src/lmdb.rs`), a
   `lmdb_a_process_opens_more_than_1024_stores_one_after_another`; both fail with the close taken out.
 - Why the second wave's tests could not see it: they open a few stores each, and a reopen of one folder in one process is served
   by the cached environment, so every reopen "worked".
+
+**PF-3, a fault of the model, found by the landing run of the fan-out (Thu 3 Dec 2026).** One random case of 16 failed:
+a blob staged, bound by a commit, staged again while that use stood, then its last use dropped by a commit that binds nothing.
+The Store kept the file; the model said it was gone. Shrunk to those four calls.
+- Whose fault: the model's. Since need G3 (the second reading S71 of the Gate, Store commits of Thu 3 Dec) the Store's
+  `stage_blob` says "until a commit binds them or `unstage_blob` takes them back, no commit removes their file", and holds bytes
+  a row already uses ("an inner act may drop that row before the holder binds them"). The model had no staging.
+- The mend, in the model: it keeps the blobs staged and not bound since; a committed change that binds one (`UseBlob`,
+  `UseBlobFor`) gives it back; the file of a dropped last use stays while it is held. The scrub removes the file and leaves the
+  staging, as the Store's does ("stage them again after a scrub"); an open forgets every staging.
+- Kept as tests: `a_blob_staged_again_while_in_use_keeps_its_file_after_its_last_use_is_dropped` (the four calls; it failed
+  with the words of the landing run before the mend) and `the_scrub_and_an_open_remove_a_staged_file_whose_last_use_was_dropped`;
+  in the Store, `a_part_staged_again_while_in_use_keeps_its_file_until_bound_and_the_scrub_takes_it` (three engines).
 
 **What differed between the two engines** (step 4 of the brief), on the same calls: (1) a commit cut after step 4 ("written")
 is there after the open on the journal and absent on LMDB (by step 4: journal 5,924/5,924 landed, LMDB 0/573), as the Store's

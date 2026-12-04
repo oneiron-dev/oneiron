@@ -1,67 +1,13 @@
-//! The runs. `PROPTEST_CASES` sets the number of cases of the main run (16 when unset, so the
-//! workspace's tests stay quick); each case is 1 to 60 calls. `STORE_PILOT_TMPDIR` puts the stores
+//! The runs before a merge. The main run is `CASES_BEFORE_MERGE` cases, a constant in `runs.rs` (no
+//! variable or feature changes it); each case is 1 to 60 calls. `STORE_PILOT_TMPDIR` puts the stores
 //! on another disk; `STORE_PILOT_ENGINE=lmdb` (with `--features lmdb`) runs every call through
 //! the Store's LMDB engine.
 
-use crate::calls::{Call, ChangePlan, OpPlan, Plan, PrunePlan, ScanView, Source, StoreCalls, StoreCallsWithBrokenModel, Target};
-use crate::pilot::{BrokenPilot, DiskEngine, Pilot, Tally, take_tally};
+use crate::calls::{Call, ChangePlan, OpPlan, Plan, PrunePlan, ScanView, Source, StoreCallsWithBrokenModel, Target};
+use crate::pilot::{BrokenPilot, DiskEngine, Pilot, take_tally};
+use crate::runs::{CASES_BEFORE_MERGE, LENGTH, main_run, report};
 use proptest::test_runner::{Config, TestError, TestRunner};
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
-use std::time::Instant;
-
-const LENGTH: std::ops::RangeInclusive<usize> = 1..=60;
-
-fn config(default_cases: u32) -> Config {
-    let cases = std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(default_cases);
-    Config { cases, failure_persistence: None, ..Config::default() }
-}
-
-fn by_step(of: &[u64; 8], and: &[u64; 8]) -> String {
-    (1..=7).map(|s| format!("{s}:{}/{}", of[s], of[s] + and[s])).collect::<Vec<_>>().join(" ")
-}
-
-fn report(what: &str, t: &Tally, seconds: f64) {
-    let armed = t.crashes + t.compaction_crashes + t.armed_not_reached;
-    eprintln!(
-        "{what} ({:?}): {} cases, {} calls, {} commits, {} refusals, {seconds:.1} s",
-        DiskEngine::chosen(),
-        t.cases,
-        t.transitions,
-        t.commits,
-        t.refusals,
-    );
-    eprintln!(
-        "{what}: {armed} crash points armed: {} cut a commit (landed/all by step {}; {} alike), {} cut a compaction \
-         (new image/all by step {}; {} alike), {} went with a call that did not reach them",
-        t.crashes,
-        by_step(&t.crash_landed, &t.crash_lost),
-        t.crash_alike,
-        t.compaction_crashes,
-        by_step(&t.compaction_switched, &t.compaction_kept),
-        t.compaction_alike,
-        t.armed_not_reached,
-    );
-    eprintln!(
-        "{what}: {} opens again, {} second opens, {} gaps told, {} resyncs, {} proofs checked, {} cut changes gave no proof, \
-         {} compactions, {} not needed, {} bounded scans, {} puts that changed a kind, {} tables that changed what is shown",
-        t.reopens,
-        t.second_opens,
-        t.gaps_told,
-        t.resyncs,
-        t.proofs,
-        t.no_proof_at_crash,
-        t.compactions,
-        t.compactions_skipped,
-        t.scans,
-        t.kind_changes,
-        t.shown_changes,
-    );
-    eprintln!(
-        "{what}: fourth pass: {} witnessed proofs checked, {} foreign proofs refused, {} commits with a use by row, {} scrubs, {} blob files they removed",
-        t.witnessed, t.foreign_refused, t.uses_by_row, t.scrubs, t.scrub_files_removed,
-    );
-    eprintln!("{what}: refusals by word: {:?}", t.refused_by);
-}
 
 /// Runs `calls` on a fresh pilot; the error names the first difference.
 fn run(calls: &[Call]) -> Result<(), String> {
@@ -74,18 +20,7 @@ fn run(calls: &[Call]) -> Result<(), String> {
 
 #[test]
 fn the_store_holds_what_the_reference_model_says() {
-    let config = config(16);
-    let started = Instant::now();
-    take_tally();
-    let mut runner = TestRunner::new(config.clone());
-    let result = runner.run(&StoreCalls::sequential_strategy(LENGTH), |(plan, calls, seen)| {
-        Pilot::test_sequential(config.clone(), plan, calls, seen);
-        Ok(())
-    });
-    report("store pilot", &take_tally(), started.elapsed().as_secs_f64());
-    if let Err(e) = result {
-        panic!("{e}");
-    }
+    main_run("store pilot", CASES_BEFORE_MERGE);
 }
 
 /// Runs the model broken in one place until the run fails; gives the reason and the length of
@@ -258,4 +193,42 @@ fn pf_1_a_state_older_than_a_change_of_the_kinds_gives_no_place() {
         Call::ReadFeed { reader: 1, limit: 8, then_acknowledge: true },
     ];
     run(&calls).unwrap_or_else(|e| panic!("{e}"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Need G3 in the model: a blob staged again while a row uses it is held until a commit binds it.
+// The landing run of the fan-out found the model without that hold (a random case, shrunk to the
+// four calls below): the Store kept the file after the commit that dropped the last use, as its
+// `stage_blob` says ("until a commit binds them or `unstage_blob` takes them back, no commit
+// removes their file"); the model had removed it.
+// ---------------------------------------------------------------------------------------------
+
+/// The shrunk sequence: staged, bound, staged again while in use, then the last use dropped by a
+/// proved commit that binds nothing. The file stays: the second staging still holds it.
+fn staged_again_then_the_last_use_dropped() -> Vec<Call> {
+    vec![
+        Call::StageBlob { blob: 0 },
+        Call::Apply(change(vec![OpPlan::UseBlob { blob: 0 }])),
+        Call::StageBlob { blob: 0 },
+        Call::ApplyProved(change(vec![OpPlan::DropBlob { blob: 0 }, put(2, 2, 1), OpPlan::Owe { work: 1, key: 0 }])),
+    ]
+}
+
+#[test]
+fn a_blob_staged_again_while_in_use_keeps_its_file_after_its_last_use_is_dropped() {
+    run(&staged_again_then_the_last_use_dropped()).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The held file is no erased content kept for good: the scrub removes it (the pilot compares the
+/// files the scrub names with the model's and then finds the file gone), and a use after the scrub
+/// is refused until the bytes are staged again. An open removes it likewise.
+#[test]
+fn the_scrub_and_an_open_remove_a_staged_file_whose_last_use_was_dropped() {
+    let refused_after_the_scrub = Call::Apply(change(vec![OpPlan::UseBlob { blob: 0 }]));
+    let mut scrubbed = staged_again_then_the_last_use_dropped();
+    scrubbed.extend([Call::Scrub, refused_after_the_scrub, Call::StageBlob { blob: 0 }, Call::Apply(change(vec![OpPlan::UseBlob { blob: 0 }]))]);
+    run(&scrubbed).unwrap_or_else(|e| panic!("scrub: {e}"));
+    let mut opened = staged_again_then_the_last_use_dropped();
+    opened.push(Call::Reopen { wrong_stamp_first: false });
+    run(&opened).unwrap_or_else(|e| panic!("open: {e}"));
 }
