@@ -94,16 +94,22 @@ fn an_unknown_variant_of_a_runner_form_is_refused() {
     assert_eq!(RunnerResume::read(&unknown), None);
 }
 
-/// The promise (the same in every order): a start names its imports sorted and once, so two callers that list the
-/// same imports send the same bytes.
+/// The promise (the same in every order) and its door: a start writes its imports sorted and once, so two callers
+/// that list the same imports send the same bytes, built with `new` or by hand; bytes that list them otherwise are
+/// not a start.
 #[test]
 fn a_start_names_its_imports_the_same_in_every_order() {
     let guest = ContentHash::of(b"guest code");
     let fence = n("sandbox.fence.in_program");
-    let one = RunnerStart::new(guest, Vec::new(), fence.clone(), vec![n("code.tool.write"), n("code.tool.read"), n("code.tool.write")]);
-    let other = RunnerStart::new(guest, Vec::new(), fence, vec![n("code.tool.read"), n("code.tool.write")]);
+    let listed = vec![n("code.tool.write"), n("code.tool.read"), n("code.tool.write")];
+    let one = RunnerStart::new(guest, Vec::new(), fence.clone(), listed.clone());
+    let other = RunnerStart::new(guest, Vec::new(), fence.clone(), vec![n("code.tool.read"), n("code.tool.write")]);
     assert_eq!(one.imports, vec![n("code.tool.read"), n("code.tool.write")]);
     assert_eq!(one.encode(), other.encode());
+    let by_hand = RunnerStart { guest, input: Vec::new(), fence, imports: listed };
+    assert_eq!(by_hand.encode(), other.encode(), "a start built by hand writes the same bytes");
+    assert_eq!(RunnerStart::read(&by_hand.encode()), Some(other));
+    assert_eq!(RunnerStart::read(&form::encode(&by_hand).expect("plain data")), None, "imports out of order or twice");
 }
 
 /// The promise: the runner port is the one name the Gate placeholder held, and its three operations answer inside

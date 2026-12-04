@@ -105,16 +105,26 @@ pub struct RunnerStart {
     pub input: Vec<u8>,
     /// The fence asked for, by a name of the runner pack's: the guest runs behind it or a stricter one.
     pub fence: Name,
-    /// The imports the guest may use, sorted by value, each once.
+    /// The imports the guest may use. Written sorted by value, each once, in whatever order they were listed.
     pub imports: Vec<Name>,
 }
 
 impl RunnerStart {
-    /// The request, with `imports` sorted and each named once: the same bytes in every order.
+    /// The request, with `imports` sorted and each named once.
     pub fn new(guest: ContentHash, input: Vec<u8>, fence: Name, mut imports: Vec<Name>) -> RunnerStart {
         imports.sort();
         imports.dedup();
         RunnerStart { guest, input, fence, imports }
+    }
+    /// The form these bytes are, read strictly: only bytes [`Self::encode`] wrote, so the imports sorted and once.
+    pub fn read(bytes: &[u8]) -> Option<RunnerStart> {
+        let start: RunnerStart = form::decode(bytes).ok()?;
+        start.imports.windows(2).all(|pair| pair[0] < pair[1]).then_some(start)
+    }
+    /// The stored bytes, with the imports sorted and once: the same bytes in every order they were listed.
+    pub fn encode(&self) -> Vec<u8> {
+        let start = RunnerStart::new(self.guest, self.input.clone(), self.fence.clone(), self.imports.clone());
+        form::encode(&start).expect("a runner form is plain data: hashes, names and bytes")
     }
 }
 
@@ -203,4 +213,4 @@ macro_rules! read_and_encode {
     )*};
 }
 
-read_and_encode!(RunnerStart, RunnerResume, RunnerDrop, RunnerStep);
+read_and_encode!(RunnerResume, RunnerDrop, RunnerStep);
