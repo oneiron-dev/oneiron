@@ -223,6 +223,14 @@ impl TemporalExpression {
         if reference.now > TEMPORAL_MAX_REFERENCE_SECS {
             return Err(TemporalRefusal::ReferenceOutOfRange);
         }
+        // `parse` never makes a weekday past Sunday; one a caller builds by hand is no day, not that day modulo 7.
+        if let Self::Weekday { weekday, .. } = self
+            && weekday > 6
+        {
+            return Err(TemporalRefusal::Unsupported {
+                expression: format!("weekday {weekday}"),
+            });
+        }
         calendar::resolve(self, reference).ok_or(TemporalRefusal::BeforeEpoch)
     }
 

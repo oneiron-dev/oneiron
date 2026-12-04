@@ -13,7 +13,8 @@ pub struct TemporalPhraseSpan {
     pub start: usize,
     /// Byte offset just past its last character.
     pub end: usize,
-    /// `false` for a phrase that reads as a time the reader cannot resolve (`last several weeks`).
+    /// `false` for a phrase that reads as a time the reader cannot resolve (`last several weeks`). `true` says the
+    /// grammar resolves it; a reference may still refuse it (`60 years ago` is `BeforeEpoch` in 2024).
     pub resolved: bool,
 }
 

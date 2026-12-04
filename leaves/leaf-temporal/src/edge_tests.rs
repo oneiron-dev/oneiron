@@ -5,7 +5,7 @@ use proptest::prelude::*;
 
 use super::TemporalHintStatus::{Unresolved, Used};
 use super::{
-    OpenPhrase, TEMPORAL_MAX_PHRASES, TemporalReference, TemporalRefusal, TimeRange,
+    OpenPhrase, TemporalExpression, WeekdayRelation, TEMPORAL_MAX_PHRASES, TemporalReference, TemporalRefusal, TimeRange,
     parse_temporal_expression, temporal_hints_from_query, temporal_phrase_spans,
     temporal_phrase_steps,
 };
@@ -110,6 +110,19 @@ fn a_month_ago_on_the_thirty_first_is_the_whole_month_before() {
         parse_temporal_expression("next month", end_of_march),
         Ok(range(1_711_929_600, 1_714_521_599))
     );
+}
+
+/// A weekday a caller builds by hand past Sunday is refused, not read as another day.
+#[test]
+fn a_weekday_past_sunday_built_by_hand_is_refused() {
+    let built = TemporalExpression::Weekday {
+        weekday: 9,
+        relation: WeekdayRelation::Next,
+    };
+    assert!(matches!(
+        built.resolve(UTC),
+        Err(TemporalRefusal::Unsupported { .. })
+    ));
 }
 
 /// The whole-text readers report at most `TEMPORAL_MAX_PHRASES`; past it they refuse by name, and the step reader,
