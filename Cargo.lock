@@ -2448,6 +2448,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "leaf-temporal"
+version = "0.0.1"
+dependencies = [
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3530,6 +3538,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-coach"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "serde",
+]
+
+[[package]]
 name = "pack-code-history"
 version = "0.0.1"
 dependencies = [
@@ -3759,6 +3783,24 @@ dependencies = [
  "pack-skills",
  "postcard",
  "proofs-host",
+]
+
+[[package]]
+name = "pack-document-editing"
+version = "0.0.1"
+dependencies = [
+ "core-checkin",
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-store",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
 ]
 
 [[package]]
@@ -6800,6 +6842,8 @@ dependencies = [
  "phf 0.13.1",
  "phf_shared 0.13.1",
  "potential_utf",
+ "proc-macro2",
+ "quote",
  "rand 0.10.4",
  "rmpv",
  "serde",
