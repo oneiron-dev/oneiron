@@ -160,7 +160,10 @@ fn a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_w
     let kit = compiled(&mut vault, None, person, situation, 100_000, "stand-in/a@1", LeavesTo::Home);
     assert_eq!(kit.parts.iter().map(|part| part.section).collect::<Vec<_>>(), [KitSection::Persona, KitSection::Persona, KitSection::Ruling, KitSection::Case, KitSection::Exchange, KitSection::Exchange], "{kit:?}");
     assert_eq!((rows_of(&kit, KitSection::Ruling), rows_of(&kit, KitSection::Case), rows_of(&kit, KitSection::Exchange)), (vec![&stands.ruling], vec![&live.claim], vec![&approved.exchange, &unmarked.exchange]), "the ruling that stands, the live case, the approved exchange first");
-    assert!(kit.cut.is_empty() && !kit.parts.iter().any(|part| [&old.ruling, &unnamed.ruling, &corrected.exchange].contains(&&part.row)));
+    assert!(!kit.parts.iter().any(|part| [&old.ruling, &unnamed.ruling, &corrected.exchange].contains(&&part.row)));
+    let named: std::collections::BTreeSet<(&RowKey, &Name)> = kit.cut.iter().map(|cut| (&cut.row, &cut.why)).collect();
+    assert_eq!(named, [(&old.ruling, &words::KIT_CUT_REPLACED), (&unnamed.ruling, &words::KIT_CUT_NOT_NAMED), (&corrected.exchange, &words::KIT_CUT_NOT_AN_EXAMPLE)].into_iter().collect(), "every row left out is named in `cut` with its word");
+    assert_eq!(kit.cut.len(), 3);
     let at = |words: &str| kit.text.find(words).unwrap_or_else(|| panic!("{words:?} is not in the kit:\n{}", kit.text));
     let order = [at(kit::PERSONA), at("Wren keeps the build machines"), at(kit::RULINGS), at("\"start it first, then tell me where the log is\""), at(kit::CASEBOOK), at("SITUATION: a long build was wanted"), at("RULE: start long work"), at(kit::EXCHANGES), at(&turns[3].text), at(&turns[1].text)];
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "persona, rulings, casebook, exchanges: {order:?}\n{}", kit.text);
@@ -181,13 +184,14 @@ fn a_kit_is_facts_rulings_cases_and_exchanges_in_that_order_and_the_same_twice_w
     // FAIL CLOSED until the may-leave rule: a reader with a host is served no row, and every row is named in `cut`.
     let hosted = compiled(&mut vault, None, person, situation, 100_000, "stand-in/b@1", LeavesTo::Hosted);
     assert!(hosted.text.is_empty() && hosted.parts.is_empty(), "{hosted:?}");
-    assert!(hosted.cut.len() >= kit.parts.len() && hosted.cut.iter().all(|cut| cut.why == words::MAY_LEAVE_NOT_BUILT), "{:?}", hosted.cut);
+    assert!(hosted.cut.iter().filter(|cut| cut.why == words::MAY_LEAVE_NOT_BUILT).count() == kit.parts.len() && hosted.cut.len() == kit.parts.len() + kit.cut.len(), "{:?}", hosted.cut);
     assert_eq!(compiled(&mut vault, Some(wren), person, situation, 100_000, "stand-in/a@1", LeavesTo::Home), kit, "the agent reads the kit the Owner reads");
 
     let room = 60;
     let small = compiled(&mut vault, None, person, situation, room, "stand-in/a@1", LeavesTo::Home);
-    assert!(standing::tokens(&small.text) <= room && !small.cut.is_empty() && small.cut.iter().all(|cut| cut.why == words::KIT_CUT_ROOM), "{small:?}");
-    assert_eq!(small.parts.len() + small.cut.len(), kit.parts.len(), "every chosen row is served or named as cut");
+    let for_room = small.cut.iter().filter(|cut| !kit.cut.contains(cut)).collect::<Vec<_>>();
+    assert!(standing::tokens(&small.text) <= room && !for_room.is_empty() && for_room.iter().all(|cut| cut.why == words::KIT_CUT_ROOM), "{small:?}");
+    assert_eq!(small.parts.len() + small.cut.len(), kit.parts.len() + kit.cut.len(), "every row is served or named as cut");
     assert_ne!(small.kit, kit.kit, "fewer rows are another kit");
     let _: StandingWritten = did(&mut vault, None, verbs::STANDING_SET, &fact("Wren writes down where each log is."));
     let later = compiled(&mut vault, None, person, situation, 100_000, "stand-in/a@1", LeavesTo::Home);
