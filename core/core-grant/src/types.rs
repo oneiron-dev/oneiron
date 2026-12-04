@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 // The forms a pack names (who holds a Grant, where it reaches, its kinds, its id) are the seam's: defined once there.
 pub use core_decls::grant::{EndChoice, GrantId, GrantKind, Holder, HolderKind, Reach};
+// A pact's forms are the seam's too (need G52): the fold of its moves is `crate::pact`.
+pub use core_decls::grant::{GuestPower, PactId};
 
 /// The typed id of the person who holds a Grant.
 pub trait HolderPerson {
@@ -23,10 +25,6 @@ impl HolderPerson for Holder {
     }
 }
 
-core_base::typed_id!(
-    /// The id of a pact with another vault, under which guest Grants are given.
-    pub PactId, "grant.pact"
-);
 
 /// Grant's rule of a reach. The form of a reach is the seam's (`core_decls::grant::Reach`, which a pack names in
 /// the input of `grant.give`); whether it reaches a place is judged here.
@@ -156,14 +154,6 @@ pub struct OwnDataGrant {
     pub holder: Holder,
     pub powers: BTreeSet<Name>,
     pub reach: Reach,
-}
-
-/// What a guest Grant may give. "Cannot widen is an encoding fact" (ARCH-0043 `#guest-grants`):
-/// the type holds only reading and proposing back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum GuestPower {
-    Read,
-    Propose,
 }
 
 /// A guest Grant: held by someone of another vault, in the namespace of a pact. The vault's
