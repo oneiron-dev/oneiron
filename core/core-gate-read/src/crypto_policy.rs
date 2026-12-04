@@ -51,7 +51,8 @@ fn standing(of_the_slot: SlotStanding) -> PolicyStanding {
 impl crate::types::ReadState {
     /// [`policy_read`] on this read state: its snapshot, its table of keys, and whether its copy has joined. On a copy
     /// that joined on the Owner's word that no other machine is left, the policy its backup held reads Unreadable FOR
-    /// SEALING ([`stated_again_after_the_join`]) until the Owner states it again on this copy; what it covers still opens.
+    /// SEALING ([`stated_again_after_the_join`]) until the Owner states it again on this copy, by an act of his own
+    /// written after the join (`fold::policy_restated_by_an_owner`); what it covers still opens.
     ///
     /// Under a Conflict it hands the value of every head of the slot as well ([`PolicyRead::heads`], Setting's counted
     /// values of the heads through refused acts): a point opens only where every head covers it.
@@ -63,7 +64,11 @@ impl crate::types::ReadState {
             read.heads = self.folded.setting.values_replaced(&slot, &self.tables.keys, &heads, &BTreeSet::new()).unwrap_or_else(|| vec![Value::Absent]);
         }
         let join = core_replica::copies::joined_on_owners_word(&self.snapshot);
-        if join.is_some_and(|join| !stated_again_after_the_join(&self.folded.setting, &self.tables.keys, &self.folded.values.ancestry, &join, &read.value)) {
+        let restated = |join: core_vault::ActId| {
+            stated_again_after_the_join(&self.folded.setting, &self.tables.keys, &self.folded.values.ancestry, &join, &read.value)
+                && crate::fold::policy_restated_by_an_owner(&self.folded, &self.snapshot, &join)
+        };
+        if join.is_some_and(|join| !restated(join)) {
             read.standing = PolicyStanding::Unreadable;
         }
         read
@@ -120,8 +125,11 @@ pub(crate) fn policy_values_written(kind: &Name, payload: &[u8]) -> Vec<Value> {
 /// HIGH): a key with none signs no act at that line, so a raise by another would leave its Owner with no say over
 /// the policy for good. An act whose `written` values ask a line of format 2 or above, higher than every value it
 /// REPLACED asks (`before`; revision 1 where it replaced none), is refused while one of `owner_keys` holds no pins
-/// (`pinned`, judged by the caller among the act's own ancestors). An act that keeps or lowers the line is not
-/// judged here. What it can NOT reach: a row, a key's secret part, or any write.
+/// (`pinned`, judged by the caller among the act's own ancestors), and while there is NO such key (the sequences
+/// reading's HIGH: a hosted vault's root, which is no Owner's key, raising before the Owner's first key is bound and
+/// pinned would leave that key below the line for good). A key pins itself at its enrolment (Vault's
+/// `fold_own_pins`). An act that keeps or lowers the line is not judged here. What it can NOT reach: a row, a key's
+/// secret part, or any write.
 pub(crate) fn owners_pinned_for_a_raise(written: &[Value], before: &[Value], owner_keys: &[core_secret::PublicKey], pinned: impl Fn(&core_secret::PublicKey) -> bool) -> Result<(), core_base::register::Refusal> {
     use core_secret::policy::line_asked;
     let asked = written.iter().filter_map(line_asked).max();
@@ -129,6 +137,10 @@ pub(crate) fn owners_pinned_for_a_raise(written: &[Value], before: &[Value], own
     let Some(asked) = asked.filter(|asked| *asked >= core_secret::SIGNATURE_FORMAT_DUAL && *asked > replaced) else {
         return Ok(());
     };
+    if owner_keys.is_empty() {
+        let why = format!("the act raises the signature line to format {asked} while no key signs as an Owner: the Owner's first key is bound and pinned first");
+        return Err(core_base::register::Refusal::new(core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED, why));
+    }
     match owner_keys.iter().find(|key| !pinned(key)) {
         None => Ok(()),
         Some(key) => Err(core_base::register::Refusal::new(

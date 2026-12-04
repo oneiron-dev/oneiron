@@ -879,6 +879,17 @@ fn host_word_ended(f: &Folded, act: &SignedAct) -> bool {
     f.rooting() == (core_people::Rooting::Hosted { host: act.body.signer }) && f.people.owner_key_required()
 }
 
+/// The switch review's second HIGH, the sequences reading's MED: the value of `vault.crypto_policy` in force was
+/// written AFTER the join act `join` BY AN OWNER: every head of the slot descends from `join`, and its signer acted as
+/// an Owner for it (People's proof at owner grade, an Owner as the act knew the Grants: [`owner_grade_at`]). A Grant
+/// holder's tightening lifts no hold on a backup's policy. What it can NOT reach: a row other than the log's acts.
+pub(crate) fn policy_restated_by_an_owner(f: &Folded, view: &dyn View, join: &ActId) -> bool {
+    let slot = core_setting::SlotId { key: core_secret::policy::KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
+    let heads = f.setting.heads(&slot);
+    let by_an_owner = |act: &SignedAct| signer_proves(f, act).is_some_and(|p| owner_grade_at(f, act, &p));
+    !heads.is_empty() && heads.into_iter().map(ActId).all(|head| f.values.ancestry.is_ancestor(join, &head) && log::act(view, &head).is_some_and(|act| by_an_owner(&act)))
+}
+
 /// Grant's judgement of `person` for `power` over the whole vault, as the act knew the Grants.
 // Grant's `judge_act` (card T2): a Grant counts only when its start is among the act's ancestors and
 // every proved end of it held here has the act among its own ancestors. The time is the act's own
@@ -909,7 +920,13 @@ fn fold_vault(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
         .filter(|owner| f.people.signed_by_kit(&act.body) && owner_at(f, act, *owner))
         .map(|_| act.body.signer);
     let mut vault = f.vault.clone();
-    core_vault::fold_act(&mut vault, act, &core_vault::Handed { ancestry: &f.values.ancestry, kit_anchor })?;
+    // The switch review's first HIGH: a key People's roster holds that is not the root pins its own keys at its
+    // enrolment (Vault's `fold_own_pins`: its first act only); the root's pin act stays Vault's rule of the root.
+    let own_pins = act.body.kind == core_vault::part::KIND_SIGNER_PINNED && f.vault.root().is_none_or(|r| r.key != act.body.signer) && f.people.key_record(&act.body.signer).is_some();
+    match own_pins {
+        true => core_vault::fold_own_pins(&mut vault, act)?,
+        false => core_vault::fold_act(&mut vault, act, &core_vault::Handed { ancestry: &f.values.ancestry, kit_anchor })?,
+    }
     f.vault = vault;
     if act.body.kind == KIND_FIRST_ACT {
         // VA-12: from the rooting on every part is the log's. The rooting commit's acts fold
@@ -1222,8 +1239,14 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
         // owner grade; a recovery root signs as the kit, which enrols a key) holds pins among the act's ancestors.
         let written = crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload);
         written.iter().try_for_each(|value| core_secret::policy::line_met_by_itself(Some(value), core_secret::policy::line_met(verdict)))?;
-        let signs_as_owner = |key: &PublicKey| f.people.key_record(key).is_some_and(|r| r.state == core_people::KeyState::With && r.owner_grade && r.class != core_people::KeyClass::RecoveryRoot);
-        let owner_keys: Vec<PublicKey> = core_grant::owners(&f.grant, &f.people).iter().flat_map(|owner| f.people.keys_of(owner)).filter(signs_as_owner).collect();
+        // The set of those keys is the act's own (the sequences reading's MED): the person an Owner by a Grant that
+        // stood for the act, the key bound to them by an act among its ancestors (People's `spoke_at`), so a key
+        // enrolled beside the raise flips no verdict by the order of arrival.
+        let signs_as_owner = |key: &PublicKey| {
+            f.people.key_record(key).is_some_and(|r| r.owner_grade && r.class != core_people::KeyClass::RecoveryRoot) && f.people.spoke_at(key, &act.body.parents, ancestry)
+        };
+        let owners = core_grant::owners(&f.grant, &f.people).into_iter().filter(|owner| owner_at(f, act, *owner));
+        let owner_keys: Vec<PublicKey> = owners.flat_map(|owner| f.people.standing_keys_of(&owner)).filter(signs_as_owner).collect();
         crate::crypto_policy::owners_pinned_for_a_raise(&written, &before, &owner_keys, |key| f.vault.pins_among(key, ancestry, &id).is_some())?;
     }
     let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: is_the_rootings_batch(f, act, &ancestors) }; // TRIAL[cw2-s1-setting-2]: no row is proved yet (need G80's join): a signed write at a pack's row counts for nothing
@@ -1547,6 +1570,7 @@ mod tests {
     mod owner_reach;
     mod pin_order;
     mod policy_line;
+    mod enrolment_pins;
 
     const P: Purpose = Purpose::new("test.gate_fold");
 

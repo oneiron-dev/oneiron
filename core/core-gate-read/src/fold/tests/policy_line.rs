@@ -9,14 +9,14 @@ use core_setting::{SettingActPayload, SettingPlace, SlotWrite};
 
 /// An Owner's act signed by `owner` (format 1) that states `value` at the vault, naming `seen` as the heads it
 /// replaces, after `parents`.
-fn policy_act(a: &mut StartA, owner: &KeyHandle, value: &Policy, seen: &[ActId], parents: Vec<ActId>) -> SignedAct {
+pub(super) fn policy_act(a: &mut StartA, owner: &KeyHandle, value: &Policy, seen: &[ActId], parents: Vec<ActId>) -> SignedAct {
     let write = SlotWrite::set(KEY_CRYPTO_POLICY, SettingPlace::Vault, &value.to_value(), seen.iter().map(|s| s.0).collect());
     a.s.sign(owner, a.vault, core_setting::ACT_SET, SettingActPayload { writes: vec![write] }.encode(), parents)
 }
 
 /// The tables of a build that declares the policy's key with Secret's order and check, as the Gate's tables do
 /// (`vault.crypto_policy`, the encryption switch's join line C1).
-fn policy_tables() -> Arc<Tables> {
+pub(super) fn policy_tables() -> Arc<Tables> {
     let mut core = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
     core.keys = vec![core_secret::policy::key()];
     Arc::new(core_pack::put_together_with(&core, &[], &core_secret::policy::supplied_rules_by_verdict()).expect("the core with the policy's key"))
@@ -40,7 +40,7 @@ fn two_owners() -> (TestMachine, StartA, KeyHandle, Vec<SignedAct>) {
 }
 
 /// An act of `key` in the policy act's format (2), after `parents`: a dual record under the rule of acts on the policy.
-fn dual_act(a: &mut StartA, key: &KeyHandle, value: &Policy, seen: &[ActId], mut parents: Vec<ActId>) -> SignedAct {
+pub(super) fn dual_act(a: &mut StartA, key: &KeyHandle, value: &Policy, seen: &[ActId], mut parents: Vec<ActId>) -> SignedAct {
     let signer = a.s.ks.public(key).expect("a key of this test");
     let seq = a.s.seq.entry(signer).or_insert(0);
     *seq += 1;
@@ -51,7 +51,7 @@ fn dual_act(a: &mut StartA, key: &KeyHandle, value: &Policy, seen: &[ActId], mut
 }
 
 /// The root's pin act after every head of `m`'s log, folded.
-fn root_pinned(a: &mut StartA, m: &mut TestMachine) -> SignedAct {
+pub(super) fn root_pinned(a: &mut StartA, m: &mut TestMachine) -> SignedAct {
     let owner = a.owner;
     let pins = core_vault::signer_pinned(&a.s.ks, &owner, a.vault).expect("the root's keys");
     let pinned = a.s.next(m, &owner, a.vault, core_vault::part::KIND_SIGNER_PINNED, postcard::to_allocvec(&pins).expect("a pin encodes"));
@@ -62,7 +62,7 @@ fn root_pinned(a: &mut StartA, m: &mut TestMachine) -> SignedAct {
 /// After start A on [`policy_tables`]: the root (the one Owner's key) pins its keys, and a second person holds a
 /// Grant of the Owner's that names the policy's key, with a key of their own (no pins: it signs format 1). Gives
 /// the machine, the signers, that key and every act in order.
-fn pinned_root_and_a_grant_holder() -> (TestMachine, StartA, KeyHandle, Vec<SignedAct>) {
+pub(super) fn pinned_root_and_a_grant_holder() -> (TestMachine, StartA, KeyHandle, Vec<SignedAct>) {
     let mut m = TestMachine::new(&policy_tables(), false);
     let mut a = start_a(&m);
     m.take_all(&a.acts);
@@ -86,7 +86,7 @@ fn pinned_root_and_a_grant_holder() -> (TestMachine, StartA, KeyHandle, Vec<Sign
 
 /// Vault's order breaks a tie of one moment by act id, and the ids are new with each run: a case runs until each of
 /// the two acts it names has come first in that order once (the rule of `owner_reach::in_both_orders_of`).
-fn in_both_orders_of(case: impl Fn() -> (ActId, ActId)) {
+pub(super) fn in_both_orders_of(case: impl Fn() -> (ActId, ActId)) {
     let (mut first, mut second) = (false, false);
     for _ in 0..64 {
         let (a, b) = case();
