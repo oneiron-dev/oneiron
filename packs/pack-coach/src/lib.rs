@@ -112,6 +112,22 @@ pub mod verbs {
     pub const MODEL_MODEL_PUT: Name = Name::new("model.model.put");
     /// `tasks`.
     pub const TASKS_ASK: Name = Name::new("tasks.ask");
+    /// The crafts' READ verbs the recipes read through (the "read" of the Grant asked for the Coach).
+    pub const HEAL_ISSUES_LIST: Name = Name::new("heal.issues.list");
+    pub const HEAL_DIAGNOSTICS_LIST: Name = Name::new("heal.diagnostics.list");
+    pub const HEAL_CASE_GET: Name = Name::new("heal.case.get");
+    pub const HEALTH_CARD_GET: Name = Name::new("health.card.get");
+    pub const HEALTH_CARDS: Name = Name::new("health.cards");
+    pub const SKILLS_GET: Name = Name::new("skills.get");
+    pub const SKILLS_LIST: Name = Name::new("skills.list");
+    pub const EXPERIMENT_CASES_GET: Name = Name::new("experiment.cases.get");
+    pub const EXPERIMENT_VERDICT_GET: Name = Name::new("experiment.verdict.get");
+    pub const ATTRIBUTION_RELIABILITY: Name = Name::new("attribution.reliability");
+    pub const ATTRIBUTION_OUTCOMES: Name = Name::new("attribution.outcomes");
+    pub const FEEDBACK_ARRIVED_LIST: Name = Name::new("feedback.arrived.list");
+    pub const FEEDBACK_BUNDLE_READ: Name = Name::new("feedback.bundle.read");
+    pub const MODEL_OFFERS: Name = Name::new("model.offers");
+    pub const TASKS_GET: Name = Name::new("tasks.get");
 }
 
 /// The Setting keys. Every key sits at the vault and is NORMAL, but [`keys::LINE_WHEN_EMPTY`], which is RISKY.
@@ -194,16 +210,19 @@ pub struct CoachJob {
     pub recipe: &'static str,
     /// Late, it lapses after one cadence (the brief: `coach.tune`); every other job runs late once.
     pub lapses_after_one_cadence: bool,
+    /// The default of its switch: off when a craft verb its recipe calls is not built yet (the brief, section 8).
+    pub on_by_default: bool,
 }
 
-/// The eight jobs, in the brief's order.
+/// The eight jobs, in the brief's order. `coach.distill` ships switched off: the two verbs its recipe calls,
+/// `skills.from_talk` (waits for the pack `talk`) and `attribution.lesson.propose` (withdrawn until G99), are not built.
 pub const JOBS: [CoachJob; 8] = [
-    CoachJob { name: jobs::ISSUES, every: keys::ISSUES_EVERY, on: keys::ISSUES_ON, recipe: files::ISSUES, lapses_after_one_cadence: false },
-    CoachJob { name: jobs::AUDITS, every: keys::AUDITS_EVERY, on: keys::AUDITS_ON, recipe: files::AUDITS, lapses_after_one_cadence: false },
-    CoachJob { name: jobs::IMPROVE, every: keys::IMPROVE_EVERY, on: keys::IMPROVE_ON, recipe: files::IMPROVE, lapses_after_one_cadence: false },
-    CoachJob { name: jobs::CASES_AUTHOR, every: keys::CASES_AUTHOR_EVERY, on: keys::CASES_AUTHOR_ON, recipe: files::CASES_AUTHOR, lapses_after_one_cadence: false },
-    CoachJob { name: jobs::DISTILL, every: keys::DISTILL_EVERY, on: keys::DISTILL_ON, recipe: files::DISTILL, lapses_after_one_cadence: false },
-    CoachJob { name: jobs::JUDGMENTS, every: keys::JUDGMENTS_EVERY, on: keys::JUDGMENTS_ON, recipe: files::JUDGMENTS, lapses_after_one_cadence: false },
-    CoachJob { name: jobs::SEATS, every: keys::SEATS_EVERY, on: keys::SEATS_ON, recipe: files::SEATS, lapses_after_one_cadence: false },
-    CoachJob { name: jobs::TUNE, every: keys::TUNE_EVERY, on: keys::TUNE_ON, recipe: files::TUNE, lapses_after_one_cadence: true },
+    CoachJob { name: jobs::ISSUES, every: keys::ISSUES_EVERY, on: keys::ISSUES_ON, recipe: files::ISSUES, lapses_after_one_cadence: false, on_by_default: true },
+    CoachJob { name: jobs::AUDITS, every: keys::AUDITS_EVERY, on: keys::AUDITS_ON, recipe: files::AUDITS, lapses_after_one_cadence: false, on_by_default: true },
+    CoachJob { name: jobs::IMPROVE, every: keys::IMPROVE_EVERY, on: keys::IMPROVE_ON, recipe: files::IMPROVE, lapses_after_one_cadence: false, on_by_default: true },
+    CoachJob { name: jobs::CASES_AUTHOR, every: keys::CASES_AUTHOR_EVERY, on: keys::CASES_AUTHOR_ON, recipe: files::CASES_AUTHOR, lapses_after_one_cadence: false, on_by_default: true },
+    CoachJob { name: jobs::DISTILL, every: keys::DISTILL_EVERY, on: keys::DISTILL_ON, recipe: files::DISTILL, lapses_after_one_cadence: false, on_by_default: false },
+    CoachJob { name: jobs::JUDGMENTS, every: keys::JUDGMENTS_EVERY, on: keys::JUDGMENTS_ON, recipe: files::JUDGMENTS, lapses_after_one_cadence: false, on_by_default: true },
+    CoachJob { name: jobs::SEATS, every: keys::SEATS_EVERY, on: keys::SEATS_ON, recipe: files::SEATS, lapses_after_one_cadence: false, on_by_default: true },
+    CoachJob { name: jobs::TUNE, every: keys::TUNE_EVERY, on: keys::TUNE_ON, recipe: files::TUNE, lapses_after_one_cadence: true, on_by_default: true },
 ];

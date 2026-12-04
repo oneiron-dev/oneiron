@@ -82,7 +82,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         // A cadence names no order (a shorter one asks more work, a longer one leaves more owed): no meet.
         declared.push(vault(KeyDecl::new(job.every.clone(), every(defaults::EVERY_MS), every(defaults::EVERY_MS), CompareRule::NotComparable)));
         // Off is the stricter: a job switched off at any row is off.
-        declared.push(vault(KeyDecl::new(job.on.clone(), Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter)));
+        declared.push(vault(KeyDecl::new(job.on.clone(), Value::Bool(job.on_by_default), Value::Bool(false), CompareRule::FalseIsStricter)));
     }
     declared.extend([
         // More outcomes asked before a skill is a target is the stricter.
@@ -137,6 +137,7 @@ pub const AGENT: Name = Name::new("coach.coach");
 
 /// The powers of the Grant asked for the Coach (the brief's choice 3: the narrower list under the Steward role's name,
 /// not the whole Steward row). `// CHOICE[coach-3]`. Read and derive over the vault, and the crafts' proposing verbs.
+/// "Read" also names each craft's read verb a recipe reads through: a read verb's power is its own name.
 /// NOT here: the class of Settings `engine.controls` (G142: no Grant over a class of keys other packs declare);
 /// `skills.admit`, `skills.archive` and every delete (the Coach proposes; sentences 1, 4, 5).
 pub fn agent_powers() -> Vec<Name> {
@@ -159,6 +160,21 @@ pub fn agent_powers() -> Vec<Name> {
         verbs::HEALTH_CHECK_COMPLETE,
         verbs::MODEL_MODEL_PUT,
         verbs::TASKS_ASK,
+        verbs::HEAL_ISSUES_LIST,
+        verbs::HEAL_DIAGNOSTICS_LIST,
+        verbs::HEAL_CASE_GET,
+        verbs::HEALTH_CARD_GET,
+        verbs::HEALTH_CARDS,
+        verbs::SKILLS_GET,
+        verbs::SKILLS_LIST,
+        verbs::EXPERIMENT_CASES_GET,
+        verbs::EXPERIMENT_VERDICT_GET,
+        verbs::ATTRIBUTION_RELIABILITY,
+        verbs::ATTRIBUTION_OUTCOMES,
+        verbs::FEEDBACK_ARRIVED_LIST,
+        verbs::FEEDBACK_BUNDLE_READ,
+        verbs::MODEL_OFFERS,
+        verbs::TASKS_GET,
     ]
 }
 
