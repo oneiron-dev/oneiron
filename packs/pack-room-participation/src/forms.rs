@@ -1,0 +1,290 @@
+//! The pack's input and output forms, encoded with postcard (fields in the order written), and the stored forms of
+//! its four kinds of row. The core never reads them; their names in the declaration are [`names`]. Another pack's
+//! builder spells a form again in its own crate (it cannot name this crate).
+
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the verbs' declarations give them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const CLAIM_ARGS: Name = Name::new("room.form.claim_args");
+    pub const CLAIMED: Name = Name::new("room.form.claimed");
+    pub const RELEASE_ARGS: Name = Name::new("room.form.release_args");
+    pub const RELEASED: Name = Name::new("room.form.released");
+    pub const OFFER_POST_ARGS: Name = Name::new("room.form.offer_post_args");
+    pub const OFFERED: Name = Name::new("room.form.offered");
+    pub const OFFER_ANSWER_ARGS: Name = Name::new("room.form.offer_answer_args");
+    pub const OFFER_VOTE_ARGS: Name = Name::new("room.form.offer_vote_args");
+    pub const CARD_REF: Name = Name::new("room.form.card_ref");
+    pub const CARD_MOVED: Name = Name::new("room.form.card_moved");
+    pub const WHO_ARGS: Name = Name::new("room.form.who_args");
+    pub const WHO: Name = Name::new("room.form.who");
+    pub const HEARD: Name = Name::new("room.form.heard");
+    pub const WAKES: Name = Name::new("room.form.wakes");
+    pub const ARMED: Name = Name::new("room.form.armed");
+}
+
+/// The most bytes of the one line a card says it offers: a ceiling in code (the old card's summary bound,
+/// `OFFER_SUMMARY_MAX_BYTES` of `rooms/offers.rs`).
+pub const OFFER_LINE_BYTES: usize = 280;
+/// A share is thousandths of the payer's line: at most the whole line.
+pub const SHARE_MAX: u32 = 1000;
+/// The most rows of one card (answers, votes) or of one turn's claim line a verb reads: a ceiling in code.
+pub const ROWS_READ_CEILING: usize = 4096;
+
+/// The id of a card: ONE current card for each agent and thread of a room.
+pub const PURPOSE_CARD: Purpose = Purpose::new("room.offer.id");
+
+// ---- `talk`'s forms, spelt again: NAMES[talk] ----
+
+/// `talk`'s `OnceScope`: the one answer of its author, or of anybody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum OnceScope {
+    Author,
+    All,
+}
+
+/// `talk`'s `OnceFor`: "this post is the one answer to `turn`".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct OnceFor {
+    pub turn: Id,
+    pub scope: OnceScope,
+}
+
+// ---- the claim line ----
+
+/// `room.claim`: the agent takes the line of `turn` (the row of `talk.turn` it answers). `room` and `thread` say
+/// where the turn stands (the thread's trunk turn; `None`: the trunk).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimArgs {
+    pub room: Id,
+    pub thread: Option<Id>,
+    pub turn: RowKey,
+    pub agent: Id,
+}
+
+/// The slot the caller holds, as the `once_for` its post must carry: `(turn, Author)` when the turn names the agent,
+/// `(turn, All)` when one answer of anybody is due. `generation` names the claim; a release hands it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Claimed {
+    pub once_for: OnceFor,
+    pub generation: u64,
+}
+
+/// `room.release`: the agent frees the line it holds at `generation`. Silence is a valid end: the slot stays open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseArgs {
+    pub room: Id,
+    pub thread: Option<Id>,
+    pub turn: RowKey,
+    pub agent: Id,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Released {
+    pub turn: Id,
+    pub generation: u64,
+}
+
+/// The stored form of one row of the claim line: who took (or freed) the line of which turn, at which generation,
+/// and the run and try the row belongs to, where the Gate proved one. Ids and numbers: no word.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimStored {
+    pub turn: Id,
+    pub agent: Id,
+    pub generation: u64,
+    /// True for the row that frees the line.
+    pub frees: bool,
+    pub at: Moment,
+    /// The scope of the slot the claim answered with.
+    pub scope: OnceScope,
+    /// The run and the try of the act that wrote the row, as the Gate proved them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<(Id, u32)>,
+}
+
+// ---- the offer card ----
+
+/// `room.offer.post`: the agent asks to come into `thread` of `room` (`None`: into the room, a room-wide card).
+/// `source` is the row the card is written from, whose readers read the card and whose erase takes it: the
+/// thread's trunk turn for a thread's card, the row the offer answers for a room-wide one. `offers` is one line;
+/// `artifact` a reference. `share` (thousandths) is what it asks of the payer's line the frame names; `deadline` is
+/// the poster's own fixed deadline, in place of the age.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferPostArgs {
+    pub room: Id,
+    pub thread: Option<Id>,
+    pub source: RowKey,
+    pub agent: Id,
+    pub offers: String,
+    pub artifact: Option<RowKey>,
+    pub share: u32,
+    pub deadline: Option<Moment>,
+}
+
+/// The card's id and the epoch that is open now. Ids and numbers, never the line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offered {
+    pub card: Id,
+    pub epoch: u32,
+}
+
+/// `room.offer.answer`: one person's yes or no on one card and epoch. `with_history`: on a yes, the agent is to see
+/// the thread from its start and not from the add on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferAnswerArgs {
+    pub card: Id,
+    pub epoch: u32,
+    pub yes: bool,
+    pub with_history: bool,
+}
+
+/// An advisory vote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Ballot {
+    For,
+    Against,
+    Abstain,
+}
+
+/// `room.offer.vote`: a member's advisory vote on a room-wide card; a new vote of the same member replaces the old.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferVoteArgs {
+    pub card: Id,
+    pub epoch: u32,
+    pub ballot: Ballot,
+}
+
+/// `room.offer.reopen` and `room.offer.withdraw` name the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardRef {
+    pub card: Id,
+}
+
+/// What a card reads as, from its rows (nothing of it is stored).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CardState {
+    Open,
+    /// A yes stands.
+    Joined,
+    /// A yes that met a no: the yes stands, with a no to look at.
+    JoinedWithANo,
+    /// Only a no stands.
+    NotNow,
+    AgedOut,
+    Withdrawn,
+}
+
+/// The answer of every write on a card after its post: the card, the epoch it stands at, and what it reads as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardMoved {
+    pub card: Id,
+    pub epoch: u32,
+    pub state: CardState,
+}
+
+/// The stored form of a card. `offers` is its one line: the row is written from its sources and goes with them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferStored {
+    pub room: Id,
+    pub thread: Option<Id>,
+    pub agent: Id,
+    pub offers: String,
+    pub artifact: Option<RowKey>,
+    pub share: u32,
+    pub payer: Option<Id>,
+    pub epoch: u32,
+    pub posted_at: Moment,
+    pub deadline: Option<Moment>,
+    /// The end the pack wrote, where it wrote one: aged out (by the job) or withdrawn (by the poster).
+    pub ended: Option<CardEnd>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CardEnd {
+    AgedOut,
+    Withdrawn,
+}
+
+/// The stored form of one person's answer on one card and epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerStored {
+    pub card: Id,
+    pub epoch: u32,
+    pub by: Id,
+    pub yes: bool,
+    pub with_history: bool,
+    pub at: Moment,
+}
+
+/// The stored form of one member's vote on one card and epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoteStored {
+    pub card: Id,
+    pub epoch: u32,
+    pub by: Id,
+    pub ballot: Ballot,
+    pub at: Moment,
+}
+
+// ---- `room.who` ----
+
+/// `room.who`: the room, and one thread of it (`None`: the trunk and every thread the reader is shown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WhoArgs {
+    pub room: Id,
+    pub thread: Option<Id>,
+}
+
+/// Who holds the line of which turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineSeen {
+    pub turn: Id,
+    pub holder: Id,
+    pub generation: u64,
+}
+
+/// One open or settled card, as the reader's own view gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardSeen {
+    pub card: Id,
+    pub agent: Id,
+    pub thread: Option<Id>,
+    pub epoch: u32,
+    pub state: CardState,
+    pub offers: String,
+    pub share: u32,
+    pub yes: u32,
+    pub no: u32,
+    pub votes_for: u32,
+    pub votes_against: u32,
+}
+
+/// A recent human turn with no answer and no live claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwaitedSeen {
+    pub turn: Id,
+    pub author: Id,
+}
+
+/// The answer of `room.who`, through the caller's own view: a row the caller is not shown is in none of the lists.
+/// `host` and `taking_part` are `None` until the core's scoped roster read is there (NEED[ROSTER]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Who {
+    pub host: Option<Id>,
+    pub taking_part: Option<Vec<Id>>,
+    pub lines: Vec<LineSeen>,
+    pub cards: Vec<CardSeen>,
+    pub awaiting: Vec<AwaitedSeen>,
+}
+
+/// The answer of the entry that hears: how many turns of the stretch it read and how many wakes it asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wakes {
+    pub turns: u32,
+    pub wakes: u32,
+}
