@@ -30,7 +30,7 @@ core-pack = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }
 # A turn in the tests is a note: a record of Memory's with words, written through the notes pack's own verb.
-pack-notes = { path = "../pack-notes" }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 # The JSON of the tests' wire platform, whose requests and answers are those of the old Slack adapter (the old code

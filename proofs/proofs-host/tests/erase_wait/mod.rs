@@ -18,7 +18,7 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_gate::CallAnswer;
 use core_gate::core_body::part_b::vault as vault_verbs;
-use pack_notes::forms::{PutArgs, PutOutput};
+use proofs_test_client::forms::{PutArgs, PutOutput};
 use proofs_host::{Build, LetIn, Vault};
 
 const TEXT: &str = "a note both Owners hold";
@@ -55,18 +55,18 @@ impl core_pack_api::CompiledBody for LibraryThatErases {
 /// The build of these doors: the core, the notes pack, and the library pack whose drop of a shelf erases (installed
 /// only by the walk).
 fn erase_build() -> Build {
-    Build::default().with_pack(pack_notes::declaration(), pack_notes::body()).with_pack(library_that_erases(), LibraryThatErases(library::body()))
+    Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(library_that_erases(), LibraryThatErases(library::body()))
 }
 
 /// A rooted vault with the notes pack, a second Owner made with the core's own verb, and one note of the first
 /// Owner's: the key of its row, and the second Owner.
 fn two_owners_and_a_note() -> (Vault, RowKey, LetIn) {
     let mut vault = Vault::open(erase_build());
-    vault.install(&pack_notes::declaration());
+    vault.install(&proofs_test_client::declaration());
     let second = vault.let_in("Bea", None);
     let made = vault.owner_answer(Name::new("grant.make_owner"), &Holder::person(second.person), vault_place());
     vault.done_or_confirmed(made, &Name::new("grant.make_owner"));
-    let put: PutOutput = vault.done_by(None, pack_notes::verbs::PUT, &PutArgs { text: TEXT.to_string() }, home());
+    let put: PutOutput = vault.done_by(None, proofs_test_client::verbs::PUT, &PutArgs { text: TEXT.to_string() }, home());
     (vault, record_key(RecordId(put.note)), second)
 }
 
@@ -193,7 +193,7 @@ fn every_erase_class_verb_of_the_register_writes_its_entry_that_the_other_owner_
         match verb.as_str() {
             "memory.erase" => drop(vault.erase(&note, home())),
             "memory.erase_picked" => {
-                let put: PutOutput = vault.done_by(None, pack_notes::verbs::PUT, &PutArgs { text: TEXT.to_string() }, home());
+                let put: PutOutput = vault.done_by(None, proofs_test_client::verbs::PUT, &PutArgs { text: TEXT.to_string() }, home());
                 let args = postcard::to_allocvec(&(record_key(RecordId(put.note)), None::<core_pack_api::ChildPick>)).expect("plain data");
                 let asked = vault.owner_frame(memory_verbs::ERASE_PICKED, core_pack_api::ActInput { place: Some(home()), args, ..Default::default() }, home());
                 vault.done_or_confirmed(asked, &memory_verbs::ERASE_PICKED);

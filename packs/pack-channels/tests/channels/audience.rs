@@ -69,9 +69,9 @@ impl CompiledBody for TurnWriter {
 fn vault_and_thread() -> (Vault, RowKey) {
     let (selector, selecting) = identity::selector(&["test-platform"], identity());
     let ((platform, service), (writer, writing)) = (platform("test-platform", Service::Answers), turn_writer());
-    let build = Build::default().with_pack(pack_channels::declaration(), pack_channels::body()).with_pack(pack_notes::declaration(), pack_notes::body());
+    let build = Build::default().with_pack(pack_channels::declaration(), pack_channels::body()).with_pack(proofs_test_client::declaration(), proofs_test_client::body());
     let mut vault = Vault::open(build.with_pack(selector.clone(), selecting).with_pack(platform.clone(), service).with_pack(writer.clone(), writing));
-    for declaration in [selector, pack_channels::declaration(), pack_notes::declaration(), platform, writer] {
+    for declaration in [selector, pack_channels::declaration(), proofs_test_client::declaration(), platform, writer] {
         vault.install(&declaration);
     }
     let thread = a_thread(&mut vault, "test-platform", "chat-42", home());
