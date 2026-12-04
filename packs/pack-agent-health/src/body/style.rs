@@ -11,11 +11,15 @@ use crate::{keys, kinds, others, receipts, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use std::collections::{BTreeMap, BTreeSet};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 
 /// The speaker of an imported history whose turns are the agent's own.
 const AGENT_SPEAKER: &str = "assistant";
+/// The longest model's name a row keeps, in bytes; a turn stating a longer one counts as unstated.
+const MODEL_AT_MOST: usize = 200;
 const STYLE_ROW: Purpose = Purpose::new("health.style_row");
 
 impl HealthBody {
@@ -35,14 +39,21 @@ impl HealthBody {
             }
         }
         let (mut turns, mut out) = (Vec::new(), Styled::default());
-        for turn in read.iter().flat_map(|seen| &seen.turns).filter(|t| t.speaker == AGENT_SPEAKER) {
+        let window_s = self.int(cx, &keys::REVIEW_WINDOW).max(1);
+        // Each row is written from the documents whose turns it counts: their erase takes it (and its card).
+        let mut written_from: BTreeMap<(i64, &str), BTreeSet<Id>> = BTreeMap::new();
+        for (seen, turn) in read.iter().flat_map(|seen| seen.turns.iter().map(move |t| (seen, t))).filter(|(_, t)| t.speaker == AGENT_SPEAKER) {
             match (&turn.model, turn.at_ms) {
-                (Some(model), Some(at_ms)) => turns.push(StyledTurn { agent, model, at_s: at_ms.div_euclid(1000), text: &turn.text }),
+                (Some(model), Some(at_ms)) if model.len() <= MODEL_AT_MOST => {
+                    let at_s = at_ms.div_euclid(1000);
+                    written_from.entry((at_s.div_euclid(window_s) * window_s, model)).or_default().insert(seen.document);
+                    turns.push(StyledTurn { agent, model, at_s, text: &turn.text });
+                }
                 _ => out.unstated += 1,
             }
         }
         out.turns = turns.len() as u32;
-        let new = style::windows(&turns, self.int(cx, &keys::REVIEW_WINDOW), &self.hedges(cx));
+        let new = style::windows(&turns, window_s, &self.hedges(cx));
         // The agent's rows at the call's place: those stored, with each new one in place of a stored one of its key.
         let mut rows: Vec<Window> = view
             .scan(&kinds::TABLE_STYLE, &agent_prefix(agent))
@@ -63,7 +74,8 @@ impl HealthBody {
                 continue;
             }
             let draft = Draft::in_form(style_key(agent, row.start_s, &row.model), kinds::STYLE, cx.place, &stored).map_err(|_| unencodable())?;
-            batch = batch.and(core.memory().put_table_row(view, kind(kinds::STYLE), &writer, draft, &[])?);
+            let sources: Vec<RowKey> = written_from.get(&(row.start_s, row.model.as_str())).into_iter().flatten().map(|&d| RowKey::by_id(TABLE_ENTITY, d)).collect();
+            batch = batch.and(core.memory().put_table_row(view, kind(kinds::STYLE), &writer, draft, &sources)?);
             out.rows += 1;
         }
         let drift = self.int(cx, &keys::STYLE_DRIFT);
@@ -88,14 +100,17 @@ impl HealthBody {
             let (mut merged, _) = cards::merge(card.take(), &finding, &told, owner, &owners, cx.at);
             merged.moved = found.moved;
             card = Some(merged);
-            sources.extend([from, to]);
+            // Its sources are the histories the two rows count, as far as this act read them.
+            for (start_s, model) in [&found.before, &found.after].map(|(m, s)| (*s, m.as_str())) {
+                sources.extend(written_from.get(&(start_s, model)).into_iter().flatten().map(|&d| RowKey::by_id(TABLE_ENTITY, d)));
+            }
             out.drifts += 1;
         }
         if let Some(card) = card.filter(|c| before.as_ref().is_none_or(|b| CardRow { updated_at: b.updated_at, ..c.clone() } != *b)) {
             let draft = Draft::in_form(key, kinds::CARD, cx.place, &card).map_err(|_| unencodable())?;
-            // Its sources are the two rows of each drift, some written by this act: the move reads them in its batch.
-            let beside = core.memory().put_table_row_in_batch(view, kind(kinds::CARD), &writer, draft, &sources, &batch)?;
-            batch = batch.and(beside);
+            sources.sort();
+            sources.dedup();
+            batch = batch.and(core.memory().put_table_row(view, kind(kinds::CARD), &writer, draft, &sources)?);
             let done = Answer { output: encode(&out), batch, ..Answer::default() };
             return Ok(done.ending_in(receipts::CARD_OPENED));
         }

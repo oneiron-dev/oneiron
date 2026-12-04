@@ -3,6 +3,8 @@
 
 use crate::home;
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::store::RowKey;
 use pack_agent_health::forms::*;
 use pack_agent_health::{body, declaration, kinds, verbs};
 use pack_source_import::forms::{Adapter, Format, Read, ReadAnswer, Run};
@@ -72,4 +74,10 @@ fn two_hundred_long_bold_replies_of_one_model_then_two_hundred_short_of_another_
 
     let again: Styled = vault.owner(verbs::STYLE, &args, home());
     assert_eq!((again.rows, again.drifts), (0, 1), "the same turns: no row written again, the same drift found");
+
+    // The rows are written from the history: its erase takes them, and the card written from them.
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, document), home());
+    let left: Vec<_> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::STYLE || row.kind == kinds::CARD).collect();
+    vault.reopen();
+    assert!(left.is_empty(), "the history's erase took its style rows and their card: {left:?}");
 }
