@@ -538,3 +538,20 @@ fn an_origin_cut_and_a_home_node_pick_carry_the_owners_own_act_on_their_target()
     assert!(matches!(pick(&vault_target, Value::from(0)), Err(ImportRefusal::OldBodyRefused { .. })));
     assert!(matches!(pick(&cut_target, Value::from(4)), Err(ImportRefusal::OldBodyRefused { .. })));
 }
+
+#[test]
+fn a_full_copy_mark_is_signed_by_one_ed25519_key_alone() {
+    let mark = |held: Value| {
+        let mut entry = entry("full_copy_mark");
+        entry.op.extend([(Value::from("machine"), Value::from("7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d")), (Value::from("held"), held)]);
+        entry
+    };
+    assert!(matches!(decode_old_log_entry(&mark(Value::from(true)).bytes()).map(|read| read.op), Ok(OldLogOp::FullCopyMark { held: true, .. })));
+    assert!(decode_old_log_entry(&mark(Value::from(1)).bytes()).is_err());
+    let mut cosigned = mark(Value::from(false));
+    cosigned.cosigners = vec![Box::new(SigningKey::from_bytes(&[9; 32]))];
+    assert_eq!(frame_refused(&cosigned.bytes()), "a full copy mark is signed by one Ed25519 key alone");
+    let mut by_p256 = mark(Value::from(false));
+    by_p256.signer = Box::new(P256Signer::from_seed(0x21));
+    assert_eq!(frame_refused(&by_p256.bytes()), "a full copy mark is signed by one Ed25519 key alone");
+}

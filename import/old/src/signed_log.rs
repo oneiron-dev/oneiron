@@ -43,10 +43,10 @@ pub const OLD_LOG_KINDS: [&str; 49] = [
 ];
 
 /// The kinds whose payload this reader checks; every other kind of [`OLD_LOG_KINDS`] is refused by its name.
-pub const CHECKED_LOG_KINDS: [&str; 15] = [
+pub const CHECKED_LOG_KINDS: [&str; 16] = [
     "genesis", "slip_revoke", "slip_consume", "slip_grant_revoke", "removal_archive_consume", "enroll_device",
     "revoke_device", "rotate_key", "re_root", "bind_actor", "rebind_actor", "revoke_actor", "device_succession",
-    "origin_cut", "home_node_pick",
+    "origin_cut", "home_node_pick", "full_copy_mark",
 ];
 
 /// The kinds of an owner act, by their name on disk (`OwnerActKind::as_str` of
@@ -143,6 +143,8 @@ pub enum OldLogOp {
     OriginCut { act: OldOwnerAct, machine: OldEntityId, repo: [u8; 32], epoch: u64, writer: OldEntityId },
     /// The owner's own pick of the vault's home node (`None`: no pick; never node 0); the act's target is the vault.
     HomeNodePick { act: OldOwnerAct, machine: OldEntityId, node_id: Option<u64> },
+    /// `machine` holds (or no longer holds) a full copy of the vault; signed by one Ed25519 key, with no co-signer.
+    FullCopyMark { machine: OldEntityId, held: bool },
 }
 
 /// `OwnerAct`: one act of an owner, as the op that carries it records it. Read as it was; nothing here acts on it.
@@ -274,6 +276,10 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> 
         }
     }
     let op = payload(kind, field(4), vault_id)?;
+    // `validate_entry`'s rules on the signers (full_copy_mark.rs).
+    if matches!(op, OldLogOp::FullCopyMark { .. }) && (!matches!(signer.key, OldKey::Ed25519(_)) || !cosigns.is_empty()) {
+        return Err(refuse("a full copy mark is signed by one Ed25519 key alone"));
+    }
     Ok(OldLogEntry { hash: old_log_entry_hash(bytes), seq, signer: signer.key, ts, op })
 }
 
@@ -401,6 +407,11 @@ fn payload(kind: &str, op: &Value, vault_id: Option<[u8; 32]>) -> Result<OldLogO
             let act = owner_act(act)?;
             owners_own_act(&act, kind, vault.ok_or_else(|| refuse("the vault's id is no entity id"))?)?;
             OldLogOp::HomeNodePick { act, machine: lower_hex_id(machine)?, node_id }
+        }
+        "full_copy_mark" => {
+            let [_, machine, held] = ordered(op, ["kind", "machine", "held"], shape)?;
+            let held = held.as_bool().ok_or_else(|| refuse("a full copy mark's held is true or false"))?;
+            OldLogOp::FullCopyMark { machine: lower_hex_id(machine)?, held }
         }
         _ => return Err(ImportRefusal::NotCheckedYet(format!("the old signed log's kind {kind}"))),
     })
