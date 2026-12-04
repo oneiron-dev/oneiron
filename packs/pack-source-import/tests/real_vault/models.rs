@@ -10,7 +10,7 @@ use pack_source_import::{PACK, kinds};
 use proofs_host::done;
 
 /// A Claude Code session log of `(speaker, words, model)` lines, each line the child of the one before.
-fn session_log(lines: &[(&str, &str, Option<&str>)]) -> String {
+pub(crate) fn session_log(lines: &[(&str, &str, Option<&str>)]) -> String {
     let line = |(n, (speaker, words, model)): (usize, &(&str, &str, Option<&str>))| {
         let parent = n.checked_sub(1).map(|before| format!("t-{before}"));
         let at = format!("2026-09-20T10:{n:02}:00Z");
@@ -124,4 +124,48 @@ fn an_erased_turn_takes_its_side_list_entry() {
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, thread), home());
     assert_eq!(holding(&mut vault), Vec::<String>::new(), "the erase took the side list with the document, the body switched off");
+}
+
+/// The two rules of the pairs the first test does not reach, and a typed command: `said` is the LAST reply of the
+/// person's before the owner speaks again (a reply in several turns around tool calls); a slash command the owner
+/// typed after a reply (`/model <name>`) is no answer to it and is passed over; a turn of another speaker ends the
+/// exchange with no next turn; an owner's last turn with no reply makes no pair.
+#[test]
+fn the_pairs_take_the_last_reply_pass_over_a_typed_command_and_end_at_another_speaker() {
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::JsonlTranscript), false);
+    let lines = [
+        ("user", "Write the harbour note"),
+        ("assistant", "Reading the berths."),
+        ("assistant", "Here is the harbour note."),
+        ("user", "/model stand-in-model-b"),
+        ("user", "Shorter, please."),
+        ("assistant", "Harbour open."),
+        ("reviewer", "Checked."),
+        ("user", "Thanks"),
+    ];
+    let jsonl: Vec<String> = lines.iter().enumerate().map(|(n, (speaker, text))| serde_json::json!({"id": format!("t-{n}"), "speaker": speaker, "text": text, "ts": 1000 + n}).to_string()).collect();
+    let ran = run(&mut vault, source, jsonl.join("\n").as_bytes(), Some("harbour"));
+    let thread = documents_of(&mut vault, ran.batch)[0];
+    let seen = turns(&mut vault, thread).turns;
+    assert_eq!(seen.iter().map(|turn| turn.speaker.as_str()).collect::<Vec<_>>(), lines.map(|(speaker, _)| speaker), "the speakers as the source names them");
+    let ReadAnswer::Pairs(pairs) = read(&mut vault, Read::Pairs { document: thread }) else { panic!("pairs") };
+    let segment = |n: usize| seen[n].segment.clone();
+    assert_eq!(pairs.pairs, [Pair { asked: segment(0), said: segment(2), next: Some(segment(4)), model: None }, Pair { asked: segment(4), said: segment(5), next: None, model: None }]);
+}
+
+/// A history landed without its models, undone, then run again with them (it comes back from the archive) reads
+/// with them, as the same history never undone does.
+#[test]
+fn a_history_brought_back_from_the_archive_by_a_run_that_states_its_models_reads_with_them() {
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
+    let unstated: Vec<(&str, &str, Option<&str>)> = SWITCHED.iter().map(|(speaker, words, _)| (*speaker, *words, None)).collect();
+    let first = run(&mut vault, source, session_log(&unstated).as_bytes(), Some("s-1"));
+    let thread = documents_of(&mut vault, first.batch)[0];
+    let _: pack_source_import::forms::Undone = vault.owner(pack_source_import::verbs::BATCH_UNDO, &pack_source_import::forms::BatchNamed { batch: first.batch }, home());
+    let again = run(&mut vault, source, session_log(&SWITCHED).as_bytes(), Some("s-1"));
+    assert_eq!((again.counts.landed, documents_of(&mut vault, again.batch)), (1, vec![thread]), "back from the archive, the same document");
+    let models: Vec<Option<String>> = turns(&mut vault, thread).turns.into_iter().map(|turn| turn.model).collect();
+    assert_eq!(models, [None, Some("stand-in-model-a".into()), None, Some("stand-in-model-b".into())]);
 }

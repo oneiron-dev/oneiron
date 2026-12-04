@@ -563,6 +563,7 @@ impl Rollout {
             .find(|(line, _)| *line < first_line)
             .map_or_else(|| session.clone(), |(_, id)| id.clone());
         let mut own_chain = false;
+        let (mut models, mut model) = (self.models.iter().peekable(), None::<&String>);
         for candidate in messages {
             // A thread's own messages chain from its own session, so the same
             // words typed after the same copied history in two forks stay two
@@ -601,8 +602,13 @@ impl Rollout {
                 alias,
                 model: None,
             };
+            // The model of a reply is the one the latest turn context before it states, found by a cursor walked
+            // once with the messages, as the tool calls are.
+            while let Some((_, stated)) = models.next_if(|(at, _)| *at < line) {
+                model = Some(stated);
+            }
             if message.role == HistoryRole::Assistant {
-                message.model = self.models.iter().rev().find(|(at, _)| *at < line).map(|(_, model)| model.clone());
+                message.model = model.cloned();
             }
             match message.role {
                 HistoryRole::Assistant => message.tools = std::mem::take(&mut pending),
