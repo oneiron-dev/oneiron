@@ -42,6 +42,11 @@ const DESK_SNEAK: Name = Name::new("scribe.desk.sneak");
 const DESK_SEND: Name = Name::new("scribe.desk.send");
 /// A send, which asks: its act is held.
 const SEND: Name = Name::new("scribe.send");
+/// A job armed for the offer's row by `scribe.arm`: its firing asks the model, sends and waits on the held send.
+const SWEEP: Name = Name::new("scribe.sweep");
+const ARM: Name = Name::new("scribe.arm");
+/// What a firing of the job does.
+const SWEEP_SCRIPT: &str = "ask note:swept send";
 const ANSWER: Name = Name::new("scribe.answer");
 const WRITE: Name = Name::new("scribe.write");
 const COMPILE: Name = Name::new("scribe.compile");
@@ -100,6 +105,9 @@ fn scribe() -> Declaration {
         entry.calling(port, operation)
     });
     d.verbs.push(VerbDecl { callers: Callers::CoreOnly, ..entry });
+    // The job's entry is the verb of its name; `scribe.arm` arms it for the offer's row.
+    d.verbs.extend([work(ARM, &[KEEP]), work(SWEEP, &[KEEP]).calling(MODEL, ASK).calling(DESK, DESK_WRITE).calling(DESK, DESK_SEND)]);
+    d.jobs = vec![core_decls::schedule::JobDecl::new(SWEEP, core_decls::schedule::When::PerArming).at_its_subject().under_power(powers::WORK)];
     d.grant_asked.powers.insert(powers::WORK);
     d.grant_asked.powers.extend([TURN, ANSWER, WRITE, COMPILE, OFFER_MOVED, SNEAK_INSIDE, SEND]);
     d.work = vec![WorkDecl::new(TURN)];
@@ -126,11 +134,11 @@ fn note_key(key: &str) -> RowKey {
 struct ScribeBody;
 
 impl ScribeBody {
-    /// One turn: the steps of its script, in order. A step that is refused ends the turn, but for the two sneaks.
-    fn turn(&self, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let handed = WorkTry::read(input)?;
+    /// The steps of a script, in order. A step that is refused ends the act, but for the two sneaks. `waits`: the
+    /// act waits on its send while that is held (a job's firing can; the entry of a kind of work cannot).
+    fn steps(&self, view: &dyn View, script: &str, waits: bool, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let fill = |port: Name, operation: Name, request: Vec<u8>| core.call_port(&PortCall::new(port, operation).filled_by(SCRIBE), &request, None).answered().map(drop);
-        for step in String::from_utf8_lossy(&handed.bytes).split(' ') {
+        for step in script.split(' ') {
             match step.split_once([':', '=']) {
                 None if step == "ask" => {
                     // The offer as it stands now: the model to ask, and what the far side will say answered.
@@ -139,8 +147,11 @@ impl ScribeBody {
                     fill(MODEL, ASK, request.into_bytes())?;
                 }
                 None if step == "kit" => fill(DESK, DESK_COMPILE, encoded(&"a kit".to_string()))?,
-                // The send is held for its ask; the turn does not wait on it and goes on.
-                None if step == "send" => drop(fill(DESK, DESK_SEND, encoded(&"sent".to_string()))),
+                // The send is held for its ask: a firing waits on it; a turn cannot, and goes on.
+                None if step == "send" => match core.call_port(&PortCall::new(DESK, DESK_SEND).filled_by(SCRIBE), &encoded(&"sent".to_string()), None) {
+                    core_pack_api::PortAnswer::Held(held) if waits => return Ok(Answer::waiting_on(held)),
+                    other => drop(other.answered()),
+                },
                 // A sneak's refusal does not end the turn: the acts after it show what it left behind.
                 None => drop(fill(DESK, DESK_SNEAK, encoded(&step.to_string()))),
                 Some(("note", key)) => fill(DESK, DESK_WRITE, encoded(&key.to_string()))?,
@@ -158,13 +169,19 @@ impl CompiledBody for ScribeBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let put = |key: RowKey, kind: Name, value: &dyn erased::Encodes| Answer { batch: Batch::new().put(value.draft(key, kind, cx.place)), ..Answer::default() };
         match name.as_str() {
-            "scribe.turn" => self.turn(view, input, core),
+            "scribe.turn" => self.steps(view, &String::from_utf8_lossy(&WorkTry::read(input)?.bytes), false, core),
+            "scribe.sweep" => self.steps(view, SWEEP_SCRIPT, true, core),
+            "scribe.arm" => {
+                let offer = RowKey::new(OFFER, b"now".to_vec());
+                view.get(&offer).ok_or_else(|| bad("no offer to arm the job for"))?;
+                Ok(Answer::default().arming(SWEEP, offer, core_rows::scope::Moment(args_of::<u64>(input)?)))
+            }
             "scribe.order" => {
                 let (key, script): (String, String) = args_of(input)?;
                 Ok(Answer::default().enqueuing(TURN, key.as_bytes(), script.into_bytes()))
             }
             "scribe.offer_moves" | "scribe.offer_moved" => Ok(put(RowKey::new(OFFER, b"now".to_vec()), OFFER, &args_of::<(String, Option<String>)>(input)?)),
-            "scribe.write" => {
+            "scribe.write" | "scribe.send" => {
                 let key: String = args_of(input)?;
                 Ok(put(note_key(&key), NOTE, &key))
             }
@@ -350,6 +367,36 @@ fn n4_the_receipt_of_an_act_of_a_try_that_is_held_for_its_ask_names_the_model() 
     assert_eq!(held.len(), 1, "the send was held once: {:?}", said_by(&gate, &SEND));
     assert_eq!(held[0].made_with, made_with(MODEL_A, None, None));
     assert!(gate.store.snapshot().get(&note_key("sent")).is_none(), "the send did not run");
+}
+
+/// The path of a job's firing, and of an act that is held and goes on. A firing asks stand-in A, writes a note and
+/// sends; the send is held for its ask and the firing waits on it: both receipts of the wait name A. The Owner
+/// says go: the send lands and the firing ends, and the receipt of each END names A as the receipt of its hold did.
+#[test]
+fn n4_a_send_held_in_a_jobs_firing_names_the_model_when_it_lands_after_the_owners_go() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
+    done(call(&mut gate, "arm the sweep", ARM.as_str(), &5_000u64, home(), at(2_100)));
+    quiet_tick(&mut gate, 5_000);
+    let by_a = made_with(MODEL_A, None, None);
+    assert_eq!(receipt_of_note(&gate, "swept").made_with, by_a, "a note written in a job's firing");
+    // The receipts of one act, by its call: the tick's own commits for the firing carry the job's name too.
+    let of_act = |gate: &Gate, call: crate::types::CallId| -> Vec<(ReceiptEnd, Option<MadeWith>)> { receipts(gate).into_iter().filter(|r| r.call == call).map(|r| (r.end, r.made_with)).collect() };
+    let waits = |gate: &Gate, verb: &Name| receipts(gate).into_iter().find(|r| &r.verb == verb && r.end == ReceiptEnd::Held).expect("the act waits").call;
+    let (send, firing) = (waits(&gate, &SEND), waits(&gate, &SWEEP));
+    assert_eq!((of_act(&gate, send), of_act(&gate, firing)), (vec![(ReceiptEnd::Held, by_a.clone())], vec![(ReceiptEnd::Held, by_a.clone())]), "the send waits for its ask, the firing on the send");
+
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &crate::judge::held_of(send)).expect("the held send is a row");
+    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "go", "checkin.answer", &go, vault_place(), at(5_100)));
+    for ms in [5_200, 5_300] {
+        quiet_tick(&mut gate, ms);
+    }
+    assert!(gate.store.snapshot().get(&note_key("sent")).is_some(), "the send ran after the go");
+    let ended = |gate: &Gate, call| of_act(gate, call).into_iter().filter(|(end, _)| *end != ReceiptEnd::Held).collect::<Vec<_>>();
+    assert_eq!(ended(&gate, send), [(ReceiptEnd::Applied, by_a.clone())], "the send that was held names the model when it lands");
+    assert_eq!(ended(&gate, firing), [(ReceiptEnd::Applied, by_a)], "and so does the firing that waited on it");
 }
 
 /// The door of the names themselves: a model's name is a pack's word that receipts carry to every machine, so it is

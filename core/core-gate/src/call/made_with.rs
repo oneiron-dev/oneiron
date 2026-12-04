@@ -7,12 +7,11 @@
 //! commit, and from then on every receipt of that try says it, the receipt of a refusal and of a hold too. An
 //! act that is a step of no try says what its own answer named and hands nothing on: a person's own act says none.
 //!
-//! Not built: an act that was held and is resumed is a step of no try (`Flight::work_of_try`), so the receipt of
-//! its end says none; the receipt of its hold, under the same call id, says what the try kept then. The held row
-//! is written by position and cannot grow by the field that would freeze it.
+//! An act that was held and goes on is a step of no try any more (`Flight::work_of_try`), and its request was made
+//! before the hold: it says what the receipt of its hold said ([`at_the_hold`]). The held row keeps nothing of it.
 
 use super::Flight;
-use crate::types::{Origin, ReadState, Times};
+use crate::types::{Origin, ReadState, ReceiptEnd, Times};
 use crate::Gate;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -33,9 +32,20 @@ fn open_try(view: &dyn View, f: &Flight) -> Option<core_run::TryRow> {
     core_run::open_try_of(view, f.work_of_try()?)
 }
 
-/// What the try of this act keeps: what the receipt of a refusal or of a hold of the act says.
+/// What the receipt of this act's hold said, for an act that was held, or waited on a held act, and goes on now:
+/// the key of its call names that receipt while the act is open (GA-3). None for every other act.
+fn at_the_hold(view: &dyn View, f: &Flight) -> Option<MadeWith> {
+    if f.resumed.is_none() && f.waited.is_none() {
+        return None;
+    }
+    let hold = crate::commit::find_call(view, &f.call).filter(|kept| kept.end == ReceiptEnd::Held)?;
+    crate::commit::read_receipt(view, &hold.receipt)?.made_with
+}
+
+/// What stands for this act before its own answer: what its try keeps, or else what the receipt of its hold said.
+/// It is what the receipt of a refusal or of a hold of the act says.
 pub(super) fn kept(view: &dyn View, f: &Flight) -> Option<MadeWith> {
-    open_try(view, f).as_ref().and_then(core_run::TryRow::made_with)
+    open_try(view, f).as_ref().and_then(core_run::TryRow::made_with).or_else(|| at_the_hold(view, f))
 }
 
 /// The door of what a body named. A model or a kit from a verb whose declaration does not list the effect for it
@@ -64,8 +74,8 @@ pub(super) fn checked(verb: &core_pack_api::VerbDecl, named: Named, scan_allows:
 pub(super) fn of_act(gate: &Gate, read: &ReadState, f: &Flight, named: Named, times: Times) -> Result<(Option<MadeWith>, Batch), Refusal> {
     let view = &read.snapshot;
     let open = open_try(view, f);
-    let kept = open.as_ref().and_then(core_run::TryRow::made_with);
-    let kit = named.kit.or(open.as_ref().and_then(core_run::TryRow::handed_kit));
+    let kept = open.as_ref().and_then(core_run::TryRow::made_with).or_else(|| at_the_hold(view, f));
+    let kit = named.kit.or(open.as_ref().and_then(core_run::TryRow::handed_kit)).or(kept.as_ref().and_then(|kept| kept.kit));
     let model = named.model.clone().or(kept.map(|kept| (kept.model, kept.answered)));
     let made_with = model.map(|(model, answered)| MadeWith { model, answered, kit });
     // The entry of a pack's work ends its try in this same commit (`work::batch_of`): no act of that try follows it.
