@@ -540,8 +540,11 @@ pub(super) fn read_sealed(copy: &mut File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// A handle on the process `pid` that stays its own whatever becomes of its number; `None` where it is gone.
-pub(super) fn process_handle(pid: u32) -> Option<OwnedFd> {
+/// A handle on a process (a pidfd) that stays its own whatever becomes of its number.
+pub(super) type ProcessHandle = OwnedFd;
+
+/// A handle on the process `pid`; `None` where it is gone.
+pub(super) fn process_handle(pid: u32) -> Option<ProcessHandle> {
     let fd = call(PIDFD_OPEN, [pid as usize, 0, 0, 0, 0]).ok()?;
     #[allow(unsafe_code)] // the descriptor the kernel just made, owned here alone
     // SAFETY: `fd` is a new descriptor that nothing else holds.
@@ -549,7 +552,7 @@ pub(super) fn process_handle(pid: u32) -> Option<OwnedFd> {
 }
 
 /// Waits until the process of `handle` has ended (it runs no more; whoever is its parent reaps it).
-pub(super) fn wait_ended(handle: &OwnedFd) {
+pub(super) fn wait_ended(handle: &ProcessHandle) {
     const POLLIN: i16 = 1;
     let mut watched = (handle.as_raw_fd(), POLLIN, 0i16);
     while call(PPOLL, [&raw mut watched as usize, 1, 0, 0, 0]).is_err() {}

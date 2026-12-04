@@ -79,7 +79,7 @@ const SIGSTOP: usize = 19;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod linux;
 #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-use linux::{Confinement, ended_unreaped, enter, landlock_version, process_handle, read_sealed, sealed_copy, signal_group, wait_ended};
+use linux::{Confinement, ProcessHandle, ended_unreaped, enter, landlock_version, process_handle, read_sealed, sealed_copy, signal_group, wait_ended};
 
 /// Elsewhere nothing starts: there is no sealed copy, no close at the exec and no group kill. Off Unix the launch
 /// itself is not compiled ([`command`]), and what calls it here is unused.
@@ -112,13 +112,14 @@ mod elsewhere {
     pub(super) fn landlock_version() -> Option<u32> {
         None
     }
-    pub(super) fn process_handle(_: u32) -> Option<std::os::fd::OwnedFd> {
+    pub(super) struct ProcessHandle;
+    pub(super) fn process_handle(_: u32) -> Option<ProcessHandle> {
         None
     }
-    pub(super) fn wait_ended(_: &std::os::fd::OwnedFd) {}
+    pub(super) fn wait_ended(_: &ProcessHandle) {}
 }
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
-use elsewhere::{Confinement, ended_unreaped, enter, landlock_version, process_handle, read_sealed, sealed_copy, signal_group, wait_ended};
+use elsewhere::{Confinement, ProcessHandle, ended_unreaped, enter, landlock_version, process_handle, read_sealed, sealed_copy, signal_group, wait_ended};
 
 /// One build this host may start: the program's path on this machine, pinned by the plain hash of its bytes (an
 /// organ's `OrganBuild::hash`), and the host's own arguments for it. Declared when the supervisor is made; a call
@@ -281,7 +282,7 @@ struct Running {
     /// The gate of a held child's guest, until it is opened: its program runs only once one byte is written here.
     gate: Mutex<Option<std::fs::File>>,
     /// A held child's guest (the child forked it and waits on it): its process id and a handle on it.
-    guest: Option<(u32, std::os::fd::OwnedFd)>,
+    guest: Option<(u32, ProcessHandle)>,
     revoked: AtomicBool,
     /// Whether the child was reaped: from then on its number is not its own, and its group is killed no more.
     reaped: AtomicBool,
