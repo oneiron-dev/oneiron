@@ -494,6 +494,8 @@ mod tests_personal_export;
 mod tests_core_only_table;
 #[cfg(test)]
 mod tests_goes_with;
+#[cfg(test)]
+mod tests_document_layout;
 
 #[cfg(test)]
 mod tests {

@@ -79,9 +79,10 @@ pub fn document_key_parts(key: &RowKey) -> Option<(EntityId, u64, Id)> {
     (document_key(entity, number, writer) == *key).then_some((entity, number, writer))
 }
 
-/// The entity a document edit or a text operation (need G37) belongs to, from its key.
+/// The entity a document edit, a text operation (need G37) or a layout operation (need G48) belongs to, from its key.
 pub fn entity_of_document_key(key: &RowKey) -> Option<EntityId> {
-    document_key_parts(key).map(|(entity, _, _)| entity).or_else(|| crate::text_ops::op_of_key(key).map(|(entity, _)| entity))
+    let operation = || crate::text_ops::op_of_key(key).or_else(|| crate::layout_ops::layout_op_of_key(key));
+    document_key_parts(key).map(|(entity, _, _)| entity).or_else(|| operation().map(|(entity, _)| entity))
 }
 
 /// The entities a part hangs from, from the part's key: an edit's entity, a claim's subject, an
