@@ -61,13 +61,16 @@ pub struct VersionRef {
     pub version: u64,
 }
 
-/// Who drafted the work. The agent comes from the settlement's row. The model pin and the type of task are labels the
-/// caller gives until the core reads a run's record (needs G15, G61): they sort a record into a tally and prove nothing.
+/// Who drafted the work. The agent comes from the settlement's row. The model pin comes from the RECEIPT of the act
+/// that wrote the proposed version (`Receipt::made_with`, need N4), never from a caller: until a pack can read that
+/// receipt (CORR-MADE-WITH) it is empty. The type of task is a label the caller gives until the core reads a run's
+/// record (needs G15, G61): it sorts a record into a tally and proves nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DraftedBy {
     /// The agent that drafted it.
     pub agent: Id,
-    /// The model that answered, at its revision (`provider/name@revision`); empty when not known.
+    /// The model that answered, at its revision (`provider/name@revision`), as the draft's receipt names it; empty
+    /// when no receipt is read (a record written before the read, or a draft no model made).
     pub model_pin: String,
     /// The type of task inside which its tally is kept.
     pub task_type: String,
@@ -84,8 +87,6 @@ pub struct CaptureArgs {
     pub proposed: VersionRef,
     /// The final version: only for changed work.
     pub final_version: Option<VersionRef>,
-    /// The model that answered (`provider/name@revision`); empty when not known. A label (see [`DraftedBy`]).
-    pub model_pin: String,
     /// The type of task inside which its tally is kept. A label.
     pub task_type: String,
 }

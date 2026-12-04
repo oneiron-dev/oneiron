@@ -26,7 +26,6 @@ fn args(final_version: bool) -> CaptureArgs {
         settlement: key(b"settlement"),
         proposed: VersionRef { row: key(b"proposed"), version: 1 },
         final_version: final_version.then(|| VersionRef { row: key(b"final"), version: 2 }),
-        model_pin: "stand-in/model@1".into(),
         task_type: "summary".into(),
     }
 }

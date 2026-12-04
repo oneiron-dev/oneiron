@@ -62,12 +62,10 @@ pub(crate) fn read_end(cx: &ActContext, core: &dyn CoreCalls, end: &VersionRef) 
 // NAMES[document-editing]: the accept of an edit (its head move) joins here with its published kind and form.
 pub const SETTLED_ASK: Name = Name::new("checkin.ask");
 
-/// The checks of a capture's input before anything is read: the bounds of its two labels.
+/// The checks of a capture's input before anything is read: the bound of its one label.
 pub fn check_capture(args: &CaptureArgs) -> Result<(), Refusal> {
-    for (what, text) in [("model pin", &args.model_pin), ("type of task", &args.task_type)] {
-        if text.len() > NAME_BYTES {
-            return Err(Refusal::new(words::OVER_BOUND, format!("the {what} has {} bytes; the form holds {NAME_BYTES}", text.len())));
-        }
+    if args.task_type.len() > NAME_BYTES {
+        return Err(Refusal::new(words::OVER_BOUND, format!("the type of task has {} bytes; the form holds {NAME_BYTES}", args.task_type.len())));
     }
     Ok(())
 }
@@ -144,7 +142,8 @@ pub(crate) fn capture(body: &CorrectionBody, cx: &ActContext, view: &dyn View, c
         proposed: args.proposed,
         final_version: args.final_version,
         measured: None,
-        drafted_by: DraftedBy { agent: proved.agent, model_pin: args.model_pin, task_type: args.task_type },
+        // The model is the draft's receipt's to say (need N4), not the caller's: no pack reads a receipt yet (CORR-MADE-WITH).
+        drafted_by: DraftedBy { agent: proved.agent, model_pin: String::new(), task_type: args.task_type },
         act_class: proved.act_class,
         settled_at: proved.settled_at,
         settled_by: proved.settled_by,
