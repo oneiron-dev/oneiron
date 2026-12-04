@@ -152,6 +152,11 @@ pub struct MadeByMemory {
     /// move answered: the commit takes the act's batch only where it holds each of them as the move read it
     /// ([`MadeByMemory::handed_whole`]).
     pub handed: Vec<Batch>,
+    /// Need DOCED-KIND: the batch of every move of Memory's that wrote a row of ANOTHER pack's kind which the door
+    /// admitted for this act (`KindDecl::writer_admission`: an edit, a fork or an import of its document, a record put).
+    /// The commit takes a step that names such a row only as a step of one of these, held whole
+    /// ([`MadeByMemory::admitted_step`]).
+    pub admitted: Vec<Batch>,
 }
 
 impl MadeByMemory {
@@ -161,6 +166,13 @@ impl MadeByMemory {
     pub fn made_whole(&self, draft: &Draft, batch: &Batch) -> bool {
         let drafted = |made: &Batch| made.wants.iter().any(|want| matches!(want, Want::Put(d) if d == draft));
         self.moves.iter().any(|made| drafted(made) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+    }
+
+    /// Need DOCED-KIND: true when `step` is a step of a move kept in [`MadeByMemory::admitted`] and `batch` holds that
+    /// move whole (each step and each expectation). An archive mark, a seal, a level change or a delete of another
+    /// pack's row is no such move's step.
+    pub fn admitted_step(&self, step: &Want, batch: &Batch) -> bool {
+        self.admitted.iter().any(|made| made.wants.contains(step) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
     }
 
     /// True when `batch` holds every batch handed to a move that read its sources from it, as that move read it:
@@ -273,6 +285,12 @@ impl NarrowedView {
     /// Keeps a batch a body handed a move that read its sources from it ([`MadeByMemory::handed`]).
     pub(crate) fn keep_handed(&self, batch: &Batch) {
         self.made.borrow_mut().handed.push(batch.clone());
+    }
+
+    /// Keeps the batch of a move of Memory's that wrote a row of another pack's kind ([`MadeByMemory::admitted`]).
+    /// Only the act's door to Memory calls it, for a kind it admitted by `KindDecl::writer_admission`.
+    pub(crate) fn keep_admitted(&self, batch: &Batch) {
+        self.made.borrow_mut().admitted.push(batch.clone());
     }
 
     pub(crate) fn keep_made(&self, batch: &Batch) {

@@ -167,6 +167,18 @@ impl ActMemory<'_> {
         answered
     }
 
+    /// [`Self::kept`], and need DOCED-KIND: where `kind` is ANOTHER pack's (admitted by [`Self::writable_kind`]), the
+    /// move's batch is kept as admitted too (`view::MadeByMemory::admitted`): the commit takes a step naming that
+    /// pack's row only as a step of such a move, held whole.
+    fn kept_for<T>(&self, kind: &Name, answered: Result<T, Refusal>, batch: impl Fn(&T) -> &Batch) -> Result<T, Refusal> {
+        if let Ok(answer) = &answered {
+            if !self.own_kind_named(kind) {
+                self.0.keep_admitted(batch(answer));
+            }
+        }
+        self.kept(answered, batch)
+    }
+
     /// The context a move of Memory's is called with: the moment the body names, and the writer by ONE rule. The door
     /// writes the proved actor's id always. A body may say that what it writes is an agent's, the outside's or
     /// generated (it claims no person), and it may never say `Human` for an act no human made: there the proved
@@ -209,7 +221,8 @@ impl ActMemory<'_> {
 
 impl MemoryCalls for ActMemory<'_> {
     fn put_record(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord) -> Result<(RecordId, Batch), Refusal> {
-        self.kept(core_memory::put_record(self.0, self.writable_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)
+        let kind = self.writable_kind(kind)?;
+        self.kept_for(&kind.name, core_memory::put_record(self.0, kind, &self.proved(cx), new), |(_, batch)| batch)
     }
     fn archive(&self, _handed: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<Batch, Refusal> {
         self.kept(core_memory::archive(self.0, &self.proved(cx), key), |batch| batch)
@@ -349,14 +362,14 @@ impl MemoryCalls for ActMemory<'_> {
     fn edit(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: Source, written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, written_from)?;
-        self.kept(core_memory::edit_text(self.0, kind, &self.proved(cx), document, at, changes, source, written_from), |(_, batch)| batch)
+        self.kept_for(&kind.name, core_memory::edit_text(self.0, kind, &self.proved(cx), document, at, changes, source, written_from), |(_, batch)| batch)
     }
     /// Need G37: Memory's `fork_document`, judged as [`Self::edit`] is: a fork never starts at a version the act's
     /// readers could not read.
     fn fork_at(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version) -> Result<(DocumentId, Batch), Refusal> {
         let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, &[])?;
-        self.kept(core_memory::fork_document(self.0, kind, &self.proved(cx), document, at), |(_, batch)| batch)
+        self.kept_for(&kind.name, core_memory::fork_document(self.0, kind, &self.proved(cx), document, at), |(_, batch)| batch)
     }
     /// Need G37: Memory's `import_document`, judged as [`Self::edit`] is, for two lines of ONE entity: a line of
     /// another entity answers the one word, whoever holds its handle.
@@ -366,7 +379,7 @@ impl MemoryCalls for ActMemory<'_> {
             return Err(Refusal::new(words::NOT_SHOWN, "an import brings a line of the same entity only"));
         }
         self.document_writable(into.entity, &[])?;
-        self.kept(core_memory::import_document(self.0, kind, &self.proved(cx), into, from, at), |(_, batch)| batch)
+        self.kept_for(&kind.name, core_memory::import_document(self.0, kind, &self.proved(cx), into, from, at), |(_, batch)| batch)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         narrowed::read_row(view, key)

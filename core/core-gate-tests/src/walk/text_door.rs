@@ -49,10 +49,10 @@ struct Seen {
 }
 
 /// A page: an entity kind with a text document, its words in the word index, whose document the pack `inks` may
-/// edit by its verb `inks.edit` alone (need DOCED-KIND).
+/// edit by its verb `inks.edit` and the verbs that try a forgery beside an edit (need DOCED-KIND).
 fn page_kind() -> KindDecl {
     let indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
-    KindDecl { indexed, writer_admission: vec![Name::new("inks.edit")], ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
+    KindDecl { indexed, writer_admission: ["inks.edit", "inks.edit_archive", "inks.edit_seal", "inks.edit_delete"].map(Name::new).to_vec(), ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
 }
 
 fn declaration(pack: Name) -> Declaration {
@@ -65,16 +65,17 @@ fn declaration(pack: Name) -> Declaration {
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two", "keep"].into_iter().map(write).collect();
+    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two", "keep", "edit_archive", "edit_seal", "edit_delete", "keep_alone", "keep_sealed"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
     d
 }
 
-/// A record kind of `pages` that the pack `inks` may put by its verb `inks.keep` (need DOCED-KIND).
+/// A record kind of `pages` that the pack `inks` may put by its verb `inks.keep` and the verbs that try a forgery of
+/// its record (need DOCED-KIND).
 fn note_kind() -> KindDecl {
-    KindDecl { writer_admission: vec![Name::new("inks.keep")], ..KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record) }
+    KindDecl { writer_admission: ["inks.keep", "inks.keep_alone", "inks.keep_sealed"].map(Name::new).to_vec(), ..KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record) }
 }
 
 /// A claim kind of the pack whose words the word index holds.
@@ -187,6 +188,49 @@ impl CompiledBody for PagesBody {
                 answer(encode(&core_rows::memory::record_key(id)), batch)
             }
             "unsay" => answer(Vec::new(), memory.withdraw_claim(view, &writer(cx), ask.key.as_ref().ok_or_else(bad)?)?),
+            // Need DOCED-KIND's forgeries: an admitted edit of the page, and beside it a step the page's kind does NOT
+            // admit: its archive mark (as Memory's archive drafts it, without the index upkeep the edit's move wrote),
+            // a seal (an old-door edit drafted by hand whose lineage is sealed: the page is then withheld whole), or a
+            // delete of the page's row.
+            "edit_archive" | "edit_seal" | "edit_delete" => {
+                let (_, edited) = self.edit(cx, view, core, &ask)?;
+                let page_key = core_memory::entity_key(head.entity);
+                let beside = match name.as_str().rsplit('.').next().unwrap_or_default() {
+                    "edit_archive" => {
+                        let archive = memory.archive(view, &writer(cx), &page_key)?;
+                        let mark = archive.wants.into_iter().find(|w| matches!(w, Want::Put(d) if d.key.table == core_memory::shapes::TABLE_ARCHIVED)).ok_or_else(bad)?;
+                        Batch { wants: vec![mark], ..Batch::new() }
+                    }
+                    "edit_seal" => {
+                        let key = core_memory::shapes::document_key(head.entity, 1_000_000, cx.actor.id);
+                        let edit = core_memory::shapes::DocumentEdit { entity: head.entity, offset: 0, remove: 0, insert: String::new(), writer: writer(cx).writer, source: Source::UserStated };
+                        let sealed = core_memory::lineage::Lineage { sealed: Some(core_memory::lineage::SealCause::SourceErased), ..Default::default() };
+                        Batch::new().put(Draft::of(key.clone(), core_memory::shapes::KIND_DOCUMENT_EDIT, cx.place, &edit)).put(Draft::of(core_memory::lineage::lineage_key(&key), core_rows::memory::KIND_LINEAGE, cx.place, &sealed))
+                    }
+                    _ => Batch { wants: vec![Want::Delete(page_key)], ..Batch::new() },
+                };
+                answer(Vec::new(), edited.and(beside))
+            }
+            // Need DOCED-KIND's record forgeries: put_record's record row answered without the rest of its move's batch,
+            // and its move's batch with the record drafted again at the sealed level.
+            "keep_alone" | "keep_sealed" => {
+                let new = core_rows::memory::NewRecord { place: cx.place, text: ask.text.clone(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: ask.name.clone().into_bytes() };
+                let (id, batch) = memory.put_record(view, &note_kind(), &writer(cx), new)?;
+                let key = core_rows::memory::record_key(id);
+                let row = batch.wants.iter().find_map(|w| match w {
+                    Want::Put(d) if d.key == key => Some(d.clone()),
+                    _ => None,
+                }).ok_or_else(bad)?;
+                let forged = if name.as_str().ends_with("alone") {
+                    Batch::new().put(row)
+                } else {
+                    let mut body: core_rows::memory::RecordBody = postcard::from_bytes(&row.body).map_err(|_| bad())?;
+                    body.level = core_rows::scope::level::SEALED;
+                    let sealed = Draft::of(key.clone(), row.kind.clone(), row.place, &body);
+                    Batch { wants: batch.wants.iter().map(|w| if matches!(w, Want::Put(d) if d.key == key) { Want::Put(sealed.clone()) } else { w.clone() }).collect(), ..batch }
+                };
+                answer(encode(&key), forged)
+            }
             // Memory's own edit, and beside it a text operation drafted by hand: the made one's row with other words,
             // under another key.
             "forge_beside" => {
@@ -319,6 +363,44 @@ fn j3_another_pack_edits_a_page_only_by_the_power_its_kind_admits_and_imports_no
     assert_eq!(gate.store.snapshot().get(&note).map(|row| row.kind), Some(NOTE));
     let _: DocVersion = done_as(ask(&mut gate, "inks.edit", "inks.edit", &Ask { text: "inked ".into(), ..named("p") }, 4_500));
     assert_eq!(read(&mut gate, "read p inked", "pages.read", &named("p"), 4_600).map(|seen| seen.text), Some("inked grey cat".to_string()), "the admitted editor's change landed");
+}
+
+/// Need DOCED-KIND at the root (the second reading's HIGH and its MED): an editor the page's kind admits writes the
+/// page only by the moves the kind admits, as Memory made them. Beside an admitted edit, the page's archive mark, a
+/// seal of the page (an old-door edit drafted by hand under a sealed lineage) and a delete of the page's row are each
+/// refused `gate.not_your_table`, and each page reads as before. Before the mend the seal landed and the mark landed;
+/// the delete was refused by the bare-delete rule already, and stays so.
+/// A record of the kind that admits `inks.keep` lands only as `put_record` made it: its row alone, or drafted again
+/// at the sealed level beside the rest of the move, is refused.
+#[test]
+fn j3_an_admitted_editor_lands_no_archive_seal_or_delete_of_another_packs_page_beside_its_edit() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    let forged = ["inks.edit_seal", "inks.edit_delete", "inks.edit_archive"];
+    let pages: Vec<String> = (0..forged.len()).map(|n| format!("p{n}")).collect();
+    let mut before = Vec::new();
+    for (n, name) in pages.iter().enumerate() {
+        done(ask(&mut gate, &format!("put {name}"), "pages.put", &Ask { text: "grey cat".into(), ..named(name) }, 4_000 + n as u64 * 10));
+        before.push(read(&mut gate, &format!("read {name}"), "pages.read", &named(name), 4_005 + n as u64 * 10).expect("the page reads"));
+    }
+    let word = |answer: crate::types::CallAnswer| match answer {
+        crate::types::CallAnswer::Refused { refusal, .. } => refusal.word.to_string(),
+        _ => "landed".to_string(),
+    };
+    // Each forgery on its own page, so that one which lands does not hide what the next one meets.
+    let page_words: Vec<String> = forged.iter().zip(&pages).enumerate().map(|(n, (verb, name))| word(ask(&mut gate, verb, verb, &Ask { text: "inked ".into(), ..named(name) }, 4_100 + n as u64 * 10))).collect();
+    // The note kind admits `inks.keep`: Memory's whole move lands; its record alone, or sealed by hand, does not.
+    let kept = ["inks.keep_alone", "inks.keep_sealed"];
+    let note_words: Vec<String> = kept.iter().enumerate().map(|(n, verb)| word(ask(&mut gate, verb, verb, &Ask { text: "a note in ink".into(), ..named(&format!("forged {n}")) }, 4_300 + n as u64 * 10))).collect();
+    let not_yours = |n: usize| vec![core_gate_read::words::NOT_YOUR_TABLE.to_string(); n];
+    assert_eq!((page_words, note_words), (not_yours(3), not_yours(2)), "the page's seal, delete and archive; the note alone and sealed");
+    for (n, name) in pages.iter().enumerate() {
+        assert!(!core_memory::is_archived(&gate.store.snapshot(), &core_memory::entity_key(page(name))), "no archive mark landed");
+        assert_eq!(read(&mut gate, &format!("read {name} again"), "pages.read", &named(name), 4_400 + n as u64 * 10).as_ref(), Some(&before[n]), "{name} reads as before: nothing landed");
+    }
+    let note: RowKey = done_as(ask(&mut gate, "inks.keep", "inks.keep", &Ask { text: "a note in ink".into(), ..named("n") }, 4_500));
+    let body: core_rows::memory::RecordBody = gate.store.snapshot().get(&note).and_then(|row| postcard::from_bytes(&row.body).ok()).expect("the note landed");
+    assert_eq!(body.level, core_rows::scope::level::PRIVATE, "the note stands at the level Memory's move gave it");
 }
 
 /// A text operation enters only as Memory's move made it in this act: a hand-drafted one beside a real edit, and a

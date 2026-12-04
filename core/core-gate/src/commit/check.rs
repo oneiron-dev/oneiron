@@ -395,6 +395,23 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
             return refuse(NOT_YOUR_TABLE, format!("the pack {owner} writes Memory's side rows only of rows of its own kinds; that row is {whose}'s"));
         }
     }
+    // Need DOCED-KIND, at the root: a row of ANOTHER pack's kind that this act may write (an entity whose document, a
+    // record, its kind's `writer_admission` admits) enters only by the move of Memory's that the door admitted for it,
+    // as that move made it. Every step that names such a row (its put, a row of its document, a lineage row, an index
+    // entry or a count of its table, an archive mark, owed work) is a step of such a move, which the batch holds whole
+    // (`MadeByMemory::admitted_step`). An archive mark, a seal, a level change or a delete of another pack's row is no
+    // admitted move's step, whatever stands beside it.
+    let put_kind = |row: &RowKey| by_hand.wants.iter().rev().find_map(|w| match w {
+        Want::Put(d) if d.key == *row => Some(d.kind.clone()),
+        _ => None,
+    });
+    let kind_of = |row: &RowKey| put_kind(row).or_else(|| view.get(row).map(|r| r.kind));
+    let theirs: Vec<&RowKey> = side.rows().filter(|row| kind_of(row).as_ref().and_then(|k| tables.kinds.owner_of(k)) != Some(owner)).collect();
+    let mine: BTreeSet<&Name> = side.rows().filter(|row| !theirs.contains(row)).map(|row| &row.table).collect();
+    if let Some(step) = by_hand.wants.iter().find(|step| theirs.iter().any(|row| names_row(step, row, &mine)) && !made.admitted_step(step, batch)) {
+        let table = match step { Want::Put(d) => &d.key.table, Want::Delete(key) => &key.table, Want::Owe { work, .. } => work };
+        return refuse(NOT_YOUR_TABLE, format!("{} answered with a step in {table} about a row of another pack's kind that no move of Memory's admitted for this act made: another pack's row is written only by the move its kind admits (an edit, a fork or an import of its document, a record put), whole; its archive, seal, level and delete are that pack's", verb.name));
+    }
     // A body replaces a document whole: an edit for an entity this batch does not put is taken only for an entity the
     // act's own view gave, whatever made the draft (Memory's door asks the same of its own edits).
     if side.edited.iter().any(|entity| !side.own.contains(entity) && !given(entity)) {
@@ -446,6 +463,22 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         }
     }
     Ok(())
+}
+
+/// True when `step` names `row` of Memory's content: a step at its key, at its archive mark, at a row of its document
+/// (an entity's), at the lineage row of it or of such a row, an index entry of it, owed work for it, or a count of its
+/// table where the batch names no row of that table in `mine`.
+fn names_row(step: &Want, row: &RowKey, mine: &BTreeSet<&Name>) -> bool {
+    let of_row = |key: &RowKey| key == row || entity_of_document_key(key).is_some_and(|e| RowKey::by_id(TABLE_ENTITY, e.0) == *row);
+    let at = |key: &RowKey| of_row(key) || row_of_archive_key(key).as_ref() == Some(row) || row_of_lineage_key(key).is_some_and(|of| of_row(&of));
+    let counted = |step: &Want| counted_table(step).is_some_and(|t| t == row.table && !mine.contains(&row.table));
+    match step {
+        Want::Put(d) if d.key.table == TABLE_COUNT => counted(step),
+        Want::Delete(key) if key.table == TABLE_COUNT => counted(step),
+        Want::Put(d) => at(&d.key) || (is_index_table(&d.key.table) && indexed_row_of(&d.key.table, &d.body).as_ref() == Some(row)),
+        Want::Delete(key) => at(key) || (is_index_table(&key.table) && key.key.ends_with(&encode_row_key(row))),
+        Want::Owe { key, .. } => decode_row_key(key).as_ref() == Some(row),
+    }
 }
 
 /// Need DOCED-KIND: true when `kind`, of the shape `shape`, is another pack's kind whose `writer_admission` admits an
