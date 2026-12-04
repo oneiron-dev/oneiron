@@ -26,3 +26,10 @@ lmdb = ["core-store/lmdb"]
 [dev-dependencies]
 proptest = { workspace = true }
 proptest-state-machine = { workspace = true }
+
+# The program after a merge (src/after_merge.rs): `test = false` keeps it out of `cargo test` and of the
+# tests a change runs before its merge; `tools/test_change.py --after-merge` runs it by its name.
+[[test]]
+name = "after_merge"
+path = "src/after_merge.rs"
+test = false
