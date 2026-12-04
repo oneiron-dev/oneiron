@@ -314,3 +314,36 @@ fn the_ingest_reads_commonjs_files_too_and_relates_a_file_to_the_file_it_require
     assert!(edges.iter().any(|(from, relation, to)| from == "run" && relation == "code.calls" && to == "help"), "run calls help: {edges:?}");
     assert!(edges.iter().any(|(_, relation, _)| relation == "code.imports"), "a.cjs imports the module of b.cjs: {edges:?}");
 }
+
+/// A symbol's id is made under its repository's identity, from where the unit stands and not from its text: two
+/// repositories with the same file share no symbol, one repository's ingest takes nothing of the other's, and an
+/// edit above a symbol does not move its id.
+#[test]
+fn two_repositories_with_the_same_file_share_no_symbol_and_an_edit_above_a_symbol_does_not_move_its_id() {
+    let mut vault = vault();
+    let ours = repository(&mut vault);
+    let theirs: RepositoryNamed = call(&mut vault, verbs::REPO_REGISTER, &RegisterArgs { name: "another".into(), kept: Kept::InVault, came_from: String::new() });
+    let green = |vault: &mut Vault, repository: Id, parent: Option<Id>, text: &str| {
+        let recorded = commit(vault, repository, parent, "a tree", &[("src/lib.rs", text)]);
+        advance(vault, repository, POINTER_GREEN, parent, recorded);
+        vault.ticks(3);
+        recorded
+    };
+    // The key of each stored symbol named `one`, with the repository its row names.
+    let ones = |vault: &mut Vault| {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        let symbols = rows.into_iter().filter(|(_, row)| row.kind == kinds::SYMBOL).filter_map(|(key, row)| Some((key, row.read::<EntityBody>()?)));
+        let mut ones: Vec<_> = symbols.filter(|(_, body)| body.label == "one").map(|(key, body)| (body.fields["repository"].clone(), key.key)).collect();
+        ones.sort();
+        ones
+    };
+    let first = green(&mut vault, ours, None, "pub fn one() {}\n");
+    green(&mut vault, theirs.repository, None, "pub fn one() {}\n");
+    let before = ones(&mut vault);
+    assert_eq!(before.len(), 2, "each repository has its own symbol: {before:?}");
+    assert_ne!((before[0].0.as_str(), &before[0].1), (before[1].0.as_str(), &before[1].1));
+
+    green(&mut vault, ours, Some(first), "pub struct Above;\n\npub fn one() {}\n");
+    assert_eq!(ones(&mut vault), before, "the edit above moved no id, and the other repository's symbol stands");
+}

@@ -44,17 +44,17 @@ impl Act<'_> {
     }
 
     pub(super) fn read(&self, args: ReadArgs) -> Result<Answer, Refusal> {
-        self.repository(args.repository)?;
+        let (at, _) = self.in_repository(args.repository)?;
         if args.what == ReadWhat::Conflicts {
-            return answer(&ReadAnswer::Conflicts(self.conflicts(args.repository)));
+            return answer(&ReadAnswer::Conflicts(at.conflicts(args.repository)));
         }
-        let commit = self.commit_at(args.repository, args.at)?;
-        let tree = self.tree(&commit.stored)?;
+        let commit = at.commit_at(args.repository, args.at)?;
+        let tree = at.tree(&commit.stored)?;
         match args.what {
             ReadWhat::File { path, from, len } => {
                 // NEED[G37]: a path that is a document is read at the version the commit names, through its handle.
                 let TreePath::Bytes { hash, bytes: total, mode } = *tree.get(&path).ok_or_else(|| not_there("the path at that commit"))?;
-                let bytes = self.file_bytes(args.repository, &hash, from.min(total), len.min(total.saturating_sub(from)))?;
+                let bytes = at.file_bytes(args.repository, &hash, from.min(total), len.min(total.saturating_sub(from)))?;
                 answer(&ReadAnswer::File { commit: commit.id, hash, mode, total, bytes })
             }
             _ => answer(&ReadAnswer::Tree { commit: Self::commit_seen(&commit), tree }),
@@ -86,9 +86,9 @@ impl Act<'_> {
 
     /// By unit of code between two recorded trees.
     pub(super) fn diff(&self, args: DiffArgs) -> Result<Answer, Refusal> {
-        self.repository(args.repository)?;
-        let from = self.tree(&self.commit(args.repository, args.from)?.stored)?;
-        let to = self.tree(&self.commit(args.repository, args.to)?.stored)?;
+        let (at, _) = self.in_repository(args.repository)?;
+        let from = at.tree(&at.commit(args.repository, args.from)?.stored)?;
+        let to = at.tree(&at.commit(args.repository, args.to)?.stored)?;
         let paths: BTreeSet<&String> = from.keys().chain(to.keys()).filter(|path| args.path.as_ref().is_none_or(|only| only == *path)).collect();
         let mut diffs = Vec::new();
         for path in paths {
@@ -100,7 +100,7 @@ impl Act<'_> {
                 (_, None) => PathChange::Removed,
             };
             // A side that is absent is the empty text; a side that is no text or not in the vault gives no units.
-            let side = |entry: Option<&TreePath>| if entry.is_none() { Some(String::new()) } else { self.text(args.repository, entry) };
+            let side = |entry: Option<&TreePath>| if entry.is_none() { Some(String::new()) } else { at.text(args.repository, entry) };
             let units = side(old).zip(side(new)).and_then(|(old, new)| code_text_diff(path, &old, &new).ok()).unwrap_or_default();
             diffs.push(PathDiff { path: path.clone(), change, units });
         }
@@ -121,26 +121,27 @@ impl Act<'_> {
     // NEED[G37]: by operation needs the file's document; a snapshot of bytes names no operation, and no
     // authorship is made up: the writer is the one who recorded the commit.
     pub(super) fn blame(&self, args: BlameArgs) -> Result<Answer, Refusal> {
-        self.repository(args.repository)?;
-        let at = self.commit(args.repository, args.at)?;
-        let tree = self.tree(&at.stored)?;
+        let (at, _) = self.in_repository(args.repository)?;
+        let tip = at.commit(args.repository, args.at)?;
+        let tree = at.tree(&tip.stored)?;
         // Each unit that is still followed, with the hash of its text at `at`, and the last commit that holds it so.
         let mut open: BTreeMap<(&String, String), [u8; 32]> = BTreeMap::new();
         for (path, entry) in tree.iter().filter(|(path, _)| args.path.as_ref().is_none_or(|only| only == *path)) {
-            open.extend(self.units(args.repository, path, entry).into_iter().map(|(unit, hash)| ((path, unit), hash)));
+            open.extend(at.units(args.repository, path, entry).into_iter().map(|(unit, hash)| ((path, unit), hash)));
         }
-        let mut last: BTreeMap<(&String, String), Id> = open.keys().map(|unit| (unit.clone(), at.id)).collect();
+        let mut last: BTreeMap<(&String, String), Id> = open.keys().map(|unit| (unit.clone(), tip.id)).collect();
         let mut commits: HashMap<Id, Commit> = HashMap::new();
-        let mut next = at.stored.parent;
-        commits.insert(at.id, at);
-        while let Some(commit) = next.filter(|_| !open.is_empty() && commits.len() < CHAIN_CEILING).and_then(|id| self.commit(args.repository, id).ok()) {
-            let older = self.tree(&commit.stored)?;
+        let mut next = tip.stored.parent;
+        commits.insert(tip.id, tip);
+        while let Some(commit) = next.filter(|_| !open.is_empty() && commits.len() < CHAIN_CEILING).and_then(|id| at.commit(args.repository, id).ok()) {
+            // An ancestor whose tree is gone ends the walk: what is known so far is answered.
+            let Ok(older) = at.tree(&commit.stored) else { break };
             let paths: BTreeSet<&String> = open.keys().map(|(path, _)| *path).collect();
             for path in paths {
                 // The same bytes hold the same units; other bytes are read for the units they hold; no file, none.
                 let held = match older.get(path) {
                     Some(entry) if Some(entry) == tree.get(path) => continue,
-                    Some(entry) => self.units(args.repository, path, entry),
+                    Some(entry) => at.units(args.repository, path, entry),
                     None => BTreeMap::new(),
                 };
                 open.retain(|(of, unit), hash| *of != path || held.get(unit) == Some(hash));
@@ -155,8 +156,8 @@ impl Act<'_> {
 
     /// Every hash and fold of the chain under `head` computed again and compared with what is stored.
     pub(super) fn verify(&self, args: VerifyArgs) -> Result<Answer, Refusal> {
-        self.repository(args.repository)?;
-        self.commit(args.repository, args.head)?;
+        let (at, _) = self.in_repository(args.repository)?;
+        at.commit(args.repository, args.head)?;
         let differs = |what: String| Refusal::new(words::FOLD_DIFFERS, what);
         let (mut links, mut stored, mut stack) = (HashMap::new(), HashMap::new(), vec![args.head]);
         // An explicit stack, so that a long chain completes.
@@ -165,8 +166,8 @@ impl Act<'_> {
                 continue;
             }
             // A commit that is gone is left out: the fold of the chain then says which link misses it.
-            let Some(commit) = self.commit_of_any(id) else { continue };
-            let again = tree_hash(&commit.message, &self.tree(&commit.stored)?);
+            let Some(commit) = at.commit_of_any(id) else { continue };
+            let again = tree_hash(&commit.message, &at.tree(&commit.stored)?);
             if again != commit.stored.tree_hash {
                 return Err(differs(format!("the tree of the commit {} does not hash to its stored hash", id.short())));
             }
@@ -181,7 +182,7 @@ impl Act<'_> {
 
     /// Where a pointer stands; `None` where it names nothing or the act is not shown the repository.
     pub(super) fn pointer_read(&self, args: PointerReadArgs) -> Result<Answer, Refusal> {
-        let seen = self.repository(args.repository).ok().and_then(|_| self.pointer(args.repository, &args.pointer)).map(|(_, seen)| seen);
+        let seen = self.in_repository(args.repository).ok().and_then(|(at, _)| at.pointer(args.repository, &args.pointer)).map(|(_, seen)| seen);
         answer(&seen)
     }
 
@@ -190,16 +191,17 @@ impl Act<'_> {
     pub(super) fn artifact_versions(&self, args: &[u8]) -> Result<Answer, Refusal> {
         let ArtifactAsked { artifact } = read(args)?;
         let repository = Id::from_stored(&artifact.key).filter(|id| Self::repository_key(*id) == artifact).ok_or_else(|| not_there("the repository"))?;
-        let name = self.row(&artifact, &kinds::REPOSITORY).and_then(|row| row.read::<EntityBody>()).ok_or_else(|| not_there("the repository"))?.label;
+        let (at, _) = self.in_repository(repository)?;
+        let name = at.row(&artifact, &kinds::REPOSITORY).and_then(|row| row.read::<EntityBody>()).ok_or_else(|| not_there("the repository"))?.label;
         let mut chain = Vec::new();
-        let mut next = self.pointer(repository, POINTER_HEAD).map(|(_, seen)| seen.to);
-        while let Some(commit) = next.filter(|_| chain.len() < CHAIN_CEILING).and_then(|id| self.commit(repository, id).ok()) {
+        let mut next = at.pointer(repository, POINTER_HEAD).map(|(_, seen)| seen.to);
+        while let Some(commit) = next.filter(|_| chain.len() < CHAIN_CEILING).and_then(|id| at.commit(repository, id).ok()) {
             next = commit.stored.parent;
             chain.push(commit);
         }
         let mut versions = Vec::new();
         for (number, commit) in chain.iter().rev().enumerate().map(|(index, commit)| (index as u64 + 1, commit)) {
-            let bytes = self.tree(&commit.stored)?.values().map(|TreePath::Bytes { bytes, .. }| *bytes).sum();
+            let bytes = at.tree(&commit.stored)?.values().map(|TreePath::Bytes { bytes, .. }| *bytes).sum();
             versions.push(VersionSeen { number, hash: BlobHash(commit.stored.tree_hash), bytes, before: number.checked_sub(1).filter(|before| *before > 0), made_from: None, name: name.clone(), media_type: TREE_MEDIA_TYPE.to_owned(), archived: false, writer: commit.row.stamp.who, written: commit.row.stamp.when });
         }
         answer(&versions)

@@ -134,6 +134,14 @@ impl Act<'_> {
         self.row(&key, &kinds::REPOSITORY).map(|_| key).ok_or_else(|| not_there("the repository"))
     }
 
+    /// This act at the repository's own place: every row of a repository is read and written there, so that the
+    /// readers of its project read them whatever wider place the caller acted at.
+    fn in_repository(&self, repository: Id) -> Result<(Act<'_>, RowKey), Refusal> {
+        let key = Self::repository_key(repository);
+        let row = self.row(&key, &kinds::REPOSITORY).ok_or_else(|| not_there("the repository"))?;
+        Ok((Act { decl: self.decl, cx: self.cx, view: self.view, core: self.core, place: row.place }, key))
+    }
+
     fn record(&self, id: Id, kind: &Name) -> Option<(Row, RecordBody)> {
         let row = self.row(&record_key(RecordId(id)), kind)?;
         let body = row.read::<RecordBody>()?;
