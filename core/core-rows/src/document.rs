@@ -26,7 +26,6 @@ core_base::typed_id!(
 pub struct DocumentId {
     pub entity: EntityId,
     /// The operation that opened the fork; `None`: the head, the document the entity reads as.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<OpId>,
 }
 
@@ -81,7 +80,8 @@ pub struct CharSpan {
     pub to: u32,
 }
 
-/// The one operation on a text document, as it is stored: immutable, bound to its content and its cause. It
+/// The one operation on a text document, as it is stored: immutable, bound to its content and its cause. Its body is
+/// written positionally, as every body of Memory's is (see `core_memory::stored`): a field is never skipped. It
 /// inserts `insert` just after `after` and deletes the characters `delete` names; an operation with neither
 /// opens a fork (`opens_fork`) or joins lines (an import, whose cause names a version of each). An erase
 /// that reaches the operation empties `insert` and keeps its length in `emptied`, so the places of the
@@ -93,30 +93,18 @@ pub struct DocumentOp {
     /// The version it was made on: every character it names is in it.
     pub cause: Version,
     /// Where its text goes: just after this character (`None`: the start).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<CharId>,
     /// The text it inserts.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub insert: String,
     /// The characters it deletes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delete: Vec<CharSpan>,
     /// The number of characters an erase took out of `insert`; 0 for an operation no erase reached.
-    #[serde(default, skip_serializing_if = "is_zero")]
     pub emptied: u32,
     /// True for the operation that opens a fork of `document` at `cause`: the fork is the line
     /// `DocumentId { entity, fork: Some(<this operation's id>) }`, and this operation is of that line, not of `document`.
-    #[serde(default, skip_serializing_if = "is_false")]
     pub opens_fork: bool,
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
-fn is_false(b: &bool) -> bool {
-    !*b
-}
 
 /// A change a body asks for at a version it read: the characters between two cursors are replaced by
 /// `insert` (an insert alone: `from == to`).
