@@ -17,6 +17,7 @@ with the name check on it, which then judges every baseline test.
 | `bash tools/probe_opened_items.sh` | Rule (j) of the lint from the compiler's side: core-gate as a shipped build links it (`cargo build -p host-node`) refuses every line of `tools/probe_opened_items.rs`, one per item or field core-gate opens to core-gate-tests alone. A test run that builds core-gate-tests beside other members turns those items on for all of them, so only this build shows what a host, a proof or a pack reaches. |
 | `python3 -I tools/check_budget.py` | Every crate under 40,000 lines of Rust and its own check under 10 seconds (seconds from the last `crate_seconds.sh` run). A crate over either is cut before more code enters. |
 | `python3 -I tools/check_test_names.py <log>` | Every test of the trial core (`tools/baselines/trial-tests.tsv`: 1,028 passing, 9 ignored since card T23 is joined; 1,027 and 10 before the join; 1,026 and 11 at the end of the core wave) is still there by name, in the same state, with the same ignore reason. The log is the output of `test_change.py` (its line `members run:` names the members that ran: the baseline tests of those members are held, and the check says how many of the others it did not look at) or of `cargo test --workspace --exclude leaf-crypto --no-fail-fast` (every baseline test is held). `--self-test` runs both modes over fixed lines. |
+| `python3 -I tools/workspace_hack.py` | `workspace-hack/Cargo.toml` names, as dev- and build-dependencies, every outside crate that one member's selection would build with other features than the whole workspace, each with the workspace's features; `test_change.py` selects it in every build, so no selection builds an outside crate (and the crates above it) again. Exit 1 when stale; `--write` writes it (the land step, after any change of a `Cargo.toml` or of `Cargo.lock`, then `cargo metadata --offline` so that `Cargo.lock` holds it). A shipped build and `cargo check` never see it. |
 
 `python3 -I tools/list_marks.py` lists every `TRIAL[...]`, `CHOICE[...]` and `OPEN[...]` mark; `tools/rust_workspace.py` is the
 module the Python tools share (members, sources, which lines are test code).
@@ -38,6 +39,13 @@ The canary packs are named in one place, `canary_packs` in `[workspace.metadata.
 reason for the choice; a person changes that line on purpose. `price_cut.py` measures by running `test_change.py` itself
 for each change (one place for the rule and for the way the tests run); `--test-jobs N` sets the bound, and its last
 line and `price_report.py` say the bound used.
+
+One selection per run: Cargo unifies features over the members ONE command selects, so the build and the doc tests of
+`test_change.py` select the members whose tests run, every member that turns a feature of a built member on
+(core-gate-tests opens core-gate's steps to its tests) and the member `unify_features_with` names in
+`[workspace.metadata.tests]` (workspace-hack). Only the reached members' programs run. A plain `cargo test -p <member>`
+selects none of them and builds the flipped crates, and every crate above them, in a second variant: loop with
+`test_change.py <member>` instead (measured on the builders' host for pack-mail: 6.8 s against 44.5 s).
 
 Side by side, two members' tests run at the same time. A test that opens a fixed port, a fixed folder or a fixed file
 name that another member's test also opens passes one after another and fails side by side: it takes a free port and
