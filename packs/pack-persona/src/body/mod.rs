@@ -11,6 +11,7 @@ use crate::forms::board::{Cell, CellValue, SectionAnswer, SectionRequest, TypedR
 use crate::forms::{ClaimState, OfPerson, ExpressionGetArgs, ExpressionLive, ExpressionRef, ExpressionSet, ExpressionValue, ExpressionWritten, SaidBy, StandingBlock, StandingCompileArgs, StandingRef, StandingWritten};
 use crate::{declaration, keys, kinds, standing, verbs, words};
 use claims::{Claims, Read};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::WriterClass;
@@ -49,6 +50,18 @@ impl PersonaBody {
 /// True when an Owner who is in decided this call: the act's person is one of them and no other body called the verb
 /// (the core's own reading, `CoreCalls::called_by_a_body`). A card is of its caller (G116), so this is the card's
 /// person. A core that tells of no Owner (a stand-in) reads "no".
+/// WHO READS A PERSON'S BOOK (its exchanges, cases, rulings and kit): the person, an Owner (in his own act or in a
+/// body's act he started: a read decides nothing), and the persons he names in the risky Setting
+/// `persona.books.readers`. Any other member of the world is refused, whatever its view would give.
+fn may_read_the_book_of(cx: &ActContext, core: &dyn CoreCalls, person: &Id) -> Result<(), Refusal> {
+    let reader = cx.actor.id;
+    let named = || cx.settings.get(&keys::BOOKS_READERS).and_then(Value::as_text).is_some_and(|ids| ids.split(' ').any(|id| id == claims::subject_field(&reader)));
+    if &reader == person || core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) || named() {
+        return Ok(());
+    }
+    Err(Refusal::new(words::NOT_THE_SUBJECT, format!("a person's exchanges, cases, rulings and kit are read by the person, an Owner, or a reader the Owner names in {}", keys::BOOKS_READERS)))
+}
+
 pub(crate) fn of_a_live_owner(cx: &ActContext, core: &dyn CoreCalls) -> bool {
     core.owners().is_ok_and(|owners| cx.actor_is_owner(&owners)) && !core.called_by_a_body()
 }
@@ -190,7 +203,9 @@ impl CompiledBody for PersonaBody {
         } else if name == &verbs::EXCHANGE_ADD_ALL {
             write.exchange_add_all(self.kind(&kinds::EXCHANGE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::EXCHANGE_LIST {
-            write.exchange_list(self.args::<OfPerson>(name, cx, input)?.person)
+            let person = self.args::<OfPerson>(name, cx, input)?.person;
+            may_read_the_book_of(cx, core, &person)?;
+            write.exchange_list(person)
         } else if name == &verbs::CASE_PROPOSE {
             write.case_propose(self.kind(&kinds::CASE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::CASE_ACCEPT {
@@ -198,13 +213,19 @@ impl CompiledBody for PersonaBody {
         } else if name == &verbs::CASE_STRIKE {
             write.case_strike(self.kind(&kinds::CASE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::CASE_LIST {
-            write.case_list(self.args::<OfPerson>(name, cx, input)?.person, of_a_live_owner(cx, core))
+            let person = self.args::<OfPerson>(name, cx, input)?.person;
+            may_read_the_book_of(cx, core, &person)?;
+            write.case_list(person, of_a_live_owner(cx, core))
         } else if name == &verbs::RULING_ADD {
             write.ruling_add(self.kind(&kinds::RULING), self.args(name, cx, input)?, of_a_live_owner(cx, core))
         } else if name == &verbs::RULING_LIST {
-            write.ruling_list(self.args::<OfPerson>(name, cx, input)?.person)
+            let person = self.args::<OfPerson>(name, cx, input)?.person;
+            may_read_the_book_of(cx, core, &person)?;
+            write.ruling_list(person)
         } else if name == &verbs::KIT_COMPILE {
-            write.kit_compile(self.args(name, cx, input)?)
+            let args: crate::forms::KitCompileArgs = self.args(name, cx, input)?;
+            may_read_the_book_of(cx, core, &args.person)?;
+            write.kit_compile(args)
         } else if name == &verbs::BOARD_SECTION {
             self.board_section(&claims, self.args(name, cx, input)?)
         } else {

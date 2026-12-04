@@ -298,9 +298,17 @@ fn a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling(
     let mut there = |verb: Name, args: Vec<u8>| proofs_host::done(vault.call(Some(outsider.key), verb.clone(), core_pack_api::ActInput { place: Some(super::elsewhere()), args, ..Default::default() }, super::elsewhere()), &verb).0;
     let of_me = postcard::to_allocvec(&OfPerson { person: me }).expect("plain data");
     assert_eq!(proofs_host::decode::<Turns>(&there(verbs::TURN_LIST, postcard::to_allocvec(&TurnListArgs { document }).expect("plain data"))), Turns::default());
-    assert_eq!(proofs_host::decode::<Exchanges>(&there(verbs::EXCHANGE_LIST, of_me.clone())), Exchanges::default());
-    assert_eq!(proofs_host::decode::<Cases>(&there(verbs::CASE_LIST, of_me.clone())), Cases::default());
-    assert_eq!(proofs_host::decode::<Rulings>(&there(verbs::RULING_LIST, of_me)), Rulings::default());
+    drop(there);
+    // The person's book is not theirs to read at all: the person and an Owner read it (the reading of the second run).
+    for verb in [verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST] {
+        let refusal = refused(vault.call(Some(outsider.key), verb.clone(), core_pack_api::ActInput { place: Some(super::elsewhere()), args: of_me.clone(), ..Default::default() }, super::elsewhere()));
+        assert_eq!(refusal.word, words::NOT_THE_SUBJECT, "{verb}: {refusal:?}");
+    }
+}
+
+/// The ids of `who` as the Setting `persona.books.readers` names them.
+fn readers(who: &[&LetIn]) -> Value {
+    Value::Text(who.iter().map(|one| core_pack_api::base::hex::encode(&Id::from(one.person).to_stored())).collect::<Vec<_>>().join(" "))
 }
 
 proptest! {
@@ -405,7 +413,7 @@ fn under_person_a_person_states_and_accepts_a_case_into_their_own_casebook_alone
     // neither the Owner, the proposer nor the person, a case that waits is not served.
     let strike = refused(vault.call(Some(admin.key), verbs::CASE_STRIKE, framed(&CaseRef { claim: waiting.claim.clone() }, home()), home()));
     assert_eq!(strike.word, words::NOT_THE_SUBJECT, "{strike:?}");
-    assert_eq!(did::<Cases>(&mut vault, Some(admin), verbs::CASE_LIST, &OfPerson { person }), Cases::default(), "a waiting case is not served to another reader");
+    assert_eq!(refused(vault.call(Some(admin.key), verbs::CASE_LIST, framed(&OfPerson { person }, home()), home())).word, words::NOT_THE_SUBJECT, "another reader is not served the person's casebook, a waiting case least of all");
     assert_eq!(confirmed(&mut vault, scout, verbs::CASE_PROPOSE, &case_of(person, "another long build", SAID, &turns)), Some(words::PROPOSED));
     let second = cases(&mut vault, person).into_iter().find(|case| case.claim != waiting.claim).expect("the second proposal");
     assert_eq!(confirmed(&mut vault, scout, verbs::CASE_STRIKE, &CaseRef { claim: second.claim }), None, "the proposer takes back its own case while it waits");
@@ -495,6 +503,9 @@ fn a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_d
     let unsourced = CaseArgs { quotes: Vec::new(), ..case_of(me, "a case that quotes nobody", SAID, &turns) };
     let _ = at_room(&mut vault, None, verbs::CASE_PROPOSE, bytes(&unsourced));
     let member = vault.let_in("roommate", Some(room()));
+    // The Owner names the member a reader of his book: what stops the words below is then the VIEW alone.
+    let set = vault.set(None, keys::BOOKS_READERS, readers(&[&member]));
+    vault.done_or_confirmed(set, &Name::new("setting.set"));
     let shown = proofs_host::decode::<Turns>(&at_room(&mut vault, Some(member), verbs::TURN_LIST, bytes(&TurnListArgs { document: document.clone() })));
     assert_eq!(shown, Turns::default(), "the view gives a member of the room no turn of the whole world's document");
     let exchanges = proofs_host::decode::<Exchanges>(&at_room(&mut vault, Some(member), verbs::EXCHANGE_LIST, of_me.clone()));
@@ -516,11 +527,24 @@ fn a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_d
     vault.give(Holder::person(named.person), None, &[verbs::TURN_LIST, verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST], core_grant::Reach::At(home()));
     let of = OfPerson { person: me };
     assert_eq!(did::<Turns>(&mut vault, Some(named), verbs::TURN_LIST, &TurnListArgs { document: document.clone() }), Turns::default());
-    assert_eq!((did::<Exchanges>(&mut vault, Some(named), verbs::EXCHANGE_LIST, &of), did::<Cases>(&mut vault, Some(named), verbs::CASE_LIST, &of), did::<Rulings>(&mut vault, Some(named), verbs::RULING_LIST, &of)), (Exchanges::default(), Cases::default(), Rulings::default()), "a power by name shows no row");
-    // A member of the WHOLE home world is shown the world's document and the world's private rows: what they read is pinned.
+    let book = [verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST];
+    for verb in &book {
+        assert_eq!(refused(vault.call(Some(named.key), verb.clone(), framed(&of, home()), home())).word, words::NOT_THE_SUBJECT, "a power by name reads no person's book: {verb}");
+    }
+    // A member of the WHOLE home world is shown the world's document, and NOT the Owner's book: no exchange, case,
+    // ruling or kit (the reading of the second run; this pinned (3, 1, 2, 1) before).
     let whole = vault.let_in("of the whole world", Some(home()));
-    let theirs = (did::<Turns>(&mut vault, Some(whole), verbs::TURN_LIST, &TurnListArgs { document }).turns.len(), did::<Exchanges>(&mut vault, Some(whole), verbs::EXCHANGE_LIST, &of).exchanges.len(), did::<Cases>(&mut vault, Some(whole), verbs::CASE_LIST, &of).cases.len(), did::<Rulings>(&mut vault, Some(whole), verbs::RULING_LIST, &of).rulings.len());
-    assert_eq!(theirs, (3, 1, 2, 1), "the turns, and the exchange, the two cases and the ruling: the world's own members are shown the world's private rows");
+    assert_eq!(did::<Turns>(&mut vault, Some(whole), verbs::TURN_LIST, &TurnListArgs { document: document.clone() }).turns.len(), 3, "the world's document is the world's");
+    for verb in &book {
+        assert_eq!(refused(vault.call(Some(whole.key), verb.clone(), framed(&of, home()), home())).word, words::NOT_THE_SUBJECT, "{verb}");
+    }
+    let kit = KitCompileArgs { person: me, situation: "a long build".into(), room_tokens: 100_000, reader: "stand-in/a@1".into(), leaves_to: LeavesTo::Home };
+    assert_eq!(refused(vault.call(Some(whole.key), verbs::KIT_COMPILE, framed(&kit, home()), home())).word, words::NOT_THE_SUBJECT, "nor the Owner's kit");
+    // Once the Owner names them, they read it.
+    let set = vault.set(None, keys::BOOKS_READERS, readers(&[&member, &whole]));
+    vault.done_or_confirmed(set, &Name::new("setting.set"));
+    let theirs = (did::<Exchanges>(&mut vault, Some(whole), verbs::EXCHANGE_LIST, &of).exchanges.len(), did::<Cases>(&mut vault, Some(whole), verbs::CASE_LIST, &of).cases.len(), did::<Rulings>(&mut vault, Some(whole), verbs::RULING_LIST, &of).rulings.len());
+    assert_eq!(theirs, (1, 2, 1), "a reader the Owner names is shown the exchange, the two cases and the ruling");
 }
 
 mod erased {
