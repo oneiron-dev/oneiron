@@ -1124,10 +1124,8 @@ fn fold_machine(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>
     // the inventory's answer is a value of the log. A capsule's naming of key records and its release are signed
     // acts of Machine's, and the answer handed is what THIS act saw: named among its ancestors, not yet released.
     // A retirement signed apart from a naming counts, and its record still opens what names it (`KeyRecord::opens`).
-    let seen_by_the_act = f.machine.live_capsules_seen_by(&act.body.parents, ancestry);
-    if act.body.kind == core_machine::acts::KIND_KEY_RECORD_RETIRED {
-        h.live_capsules = Some(&seen_by_the_act);
-    }
+    let seen_by_the_act = (act.body.kind == core_machine::acts::KIND_KEY_RECORD_RETIRED).then(|| f.machine.live_capsules_seen_by(&act.body.parents, ancestry));
+    h.live_capsules = seen_by_the_act.as_ref();
     let lost_before: BTreeMap<ActId, MachineId> = f.machine.ends_lost().map(|(end, (taken, _))| (*end, taken.machine)).collect();
     core_machine::fold_act(&mut f.machine, act, &h)?;
     // Machine's notes (second pass): each record's level follows Setting's `machine.residence`.
