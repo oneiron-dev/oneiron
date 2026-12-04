@@ -329,6 +329,15 @@ pub struct TryRow {
     /// refused for good: an ask again of the work keeps it ([`enqueue_pack_work`](crate::enqueue_pack_work)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) next_not_before: Option<Moment>,
+    /// What made the words of this try's acts so far (need N4), as the Gate handed it in with the step that named
+    /// it ([`keep_made_with`](crate::keep_made_with)): the model that last answered a step, the model that answer
+    /// itself named when it was another one, and the kit last handed on. Each is `None` until a step names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) answered_by_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model_the_answer_named: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) handed_kit: Option<Id>,
 }
 
 impl TryRow {
@@ -382,6 +391,15 @@ impl TryRow {
     }
     pub fn waited(&self) -> Option<Measured> {
         self.waited
+    }
+    /// What made the words of this try's acts so far (need N4): the model that last answered a step, with the kit
+    /// last handed on. `None` until a model answered: a kit alone made no words.
+    pub fn made_with(&self) -> Option<core_rows::act::MadeWith> {
+        Some(core_rows::act::MadeWith { model: self.answered_by_model.clone()?, answered: self.model_the_answer_named.clone(), kit: self.handed_kit })
+    }
+    /// The kit last handed on to a step of this try (need N4), also before any model answered.
+    pub fn handed_kit(&self) -> Option<Id> {
+        self.handed_kit
     }
     /// The fields a holder's move names (RN-3).
     pub fn reference(&self) -> TryRef {

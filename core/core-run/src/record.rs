@@ -82,6 +82,25 @@ pub fn record_served(view: &dyn View, here: &crate::Here, at: TryRef, rows: &[Se
     })
 }
 
+/// Keeps what made the words of the try's acts from here on (need N4), in the commit of the step that named it.
+/// `model`: the model that answered the step, and the model the answer itself named when it was another one; it
+/// takes the place of both that were kept. `kit`: the kit the step handed on; it takes the place of the kit kept.
+/// What a step does not name stays as it is, and a step that names what is kept already writes nothing. Refused
+/// for a try that is closed or under a fence that no longer stands (RN-3).
+pub fn keep_made_with(view: &dyn View, here: &crate::Here, at: TryRef, model: Option<(String, Option<String>)>, kit: Option<Id>) -> Result<Batch, Refusal> {
+    let loaded = Loaded::read(view, at.try_id)?;
+    open_here(&loaded, at, here.machine)?;
+    let mut tr = loaded.tr.value.clone();
+    if let Some((model, named)) = model {
+        (tr.answered_by_model, tr.model_the_answer_named) = (Some(model), named);
+    }
+    tr.handed_kit = kit.or(tr.handed_kit);
+    if tr == loaded.tr.value {
+        return Ok(Batch::new());
+    }
+    Ok(loaded.expect_unchanged(Batch::new()).put(crate::rows::try_draft(loaded.tr.place(), &tr)?))
+}
+
 /// What the view served the try, in key order.
 pub fn served(view: &dyn View, try_id: TryId) -> Vec<Served> {
     view.scan(&TABLE_SERVED, &try_id.0.to_stored()).into_iter().filter_map(|(_, row)| row.read_in_form().ok()).collect()
