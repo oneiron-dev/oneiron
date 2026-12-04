@@ -6,9 +6,9 @@
 //!
 //! The whole run is ONE batch: a failure writes nothing, so nothing landed before is touched by it.
 
-use super::adapters::{self, Bounds, Gathered, Given};
-use super::{Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, UploadRow, document_key, encode, item_id, landed_key, refuse, source_key};
-use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Rescanned, Run, SourceState, Undone};
+use super::adapters::{self, Bounds, Gathered, Given, StoredTurn};
+use super::{Act, BatchRow, Earlier, ItemRow, Kept, LandedRow, SourceRow, UploadRow, VersionRow, document_key, encode, item_id, landed_key, refuse, source_key};
+use crate::forms::{Adapter, BatchNamed, BatchState, Counts, ItemContent, ItemRead, ItemState, LeftOut, LeftOutWhy, ListAsked, Listed, Planned, ReadAsked, Ran, Rescanned, Run, SourceState, SourceTurn, Turn, Undone};
 use crate::{kinds, port, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
@@ -73,6 +73,13 @@ pub(crate) fn ask<T: serde::de::DeserializeOwned>(act: &Act, pack: &core_pack_ap
     }
 }
 
+/// The turns a filler handed, each with the model the list beside them states for it (a place past the turns is
+/// passed over). The segment id is the import's to make, never the filler's.
+fn port_turns(turns: Vec<SourceTurn>, models: Vec<(u32, String)>) -> Vec<Turn> {
+    let mut models: BTreeMap<u32, String> = models.into_iter().collect();
+    turns.into_iter().enumerate().map(|(n, turn)| Turn { speaker: turn.speaker, at_ms: turn.at_ms, text: turn.text, model: models.remove(&(n as u32)), segment: String::new() }).collect()
+}
+
 /// A filler's source: its list, page by page, then a read of each item whose listed hash the ledger does not hold.
 fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id, names_its_readers: bool, ledger: &BTreeMap<Id, Kept>, bounds: &Bounds, reads: bool) -> Result<FromFiller, Refusal> {
     let mut gathered = Gathered { complete: true, ..Gathered::default() };
@@ -133,7 +140,8 @@ fn from_filler(act: &Act, pack: &core_pack_api::base::register::Name, source: Id
             }
             let title = adapters::cut(&read.title, bounds.title_bytes);
             let mut given = match read.content {
-                ItemContent::Turns(turns) => adapters::given_turns(item.id, this, title, &turns),
+                ItemContent::Turns(turns) => adapters::given_turns(item.id, this, title, &port_turns(turns, Vec::new())),
+                ItemContent::TurnsAndModels { turns, models } => adapters::given_turns(item.id, this, title, &port_turns(turns, models)),
                 ItemContent::Document { text, original } => Given { own_id: item.id, ordinal: this, title, text, original, of_turns: false, listed: None, models: Vec::new() },
             };
             given.listed = Some(hash);
@@ -180,7 +188,8 @@ fn put_document(act: &Act, source: Id, item: Id, batch: Id, given: &Given, found
         written_from: vec![source_key(source)],
     };
     let (EntityId(id), put) = act.memory().put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
-    let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed, whole: Some(whole_of(given)), models: side_list(item, given) };
+    let versions = if given.of_turns { vec![VersionRow { batch, turns: turn_count(given) }] } else { Vec::new() };
+    let landed = LandedRow { hash: ContentHash::of(given.text.as_bytes()), listed: given.listed, whole: Some(whole_of(given)), models: side_list(item, given), versions };
     let mut put = put.use_blob(document_key(id), original).put(act.row(landed_key(id), kinds::LANDED, &landed)?);
     // A tool call found in the history (a send, a run of a command) is a row and nothing else: which turn called
     // which tool. No argument of the call, and nothing that hears the row or arms a job for it.
@@ -188,6 +197,15 @@ fn put_document(act: &Act, source: Id, item: Id, batch: Id, given: &Given, found
         put = put.put(act.row(super::found_key(id, n as u32), kinds::FOUND_CALL, &super::FoundRow { turn: *turn, tool: tool.clone() })?);
     }
     Ok((id, put))
+}
+
+/// The turns of an item given as turns (its original is their stored form).
+fn stored_turns(original: &[u8]) -> Vec<StoredTurn<'_>> {
+    postcard::from_bytes(original).unwrap_or_default()
+}
+
+fn turn_count(given: &Given) -> u32 {
+    stored_turns(&given.original).len() as u32
 }
 
 /// The side list of an item's turns: (segment id, model) for each turn whose source states its model.
@@ -350,6 +368,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
 
     let writer = act.writer();
     let mut counts = Counts { known: unchanged.len() as u32, ..Counts::default() };
+    let mut grown = 0u32;
     let mut seen: BTreeSet<Id> = unchanged.into_iter().collect();
     let mut left_out: Vec<LeftOut> = Vec::new();
     // Of two entries under one id the first given stands, whatever the second is.
@@ -388,7 +407,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 let models = side_list(item, given);
                 if (given.listed.is_some() && given.listed != landed.listed) || (given.of_turns && models != landed.models) {
                     let listed = given.listed.or(landed.listed);
-                    batch = batch.put(act.row(landed_key(row.document), kinds::LANDED, &LandedRow { hash, listed, whole: landed.whole, models })?);
+                    batch = batch.put(act.row(landed_key(row.document), kinds::LANDED, &LandedRow { hash, listed, whole: landed.whole, models, versions: landed.versions })?);
                 }
                 continue;
             }
@@ -525,7 +544,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     }
     let stated = BatchRow { source: args.source, by: cx.actor.id, at: cx.at, counts, complete: gathered.complete, state: BatchState::Landed };
     batch = batch.put(act.row(RowKey::by_id(kinds::BATCH, batch_id), kinds::BATCH, &stated)?);
-    Ok(Ok((Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete, upload_kept, not_landed, upload_erased_with, upload_lost }, batch)))
+    Ok(Ok((Ran { batch: batch_id, source: args.source, counts, left_out, complete: gathered.complete, upload_kept, not_landed, upload_erased_with, upload_lost, grown }, batch)))
 }
 
 /// The job `import.rescan`: one run of every standing source another pack fills, at the source's place, all in the

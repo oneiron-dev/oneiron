@@ -118,6 +118,17 @@ pub(crate) struct LandedRow {
     /// document's erase takes it with the row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<(String, String)>,
+    /// The versions of a document of turns, oldest first: the batch that landed each and how many turns it holds.
+    /// A run whose turns only grew adds one (`Ran::grown`); empty for a document landed before they were kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<VersionRow>,
+}
+
+/// One version of a document of turns: version N holds the first `turns` turns of every later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct VersionRow {
+    pub batch: Id,
+    pub turns: u32,
 }
 
 /// A tool call found in the history a document was landed from: the turn that made it and the tool's name. Keyed

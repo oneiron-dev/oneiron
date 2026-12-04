@@ -5,7 +5,7 @@ use super::run::{FIELD_FORM, FIELD_ITEM, FIELD_ORIGINAL, FIELD_ORIGINAL_LEN, FOR
 use super::adapters::StoredTurn;
 use super::{Act, BatchRow, SourceRow, adapters, document_key, done, refuse, turn_segment};
 use core_pack_api::base::hex;
-use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, FoundCall, ItemSeen, ItemState, OkfWritten, Pair, PairsSeen, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed};
+use crate::forms::{ArchiveChecked, BatchSeen, DocumentSeen, FoundCall, ItemSeen, ItemState, OkfWritten, Pair, PairsSeen, Read, ReadAnswer, SegmentSeen, SourceSeen, Turn, TurnsSeen, UploadNamed, VersionSeen, VersionsSeen};
 use crate::okf_form::{OkfRow, bundle_zip};
 use crate::normalized::{docs_extraction_id, docs_semantic_segments};
 use crate::{kinds, words};
@@ -119,6 +119,13 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
             ReadAnswer::Turns(TurnsSeen { document: id, turns, imported_by: row.stamp.who, imported_at: row.stamp.when })
         }
         Read::Pairs { document: id } => ReadAnswer::Pairs(PairsSeen { document: id, pairs: pairs(&turns(act, id)?.1) }),
+        Read::Versions { document: id } => {
+            let count = turns(act, id)?.1.len() as u32;
+            let kept = act.landed(id).map(|landed| landed.versions).unwrap_or_default();
+            // A document landed before versions were kept is its first version.
+            let versions = if kept.is_empty() { vec![VersionSeen { version: 1, batch: None, turns: count }] } else { kept.into_iter().zip(1..).map(|(kept, version)| VersionSeen { version, batch: Some(kept.batch), turns: kept.turns }).collect() };
+            ReadAnswer::Versions(VersionsSeen { document: id, versions })
+        }
     };
     done(&answer, Batch::new())
 }

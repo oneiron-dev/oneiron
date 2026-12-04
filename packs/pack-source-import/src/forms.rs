@@ -207,6 +207,10 @@ pub struct Ran {
     /// the file also held an item erased here (or one whose document cannot be named as its source), and no kept
     /// row may hold such an item's words.
     pub upload_lost: bool,
+    /// Of `counts.superseded`, the items whose turns only GREW (the turns that stood are the first turns now, each
+    /// the same): their ONE document gained a version, so a reference to one of its turns reads on. The others
+    /// (a turn rewritten or taken out, or no turns) landed a new document beside the archived one.
+    pub grown: u32,
 }
 
 /// What a history's decoder saw and did not land (`CHOICE[tools-not-landed]`): the arguments of tool calls (a
@@ -271,6 +275,9 @@ pub enum Read {
     /// The exchanges of a document landed from turns: each owner's turn, the person's reply to it and the owner's next
     /// turn (the reply's approval or correction), by the turns' segment ids.
     Pairs { document: Id },
+    /// The versions of a document landed from turns: each import that only grew it is one more version of the one
+    /// document, and version N holds the first `turns` turns of the newest.
+    Versions { document: Id },
 }
 
 /// One tool call found in an imported history: the turn that made it (its place among the document's turns) and
@@ -397,6 +404,22 @@ pub enum ReadAnswer {
     Turns(TurnsSeen),
     Found(Vec<FoundCall>),
     Pairs(PairsSeen),
+    Versions(VersionsSeen),
+}
+
+/// One version of a document landed from turns: its number (1 for the first), the batch that landed it (`None` for a
+/// first version landed before versions were kept) and how many turns it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionSeen {
+    pub version: u32,
+    pub batch: Option<Id>,
+    pub turns: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionsSeen {
+    pub document: Id,
+    pub versions: Vec<VersionSeen>,
 }
 
 /// What `import.archive.check` answers for an archive that passed: how many entries may be read and how many the
@@ -474,13 +497,24 @@ pub struct ReadAsked {
     pub source: Id,
 }
 
-/// What an item is.
+/// One turn as a filler hands it: the port's form since the port was offered (three fields, in this order). The
+/// model that wrote a turn travels beside the turns ([`ItemContent::TurnsAndModels`]), never inside this form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceTurn {
+    pub speaker: String,
+    pub at_ms: Option<i64>,
+    pub text: String,
+}
+
+/// What an item is. A new variant is added at the end: a filler that encodes an earlier form still reads.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ItemContent {
     /// A document: its text and its original bytes.
     Document { text: String, original: Vec<u8> },
     /// Turns with their stated speakers and times.
-    Turns(Vec<Turn>),
+    Turns(Vec<SourceTurn>),
+    /// Turns, and the model that wrote each turn whose source states it: (the turn's place among `turns`, model).
+    TurnsAndModels { turns: Vec<SourceTurn>, models: Vec<(u32, String)> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
