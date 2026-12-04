@@ -11,6 +11,7 @@
 //!   nothing, needs no key and can NOT reach a capsule's bytes: a registration holds none.
 
 use core_base::fingerprint::Id;
+use core_base::register::Name;
 use core_decls::setting::{SlotStanding, Value};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, RowKey, View};
@@ -50,6 +51,15 @@ impl crate::types::ReadState {
     pub fn crypto_policy(&self) -> PolicyRead {
         policy_read(&self.snapshot, &self.tables.keys, self.copy.joined)
     }
+}
+
+/// THE ONE ANSWER to "does this act write the crypto policy": an act of a kind of Setting's whose writes (a set or a
+/// batch) name `vault.crypto_policy`. The signer asks it to sign the act under the policy act's rule, and the fold
+/// asks it to hold the act to the signature line, so the two never disagree. It reads the payload and can NOT reach
+/// a row or a key.
+pub fn writes_the_policy(kind: &Name, payload: &[u8]) -> bool {
+    [core_setting::ACT_SET, core_setting::ACT_BATCH].contains(kind)
+        && core_setting::SettingActPayload::decode(payload).is_some_and(|payload| payload.writes.iter().any(|write| write.key == KEY_CRYPTO_POLICY))
 }
 
 /// The values of `vault.crypto_policy` that an act on it REPLACES: the latest acts on the policy's slot among the act's

@@ -150,12 +150,10 @@ fn signature_use(draft: &ActDraft) -> core_secret::SignatureUse {
 /// [`signature_use`] of an act's kind and payload: also what a caller's own device is told to sign a frame for
 /// (`Gate::acts_to_sign`), so the device writes the record the use's rule asks.
 pub fn signature_use_of(kind: &Name, payload: &[u8]) -> core_secret::SignatureUse {
-    let writes_the_policy = *kind == core_setting::ACT_SET
-        && core_setting::SettingActPayload::decode(payload).is_some_and(|payload| payload.writes.iter().any(|write| write.key == core_secret::policy::KEY_CRYPTO_POLICY));
     if *kind == core_vault::part::KIND_ROOT_HANDED_ON {
         // The root hands the root on under the root's own rule (the switch's design, part 12).
         core_secret::SignatureUse::Root
-    } else if writes_the_policy {
+    } else if core_gate_read::crypto_policy::writes_the_policy(kind, payload) {
         core_secret::SignatureUse::PolicyAct
     } else {
         core_secret::SignatureUse::FrequentAct

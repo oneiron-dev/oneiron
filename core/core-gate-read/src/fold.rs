@@ -1212,7 +1212,7 @@ fn fold_setting(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &Sig
     // The switch's piece 11: an act on the crypto policy meets the signature line of the heads it REPLACES (the latest
     // acts on the policy among its own ancestors, never the value in force when this machine folds it), by the verdict
     // of its OWN signature against its signer's pins (a vault rooted before format 2 and not pinned: legacy).
-    if payload.iter().flat_map(|p| &p.writes).any(|w| w.key == core_secret::policy::KEY_CRYPTO_POLICY) {
+    if crate::crypto_policy::writes_the_policy(&act.body.kind, &act.body.payload) {
         let before = crate::crypto_policy::policy_heads_replaced(view, &f.setting, ancestry, &ancestors);
         core_secret::policy::signed_at_least(&before, f.vault.verdict_of(act))?;
     }
