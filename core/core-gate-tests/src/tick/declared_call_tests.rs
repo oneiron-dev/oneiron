@@ -157,6 +157,21 @@ fn open(dir: &tempfile::TempDir, t: Times, job: &JobDecl) -> Gate {
     gate
 }
 
+/// [`open`] with a build that carries `compiled`.
+fn open_carrying(dir: &tempfile::TempDir, t: Times, compiled: Vec<Declaration>) -> Gate {
+    let args = OpenArgs {
+        store: StoreAt::Folder(dir.path().join("vault")),
+        keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
+        compiled,
+        bodies: vec![Arc::new(BellBody)],
+        ports: Ports::default(),
+        start: Start::OwnersKey,
+        first_person: "Ann".to_string(),
+        times: t,
+    };
+    Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"))
+}
+
 /// Both packs installed, the clock with `job`; bob is in, a member at home (he holds `memory.write` there).
 struct Vault {
     gate: Gate,
@@ -487,4 +502,42 @@ fn g22_an_unpaid_job_that_calls_a_verb_with_money_is_refused_and_calls_nothing()
     assert!(report.refused.iter().any(|r| r.word == core_schedule::words::CALL_NOT_DECLARED && r.to_string().contains("money")), "{:?}", report.refused);
     v.gate.tick(at(5_100), TickBudget::default());
     assert!(rung(&v.gate).is_empty(), "the verb was never called: {:?}", rung(&v.gate));
+}
+
+/// A declared call whose upgrade makes it armed by the core alone ends a person's earlier arming: the row bob armed
+/// under `ArmBy::Power` calls nothing once version 1.1.0 is in force.
+#[test]
+fn g22_a_declared_call_upgraded_to_be_armed_by_the_core_alone_ends_a_persons_arming() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut v = installed(&dir, chime());
+    done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
+    let core_only = JobDecl::new(CHIME, When::PerArming)
+        .at_its_subject()
+        .may_be_taken_again()
+        .calls(RING, vec![ArgSource::Subject, ArgSource::Setting(MODEL), ArgSource::FilePin(RECIPE.into())])
+        .switched_by(ON);
+    let mut later = clock_with(core_only);
+    later.version = Version::new(1, 1, 0);
+    let frame = ActInput { args: later.encode(), ..ActInput::default() };
+    done(call_framed(&mut v.gate, "upgrade the clock", &Name::new("pack.upgrade"), frame, vault_place(), at(2_100)));
+    // The upgrade is accepted once its ask settles (the Owner's yes); a build that carries 1.1.0 brings it in force.
+    let asks: Vec<crate::core_body::part_b::checkin::OpenAskSeen> =
+        postcard::from_bytes(&done(call(&mut v.gate, "asks", "checkin.open_asks", &(), vault_place(), at(2_110))).0).expect("the open asks");
+    for (n, ask) in asks.iter().enumerate() {
+        let yes = crate::core_body::part_b::checkin::AnswerArgs { ask: ask.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: ask.effect };
+        done(call(&mut v.gate, &format!("yes {n}"), "checkin.answer", &yes, vault_place(), at(2_120)));
+    }
+    for ms in [2_130, 2_140, 2_150] {
+        v.gate.tick(at(ms), TickBudget::default());
+    }
+    drop(v);
+    let mut gate = open_carrying(&dir, at(2_200), vec![bell(), later.clone()]);
+    for ms in [2_210, 2_220] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    assert_eq!(gate.tables.jobs.get(&CHIME).map(|j| j.arm_by.clone()), Some(core_decls::schedule::ArmBy::Core), "the upgrade is in force");
+    for ms in [5_000, 5_100] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    assert!(rung(&gate).is_empty(), "the verb was never called: {:?}", rung(&gate));
 }
