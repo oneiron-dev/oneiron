@@ -2,9 +2,10 @@
 //! drives it (the delete, then each revoked lease stopped and ended, then a tick) is stopped after
 //! EVERY call of the store's files that writes, the store opened again with the removals still
 //! failing, and every debt must still be owed: each file of a folder that still holds the erased
-//! bytes lies in the tree of a lease that `folder_copies_of` names (or the proof refuses), and no
-//! commit binds the erased bytes; once the removals work, ending the named leases and one tick
-//! leave no byte of the erased row in any folder, and the proof is empty.
+//! bytes lies in the tree of a lease that `folder_copies_of` names (or the proof refuses), no
+//! commit binds the erased bytes, and a save of a revoked lease leaves the holder's copy of them
+//! out; once the removals work, ending the named leases and one tick leave no byte of the erased
+//! row in any folder, and the proof is empty.
 
 use crate::tests::*;
 use crate::tests_folder::{CutFiles, id, lease, open_cut, put_op, source};
@@ -177,6 +178,9 @@ fn check_crash_point(fk: &Arc<FileKey>, budget: i64, writes: i64) {
     let _ = w.finish_owed_folders();
     for revoked in w.folder_copies_of(&key("src-a")).unwrap_or_else(|r| panic!("crash after {budget} writes: the proof after a tick: {r:?}")) {
         w.suspend_folder(&revoked).unwrap();
+        // The debt on disk, not the handle that died, tells the save which bytes are erased.
+        let saved = w.collect_folder(&revoked).unwrap();
+        assert!(saved.staged.iter().all(|e| e.hash != BlobHash::of(ERASED)), "crash after {budget} writes: a save after the reopen brought the erased bytes back");
         assert!(w.revoke_folder(&revoked).unwrap().cleanup_owed.is_none());
     }
     w.finish_owed_folders().unwrap_or_else(|r| panic!("crash after {budget} writes: the tick: {r:?}"));
