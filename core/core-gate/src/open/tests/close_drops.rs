@@ -53,8 +53,7 @@ fn kept_at_revision_1(what: &[u8], cipher: u16) -> Registration {
 
 /// The promise and its door: the window of revision 2 lets today's list leave "kept for years"; a live capsule
 /// stands at that point. The Owner's "closes: anyway" is refused while the call names nothing, and while it names
-/// another capsule; named, the close counts, and the policy in force is the close. A call naming the capsule of a
-/// close that drops nothing changes nothing in the check.
+/// another capsule; named, the close counts, and the policy in force is the close.
 #[test]
 fn a_close_that_drops_a_live_capsule_counts_only_when_the_call_names_it() {
     let mut gate = open(Start::OwnersKey);
