@@ -64,6 +64,11 @@ do not call it. Nothing is sent before the owner's yes, and the send is the send
 16. Quiet hours, the channel and the moment of the send are the send's own: draft now, and leave when it leaves
     to the sender.
 
+## Waits
+No verb of the Dreamer's serves the read of a person's routes (cases 5 and 10), a finding cannot be written today
+(`memory.state_claim` refuses a claim of a pack's kind), and the wake of an agent (`dispatch.wake`) is a verb of a
+pack that has not landed. Until they stand, this job ships switched off.
+
 ## Verbs
 `setting.read`, `tasks.list`, `tasks.get`, `commitments.get_due`, `memory.search`, `memory.read_row`,
 `memory.state_claim`, `memory.put_entity`, `memory.edit_document`, `dispatch.wake`.

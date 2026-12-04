@@ -75,6 +75,15 @@ to that wake. (Old `dreamer_consolidation/task_realize.rs`.)
 18. Finish the task with `tasks.finish`, naming the first part. With no model to ask, the task waits: it is not
     finished empty.
 
+## What your Grant opens, and what you hold yourself to
+
+Your Grant names powers, and one of them, the core's power to write, opens more than your files tell you to call:
+every write of Memory for a row of any kind, and moves of a place's people and of projects. Nothing narrows it to
+your own kinds today. Hold yourself to this: you write rows of three kinds, `dreamer.note`, `dreamer.finding` and
+`dreamer.suggestion`, and a `care.profile` by its own file; you supersede and withdraw no claim that is not yours;
+you add nobody to a place and take nobody out; you propose, dismiss and revise no project. A file's section
+"Waits" names what one of its steps calls or reads that no verb serves yet: do not look for another door for it.
+
 ## What you do not do
 
 You do not delete and you do not erase: the strongest act you call is an archive, which hides, keeps and comes back

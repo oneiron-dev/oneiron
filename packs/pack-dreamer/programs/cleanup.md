@@ -32,10 +32,15 @@ hides a row, keeps it whole and comes back by `memory.restore`.
 6. A row the owner kept at this revision, an archived row and a deleted row are no candidates.
 7. An aged task: a finished task older than the days `dreamer.cleanup.age` gives for `task`. A value of 0 switches
    this off. A task's bytes are kept.
-8. An aged note: a note whose own kind keeps it a set number of days, born longer ago than that. A durable note, a
-   sealed one and a kind that names no days are kept.
+8. An aged note is not this program's: the notes pack ages its own notes by their kind's days, and keeps a durable
+   note, a sealed one and a kind that names no days.
 9. One note for one run, never one for each row; the owner can bring back the whole run from it.
 10. That a new mention brings an archived person back is the write of Memory, not a step of this program.
+
+## Waits
+No verb serves three things the test of an empty person reads: the evidence that the extraction minted the person,
+whether a try of that attempt is pending, and the owner's kept mark (cases 2 to 4 and 6). Until one does, this job
+ships switched off.
 
 ## Verbs
 `setting.read`, `memory.read_by_kind`, `memory.read_row`, `tasks.list`, `memory.archive`, `memory.put_entity`,

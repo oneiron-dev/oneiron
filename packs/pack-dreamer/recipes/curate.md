@@ -26,6 +26,11 @@ The keys of every wake.
 3. A round the owner already took back, or kept on purpose, is settled: propose nothing for it.
 4. A proposal names one round and one act. An unchanged proposal is not written a second time.
 
+## Waits
+The taking back (`consolidate.revert`) is a verb of the consolidation pack, which has not landed, and a finding
+cannot be written today (`memory.state_claim` refuses a claim of a pack's kind). Until they stand, this job ships
+switched off.
+
 ## Verbs
 `setting.read`, `memory.read_by_kind`, `memory.read_row`, `memory.read_document`, `consolidate.revert`, `memory.state_claim`,
 `memory.put_entity`, `memory.edit_document`.

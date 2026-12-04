@@ -44,6 +44,10 @@ description: The weave. Ask for the summaries that are due, audit a sample of wh
 10. A finding is judged on its own: when one finding of a wake can no longer be written (a source moved, or is
     not shown to you), that one alone is dropped and the others are written.
 
+## Waits
+A finding cannot be written today: the core's claim verb takes no claim of a pack's kind (`memory.state_claim`
+refuses it). Until the writer of a pack's rows stands, this job ships switched off.
+
 ## Verbs
 `setting.read`, `summary.request`, `summary.read`, `summary.covers`, `extract.owed.page`, `extract.candidates`,
 `memory.state_claim`, `memory.put_entity`, `memory.edit_document`.

@@ -28,6 +28,10 @@ The keys of every wake.
 7. A conflict that could only be settled by lifting a restriction on someone's access stays parked unless the
    consolidation pack's own key for that is on; it is off by default, and the refusal names it.
 
+## Waits
+The page and the settlement (`consolidate.conflict.page`, `consolidate.conflict.settle`) are verbs of the
+consolidation pack, which has not landed: until they stand, this job ships switched off.
+
 ## Verbs
 `setting.read`, `consolidate.conflict.page`, `consolidate.conflict.settle`, `memory.put_entity`,
 `memory.edit_document`.

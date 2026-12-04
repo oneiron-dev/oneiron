@@ -176,6 +176,23 @@ fn no_recipe_calls_delete_or_erase_and_the_stewardship_recipe_only_drafts() {
     }
 }
 
+/// The lead's rule of 5 Dec: a step that calls or reads what no verb serves is marked, and its job ships switched off.
+/// A file has a section "Waits" exactly when its job is in `jobs::WAIT_FOR_A_VERB`; the job of the suggestions waits
+/// for nothing, and every job has its line or its freedom said.
+#[test]
+fn a_job_whose_file_waits_for_a_verb_is_listed_to_ship_switched_off_and_no_other() {
+    let (ready, _) = jobs_when_a_job_names_its_verb();
+    let waiting: BTreeSet<Name> = jobs::WAIT_FOR_A_VERB.iter().map(|(job, _)| job.clone()).collect();
+    assert_eq!(waiting.len(), jobs::WAIT_FOR_A_VERB.len(), "each job once");
+    assert!(jobs::WAIT_FOR_A_VERB.iter().all(|(_, why)| !why.trim().is_empty()), "each with what it waits for");
+    for job in &ready {
+        let path = files::of_job(&job.name).expect("every job has its file");
+        let text = texts().into_iter().find(|(p, _)| *p == path).expect("the file is pinned").1;
+        assert_eq!(text.contains("\n## Waits\n"), waiting.contains(&job.name), "{path}: a section Waits exactly when {} ships switched off", job.name);
+    }
+    assert!(!waiting.contains(&jobs::SUGGEST) && waiting.len() == ready.len() - 1, "the suggestions' job alone waits for no verb but the wake");
+}
+
 /// Every name under the pack's own that a file gives is a name the pack declares (a key declared now or with its job,
 /// a kind, a predicate, a value of a key, a job, a position, the agent), and every name of the care pack is one that
 /// pack publishes: a text cannot send the Dreamer to a key or a kind that does not exist.

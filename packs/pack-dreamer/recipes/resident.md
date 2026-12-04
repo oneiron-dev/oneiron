@@ -31,5 +31,10 @@ window; at `dreamer.resident.own_model` with its own talking model.
 5. A step that ended is not done again when the wake is taken again: its answer is the kept one.
 6. Another person reads this diary only under a Grant for it, with a stated reason, in a log the resident sees.
 
+## Waits
+The diary's entry (`notes.create`) is a verb of a pack that has not landed, and this file names no verb for the
+read of the resident's receipts and health cards: they are read under the resident's own Grant, by verbs its own
+packs publish. Until they stand, this job ships switched off.
+
 ## Verbs
 `setting.read`, `memory.search`, `memory.read_row`, `notes.create`.

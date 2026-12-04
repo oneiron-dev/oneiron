@@ -47,6 +47,10 @@ it says and settles the answers.
     claim drawn from a reopened claim is reopened too: expect them on the owed list again and settle them as new
     work.
 
+## Waits
+The settlement is a verb of the consolidation pack (`consolidate.settle`), which has not landed: until it stands,
+this job ships switched off.
+
 ## Verbs
 `setting.read`, `extract.owed.page`, `extract.candidates`, `extract.owed.done`, `consolidate.settle`,
 `memory.put_entity`, `memory.edit_document`, `dispatch.wake`.

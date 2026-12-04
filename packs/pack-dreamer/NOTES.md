@@ -1,14 +1,14 @@
 # Notes of the dreamer pack (first build)
 
 ## The three numbers
-- Lines of Rust: 610 of code (`src/lib.rs` 335, `src/declaration.rs` 160, `src/model.rs` 115) and 626 of tests
-  (`src/tests.rs` 207, `tests/dreamer/main.rs` 419). Beside them 589 lines of text in twelve files (the Dreamer's
+- Lines of Rust: 630 of code (`src/lib.rs` 354, `src/declaration.rs` 161, `src/model.rs` 115) and 643 of tests
+  (`src/tests.rs` 224, `tests/dreamer/main.rs` 419). Beside them 640 lines of text in twelve files (the Dreamer's
   definition, nine recipes, two programs). They stand for 23,303 old lines marked REWRITE (the table below); none is
   carried as a body.
 - `cargo check -p pack-dreamer` after a one-line edit, on the builders' machine under load: 0.32 s and 0.43 s (a
   first run with the crate's other edits: 5.45 s).
 - The tests (`python3 -I tools/test_change.py pack-dreamer` after a one-line edit, three runs): 4.4 s, 5.4 s and
-  10.0 s; 15 tests, of which 8 go through the base host in one binary.
+  10.0 s (measured at 15 tests; 16 now); 8 of them go through the base host in one binary.
 
 Files opened outside the crate's folder while building: about 85. About 35 in the tree (the guide, two landed
 packs with no body, the core's declaration, Setting, schedule, agent, Grant and Memory verb forms, the validation of
@@ -36,6 +36,20 @@ brief's section 9).
 
 The writer of the two passed halves is the Owner through the core's own Memory verbs, not the Dreamer: they prove
 what the declared kinds and Memory's lineage carry, and no more. No agent made by hand was counted as the brought one.
+
+## What the Dreamer's Grant opens today, and the jobs that ship switched off (the lead's rule of 5 Dec)
+- The Grant kept ready for the Dreamer is the powers of the 31 verbs its files call (`agent::CALLS`): 24 powers,
+  none to delete, erase, send or install. One of them, the core's `memory.write`, opens EIGHTEEN core verbs today
+  at every place the Grant reaches: Memory's six writes of a row of any kind, nine moves of a place's people and
+  three of a project. The declaration claims no narrowing the core does not give
+  (`// NEED[CORE-WRITES-PACK-ROWS]` at the list); the Dreamer's definition holds it to its own three kinds in words.
+- Every power of the Grant is one a named step of a file calls or reads under (a test holds each call to a file, and
+  each step's verb to its file's own list).
+- A step that calls or reads what no verb serves is marked in its file's section "Waits", and its job ships switched
+  off: `jobs::WAIT_FOR_A_VERB` lists nine of the ten jobs with what each waits for (the consolidation pack's verbs,
+  the notes pack's, a child run and the wake of `agent-dispatch`, the writer of a finding, a read of a thread's
+  audience, of a person's routes and minting evidence, a kind for the about lines). A test holds the files and the
+  list together. Only the suggestions' job waits for nothing but the wake itself.
 
 The four every pack owes: installed and used with no step by hand (the install test); close, reopen and tick with
 the same result once (the wrap test); a second reader who must not see does not see, in the same place without the

@@ -81,6 +81,12 @@ description: The night's wake. One child run for each thing and each project, th
 23. A night the owner asked for by hand does what a night at its cadence does, beneath the one wake it answers
     with: there is no second way to run a night.
 
+## Waits
+The merge (`consolidate.settle`), the review of notes (`notes.review.next`, `notes.review.record`) and a child run
+(`dispatch.spawn`) are verbs of packs that have not landed. No verb serves the read of a thread's audience (case
+2), and no kind and no verb take a person's about lines (cases 16 to 20). Until they stand, this job ships
+switched off.
+
 ## Verbs
 `setting.read`, `extract.owed.page`, `extract.owed.done`, `dispatch.spawn`, `dispatch.wake`, `consolidate.settle`,
 `notes.review.next`, `notes.review.record`, `summary.request`, `memory.search`, `memory.read_row`,

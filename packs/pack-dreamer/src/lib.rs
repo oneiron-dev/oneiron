@@ -215,6 +215,21 @@ pub mod jobs {
     pub const STEWARDSHIP: Name = Name::new("dreamer.stewardship");
     pub const SUGGEST: Name = Name::new("dreamer.suggest");
     pub const RESIDENT: Name = Name::new("dreamer.resident");
+    /// The jobs whose file has a step that calls or reads what no verb of the tree serves today, each with what it
+    /// waits for (the file's own section "Waits" says the same): such a job SHIPS SWITCHED OFF, declared with the
+    /// others only when its verbs stand. Only the suggestions' job waits for nothing but the wake itself.
+    // NEED[G22]: read by the jobs' declaration the day a job can name the verb it calls.
+    pub const WAIT_FOR_A_VERB: [(Name, &str); 9] = [
+        (CONTINUOUS, "consolidate.settle (the consolidation pack has not landed)"),
+        (NIGHT, "consolidate.settle, notes.review.next, notes.review.record, dispatch.spawn; a thread's audience; a kind for the about lines"),
+        (WEAVE, "the writer of a finding (CORE-WRITES-PACK-ROWS)"),
+        (CURATE, "consolidate.revert; the writer of a finding (CORE-WRITES-PACK-ROWS)"),
+        (PARKED, "consolidate.conflict.page, consolidate.conflict.settle"),
+        (ARCHIVE, "consolidate.strength.page, consolidate.archive"),
+        (CLEANUP, "a read of a person's minting evidence, of an attempt's pending tries and of the owner's kept mark"),
+        (STEWARDSHIP, "a read of a person's routes; the writer of a finding (CORE-WRITES-PACK-ROWS); dispatch.wake"),
+        (RESIDENT, "notes.create; the reads of a resident's receipts and health cards under its own Grant"),
+    ];
     /// The verb every job calls when due: `agent-dispatch`'s wake (`WakeArgs` in, `Woken` out).
     // NAMES[agent-dispatch]: `dispatch.wake`, as its published names give it.
     // NEED[G22]: used by the jobs' declaration the day a job can name the verb it calls.
@@ -289,6 +304,10 @@ pub mod agent {
     /// Every verb a file of the pack tells the Dreamer to call, with the power it is called under and where its owner
     /// publishes it. A power of a pack's verb is the verb's own name; the core's verbs sit under the core's powers.
     /// The Dreamer's Grant is the powers of this list and no other: it holds no power to delete, to erase or to send.
+    // NEED[CORE-WRITES-PACK-ROWS]: the core's power `memory.write` opens eighteen core verbs today at every place a
+    // Grant reaches (Memory's six writes of a row of any kind, nine moves of a place's people, three of a project),
+    // not the three writes of this list alone. The declaration claims no narrowing the core does not give: the
+    // Dreamer's definition holds it to its own kinds in words, until a kind can say who writes it.
     pub const CALLS: [(&str, &str, &str); 31] = [
         ("setting.read", "memory.read", "the core's Setting verbs"),
         ("memory.search", "memory.read", "the core's Memory verbs"),

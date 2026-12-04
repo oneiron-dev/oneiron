@@ -27,5 +27,9 @@ pack's own settings: the page answers with them applied.
    with a receipt that says why; nothing of it lands, and the program goes on.
 6. A repeat archives nothing twice: an archived claim no longer reads live, so no later page offers it.
 
+## Waits
+The page and the archive (`consolidate.strength.page`, `consolidate.archive`) are verbs of the consolidation pack,
+which has not landed: until they stand, this job ships switched off.
+
 ## Verbs
 `setting.read`, `consolidate.strength.page`, `consolidate.archive`, `memory.put_entity`, `memory.edit_document`.
