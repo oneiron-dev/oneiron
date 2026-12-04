@@ -71,7 +71,7 @@ fn every_power_the_packs_texts_name_is_a_published_verbs_own_name() {
     let pack_md = include_str!("../PACK.md");
     let agent_md = include_str!("../agents/market-watcher/AGENT.md");
     let needed = ["web.search", "web.fetch", "web.keep", "notes.create"];
-    assert_eq!(named_powers(pack_md).iter().filter(|name| needed.contains(*name)).count(), needed.len(), "PACK.md gives the agent's four powers");
+    assert!(needed.iter().all(|power| named_powers(pack_md).contains(power)), "PACK.md gives the agent's four powers");
     assert_eq!(named_powers(agent_md), needed, "the agent's definition names the powers PACK.md gives it");
     let texts = files::ALL.iter().map(|(path, bytes)| (*path, std::str::from_utf8(bytes).expect("UTF-8")));
     for (path, text) in texts.chain([("PACK.md", pack_md), ("NOTES.md", include_str!("../NOTES.md"))]) {
