@@ -68,7 +68,7 @@ pub struct CharId {
 /// where it stood among the characters that remain. A cursor names a character, never its word: it tells nothing
 /// a read of the document at a version that holds the character does not tell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct Cursor {
+pub struct TextCursor {
     pub after: Option<CharId>,
 }
 
@@ -110,8 +110,8 @@ pub struct DocumentOp {
 /// `insert` (an insert alone: `from == to`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextChange {
-    pub from: Cursor,
-    pub to: Cursor,
+    pub from: TextCursor,
+    pub to: TextCursor,
     pub insert: String,
 }
 
@@ -123,16 +123,20 @@ pub struct DocumentRead {
     pub version: Version,
     /// The place of each character of `text`, in order.
     pub places: Vec<CharId>,
+    /// The operations of the version the read could not place (an anchor that is no character, or more characters
+    /// than one operation holds): each is left out whole and named here, so a reader can say that a change could not
+    /// be placed. Empty for a read whose every operation stands. They are still named by `version`.
+    pub skipped: Vec<OpId>,
 }
 
 impl DocumentRead {
     /// The cursor just before the character at `offset` (in characters); past the end: the end.
-    pub fn cursor(&self, offset: usize) -> Cursor {
-        Cursor { after: offset.min(self.places.len()).checked_sub(1).map(|i| self.places[i]) }
+    pub fn cursor(&self, offset: usize) -> TextCursor {
+        TextCursor { after: offset.min(self.places.len()).checked_sub(1).map(|i| self.places[i]) }
     }
     /// The offset of `cursor` in this read; `None` when its character is not one of this read's (deleted at
     /// this version, or of a version this read does not hold).
-    pub fn offset(&self, cursor: &Cursor) -> Option<usize> {
+    pub fn offset(&self, cursor: &TextCursor) -> Option<usize> {
         match cursor.after {
             None => Some(0),
             Some(at) => self.places.iter().position(|p| *p == at).map(|i| i + 1),

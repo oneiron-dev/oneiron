@@ -71,6 +71,7 @@ fn an_unplaceable_operation_is_skipped_and_named_and_the_head_still_reads() {
     let head = read(&v, doc, None);
     assert_eq!(head.text, "the plan holds", "the head reads without the operation that cannot be placed");
     assert_eq!(head.version, Version::of([bad]), "the version names it: a pin is a pin");
+    assert_eq!(head.skipped, vec![bad], "the read names the operation it could not place");
     let ops = op_rows(&v.view(), doc.entity).into_iter().map(|(id, (_, _, row))| (id, row.op)).collect();
     let set = core_memory::text_ops::closure(&ops, &head.version).expect("closed");
     let folded = core_memory::text_ops::fold(&core_memory::text_ops::legacy_base(&v.view(), doc.entity), &ops, &set).expect("the set folds");

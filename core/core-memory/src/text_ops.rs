@@ -16,7 +16,7 @@ use crate::{EntityBody, EntityId};
 use crate::keys::ID_LEN;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_rows::document::{CharId, CharSpan, Cursor, DocumentId, DocumentOp, DocumentRead, OpId, TextChange, Version};
+use core_rows::document::{CharId, CharSpan, DocumentId, DocumentOp, DocumentRead, OpId, TextChange, TextCursor, Version};
 use core_rows::scope::Moment;
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -322,7 +322,7 @@ pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> O
     };
     let set = closure(&ops, &version)?;
     let folded = fold(&legacy_base(view, document.entity), &ops, &set)?;
-    Some(DocumentRead { text: folded.text, version, places: folded.places })
+    Some(DocumentRead { text: folded.text, version, places: folded.places, skipped: folded.skipped })
 }
 
 /// The text of an entity's document at its head: the one text every read of it gives.
@@ -414,7 +414,7 @@ impl Loaded {
         let head = DocumentId::head(edit.entity);
         let at = self.line_now(view, head).ok_or_else(no_such_row)?;
         let folded = self.folded_at(view, head, &at)?;
-        let read = DocumentRead { text: folded.text.clone(), version: at.clone(), places: folded.places.clone() };
+        let read = DocumentRead { text: folded.text.clone(), version: at.clone(), places: folded.places.clone(), skipped: folded.skipped.clone() };
         let change = TextChange { from: read.cursor(edit.offset), to: read.cursor(edit.offset.saturating_add(edit.remove)), insert: edit.insert.clone() };
         ops_for(head, &at, &folded, &[change], cx, edit.source)
     }
@@ -422,7 +422,7 @@ impl Loaded {
 
 /// The position of a cursor among every character of a fold, deleted ones included: the index just after its
 /// character (`None`: the start). `None` when its character is not one of the fold's.
-fn position(folded: &Folded, cursor: &Cursor) -> Option<usize> {
+fn position(folded: &Folded, cursor: &TextCursor) -> Option<usize> {
     match cursor.after {
         None => Some(0),
         Some(at) => folded.order.iter().position(|(p, _)| *p == at).map(|i| i + 1),

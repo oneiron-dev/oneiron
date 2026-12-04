@@ -27,7 +27,7 @@ pub mod setting_read;
 pub use core_base as base;
 pub use core_decls as decls;
 pub use core_rows as rows;
-/// Need G37: the handles of a text document (`document::{DocumentId, Version, OpId, Cursor, DocumentOp}`); the calls
+/// Need G37: the handles of a text document (`document::{DocumentId, Version, OpId, TextCursor, DocumentOp}`); the calls
 /// are `rows::memory::MemoryCalls::{read_at, read_many_at, edit, fork_at, import}`.
 pub use core_rows::document;
 
