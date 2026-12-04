@@ -70,7 +70,7 @@ fn g38_a_tree_is_not_removed_before_its_end_is_durable() {
 
 /// The wait of a holder the Store cannot name: a live manifest that cannot be read at the open
 /// leaves its tree on disk (its holder may run) and the proof of every erase refused, until the
-/// host says that lease's holder is stopped.
+/// host says, by the place it mounted, that the tree's holder is stopped.
 #[test]
 fn g38_a_tree_whose_live_manifest_cannot_be_read_waits_for_the_host() {
     let dir = tempfile::tempdir().unwrap();
@@ -90,7 +90,10 @@ fn g38_a_tree_whose_live_manifest_cannot_be_read_waits_for_the_host() {
     assert_eq!(w.finish_owed_folders().unwrap_err().word, folder_words::ERASE_OWED);
     assert_eq!(w.folder_copies_of(&key("src-a")).unwrap_err().word, folder_words::ERASE_OWED);
     assert!(tree.exists());
-    w.suspend_folder(&l).unwrap();
+    assert_eq!(w.suspend_folder(&l).unwrap_err().word, folder_words::NO_FOLDER, "no lease is served from an unread manifest");
+    assert_eq!(w.unread_folder_places(), vec![tree.clone()]);
+    assert_eq!(w.unread_folder_stopped(&tree.join("a.txt")).unwrap_err().word, folder_words::NO_FOLDER);
+    w.unread_folder_stopped(&tree).unwrap();
     w.finish_owed_folders().unwrap();
     assert!(!tree.exists());
     assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);

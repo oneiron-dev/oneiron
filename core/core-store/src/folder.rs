@@ -148,7 +148,7 @@ pub(crate) struct FolderBytes {
     /// their live manifest back, so the tree is not removed until a flush of the folder succeeds.
     pub(crate) unflushed: BTreeSet<String>,
     /// Trees whose live manifest could not be read at the open: their holder may run, so the
-    /// tree is not removed until the host says it is stopped ([`WriteHandle::suspend_folder`]).
+    /// tree is not removed until the host says it is stopped ([`WriteHandle::unread_folder_stopped`]).
     pub(crate) unread_live: BTreeSet<String>,
 }
 
@@ -433,12 +433,7 @@ impl WriteHandle {
     /// is stopped (killed or frozen by the host's supervisor) and stays so until
     /// [`Self::resume_folder`]. The Store cannot check it and never assumes it: it is kept in the
     /// handle only, so after an open every folder waits for it again. It can NOT stop a process.
-    /// For a lease whose live manifest could not be read at the open, it is the word that lets
-    /// the Store remove that tree.
     pub fn suspend_folder(&mut self, lease: &FolderLease) -> Result<(), Refusal> {
-        if self.folder_bytes.unread_live.remove(&lease.id().to_hex()) {
-            return Ok(());
-        }
         let (_, id, _) = self.live_folder(lease)?;
         self.folder_bytes.stopped.insert(id);
         Ok(())
@@ -752,6 +747,25 @@ impl WriteHandle {
         self.not_revoked(&id, &laid)?;
         let root = files.folder().ok_or_else(|| Refusal::new(folder_words::NO_DISK, "this store keeps no files on a disk"))?;
         Ok(root.join(dir_of(&id.to_hex())))
+    }
+
+    /// The places of the trees whose live manifest could not be read at the open, in name order:
+    /// the Store knows no lease for them, so the host names each by the place it mounted
+    /// ([`Self::unread_folder_stopped`]). Until then each stays on disk and every proof of an
+    /// erase is refused. Empty after an open that read every manifest.
+    pub fn unread_folder_places(&self) -> Vec<PathBuf> {
+        let Some(root) = self.files().and_then(|files| files.folder().map(Path::to_path_buf)) else { return Vec::new() };
+        self.folder_bytes.unread_live.iter().map(|hex| root.join(dir_of(hex))).collect()
+    }
+
+    /// The host's fact for a tree of [`Self::unread_folder_places`]: every process that held it is
+    /// stopped. A tick then removes it. Refused with [`folder_words::NO_FOLDER`] for any other
+    /// place. It can NOT reach a tree whose manifest was read, nor stop a process.
+    pub fn unread_folder_stopped(&mut self, place: &Path) -> Result<(), Refusal> {
+        let found = self.unread_folder_places().iter().zip(self.folder_bytes.unread_live.iter()).find(|(at, _)| at.as_path() == place).map(|(_, hex)| hex.clone());
+        let hex = found.ok_or_else(|| Refusal::new(folder_words::NO_FOLDER, "no tree with an unread manifest is at this place"))?;
+        self.folder_bytes.unread_live.remove(&hex);
+        Ok(())
     }
 
     /// Every live lease with its manifest, in id order: what a salvage job looks through.
