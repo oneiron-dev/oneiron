@@ -501,14 +501,34 @@ mod continuity {
             let stored = case::text(&args, &at);
             prop_assert_eq!(stored.lines().next().map(str::to_owned), Some(format!("SITUATION: {}", args.situation.trim())));
             prop_assert_eq!(stored.lines().last().map(str::to_owned), Some(format!("RULE: {}", args.rule)));
-            prop_assert_eq!(case::quotes(&stored), at.clone());
-            let (read, gone) = case::rendered(&stored, &mut |quote| Some(format!("words of {}", quote.start)));
+            let mut marks = Vec::new();
+            let (read, gone) = case::rendered(&stored, &mut |quote| {
+                marks.push(quote.clone());
+                Some(format!("words of {}", quote.start))
+            });
+            prop_assert_eq!(&marks, &at);
             prop_assert_eq!(gone, 0);
             let all_read = at.iter().all(|quote| read.contains(&format!("THE OWNER'S WORDS: [{}] \"words of {}\"", quote.said_at.0, quote.start)));
             prop_assert!(all_read);
             let (unread, gone) = case::rendered(&stored, &mut |_| None);
             prop_assert_eq!((gone, unread.matches(case::NOT_SHOWN).count()), (u32::from(quotes), usize::from(quotes)));
         }
+    }
+
+    /// THE STORED MARKS ARE FROZEN. A quote's mark inside a case's text and a turn's reference inside a record's
+    /// field are stored as postcard, which names no field: a field added to `QuoteAt` or `TurnRef`, even with a
+    /// default, would make every stored mark unreadable (its quote would read as not shown). This test holds the bytes
+    /// of one mark: a change of either form fails here by name, and must come with a new mark beside the old one.
+    #[test]
+    fn the_bytes_of_a_stored_quote_mark_and_turn_reference_do_not_change() {
+        let mark = quote_at(3);
+        let bytes = postcard::to_allocvec(&mark).expect("plain data encodes");
+        let turn = postcard::to_allocvec(&mark.said_in).expect("plain data encodes");
+        let id = postcard::to_allocvec(&Id::of(TEST, &[&[3]])).expect("plain data encodes");
+        let key = postcard::to_allocvec(&mark.said_in.document).expect("plain data encodes");
+        assert_eq!(turn, [key.as_slice(), &id, &id].concat(), "a turn's reference is its document's key, the version and the segment, in that order and no more");
+        assert_eq!(bytes, [turn.as_slice(), &[3, 3, 3]].concat(), "a mark is the turn, the start, the length and the moment, in that order and no more");
+        assert_eq!(postcard::from_bytes::<QuoteAt>(&bytes), Ok(mark));
     }
 
     /// A case's own text that would read as a quote, a case with no situation, and a rule of two lines are refused.

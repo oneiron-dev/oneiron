@@ -45,16 +45,6 @@ pub fn text(args: &CaseArgs, quotes: &[QuoteAt]) -> String {
     lines.join("\n")
 }
 
-/// The quotes a stored text names, in its order.
-pub fn quotes(stored: &str) -> Vec<QuoteAt> {
-    let mut found = Vec::new();
-    rendered(stored, &mut |quote| {
-        found.push(quote.clone());
-        None
-    });
-    found
-}
-
 /// A stored text as a reader gets it: each mark replaced by the moment and the words `words_of` reads for it, or by
 /// [`NOT_SHOWN`]; and how many quotes were not shown.
 pub fn rendered(stored: &str, words_of: &mut dyn FnMut(&QuoteAt) -> Option<String>) -> (String, u32) {
