@@ -129,6 +129,10 @@ pub mod relations {
     pub const MENTIONS: Name = Name::new("code.mentions");
     /// Two definitions stand next to each other in one file.
     pub const ADJACENT: Name = Name::new("code.adjacent");
+    /// The three lexical relations of a CommonJS file: a call, a reference, and a `require` of another file.
+    pub const CALLS: Name = Name::new("code.calls");
+    pub const REFS: Name = Name::new("code.refs");
+    pub const IMPORTS: Name = Name::new("code.imports");
 }
 
 /// The purpose of a symbol's id: the repository, the path, the kind, the name and which of its namesakes it is.

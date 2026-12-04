@@ -11,20 +11,22 @@ use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, RowKey};
 use core_pack_api::{Answer, HeardChanges};
 
 use super::{Act, CHAIN_CEILING, Commit, done, invalid, not_there};
-use crate::code_locator::decoded_text;
 use crate::commit_chain::{CommitKind, commit_fold};
 use crate::conflict_claim::{ConflictResolution, OpenConflict, check_branch_label};
 use crate::file_mode::validate_code_file_mode;
 use crate::forms::*;
 use crate::repository_path::{check_repository_path, check_text_field};
 use crate::rows::{CommitStored, check_tree, hex, id_text, manifest, tree_hash, unhex};
-use crate::rust_symbols::{ADJACENT_EDGE_WEIGHT, DefinitionsByName, MENTIONS_EDGE_WEIGHT, RustDefinition, adjacent_definition_pairs, is_rust_source_path, parse_rust_definitions};
+use crate::cjs_symbols::{CjsRelationKind, import_pairs, is_cjs_source_path, parse_cjs_file};
+use crate::rust_symbols::{ADJACENT_EDGE_WEIGHT, DefinitionsByName, MENTIONS_EDGE_WEIGHT, adjacent_definition_pairs, is_rust_source_path, parse_rust_definitions};
 use crate::{SYMBOL_ID, keys, kinds, relations, words};
 
 /// The longest name of a repository and the longest text that says where it is or came from (old
 /// `MAX_REPO_REF_BYTES` and the path bound): bounds of the forms' decoders.
 const NAME_MAX_BYTES: usize = 1_024;
 const PLACE_TEXT_MAX_BYTES: usize = 4_096;
+/// The weight of a lexical relation of a CommonJS file (a call, a reference, an import): a fact of the source.
+const LEXICAL_EDGE_WEIGHT: f32 = 1.0;
 /// A ceiling in code on the bytes of one file the ingest parses (the old `MAX_FILE_BYTES`).
 pub(super) const PARSED_FILE_CEILING: u64 = 64 << 20;
 
@@ -260,7 +262,7 @@ impl Act<'_> {
             let changed: Vec<&String> = tree.iter().filter(|(path, entry)| older.get(*path) != Some(entry)).map(|(path, _)| path).chain(older.keys().filter(|path| !tree.contains_key(*path))).collect();
             // The symbols are made again only when a file the grammar reads changed, came or went.
             let symbols = match before {
-                Some(before) if !changed.iter().any(|path| is_rust_source_path(path)) => before.symbols,
+                Some(before) if !changed.iter().any(|path| is_rust_source_path(path) || is_cjs_source_path(path)) => before.symbols,
                 _ => {
                     let (symbols, with) = at.symbols(repository, &tree, batch)?;
                     batch = with;
@@ -276,45 +278,57 @@ impl Act<'_> {
         Ok(Answer { output: postcard::to_allocvec(&ran).expect("plain data"), batch, ..Answer::default() })
     }
 
-    /// The symbols of a tree and their edges, made again in ONE batch: an Entity for each Rust definition of the
-    /// files the vault holds, an edge of Memory's graph for each mention and each pair of neighbours, and the
-    /// delete of every symbol and edge of the repository that the tree no longer gives.
+    /// The symbols of a tree and their edges, made again in ONE batch: an Entity for each Rust definition and each
+    /// CommonJS declaration of the files the vault holds, an edge of Memory's graph for each relation between
+    /// two of them, and the delete of every symbol and edge of the repository that the tree no longer gives.
     fn symbols(&self, repository: Id, tree: &TreeMap, mut batch: Batch) -> Result<(u64, Batch), Refusal> {
         let (memory, writer, source) = (self.core.memory(), self.writer(), Self::repository_key(repository));
-        // Every definition in the global order: files by path, each in the order of the walk.
-        let mut files = Vec::new();
-        for (path, TreePath::Bytes { hash, bytes, .. }) in tree.iter().filter(|(path, entry)| is_rust_source_path(path) && matches!(entry, TreePath::Bytes { bytes, .. } if *bytes <= PARSED_FILE_CEILING)) {
-            let held = self.file_bytes(repository, hash, 0, *bytes).ok();
-            if let Some(found) = held.as_deref().and_then(decoded_text).and_then(|text| parse_rust_definitions(path, text).ok()) {
-                files.push((path, found));
+        // Every unit in the global order (files by path, each in the order of its walk): where it stands, its
+        // kind, its name, which of its namesakes it is, and its lines. An edge names two of them by their index.
+        let mut units: Vec<(&String, &'static str, String, u32, (u32, u32))> = Vec::new();
+        let mut related: Vec<(usize, usize, Name, f32)> = Vec::new();
+        let (mut rust, mut cjs, mut cjs_first) = (Vec::new(), Vec::new(), Vec::new());
+        for (path, entry) in tree {
+            let first = units.len();
+            if is_rust_source_path(path) {
+                let Some(found) = self.text(repository, Some(entry)).and_then(|text| parse_rust_definitions(path, &text).ok()) else { continue };
+                related.extend(adjacent_definition_pairs(&found).into_iter().map(|(from, to)| (first + from, first + to, relations::ADJACENT, ADJACENT_EDGE_WEIGHT)));
+                units.extend(found.iter().map(|definition| (path, definition.kind, definition.name.clone(), definition.ordinal, (definition.start_line, definition.end_line))));
+                rust.extend(found.into_iter().enumerate().map(|(index, definition)| (first + index, definition)));
+            } else if is_cjs_source_path(path) {
+                let Some(file) = self.text(repository, Some(entry)).and_then(|text| parse_cjs_file(path, &text).ok().flatten()) else { continue };
+                let relation = |kind| match kind {
+                    CjsRelationKind::Calls => relations::CALLS,
+                    CjsRelationKind::Refs => relations::REFS,
+                    CjsRelationKind::Imports => relations::IMPORTS,
+                };
+                related.extend(file.relations.iter().map(|(owner, kind, target)| (first + owner, first + target, relation(*kind), LEXICAL_EDGE_WEIGHT)));
+                units.extend(file.symbols.iter().map(|symbol| (path, symbol.kind, symbol.name.clone(), symbol.ordinal, (symbol.start_line, symbol.end_line))));
+                cjs_first.push(first);
+                cjs.push(file);
             }
         }
+        // A Rust definition mentions the definitions of the names in its body, in whatever file they stand.
+        let by_name = DefinitionsByName::new(rust.iter().map(|(_, definition)| definition.name.as_str()));
+        for (index, (from, definition)) in rust.iter().enumerate() {
+            related.extend(by_name.mention_targets(index, &definition.mentions).map(|to| (*from, rust[to].0, relations::MENTIONS, MENTIONS_EDGE_WEIGHT)));
+        }
+        // A CommonJS file that requires another captured file imports that file's module (its symbol 0).
+        related.extend(import_pairs(&cjs).into_iter().map(|((file, owner), required)| (cjs_first[file] + owner, cjs_first[required], relations::IMPORTS, LEXICAL_EDGE_WEIGHT)));
+
         let mut ids = Vec::new();
-        for (path, definition) in files.iter().flat_map(|(path, found)| found.iter().map(move |definition| (*path, definition))) {
+        for (path, kind, name, ordinal, (start, end)) in &units {
             // The id is made under the repository's identity, from where the unit stands and not from its text:
             // an edit above a symbol does not move its id.
-            let origin = Id::of(SYMBOL_ID, &[&repository.to_stored(), path.as_bytes(), definition.kind.as_bytes(), definition.name.as_bytes(), &definition.ordinal.to_le_bytes()]);
-            let fields = BTreeMap::from([("repository".to_owned(), id_text(repository)), ("path".to_owned(), path.clone()), ("kind".to_owned(), definition.kind.to_owned()), ("lines".to_owned(), format!("{}-{}", definition.start_line, definition.end_line))]);
-            let new = NewEntity { origin: origin.to_stored().to_vec(), place: self.place, label: definition.name.clone(), fields, level: level::PRIVATE, document: None, source: Source::Inferred, written_from: vec![source.clone()] };
+            let origin = Id::of(SYMBOL_ID, &[&repository.to_stored(), path.as_bytes(), kind.as_bytes(), name.as_bytes(), &ordinal.to_le_bytes()]);
+            let fields = BTreeMap::from([("repository".to_owned(), id_text(repository)), ("path".to_owned(), (*path).clone()), ("kind".to_owned(), (*kind).to_owned()), ("lines".to_owned(), format!("{start}-{end}"))]);
+            let new = NewEntity { origin: origin.to_stored().to_vec(), place: self.place, label: name.clone(), fields, level: level::PRIVATE, document: None, source: Source::Inferred, written_from: vec![source.clone()] };
             let (id, with) = memory.put_entity(self.view, self.kind(&kinds::SYMBOL), &writer, new)?;
             ids.push(id);
             batch = batch.and(with);
         }
-        let definitions: Vec<&RustDefinition> = files.iter().flat_map(|(_, found)| found).collect();
-        let by_name = DefinitionsByName::new(definitions.iter().map(|definition| definition.name.as_str()));
-        let mut edges = BTreeMap::new();
-        let mut first = 0;
-        for (_, found) in &files {
-            for (from, to) in adjacent_definition_pairs(found) {
-                edges.insert(edge_key(ids[first + from], ids[first + to], &relations::ADJACENT), (first + from, first + to, relations::ADJACENT, ADJACENT_EDGE_WEIGHT));
-            }
-            first += found.len();
-        }
-        for (from, definition) in definitions.iter().enumerate() {
-            for to in by_name.mention_targets(from, &definition.mentions) {
-                edges.insert(edge_key(ids[from], ids[to], &relations::MENTIONS), (from, to, relations::MENTIONS, MENTIONS_EDGE_WEIGHT));
-            }
-        }
+        // Each edge once, by its key; a unit is not related to itself.
+        let edges: BTreeMap<RowKey, (usize, usize, Name, f32)> = related.into_iter().filter(|(from, to, ..)| ids[*from] != ids[*to]).map(|edge| (edge_key(ids[edge.0], ids[edge.1], &edge.2), edge)).collect();
         for (from, to, relation, weight) in edges.values().cloned() {
             let new = NewEdge { from: ids[from], to: ids[to], relation, weight, place: self.place, level: level::PRIVATE, written_from: Vec::new() };
             let with = memory.put_edge_in_batch(self.view, self.kind(&kinds::EDGE), &writer, new, &batch)?;

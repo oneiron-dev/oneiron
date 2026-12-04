@@ -78,7 +78,7 @@ impl Act<'_> {
     }
 
     /// The text of one file content, where the vault holds it, it is not past the ceiling and it decodes.
-    fn text(&self, repository: Id, entry: Option<&TreePath>) -> Option<String> {
+    pub(super) fn text(&self, repository: Id, entry: Option<&TreePath>) -> Option<String> {
         let TreePath::Bytes { hash, bytes, .. } = entry?;
         let held = self.file_bytes(repository, hash, 0, *bytes).ok().filter(|_| *bytes <= PARSED_FILE_CEILING)?;
         decoded_text(&held).map(str::to_owned)

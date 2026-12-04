@@ -296,3 +296,21 @@ fn the_ingest_writes_the_symbols_of_the_green_tree_and_the_edges_between_them_in
     assert_eq!(symbols_and_edges(&mut vault), (vec!["one".to_owned(), "three".into()], Vec::new()));
     assert_eq!(ingested(&mut vault).map(|kept| (kept.commit, kept.files, kept.symbols)), Some((second, 1, 2)));
 }
+
+/// The second grammar the old code read: a CommonJS file's declarations are symbols, and a file that requires
+/// another captured file imports that file's module.
+#[test]
+fn the_ingest_reads_commonjs_files_too_and_relates_a_file_to_the_file_it_requires() {
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let of = [("web/a.cjs", "const b = require('./b.cjs');\nfunction run() { return help(); }\nfunction help() { return b; }\nmodule.exports = { run };\n"), ("web/b.cjs", "function assist() { return 1; }\nmodule.exports = { assist };\n")];
+    let first = commit(&mut vault, repository, None, "first", &of);
+    advance(&mut vault, repository, POINTER_GREEN, None, first);
+    assert_eq!(ingests(&vault.ticks(3)), 1);
+    let (symbols, edges) = symbols_and_edges(&mut vault);
+    for name in ["run", "help", "assist"] {
+        assert!(symbols.iter().any(|symbol| symbol == name), "{name} is a symbol: {symbols:?}");
+    }
+    assert!(edges.iter().any(|(from, relation, to)| from == "run" && relation == "code.calls" && to == "help"), "run calls help: {edges:?}");
+    assert!(edges.iter().any(|(_, relation, _)| relation == "code.imports"), "a.cjs imports the module of b.cjs: {edges:?}");
+}
