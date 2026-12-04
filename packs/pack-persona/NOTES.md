@@ -26,7 +26,7 @@ text beside the standing block, and the door that makes "verbatim" a fact of the
 | 4 | only the core's erase removes a ruling | PASSED | `the_owners_erase_of_a_ruling_with_the_pack_switched_off_leaves_no_row_holding_its_words`; no verb of the pack edits or retracts one |
 | 5 | who accepts a case is ONE Setting, `persona.case.accept_by` (`person` by default, `owner`) | PART | `who_makes_a_case_live_is_the_setting_accept_by`: under `person` the person's own case is live at once; under `owner` it waits, an admin's accept is refused with the Setting's name, the Owner's accept makes it live. NOT PASSED: under `person`, the person's accept of a case ANOTHER proposed: CASE-ACCEPT-AGENT (`an_agents_accept_of_anothers_case_reaches_memorys_door_which_refuses_it_today`) |
 | 6 | an erased turn takes its exchanges and the quotes of its cases | PASSED | `an_erased_turn_takes_its_exchanges_and_the_quotes_of_its_cases` |
-| 6 | a case is not served before its accept | PART | `a_case_is_not_served_before_its_accept`: Memory holds it as proposed and the pack lists it as waiting; the Owner's accept makes it live; a strike takes it out. Not proved through `recall.ask`: that is the test of the run that builds `persona.kit.compile` |
+| 6 | a case is not served before its accept | PART | `a_case_is_not_served_before_its_accept`: Memory holds it as proposed and the pack lists it as waiting; the Owner's accept makes it live; a strike takes it out. Through `recall.ask`: NOT PASSED, CASE-INDEX-STRIKE (seen to hold with the kind indexed, which the strike does not survive today) |
 | 6 | a second reader who must not see does not | PASSED | `a_member_of_another_world_is_shown_no_turn_no_exchange_no_case_and_no_ruling` |
 
 The history of every vault test is landed by the import pack's own run (a session log of three turns, the pack a
@@ -126,6 +126,11 @@ run. An agent's write is held for a person's confirm; the tests drive it to its 
   cannot read an archived document of another pack's kind. Every reference into the old document then reads nothing,
   though its turns stand byte for byte in the new document under the same segment ids. Either the import keeps one
   entity for an item whose text only grew, or the core lets a row read a document it names as a source.
+- CASE-INDEX-STRIKE: the kind `persona.case` is NOT indexed, so recall finds no case by its words yet. Tried in this
+  run with `indexed.words` declared: `recall.ask` with `kinds: [persona.case]` served no case that waited and served
+  the accepted one, and then the strike of that live case was refused `gate.not_memorys_move` at a key of
+  `memory.index.words.posting`, though the body answers with Memory's withdraw batch alone. Why the Gate reads a step
+  of that batch as one beside the move was not found in this run. When it is mended: one field of the kind.
 - C1, A1, R1, W1 are answered and built on; P1 is answered for a row a pack keys itself.
 
 ## The rules a reader should know
@@ -226,7 +231,9 @@ person accepts it (the brief's sentences 1 and 3 ask for the proposal).
    higher band.
 7. Of the continuity plan, LATER runs: `persona.kit.compile` (N3), `persona.seat` (N5), `may_leave` (N7). Of this run:
    the person's accept of another's case (CASE-ACCEPT-AGENT); an exchange across a log that grew
-   (TURN-AFTER-SUPERSEDE); "not recalled" through `recall.ask`; a turn that holds a blank line as ONE reference.
+   (TURN-AFTER-SUPERSEDE); the case's word index and "not recalled" through `recall.ask` (CASE-INDEX-STRIKE); a
+   vector for a case (one more field of the kind, for the run that brings an embedder); a turn that holds a blank
+   line as ONE reference.
 
 ## The names other packs lean on
 
