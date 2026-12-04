@@ -9,9 +9,11 @@
 //!
 //! The pure rules (ported; `PORTED.md` says from where) take plain values and give plain values:
 //! [`wake_rule`], [`host_walk`], [`speech_grounds`], [`posture`], [`claim_settle`], [`turns_awaiting_answer`],
-//! [`thread_liveness`]. The body reads rows and hands them the values.
+//! [`thread_liveness`], [`claim_line`], [`card`], [`wake_plan`]. The body reads rows and hands them the values.
 
 mod body;
+pub mod card;
+pub mod claim_line;
 pub mod claim_settle;
 mod declaration;
 pub mod forms;
@@ -20,9 +22,10 @@ pub mod posture;
 pub mod speech_grounds;
 pub mod thread_liveness;
 pub mod turns_awaiting_answer;
+pub mod wake_plan;
 pub mod wake_rule;
 
-pub use body::RoomBody;
+pub use body::{RoomBody, card_id};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
@@ -94,13 +97,12 @@ pub mod receipts {
     use core_pack_api::base::register::Name;
     pub const WOKEN: Name = Name::new("room.woken");
     pub const OPEN_GROUND: Name = Name::new("room.open_ground");
-    pub const HELD: Name = Name::new("room.held");
     pub const CLAIMED: Name = Name::new("room.claimed");
     pub const RELEASED: Name = Name::new("room.released");
     pub const JOINED: Name = Name::new("room.joined");
     pub const NOT_NOW: Name = Name::new("room.not_now");
     pub const AGED_OUT: Name = Name::new("room.aged_out");
-    pub const ALL: &[Name] = &[WOKEN, OPEN_GROUND, HELD, CLAIMED, RELEASED, JOINED, NOT_NOW, AGED_OUT];
+    pub const ALL: &[Name] = &[WOKEN, OPEN_GROUND, CLAIMED, RELEASED, JOINED, NOT_NOW, AGED_OUT];
 }
 
 /// The words a refusal of this pack, or a skip of its hook, can end in.

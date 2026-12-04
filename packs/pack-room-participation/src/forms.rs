@@ -90,8 +90,8 @@ pub struct Released {
     pub generation: u64,
 }
 
-/// The stored form of one row of the claim line: who took (or freed) the line of which turn, at which generation,
-/// and the run and try the row belongs to, where the Gate proved one. Ids and numbers: no word.
+/// The stored form of one row of the claim line: who took (or freed) the line of which turn, at which generation.
+/// Ids and numbers: no word. (The try a claim belongs to joins it with the core's close hook of a try, need G89.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimStored {
     pub turn: Id,
@@ -102,9 +102,6 @@ pub struct ClaimStored {
     pub at: Moment,
     /// The scope of the slot the claim answered with.
     pub scope: OnceScope,
-    /// The run and the try of the act that wrote the row, as the Gate proved them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<(Id, u32)>,
 }
 
 // ---- the offer card ----
@@ -137,7 +134,7 @@ pub struct Offered {
 /// the thread from its start and not from the add on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferAnswerArgs {
-    pub card: Id,
+    pub card: CardRef,
     pub epoch: u32,
     pub yes: bool,
     pub with_history: bool,
@@ -154,15 +151,18 @@ pub enum Ballot {
 /// `room.offer.vote`: a member's advisory vote on a room-wide card; a new vote of the same member replaces the old.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferVoteArgs {
-    pub card: Id,
+    pub card: CardRef,
     pub epoch: u32,
     pub ballot: Ballot,
 }
 
-/// `room.offer.reopen` and `room.offer.withdraw` name the card.
+/// A card, named by what makes its id: the room, the thread (`None`: a room-wide card) and the agent. It is the
+/// whole input of `room.offer.reopen` and `room.offer.withdraw`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardRef {
-    pub card: Id,
+    pub room: Id,
+    pub thread: Option<Id>,
+    pub agent: Id,
 }
 
 /// What a card reads as, from its rows (nothing of it is stored).
@@ -196,8 +196,9 @@ pub struct OfferStored {
     pub offers: String,
     pub artifact: Option<RowKey>,
     pub share: u32,
-    pub payer: Option<Id>,
     pub epoch: u32,
+    /// The row the card is written from: named again at every write of the card.
+    pub source: RowKey,
     pub posted_at: Moment,
     pub deadline: Option<Moment>,
     /// The end the pack wrote, where it wrote one: aged out (by the job) or withdrawn (by the poster).
@@ -233,22 +234,24 @@ pub struct VoteStored {
 
 // ---- `room.who` ----
 
-/// `room.who`: the room, and one thread of it (`None`: the trunk and every thread the reader is shown).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `room.who`: the room, one thread of it (`None`: every thread the reader is shown), and the turns the reader asks
+/// about, newest first (the rows of `talk.turn`; at most `room.who.turns_max` are read).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoArgs {
     pub room: Id,
     pub thread: Option<Id>,
+    pub turns: Vec<RowKey>,
 }
 
-/// Who holds the line of which turn.
+/// A turn that waits for its answer: with the holder of its line, or with none while it names the reader and
+/// nobody claimed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LineSeen {
+pub struct AwaitedSeen {
     pub turn: Id,
-    pub holder: Id,
-    pub generation: u64,
+    pub holder: Option<Id>,
 }
 
-/// One open or settled card, as the reader's own view gives it.
+/// One card, as the reader's own view gives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardSeen {
     pub card: Id,
@@ -264,22 +267,14 @@ pub struct CardSeen {
     pub votes_against: u32,
 }
 
-/// A recent human turn with no answer and no live claim.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AwaitedSeen {
-    pub turn: Id,
-    pub author: Id,
-}
-
 /// The answer of `room.who`, through the caller's own view: a row the caller is not shown is in none of the lists.
 /// `host` and `taking_part` are `None` until the core's scoped roster read is there (NEED[ROSTER]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Who {
     pub host: Option<Id>,
     pub taking_part: Option<Vec<Id>>,
-    pub lines: Vec<LineSeen>,
-    pub cards: Vec<CardSeen>,
     pub awaiting: Vec<AwaitedSeen>,
+    pub cards: Vec<CardSeen>,
 }
 
 /// The answer of the entry that hears: how many turns of the stretch it read and how many wakes it asked for.
@@ -287,4 +282,82 @@ pub struct Who {
 pub struct Wakes {
     pub turns: u32,
     pub wakes: u32,
+}
+
+// ---- the forms of other packs this pack reads or sends, spelt again ----
+
+/// `talk`'s `End`. NAMES[talk]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum End {
+    Complete,
+    Incomplete,
+}
+
+/// `talk`'s `AskHow` and `AskAgain`. NAMES[talk]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AskHow {
+    GoOn,
+    MakeAgain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskAgain {
+    pub turn: Id,
+    pub how: AskHow,
+}
+
+/// `talk`'s row of one turn, as a hearer reads it: the stamped fields, no word of the text. NAMES[talk]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    pub room: Id,
+    pub session: Id,
+    pub author: Id,
+    pub at: Moment,
+    pub follows: Option<Id>,
+    pub thread: Option<Id>,
+    pub answers: Option<Id>,
+    pub addressed_to: Vec<Id>,
+    pub once_for: Option<OnceFor>,
+    pub regenerates: Option<Id>,
+    pub asks_again: Option<AskAgain>,
+    pub started_session: Option<Id>,
+    pub end: End,
+}
+
+/// `talk`'s `Addressed`. NAMES[talk]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Addressed {
+    Person(Id),
+    Handle(String),
+}
+
+/// The first fields of `talk`'s `TurnPlacing`, which both `PostArgs` and `StreamBeginArgs` begin with: what the hook
+/// reads of a post, up to its `once_for`. NAMES[talk]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacingHead {
+    pub room: Id,
+    pub thread: Option<Id>,
+    pub head: Option<Id>,
+    pub answers: Option<Id>,
+    pub addressed: Vec<Addressed>,
+    pub once_for: Option<OnceFor>,
+}
+
+/// `agent-dispatch`'s `Cause` and `WakeArgs`. This pack names the agent and the cause; the line, the class, the
+/// job and `from` are left `None` (their forms are that pack's; `None` is one byte whatever the form).
+/// NAMES[agent-dispatch]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cause {
+    pub kind: core_pack_api::base::register::Name,
+    pub row: RowKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeArgs {
+    pub agent: Id,
+    pub cause: Cause,
+    pub line: Option<RowKey>,
+    pub class: Option<u8>,
+    pub job: Option<u8>,
+    pub from: Option<RowKey>,
 }
