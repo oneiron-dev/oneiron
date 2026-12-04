@@ -14,6 +14,7 @@ mod edit;
 mod forks;
 mod read;
 
+#[cfg(test)]
 pub(crate) use edit::smallest_change;
 
 use crate::declaration::declaration;
