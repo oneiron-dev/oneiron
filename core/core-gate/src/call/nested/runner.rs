@@ -4,37 +4,63 @@
 //!
 //! What the Gate holds on EVERY step, before the runner is handed anything: the act that calls is the act that
 //! started the guest (its caller, pack, pin, place, try and run, bound at START); the instance is the one the Gate
-//! made for that START's generation; a RESUME answers the step the guest waits on; the code is bytes this act staged;
-//! an import the runner hands back is one the START names, and, in a replay, the one first asked at its step. The
-//! first answer given at each step of a START is kept while the vault is open, and a replay's RESUME hands the guest
-//! that answer, whatever the re-run answers. No guest outlives the run of the body that started it, and the steps of
-//! an act that ended for good are forgotten. Memory of this open Gate only: a reopen ends every instance.
+//! made for that START's generation; a RESUME answers the step the guest waits on; the code is bytes this act staged
+//! and the Store still holds staged; an import the runner hands back is one the START names, and, in a replay, the
+//! one first asked at its step. The Gate keeps, per START slot, the digest of the import first asked at each step
+//! (32 bytes, never an answer) until the act's commit has landed; a replay's RESUME hands the guest the answer THIS
+//! run gives. No guest outlives the run of the body that started it. Memory of this open Gate only, within the bounds
+//! [`MAX_RUNNER_SLOTS`] and [`MAX_RUNNER_STEPS`]: a reopen ends every instance and forgets every step.
 //!
 //! What it can NOT do: hand an import to a runner or a pack (it goes back as the answer of the caller's own call),
-//! keep a guest past a reopen, or run code by a hash alone.
+//! hand a guest an answer of an earlier run (bytes the Gate withholds today), keep a guest past a reopen, or run code
+//! by a hash alone.
 
 use super::{CallId, GateCalls};
 use crate::Gate;
+use crate::types::{LocalRunner, ReceiptEnd};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_pack_api::runner::{self, ImportAnswer, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
+use core_pack_api::runner::{self, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
 use core_pack_api::{PortAnswer, PortCall};
-use core_rows::store::BlobHash;
-use std::collections::BTreeMap;
+use core_rows::store::{BlobHash, View};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// The purpose of a guest's handle (the act's seed and the START's slot) and of its instances (the handle, the open
-/// and the generation).
+/// The purpose of a guest's handle: the act's seed and the START's slot.
 pub(crate) const PURPOSE_RUNNER_HANDLE: Purpose = Purpose::new("gate.runner_handle");
+/// The purpose of the digest of a START's request.
+pub(crate) const PURPOSE_RUNNER_START: Purpose = Purpose::new("gate.runner_start");
+/// The purpose of an instance: the handle, the open's boot id and the generation of the slot.
+pub(crate) const PURPOSE_RUNNER_INSTANCE: Purpose = Purpose::new("gate.runner_instance");
+/// The purpose of the digest of an import a guest asked: its name and its arguments.
+pub(crate) const PURPOSE_RUNNER_ASKED: Purpose = Purpose::new("gate.runner_asked");
 /// The purpose of the binding of a guest to the act that started it.
 pub(crate) const PURPOSE_RUNNER_ACT: Purpose = Purpose::new("gate.runner_act");
 
-/// The guests of this open Gate, by the handle of their START's slot.
-#[derive(Default)]
-pub(crate) struct Bindings(BTreeMap<[u8; 32], Binding>);
+/// The most START slots whose steps the open Gate keeps at once. Past it the oldest slot is forgotten: its guest
+/// ends, and a START on it (its act's re-run) answers `RunnerStep::Trapped` with [`runner::REPLAY_DIVERGED`].
+pub const MAX_RUNNER_SLOTS: usize = 1_024;
+/// The most digests of imports asked the open Gate keeps in all its slots (32 bytes each), and the most handles of
+/// forgotten slots it keeps; past it the oldest slot is forgotten as past [`MAX_RUNNER_SLOTS`], and past it in
+/// forgotten handles the oldest goes, and a re-run of its act replays as after a reopen.
+pub const MAX_RUNNER_STEPS: usize = 65_536;
 
-/// One START's slot: the act bound to it, its live instance and what its steps asked and were answered first.
+/// The guests of this open Gate, by the handle of their START's slot, within [`MAX_RUNNER_SLOTS`] and [`MAX_RUNNER_STEPS`].
+#[derive(Default)]
+pub(crate) struct Bindings {
+    slots: BTreeMap<[u8; 32], Binding>,
+    /// The number the next slot is made with: the oldest slot holds the least.
+    made: u64,
+    /// The handles of slots forgotten for the bounds, the oldest first, and the same handles as a set.
+    forgotten: (VecDeque<[u8; 32]>, BTreeSet<[u8; 32]>),
+}
+
+/// One START's slot: the act bound to it, its live instance and the import its guest asked first at each step.
 struct Binding {
     act: [u8; 32],
+    /// The act's call: its commit having landed ends the slot.
+    call: CallId,
+    /// When the slot was made, among the slots of this open Gate.
+    made: u64,
     /// The START request the kept steps belong to (its digest).
     start: Id,
     imports: Vec<Name>,
@@ -43,20 +69,74 @@ struct Binding {
     instance: RunnerInstance,
     /// The step the live guest waits on; `None` when no guest of this slot waits.
     waits: Option<u32>,
-    /// The first import asked (its digest with its arguments) and the first answer given, at each step (a refusal
-    /// only until another answer is given there).
-    steps: BTreeMap<u32, (Id, Option<ImportAnswer>)>,
+    /// The act's body last returned an answer that waits on nothing: the slot goes once the act's commit is found landed.
+    answered: bool,
+    /// The digest of the import first asked (its name with its arguments) at each step.
+    steps: BTreeMap<u32, Id>,
 }
 
 impl Bindings {
     /// The handle and the binding whose live instance is `instance`, when `act` started it.
     fn of(&mut self, act: &[u8; 32], instance: &RunnerInstance) -> Option<([u8; 32], &mut Binding)> {
-        self.0.iter_mut().find(|(_, b)| b.instance == *instance && b.act == *act).map(|(handle, b)| (*handle, b))
+        self.slots.iter_mut().find(|(_, b)| b.instance == *instance && b.act == *act).map(|(handle, b)| (*handle, b))
+    }
+
+    /// Binds a START of `act` (its call `call`) to the slot `handle` and makes the slot's new instance, ending the guest
+    /// the slot left waiting. The step answered instead, and nothing started, when the START is no replay of what the slot
+    /// keeps: another act or another request on a slot with kept steps, or a slot forgotten for the bounds.
+    fn start(&mut self, handle: [u8; 32], (act, call): ([u8; 32], CallId), start: &RunnerStart, boot: &[u8; 32], local: &mut dyn LocalRunner) -> Result<RunnerInstance, RunnerStep> {
+        let diverged = RunnerStep::Trapped { word: runner::REPLAY_DIVERGED };
+        if self.forgotten.1.contains(&handle) {
+            return Err(diverged);
+        }
+        let begun = digest(PURPOSE_RUNNER_START, &[&start.encode()]);
+        let made = self.made;
+        let binding = self.slots.entry(handle).or_insert_with(|| Binding { act, call, made, start: begun, imports: Vec::new(), generation: 0, instance: RunnerInstance::new([0; 32]), waits: None, answered: false, steps: BTreeMap::new() });
+        self.made += u64::from(binding.made == made);
+        // A START on the slot replaces its guest: the one left waiting ends, and a new instance is made.
+        if binding.waits.take().is_some() {
+            local.drop_guest(binding.act, &RunnerDrop { instance: binding.instance });
+        }
+        if (binding.act, binding.start) != (act, begun) && !binding.steps.is_empty() {
+            return Err(diverged);
+        }
+        binding.generation = binding.generation.saturating_add(1);
+        (binding.act, binding.start, binding.imports, binding.answered) = (act, begun, start.imports.clone(), false);
+        binding.instance = RunnerInstance::new(*digest(PURPOSE_RUNNER_INSTANCE, &[&handle, boot, &binding.generation.to_le_bytes()]).as_bytes());
+        Ok(binding.instance)
+    }
+
+    /// Forgets the slots of acts whose commit has landed (an act that ends refused or held keeps them: it may run again).
+    fn forget_landed(&mut self, now: &dyn View) {
+        if self.slots.values().any(|b| b.answered) {
+            self.slots.retain(|_, b| !b.answered || crate::commit::find_call(now, &b.call).is_none_or(|kept| matches!(kept.end, ReceiptEnd::Refused | ReceiptEnd::Held)));
+        }
+    }
+
+    /// Past [`MAX_RUNNER_SLOTS`] or [`MAX_RUNNER_STEPS`], forgets the oldest slots (a slot that kept steps leaves its
+    /// handle, so its re-run's START answers [`runner::REPLAY_DIVERGED`]), and the oldest forgotten handles.
+    fn forget_past_the_bounds(&mut self, local: &mut dyn LocalRunner) {
+        let steps = |slots: &BTreeMap<[u8; 32], Binding>| slots.values().map(|b| b.steps.len()).sum::<usize>();
+        while self.slots.len() > MAX_RUNNER_SLOTS || steps(&self.slots) > MAX_RUNNER_STEPS {
+            let Some(oldest) = self.slots.iter().min_by_key(|(_, b)| b.made).map(|(handle, _)| *handle) else { break };
+            let gone = self.slots.remove(&oldest).expect("found above");
+            if gone.waits.is_some() {
+                local.drop_guest(gone.act, &RunnerDrop { instance: gone.instance });
+            }
+            if !gone.steps.is_empty() {
+                self.forgotten.0.push_back(oldest);
+                self.forgotten.1.insert(oldest);
+            }
+        }
+        while self.forgotten.0.len() > MAX_RUNNER_STEPS {
+            let gone = self.forgotten.0.pop_front().expect("not empty");
+            self.forgotten.1.remove(&gone);
+        }
     }
 }
 
-fn digest(parts: &[&[u8]]) -> Id {
-    Id::of(PURPOSE_RUNNER_HANDLE, parts)
+fn digest(purpose: Purpose, parts: &[&[u8]]) -> Id {
+    Id::of(purpose, parts)
 }
 
 fn not_waiting(what: &str) -> Refusal {
@@ -74,22 +154,21 @@ impl GateCalls<'_> {
     }
 
     /// Need G23: at the end of the body's run, no guest it started is left waiting in the runner (a re-run replays it
-    /// under a new instance); when the act `ended` for good (answered, neither waiting nor refused), the Gate also
-    /// forgets the steps of its guests.
-    pub(crate) fn end_guests(&self, ended: bool) {
+    /// under a new instance). The steps of its slots stay until the act's commit is found landed: `answered` (the body
+    /// answered and waits on nothing) marks them to go then, never sooner; an act that ends refused or held keeps them.
+    pub(crate) fn end_guests(&self, answered: bool) {
         if !self.header.declared.contains(&PortCall::new(runner::PORT, runner::START)) {
             return;
         }
         let Ok(mut gate) = self.gate.try_borrow_mut() else { return };
-        let act = self.runner_act(&gate);
+        let (act, now) = (self.runner_act(&gate), gate.store.snapshot());
         let Gate { ports, runner, .. } = &mut **gate;
-        for binding in runner.0.values_mut().filter(|b| b.act == act) {
+        runner.forget_landed(&now);
+        for binding in runner.slots.values_mut().filter(|b| b.act == act) {
             if let (Some(_), Some(local)) = (binding.waits.take(), ports.runner.as_deref_mut()) {
                 local.drop_guest(act, &RunnerDrop { instance: binding.instance });
             }
-        }
-        if ended {
-            runner.0.retain(|_, b| b.act != act);
+            binding.answered = answered;
         }
     }
 
@@ -104,65 +183,60 @@ impl GateCalls<'_> {
         self.route_through(gate, &call.port, None)?;
         let (act, boot) = (self.runner_act(gate), *gate.boot.as_bytes());
         let unreadable = || Refusal::new(crate::words::INPUT_UNREADABLE, format!("the request of {} is not its form", call.operation));
-        let Gate { ports, runner, .. } = gate;
-        let Some(local) = ports.runner.as_deref_mut() else {
+        if gate.ports.runner.is_none() {
             return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "this host runs no guest: it handed the vault no runner"));
-        };
+        }
         let (handle, step) = if call.operation == runner::START {
             let start = RunnerStart::read(request).ok_or_else(unreadable)?;
-            // The code is bytes this act staged in this act, never bytes by a hash alone.
-            let code = self.guest_code.borrow().get(&BlobHash(start.guest.0)).cloned();
+            // The code is bytes this act staged in this act (a part whose staging was refused is none) and the Store
+            // still holds staged, never bytes by a hash alone.
+            let hash = BlobHash(start.guest.0);
+            let code = if self.staged.borrow().contains_key(&hash) { gate.writer.handle.staged_blob(&hash)? } else { None };
             let Some(code) = code else {
                 return Err(Refusal::new(runner::GUEST_NOT_STAGED, "the guest names no bytes this act staged"));
             };
-            let handle = *digest(&[&self.random.0, &slot.0.to_stored()]).as_bytes();
-            let begun = digest(&[&start.encode()]);
-            let binding = runner.0.entry(handle).or_insert_with(|| Binding { act, start: begun, imports: Vec::new(), generation: 0, instance: RunnerInstance::new([0; 32]), waits: None, steps: BTreeMap::new() });
-            // A START on the slot replaces its guest: the one left waiting ends, and a new instance is made.
-            if binding.waits.take().is_some() {
-                local.drop_guest(binding.act, &RunnerDrop { instance: binding.instance });
+            let now = gate.store.snapshot();
+            let Gate { ports, runner, .. } = &mut *gate;
+            let local = ports.runner.as_deref_mut().expect("checked above");
+            runner.forget_landed(&now);
+            let handle = *digest(PURPOSE_RUNNER_HANDLE, &[&self.random.0, &slot.0.to_stored()]).as_bytes();
+            match runner.start(handle, (act, self.outer), &start, &boot, local) {
+                Ok(instance) => (handle, local.start(act, instance, &start, &code)),
+                Err(diverged) => return Ok(PortAnswer::Answered(diverged.encode())),
             }
-            if binding.act != act || binding.start != begun {
-                binding.steps.clear();
-            }
-            binding.generation = binding.generation.saturating_add(1);
-            (binding.act, binding.start, binding.imports) = (act, begun, start.imports.clone());
-            binding.instance = RunnerInstance::new(*digest(&[&handle, &boot, &binding.generation.to_le_bytes()]).as_bytes());
-            (handle, local.start(act, binding.instance, &start, &code))
         } else if call.operation == runner::RESUME {
             let resume = RunnerResume::read(request).ok_or_else(unreadable)?;
+            let Gate { ports, runner, .. } = &mut *gate;
             let Some((handle, binding)) = runner.of(&act, &resume.instance) else { return Err(not_waiting("no such instance of this act")) };
             if binding.waits != Some(resume.step) {
                 return Err(not_waiting("the guest waits on another step, or on none"));
             }
-            // The first answer at the step stands: a replay hands it again, whatever the re-run answered. A refusal is
-            // no effect and stands only until another answer comes: a later step that then differs is ended by `after`.
-            let kept = binding.steps.get_mut(&resume.step).map(|(_, answer)| {
-                if matches!(answer, None | Some(ImportAnswer::Refused { .. })) {
-                    *answer = Some(resume.import_answer.clone());
-                }
-                answer.clone().expect("set above")
-            });
+            // The guest is handed the answer of THIS run, never one kept from an earlier run: bytes the Gate withholds
+            // today (a `DoneNotAtHand`, a row erased during a hold) reach no guest. A replay that then asks otherwise
+            // is ended by `after`.
             binding.waits = None;
-            let resume = RunnerResume { import_answer: kept.unwrap_or(resume.import_answer), ..resume };
-            (handle, local.resume(act, &resume))
+            (handle, ports.runner.as_deref_mut().expect("checked above").resume(act, &resume))
         } else if call.operation == runner::DROP {
             let drop = RunnerDrop::read(request).ok_or_else(unreadable)?;
-            if let Some((_, binding)) = runner.of(&act, &drop.instance) {
-                if binding.waits.take().is_some() {
-                    local.drop_guest(act, &drop);
-                }
+            let Gate { ports, runner, .. } = &mut *gate;
+            if let Some((_, binding)) = runner.of(&act, &drop.instance)
+                && binding.waits.take().is_some()
+            {
+                ports.runner.as_deref_mut().expect("checked above").drop_guest(act, &drop);
             }
             return Ok(PortAnswer::Answered(Vec::new()));
         } else {
             return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, format!("the port {} has no operation {}", call.port, call.operation)));
         };
-        let binding = runner.0.get_mut(&handle).expect("bound above");
+        let Gate { ports, runner, .. } = &mut *gate;
+        let local = ports.runner.as_deref_mut().expect("checked above");
+        let binding = runner.slots.get_mut(&handle).expect("bound above");
         let step = binding.after(step);
         // A guest that waits on no import of the caller's is ended (one the runner ended already: nothing to do).
         if binding.waits.is_none() {
             local.drop_guest(act, &RunnerDrop { instance: binding.instance });
         }
+        runner.forget_past_the_bounds(local);
         Ok(PortAnswer::Answered(step.encode()))
     }
 }
@@ -175,11 +249,15 @@ impl Binding {
         if instance != self.instance || !self.imports.contains(&import) {
             return RunnerStep::Trapped { word: runner::IMPORT_NOT_NAMED };
         }
-        let asked = digest(&[import.as_str().as_bytes(), &args]);
-        if self.steps.entry(n).or_insert((asked, None)).0 != asked {
+        let asked = digest(PURPOSE_RUNNER_ASKED, &[import.as_str().as_bytes(), &args]);
+        if *self.steps.entry(n).or_insert(asked) != asked {
             return RunnerStep::Trapped { word: runner::REPLAY_DIVERGED };
         }
         self.waits = Some(n);
         RunnerStep::Import { instance, step: n, import, args }
     }
 }
+
+#[cfg(test)]
+#[path = "runner_tests.rs"]
+mod tests;
