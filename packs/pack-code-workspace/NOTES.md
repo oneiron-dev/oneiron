@@ -9,7 +9,8 @@
   PORTED.md (730 lines for 1,004) stay as they were. Tests: 408 lines (113 in `src/tests.rs`, 295 under `tests/`).
 - GOOD FOR CI: on the builders' machine, `python3 -I tools/test_change.py pack-code-workspace`: 30 tests in 8.7 s
   (build 5.8 s, run 2.9 s). `cargo check -p pack-code-workspace` after a one-line edit: 1.2 s, 1.16 s, 0.92 s
-  (three runs, load near 93). The crate: 2,394 lines with its tests (`check_budget`).
+  (three runs, load near 93). `tools/crate_seconds.sh`: check 1.33 s, workspace 5.33 s, tests 9.86 s, 2,401 lines
+  with its tests.
 - UNTANGLED: the crate names `core-pack-api`, `serde` and `postcard`; its tests name `proofs-host`, `core-gate`,
   `core-secret`, `core-pack`, `core-vault`, `proptest` and the landed packs `tasks` and `code` (whose verbs it calls).
   `check_order`: 0 faults; `lint_boundaries`: no line for this crate; `check_budget`: within.
