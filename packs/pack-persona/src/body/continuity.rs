@@ -25,9 +25,9 @@ const EXCHANGE_ID: Purpose = Purpose::new("persona.exchange.id");
 const RULING_ID: Purpose = Purpose::new("persona.ruling.id");
 const CASE_ID: Purpose = Purpose::new("persona.case.id");
 /// The field of a record that names whose it is: the person's stored id, in hex.
-const PERSON: &str = "person";
+pub(super) const PERSON: &str = "person";
 
-type Fields = BTreeMap<String, String>;
+pub(super) type Fields = BTreeMap<String, String>;
 
 /// The most exchanges one call adds: a ceiling in code that keeps an act bounded, set high; no policy.
 pub const EXCHANGES_MAX: usize = 1 << 16;
@@ -40,15 +40,15 @@ struct Adding<'a> {
     added: BTreeMap<Id, (RowKey, ExchangeArgs)>,
 }
 
-fn enc<T: Serialize>(value: &T) -> String {
+pub(super) fn enc<T: Serialize>(value: &T) -> String {
     hex(&postcard::to_allocvec(value).expect("plain data encodes"))
 }
 
-fn dec<T: DeserializeOwned>(fields: &Fields, name: &str) -> Option<T> {
+pub(super) fn dec<T: DeserializeOwned>(fields: &Fields, name: &str) -> Option<T> {
     postcard::from_bytes(&unhex(fields.get(name)?)?).ok()
 }
 
-fn fields(person: &Id, rest: &[(&str, Option<String>)]) -> Fields {
+pub(super) fn fields(person: &Id, rest: &[(&str, Option<String>)]) -> Fields {
     let rest = rest.iter().filter_map(|(name, value)| Some((name.to_string(), value.clone()?)));
     std::iter::once((PERSON.to_string(), subject_field(person))).chain(rest).collect()
 }
@@ -103,7 +103,7 @@ impl ClaimWrite<'_> {
     /// A PERSON'S BOOK IS THEIRS: an exchange, a ruling and a live case of `person` are written by that person, as the
     /// Gate proved the writer, or by an Owner who decided the call. No other holder of the verb's power writes into
     /// another's book.
-    fn own_book(&self, person: &Id, owner: bool, what: &str) -> Result<(), Refusal> {
+    pub(super) fn own_book(&self, person: &Id, owner: bool, what: &str) -> Result<(), Refusal> {
         if owner || &self.write_context().writer.id == person { Ok(()) } else { Err(Refusal::new(words::NOT_THE_SUBJECT, format!("{what} is written by the person it is of, or by an Owner"))) }
     }
 
@@ -118,7 +118,7 @@ impl ClaimWrite<'_> {
     /// by `own`, and the keys of the others (`cut`). The core's `memory.put_record` writes a pack's record kind with
     /// no door of the pack's (need PACK-RECORD-KIND-GUARD), so every read of a book judges the row's proved writer
     /// (`RecordBody.writer`, which the Gate holds to the stamp) as the verb would have: no such row is ever served.
-    fn own_records<T>(&self, kind: &Name, person: &Id, own: impl Fn(&RecordBody) -> Option<T>) -> (Vec<(RowKey, Id, T)>, Vec<RowKey>) {
+    pub(super) fn own_records<T>(&self, kind: &Name, person: &Id, own: impl Fn(&RecordBody) -> Option<T>) -> (Vec<(RowKey, Id, T)>, Vec<RowKey>) {
         let (mut kept, mut cut) = (Vec::new(), Vec::new());
         for (key, version, body) in self.records(kind, person) {
             match own(&body) {
@@ -129,7 +129,7 @@ impl ClaimWrite<'_> {
         (kept, cut)
     }
 
-    fn is_an_owner(&self, id: &Id) -> bool {
+    pub(super) fn is_an_owner(&self, id: &Id) -> bool {
         self.core.owners().is_ok_and(|owners| owners.contains(id))
     }
 
