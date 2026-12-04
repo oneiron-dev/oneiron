@@ -439,8 +439,9 @@ pub struct Serve {
     pub len: Option<u64>,
 }
 
-/// Where `artifacts.tree.read` finds the tree: the one a version pins (the kind's filler answers it, for a reader
-/// of the artifact), or the one a pointer pins (for a reader the pointer's tier lets through now).
+/// Where `artifacts.tree.read` finds the tree: the one a named pointer pins, or the one a version pins under the
+/// first of the published pointer and the preview that pins that version. Either way only for a reader the
+/// pointer's tier lets through now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TreeAt {
     Version(u64),

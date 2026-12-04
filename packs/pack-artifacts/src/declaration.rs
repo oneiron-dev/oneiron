@@ -116,7 +116,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         send(verbs::REPOINT, form::REPOINT, by(verbs::REPOINT)).calling(port::KIND, port::PIN).calling(port::KIND, port::FILE).calling(port::KIND, port::ENTRY),
         VerbDecl::write(verbs::UNPUBLISH, form::POINTER_NAMED, form::POINTED, REVERSIBLE_WORK, by(verbs::PUBLISH), &[EFFECT_ROWS]),
         VerbDecl::read(verbs::SERVE, form::SERVE, form::BYTES_READ),
-        VerbDecl::read(verbs::TREE_READ, form::TREE_READ_ASKED, form::ENTRY_READ).calling(port::KIND, port::PIN).calling(port::KIND, port::ENTRY),
+        // A tree is read from the bytes its pointer pinned, never from the filler: the tier judges every read.
+        VerbDecl::read(verbs::TREE_READ, form::TREE_READ_ASKED, form::ENTRY_READ),
         VerbDecl::read(verbs::ADMITS, form::POINTER_NAMED, form::ADMISSION),
     ];
     // This pack's own entries for the port: reads, each filling one operation for a plain file.

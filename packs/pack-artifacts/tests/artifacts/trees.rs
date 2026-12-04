@@ -77,7 +77,7 @@ fn an_entry_of_a_pinned_tree_is_read_by_its_owner_at_the_pointer_and_at_the_vers
     assert_eq!((stretch.bytes.as_slice(), stretch.total, stretch.hash), (&manifest[2..9], manifest.len() as u64, BlobHash::of(&manifest)), "a stretch, and what names the whole");
     let handler = entry_of("a tree of the owner", "src/handler.js");
     let at_version: EntryRead = vault.owner(verbs::TREE_READ, &TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&sketch, "src/handler.js") }, home());
-    assert_eq!((at_version.version, at_version.bytes, at_version.hash), (1, handler.clone(), BlobHash::of(&handler)), "the version's tree, from its filler");
+    assert_eq!((at_version.version, at_version.bytes, at_version.hash), (1, handler.clone(), BlobHash::of(&handler)), "the version, under the pointer that pins it");
     // A pointer to a tree is not served whole: the serve names the read, and only to a reader the tier lets through.
     let serve = Serve { artifact: sketch.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None };
     assert_eq!(word(vault.owner_answer(verbs::SERVE, &serve, home())), words::FORM_REFUSED);
@@ -91,7 +91,11 @@ fn a_member_reads_an_entry_of_a_pinned_tree_only_as_its_tier_says_and_neither_wi
     assert_eq!(word(vault.call_as(&ula.key, verbs::TREE_READ, &at_pointer(&named, "manifest.json"), home())), words::NO_TREE_ENTRY);
     assert_eq!(vault.done_by::<_, EntryRead>(Some(ula.key), verbs::TREE_READ, &at_pointer(&members, "src/handler.js"), home()).bytes, entry_of(&format!("{MARKER} of the place"), "src/handler.js"));
     // Ned is a member of the place: the private tree is not his, the named one names him, the place's is his place's.
+    // A version by its number is judged by the tier of the pointer that pins it, as the pointer itself.
     assert_eq!(word(vault.call_as(&ned.key, verbs::TREE_READ, &at_pointer(&private, "manifest.json"), home())), words::NO_TREE_ENTRY);
+    assert_eq!(word(vault.call_as(&ned.key, verbs::TREE_READ, &TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&private, "manifest.json") }, home())), words::NO_TREE_ENTRY);
+    assert_eq!(vault.done_by::<_, EntryRead>(Some(ned.key), verbs::TREE_READ, &TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&named, "manifest.json") }, home()).version, 1);
+    assert_eq!(word(vault.call_as(&ula.key, verbs::TREE_READ, &TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&named, "manifest.json") }, home())), words::NO_TREE_ENTRY);
     let read: EntryRead = vault.done_by(Some(ned.key), verbs::TREE_READ, &at_pointer(&named, "src/handler.js"), home());
     assert_eq!(read.bytes, entry_of("named tree", "src/handler.js"));
     let read: EntryRead = vault.done_by(Some(ned.key), verbs::TREE_READ, &at_pointer(&members, "manifest.json"), home());
@@ -125,7 +129,8 @@ fn a_path_not_in_the_tree_a_tree_the_caller_may_not_read_and_an_artifact_that_is
     assert_eq!(one(&mut vault, owner, at_pointer(&gone, "manifest.json")), words::NO_TREE_ENTRY, "an artifact that is not there, at a pointer");
     assert_eq!(one(&mut vault, owner, TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&gone, "manifest.json") }), words::NO_TREE_ENTRY, "and at a version");
     assert_eq!(one(&mut vault, owner, TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&private, "src/missing.js") }), words::NO_TREE_ENTRY, "a path not in a version's tree");
-    assert_eq!(one(&mut vault, owner, TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&text, "manifest.json") }), words::NO_TREE_ENTRY, "a version that pins a file");
+    assert_eq!(one(&mut vault, owner, TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&text, "manifest.json") }), words::NO_TREE_ENTRY, "a version no pointer pins");
+    assert_eq!(one(&mut vault, owner, TreeReadAsked { at: TreeAt::Version(2), ..at_pointer(&private, "manifest.json") }), words::NO_TREE_ENTRY, "a version that is not the pinned one");
     // A path is judged first, as the old route judged it, whatever stands: it tells nothing of a tree.
     for path in ["", "../manifest.json", "/manifest.json", "src//handler.js", "src/./handler.js", "src\\handler.js", "a\u{7}b"] {
         assert_eq!(one(&mut vault, owner, at_pointer(&private, path)), words::FORM_REFUSED, "{path:?}");
@@ -140,7 +145,7 @@ fn a_path_not_in_the_tree_a_tree_the_caller_may_not_read_and_an_artifact_that_is
     let publish = Publish { artifact: forged.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::Private) };
     assert_eq!(word(vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![forged.clone(), pointer_key(&forged, Pointer::Published)], ..frame_of(&publish) }, home())), words::FILLER_UNREADABLE);
     assert_eq!(word(vault.owner_answer(verbs::TREE_READ, &at_pointer(&forged, "manifest.json"), home())), words::NO_TREE_ENTRY);
-    assert_eq!(word(vault.owner_answer(verbs::TREE_READ, &TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&forged, "src/handler.js") }, home())), words::FILLER_UNREADABLE);
+    assert_eq!(word(vault.owner_answer(verbs::TREE_READ, &TreeReadAsked { at: TreeAt::Version(1), ..at_pointer(&forged, "src/handler.js") }, home())), words::NO_TREE_ENTRY);
 }
 
 #[test]

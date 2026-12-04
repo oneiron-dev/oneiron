@@ -242,9 +242,11 @@ byte; what was added is new verbs, a sixth operation of the port, a kind and a w
   key then `/t`, which uses every entry's bytes, is written from the same row as its pointer and goes with it (an
   erase of that row, an unpublish, a repoint to a file). The pointer's own row names the tree by the hash of its
   entries' form and their summed length, with no name or media type, and uses no bytes.
-- `artifacts.tree.read`: one entry by its path, at a pointer (judged by the tier, as the serve judges, from the
-  pinned bytes) or at a version (judged as `artifacts.read` judges, from the filler, hash and length checked). The
-  path is judged first. Every miss is the one word `artifacts.no_tree_entry`. No verb lists a tree.
+- `artifacts.tree.read`: one entry by its path, from the bytes a pointer pinned, for a reader its tier lets through
+  now: at a named pointer, or at a version by its number under the first of the published pointer and the preview
+  that pins exactly that version and lets the reader through (the old route's pinned selector, `pointers_looked_at`
+  in `serve_check.rs`, now used by the body). A version no pointer pins is read by no one; the filler is never asked
+  at a read. The path is judged first. Every miss is the one word `artifacts.no_tree_entry`. No verb lists a tree.
 - `artifacts.admits`: whether the pointer's stored tier lets the proved actor through; `false` for a pointer that is
   not there or not let through. The serve and both new verbs share one judgement (`lets_through`).
 - `artifacts.serve` of a pointer to a tree, for a reader the tier lets through, is refused `artifacts.form_refused`

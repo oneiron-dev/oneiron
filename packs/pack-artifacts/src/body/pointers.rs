@@ -9,7 +9,7 @@ use super::files::stretch;
 use super::{Act, done, refuse, under};
 use crate::declaration::{TIER_NAMED, TIER_PLACE_MEMBERS, TIER_PRIVATE};
 use crate::forms::*;
-use crate::serve_check::{PointerName, ReaderProof, ServeTier, check_artifact_path, export_path_answers, export_presentation_well_formed, tier_admits};
+use crate::serve_check::{PointerName, ReaderProof, ServeSelector, ServeTier, check_artifact_path, export_path_answers, export_presentation_well_formed, pointers_looked_at, tier_admits};
 use crate::{keys, kinds, port, receipts, tables, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -46,6 +46,13 @@ fn name_of(pointer: Pointer) -> PointerName {
     match pointer {
         Pointer::Published => PointerName::Published,
         Pointer::Preview => PointerName::Preview,
+    }
+}
+
+fn pointer_of(name: PointerName) -> Pointer {
+    match name {
+        PointerName::Published => Pointer::Published,
+        PointerName::Preview => Pointer::Preview,
     }
 }
 
@@ -265,37 +272,33 @@ impl Act<'_> {
 }
 
 impl Act<'_> {
-    /// `artifacts.tree.read`: a stretch of one entry of a pinned tree. At a pointer, for a reader its tier lets
-    /// through NOW, from the bytes pinned when the pointer was written; at a version, for a reader of the artifact
-    /// (as `artifacts.read` judges it), from the kind's filler, checked against the hash its tree names. A path not
-    /// in the tree, a tree or a pointer this caller may not read, and an artifact that is not there are one answer.
+    /// `artifacts.tree.read`: a stretch of one entry of a pinned tree, from the bytes pinned when its pointer was
+    /// written, for a reader the pointer's tier lets through NOW. A named pointer is looked at alone; a version by
+    /// its number is served, as the old route served a pinned version, under the first of the published pointer and
+    /// the preview that pins exactly that version and lets the reader through: a version no pointer pins is read by
+    /// no one. A path not in the tree, a tree or a pointer this caller may not read, and an artifact that is not
+    /// there are one answer.
     pub(super) fn tree_read(&self, asked: TreeReadAsked) -> Result<Answer, Refusal> {
         // The path is judged first, as the old route judged it before it read any pointer: it tells nothing of a tree.
         check_artifact_path(&asked.path).map_err(|why| refuse(words::FORM_REFUSED, format!("the path is not relative and normalized within its bound ({why:?})")))?;
-        let read = match asked.at {
-            TreeAt::Pointer(pointer) => {
-                let (row, _) = self.pointer(&asked.artifact, pointer).filter(|(row, _)| self.lets_through(row)).ok_or_else(no_tree_entry)?;
-                let (tree, _) = self.tree(&asked.artifact, pointer).ok_or_else(no_tree_entry)?;
-                let entry = tree.entries.into_iter().find(|entry| entry.path == asked.path).ok_or_else(no_tree_entry)?;
-                let bytes = self.core.read_blob(self.view, &tree_key(&asked.artifact, pointer), &entry.hash, stretch(entry.bytes, asked.from, asked.len)?).map_err(not_here)?;
-                EntryRead { version: row.version, path: entry.path, hash: entry.hash, total: entry.bytes, bytes }
-            }
-            TreeAt::Version(version) => {
-                let artifact = self.artifact(&asked.artifact).map_err(|_| no_tree_entry())?;
-                let Pinned::Tree { entries } = self.ask(&artifact, port::PIN, &VersionAsked { artifact: asked.artifact.clone(), version })? else {
-                    return Err(no_tree_entry());
-                };
-                let entry = entries.into_iter().find(|entry| entry.path == asked.path).ok_or_else(no_tree_entry)?;
-                let made: EntryMade = self.ask(&artifact, port::ENTRY, &EntryAsked { artifact: asked.artifact, version, path: entry.path.clone() })?;
-                if BlobHash::of(&made.bytes) != entry.hash || made.bytes.len() as u64 != entry.bytes {
-                    return Err(refuse(words::FILLER_UNREADABLE, "the entry the filler made is not the one its tree names"));
-                }
-                let range = stretch(entry.bytes, asked.from, asked.len)?;
-                let bytes = made.bytes[range.from as usize..(range.from + range.len) as usize].to_vec();
-                EntryRead { version, path: entry.path, hash: entry.hash, total: entry.bytes, bytes }
-            }
+        let selector = match asked.at {
+            TreeAt::Pointer(pointer) => ServeSelector::Pointer(name_of(pointer)),
+            TreeAt::Version(version) => ServeSelector::Pinned(version),
         };
-        Ok(done(&read, Batch::new()))
+        let served = pointers_looked_at(&selector).iter().map(|&name| pointer_of(name)).find_map(|pointer| {
+            let (row, _) = self.pointer(&asked.artifact, pointer)?;
+            if let ServeSelector::Pinned(version) = selector
+                && version != row.version
+            {
+                return None;
+            }
+            let (tree, _) = self.tree(&asked.artifact, pointer).filter(|_| self.lets_through(&row))?;
+            Some((pointer, row, tree))
+        });
+        let (pointer, row, tree) = served.ok_or_else(no_tree_entry)?;
+        let entry = tree.entries.into_iter().find(|entry| entry.path == asked.path).ok_or_else(no_tree_entry)?;
+        let bytes = self.core.read_blob(self.view, &tree_key(&asked.artifact, pointer), &entry.hash, stretch(entry.bytes, asked.from, asked.len)?).map_err(not_here)?;
+        Ok(done(&EntryRead { version: row.version, path: entry.path, hash: entry.hash, total: entry.bytes, bytes }, Batch::new()))
     }
 
     /// `artifacts.admits`: whether the pointer's tier lets the proved actor of this call through now. A pointer
