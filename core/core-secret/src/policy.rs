@@ -542,20 +542,6 @@ pub fn check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> R
     line_made(after, crate::SIGNATURE_FORMAT)
 }
 
-/// [`check`] for an act whose own signature the caller judged (the Gate's setting body, which signs an act on this key
-/// under [`crate::SignatureUse::PolicyAct`] and verifies it against the signer's pins): condition 2 is judged by that
-/// verdict ([`signed_at_least`]), and the line an act asks of the NEXT act may be any format this build makes, 1 or 2.
-/// What it can NOT reach: the act, a key or a row; it trusts the verdict it is handed, as [`check`] trusts the signer.
-pub fn check_signed(before: &[Value], after: Option<&Value>, signed: ChangeSignature, verdict: crate::SignatureVerdict) -> Result<(), Refusal> {
-    if verdict.format() != Some(signed.format) {
-        let why = format!("the act is named signed in format {}, and its own signature's verdict is {verdict:?}: a format is the verdict's or none", signed.format);
-        return Err(refused(words::POLICY_SIGNED_BELOW, why));
-    }
-    conditions(before, after, signed.signer, signed.format)?;
-    signed_at_least(before, verdict)?;
-    line_made(after, crate::SIGNATURE_FORMAT_DUAL)
-}
-
 /// The supplied check of a Gate that judges every act on the policy by its OWN signature ([`signed_at_least`] with the
 /// verdict against the signer's pins, in the fold): the eight conditions but condition 2, which needs that verdict,
 /// and the line an act asks of the next act may be any format this build makes, 1 or 2. Handed to Setting in place

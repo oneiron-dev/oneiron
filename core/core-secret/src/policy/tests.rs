@@ -1076,9 +1076,10 @@ fn an_unreadable_head_of_the_policy_asks_the_strictest_line_not_the_default() {
 }
 
 /// The door the format closed: an act on the policy that asks format 2 of the next act counts when the act itself is
-/// a dual record of the policy's rule ([`check_signed`]), where [`check`], which knows no act's format, still refuses
-/// it; the next act is then held to format 2 by its own verdict, and a format the caller names that its verdict does
-/// not carry counts as none. A line above what this build makes is refused.
+/// a dual record of the policy's rule ([`check_at_line`] at the line its verdict meets, [`line_met`]), where
+/// [`check`], which knows no act's format, still refuses it; the next act is then held to format 2 by its own verdict
+/// ([`signed_at_least`]): a classical verdict is below it whatever format a caller names. A line above what this build
+/// makes is refused.
 #[test]
 fn an_act_signed_format_2_may_ask_format_2_of_the_next_and_the_next_is_held_to_it() {
     use core_decls::setting::ChangeSigner::Owner;
@@ -1090,14 +1091,16 @@ fn an_act_signed_format_2_may_ask_format_2_of_the_next_and_the_next_is_held_to_i
     let hash = verdict(ks.sign_for_use(&key, crate::SignatureUse::PolicyAct, Purpose::new("test.policy.act"), b"an act"));
     let asks = Policy { signed_as: 2, ..next(&Policy::default_of_the_build()) };
     assert_eq!(check(&[], Some(&asks.to_value()), Owner).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
-    assert_eq!(check_signed(&[], Some(&asks.to_value()), Owner.signed_in(2), hash), Ok(()));
+    let at = |verdict| Owner.signed_in(line_met(verdict));
+    assert_eq!(check_at_line(&[], Some(&asks.to_value()), at(hash)), Ok(()));
     let then = Policy { signed_as: 2, ..next(&asks) };
     let before = [asks.to_value()];
-    assert_eq!(check_signed(&before, Some(&then.to_value()), Owner.signed_in(1), classical).unwrap_err().word, words::POLICY_SIGNED_BELOW);
-    assert_eq!(check_signed(&before, Some(&then.to_value()), Owner.signed_in(2), classical).unwrap_err().word, words::POLICY_SIGNED_BELOW, "a named format is the verdict's or none");
-    assert_eq!(check_signed(&before, Some(&then.to_value()), Owner.signed_in(2), hash), Ok(()));
+    assert_eq!(check_at_line(&before, Some(&then.to_value()), at(classical)).unwrap_err().word, words::POLICY_SIGNED_BELOW);
+    assert_eq!(signed_at_least(&before, classical).unwrap_err().word, words::POLICY_SIGNED_BELOW, "the verdict decides, whatever format is named");
+    assert_eq!(check_at_line(&before, Some(&then.to_value()), at(hash)), Ok(()));
+    assert_eq!(signed_at_least(&before, hash), Ok(()));
     let asks_3 = Policy { signed_as: 3, ..next(&asks) };
-    assert_eq!(check_signed(&before, Some(&asks_3.to_value()), Owner.signed_in(2), hash).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
+    assert_eq!(check_at_line(&before, Some(&asks_3.to_value()), at(hash)).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
     // The supplied check of a Gate that judges the verdict in its fold: condition 2 is left to that verdict alone.
     assert_eq!(check_line_by_verdict(&before, Some(&then.to_value()), Owner), Ok(()));
     assert_eq!(check_line_by_verdict(&before, Some(&asks_3.to_value()), Owner).unwrap_err().word, words::POLICY_SIGNATURE_FORMAT_NOT_MADE);
@@ -1107,7 +1110,7 @@ fn an_act_signed_format_2_may_ask_format_2_of_the_next_and_the_next_is_held_to_i
 /// Piece 11's live door: the rule a Gate that judges by verdict is handed ([`supplied_rules_by_verdict`]) lets a vault
 /// ENTER format 2 (the Owner's act that asks format 2 of the next act passes the supplied check, where the rule of
 /// [`supplied_rules`] refuses it), and the fold's [`signed_at_least`] then holds every act after it to a dual record.
-/// The door: a format named that its verdict does not carry counts for nothing, also on a slot that holds no value.
+/// The door: the line is the verdict's own ([`line_met`]), also on a slot that holds no value.
 #[test]
 fn the_rule_judged_by_verdict_lets_a_vault_enter_format_2_and_holds_the_next_act_to_it() {
     use core_decls::setting::ChangeSigner::Owner;
@@ -1129,6 +1132,6 @@ fn the_rule_judged_by_verdict_lets_a_vault_enter_format_2_and_holds_the_next_act
     assert_eq!(signed_at_least(&[asks.to_value()], classical).unwrap_err().word, words::POLICY_SIGNED_BELOW);
     assert_eq!(signed_at_least(&[asks.to_value()], hash), Ok(()));
     let restated = Policy::default_of_the_build().to_value();
-    assert_eq!(check_signed(&[], Some(&restated), Owner.signed_in(1), hash).unwrap_err().word, words::POLICY_SIGNED_BELOW, "named format 1, verdict format 2");
-    assert_eq!(check_signed(&[], Some(&restated), Owner.signed_in(2), hash), Ok(()));
+    assert_eq!((line_met(hash), line_met(classical)), (2, 1), "the line is the verdict's own, never a format a caller names");
+    assert_eq!(check_at_line(&[], Some(&restated), Owner.signed_in(line_met(hash))), Ok(()));
 }
