@@ -37,5 +37,9 @@ When no two or three such axes separate the samples, answer {"axes":[]}.
 5. FIX 12069: each callable helper awaiting its gate asks for its paired measure against its parent in the same pass;
    a request that does not go through is said in the note and asked again next occurrence.
 6. With no judge no fork is scored and no leaf replayed: the wake forks and promotes nothing.
-7. A new split task type is named in a short noun phrase of at most eight words, of the kind of task, not the decision;
+7. Each axes proposal names the recipe revision it was drafted under: the hash of this file as the pin declares it.
+8. A leaf a project's fork learned that holds up on runs elsewhere is offered to the vault's tree through the shared
+   skill's merge: ask "useful upstream?" once per leaf, each question on a fresh clock of 30 seconds, and replay the
+   merge with the same judge. With no seat to ask on, no leaf is offered.
+9. A new split task type is named in a short noun phrase of at most eight words, of the kind of task, not the decision;
    the parent's name is read up to 512 bytes. The name is proposed to `task-types`; the tree is not yours.
