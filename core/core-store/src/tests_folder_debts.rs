@@ -24,6 +24,7 @@ struct FaultFiles {
     flushes_of_folders_failing: AtomicU32,
     blob_removals_fail: AtomicBool,
     tree_removals_fail: AtomicBool,
+    mark_removals_fail: AtomicBool,
     /// The folder (under the store) whose `a.txt` the holder moves to `moved.txt` and replaces
     /// with its own new bytes, once, right after the Store hashed it.
     swap_after_hash: Mutex<Option<PathBuf>>,
@@ -73,6 +74,9 @@ impl StoreFiles for FaultFiles {
         self.inner().rename(from, to)
     }
     fn remove(&self, name: &str) -> io::Result<()> {
+        if name.ends_with(".owed") && self.mark_removals_fail.load(Ordering::SeqCst) {
+            return Err(io::Error::other("a removal that fails"));
+        }
         if name.starts_with("blobs/") && self.blob_removals_fail.load(Ordering::SeqCst) {
             return Err(io::Error::other("a removal that fails"));
         }
@@ -216,7 +220,8 @@ fn g38_a_tree_whose_removal_failed_still_counts_as_a_carrier() {
 }
 
 /// The door of an end whose mark was not made durable: the revoke refuses, the lease stands, and
-/// no later tick destroys the folder of a lease that still stands.
+/// no later tick destroys the folder of a lease that still stands, even when the mark could not
+/// be taken back at once.
 #[test]
 fn g38_an_end_whose_mark_was_not_flushed_keeps_the_lease() {
     let dir = tempfile::tempdir().unwrap();
@@ -225,7 +230,10 @@ fn g38_an_end_whose_mark_was_not_flushed_keeps_the_lease() {
     let (l, place, _a) = laid(&mut w);
     std::fs::write(place.join("unsaved.txt"), b"unsaved").unwrap();
     files.flushes_of_folders_failing.store(1, Ordering::SeqCst);
+    files.mark_removals_fail.store(true, Ordering::SeqCst);
     assert!(w.revoke_folder(&l, FolderEnd::Salvage).is_err(), "the end's mark was not durable");
+    assert!(dir.path().join("folders").join(format!("{}.owed", l.id().to_hex())).exists(), "the mark could not be taken back");
+    files.mark_removals_fail.store(false, Ordering::SeqCst);
     w.finish_owed_folders().unwrap();
     assert!(place.join("unsaved.txt").exists(), "a tick destroyed a folder whose lease stands");
     assert_eq!(w.collect_folder(&l).unwrap().staged.len(), 1);

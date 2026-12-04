@@ -120,6 +120,10 @@ pub struct FolderEnded {
 /// [`ERASE_DEBT`] the debt of every erase not yet reached in full.
 const FOLDERS: &str = "folders";
 
+/// The folder of the store's own where an erase moves a file aside to check it before removal
+/// (`files.rs`, `beneath::remove_file_if`): not a lease, so the open removes what a crash left.
+const ERASING: &str = "erasing";
+
 /// The debt of the erases not yet done in every folder, by erased row (need G38): written durably
 /// BEFORE the change that deletes a row lands, and removed only once every folder was reached.
 const ERASE_DEBT: &str = "erase-debt";
@@ -626,6 +630,10 @@ impl WriteHandle {
         if !self.folder_bytes.owed_trees.is_empty() {
             return Err(Refusal::new(crate::words::IO, "the bytes of an ended folder are still there"));
         }
+        // What an erase moved aside to check and did not remove (a crash in its act) goes before the debt.
+        if !walk(files.as_ref(), &dir_of(ERASING))?.is_empty() {
+            files.remove_tree(&dir_of(ERASING)).map_err(|e| io("remove what an erase moved aside", e))?;
+        }
         for (id, laid) in emptied {
             let laid = Laid { entries: laid.entries.into_iter().filter(|e| !gone.contains(&e.row)).collect(), lease: laid.lease };
             write_whole(files.as_ref(), FOLDERS, &format!("{}.lease", id.to_hex()), &manifest_form(&laid)?)?;
@@ -670,6 +678,9 @@ impl WriteHandle {
             return Ok(Vec::new());
         }
         let files = self.folder_files()?;
+        if !walk(files.as_ref(), &dir_of(ERASING))?.is_empty() {
+            return Err(Refusal::new(crate::words::IO, "an erase moved a file aside and did not remove it yet; a tick removes it"));
+        }
         let mut hashes: BTreeSet<BlobHash> = hold(self.state()).blob_rows.get(row).cloned().unwrap_or_default();
         hashes.extend(carriers.iter().flat_map(|(_, l)| l.entries.iter()).filter(|e| e.row == *row).map(|e| e.hash));
         hashes.extend(self.folder_bytes.erased_owed.get(row).into_iter().flatten().copied());

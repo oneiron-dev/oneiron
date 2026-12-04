@@ -339,9 +339,10 @@ fn g38_after_an_erase_no_byte_of_the_erased_row_stays_in_any_folder() {
     assert!(!any_file_holds(&dir.path().join("folders"), erased), "no byte of the erased row in any folder");
     assert!(w.folder_copies_of(&key("src-a")).unwrap().is_empty());
     assert_eq!(on_disk(&w, &one), vec![("b.txt".into(), b"bytes of b".to_vec())], "the other source stays");
-    let mut manifests: Vec<(Vec<u8>, usize)> = w.folder_leases().into_iter().map(|(l, e)| (l.row.key, e.len())).collect();
+    let mut manifests: Vec<(Vec<u8>, Vec<String>)> =
+        w.folder_leases().into_iter().map(|(l, e)| (l.row.key, e.into_iter().map(|e| e.relative_path).collect())).collect();
     manifests.sort();
-    assert_eq!(manifests, vec![(b"area-1".to_vec(), 1), (b"area-2".to_vec(), 0)], "each manifest drops the erased entry");
+    assert_eq!(manifests, vec![(b"area-1".to_vec(), vec!["b.txt".to_string()]), (b"area-2".to_vec(), vec![])], "each manifest drops the erased entry, and only it");
 
     // The erase of the folder's own row ends its lease with its bytes, and names what it dropped.
     let place = w.folder_place(&two).unwrap();

@@ -93,6 +93,8 @@ mod tests_folder;
 mod tests_folder_hostile;
 #[cfg(all(test, unix))]
 mod tests_folder_debts;
+#[cfg(all(test, unix))]
+mod tests_folder_crash_points;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
 pub use constraints::{KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE, Relaxed, setting_keys};
