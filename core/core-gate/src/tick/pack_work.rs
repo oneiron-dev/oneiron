@@ -20,6 +20,10 @@ use core_run::{PackTryEnd, PackWorkRow, TryState, WorkId};
 /// The verb on the receipts of the tick's own commits for a pack's work.
 const PACK_WORK: Name = Name::new("gate.pack_work");
 
+/// The first bytes of every id made from a piece of a pack's work: a try's own act (`(prefix, work, try number)`)
+/// and the inner calls of a try (`call::nested`'s `slot_base`, `prefix ++ work ++ request`, ruling R3).
+pub(crate) const CALL_PREFIX: &[u8] = b"pack work";
+
 pub(super) fn run_queued(gate: &mut Gate, pass: &mut Pass<'_>) {
     for (work, place, row) in core_run::pack_work_queued(&gate.store.snapshot()) {
         match one(gate, pass, work, place, &row) {
@@ -50,13 +54,15 @@ fn one(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId, place: Place, row: &P
         return Ok(true);
     }
     let removed = core_pack::catalogue::read_row(&view, &row.pack)?.is_none_or(|(_, r)| r.state == core_pack::catalogue::PackState::Removed);
-    if removed {
+    // Need MQ-N2: work an erase of a row it was about marked (`PackWorkRow::erased`) is ended before its entry runs.
+    if removed || row.erased() {
         if !pass.take() {
             return Ok(false);
         }
         let batch = core_run::pack_work_ended(&view, &here, work)?;
         drop(view);
-        pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(b"pack removed")).batch(batch), pass.times)?);
+        let step: &[u8] = if removed { b"pack removed" } else { b"about an erased row" };
+        pass.landed(land(gate, CoreCommit::new(gate, PACK_WORK, &subject(step)).batch(batch), pass.times)?);
         return Ok(true);
     }
     // Off, no body here, or a version that no longer declares the kind: the work waits.
@@ -127,7 +133,7 @@ fn one(gate: &mut Gate, pass: &mut Pass<'_>, work: WorkId, place: Place, row: &P
     let handed = core_pack_api::WorkTry { key: row.key().to_vec(), bytes: row.bytes().to_vec(), number, left: row.left().map(<[u8]>::to_vec) };
     let req = CallReq {
         // One act for each try: a try that was cut short landed nothing, and its next try is a new act.
-        call: CallId::of(&[b"pack work".as_slice(), &work.0.to_stored(), &number.to_be_bytes()]),
+        call: CallId::of(&[CALL_PREFIX, &work.0.to_stored(), &number.to_be_bytes()]),
         verb: row.kind.clone(),
         input: core_pack_api::ActInput { args: postcard::to_allocvec(&handed).expect("a try encodes: plain data"), place: reads_place.then_some(place), ..Default::default() }.encode(),
         presented: core_people::Presented::OneMachine,

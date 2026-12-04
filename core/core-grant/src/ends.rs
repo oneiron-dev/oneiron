@@ -105,6 +105,9 @@ pub enum EndCause {
     /// Reached by the end of another Grant it had not seen: given under that Grant, or the same
     /// powers to the same holder, at the moment of the end (card T2).
     ReachedByEnd,
+    /// Its holder was put out or left, by an act its give had not seen: it stays ended whatever
+    /// comes later, and a person let back in holds only what is given after ([`crate::fold::holder_went_out`]).
+    HolderWentOut,
 }
 
 /// The end of one Grant: the act that ended it (`None` on one machine with no root) and its cause.

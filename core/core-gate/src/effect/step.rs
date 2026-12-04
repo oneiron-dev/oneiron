@@ -116,7 +116,7 @@ fn header_of(row: &IntentRow) -> ActHeader {
         place: row.place,
         under: row.under.clone(),
         origin: match row.outer {
-            Some(outer) => Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new() },
+            Some(outer) => Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new() },
             None => Origin::Host,
         },
         proved: None,
@@ -444,6 +444,12 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     if let Some(Err(refusal)) = row.bound.as_ref().map(|bound| bound.still_holds(&view, &row.request, &row.key.call)) {
         return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
     }
+    // The design's rule "an erase leaves nothing" (chapter 3, 1.5): a request made from a row erased or redacted
+    // since it was served does not leave, whatever family carries the intent; it ends as the erase's sweep ends it.
+    if row.read.iter().any(|(key, served)| !crate::call::read_stands(&view, key, served)) {
+        let refusal = Refusal::new(words::ENVELOPE_CHANGED, "a row the request was made from was erased or redacted since it was served; nothing is sent");
+        return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
+    }
     *sent_now = true;
     report.sends += 1;
     let sent = broker::send(gate, &view, &broker::Leaving::of(&row), port.as_ref());
@@ -577,6 +583,19 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
             GATE_LIFE.go(S::Unknown, M::LookUp, S::Unknown)?;
             let view = gate.store.snapshot();
             let here = run_here(gate, times);
+            // Need BROWSER-N6: an operation declared never sent again is offered to nobody for a second send. The
+            // intent closes NOT CONFIRMED now (its hold stays held, LN-5; its pack is told so), a running try ends
+            // as for an unknown send, and an unconfirmed one stays so: nothing leaves again.
+            if row.never_sent_again {
+                GATE_LIFE.go(S::Unknown, M::RecordOutcome, S::Closed)?;
+                let close = match at {
+                    TryAt::Running { .. } => close_try(&view, &here, at, EndHow::Failed { cause: words::SEND_OUTCOME_UNKNOWN })?,
+                    _ => Batch::new(),
+                };
+                let receipt = record(gate, row, TryAt::None, IntentOutcome::NotConfirmed, close, Vec::new(), times, report)?;
+                report.receipts.push(receipt);
+                return Ok(Next::Stop);
+            }
             // CHOICE[C75]: the pack declares which of its acts may be sent again without repeating their effect.
             if idempotent(gate, &row) {
                 // "A verb declared idempotent is sent again", under the same id.

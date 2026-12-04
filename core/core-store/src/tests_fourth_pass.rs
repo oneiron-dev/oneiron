@@ -188,6 +188,45 @@ fn a_use_by_row_goes_with_the_row_s_delete_and_its_file_goes_with_the_last_use()
     });
 }
 
+/// Need G3, the holders of a staged part: each `stage_blob_until_taken_back` holds its file until `unstage_blob` gives
+/// that hold back, whatever a commit binds or drops; the last hold given back with no row using the bytes removes it.
+#[test]
+fn a_part_staged_until_taken_back_keeps_its_file_while_any_holder_holds_it() {
+    each_engine(|engine, store, mut w| {
+        let bytes = b"bytes two holders staged";
+        let b = w.stage_blob_until_taken_back(bytes).unwrap();
+        assert_eq!(w.stage_blob_until_taken_back(bytes).unwrap(), b);
+        ops(&mut w, vec![put_op("r", "one"), use_for("r", b)]).unwrap();
+        w.unstage_blob(&b).unwrap();
+        ops(&mut w, vec![Op::Delete { key: key("r") }]).unwrap();
+        // The other hold kept the file: a later commit binds the bytes, and they read back whole.
+        ops(&mut w, vec![put_op("s", "two"), use_for("s", b)]).unwrap();
+        w.unstage_blob(&b).unwrap();
+        assert_eq!(store.blob(&b).unwrap().as_deref(), Some(&bytes[..]), "{engine}");
+        ops(&mut w, vec![Op::Delete { key: key("s") }]).unwrap();
+        assert_eq!(store.blob(&b).unwrap(), None, "{engine}: no hold and no use: the file goes");
+    });
+}
+
+/// Need G3 with `stage_blob`: bytes staged again while a row uses them keep their file after the commit that drops the
+/// last use, until a commit binds them; the scrub removes the file all the same. The pilot's landing run, shrunk.
+#[test]
+fn a_part_staged_again_while_in_use_keeps_its_file_until_bound_and_the_scrub_takes_it() {
+    each_engine(|engine, store, mut w| {
+        let bytes = b"bytes staged twice";
+        let b = w.stage_blob(bytes).unwrap();
+        ops(&mut w, vec![put_op("r", "one"), use_for("r", b)]).unwrap();
+        assert_eq!(w.stage_blob(bytes).unwrap(), b);
+        ops(&mut w, vec![Op::Delete { key: key("r") }]).unwrap();
+        assert!(store.old_carriers().unwrap().contains(&Carrier::UnusedBlobFiles { hashes: vec![b] }), "{engine}: held");
+        ops(&mut w, vec![put_op("s", "two"), use_for("s", b)]).unwrap();
+        assert_eq!(store.blob(&b).unwrap().as_deref(), Some(&bytes[..]), "{engine}: bound after the drop");
+        assert_eq!(w.stage_blob(bytes).unwrap(), b);
+        ops(&mut w, vec![Op::Delete { key: key("s") }]).unwrap();
+        assert_eq!(w.scrub().unwrap().blob_files_removed, vec![b], "{engine}: the scrub takes the held file");
+    });
+}
+
 /// Old-fix properties ST5, ST18 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn blob_uses_by_row_are_the_same_after_a_reopen_and_after_a_compaction() {

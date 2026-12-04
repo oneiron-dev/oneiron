@@ -60,6 +60,14 @@ impl Build {
         self
     }
 
+    /// The same build with one more pack compiled in that has NO body (`BodyForm::None`): its declaration alone
+    /// (need G194). The host is handed the declaration and no body for it; its kinds and keys come with the build.
+    /// It can NOT add a verb, job or hook: a bodyless declaration that names one stops the build.
+    pub fn with_declaration(mut self, declaration: Declaration) -> Build {
+        self.compiled.push(declaration);
+        self
+    }
+
     /// The same build on a network that leads the destination `name` to the stand-in service on this machine's
     /// loopback. The host's table names no look-up path: a pack shapes its own look-up.
     pub fn reaching(mut self, name: &str, service: &Service) -> Build {
@@ -260,6 +268,11 @@ impl Vault {
     /// A call of the Owner that is done: its output, read as its form.
     pub fn owner<T: Serialize, O: DeserializeOwned>(&mut self, verb: Name, args: &T, place: Place) -> O {
         decode(&done(self.owner_answer(verb.clone(), args, place), &verb).0)
+    }
+
+    /// The public half of a key on the device ([`Vault::let_in`]): what a call that names that key is handed.
+    pub fn public_key_of(&self, key: &KeyHandle) -> core_secret::PublicKey {
+        self.device.lock().expect("the device").public(key).expect("a key of the device")
     }
 
     /// One call of the person whose key is on the device: the Gate's answer as it is.

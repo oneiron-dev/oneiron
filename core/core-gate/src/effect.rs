@@ -60,7 +60,11 @@ use core_base::register::{Name, Refusal};
 use core_rows::store::{Batch, Expected, View};
 use rows::{intent_draft, request_digest};
 
-pub(crate) use broker::{clean_request, declared};
+pub(crate) use broker::{clean_request, declared, declared_by};
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub use read::read_outside;
+#[cfg(not(feature = "opened_for_its_tests"))]
 pub(crate) use read::read_outside;
 pub(crate) use step::this_machine;
 
@@ -79,12 +83,14 @@ pub struct OutsideRequest {
     pub bound: Option<core_pack_api::BoundEnvelope>,
     /// The operation declares a look-up (`PortOperation::look_up`); `None`: a request a step of the Gate's own made.
     pub look_up: Option<bool>,
+    /// The operation is declared never sent a second time (`Declaration::never_sent_again`, need BROWSER-N6).
+    pub never_sent_again: bool,
 }
 
 impl OutsideRequest {
     /// A request of no declared operation, bound to no envelope.
     pub fn new(port: Name, request: Vec<u8>) -> OutsideRequest {
-        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None, look_up: None }
+        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None, look_up: None, never_sent_again: false }
     }
 }
 
@@ -230,9 +236,10 @@ pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
     ]
 }
 
+opened! {
 /// What `call` knows of an act's outside requests that the seam's header does not carry.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct JournalFacts {
+pub struct JournalFacts {
     /// The route the act was judged on and the rows its view served (step 2, seam 4).
     pub carried: Option<Carried>,
     /// The pack that sends and the entry its verb names in `on_outcome` (card T12): who hears the outcome is frozen
@@ -247,6 +254,13 @@ pub(crate) struct JournalFacts {
     pub reads_recipients: bool,
     /// The pack that sends (the owner of the verb): its pin in force is recorded on the intent.
     pub pack: Option<Name>,
+    /// The pack whose act called a verb of the core's own that sends (`secret.use` nested): its rows sort the
+    /// request at the call and again at each send (the core audit's H6).
+    pub called_by: Option<Name>,
+    /// The rows the act's requests may have been made from, at the version each was served
+    /// ([`rows::IntentRow::read`]). Empty: a step of the Gate's own, which read no row for a person.
+    pub read: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>,
+}
 }
 
 /// At admission: the recipients of a bound envelope are the addresses the act was judged for, every role, Bcc
@@ -320,7 +334,9 @@ pub(crate) fn journal_with(
             request_digest: request_digest(&request.port, &request.request),
             // CHOICE[C37]: one hold per act (LN-6), written before the act's commit; every request of the act carries it.
             hold,
-            idempotent_outside: request.safe_to_repeat,
+            // Need BROWSER-N6: never-sent-again wins over safe_to_repeat, frozen once, so the step and the resend
+            // after a renewed login read one word.
+            idempotent_outside: if request.never_sent_again { Some(false) } else { request.safe_to_repeat },
             answer_bound: bound,
             carried: facts.carried.clone(),
             state: IntentState::IntentWritten,
@@ -333,10 +349,13 @@ pub(crate) fn journal_with(
             not_here_reported: false,
             written: times.recording,
             told: facts.told.clone(),
+            called_by: facts.called_by.clone(),
             operation: request.operation.clone(),
             bound: request.bound.as_ref().map(Bound::of),
             look_up: request.look_up,
             sent_by: sent_by.clone(),
+            never_sent_again: request.never_sent_again,
+            read: facts.read.clone(),
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
@@ -462,9 +481,7 @@ pub(crate) fn hold_move_for_act(gate: &Gate, view: &dyn View, call: &CallId) -> 
 /// The Setting "keep what was sent" in force in this vault. Off when the tables declare no such key, when no value
 /// was set and when the value does not read.
 pub(crate) fn keeps_what_was_sent(gate: &Gate) -> bool {
-    let key = crate::tables::keys::KEEP_WHAT_WAS_SENT;
-    gate.tables.keys.get(&key).is_some()
-        && core_setting::value_in_force(&gate.store.snapshot(), &gate.tables.keys, &key, &core_setting::ReadAt::vault()).is_ok_and(|v| v.value.as_bool() == Some(true))
+    crate::tables::value_at_vault(&gate.store.snapshot(), &gate.tables.keys, &crate::tables::keys::KEEP_WHAT_WAS_SENT).and_then(|v| v.as_bool()) == Some(true)
 }
 
 /// For the commit that ends an outcome's mark (the pack's entry landed, the pack was removed, a holder let it go):
@@ -476,15 +493,16 @@ pub(crate) fn mark_ended(gate: &Gate, view: &dyn View, request_key: &[u8]) -> Ba
     }
 }
 
-/// For an erase's sweep: the request and the answer of every intent bound to the erased row leave the store,
-/// whatever "keep what was sent" says and whether or not the outcome's mark has ended. An intent not sent yet is
-/// not sent after it: its outgoing row is gone, which is a changed envelope.
+/// For an erase's sweep: the request and the answer of every intent bound to the erased row, or made from it
+/// ([`IntentRow::read`]), leave the store, whatever "keep what was sent" says and whether or not the outcome's mark
+/// has ended. An intent not sent yet is not sent after it: its outgoing row is gone, or a row it read does not
+/// stand, which is a changed envelope.
 pub(crate) fn drop_kept_of_row(view: &dyn View, erased: &core_rows::store::RowKey) -> Batch {
     let bound: Vec<IntentKey> = view
         .scan(&crate::kinds::TABLE_INTENT, &[])
         .into_iter()
         .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
-        .filter(|intent| intent.bound.as_ref().is_some_and(|b| b.row == *erased))
+        .filter(|intent| intent.bound.as_ref().is_some_and(|b| b.row == *erased) || intent.read.iter().any(|(read, _)| read == erased))
         .map(|intent| intent.key)
         .collect();
     drop_kept(view, &bound)
