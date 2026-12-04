@@ -39,20 +39,22 @@ const ED25519_STACK_WIPE: usize = if cfg!(debug_assertions) {
 };
 /// Stack bytes wiped after an SLH-DSA signature: 188,056 bytes in a release build and
 /// 464,504 in a dev build, so about 1.7x and 1.4x that.
+/// The same wipe follows a key made from seeds, which reached 6,440 and 7,568 bytes.
 const SLHDSA_STACK_WIPE: usize = if cfg!(debug_assertions) {
     640 * 1024
 } else {
     320 * 1024
 };
 
-/// Stack bytes wiped after an ML-DSA-87 signature: the signer reached 187,064 bytes below
-/// its caller in a release build and 239,960 in a dev build (painted by `sign::tests` on
-/// x86_64 Linux, rustc 1.96, 2026-12-04; the hedge `rnd` lay at 162,032 and 216,912), so
-/// about 1.7x and 1.6x that.
+/// Stack bytes wiped after an ML-DSA-87 signature and after a key made from its seed: the
+/// signer reached 187,064 bytes below its caller in a release build and 239,960 in a dev
+/// build, the key generation 263,816 and 296,048 (painted by `sign::tests` on x86_64 Linux,
+/// rustc 1.96, 2026-12-04; `rho'` and `K` lay at 209,088 and 248,176), so about 1.7x the
+/// deeper of the two.
 const MLDSA87_STACK_WIPE: usize = if cfg!(debug_assertions) {
-    384 * 1024
+    512 * 1024
 } else {
-    320 * 1024
+    448 * 1024
 };
 
 /// A signing key of one signature suite. Zeroizes on drop.
@@ -84,10 +86,8 @@ impl SigningKey {
     pub fn generate_slhdsa_sha2_256s<R: TryCryptoRng + ?Sized>(rng: &mut R) -> Result<Self> {
         let mut seeds = Zeroizing::new([0u8; 3 * SLHDSA_N]);
         fill(rng, &mut *seeds)?;
-        let (sk_seed, rest) = seeds.split_at(SLHDSA_N);
-        let (sk_prf, pk_seed) = rest.split_at(SLHDSA_N);
-        let key = slh_dsa::SigningKey::<Sha2_256s>::slh_keygen_internal(sk_seed, sk_prf, pk_seed);
-        Ok(Self::SlhDsaSha2_256s(Box::new(key)))
+        let seed = |at: usize| -> &[u8; 32] { seeds[at..at + SLHDSA_N].try_into().expect("32 bytes") };
+        Ok(Self::slhdsa_sha2_256s_from_seeds(seed(0), seed(SLHDSA_N), seed(2 * SLHDSA_N)))
     }
 
     /// A fresh ML-DSA-87 key: FIPS 204 ML-DSA.KeyGen, its 32-byte seed drawn from `rng`
@@ -100,7 +100,17 @@ impl SigningKey {
 
     /// The ML-DSA-87 key FIPS 204 ML-DSA.KeyGen_internal makes from this 32-byte seed
     /// (`xi`): for a key kept as its seed and remade when it signs, never stored whole.
+    /// Then wipes the stack the key generation ran on, as after a signature: it holds `K`,
+    /// `rho'` and the secret vectors made from the seed.
     pub fn mldsa87_from_seed(seed: &[u8; 32]) -> Self {
+        let key = Self::mldsa87_from_seed_inner(seed);
+        zeroize::zeroize_stack::<MLDSA87_STACK_WIPE>();
+        key
+    }
+
+    /// Out of line, so its frames sit below [`Self::mldsa87_from_seed`]'s and the wipe covers them.
+    #[inline(never)]
+    fn mldsa87_from_seed_inner(seed: &[u8; 32]) -> Self {
         let xi = Zeroizing::new(ml_dsa::B32::from(*seed));
         Self::MlDsa87(Box::new(ml_dsa::ExpandedSigningKey::<MlDsa87>::from_seed(&xi)))
     }
@@ -112,7 +122,22 @@ impl SigningKey {
 
     /// The SLH-DSA-SHA2-256s key FIPS 205 slh_keygen_internal makes from these three
     /// seeds: for a key kept as seeds and remade when it signs, never stored whole.
+    /// Then wipes the stack the key generation ran on, as after a signature: its WOTS+
+    /// chains start from `sk_seed`.
     pub fn slhdsa_sha2_256s_from_seeds(
+        sk_seed: &[u8; 32],
+        sk_prf: &[u8; 32],
+        pk_seed: &[u8; 32],
+    ) -> Self {
+        let key = Self::slhdsa_sha2_256s_from_seeds_inner(sk_seed, sk_prf, pk_seed);
+        zeroize::zeroize_stack::<SLHDSA_STACK_WIPE>();
+        key
+    }
+
+    /// Out of line, so its frames sit below [`Self::slhdsa_sha2_256s_from_seeds`]'s and the
+    /// wipe covers them.
+    #[inline(never)]
+    fn slhdsa_sha2_256s_from_seeds_inner(
         sk_seed: &[u8; 32],
         sk_prf: &[u8; 32],
         pk_seed: &[u8; 32],

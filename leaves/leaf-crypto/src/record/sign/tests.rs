@@ -179,3 +179,45 @@ fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
         assert_eq!(wiped.depth_of(bytes), None, "{name} left on the stack");
     }
 }
+
+/// The stack promise for key generation from seeds, which the core runs at every format-2
+/// signature: the bare generator of each post-quantum key leaves a secret made from its
+/// seed below its caller, the public door leaves none, and the wipe covers its reach.
+#[test]
+fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
+    use sha3::Shake256;
+    use sha3::digest::{ExtendableOutput, Update, XofReader};
+
+    let xi = ladder(23);
+    let mut squeezed = [0u8; 32 + 64 + 32];
+    let mut h = Shake256::default();
+    h.update(&xi);
+    h.update(&[8, 7]);
+    h.finalize_xof().read(&mut squeezed);
+    let mldsa_secrets = [("rho'", squeezed[32..96].to_vec()), ("K", squeezed[96..].to_vec())];
+    let (sk_seed, sk_prf, pk_seed) = (ladder(5), ladder(105), ladder(205));
+    let slh_secrets = [("sk.seed", sk_seed.to_vec()), ("sk.prf", sk_prf.to_vec())];
+
+    let cases: [(&str, usize, &dyn Fn(), &dyn Fn(), &[(&str, Vec<u8>)]); 2] = [
+        ("ml-dsa-87", MLDSA87_STACK_WIPE, &|| drop(SigningKey::mldsa87_from_seed_inner(&xi)), &|| drop(SigningKey::mldsa87_from_seed(&xi)), &mldsa_secrets),
+        (
+            "slh-dsa",
+            SLHDSA_STACK_WIPE,
+            &|| drop(SigningKey::slhdsa_sha2_256s_from_seeds_inner(&sk_seed, &sk_prf, &pk_seed)),
+            &|| drop(SigningKey::slhdsa_sha2_256s_from_seeds(&sk_seed, &sk_prf, &pk_seed)),
+            &slh_secrets,
+        ),
+    ];
+    for (name, wipe, bare_step, door, secrets) in cases {
+        let span = wipe + 64 * 1024;
+        let bare = stack_probe::run(span, &mut || bare_step());
+        let wiped = stack_probe::run(span, &mut || door());
+        eprintln!("{name}: key generation reached {} bytes below its caller; the wipe covers {wipe}", bare.depth());
+        for (secret, bytes) in secrets {
+            eprintln!("{name}: {secret}: bare {:?}, wiped {:?}", bare.depth_of(bytes), wiped.depth_of(bytes));
+            assert_eq!(wiped.depth_of(bytes), None, "{name}: {secret} left on the stack");
+        }
+        assert!(bare.depth() <= wipe, "{name}");
+        assert!(secrets.iter().any(|(_, bytes)| bare.depth_of(bytes).is_some()), "{name}: the probe must see what the bare generator leaves");
+    }
+}
