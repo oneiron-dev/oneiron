@@ -22,3 +22,5 @@ core-pack = { workspace = true }
 core-setting = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
+postcard = { workspace = true }
+serde = { workspace = true }
