@@ -23,3 +23,7 @@ the goal. It admits nothing: the pack that owns the thing reads the verdict (`ex
   from the ask's settlement, and it becomes a preference of the goal. No caller names a pick of their own, and no
   pick changes a goal.
 - A weave waits for a held-out win in its campaign and takes two distinct, measured parents.
+- A target's run is a call the loop makes under a measure or a confirm, so the loop's own Grant stands on its way.
+  It asks for two verbs of the pack `model` that such a run may need: the read `model.offers` and the free attempt
+  whose answer is not kept, `model.attempt.free.unkept`, so a campaign over a model seat can run its probes. It asks
+  for no paid attempt, no kept answer and no send: a run that needs one is refused.

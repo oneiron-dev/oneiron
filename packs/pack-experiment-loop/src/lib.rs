@@ -139,6 +139,21 @@ pub mod axis {
     pub const VALUE: Name = Name::new("experiment.axis.value");
 }
 
+/// The verbs of the pack `model` that a target's run may ask inside a campaign, spelt again from its published
+/// names (a pack's crate names no other pack's crate). A filler's run is a nested call under a measure or a confirm,
+/// and every holder on the way holds the power of each verb it reaches: the loop's own Grant asks for these, so a
+/// campaign over a model seat can run its probes. The read of the offers and the free attempt whose answer the Gate
+/// keeps not: no paid attempt, no kept answer, no send.
+pub mod model {
+    use core_pack_api::base::register::Name;
+    /// Read: the offers that can serve a role here for this caller.
+    pub const OFFERS: Name = Name::new("model.offers");
+    /// One attempt at one offer that is free or paid by a plan, whose answer the Gate does not keep.
+    pub const ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    /// The two powers of the pack `model` the loop's Grant asks for.
+    pub const RUN_POWERS: [Name; 2] = [OFFERS, ATTEMPT_FREE_UNKEPT];
+}
+
 /// Its Setting keys. Every one is NORMAL.
 pub mod keys {
     use core_pack_api::base::register::Name;
