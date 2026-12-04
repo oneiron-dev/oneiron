@@ -277,6 +277,17 @@ impl ClaimBody {
     }
 }
 
+/// Need G45: the key of the row of the text operation `op` of `entity`'s document (an operation of any line of it),
+/// to name a revision among the sources (`written_from`) of a row, a record or an edge: one that stands, or one this
+/// act's edit, fork or import just put in the batch the row joins (`MemoryCalls::put_table_row_in_batch` and its
+/// kin). The key Memory writes the operation under (`core_memory::text_ops::op_key`). It can NOT reach anything: a
+/// key is a name, and a source the act's reader is not given refuses the move that names it.
+pub fn document_op_key(entity: EntityId, op: crate::document::OpId) -> RowKey {
+    let mut k = entity.0.to_stored().to_vec();
+    k.extend_from_slice(&op.0.to_stored());
+    RowKey::new(Name::new("memory.document"), k)
+}
+
 /// The key of a claim: its subject first, so the claims about an entity are one prefix.
 pub fn claim_key(subject: EntityId, id: ClaimId) -> RowKey {
     let mut k = subject.0.to_stored().to_vec();
