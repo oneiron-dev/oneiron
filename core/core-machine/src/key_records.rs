@@ -332,16 +332,31 @@ pub struct KeyRecordsReleased {
     pub capsule: Id,
 }
 
-/// What the log says of one capsule: the records it names, and the acts that named and released it.
+/// What the log says of one capsule: each naming that counted, by its act, and an Owner's releases, each of which
+/// ends every naming of the capsule.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CapsuleFacts {
-    records: BTreeSet<KeyRecordId>,
-    named: BTreeSet<ActId>,
+    named: BTreeMap<ActId, Naming>,
     released: BTreeSet<ActId>,
-    /// The machines that signed a naming of the capsule, the machines that sealed it: with the machines whose key
-    /// records it names and an Owner, the only signers whose release counts. Left out of the bytes when empty.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    namers: BTreeSet<MachineId>,
+}
+
+/// One naming of a capsule: its signer's machine (`None`: an Owner's key), the records it names, whether it is a
+/// FIRST naming (one that saw no naming of the capsule among its ancestors: the machine that sealed the capsule), and
+/// the releases of machines that end it. Each is judged by its act's own ancestry, so the facts are alike in every
+/// order of arrival.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Naming {
+    by: Option<MachineId>,
+    records: BTreeSet<KeyRecordId>,
+    first: bool,
+    ended: BTreeSet<ActId>,
+}
+
+impl CapsuleFacts {
+    /// The namings among the ancestors `seen` gives.
+    fn seen_by<'a>(&'a self, seen: &'a dyn Fn(&ActId) -> bool) -> impl Iterator<Item = &'a Naming> + 'a {
+        self.named.iter().filter(move |(act, _)| seen(act)).map(|(_, naming)| naming)
+    }
 }
 
 /// One recipient, purpose and algorithm: the unit that has at most one active record.
@@ -468,9 +483,12 @@ impl MachinePart {
         self.live_capsules(BTreeSet::new(), &|_| true)
     }
 
+    /// The records of every naming seen, of a capsule whose release is not seen: two namings that did not see each
+    /// other both guard what they name.
     fn live_capsules(&self, at: BTreeSet<ActId>, seen: &dyn Fn(&ActId) -> bool) -> LiveCapsules {
-        let live = self.capsule_names.values().filter(|capsule| capsule.named.iter().any(seen) && !capsule.released.iter().any(seen));
-        LiveCapsules { at, records: live.flat_map(|capsule| capsule.records.iter().copied()).collect() }
+        let live = self.capsule_names.values().filter(|capsule| !capsule.released.iter().any(seen));
+        let named = |capsule: &CapsuleFacts| capsule.seen_by(seen).filter(|naming| !naming.ended.iter().any(seen)).flat_map(|naming| naming.records.iter().copied()).collect::<Vec<_>>();
+        LiveCapsules { at, records: live.flat_map(named).collect() }
     }
 }
 
@@ -695,36 +713,53 @@ fn seals_or_owns(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<Opti
     }
 }
 
-/// `machine.key_records_named`: the capsule names these records from this act on, for every act that saw it. A
-/// capsule's id is the digest of its bytes, so a naming of an id already named with OTHER records is refused.
+/// `machine.key_records_named`: the capsule names these records from this act on, for every act that saw it. The
+/// machine that sealed it names it first, in the commit of its seal. A capsule's id is the digest of its bytes, so
+/// a naming that SAW the capsule named, by another signer or with other records, is refused: no machine becomes a
+/// namer of what another sealed by naming it again. Namings that did not see each other all count and guard the
+/// union of what they name (a naming can hold a retirement back, never let one through), whatever their ids.
 pub(crate) fn named_by_capsule(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordsNamed, h: &Handed<'_>) -> Result<(), Refusal> {
-    let namer = seals_or_owns(p, act, h)?;
+    let by = seals_or_owns(p, act, h)?;
     let records: BTreeSet<KeyRecordId> = x.records.into_iter().collect();
-    if p.capsule_names.get(&x.capsule).is_some_and(|facts| !facts.named.is_empty() && facts.records != records) {
-        return refuse(words::CAPSULE_NAMED_OTHERWISE, "this capsule is already named with other key records; its id is the digest of its bytes, so it names one set");
+    let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
+    let earlier: Vec<&Naming> = p.capsule_names.get(&x.capsule).map(|facts| facts.seen_by(&seen).collect()).unwrap_or_default();
+    if earlier.iter().any(|naming| naming.by != by || naming.records != records) {
+        return refuse(words::CAPSULE_NAMED_OTHERWISE, "this capsule is already named, by another signer or with other key records; its id is the digest of its bytes, so its sealer names one set");
     }
-    let facts = p.capsule_names.entry(x.capsule).or_default();
-    facts.records = records;
-    facts.named.insert(act.id);
-    facts.namers.extend(namer);
+    let first = earlier.is_empty();
+    p.capsule_names.entry(x.capsule).or_default().named.insert(act.id, Naming { by, records, first, ended: BTreeSet::new() });
     Ok(())
 }
 
-/// `machine.key_records_released`: the capsule ended; an act that saw this names it live no more. PROVED, NOT
-/// CLAIMED: the release counts from a machine that named the capsule (it sealed it), from a machine whose key
-/// records the capsule names (it opens it), or from an Owner; a release of a capsule not yet named here, from an
-/// Owner alone. Any other machine of the vault releases nothing, so no machine lifts the retirement's guard on what
-/// another machine sealed.
+/// `machine.key_records_released`: the capsule ended; an act that saw this release names it live no more. PROVED,
+/// NOT CLAIMED, by the namings among the release's OWN ancestors: a machine's release ends each seen naming it is the
+/// first namer of (it sealed the capsule) or whose key records are its own (it opens it), and counts only when it
+/// ends one; an Owner's release ends every naming. No machine lifts the guard of a naming it neither made first nor
+/// opens (a naming of its own made beside the sealer's ends only its own), and the answer is alike in every order.
 pub(crate) fn released_by_capsule(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordsReleased, h: &Handed<'_>) -> Result<(), Refusal> {
     let machine = seals_or_owns(p, act, h)?;
-    let opens = |facts: &CapsuleFacts, m: &MachineId| {
-        facts.records.iter().filter_map(|r| p.key_records.slot_of(r)).any(|(slot, _)| slot.recipient.role == RecipientRole::Machine && slot.recipient.id == m.0)
+    let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
+    let opens = |naming: &Naming, m: &MachineId| {
+        naming.records.iter().filter_map(|r| p.key_records.slot_of(r)).any(|(slot, _)| slot.recipient.role == RecipientRole::Machine && slot.recipient.id == m.0)
     };
-    let proved = h.signer_acts_as_owner || machine.is_some_and(|m| p.capsule_names.get(&x.capsule).is_some_and(|facts| facts.namers.contains(&m) || opens(facts, &m)));
-    if !proved {
-        return refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a capsule's release is signed by the machine that named it, by a machine whose key records it names, or by an Owner");
+    let proves = |naming: &Naming, m: &MachineId| (naming.first && naming.by == Some(*m)) || opens(naming, m);
+    if h.signer_acts_as_owner {
+        p.capsule_names.entry(x.capsule).or_default().released.insert(act.id);
+        return Ok(());
     }
-    p.capsule_names.entry(x.capsule).or_default().released.insert(act.id);
+    let ends: Vec<ActId> = match (machine, p.capsule_names.get(&x.capsule)) {
+        (Some(m), Some(facts)) => facts.named.iter().filter(|(naming, n)| seen(naming) && proves(n, &m)).map(|(naming, _)| *naming).collect(),
+        _ => Vec::new(),
+    };
+    if ends.is_empty() {
+        return refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a capsule's release is signed by the machine that named it first, by a machine whose key records it names, or by an Owner, after the naming");
+    }
+    let facts = p.capsule_names.entry(x.capsule).or_default();
+    for naming in ends {
+        facts.named.entry(naming).and_modify(|n| {
+            n.ended.insert(act.id);
+        });
+    }
     Ok(())
 }
 

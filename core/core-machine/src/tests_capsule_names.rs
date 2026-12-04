@@ -116,3 +116,55 @@ fn a_capsule_is_released_only_by_its_namer_a_machine_it_names_or_an_owner() {
     let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
     fold_by_the_log(&mut w, &retire).unwrap();
 }
+
+/// The promise (the second readings of the switch's join 3, MED 1 of `key_records.rs`): a machine of the vault that
+/// SAW a capsule named by the machine that sealed it names it no more, not even with the same records, so it never
+/// becomes a namer whose release lifts the guard; its release is refused and the retirement stays refused.
+#[test]
+fn a_machine_that_saw_the_sealers_naming_neither_names_the_capsule_again_with_the_same_records_nor_releases_it() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let (_, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let (_, phone_key, _) = w.pair(2, Reach::Vault, None, None);
+    let one = stated(&w, escrow(), THIRD_PART, 1, b"key one");
+    for draft in [key_record_draft(&one), key_activation_draft(one.id())] {
+        let act = w.sign_next(&owner, draft);
+        w.fold(&act, PLAIN).unwrap();
+    }
+    let sealed = capsule(b"sealed by the laptop");
+    let naming = w.sign_next(&laptop_key, key_records_named_draft(sealed, &[one.id().0]));
+    w.fold(&naming, PLAIN).unwrap();
+    let again = w.sign_next(&phone_key, key_records_named_draft(sealed, &[one.id().0]));
+    assert_eq!(word(w.fold(&again, PLAIN)), words::CAPSULE_NAMED_OTHERWISE, "the same records from another machine");
+    let claimed = w.sign_next(&phone_key, key_records_released_draft(sealed));
+    assert_eq!(word(w.fold(&claimed, PLAIN)), words::KEY_SIGNER_NOT_ON_TRUST_PATH);
+    let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
+    assert_eq!(word(fold_by_the_log(&mut w, &retire)), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE, "the guard holds");
+}
+
+/// The promise (the same readings, MED 2): two namings of one capsule id that did not see each other both count, in
+/// every order of arrival, whatever their ids: the sealer's naming guards its records though another machine named
+/// the id beside it with others. That machine's release ends its own naming alone, and a release that saw no naming
+/// is refused in every order: no first-wins by an id a signer can grind.
+#[test]
+fn two_namings_of_one_capsule_that_did_not_see_each_other_both_guard_in_every_order_and_a_release_ends_only_what_it_proves() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let (_, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let (_, phone_key, _) = w.pair(2, Reach::Vault, None, None);
+    let (one, two) = (stated(&w, escrow(), THIRD_PART, 1, b"key one"), stated(&w, escrow(), THIRD_PART, 2, b"key two"));
+    for draft in [key_record_draft(&one), key_activation_draft(one.id()), key_record_draft(&two), key_activation_draft(two.id())] {
+        let act = w.sign_next(&owner, draft);
+        w.fold(&act, PLAIN).unwrap();
+    }
+    let before: Vec<_> = w.head.into_iter().collect();
+    let sealed = capsule(b"sealed by the laptop");
+    let true_naming = w.sign(&laptop_key, key_records_named_draft(sealed, &[one.id().0]), before.clone(), 20);
+    let beside = w.sign(&phone_key, key_records_named_draft(sealed, &[two.id().0]), before.clone(), 20);
+    let its_own_release = w.sign(&phone_key, key_records_released_draft(sealed), vec![beside.id()], 30);
+    let blind_release = w.sign(&phone_key, key_records_released_draft(sealed), before, 30);
+    let (part, refused, orders) = crate::tests_key_records::fold_in_every_order(&w, &[&true_naming, &beside, &its_own_release, &blind_release]);
+    assert!(orders > 1);
+    assert_eq!(refused, [3].into(), "only the release that saw no naming is refused, in every order");
+    assert_eq!(part.live_capsules_now().records, [one.id()].into(), "the sealer's naming guards; the one beside it ended with its own release");
+}
