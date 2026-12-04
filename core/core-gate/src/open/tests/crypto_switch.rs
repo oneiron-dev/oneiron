@@ -15,14 +15,14 @@ use core_secret::policy::{KEY_CRYPTO_POLICY, Policy, Span};
 use core_secret::{AlgorithmId, PolicyRead, PolicyStanding};
 use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotWrite};
 
-const X25519: AlgorithmId = AlgorithmId(0x0301);
-const ML_KEM: AlgorithmId = AlgorithmId(0x0302);
-const FRODO: AlgorithmId = AlgorithmId(0x0303);
+pub(super) const X25519: AlgorithmId = AlgorithmId(0x0301);
+pub(super) const ML_KEM: AlgorithmId = AlgorithmId(0x0302);
+pub(super) const FRODO: AlgorithmId = AlgorithmId(0x0303);
 /// The class "between your machines" in a policy's `classes`.
 const BETWEEN: usize = 1;
 
 /// The Owner's own signed act that states `policy`, over the heads of the slot as this machine holds them.
-fn owner_states(gate: &mut Gate, what: &[u8], policy: &Policy, t: u64) -> Result<(), Refusal> {
+pub(super) fn owner_states(gate: &mut Gate, what: &[u8], policy: &Policy, t: u64) -> Result<(), Refusal> {
     let slot = SlotId { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault };
     let payload = SettingActPayload { writes: vec![SlotWrite::set(KEY_CRYPTO_POLICY, SettingPlace::Vault, &policy.to_value(), gate.folded.setting.heads(&slot))] }.encode();
     let acts = sign_chain(gate, vec![(None, core_setting::ACT_SET, payload)], at(t));
@@ -78,7 +78,7 @@ fn owner_calls_the_seal(gate: &mut Gate, what: &[u8], t: u64) -> (CallId, CallAn
     (call, gate.call(CallReq { call, verb: SET, input, presented, for_whom: None, place: core_vault::log::log_place() }, at(t)))
 }
 
-fn epochs_registered(gate: &Gate) -> Vec<u64> {
+pub(super) fn epochs_registered(gate: &Gate) -> Vec<u64> {
     let inventory = Inventory::read(&gate.store.snapshot());
     assert!(inventory.unreadable.is_empty(), "every registration reads");
     let mut epochs: Vec<u64> = inventory.live.iter().map(|registration| registration.epoch).collect();
