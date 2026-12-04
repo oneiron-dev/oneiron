@@ -245,14 +245,20 @@ fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
 }
 
 /// The door of need MR-SAID-DROP: a body asks Secret's scan before it puts a value; a name shaped like a key is
-/// named by its pattern, plain words by none. The Gate's own scan of what an act puts is not changed by it (need
-/// N4's proof of a model name shaped like a key still holds).
+/// named by its pattern, plain words by none. The pattern the vault's Setting allows reads none, as the Gate's own
+/// scan of a put lets it through, and another pattern is still named. The Gate's own scan of what an act puts is
+/// not changed by it (need N4's proof of a model name shaped like a key still holds).
 #[test]
 fn mr_said_drop_a_body_reads_the_pattern_of_a_value_before_it_puts_it() {
+    use core_secret::scan::{AWS_ACCESS_KEY_ID, KEY_SCAN_ALLOWS_PATTERN};
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed_reading(&dir);
-    let shaped: Result<Option<Name>, Name> = ask(&mut gate, "scan a key", &SCAN, &key_shaped(), 2_000);
-    assert!(matches!(shaped, Ok(Some(_))), "{shaped:?}");
-    let plain: Result<Option<Name>, Name> = ask(&mut gate, "scan words", &SCAN, &MODEL_A.to_string(), 2_100);
-    assert_eq!(plain, Ok(None));
+    let scan = |gate: &mut Gate, id: &str, value: String, ms: u64| -> Result<Option<Name>, Name> { ask(gate, id, &SCAN, &value, ms) };
+    assert_eq!(scan(&mut gate, "scan a key", key_shaped(), 2_000), Ok(Some(AWS_ACCESS_KEY_ID)));
+    assert_eq!(scan(&mut gate, "scan words", MODEL_A.to_string(), 2_100), Ok(None));
+    let allow = crate::core_body::part_a::setting::SlotValue { key: KEY_SCAN_ALLOWS_PATTERN, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Name(AWS_ACCESS_KEY_ID) };
+    done(call(&mut gate, "allow one pattern", "setting.set", &allow, vault_place(), at(2_200)));
+    assert_eq!(scan(&mut gate, "scan the allowed key", key_shaped(), 2_300), Ok(None), "the pattern the Setting allows");
+    let other = crate::call::secret_scan_tests::github_shaped();
+    assert_eq!(scan(&mut gate, "scan another key", other, 2_400), Ok(Some(core_secret::scan::GITHUB_TOKEN)), "another pattern is still named");
 }
