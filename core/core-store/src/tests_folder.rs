@@ -43,6 +43,9 @@ pub(super) struct CutFiles {
     pub(super) renames_fail: AtomicBool,
     pub(super) blob_removals_fail: AtomicBool,
     pub(super) fold_case: AtomicBool,
+    /// Every flush answers at once: a crash of the process (not of the power) loses no write, so
+    /// a proof of order alone runs without waiting on the disk.
+    pub(super) flushes_skipped: AtomicBool,
     pub(super) log: Mutex<Vec<String>>,
 }
 
@@ -87,6 +90,9 @@ impl StoreFiles for CutFiles {
         self.inner().append(name, bytes)
     }
     fn flush(&self, name: &str) -> io::Result<()> {
+        if self.flushes_skipped.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.inner().flush(name)
     }
     fn cut(&self, name: &str, len: u64) -> io::Result<()> {
@@ -109,6 +115,9 @@ impl StoreFiles for CutFiles {
             self.refuse(&self.flushes_fail, under)?;
         }
         self.note("flush", under);
+        if self.flushes_skipped.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         self.inner().flush_folder(&self.fold(under))
     }
     fn list_folders(&self, under: &str) -> io::Result<Vec<String>> {
@@ -142,6 +151,12 @@ pub(super) fn open_cut(dir: &Path, fk: &Arc<FileKey>, cut: bool) -> (Arc<CutFile
     let files = Arc::new(CutFiles { inner: Some(FolderFiles::new(dir)), cut: AtomicBool::new(cut), ..CutFiles::default() });
     let (store, w) = Store::open_on(files.clone(), fk.clone(), BUILD).unwrap();
     (files, store, w)
+}
+
+/// The store in `dir` over files that skip every flush (see [`CutFiles::flushes_skipped`]).
+pub(super) fn open_unflushed(dir: &Path, fk: &Arc<FileKey>) -> (Store, WriteHandle) {
+    let files = Arc::new(CutFiles { inner: Some(FolderFiles::new(dir)), flushes_skipped: AtomicBool::new(true), ..CutFiles::default() });
+    Store::open_on(files, fk.clone(), BUILD).unwrap()
 }
 
 /// The rows `src-a` (with bytes) and `area`, and the folder of `area` laid with `a.txt` from `src-a`.
