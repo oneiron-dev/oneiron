@@ -31,14 +31,18 @@ pub const KIND_DOCUMENT_OP: Name = Name::new("memory.document_op");
 /// chain of operations; an arrived row past it is skipped, so no stored length makes a read walk more than this.
 pub const MOST_CHARS_OF_ONE_OP: u32 = 1 << 16;
 
-/// The stored body of an operation's row: the operation, who wrote it, where its words came from, and when.
+/// The stored body of an operation's row, of a text ([`OpRow`]) or of a layout (`crate::layout_ops::LayoutOpRow`): the
+/// operation, who wrote it, where its words came from, and when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpRow {
-    pub op: DocumentOp,
+pub struct OperationRow<O> {
+    pub op: O,
     pub writer: Writer,
     pub source: Source,
     pub at: Moment,
 }
+
+/// The stored body of a text operation's row.
+pub type OpRow = OperationRow<DocumentOp>;
 
 /// The id of an operation: a hash of its whole row (line, cause, place, text, deletes, writer and class, source,
 /// moment), taken with `emptied` at 0, so a row with the same id and another source or writer is no operation.
