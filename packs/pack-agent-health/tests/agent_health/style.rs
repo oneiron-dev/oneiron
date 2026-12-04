@@ -58,7 +58,7 @@ fn two_hundred_long_bold_replies_of_one_model_then_two_hundred_short_of_another_
     let agent: Id = scribe.person.into();
     let args = StyleArgs { agent: Some(agent), documents: vec![document, document] };
     let styled: Styled = vault.owner(verbs::STYLE, &args, home());
-    assert_eq!(styled, Styled { turns: 400, unstated: 0, rows: 2, drifts: 1 });
+    assert_eq!(styled, Styled { turns: 400, unstated: 0, rows: 2, drifts: 1, ..Styled::default() });
 
     let rows: Vec<StyleRow> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::STYLE).filter_map(|(_, row)| row.read_in_form().ok()).collect();
     vault.reopen();

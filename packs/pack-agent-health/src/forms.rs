@@ -485,6 +485,12 @@ pub struct Styled {
     pub unstated: u32,
     pub rows: u32,
     pub drifts: u32,
+    /// Style rows this call's histories reach that were left as they stood: a history a stored row counts is not shown
+    /// to this act (or no longer proved the agent's), so the row could not count every history that made it.
+    pub rows_left: u32,
+    /// The drift card stands as it was: writing it again would have dropped a history it names that this act is not
+    /// shown. The rows of the call are written all the same.
+    pub card_left: bool,
 }
 
 /// The style numbers of one agent's turns under one model in one window: numbers only, no word of a turn.
