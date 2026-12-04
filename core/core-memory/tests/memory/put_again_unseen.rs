@@ -167,3 +167,23 @@ fn a_row_written_again_while_one_of_its_sources_is_archived_keeps_that_source_an
     assert_eq!(v.view().get(&card(12).key).map(|row| row.body), Some(card(12).body), "the card holds the new numbers");
     assert!(erase_takes(&v, &kept, &card(12).key), "the erase of the archived source takes the card");
 }
+
+/// The join half of the door's sentence on an ARCHIVED source (reading of run 3, LOW): a card written from a history
+/// that carries an imported file as its own source, the file archived since, is written again from the same history.
+/// The write is made, the lineage keeps the archived file as the history carries it, and its erase takes the card.
+#[test]
+fn a_row_written_again_from_a_source_that_carries_an_archived_row_keeps_it_and_its_erase_takes_the_row() {
+    let mut v = Vault::new();
+    let file = record(&mut v, 1, "the imported file", "act-1/f");
+    let history = record_from(&mut v, 2, &file);
+    v.apply(&human(10), put(&v, 10, &|_| true, std::slice::from_ref(&history)).expect("the card, from the history"));
+    v.apply(&human(11), archive(&v.view(), &human(11), &file).expect("the archive"));
+    let view = v.view();
+    let not_archived = |key: &RowKey| !is_archived(&view, key);
+    let again = put(&v, 12, &not_archived, std::slice::from_ref(&history)).expect("the card again, from the same history");
+    v.apply(&human(12), again);
+    assert_eq!(v.view().get(&card(12).key).map(|row| row.body), Some(card(12).body), "the card holds the new numbers");
+    let lineage = lineage_of(&v.view(), &card(12).key).expect("the card's lineage");
+    assert!(lineage.sources.contains_key(&file), "the archived file stays a source of the card: {lineage:?}");
+    assert!(erase_takes(&v, &file, &card(12).key), "the erase of the archived file takes the card");
+}
