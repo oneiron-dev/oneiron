@@ -40,7 +40,7 @@ fn a_delete_that_travels_takes_out_on_its_writer_what_its_mark_takes_out_on_a_pe
 
         let gone = delete(&a, &note);
         let door = crate::deletes_that_travel(&a.view(), &a.kinds, gone.clone(), Moment(20)).expect("a plain delete passes");
-        let deletes_of_the_note = door.batch.wants.iter().filter(|w| matches!(w, core_rows::store::Want::Delete(k) if *k == note)).count();
+        let deletes_of_the_note = door.wants.iter().filter(|w| matches!(w, core_rows::store::Want::Delete(k) if *k == note)).count();
         assert_eq!(deletes_of_the_note, 1, "the body's own delete of the row, and no second one");
         act(&mut a, 20, gone);
         assert!(lineage_here(&a).is_none(), "the writer takes the lineage out with the row, as a peer does");
@@ -69,8 +69,8 @@ fn memorys_own_delete_of_a_packs_row_gets_no_second_mark_and_no_second_removal()
     act(&mut a, 10, put_derived("a note"));
     let gone = core_memory::delete(&a.view(), &a.cx(20), &note, core_memory::DeleteCause::Asked).expect("Memory deletes the pack's row");
     let door = crate::deletes_that_travel(&a.view(), &a.kinds, gone.clone(), Moment(20)).expect("the batch passes");
-    assert_eq!(door.batch, gone, "the door adds nothing to Memory's own delete");
-    let deletes = |key: &RowKey| door.batch.wants.iter().filter(|w| matches!(w, Want::Delete(k) if k == key)).count();
+    assert_eq!(door, gone, "the door adds nothing to Memory's own delete");
+    let deletes = |key: &RowKey| door.wants.iter().filter(|w| matches!(w, Want::Delete(k) if k == key)).count();
     assert_eq!((deletes(&note), deletes(&lineage_key(&note))), (1, 1), "one delete of the row and one of its lineage");
     act(&mut a, 20, gone);
     assert!(text(&a).is_none() && lineage_here(&a).is_none() && mark(&a).is_none(), "the row and its lineage are gone, under Memory's mark alone");

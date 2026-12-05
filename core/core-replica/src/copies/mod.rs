@@ -38,7 +38,7 @@ mod legal_tests;
 pub(crate) mod handover_arrival_tests;
 
 pub use archive::{
-    Attached, BringIn, BringInReport, BringInStep, BroughtIn, CarriedSecret, Fullness, MembersRowsCarried, PersonalRows, TakeOut, TakenOut,
+    Approved, Attached, BringIn, BringInReport, BringInStep, BroughtIn, CarriedSecret, Fullness, MembersRowsCarried, PersonalRows, TakeOut, TakenOut,
     VaultArchive, approve_retained, attached_files, bring_in, bring_in_with_zones, drop_retained, export_fullness, take_out, take_out_judged,
     verify_archive,
 };

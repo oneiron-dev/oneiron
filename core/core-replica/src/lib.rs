@@ -94,6 +94,8 @@ mod delete_order_tests;
 #[cfg(test)]
 mod delete_reach_tests;
 #[cfg(test)]
+mod first_stamp_tests;
+#[cfg(test)]
 mod path_tests;
 #[cfg(test)]
 mod mark_kind_tests;
@@ -120,7 +122,7 @@ pub use holding::{
     holder_facts, machine_writer, next_memory_confirmation, record_holding, say_follows, say_opened, who_else_holds,
 };
 pub use life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState, BEHIND_LIFE, BehindMove, BehindState, INVARIANTS};
-pub use merge::{DeleteMark, MergeRule, Merged, TravellingDeletes, deletes_that_travel, mark_delete, merge_rows, rule_for, with_delete_marks};
+pub use merge::{DeleteMark, MergeRule, Merged, deletes_that_travel, mark_delete, merge_rows, rule_for, stamp_from};
 pub use path::{MemoryPort, Port, jobs, predict, retry_exchange};
 pub use reach::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy};
 pub use bytes::{

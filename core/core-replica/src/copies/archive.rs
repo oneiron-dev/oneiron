@@ -1016,7 +1016,12 @@ fn open_record(view: &dyn View, id: Id) -> Result<(Row, BroughtBack), Refusal> {
 /// into force as a row (only the frame takes an act in), so it is dropped. A retained mark joins
 /// the mark here by strength (a mark never weakens), and a mark that keeps a row out takes that
 /// row out here, with what it reaches on this machine, as if it had arrived from a peer.
-pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<Batch, Refusal> {
+///
+/// A row that comes into force KEEPS THE STAMP IT HAD in the copy (need ART-N5): the stamp it was judged by is the
+/// stamp it lands with ([`Approved::into_change`]). Stamped by the approving act instead, a row of a backup that
+/// predates a delete would outlive the delete's mark (ordered by stamps) on a machine the mark has not reached yet,
+/// and be served again on every machine.
+pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<Approved, Refusal> {
     let (row, mut rec) = open_record(view, id)?;
     COPY_BACK_LIFE.go(CopyBackState::Retained, CopyBackMove::Approve, CopyBackState::InForce)?;
     let mut b = Batch::new().expect(brought_back_key(id), Expected::Version(row.version()));
@@ -1029,13 +1034,18 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<B
         chain.given(k);
     }
     let mut landed = Vec::new();
+    let mut first_stamps = BTreeMap::new();
     for ((key, r), (_, as_row)) in retained.into_iter().zip(&as_rows) {
         b = b.delete(key);
         if r.kind == KIND_SIGNED_ACT {
             continue;
         }
         if is_mark_table(&r.key) {
-            b = take_mark_of_copy(view, b, &mut chain, &r.key, as_row)?.0;
+            let (next, written) = take_mark_of_copy(view, b, &mut chain, &r.key, as_row)?;
+            b = next;
+            if let Some(stamp) = written {
+                first_stamps.insert(r.key.clone(), stamp);
+            }
             continue;
         }
         let stands = view.get(&r.key).is_some();
@@ -1047,10 +1057,30 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<B
         }
         landed.push((r.key.clone(), r.kind.clone()));
         chain.lands(&r.key);
+        first_stamps.insert(r.key.clone(), r.stamp);
         b = b.expect(r.key.clone(), Expected::Absent).put(Draft { key: r.key, kind: r.kind, place: r.place, body: r.body });
     }
     rec.retained_state = RetainedState::InForce;
-    Ok(b.and(chain.finish(|_| {})).and(index_markers(&landed, kinds, &[])).put(brought_back_draft(&rec)))
+    let batch = b.and(chain.finish(|_| {})).and(index_markers(&landed, kinds, &[])).put(brought_back_draft(&rec));
+    Ok(Approved { batch, first_stamps })
+}
+
+/// What the owner's approval of retained rows lands ([`approve_retained`]).
+#[derive(Debug)]
+pub struct Approved {
+    /// The approval's batch. Applied as it is, its rows would take the stamp of the approving act: apply
+    /// [`Approved::into_change`].
+    pub batch: Batch,
+    /// The stamp each row that comes into force had in the copy it came from, the stamp it was judged by.
+    pub first_stamps: BTreeMap<RowKey, Stamp>,
+}
+
+impl Approved {
+    /// The one change of the approval, each row that comes into force under its first stamp and every other row
+    /// under `stamp` (as [`BroughtIn::into_change`]).
+    pub fn into_change(&self, stamp: &Stamp) -> Change {
+        with_first_stamps(self.batch.clone(), stamp, &self.first_stamps)
+    }
 }
 
 /// A mark that a copy brings back (an image over a live vault, an approved retained row): it joins

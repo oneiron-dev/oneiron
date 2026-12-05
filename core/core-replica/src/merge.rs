@@ -290,25 +290,43 @@ fn delete_mark_beside(view: &dyn core_rows::store::View, key: &RowKey, row: &Row
     }
 }
 
-/// A body's batch as the commit door applies it, so that the body's plain deletes travel.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TravellingDeletes {
-    /// The body's batch with Replica's delete marks joined: the door applies THIS batch.
-    pub batch: core_rows::store::Batch,
-    /// The least moment the commit's stamp may carry: the moment handed, or one past the delete mark
-    /// ordered by stamps that stands at a key the batch puts a row under, or one past the row held at
-    /// such a key where the kind is joined by its later stamp, whichever is latest. The door stamps the
-    /// commit with it. Stamped earlier, a row written again after its delete (in the same millisecond, or on a
-    /// machine whose clock is behind the one that deleted) would be ordered before the mark and taken
-    /// away on every machine.
-    pub stamp_from: core_rows::scope::Moment,
+/// The least moment a commit that applies `batch` may stamp its rows with: `at`, or one past the delete mark ordered by
+/// stamps that stands here at a key the batch puts a row under, or one past the row held at such a key where the
+/// row's kind travels and is joined by its later stamp, whichever is latest. EVERY commit is stamped from it (the
+/// Gate's one commit function calls it, whatever door made the batch: an act, a tick, an open, an arrival). Stamped
+/// earlier, a row written again after its delete (in the same millisecond, or on a machine whose clock is behind the
+/// one that deleted) would be ordered before the mark and taken away on every machine; and of two copies of a row
+/// joined by the later stamp, the write this machine makes last would not be the one that stands (fo-replica-29).
+/// It reads values alone: the marks and rows `view` holds and the kinds' declarations.
+pub fn stamp_from(
+    view: &dyn core_rows::store::View,
+    kinds: &core_base::register::Register<core_rows::store::KindDecl>,
+    batch: &core_rows::store::Batch,
+    at: core_rows::scope::Moment,
+) -> core_rows::scope::Moment {
+    use core_rows::scope::Moment;
+    let past = |m: Moment| Moment(m.0.saturating_add(1));
+    let mut from = at;
+    for put in batch.wants.iter().filter_map(|w| if let core_rows::store::Want::Put(d) = w { Some(d) } else { None }) {
+        if let Some(mark) = crate::reach::delete_mark_here(view, &put.key).filter(|m| m.by_stamp) {
+            from = from.max(past(mark.at));
+        }
+        let decl = kinds.get(&put.kind);
+        if decl.is_none_or(|d| d.travels())
+            && rule_for(decl, &put.key.table, MergeRule::LaterStamp) == MergeRule::LaterStamp
+            && let Some(held) = view.get(&put.key)
+        {
+            from = from.max(past(held.stamp.when));
+        }
+    }
+    from
 }
 
 /// The ONE call of the Gate's commit door for a body's batch: the batch with Replica's delete mark
 /// joined for every plain delete in it of a row this store holds whose kind travels, outside Memory's
-/// tables (Memory writes its own mark) and the tables only the core's own moves take out, and the
-/// moment the commit is stamped from ([`TravellingDeletes`]). `view` is the Store's whole snapshot,
-/// never an act's narrowed view; `at` is the recording moment of the commit.
+/// tables (Memory writes its own mark) and the tables only the core's own moves take out. The commit
+/// that applies it is stamped from [`stamp_from`], as every commit is. `view` is the Store's whole
+/// snapshot, never an act's narrowed view; `at` is the recording moment of the commit.
 ///
 /// THE DELETE THAT TRAVELS. The mark of a row whose kind is KNOWN here to be joined by its later stamp
 /// (a plain row, an entity) is ordered by stamps ([`DeleteMark`]): the row is gone on every machine, and
@@ -336,8 +354,7 @@ pub fn deletes_that_travel(
     kinds: &core_base::register::Register<core_rows::store::KindDecl>,
     batch: core_rows::store::Batch,
     at: core_rows::scope::Moment,
-) -> Result<TravellingDeletes, Refusal> {
-    use core_rows::scope::Moment;
+) -> Result<core_rows::store::Batch, Refusal> {
     use core_rows::store::Want;
     fn key_of(w: &Want) -> Option<&RowKey> {
         match w {
@@ -350,7 +367,6 @@ pub fn deletes_that_travel(
     let last: std::collections::BTreeMap<&RowKey, usize> = batch.wants.iter().enumerate().filter_map(|(at, w)| Some((key_of(w)?, at))).collect();
     let is_last = |(at, w): &(usize, &Want)| key_of(w).is_some_and(|key| last[key] == *at);
     let mut deleted = Vec::new();
-    let mut stamp_from = at;
     for (_, want) in batch.wants.iter().enumerate().filter(is_last) {
         match want {
             Want::Put(put) if record_content_changed(view, kinds, put) => {
@@ -360,25 +376,14 @@ pub fn deletes_that_travel(
                 );
                 return Err(Refusal::new(words::RECORD_CONTENT_CHANGED, why));
             }
-            Want::Put(put) if kinds.get(&put.kind).is_none_or(|d| d.travels()) => {
-                match crate::reach::delete_mark_here(view, &put.key) {
-                    Some(mark) if mark.by_stamp => stamp_from = stamp_from.max(Moment(mark.at.0.saturating_add(1))),
-                    Some(_) => {
-                        let why = format!(
-                            "the batch puts a row under a key of the table {} that was deleted for good; a deleted record's key is not used again: write the row under a new key, or keep content that is deleted and written again in a plain row",
-                            put.key.table.as_str()
-                        );
-                        return Err(Refusal::new(words::KEY_DELETED_FOR_GOOD, why));
-                    }
-                    None => {}
-                }
-                // The row it replaces: two copies of a row joined by the later stamp are ordered by their stamps
-                // alone, so the write this machine makes last is stamped last, past the row held (fo-replica-29).
-                if rule_for(kinds.get(&put.kind), &put.key.table, MergeRule::LaterStamp) == MergeRule::LaterStamp
-                    && let Some(held) = view.get(&put.key)
-                {
-                    stamp_from = stamp_from.max(Moment(held.stamp.when.0.saturating_add(1)));
-                }
+            Want::Put(put)
+                if kinds.get(&put.kind).is_none_or(|d| d.travels()) && crate::reach::delete_mark_here(view, &put.key).is_some_and(|m| !m.by_stamp) =>
+            {
+                let why = format!(
+                    "the batch puts a row under a key of the table {} that was deleted for good; a deleted record's key is not used again: write the row under a new key, or keep content that is deleted and written again in a plain row",
+                    put.key.table.as_str()
+                );
+                return Err(Refusal::new(words::KEY_DELETED_FOR_GOOD, why));
             }
             Want::Delete(key) => deleted.push(key.clone()),
             _ => {}
@@ -416,20 +421,7 @@ pub fn deletes_that_travel(
         // meets the same side rows on every machine.
         beside.remove_beside(&key);
     }
-    Ok(TravellingDeletes { batch: batch.and(beside.finish()), stamp_from })
-}
-
-/// The batch of [`deletes_that_travel`] alone, for a caller that asks only whether the batch is
-/// refused. A caller that APPLIES the batch calls [`deletes_that_travel`] and stamps the commit from
-/// its moment: the marks joined here are ordered by stamps, and a row stamped at or before a mark is
-/// taken away on every machine.
-pub fn with_delete_marks(
-    view: &dyn core_rows::store::View,
-    kinds: &core_base::register::Register<core_rows::store::KindDecl>,
-    batch: core_rows::store::Batch,
-    at: core_rows::scope::Moment,
-) -> Result<core_rows::store::Batch, Refusal> {
-    deletes_that_travel(view, kinds, batch, at).map(|t| t.batch)
+    Ok(batch.and(beside.finish()))
 }
 
 /// True when `put` gives another content to a row held here, and either kind (the held row's, the

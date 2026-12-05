@@ -658,7 +658,7 @@ fn rp_3_a_delete_here_outranks_an_approval_of_retained_rows_and_a_relink() {
         .expect("someone else's archive is retained");
     b.write(30, brought.batch());
     let approved = approve_retained(&b.view(), brought.report.brought_back, &bkinds).expect("the owner approves");
-    b.write(31, approved);
+    b.handle.apply(approved.into_change(&b.stamp(31))).expect("applies");
     assert!(b.view().get(&note_key("n1")).is_none() && b.view().get(&m).is_none(), "an approval does not undo a delete here");
 
     // A unit set aside, then the row deleted here: a re-link does not bring it back.

@@ -238,7 +238,11 @@ pub struct RestoreReport {
     pub marks_joined: u64,
 }
 
-/// A restore: its report and its batches in order. The Gate joins them, in order, into one commit.
+/// A restore: its report and its batches in order. The Gate joins them, in order, into one commit: the change of
+/// [`Restored::into_change`], never [`Restored::batch`] under one stamp. A row taken from the image keeps the stamp
+/// it had there, the stamp it was judged by (need ART-N5): stamped by the restoring act, a row of an image that
+/// predates a delete would outlive the delete's mark (ordered by stamps) on a machine the mark has not reached yet,
+/// and be served again on every machine.
 #[derive(Debug)]
 pub struct Restored {
     pub report: RestoreReport,
@@ -248,7 +252,8 @@ pub struct Restored {
 }
 
 impl Restored {
-    /// Every step's batch, joined in order. Its rows take the stamp of the act that restores.
+    /// Every step's batch, joined in order, for a caller that reads it. Applied under one stamp, its rows would
+    /// lose their first stamps: apply [`Restored::into_change`].
     pub fn batch(&self) -> Batch {
         self.steps.iter().fold(Batch::new(), |b, (_, s)| b.and(s.clone()))
     }

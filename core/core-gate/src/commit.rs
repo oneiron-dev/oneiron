@@ -54,6 +54,8 @@ mod check;
 mod hook;
 mod receipt;
 #[cfg(test)]
+mod stamp_tests;
+#[cfg(test)]
 mod tests;
 
 pub use call_key::KeptCall;
@@ -371,6 +373,10 @@ fn land_with_outcomes(
         .map(|m| Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token })
         .collect();
     ops.extend(plan.arrived);
+    // The stamp's moment, raised for the whole batch whatever door made it (an act, a tick, an open, an arrival): past
+    // a delete mark ordered by stamps at a key it puts under and past the row held there (need ART-N5,
+    // `core_replica::stamp_from`), so a row written again after its delete is not taken away on any machine.
+    let stamp = Stamp { when: core_replica::stamp_from(&before, &gate.tables.kinds, &batch, times.recording), ..stamp };
     let stamped = Change::from_batch(batch, &stamp);
     ops.extend(stamped.ops);
     let mut expects = stamped.expects;
@@ -385,7 +391,7 @@ fn land_with_outcomes(
         actor: plan.header.actor,
         for_whom: plan.header.for_whom,
         place: plan.header.place,
-        at: times.recording,
+        at: stamp.when,
         machine: gate.machine,
         under: plan.header.under.clone(),
         end: plan.end,

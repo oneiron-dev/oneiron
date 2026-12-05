@@ -13,12 +13,13 @@ use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use std::collections::BTreeSet;
 
-/// One act of a body at the commit door: its batch through `deletes_that_travel`, applied with the
-/// stamp that call names. Gives the moment the commit was stamped with.
+/// One act of a body at the commit door: its batch through `deletes_that_travel`, applied with the stamp
+/// `stamp_from` names (as the Gate's one commit function stamps). Gives the moment it was stamped with.
 pub(crate) fn act(c: &mut Copy, clock: u64, batch: Batch) -> u64 {
-    let door = deletes_that_travel(&c.view(), &c.kinds, batch, Moment(clock)).expect("the batch passes");
-    c.write(door.stamp_from.0, door.batch);
-    door.stamp_from.0
+    let batch = deletes_that_travel(&c.view(), &c.kinds, batch, Moment(clock)).expect("the batch passes");
+    let from = crate::stamp_from(&c.view(), &c.kinds, &batch, Moment(clock));
+    c.write(from.0, batch);
+    from.0
 }
 
 pub(crate) fn put(text: &str) -> Batch {

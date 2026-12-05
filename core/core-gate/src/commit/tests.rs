@@ -108,7 +108,7 @@ fn tables() -> Tables {
     crate::tables::put_together(&core_declaration(), &[notes, other]).expect("the trial tables put together")
 }
 
-fn gate() -> Gate {
+pub(super) fn gate() -> Gate {
     let (store, handle) = Store::open_in_memory();
     Gate::from_parts(
         store,
@@ -123,7 +123,7 @@ fn gate() -> Gate {
     )
 }
 
-fn times(at: u64) -> Times {
+pub(super) fn times(at: u64) -> Times {
     Times { recording: Moment(at), authority: Moment(at) }
 }
 
@@ -140,7 +140,7 @@ fn header(call: &str, verb: Name) -> ActHeader {
     }
 }
 
-fn plan(call: &str, end: ReceiptEnd, batch: Batch) -> CommitPlan {
+pub(super) fn plan(call: &str, end: ReceiptEnd, batch: Batch) -> CommitPlan {
     CommitPlan {
         header: header(call, NOTES_WRITE),
         end,
@@ -153,7 +153,7 @@ fn plan(call: &str, end: ReceiptEnd, batch: Batch) -> CommitPlan {
     }
 }
 
-fn note(key: &str, text: &str) -> Draft {
+pub(super) fn note(key: &str, text: &str) -> Draft {
     Draft::of(RowKey::new(NOTES_NOTE, key.as_bytes()), NOTES_NOTE, place(), &text.to_string())
 }
 
