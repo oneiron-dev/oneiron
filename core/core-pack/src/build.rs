@@ -16,6 +16,21 @@ use core_setting::KeyTable;
 use core_rows::store::KindDecl;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Need G34 (design part e): the notions EVERY write of which is direct-only, so no forward and no call nested in
+/// one reaches it. The sweep of the core's bodies for the verbs that append a signed act (an `ActDraft`, or a
+/// revision the signer's device signs) found them in Grant, Pack, People, Machine, Vault, Setting, Scope (a room's
+/// or a thread's roster, in a rooted vault) and Project (the seats' revisions); with them stand Check-in (mode rows,
+/// asks, answers: a bridge never lifts an ask), Secret, Replica and Line (money lines). A risky Setting is among
+/// Setting's writes: until a forward reads the mark per key, every Setting write is direct-only. Their reads stay
+/// forwardable; an erase anywhere is direct-only by its effect (`core_pack_api::VerbDecl::is_direct_only`).
+const CORE_DIRECT_ONLY_NOTIONS: &[&str] = &["grant", "checkin", "pack", "people", "vault", "machine", "secret", "replica", "setting", "line", "scope", "project"];
+
+/// A write of the core's in one of [`CORE_DIRECT_ONLY_NOTIONS`]. The core's declaration keeps its bytes and its pin:
+/// the mark is set in the table of verbs alone.
+fn is_a_cores_direct_only_write(verb: &VerbDecl) -> bool {
+    verb.is_write() && CORE_DIRECT_ONLY_NOTIONS.iter().any(|notion| verb.name.as_str().split('.').next() == Some(*notion))
+}
+
 /// A verb in the table of verbs, with what the Gate reads off it as data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerbEntry {
@@ -564,7 +579,7 @@ impl TablesBuilder {
             &self.verbs,
             "verb",
             owner,
-            decl.verbs.iter().map(|v| (v.name.clone(), VerbEntry { holds_on_silence: v.holds_on_silence(), direct_only: decl.is_direct_only(v), decl: v.clone() })).collect(),
+            decl.verbs.iter().map(|v| (v.name.clone(), VerbEntry { holds_on_silence: v.holds_on_silence(), direct_only: decl.is_direct_only(v) || (*owner == CORE && is_a_cores_direct_only_write(v)), decl: v.clone() })).collect(),
             &mut verbs,
         )?;
         let mut effects = Vec::new();

@@ -398,6 +398,23 @@ mod forward {
         assert_eq!(written(&gate, b"home").map(|seen| seen.place), Some(home()));
     }
 
+    /// Design part e: the core's own direct-only list, as the Gate's table of verbs holds it: every write that
+    /// appends a signed act, changes a Grant, a mode row, a pack, a person, a Setting or a roster, and every erase;
+    /// a read of the same notions is not on it.
+    #[test]
+    fn the_cores_writes_that_sign_or_change_power_are_direct_only_and_its_reads_are_not() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let gate = installed(&dir);
+        let read = gate.read_state(at(2_000));
+        let direct_only = |verb: &str| read.verbs.get(&Name::parse(verb).expect("a verb name")).unwrap_or_else(|| panic!("{verb} is in the table")).entry.direct_only;
+        for verb in ["grant.give", "grant.take_back", "checkin.write_mode_row", "pack.give_grant", "people.invite", "vault.hand_root_on", "setting.set", "scope.make_room", "project.revise", "memory.erase", "secret.reveal"] {
+            assert!(direct_only(verb), "{verb} is direct-only");
+        }
+        for verb in ["grant.show", "setting.read", "people.read", "target.write"] {
+            assert!(!direct_only(verb), "{verb} is not direct-only");
+        }
+    }
+
     /// Correction 6 (money): a forward whose frame names a payer line and an amount is refused
     /// `gate.carry_payer_not_bound`: a forward pays only from the line of the session's place.
     #[test]
