@@ -68,3 +68,8 @@ MR-HEAL-ERASE | `KindDecl::goes_with(&[kind])` of a PLAIN kind reaches the rows 
 
 The twenty-third run (a mend of the heal report). One new need.
 MR-HEAL-BESIDE | an `Expected` over a table and a key prefix: no row was put, changed or deleted under it since the commit the view saw | a remove misses a count a report put beside it inside its place | a report beside the remove of its model's row leaves no count (closed at the remove's own place; open at a place inside it)
+
+The twenty-fourth run (a route and its default leave level). Three new needs.
+MR-ROUTE-BIND | the Gate takes the route a fill leaves by from the filling call (a route name on `PortCall` or `BoundEnvelope`), not from the request's bytes | the route name rides inside the port's bytes, which no Gate reads | the core's judge binds the route of a model request (person-window design, C2)
+MR-LEAVE-SUDO | a pack's write that widens what leaves asks the core's "more than a sign-in" of a risky Setting, or is judged as one | a raise of a route's leave level is the Owner's own call only | the Owner's raise is marked as the core marks a widening Setting
+MR-ROUTE-HOST | the core's Setting `leave.route.level` per route is reset (or held for the Owner) when the route's host changes | the route name follows the provider's name, not its host | a route raised by the Owner stays on the host he raised
