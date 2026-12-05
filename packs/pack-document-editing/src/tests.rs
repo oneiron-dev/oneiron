@@ -112,8 +112,9 @@ proptest! {
 }
 
 proptest! {
-    /// The index an edit call builds once answers as the read's own `offset`, for every cursor of the read (a text
-    /// whose places come from several operations, in any order) and for a place the read does not hold.
+    /// The index an edit call builds once, for the cursors it names, answers as the read's own `offset`, for every
+    /// cursor of the read (a text whose places come from several operations, in any order) and for a place the read
+    /// does not hold.
     #[test]
     fn the_offsets_of_a_read_answer_as_its_own_offset_for_every_cursor_and_none_for_a_place_it_lacks(ops in proptest::collection::vec((0u8..4, 0u32..64), 0..40)) {
         let mut places: Vec<CharId> = ops.iter().map(|(op, index)| CharId { op: OpId(Id::of(TEST, &[&[*op]])), index: *index }).collect();
@@ -121,12 +122,28 @@ proptest! {
         let unique: std::collections::BTreeSet<_> = places.iter().collect();
         prop_assume!(unique.len() == places.len());
         let read = DocumentRead { text: "x".repeat(places.len()), places, ..DocumentRead::default() };
-        let offsets = OffsetsOfARead::of(&read);
-        for at in 0..=read.places.len() + 1 {
-            let cursor = read.cursor(at);
-            prop_assert_eq!(offsets.of_cursor(&cursor), read.offset(&cursor));
-        }
         let lacking = TextCursor { after: Some(CharId { op: OpId(Id::of(TEST, &[b"no such operation"])), index: 0 }) };
+        let cursors: Vec<TextCursor> = (0..=read.places.len() + 1).map(|at| read.cursor(at)).chain([lacking]).collect();
+        let offsets = OffsetsOfARead::of(&read, &cursors);
+        for cursor in &cursors {
+            prop_assert_eq!(offsets.of_cursor(cursor), read.offset(cursor));
+        }
         prop_assert_eq!((offsets.of_cursor(&lacking), read.offset(&lacking)), (None, None));
+        // Named alone, each cursor reads the same: the index holds what the call names, nothing it does not.
+        for cursor in &cursors {
+            prop_assert_eq!(OffsetsOfARead::of(&read, [cursor]).of_cursor(cursor), read.offset(cursor));
+        }
+    }
+}
+
+proptest! {
+    /// A span read through the index of the offsets a call names is the span the characters give, and one past the
+    /// text is out of bounds, as `quote_of_span` was before the index.
+    #[test]
+    fn a_span_read_through_the_index_of_the_named_offsets_is_the_span_of_the_characters(text in "[a-zé😀 ]{0,24}", a in 0usize..30, b in 0usize..30) {
+        let chars: Vec<char> = text.chars().collect();
+        let index = crate::anchored_edit::CharIndex::at(&text, [a, b]);
+        let expected = (a <= b && b <= chars.len()).then(|| chars[a..b].iter().collect::<String>());
+        prop_assert_eq!(index.span(a, b).ok().map(str::to_owned), expected);
     }
 }

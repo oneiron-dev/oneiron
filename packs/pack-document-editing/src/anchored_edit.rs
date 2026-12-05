@@ -45,29 +45,37 @@ pub enum AnchorRefusal {
 /// The text of `start..end` in `text`, counted in Unicode scalars (old lines 399 to 408): the quote an
 /// anchor made there keeps. One pass over the text up to `end`.
 pub fn quote_of_span(text: &str, start: usize, end: usize) -> Result<String, AnchorRefusal> {
-    CharIndex::new(text).span(start, end).map(str::to_owned)
+    CharIndex::at(text, [start, end]).span(start, end).map(str::to_owned)
 }
 
-/// A text with the byte where each of its characters starts, built ONCE for a call: a span is then read by two
-/// look-ups, not by a walk of the text to the span's end for each edit (a call holds up to 4,096 edits of a text
-/// up to 16 MiB).
+/// The byte where each of a FEW character offsets of a text starts, found in one walk of the text that stops at the
+/// last of them: a call indexes the offsets its edits name, once, and reads each span by two look-ups. Its size is
+/// the number of offsets named, never the text's (a call holds up to 4,096 edits of a text up to 16 MiB).
 pub struct CharIndex<'a> {
     text: &'a str,
-    starts: Vec<usize>,
+    bytes: std::collections::BTreeMap<usize, usize>,
 }
 
 impl<'a> CharIndex<'a> {
-    pub fn new(text: &'a str) -> CharIndex<'a> {
-        CharIndex { text, starts: text.char_indices().map(|(at, _)| at).chain(std::iter::once(text.len())).collect() }
+    /// The offsets `at` (in characters; the text's length is one too); an offset past the text is not indexed.
+    pub fn at(text: &'a str, at: impl IntoIterator<Item = usize>) -> CharIndex<'a> {
+        let mut bytes: std::collections::BTreeMap<usize, Option<usize>> = at.into_iter().map(|offset| (offset, None)).collect();
+        let last = bytes.keys().next_back().copied().unwrap_or(0);
+        for (offset, byte) in text.char_indices().map(|(byte, _)| byte).chain(std::iter::once(text.len())).enumerate().take(last.saturating_add(1)) {
+            if let Some(slot) = bytes.get_mut(&offset) {
+                *slot = Some(byte);
+            }
+        }
+        CharIndex { text, bytes: bytes.into_iter().filter_map(|(offset, byte)| Some((offset, byte?))).collect() }
     }
 
-    /// The characters `start..end` (Unicode scalars); a span that starts after its end or ends past the text is
-    /// out of bounds.
+    /// The characters `start..end` (Unicode scalars), both offsets indexed; a span that starts after its end or ends
+    /// past the text is out of bounds.
     pub fn span(&self, start: usize, end: usize) -> Result<&'a str, AnchorRefusal> {
         if start > end {
             return Err(AnchorRefusal::SpanOutOfBounds);
         }
-        match (self.starts.get(start), self.starts.get(end)) {
+        match (self.bytes.get(&start), self.bytes.get(&end)) {
             (Some(from), Some(to)) => Ok(&self.text[*from..*to]),
             _ => Err(AnchorRefusal::SpanOutOfBounds),
         }
@@ -230,6 +238,11 @@ pub fn whole_text_says_new(text: &str, base_text: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Every offset of a short text indexed.
+    fn whole(text: &str) -> CharIndex<'_> {
+        CharIndex::at(text, 0..=text.chars().count())
+    }
+
     /// The plan carried out on a plain string, as the core's handle would on the document.
     fn apply(text: &str, plan: SplicePlan, replacement: &str) -> String {
         let mut chars: Vec<char> = text.chars().collect();
@@ -261,11 +274,11 @@ mod tests {
         let text = "one two three";
         let hash = quote_hash("two");
         let quote = SealedQuote { text: "two", hash: &hash };
-        let plan = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &CharIndex::new(text), "2").unwrap();
+        let plan = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &whole(text), "2").unwrap();
         assert_eq!(plan, SplicePlan { delete: (4, 7), insert_at: 4, landed_at: Some(4) });
         assert_eq!(apply(text, plan, "2"), "one 2 three");
         let moved = "one TWO three";
-        let refused = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &CharIndex::new(moved), "2");
+        let refused = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &whole(moved), "2");
         assert_eq!(refused, Err(AnchorRefusal::QuotedSpanChanged));
     }
 
@@ -273,7 +286,7 @@ mod tests {
     fn a_replace_with_a_hash_that_does_not_seal_its_quote_is_refused() {
         let wrong = quote_hash("other");
         let quote = SealedQuote { text: "two", hash: &wrong };
-        let refused = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &CharIndex::new("one two"), "x");
+        let refused = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &whole("one two"), "x");
         assert_eq!(refused, Err(AnchorRefusal::QuotedSpanChanged));
     }
 
@@ -281,7 +294,7 @@ mod tests {
     fn fix_1227_a_replace_by_the_same_text_lands_nowhere() {
         let hash = quote_hash("two");
         let quote = SealedQuote { text: "two", hash: &hash };
-        let plan = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &CharIndex::new("one two"), "two");
+        let plan = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &whole("one two"), "two");
         assert_eq!(plan.unwrap().landed_at, None);
         assert!(!whole_text_says_new("same", "same"));
         assert!(whole_text_says_new("same.", "same"));
@@ -325,7 +338,7 @@ mod tests {
         let hash = quote_hash("stale quote");
         let quote = SealedQuote { text: "stale quote", hash: &hash };
         for placement in [EditPlacement::InsertAfterAnchor, EditPlacement::AppendToSection] {
-            let plan = plan_anchored_edit(placement, (&1, &1), (0, 3), quote, &CharIndex::new("one two"), "!").unwrap();
+            let plan = plan_anchored_edit(placement, (&1, &1), (0, 3), quote, &whole("one two"), "!").unwrap();
             assert_eq!(plan, SplicePlan { delete: (3, 3), insert_at: 3, landed_at: Some(3) });
             assert_eq!(apply("one two", plan, "!"), "one! two");
         }
@@ -335,9 +348,9 @@ mod tests {
     fn an_anchor_of_another_document_or_a_drifted_span_is_refused_before_the_quote() {
         let hash = quote_hash("x");
         let quote = SealedQuote { text: "x", hash: &hash };
-        let other = plan_anchored_edit(EditPlacement::InsertAfterAnchor, (&1, &2), (0, 1), quote, &CharIndex::new("x"), "y");
+        let other = plan_anchored_edit(EditPlacement::InsertAfterAnchor, (&1, &2), (0, 1), quote, &whole("x"), "y");
         assert_eq!(other, Err(AnchorRefusal::AnotherDocument));
-        let drifted = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (2, 1), quote, &CharIndex::new("xyz"), "y");
+        let drifted = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (2, 1), quote, &whole("xyz"), "y");
         assert_eq!(drifted, Err(AnchorRefusal::Drifted));
     }
 

@@ -80,8 +80,11 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     let (_, kind) = act.entity(args.document.entity)?;
     open_line(act, args.document)?;
     let live = act.text(args.document, None)?;
-    // The read is indexed once for the call: each edit's cursors and quote are look-ups, not walks of the text.
-    let (offsets, chars) = (OffsetsOfARead::of(&live), CharIndex::new(&live.text));
+    // The read is walked once for the call, for the cursors its edits name: each edit's span and quote are then
+    // look-ups, not walks of the text.
+    let cursors = args.edits.iter().flat_map(|e| [&e.anchor.from, &e.anchor.to]);
+    let offsets = OffsetsOfARead::of(&live, cursors.clone());
+    let chars = CharIndex::at(&live.text, cursors.filter_map(|cursor| offsets.of_cursor(cursor)));
     let (mut changes, mut taken_out, mut plans) = (Vec::new(), Vec::new(), Vec::new());
     // The old verb applied the edits of a call one after another: a later edit whose anchor an earlier one had
     // changed rolled the whole set back. All are planned on one read here, so that is asked of the earlier ones.

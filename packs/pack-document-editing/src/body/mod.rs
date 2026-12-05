@@ -206,16 +206,28 @@ impl Act<'_> {
     }
 }
 
-/// The offset of each place of one read, built ONCE for a call: each cursor of each edit is one look-up, not a walk
-/// of the read's places (`DocumentRead::offset` searches them in order). It answers as that offset does.
+/// The offsets of the cursors one call names, found in ONE walk of the read's places (`DocumentRead::offset` walks
+/// them for each cursor): its size is the number of cursors named, never the text's. It answers as that offset does.
 pub(crate) struct OffsetsOfARead(std::collections::BTreeMap<CharId, usize>);
 
 impl OffsetsOfARead {
-    pub fn of(read: &DocumentRead) -> OffsetsOfARead {
-        OffsetsOfARead(read.places.iter().enumerate().rev().map(|(at, place)| (*place, at + 1)).collect())
+    pub fn of<'c>(read: &DocumentRead, cursors: impl IntoIterator<Item = &'c TextCursor>) -> OffsetsOfARead {
+        let mut wanted: std::collections::BTreeMap<CharId, Option<usize>> = cursors.into_iter().filter_map(|cursor| cursor.after).map(|at| (at, None)).collect();
+        let mut left = wanted.len();
+        for (at, place) in read.places.iter().enumerate() {
+            if left == 0 {
+                break;
+            }
+            // The first place that is the cursor's character holds, as `DocumentRead::offset` finds it.
+            if let Some(slot @ None) = wanted.get_mut(place) {
+                *slot = Some(at + 1);
+                left -= 1;
+            }
+        }
+        OffsetsOfARead(wanted.into_iter().filter_map(|(place, offset)| Some((place, offset?))).collect())
     }
 
-    /// The offset of `cursor`; `None` when its character is not one of the read's.
+    /// The offset of `cursor`, one of those named; `None` when its character is not one of the read's.
     pub fn of_cursor(&self, cursor: &TextCursor) -> Option<usize> {
         match cursor.after {
             None => Some(0),
