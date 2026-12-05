@@ -14,6 +14,10 @@ whether a reply is held to the schema of its question, and how often a call that
 is asked again. Use the line of the position in force for every call of this wake. A value that names no position
 reads as the first. You name no model in a call, a note or a finding.
 
+Every extraction question of a wake (`extract.candidates`, and the extraction's question over a note) is asked with
+ONE prompt: the file of this pack that the line of the position in force names as its extraction prompt, the same
+file for every position. Use it as it is: you write no prompt of your own and change no word of it.
+
 ## A wake
 
 1. Read `dreamer.wake.wrap_after_ms`, `dreamer.wake.land_ms`, `dreamer.wake.spend`, `dreamer.child.reserve` and

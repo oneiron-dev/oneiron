@@ -16,13 +16,20 @@
 //! - second position's context: `deploy/house-model/models.toml` (the role `dreamer_current`); its ONE request in
 //!   flight: its server died of out-of-memory at four in flight on a 24 GB card (the measuring job).
 //! - no abliterated build is in the switch: every one measured lost to the stock model.
+//! - both positions' extraction prompt: the measuring job's prompt v3 (0.877 at the first position, 0.903 at the
+//!   second, on the same development set; the crate's notes give the limits), ONE file named by both rows.
 
+use crate::files::EXTRACTION_PROMPT;
 use crate::model_switch::{FIRST, POSITIONS, SECOND};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 
 /// The path of the rendered table among the pack's files.
 pub const FILE: &str = "model/positions.md";
+
+/// The SHA-256 of the extraction prompt as the measuring job measured it ([`crate::files::EXTRACTION_PROMPT`], 12,497
+/// bytes): the digest of a public file, so the pack ships no other prompt than the measured one without a red test.
+pub const EXTRACTION_PROMPT_SHA256: &str = "a8ac743fed64e3035e6de342683bfe10ce9698dc09e4f918e8e0b5356ca53a4a";
 
 /// A sampler, each fraction in thousandths (a value has no fraction).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +66,8 @@ pub struct ModelRow {
     /// The most requests in flight to the model's server; None: the measure names no limit.
     pub requests_in_flight: Option<u32>,
     pub sampler: Sampler,
+    /// The pack's file every extraction question of a wake is asked with: the same one file for every position.
+    pub extraction_prompt: &'static str,
 }
 
 /// The one table: one row for each position of the switch, in the order of the positions.
@@ -75,6 +84,7 @@ pub static TABLE: [ModelRow; 2] = [
         schema_held_through: "response_format json_schema",
         requests_in_flight: None,
         sampler: Sampler { temperature: 1_000, top_p: 950, top_k: 20, min_p: 0, presence_penalty: 0, frequency_penalty: 0, repetition_penalty: 1_000 },
+        extraction_prompt: EXTRACTION_PROMPT,
     },
     ModelRow {
         position: SECOND,
@@ -88,6 +98,7 @@ pub static TABLE: [ModelRow; 2] = [
         schema_held_through: "answer_schema",
         requests_in_flight: Some(1),
         sampler: Sampler { temperature: 700, top_p: 800, top_k: 20, min_p: 0, presence_penalty: 1_500, frequency_penalty: 0, repetition_penalty: 1_000 },
+        extraction_prompt: EXTRACTION_PROMPT,
     },
 ];
 
@@ -111,7 +122,7 @@ pub fn row_in_force(value: &Value) -> &'static ModelRow {
 /// [`ModelRow`], fractions in thousandths.
 pub fn table_text() -> String {
     let mut text = String::from(
-        "# The Dreamer's model, by the position of the key `dreamer.model`\n\nposition | model | effort | thought budget (tokens) | answer (tokens) | context (tokens) | tries again on a length stop | schema | requests in flight | temperature | top_p | top_k | min_p | presence penalty | frequency penalty | repetition penalty (fractions in thousandths)\n",
+        "# The Dreamer's model, by the position of the key `dreamer.model`\n\nposition | model | effort | thought budget (tokens) | answer (tokens) | context (tokens) | tries again on a length stop | schema | requests in flight | temperature | top_p | top_k | min_p | presence penalty | frequency penalty | repetition penalty (fractions in thousandths) | extraction prompt\n",
     );
     for position in &POSITIONS {
         let Some(r) = row(position) else { continue };
@@ -119,8 +130,8 @@ pub fn table_text() -> String {
         let schema = if r.schema_held { format!("schema held ({})", r.schema_held_through) } else { "no schema".to_string() };
         let in_flight = r.requests_in_flight.map_or("no limit measured".to_string(), |n| n.to_string());
         text.push_str(&format!(
-            "{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}\n",
-            r.position, r.model, r.effort, r.thought_budget_tokens, r.answer_tokens, r.context_tokens, r.tries_again_on_a_length_stop, schema, in_flight, s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty, s.frequency_penalty, s.repetition_penalty,
+            "{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}\n",
+            r.position, r.model, r.effort, r.thought_budget_tokens, r.answer_tokens, r.context_tokens, r.tries_again_on_a_length_stop, schema, in_flight, s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty, s.frequency_penalty, s.repetition_penalty, r.extraction_prompt,
         ));
     }
     text
