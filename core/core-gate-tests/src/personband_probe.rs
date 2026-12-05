@@ -123,6 +123,9 @@ enum Move {
     ListAlone,
     /// A raw draft of a new held page `raw-` + the page's name, with no holders row.
     RawPage,
+    /// A rewrite of the page by the door, and beside it the page's index entries made by hand: Memory's own upkeep
+    /// for the page's kind as if it declared no holders.
+    IndexByHand,
 }
 
 struct DiaryBody(Name);
@@ -231,6 +234,16 @@ fn change(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, named: String,
             let mut body = core_rows::memory::EntityBody::new(PAGE, "a raw page");
             body.level = core_rows::scope::level::PRIVATE;
             core_rows::store::Batch::new().expect(at.clone(), core_rows::store::Expected::Absent).put(core_rows::store::Draft::of(at, PAGE, cx.place, &body))
+        }
+        Move::IndexByHand => {
+            let new = NewEntity { origin: named.clone().into_bytes(), place: cx.place, label: "a page".into(), fields: Default::default(), level: core_rows::scope::level::PRIVATE, document: Some(WORDS.into()), source: Source::UserStated, written_from: Vec::new() };
+            let (_, batch) = memory.put_entity(view, &kind, &writer, new)?;
+            let mut open = core_base::register::RegisterBuilder::new("kind");
+            open.declare(&DIARY, PAGE, KindDecl { readers: ReaderRule::Undeclared, ..page_kind() }).expect("one kind");
+            // The entries alone, without the expectations the upkeep read them under: a body puts what it likes.
+            let entries = core_rows::store::Batch { expects: Vec::new(), ..core_memory::index_arrived(view, &asked, &open.close()) };
+            assert!(entries.wants.iter().any(|want| matches!(want, core_rows::store::Want::Put(d) if d.key.table != core_rows::memory::TABLE_ENTITY)), "the hand made an index entry");
+            batch.and(entries)
         }
     };
     Ok(Answer { batch, ..Answer::default() })
@@ -851,4 +864,17 @@ fn b_is_handed_no_receipt_line_of_as_commit_on_as_held_page() {
     let memorys = |keys: Vec<core_rows::store::RowKey>| keys.into_iter().filter(|key| key.table.is_under(&core_rows::memory::MEMORY)).collect::<Vec<_>>();
     assert!(memorys(seen(&a)).len() > 1, "A is handed the lines of its page's rows");
     assert_eq!(memorys(seen(&b)), Vec::new(), "B is handed no key and no kind of a row of A's held page (the Gate's own rows of the call stay)");
+}
+
+/// An index entry of a held row (reading 2's MED): Memory writes none, and a body's own entry of its held page, made
+/// beside a rewrite of it, is refused at the commit by word; B's search finds nothing of A's page after it.
+#[test]
+fn a_bodys_own_index_entry_of_its_held_page_is_refused_at_the_commit() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, b) = a_wrote_a_page(&dir);
+    let answer = as_member(&mut gate, &a, "A's body indexes its page by hand", &CHANGE, &("a-diary".to_string(), Move::IndexByHand), 5_000);
+    assert_eq!(refusal_word(&answer), Some(crate::words::NOT_YOUR_TABLE), "{answer:?}");
+    let query = crate::core_body::part_a::memory::SearchQuery { words: Some("harbour".into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
+    let hits: Vec<crate::core_body::part_a::memory::SearchHit> = output(as_member(&mut gate, &b, "B searches", &Name::new("memory.search"), &query, 6_000));
+    assert!(hits.is_empty(), "B's search finds nothing of A's held page: {hits:?}");
 }
