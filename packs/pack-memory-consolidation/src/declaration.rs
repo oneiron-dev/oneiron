@@ -85,7 +85,9 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::CONFLICT_SETTLE, form::CONFLICT_SETTLE_ASKED, form::CONFLICT_SETTLED, undone_by(verbs::REVERT)),
         write(verbs::DEMOTE, form::DEMOTE_ASKED, form::DEMOTED, undone_by(verbs::REVERT)),
         write(verbs::ARCHIVE, form::CLAIM_NAMED, form::ARCHIVE_DONE, undone_by(verbs::RESTORE)),
-        write(verbs::RESTORE, form::CLAIM_NAMED, form::ARCHIVE_DONE, undone_by(verbs::ARCHIVE)),
+        // A restore is taken back by Memory's own archive: this pack's archive refuses a claim restored since the
+        // upkeep's last run and one inside its fresh quiet window, so it could not take a restore back.
+        write(verbs::RESTORE, form::CLAIM_NAMED, form::ARCHIVE_DONE, undone_by(powers::ARCHIVE)),
         VerbDecl::read(verbs::STRENGTH_PAGE, form::STRENGTH_PAGE_ASKED, form::STRENGTH_PAGE),
         VerbDecl::read(verbs::HEALTH, form::NOTHING, form::HEALTH),
         // The job's verb: its rows are counted again from the claims by the next run, so no verb takes it back.

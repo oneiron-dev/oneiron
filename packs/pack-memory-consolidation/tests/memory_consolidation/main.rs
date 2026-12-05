@@ -7,7 +7,7 @@ use core_gate::core_body::part_a::memory::{PUT_ENTITY, PUT_RECORD, PutEntityInpu
 use core_gate::types::CallId;
 use core_gate::{CallAnswer, Receipt, ReceiptEnd};
 use core_memory::contact::KIND_CONTACT;
-use core_pack_api::ActInput;
+use core_pack_api::{Access, ActInput};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, pack_holder, powers};
@@ -352,6 +352,39 @@ fn a_weak_quiet_generated_claim_of_the_caller_is_archived_and_restored_and_the_n
     assert!(row.quiet_until.is_some_and(|until| until.0 > vault.now()), "a fresh quiet window: {row:?}");
     assert!(stored::<RestoredRow>(&mut vault, &kinds::TABLE_RESTORED).is_empty(), "the mark of the restore is gone");
     assert_eq!(claims_stored(&mut vault), before, "no row is deleted");
+}
+
+/// A door of the declaration: the undo that `consolidate.restore` names takes a restored claim back to the archive
+/// at once (this pack's own archive would refuse it inside the fresh quiet window), and the claim's row stands.
+#[test]
+fn the_declared_undo_of_a_restore_takes_the_restored_claim_back_to_the_archive() {
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
+    let agent = dreamer(&mut vault);
+    let generated = generated_claim(&mut vault, &agent, ana, "tea", &[said]);
+    vault.tick_after(HOUR);
+    vault.tick_after(31 * DAY);
+    agent_does(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() });
+    agent_does(&mut vault, &agent, verbs::RESTORE, &ClaimNamed { claim: generated.clone() });
+    assert!(page(&mut vault, false).iter().any(|row| row.claim == generated), "restored and shown");
+    assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_ARCHIVABLE, "the pack's archive refuses it");
+    let undo = declaration()
+        .verbs
+        .into_iter()
+        .find(|v| v.name == verbs::RESTORE)
+        .and_then(|v| match v.access {
+            Access::Write { undo, .. } => undo.verb().cloned(),
+            _ => None,
+        })
+        .expect("a restore names the verb that takes it back");
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&generated).expect("plain data"), ..ActInput::default() };
+    let answer = vault.call(Some(agent.key.clone()), undo.clone(), frame, home());
+    applied(&mut vault, answer, &undo);
+    assert!(page(&mut vault, false).iter().all(|row| row.claim != generated), "archived again: shown no more");
+    let rows = vault.stored_rows();
+    vault.reopen();
+    assert!(rows.iter().any(|(key, _)| key == &generated), "no row is deleted: the claim's row stands");
 }
 
 fn changes_of(vault: &mut Vault, key: &Name) -> usize {
