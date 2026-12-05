@@ -208,15 +208,19 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     // The close names what it drops: a draft that closes the policy's window is signed only when its own value names
     // every live capsule it drops (grammar 2's `drops`), on every way of signing.
     // THE GATE ON THE RAISE, first: a build that does not allow it signs no act asking a line above 1, and no offer of
-    // a key's pins but the root's own (the pins of a second key are not built yet).
+    // a key's pins but the root's own (the pins of a second key are not built yet). An offer a body drafted from pins
+    // the caller handed in is left out, not refused: the act it was offered for is signed at line 1 without it, so a
+    // device that always hands its pins in is never stuck.
+    let left_out = |draft: &&ActDraft| !read.tables.line_raise_allowed && draft.kind == core_vault::part::KIND_SIGNER_PINNED && postcard::from_bytes::<core_vault::part::PinOffered>(&draft.payload).is_ok();
+    let kept: Vec<ActDraft> = drafts.iter().filter(|draft| !left_out(draft)).cloned().collect();
+    let drafts = kept.as_slice();
+    if drafts.is_empty() {
+        return Ok(Vec::new());
+    }
     for draft in drafts.iter().filter(|draft| core_gate_read::crypto_policy::writes_the_policy(&draft.kind, &draft.payload)) {
         let written = core_setting::SettingActPayload::values_written(&draft.kind, &draft.payload, &core_secret::policy::KEY_CRYPTO_POLICY);
         core_secret::policy::line_raise_built(&written, read.tables.line_raise_allowed)?;
         core_gate_read::crypto_policy::close_names_its_drops(&read.snapshot, &written)?;
-    }
-    if !read.tables.line_raise_allowed && drafts.iter().any(|draft| draft.kind == core_vault::part::KIND_SIGNER_PINNED && postcard::from_bytes::<core_vault::part::PinOffered>(&draft.payload).is_ok()) {
-        let why = "the act offers a key's pins; this build allows no raise of the signature line above format 1 and signs no offer: the pins of a second key are not built yet";
-        return Err(Refusal::new(core_secret::words::POLICY_LINE_RAISE_NOT_BUILT, why));
     }
     let Some(vault) = read.folded.vault.vault() else {
         return Err(Refusal::new(crate::core_body::part_b::words::NEEDS_ROOT, "a signed act of the authority log needs a rooted vault"));

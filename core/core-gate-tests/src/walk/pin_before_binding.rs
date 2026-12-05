@@ -22,6 +22,25 @@ fn start_a_raise_allowed(f: &Folders) -> Gate {
     opened(Gate::open_request(request.line_raise_allowed(true)))
 }
 
+/// THE GATE ON THE RAISE, the offer under the DEFAULT build: the Owner enrols a device key handing its pins in; the
+/// Gate signs no offer of them (the pins of a second key are not built yet) and the enrolment counts at line 1 without
+/// it, so a device that always hands its pins in is not stuck; the key holds no pins and no offer is in the log.
+#[test]
+fn under_the_default_build_an_enrolment_with_pins_is_signed_without_its_offer_and_counts() {
+    let f = Folders::new();
+    let mut gate = start_a(&f);
+    let me = owner(&gate);
+    let device = Device::new();
+    let key = device.keys.public(&device.key).expect("the device's key");
+    let enrol = EnrolPinnedKeyArgs { person: first_person(&gate), key, class: KeyClass::Device, possession: Some(possession(&gate, &device)), pinned: pinned(&gate, &device) };
+    let (enrolment, _) = held(call(&mut gate, me, "enrol the device with its pins", "people.enrol_key", &enrol, vault_place(), at(2_200)));
+    confirm_own(&mut gate, me, "confirm the device", &enrolment, at(2_201));
+    assert_eq!(gate.folded.people.person_of_key(&key), Some(first_person(&gate)), "the enrolment counts");
+    assert!(gate.folded.vault.pins_of(&key).is_none(), "the key holds no pins under the default build");
+    let offers = core_vault::log::acts(&gate.store.snapshot()).into_iter().filter(|act| core_vault::offered_pins(act).is_some_and(|(offered, _)| offered == key)).count();
+    assert_eq!(offers, 0, "no offer of the key's pins is signed");
+}
+
 /// The Owner raises the signature line to format 2 (the pinned root, his one key, signs it as a dual record).
 fn raised(gate: &mut Gate, t: u64) -> Policy {
     let me = owner(gate);
