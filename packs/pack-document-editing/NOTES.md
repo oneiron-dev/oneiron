@@ -81,12 +81,14 @@ admits no writer of this pack's: `text_door::on_a_page_whose_kind_admits_no_docu
   first (after the anchor's document, before its span): an operation no line holds, or one of an unmerged fork, is
   `documents.not_shown` (`mend::an_anchor_whose_version_the_target_line_does_not_know_authorises_no_edit`). Above the
   line's history floor: the core's (need DOCED-HISTORY-FLOOR).
-- OPEN, written down with their old lines, no mend: 16 (the old proposal held forks of several entities and settled
-  the set, old `entity_doc/forks.rs` 438 to 466, 512 to 522, 610 to 645); 17 (a cursor carried past a deleted
-  character, old `entity_doc/verbs.rs` 460 to 474: DOCED-CURSOR); 19 (operations arriving on a settled fork, and the
-  pack's own `documents.fork` Grant for stranded operations: the heard kinds of the brief's "Also declared"); 23
-  (the anchor's resolve when the origin is lost answers `not_shown`, old `entity_doc/pins.rs` 341 to 367 answered
-  the original anchor).
+- OPEN, written down with their old lines, no mend (the numbers are the reading's lines): 16 (sentence 6 at home
+  proves only a missing READ power; a caller in place with both verbs and no sight of the entity is not tried); 17
+  (the old proposal held forks of several entities and settled the set, old `entity_doc/forks.rs` 438 to 466, 512
+  to 522, 610 to 645; the new proposal is of one entity); 19 (a cursor carried past a deleted character, old
+  `entity_doc/verbs.rs` 460 to 474: DOCED-CURSOR); 23 (the heard kinds of the brief's "Also declared": operations
+  arriving on a settled fork, and the pack's own `documents.fork` Grant for a proposal of stranded operations). Also
+  open from 18: the anchor's resolve when its origin is lost answers `documents.not_shown` (old
+  `entity_doc/pins.rs` 341 to 367 answered the original anchor).
 
 ## The old code, row by row (lines, tests apart)
 | Row of the brief | Old | New |
