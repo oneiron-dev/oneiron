@@ -48,7 +48,7 @@ fn terms_that_show_nothing_on_either_side_are_refused_by_a_make_and_a_redeem_and
     for answer in [made, redeemed] {
         assert_eq!(refused(answer).word.as_str(), "fed.terms_show_nothing");
     }
-    for marker in [opening, id("vault-of-nothing-a"), link] {
+    for marker in [opening, id("vault-of-nothing-a"), id("vault-of-nothing-b"), link] {
         assert_eq!(anywhere(&mut vault, &marker.to_stored()), Vec::<String>::new(), "no stored row of any table holds {marker:?}");
     }
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "nothing was kept");
