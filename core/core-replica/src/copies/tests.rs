@@ -2,6 +2,8 @@
 
 use super::rows::{TABLE_COMPARE_WITH_HOME, TABLE_HOME_HANDOVER, TABLE_LEGAL_COPY, TABLE_RETAINED, retained_rows};
 use super::*;
+
+mod backup_policy;
 use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
 use core_rows::memory::{Writer, WriterClass};

@@ -53,7 +53,7 @@ pub use image::{ImageForm, KeyCustody, RestoreFacts, RestoreReport, RestoreStep,
 #[cfg(test)]
 pub(crate) use image::restore_over_live_under;
 pub use join::{
-    CopiesPart, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, WorkOnCopy, fold_act, join_on_owners_word,
+    CopiesPart, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, WorkOnCopy, fold_act, join_on_owners_word, joined_on_owners_word,
     join_through_joined_machine, may_run, may_vouch, record_own_enrolment,
 };
 pub use legal::{LegalOrder, SealForOwner, SealedCopyForLegalOrder, legal_copy_binding, make_sealed_copy};

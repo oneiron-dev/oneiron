@@ -236,6 +236,10 @@ pub struct RestoreReport {
     /// Marks of the image that were stronger than the mark here, or that this vault lacked, joined
     /// in (a mark never weakens; RP-3).
     pub marks_joined: u64,
+    /// The highest revision of the policy of encryption that an act of the image's log states, with the moment of
+    /// that act (the switch's design, part 15, R7): what the Owner is shown before he states the policy again on a
+    /// copy that joins on his word. `None`: no act of the image states one (revision 1, the build's default, stood).
+    pub backup_policy: Option<(u64, Moment)>,
 }
 
 /// A restore: its report and its batches in order. The Gate joins them, in order, into one commit: the change of
@@ -452,6 +456,12 @@ pub(crate) fn restore_opened(
     Ok(Restored { report, steps, first_stamps })
 }
 
+/// The highest revision of the policy of encryption an act states ([`RestoreReport::backup_policy`]).
+fn policy_revision_stated(act: &SignedAct) -> Option<u64> {
+    let values = core_setting::SettingActPayload::values_written(&act.body.kind, &act.body.payload, &core_secret::policy::KEY_CRYPTO_POLICY);
+    values.iter().filter_map(core_secret::policy::revision_of).max()
+}
+
 /// Lands a saved image into an empty place (step 3, 1.13, the second row): the image's rows
 /// without this machine's old id and without the choices of one install: a row whose kind stays
 /// on one machine does not come back (RP-16), and the copy is "restored, not joined" (RP-12).
@@ -496,6 +506,7 @@ pub fn land_into_empty(view: &dyn WholeView, image: &SavedImage, key: &FileKey, 
     let mut steps = Vec::new();
     let ordered = acts_of(&acts);
     report.acts_taken_in = ordered.len() as u64;
+    report.backup_policy = ordered.iter().filter_map(|act| Some((policy_revision_stated(act)?, act.body.at))).max();
     let (log, _) = core_vault::log::append_many(&p, &ordered)?;
     steps.push((RestoreStep::AuthorityLog, p.take(log)));
     let mut b = Batch::new();

@@ -48,11 +48,15 @@ pub struct Build {
     /// The interpreters of the base host's in-program runner (need G23), each under the name of its fence. Empty:
     /// the host hands the vault no runner, and every call of the runner port is refused.
     pub fences: Vec<(Name, Arc<dyn InProgramFence>)>,
+    /// The gate on the raise of the policy's signature line (the base host's `Opening::line_raise_allowed`): false
+    /// by default, as in the base host; on only in a test that asks for it ([`Build::allowing_line_raise`]).
+    pub line_raise_allowed: bool,
 }
 
 impl Default for Build {
     fn default() -> Build {
-        Build { compiled: Vec::new(), bodies: Vec::new(), fences: Vec::new(), network: Network { deadline: Duration::from_secs(10), largest_answer: 1 << 20, ..Network::reaching_nothing() } }
+        let network = Network { deadline: Duration::from_secs(10), largest_answer: 1 << 20, ..Network::reaching_nothing() };
+        Build { compiled: Vec::new(), bodies: Vec::new(), fences: Vec::new(), network, line_raise_allowed: false }
     }
 }
 
@@ -69,6 +73,13 @@ impl Build {
     /// It can NOT add a verb, job or hook: a bodyless declaration that names one stops the build.
     pub fn with_declaration(mut self, declaration: Declaration) -> Build {
         self.compiled.push(declaration);
+        self
+    }
+
+    /// The same build with the raise of the policy's signature line above format 1 allowed: for the tests of the pin
+    /// line and of the order machine, which build what the default build keeps closed.
+    pub fn allowing_line_raise(mut self) -> Build {
+        self.line_raise_allowed = true;
         self
     }
 
@@ -149,13 +160,13 @@ impl Vault {
     /// Closes the vault if it is open and opens its folders again with the build as it stands.
     pub fn reopen(&mut self) {
         self.close();
-        let Build { compiled, bodies, network, fences } = self.build.clone();
+        let Build { compiled, bodies, network, fences, line_raise_allowed } = self.build.clone();
         let start = match (self.joining, self.hosted) {
             (true, _) => core_gate::open::Start::Joining,
             (false, true) => core_gate::open::Start::HostedFor { account: Id::of(Purpose::new("proofs.host_sign_up"), &[b"the Owner's account"]) },
             (false, false) => core_gate::open::Start::OwnersKey,
         };
-        let mut opening = Opening { compiled, bodies, network, start, path: self.path.clone(), ..self.machine.opening() };
+        let mut opening = Opening { compiled, bodies, network, start, line_raise_allowed, path: self.path.clone(), ..self.machine.opening() };
         if !fences.is_empty() {
             let runner = Runner::new(fences).unwrap_or_else(|refusal| panic!("the runner takes the interpreters: {refusal}"));
             let budget = RunnerBudget { fuel: 100_000, step: Duration::from_secs(10), setting: Name::new("proofs.runner_step_budget") };

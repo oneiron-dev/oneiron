@@ -137,16 +137,21 @@ fn every_step_that_reads_names_a_verb_the_grant_serves_or_carries_its_mark() {
     }
 }
 
-/// What `memory.write` opens TODAY is said in the definition: every verb of the core's under it, by name (the core's
-/// writer admission for a kind will narrow it: CORE-WRITES-PACK-ROWS). A verb the core adds under it fails this test
-/// until the definition names it, so the Grant claims no narrowing the core does not give.
+/// What `memory.write` opens TO AN AGENT TODAY is said in the definition: every verb of the core's under it, by name
+/// (the core's writer admission for a kind will narrow it: CORE-WRITES-PACK-ROWS), but `schedule.arm`, which the
+/// core refuses to every holder that is not a person (`schedule.not_armable`, the body of the core's Schedule): the
+/// definition does not offer the Coach a call it can never make. A verb the core adds under the power fails this
+/// test until the definition names it, so the Grant claims no narrowing the core does not give.
 #[test]
-fn the_definition_names_every_verb_memory_write_opens_today() {
+fn the_definition_names_every_verb_memory_write_opens_to_an_agent_today_and_never_schedule_arm() {
     let definition = String::from_utf8_lossy(FILES[0].1);
-    let opened: Vec<Name> = core_gate::core_body::all().iter().filter(|v| v.decl.power == powers::WORK).map(|v| v.decl.name.clone()).collect();
-    assert!(opened.contains(&core_verbs::MEMORY_PUT_ENTITY) && opened.contains(&core_verbs::MEMORY_EDIT_DOCUMENT), "{opened:?}");
-    let unnamed: Vec<&Name> = opened.iter().filter(|verb| !definition.contains(&format!("`{verb}`"))).collect();
-    assert!(unnamed.is_empty(), "the definition names every verb `memory.write` opens today; it leaves out {unnamed:?}");
+    let under: Vec<Name> = core_gate::core_body::all().iter().filter(|v| v.decl.power == powers::WORK).map(|v| v.decl.name.clone()).collect();
+    assert!(under.contains(&core_verbs::SCHEDULE_ARM), "schedule.arm is under memory.write: {under:?}");
+    let opened: Vec<&Name> = under.iter().filter(|verb| **verb != core_verbs::SCHEDULE_ARM).collect();
+    assert!(opened.contains(&&core_verbs::MEMORY_PUT_ENTITY) && opened.contains(&&core_verbs::MEMORY_EDIT_DOCUMENT), "{opened:?}");
+    let unnamed: Vec<&&Name> = opened.iter().filter(|verb| !definition.contains(&format!("`{verb}`"))).collect();
+    assert!(unnamed.is_empty(), "the definition names every verb `memory.write` opens to an agent today; it leaves out {unnamed:?}");
+    assert!(!definition.contains(core_verbs::SCHEDULE_ARM.as_str()), "the definition offers no schedule.arm: an agent's arming is refused at once");
 }
 
 /// The definition a person opens says the truth: it names every power of the Grant asked for the Coach, every job

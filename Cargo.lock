@@ -925,6 +925,7 @@ dependencies = [
  "core-schedule",
  "core-scope",
  "core-secret",
+ "core-setting",
  "core-store",
  "core-vault",
  "postcard",
