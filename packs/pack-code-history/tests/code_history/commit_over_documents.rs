@@ -177,3 +177,57 @@ fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_their_edges_and_
 fn holds(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|window| window == needle)
 }
+
+/// SENTENCE 5, the clauses the door carries. A file is renamed (a commit names its ONE document at a new path) while
+/// a fork of it is open, and the fork is accepted by the real `documents.accept`: the edit is in the renamed file,
+/// the commits before keep their own text, and `code.blame` follows the document across the rename: the unit the
+/// fork left alone is the first commit's, not the rename's. Who wrote each operation is not given by the door
+/// (`read_at` reaches no writer): blame names the commit's recorder, and the clause "each actor for its own unit"
+/// stays NOT PASSED with DOCED-WRITER.
+#[test]
+fn a_file_renamed_while_a_fork_of_it_is_open_takes_the_accepted_fork_and_its_blame_follows_the_document_across_the_rename() {
+    use pack_document_editing::forms::{AcceptArgs, AcceptHow};
+    let mut vault = vault_with_documents();
+    let repository = repository(&mut vault);
+    let original = "pub fn one() {}\n\npub fn two() {}\n";
+    let document = file(&mut vault, repository, "src/old.rs", original);
+    let first = commit_documents(&mut vault, repository, None, "first", &[("src/old.rs", document)]);
+    let forked: Forked = vault.owner(pack_document_editing::verbs::FORK, &ForkArgs { entity: document.entity, at: None, proposal: None, reason: Some("an answer for two".into()) }, home());
+    edit(&mut vault, forked.fork, 30, 32, "{ 2; }");
+    let renamed = commit_documents(&mut vault, repository, Some(first), "rename", &[("src/new.rs", document)]);
+    let accept = pack_document_editing::verbs::ACCEPT;
+    proofs_host::done(vault.owner_answer(accept.clone(), &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge }, home()), &accept);
+    let accepted = commit_documents(&mut vault, repository, Some(renamed), "the fork accepted", &[("src/new.rs", document)]);
+
+    let edited = "pub fn one() {}\n\npub fn two() { 2; }\n";
+    assert_eq!(text_at(&mut vault, repository, accepted, "src/new.rs"), edited, "the fork's edit is in the renamed file");
+    assert_eq!(text_at(&mut vault, repository, renamed, "src/new.rs"), original, "the rename pinned the text before the accept");
+    assert_eq!(text_at(&mut vault, repository, first, "src/old.rs"), original, "the first commit reads the old path");
+    let blames: Vec<UnitBlame> = call(&mut vault, verbs::BLAME, &BlameArgs { repository, at: accepted, path: None });
+    let commit_of = |name: &str| blames.iter().find(|blame| blame.unit.contains(name)).map(|blame| (blame.path.clone(), blame.commit));
+    assert_eq!(commit_of("one"), Some(("src/new.rs".to_owned(), first)), "the unit the fork left alone keeps its history across the rename: {blames:?}");
+    assert_eq!(commit_of("two"), Some(("src/new.rs".to_owned(), accepted)), "the unit the fork changed is the accepting commit's: {blames:?}");
+}
+
+/// The predecessor's two lines. `code.file.open` twice on one path: the standing file is found among the project's
+/// files (the read by kind and place, CODEH-N1) and answered again for the same text; another text is refused. A
+/// text past the Setting `code.file.document_bytes` is not made a document, and the refusal names the Setting.
+#[test]
+fn code_file_open_twice_on_one_path_answers_the_one_standing_document_and_a_text_past_the_document_bytes_setting_is_refused_naming_it() {
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::base::register::Name;
+    let mut vault = vault_with_documents();
+    let repository = repository(&mut vault);
+    let opened = file(&mut vault, repository, "src/a.rs", "same\n");
+    assert_eq!(file(&mut vault, repository, "src/a.rs", "same\n"), opened, "one document for each file");
+    let other = FileOpenArgs { repository, path: "src/a.rs".into(), text: "other\n".into() };
+    assert_eq!(word(asked(&mut vault, verbs::FILE_OPEN, &other)), words::INVALID, "a standing file's text is edited, not opened again");
+    assert_ne!(file(&mut vault, repository, "src/b.rs", "same\n"), opened, "another path is another file");
+
+    proofs_host::done(vault.set(None, pack_code_history::keys::FILE_DOCUMENT_BYTES, Value::Int(8)), &Name::new("setting.set"));
+    let long = FileOpenArgs { repository, path: "src/c.rs".into(), text: "nine byte".into() };
+    let refused = proofs_host::refused(asked(&mut vault, verbs::FILE_OPEN, &long));
+    assert_eq!(refused.word, words::INVALID);
+    assert!(refused.why.contains(pack_code_history::keys::FILE_DOCUMENT_BYTES.as_str()), "the refusal names the Setting: {refused:?}");
+    file(&mut vault, repository, "src/d.rs", "eight b!");
+}

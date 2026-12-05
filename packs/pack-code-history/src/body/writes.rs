@@ -81,9 +81,21 @@ impl Act<'_> {
 
     /// A file of a repository made a document with its first text, at the repository's own place and written from
     /// it. Its key is made from the act, as a repository's: Memory makes no id from a row's content (the path).
+    /// One document for each file: a path that stands answers its file again for the same text, and is refused for
+    /// another (the document is edited with `documents.edit`). A text past `code.file.document_bytes` stays bytes.
     pub(super) fn file_open(&self, args: FileOpenArgs) -> Result<Answer, Refusal> {
         check_repository_path(&args.path).map_err(invalid)?;
         let (at, repository) = self.in_repository(args.repository)?;
+        let ceiling = at.text_ceiling();
+        if ceiling > 0 && args.text.len() as u64 > ceiling {
+            return Err(Refusal::new(words::INVALID, format!("the text is longer than the Setting {} lets a file document be: it is committed as bytes; a larger value, or 0 for no ceiling, would let it through", keys::FILE_DOCUMENT_BYTES)));
+        }
+        if let Some(file) = at.standing_file(args.repository, &args.path) {
+            return match at.document_at(file, None) {
+                Some(read) if read.text == args.text => done(&FileOpened { file }, Batch::new(), words::FILE_OPENED),
+                _ => Err(Refusal::new(words::INVALID, format!("the path is the file document {} already: its text is edited with documents.edit", id_text(file)))),
+            };
+        }
         let fields = BTreeMap::from([("repository".to_owned(), id_text(args.repository)), ("path".to_owned(), args.path.clone())]);
         let new = NewEntity { origin: at.cx.act.to_stored().to_vec(), place: at.place, label: args.path, fields, level: level::PRIVATE, document: Some(args.text), source: Source::UserStated, written_from: vec![repository] };
         let (EntityId(file), batch) = at.core.memory().put_entity(at.view, at.kind(&kinds::FILE), &at.writer(), new)?;
@@ -479,6 +491,16 @@ impl Act<'_> {
             batch = batch.and(memory.delete_own_kind(self.view, &writer, key)?);
         }
         Ok((ids.len() as u64, batch))
+    }
+
+    /// The file document of `repository` opened at `path`, among the files the act is shown at its place.
+    // NEED[CODEH-N1]: read by kind and place, the project's files; a filter on a field would read one repository's.
+    fn standing_file(&self, repository: Id, path: &str) -> Option<Id> {
+        let of_my_kind = Filter { kinds: vec![kinds::FILE], inside: Some(self.place), ..Filter::default() };
+        let repository = id_text(repository);
+        let named = |body: &EntityBody| body.fields.get("repository") == Some(&repository) && body.fields.get("path").is_some_and(|named| named == path);
+        let mut files = self.core.memory().read_rows(self.view, &TABLE_ENTITY, &of_my_kind, 0).into_iter();
+        files.find(|seen| seen.row.read::<EntityBody>().is_some_and(|body| named(&body))).and_then(|seen| Id::from_stored(&seen.key.key))
     }
 
     /// The symbols the act is shown at its place, by the repository each names.
