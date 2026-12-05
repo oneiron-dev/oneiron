@@ -477,9 +477,10 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
         let rebuild = taken.then.contains(&Then::RebuildTables);
         lay_with_index(r, unit, taken);
         // CK23 where the erase of a person ARRIVES: Check-in's rows of that person here (asks, mode rows, the sudo
-        // row that stays on this machine, erase entries) go in the same commit, as on the machine that ran the body.
+        // row that stays on this machine, erase entries) go in the same commit, as on the machine that ran the body,
+        // and the person leaves every holders list held here (the row only named holders read).
         if let Some(person) = erased_person(gate, unit) {
-            let gone = core_checkin::erase_person(&*r, person);
+            let gone = core_checkin::erase_person(&*r, person).and(core_memory::holders_without(&*r, person.0));
             r.lay(Vec::new(), gone);
         }
         report.taken += 1;
