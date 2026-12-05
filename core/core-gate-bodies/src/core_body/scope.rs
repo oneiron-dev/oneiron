@@ -334,12 +334,27 @@ fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
     Ok(Actor { who: person.0, kind })
 }
 
-/// Whether the proved mover is an Owner of the vault (Grant's answer): the implicit owner of every room.
+/// Whether the proved mover stands as an Owner of the vault, the implicit owner of every room, judged as the fold of
+/// Scope's signed acts judges it (`core-gate-read`, `fold_scope` with `owner_grade_at`): an Owner by Grant's answer AND
+/// proved at owner grade by the key that signs the act (People's `whom_signer_proves`: an owner key, the first Owner's
+/// sign-in; never a device key or a limited key). That key is the Gate's when it holds one for the mover
+/// (`facts.signer`); else a key on the mover's own device signs ("sign this first"). A line written on a standing the
+/// fold rebuilds otherwise (Outside against Roster) would count for nothing.
+// TRIAL[c-roster-2-signer-grade]: a body is not handed the device key that signs; such a mover is taken at owner grade only when every key People binds to them is owner-grade, so an Owner holding an owner key on one device and a plain device key on another, signing with the owner key, is judged Other here and Owner by the fold (NEED-NOW in the hand-in: the signing key's grade among the body's facts).
 fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
-    match cx.actor.as_person() {
-        Some(p) if core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people) => VaultStanding::Owner,
-        _ => VaultStanding::Other,
-    }
+    let (grant, people) = (&facts.folded.grant, &facts.folded.people);
+    let Some(person) = cx.actor.as_person().filter(|p| core_grant::is_owner(*p, grant, people)) else { return VaultStanding::Other };
+    let at_owner_grade = |key: &core_secret::PublicKey| {
+        core_people::whom_signer_proves(people, &facts.folded.rooting(), &core_people::SignerSeen::key_now(*key)).is_some_and(|s| s.person == person && s.owner_grade())
+    };
+    let signs_at_owner_grade = match &facts.signer {
+        Some(key) => at_owner_grade(key),
+        None => {
+            let keys = people.keys_of(&person);
+            !keys.is_empty() && keys.iter().all(at_owner_grade)
+        }
+    };
+    if signs_at_owner_grade { VaultStanding::Owner } else { VaultStanding::Other }
 }
 
 /// The mover's proved standing in the vault, for a private thread's people (design chapter 6: "anyone in the thread or
@@ -444,8 +459,8 @@ fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
-    // The vault standing, in the thread or not: the fold judges the signed line by it (`fold.rs`, Scope's mover), and a
-    // line written on another standing (an Owner in the thread: Roster against Outside) would count for nothing.
+    // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
+    // on another standing (Outside against Roster) would count for nothing.
     let standing = vault_standing(cx, facts);
     let changed = match let_back_in(facts, a.who) {
         true => roster.add_let_back_in(&mover, standing, a.who, a.history, cx.at)?,
@@ -458,8 +473,8 @@ fn remove_from_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
     let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
-    // The vault standing, in the thread or not: the fold judges the signed line by it (`fold.rs`, Scope's mover), and a
-    // line written on another standing (an Owner in the thread: Roster against Outside) would count for nothing.
+    // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
+    // on another standing (Outside against Roster) would count for nothing.
     let standing = vault_standing(cx, facts);
     let changed = roster.remove_by(&mover, standing, a.who, cx.at)?;
     write_thread(facts, &row, &changed, &mover, standing)
