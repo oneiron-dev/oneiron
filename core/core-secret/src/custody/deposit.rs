@@ -102,9 +102,11 @@ pub fn seal_value_for_custody_to_records(policy: &PolicyRead, records: &crate::C
 }
 
 /// [`deposit_travelled`] of a value sealed in EITHER form, opened by the key records its parts name
-/// ([`Keystore::open_sealed_to_key_records`]): what [`seal_value_for_custody_to_records`] sealed opens here.
+/// ([`Keystore::open_sealed_to_key_records`]): what [`seal_value_for_custody_to_records`] sealed opens here. Only
+/// `key_records` and `slot` are taken from `context`: the class is the door's ("between your machines"), as at the seal.
 pub fn deposit_travelled_by_records(keystore: &mut Keystore, policy: &PolicyRead, context: &crate::OpenContext<'_>, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
-    let value = SecretValue::new(keystore.open_sealed_to_key_records(policy, context, PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
+    let between = crate::OpenContext { by_role: crate::CapsuleClass::BetweenYourMachines, declared: None, ..*context };
+    let value = SecretValue::new(keystore.open_sealed_to_key_records(policy, &between, PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
     deposit_for(keystore, &value, rotates, true, &mut getrandom::SysRng)
 }
 

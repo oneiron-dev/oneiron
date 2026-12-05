@@ -152,9 +152,12 @@ impl Keystore {
 
     /// [`Keystore::open_world_key`] of a wrap in EITHER form, by the key records its parts name
     /// ([`Keystore::open_sealed_to_key_records`]): what [`seal_world_key_to_records`] sealed under a list other than the
-    /// pair opens here. A refusal of the record or the class keeps its own word; any other is `secret.world_key_unopened`.
+    /// pair opens here. Only `key_records` and `slot` are taken from `context`: the class is the door's ("between your
+    /// machines"), as at the seal. A refusal of the record or the class keeps its own word; any other is
+    /// `secret.world_key_unopened`.
     pub fn open_world_key_by_records(&self, policy: &PolicyRead, context: &OpenContext<'_>, binding: &WorldKeyBinding, wrap: &Envelope, pad: &WorldKeyPad) -> Result<WorldKey, Refusal> {
-        self.open_world_key_with(self.open_sealed_to_key_records(policy, context, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), wrap), binding, pad)
+        let between = OpenContext { by_role: crate::CapsuleClass::BetweenYourMachines, declared: None, ..*context };
+        self.open_world_key_with(self.open_sealed_to_key_records(policy, &between, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), wrap), binding, pad)
     }
 
     fn open_world_key_with(&self, opened: Result<Vec<u8>, Refusal>, binding: &WorldKeyBinding, pad: &WorldKeyPad) -> Result<WorldKey, Refusal> {

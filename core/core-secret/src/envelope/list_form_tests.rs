@@ -403,11 +403,11 @@ fn the_world_key_and_a_custody_deposit_seal_to_key_records_under_a_three_part_li
 /// Machine's records and the receiving slot from the caller's context and NOTHING else. A context built with another
 /// class ("kept for years", whose list here is the pair) still seals the world key's wrap and the travelling value
 /// under the class the door fixes, "between your machines" (three parts, its class stamped), and each opens by records
-/// under that class.
+/// under that class, through the doors' opens even when their context too names the other class.
 #[test]
 fn the_world_key_and_a_custody_value_seal_between_machines_whatever_class_the_records_context_names() {
     use crate::world_key::{WorldKey, WorldKeyBinding, WorldKeyPad};
-    let there = machine("the opening machine", &TRIPLE);
+    let mut there = machine("the opening machine", &TRIPLE);
     let mut moved = revision_2(&TRIPLE);
     moved.classes[0].written = PAIR_LIST.to_vec();
     moved.classes[0].read = vec![Span { list: PAIR_LIST.to_vec(), from: 1, to: 2 }];
@@ -424,4 +424,7 @@ fn the_world_key_and_a_custody_value_seal_between_machines_whatever_class_the_re
     let (sealed_value, registration) = crate::custody::seal_value_for_custody_to_records(&policy, &elsewhere, &there.receiving, &value, b"request").and_then(Sealing::sealed).expect("sealed").into_parts();
     assert_eq!((sealed_value.stamped_class(), registration.list.len()), (Some(Some(BETWEEN)), 3), "the class is the door's, not the context's");
     assert_eq!(there.keystore.open_sealed_to_key_records(&policy, &open, crate::custody::PURPOSE_TRAVELLING_VALUE, b"request", &sealed_value).as_deref(), Ok(&b"stand-in-token-0001"[..]));
+    let open_elsewhere = OpenContext { by_role: CapsuleClass::KeptForYears, declared: Some(CapsuleClass::KeptForYears), ..open };
+    assert_eq!(there.keystore.open_world_key_by_records(&policy, &open_elsewhere, &binding, &wrap, &pad).map(|opened| opened.commitment()), Ok(key.commitment()), "the open's class is the door's too");
+    assert!(crate::custody::deposit_travelled_by_records(&mut there.keystore, &policy, &open_elsewhere, &sealed_value, b"request", None).is_ok(), "the open's class is the door's too");
 }
