@@ -367,6 +367,11 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     if item.about.as_ref().is_some_and(|about| gate.store.snapshot().get(about).is_none()) {
         return disarm_about(gate, pass, item);
     }
+    // Need G22: a person's arming whose subject no longer stands, or whose job is no longer armed by a person, ends.
+    let armer = armer_now(gate, item, job, pass.times);
+    if armer == Armer::Gone {
+        return disarm_about(gate, pass, item);
+    }
     // Need COACH-JOB-SWITCH: a job switched off where it fires never fires, whatever the tick's first pass landed; its
     // row ends. A switch that does not read refuses this firing and keeps the row: a failed read ends no arming.
     match switch_on_at(gate, &gate.store.snapshot(), job, item) {
@@ -403,8 +408,8 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
         Err(r) => return pass.refuse(r),
     };
     // SC-7, asked before the hold: a firing whose armer lost the power takes no hold; its row is refused below. Need
-    // G22: a person who armed the job must still hold the power that arms it, at the firing's level.
-    let grant_live = armer_grant_live(gate, item, now) && armer_still_may(gate, item, job, pass.times);
+    // G22: a person who armed the job must still hold the power that arms it and the power the firing is judged under.
+    let grant_live = armer_grant_live(gate, item, now) && armer == Armer::Holds;
     // Card T17 and LN-4: a job declared paid takes its hold on the line of its place before its work is claimed, as
     // every paid act does; with no hold it does not fire, and the report says why.
     let paid = job.paid && grant_live;
@@ -611,35 +616,60 @@ fn armer_grant_live(gate: &Gate, item: &DueItem, now: Moment) -> bool {
     standing == Some(GrantState::Standing) && !core_grant::lapse_due(part, &id, now)
 }
 
+/// What a person's arming is worth at a firing (need G22).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Armer {
+    /// The armer may: the firing goes on (or a row the core or a body armed, with nothing to look up here).
+    Holds,
+    /// The armer no longer holds a power or is no longer shown the subject: the firing lapses, nothing is called, and
+    /// the row is refused (SC-7, C35) and kept: a Grant given again lets a later occurrence fire.
+    Lapses,
+    /// The arming is over: the subject's entity no longer stands (absent, deleted, erased at any stage), or the job is
+    /// no longer armed by a holder of a power (a pack's upgrade made it the core's alone). The row ends, unfired, as
+    /// G81's `disarm_about` ends a body's arming, so no id of an erased entity stays in a due row's key.
+    Gone,
+}
+
 /// Need G22, asked at every firing of a row a person armed through `schedule.arm` (an armer, no row it is about) and
 /// again before a held act of that firing goes on ([`held_firing_may_go`]): the job still declares that a holder of a
-/// power arms it (a declared call its upgrade made armed by the core alone ends a person's arming; a job without a
-/// declared call keeps SC-7's path, the core's arming under a person's Grant, which hands the call no subject), the person still
-/// holds that power at the level the firing is judged at, and the subject the arming named is still shown to them as
-/// they would read it at the firing's place NOW (`core_gate_read::judge::subject_shown`: a person put out, a row
-/// narrowed, deleted or erased since: false). False: the firing lapses and nothing is called. The firing itself is
-/// the pack's act under the pack's own Grant, never under the armer's or an Owner's other powers. A row the core or
-/// a body armed has nothing to look up here.
-fn armer_still_may(gate: &Gate, item: &DueItem, job: &JobDecl, times: Times) -> bool {
-    let (Some(armer), None) = (item.armed_by, &item.about) else { return true };
-    let core_decls::schedule::ArmBy::Power(power) = &job.arm_by else { return job.action.is_none() };
+/// power arms it; the person still holds that power AND the power the firing is judged under
+/// (`core_gate_read::judge::power_a_firing_is_judged_under`: a declared call's target's own), at the level the firing
+/// is judged at, on the place's chain, as `schedule.arm` judged both; and the subject the arming named still stands and
+/// is shown to them as they would read it at the row's place NOW (`subject_shown`). A firing acts with no more than
+/// its armer could: the firing is the pack's act under the pack's own Grant, never under the armer's or an Owner's
+/// other powers. SC-7's rows (armed by the core under a person's Grant, `by_arming_power` false) keep their own check,
+/// `armer_grant_live`; a row the core or a body armed has nothing to look up here.
+fn armer_now(gate: &Gate, item: &DueItem, job: &JobDecl, times: Times) -> Armer {
+    let (Some(armer), None) = (item.armed_by, &item.about) else { return Armer::Holds };
+    let core_decls::schedule::ArmBy::Power(power) = &job.arm_by else {
+        // A job no longer armed by a person (a pack's upgrade): the person's earlier arming ends. A row the core armed
+        // under a person's Grant (SC-7, `by_arming_power` false) keeps `armer_grant_live`.
+        return if armer.by_arming_power { Armer::Gone } else { Armer::Holds };
+    };
+    let read = gate.read_state(times);
+    if item.key.subject.is_some_and(|subject| !core_gate_read::judge::subject_stands(&read.snapshot, subject)) {
+        return Armer::Gone;
+    }
     let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
     let reach = match item.location.place() {
         Some(place) => core_grant::Reach::At(*place),
         None => core_grant::Reach::Vault,
     };
-    let read = gate.read_state(times);
     // The project's real chain, as `schedule.arm` judged it: a Grant at a parent project still reaches.
     let chain = chain_of(&read.snapshot, place);
     let person = core_decls::grant::Holder::person(armer.who);
     let f = &gate.folded;
-    if core_grant::judge_with(&person, power, &reach, &f.grant, f.role_table(), &f.people, &chain, times.authority).into_result().is_err() {
-        return false;
+    let holds = |power: &Name| core_grant::judge_with(&person, power, &reach, &f.grant, f.role_table(), &f.people, &chain, times.authority).into_result().is_ok();
+    let target = gate.verbs.get(job.verb_called()).map(|row| &row.entry.decl);
+    let fires_under = core_gate_read::judge::power_a_firing_is_judged_under(job, target);
+    if !holds(power) || !fires_under.as_ref().is_some_and(holds) {
+        return Armer::Lapses;
     }
     // The scope at the place the person armed it from (the row's own place), as `schedule.arm` judged the subject.
-    item.key.subject.is_none_or(|subject| {
+    let shown = item.key.subject.is_none_or(|subject| {
         core_gate_read::judge::scope_now(&read, &person, &item.place).is_some_and(|scope| core_gate_read::judge::subject_shown(&read.snapshot, &scope, subject))
-    })
+    });
+    if shown { Armer::Holds } else { Armer::Lapses }
 }
 
 /// Need COACH-JOB-SWITCH at the firing: the job's switch as it stands on the project chain of the place the firing is
@@ -652,7 +682,7 @@ fn switch_on_at(gate: &Gate, view: &dyn View, job: &JobDecl, item: &DueItem) -> 
     Ok(core_setting::value_in_force(view, &gate.tables.keys, key, &at)?.value == core_decls::setting::Value::Bool(true))
 }
 
-/// Need G22, before a held act of a firing goes on (a yes that came after the act was held): [`armer_still_may`] and
+/// Need G22, before a held act of a firing goes on (a yes that came after the act was held): [`armer_now`] and
 /// [`switch_on_at`] for the due row whose occurrence is the firing `work`, as they stand NOW. True when no due row is
 /// that firing's (a firing of the job that hears, a row already closed).
 pub(super) fn held_firing_may_go(gate: &Gate, work: core_run::WorkId, times: Times) -> bool {
@@ -663,7 +693,7 @@ pub(super) fn held_firing_may_go(gate: &Gate, work: core_run::WorkId, times: Tim
     });
     let Some(item) = found else { return true };
     let Some(job) = gate.tables.jobs.get(&item.key.job) else { return false };
-    armer_still_may(gate, &item, job, times) && switch_on_at(gate, &view, job, &item).unwrap_or(false)
+    armer_now(gate, &item, job, times) == Armer::Holds && switch_on_at(gate, &view, job, &item).unwrap_or(false)
 }
 
 /// The parent chain of `place`'s project (Project's links), the place alone when it names none or the chain does not

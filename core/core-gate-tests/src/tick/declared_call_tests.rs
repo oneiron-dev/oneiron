@@ -5,8 +5,9 @@
 //! Two packs. `bell` has a body and one verb, `bell.ring`, that writes one line of `bell.rung` for each call: the
 //! fields it was handed and who the act was judged for. `clock` has NO body: it declares the job `clock.chime`, which
 //! calls `bell.ring` with the arming's subject, the pack's own Setting `clock.model` and the pin of its own file
-//! `recipes/chime.md`, switched by `clock.chime.on`, armed by a holder of `memory.write` where it fires. Its subject is
-//! a Memory entity the Owner put at home, which bob is shown. `bell.toll` does the same as `bell.ring`, is one-way and
+//! `recipes/chime.md`, switched by `clock.chime.on`, armed where it fires by a holder of the power its call is judged
+//! under (`bell.ring`, which the Owner adds to the member role). Its subject is a Memory entity the Owner put at
+//! home, which bob is shown. `bell.toll` does the same as `bell.ring`, is one-way and
 //! reaches a guarded effect, so its firing is held for a yes.
 
 use crate::g1::{at, call, call_framed, call_signed_at, done, refused, second_person};
@@ -106,10 +107,17 @@ fn chime() -> JobDecl {
     chime_calling(RING)
 }
 
+/// The chime as a pack declares a call a person arms: under the target's own power, armed under that same power.
 fn chime_calling(verb: Name) -> JobDecl {
+    chime_under(verb.clone(), verb)
+}
+
+/// The chime calling `verb`, declared under `power` and armed by a holder of `power`.
+fn chime_under(power: Name, verb: Name) -> JobDecl {
     JobDecl::new(CHIME, When::PerArming)
         .at_its_subject()
-        .armed_under(powers::WORK)
+        .under_power(power.clone())
+        .armed_under(power)
         .may_be_taken_again()
         .calls(verb, vec![ArgSource::Subject, ArgSource::Setting(MODEL), ArgSource::FilePin(RECIPE.into())])
         .switched_by(ON)
@@ -172,24 +180,73 @@ fn open_carrying(dir: &tempfile::TempDir, t: Times, compiled: Vec<Declaration>) 
     Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"))
 }
 
-/// Both packs installed, the clock with `job`; bob is in, a member at home (he holds `memory.write` there).
+/// Both packs installed, the clock with `job`; bob is in, a member at home (he holds `memory.write` there), and the
+/// Owner adds `bell.ring` to the member role (not `bell.toll`, not `bell.pay`).
 struct Vault {
     gate: Gate,
     bob: (Keystore, core_secret::KeyHandle),
+    who: core_people::PersonId,
 }
 
 fn installed(dir: &tempfile::TempDir, job: JobDecl) -> Vault {
-    let mut gate = open(dir, at(1_000), &job);
+    installed_carrying(dir, vec![bell(), clock_with(job)])
+}
+
+/// [`installed`] with a build that carries `packs`, each installed by the Owner's own verb.
+fn installed_carrying(dir: &tempfile::TempDir, packs: Vec<Declaration>) -> Vault {
+    let mut gate = open_carrying(dir, at(1_000), packs.clone());
+    assert!(gate.folded.rooted, "the vault is rooted");
     let (person, device, key) = second_person(&mut gate);
     let role = crate::core_body::part_b::grant::RoleArgs { holder: core_decls::grant::Holder::person(person), role: core_decls::grant::roles::MEMBER, reach: core_grant::Reach::At(home()) };
     done(call(&mut gate, "member for bob", "grant.give_role", &role, home(), at(1_400)));
     put_entity(&mut gate, b"the market", home(), 1_450);
-    for (n, decl) in [bell(), clock_with(job)].into_iter().enumerate() {
+    for (n, decl) in packs.into_iter().enumerate() {
         let frame = ActInput { args: decl.encode(), ..ActInput::default() };
         done(call_framed(&mut gate, &format!("install {}", decl.name), &Name::new("pack.install"), frame, vault_place(), at(1_500 + n as u64)));
     }
+    member_with(&mut gate, &[RING], 1_520);
     quiet_tick(&mut gate, 1_550);
-    Vault { gate, bob: (device, key) }
+    Vault { gate, bob: (device, key), who: person }
+}
+
+/// The Owner gives bob `powers` at home in a Grant of their own (`grant.give`), apart from his member role.
+fn give_bob(v: &mut Vault, powers: &[Name], ms: u64) {
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(v.who),
+        role: None,
+        powers: powers.iter().cloned().collect(),
+        reach: core_grant::Reach::At(home()),
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    done(call(&mut v.gate, &format!("give bob {powers:?}"), "grant.give", &give, vault_place(), at(ms)));
+}
+
+/// The Owner takes back every standing Grant of bob's that names `power` (his member Grant names none).
+fn take_back_bobs_grants_of(v: &mut Vault, power: &Name, ms: u64) {
+    let shown: crate::core_body::part_b::grant::Shown = postcard::from_bytes(&done(call(&mut v.gate, "show", "grant.show", &(), vault_place(), at(ms))).0).expect("Grant's own list");
+    let bobs = core_decls::grant::Holder::person(v.who);
+    let named: Vec<_> = shown.grants.into_iter().filter(|(g, s)| g.holder == bobs && g.powers.contains(power) && *s == core_grant::GrantState::Standing).collect();
+    assert!(!named.is_empty(), "bob holds {power} by a Grant of its own");
+    for (grant, _) in named {
+        done(call(&mut v.gate, &format!("take back {:?}", grant.id), "grant.take_back", &core_grant::fold::TakeBack { grant: grant.id }, vault_place(), at(ms + 1)));
+    }
+}
+
+/// The Owner adds `more` to the member role (Setting's own verb).
+fn member_with(gate: &mut Gate, more: &[Name], ms: u64) {
+    let Value::Map(mut roles) = role_table_in_force(gate) else { panic!("the role table is a map") };
+    let Some(Value::List(member)) = roles.get_mut(core_decls::grant::roles::MEMBER.as_str()) else { panic!("a member row") };
+    member.extend(more.iter().map(|p| Value::Name(p.clone())));
+    let wider = core_decls::setting::SlotValue { key: core_grant::KEY_ROLE_TABLE, place: core_setting::SettingPlace::Vault, value: Value::Map(roles) };
+    done(call(gate, &format!("member with {more:?}"), "setting.set", &wider, vault_place(), at(ms)));
+}
+
+/// The role table the Owner set, as it stands.
+fn role_table_in_force(gate: &Gate) -> Value {
+    let view = gate.store.snapshot();
+    core_setting::value_in_force(&view, &gate.tables.keys, &core_grant::KEY_ROLE_TABLE, &core_setting::ReadAt::vault()).expect("the role table reads").value
 }
 
 fn quiet_tick(gate: &mut Gate, ms: u64) {
@@ -216,6 +273,8 @@ fn due_rows(gate: &Gate) -> usize {
 }
 
 const ONE_LINE: &str = "about=true model=clock.small pin=true clock=true here=true";
+
+mod armer;
 
 /// A bodyless pack's job, armed by a person: each occurrence calls the declared verb once, as the pack's act at the
 /// arming's place, with the subject, the Setting's value in force and the file's pin. Nothing fires before its time
@@ -257,13 +316,14 @@ fn g22_a_power_taken_back_between_arming_and_firing_calls_nothing() {
 }
 
 /// The arming power is asked again of the armer, not only whether the armer's Grant stands: the Owner takes
-/// `memory.write` out of the member role while bob's member Grant stands; his armed job then calls nothing.
+/// `bell.ring` (the arming power, the power the call is judged under) out of the member role while bob's member Grant
+/// stands; his armed job then calls nothing.
 #[test]
 fn g22_an_armer_whose_role_no_longer_gives_the_arming_power_fires_nothing() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut v = installed(&dir, chime());
     done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
-    member_without(&mut v.gate, powers::WORK, 2_100);
+    member_without(&mut v.gate, RING, 2_100);
     for ms in [5_000, 5_100, 90_000] {
         v.gate.tick(at(ms), TickBudget::default());
     }
@@ -272,7 +332,7 @@ fn g22_an_armer_whose_role_no_longer_gives_the_arming_power_fires_nothing() {
 
 /// The Owner takes `power` out of the member role; bob's member Grant stands.
 fn member_without(gate: &mut Gate, power: Name, ms: u64) {
-    let Value::Map(mut roles) = core_grant::default_role_table() else { panic!("the role table is a map") };
+    let Value::Map(mut roles) = role_table_in_force(gate) else { panic!("the role table is a map") };
     let Some(Value::List(member)) = roles.get_mut(core_decls::grant::roles::MEMBER.as_str()) else { panic!("a member row") };
     member.retain(|p| p != &Value::Name(power.clone()));
     let narrower = core_decls::setting::SlotValue { key: core_grant::KEY_ROLE_TABLE, place: core_setting::SettingPlace::Vault, value: Value::Map(roles) };
@@ -303,7 +363,7 @@ fn g22_a_firing_taken_again_after_a_crash_calls_the_verb_once() {
 #[test]
 fn g22_a_power_or_an_arming_the_job_did_not_declare_is_refused() {
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut v = installed(&dir, chime().under_power(powers::WORK));
+    let mut v = installed(&dir, chime_under(powers::WORK, RING));
     done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
     let report = v.gate.tick(at(5_000), TickBudget::default());
     assert!(report.refused.iter().any(|r| r.word == core_schedule::words::CALL_NOT_DECLARED), "{:?}", report.refused);
@@ -403,7 +463,8 @@ fn g22_a_subject_narrowed_from_the_armer_between_arming_and_firing_calls_nothing
     assert_eq!(failures(&v.gate), [1], "refused once, the row kept");
 }
 
-/// Need G22: an entity erased after the arming is no subject any more: the firing calls nothing.
+/// Need G22: an entity erased after the arming is no subject any more: the firing calls nothing and the arming
+/// ends, as G81 ends a body's arming about a row that no longer stands.
 #[test]
 fn g22_a_subject_erased_between_arming_and_firing_calls_nothing() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -420,16 +481,21 @@ fn g22_a_subject_erased_between_arming_and_firing_calls_nothing() {
         v.gate.tick(at(ms), TickBudget::default());
     }
     assert!(rung(&v.gate).is_empty(), "the verb was never called: {:?}", rung(&v.gate));
-    assert_eq!(failures(&v.gate), [1]);
+    assert_eq!(due_rows(&v.gate), 0, "the arming ends: no row is kept for an erased subject");
+    let id = subject().to_stored();
+    for (stored_key, _) in v.gate.store.snapshot().scan(&core_schedule::TABLE_DUE, b"") {
+        assert!(!stored_key.windows(id.len()).any(|w| w == id.as_slice()), "no due row's key holds the erased id");
+    }
 }
 
-/// A firing held for a yes is judged again when the yes comes: with bob's arming power taken out of the member role
-/// while it waited, the yes sends nothing. The same vault without the change sends the call once on the yes.
+/// A firing held for a yes is judged again when the yes comes: with bob's Grant of his arming power (`bell.toll`)
+/// taken back while it waited, the yes sends nothing. The same vault without the change sends the call once on the yes.
 #[test]
 fn g22_a_held_firing_whose_armer_lost_the_power_while_it_waited_is_not_sent_on_the_yes() {
     for lose in [false, true] {
         let dir = tempfile::tempdir().expect("a temporary folder");
         let mut v = installed(&dir, chime_calling(TOLL));
+        give_bob(&mut v, &[TOLL], 1_900);
         done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
         v.gate.tick(at(5_000), TickBudget::default());
         assert!(rung(&v.gate).is_empty(), "held for a yes");
@@ -437,7 +503,7 @@ fn g22_a_held_firing_whose_armer_lost_the_power_while_it_waited_is_not_sent_on_t
             postcard::from_bytes(&done(call(&mut v.gate, "asks", "checkin.open_asks", &(), vault_place(), at(5_100))).0).expect("the open asks");
         assert_eq!(asks.len(), 1, "{asks:?}");
         if lose {
-            member_without(&mut v.gate, powers::WORK, 5_150);
+            take_back_bobs_grants_of(&mut v, &TOLL, 5_150);
         }
         let yes = crate::core_body::part_b::checkin::AnswerArgs { ask: asks[0].ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: asks[0].effect };
         done(call(&mut v.gate, "the yes", "checkin.answer", &yes, vault_place(), at(5_200)));
@@ -465,7 +531,7 @@ fn g22_a_person_arms_a_paid_job_for_one_moment_only() {
 #[test]
 fn g22_the_door_judges_a_declared_call_under_its_targets_own_power() {
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let v = installed(&dir, chime().under_power(powers::WORK));
+    let v = installed(&dir, chime_under(powers::WORK, RING));
     let read = v.gate.read_state(at(3_000));
     let ring = read.verbs.get(&RING).expect("bell.ring is in force").entry.decl.clone();
     let origin = crate::types::Origin::Job { pack: CLOCK, job: CHIME, work: Id::of(Purpose::new("test.gate.declared"), &[b"a work"]) };
@@ -497,6 +563,7 @@ fn g22_what_the_armer_is_shown_of_the_due_row_holds_no_source() {
 fn g22_an_unpaid_job_that_calls_a_verb_with_money_is_refused_and_calls_nothing() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut v = installed(&dir, chime_calling(PAY));
+    give_bob(&mut v, &[PAY], 1_900);
     done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
     let report = v.gate.tick(at(5_000), TickBudget::default());
     assert!(report.refused.iter().any(|r| r.word == core_schedule::words::CALL_NOT_DECLARED && r.to_string().contains("money")), "{:?}", report.refused);
@@ -505,7 +572,8 @@ fn g22_an_unpaid_job_that_calls_a_verb_with_money_is_refused_and_calls_nothing()
 }
 
 /// A declared call whose upgrade makes it armed by the core alone ends a person's earlier arming: the row bob armed
-/// under `ArmBy::Power` calls nothing once version 1.1.0 is in force.
+/// under `ArmBy::Power` calls nothing once version 1.1.0 is in force, and ends (a job without a declared call takes
+/// the same path: the row is marked `by_arming_power`, whatever the job calls).
 #[test]
 fn g22_a_declared_call_upgraded_to_be_armed_by_the_core_alone_ends_a_persons_arming() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -540,6 +608,7 @@ fn g22_a_declared_call_upgraded_to_be_armed_by_the_core_alone_ends_a_persons_arm
         gate.tick(at(ms), TickBudget::default());
     }
     assert!(rung(&gate).is_empty(), "the verb was never called: {:?}", rung(&gate));
+    assert_eq!(due_rows(&gate), 0, "the person's arming ended, not kept refused");
 }
 
 /// "A replayed wake pays once" for a PAID declared job: its firing holds on the line of its place; cut off by a crash
@@ -552,6 +621,7 @@ fn g22_a_paid_declared_job_taken_again_after_a_crash_holds_once_and_spends_once(
     let unit = core_line::Unit::new(core_line::UnitClass::Credit, Name::new("bell.credit"));
     let spec = core_line::LineSpec { payer: judge::pack_holder(&CLOCK).id, unit, place: home(), issuer: Some(core_machine::MachineId(v.gate.machine)) };
     let line: core_line::LineId = postcard::from_bytes(&done(call(&mut v.gate, "the clock's line", "line.open", &spec, vault_place(), at(1_700))).0).expect("the line's id");
+    give_bob(&mut v, &[PAY], 1_900);
     done(bobs_call(&mut v, "bob arms", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_000));
     crate::tick::tick_until(&mut v.gate, at(5_000), &crate::tick::CORE_JOBS, b"act");
     assert_eq!(rung(&v.gate).len(), 1, "the act landed before the crash");
