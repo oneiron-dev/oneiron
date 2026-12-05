@@ -679,3 +679,20 @@ fn b_is_given_the_same_bytes_whether_or_not_as_held_pages_exist() {
     }
     assert!(without.iter().any(|answer| answer.len() > 40), "B's own page is found: the answers are not all empty");
 }
+
+/// The erase of a held row is the Owner's too (the design, chapter 2c): he is given nothing of A's page, yet his
+/// erase reaches it, and the page's holders row goes with it.
+#[test]
+fn the_owner_erases_a_held_page_he_is_not_shown_and_its_holders_row_goes_with_it() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, _b) = a_wrote_a_page(&dir);
+    let key = core_memory::shapes::entity_key(page("a-diary"));
+    assert!(gate.store.snapshot().get(&core_memory::holders_key(&key)).is_some(), "Memory wrote the page's holders row");
+    let CallAnswer::Held { receipt, .. } = call(&mut gate, "the Owner erases A's page", "memory.erase", &key, home(), at(5_000)) else { panic!("an erase waits for the Owner's own confirm: it was not refused") };
+    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &crate::judge::held_of(receipt.call)).expect("the held erase is a row");
+    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+    done(call(&mut gate, "the Owner confirms the erase", "checkin.answer", &go, vault_place(), at(5_100)));
+    gate.tick(at(90_000_000), crate::tick::TickBudget::default());
+    assert_eq!(a_reads(&mut gate, &a), Peek::default(), "the page is gone from A's reads");
+    assert!(gate.store.snapshot().get(&core_memory::holders_key(&key)).is_none(), "its holders row went with it");
+}
