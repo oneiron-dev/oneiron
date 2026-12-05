@@ -613,8 +613,7 @@ pub(crate) fn holders_as_memory_made(here: Option<(&dyn View, Stands)>, own: &Ca
     // Both lists are read without the persons an erase here took off: a list held here that still names one (its
     // erase ran where the person's row was not held) gives way to the peer's list without them, so both sides come
     // to the same list whichever side cleared it first.
-    let live = |named: &[Holder]| named.iter().filter(|holder| !erased_here(view, holder)).cloned().collect::<Vec<_>>();
-    let changed = held.body::<Holders>().map_or(true, |here| live(&list.named) != live(&here.named));
+    let changed = held.body::<Holders>().map_or(true, |here| without_the_erased(view, &list) != without_the_erased(view, &here));
     if changed && crate::merge::later(&held, row) == std::cmp::Ordering::Less {
         return refused("a later holders list differs from the one held here by more than a person erased here");
     }
@@ -761,7 +760,7 @@ fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, st
 /// is written as this machine's own. It reaches no table but Memory's holders list, at the key the unit's own row
 /// names.
 fn take_holders(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, standing: Stands) -> Taken {
-    let Some(mut carried) = row.body::<Holders>() else { return taken };
+    let Some(arrived) = row.body::<Holders>() else { return taken };
     let held = view.get(key);
     let keeps_held = match standing {
         Stands::Held => true,
@@ -771,13 +770,12 @@ fn take_holders(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, stan
     if keeps_held && held.is_some() {
         return taken;
     }
-    let named = carried.named.len();
-    carried.named.retain(|holder| !erased_here(view, holder));
+    let carried = without_the_erased(view, &arrived);
     if held.as_ref().and_then(|held| held.body::<Holders>()).is_some_and(|here| here == carried) {
         return taken;
     }
     taken.batch = expect_as_now(taken.batch, view, key);
-    if carried.named.len() == named {
+    if carried == arrived {
         taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
     } else {
         taken.batch = taken.batch.put(Draft::of(key.clone(), KIND_HOLDERS, row.place, &carried));
@@ -796,6 +794,12 @@ fn take_list_on_the_way(view: &dyn View, mut taken: Taken, key: &RowKey, row: &R
     taken.batch = taken.batch.expect(key.clone(), Expected::Absent);
     taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
     taken
+}
+
+/// The list without every person whose erase stands here: the one reading of a list against this machine's erases
+/// (an arriving list, the list it is judged against, a list a restore puts back).
+pub(crate) fn without_the_erased(view: &dyn View, list: &Holders) -> Holders {
+    Holders { named: list.named.iter().filter(|holder| !erased_here(view, holder)).cloned().collect() }
 }
 
 /// True for a person holder whose own row an erase here keeps out.

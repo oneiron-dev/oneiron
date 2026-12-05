@@ -343,10 +343,9 @@ pub(crate) fn restore_over_live_under(
 /// for a row that is not a holders list or one that names no such person (it comes back as the image holds it).
 fn list_without_the_erased(view: &dyn WholeView, key: &RowKey, imaged: &Row) -> Option<Row> {
     use core_memory::Body;
-    let mut list = imaged.body::<core_rows::memory::Holders>().filter(|_| key.table == core_rows::memory::TABLE_HOLDERS)?;
-    let named = list.named.len();
-    list.named.retain(|holder| !crate::receive::erased_here(view, holder));
-    (list.named.len() != named).then(|| Row::new(imaged.kind.clone(), imaged.place, imaged.stamp, core_memory::stored::bytes(&list)))
+    let list = imaged.body::<core_rows::memory::Holders>().filter(|_| key.table == core_rows::memory::TABLE_HOLDERS)?;
+    let live = crate::receive::without_the_erased(view, &list);
+    (live != list).then(|| Row::new(imaged.kind.clone(), imaged.place, imaged.stamp, core_memory::stored::bytes(&live)))
 }
 
 /// The restore over a live vault of an image already opened.
