@@ -90,7 +90,7 @@ pub use body_moves::{SideRows, accept_claim_shown, closed_by_a_mark, closed_by_a
 pub use belief::{approval_at_birth, approval_at_birth_admitted, may_replace, source_fits_writer, states_beliefs, writes_content};
 pub use contact::{KIND_CONTACT, NewContact, PREDICATE_ADDRESS, add_contact, contact_id, contacts_for_address};
 pub use erase_steps::{EraseProgress, EraseStep, Erased, HolderFacts, Needs, carry_step, erase_progress, purge_step, sweep_step, sweep_step_scrubbed};
-pub use indexing::{index_arrived, index_arrived_many};
+pub use indexing::{enters_shared_index, index_arrived, index_arrived_many};
 pub use keys::{
     document_key_parts, entities_of_part, entity_of_document_key, erase_marker_key, row_of_archive_key, row_of_erase_marker,
     row_of_lineage_key, row_of_mark_key, row_of_side_key,
