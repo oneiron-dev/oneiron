@@ -28,7 +28,7 @@ use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_LINEAGE, TABLE_MARK};
 use core_memory::{Lineage, Mark, MarkLanding, SealCause, SourceMark};
-use core_memory::{Body, WayIn, holders_key, index, index_arrived, lineage_key, redaction_arrived, seal_arrival};
+use core_memory::{Body, WayIn, index, index_arrived, lineage_key, redaction_arrived, seal_arrival};
 use core_rows::memory::{Holder, Holders, KIND_HOLDERS, KIND_LINEAGE, TABLE_ENTITY, TABLE_HOLDERS};
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::{Moment, Place};
@@ -555,10 +555,20 @@ pub(crate) fn is_lineage_of(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
     *key == lineage_key(&own.key) && row.kind == KIND_LINEAGE && row.place == own.row.place && row.read::<Lineage>().is_some()
 }
 
-/// True when `key` and `row` are the holders list of the unit's own row, as Memory writes it: the list rides beside
-/// its row ([`CarriedRow::with`]) and is never a unit of its own.
+/// True when `key` and `row` are a holders list that rides beside the unit's own row, as Memory writes it: the list
+/// of that row, or of a row on its way to a reader ([`list_rides_for`]). A list is never a unit of its own.
 pub(crate) fn is_holders_of(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
-    *key == holders_key(&own.key) && row.kind == KIND_HOLDERS && row.body::<Holders>().is_some()
+    list_rides_for(own, key).is_some() && row.kind == KIND_HOLDERS && row.body::<Holders>().is_some()
+}
+
+/// The row a holders list at `key` beside the unit's own row is about: that row itself, a claim's subject entity, or
+/// a source of the lineage that rides beside it (Memory's `on_the_way`: a row about a held row, or written from one,
+/// is held where that row is). `None` for a list about any other row.
+fn list_rides_for(own: &CarriedRow, key: &RowKey) -> Option<RowKey> {
+    let about = core_memory::row_of_holders_key(key)?;
+    let subject = core_rows::memory::claim_of_key(&own.key).map(|(entity, _)| core_memory::entity_key(entity));
+    let mut sources = own.with.iter().filter(|(k, r)| is_lineage_of(own, k, r)).filter_map(|(_, r)| r.read::<Lineage>()).flat_map(|l| l.sources.into_keys());
+    (about == own.key || subject.as_ref() == Some(&about) || sources.any(|source| source == about)).then_some(about)
 }
 
 /// True for a row that may ride beside the unit's own row: its lineage or its holders list.
@@ -580,6 +590,14 @@ pub(crate) fn rides_beside(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
 pub(crate) fn holders_as_memory_made(here: Option<(&dyn View, Stands)>, own: &CarriedRow, kind: Option<&KindDecl>, key: &RowKey, row: &Row) -> Result<(), Refusal> {
     let refused = |why: &str| Err(Refusal::new(words::HOLDERS_NOT_AS_MEMORY_MADE, why.to_string()));
     let Some(list) = row.body::<Holders>().filter(|_| is_holders_of(own, key, row)) else { return refused("a holders list rides beside its own row, at that row's key") };
+    // The list of a row on the way (a claim's subject, a source) names its own writer alone; it is taken only while
+    // that row is not here ([`take_holders`]), so its place and kind are judged with that row's own unit.
+    if list_rides_for(own, key).as_ref() != Some(&own.key) {
+        return match list.named.iter().all(|holder| *holder == Holder::Person(row.stamp.who)) {
+            true => Ok(()),
+            false => refused("a holders list names its row's writer alone"),
+        };
+    }
     if row.place != own.row.place {
         return refused("a holders list stands at its row's place");
     }
@@ -668,7 +686,10 @@ fn take_companions(view: &dyn View, mut taken: Taken, c: &CarriedRow, kind: Opti
         let before = taken.carried.len() + taken.batch.wants.len();
         taken = if k.table == TABLE_HOLDERS {
             holders_as_memory_made(Some((view, standing)), c, kind, k, r)?;
-            take_holders(view, taken, k, r, standing)
+            match list_rides_for(c, k) {
+                Some(about) if about == c.key => take_holders(view, taken, k, r, standing),
+                _ => take_list_on_the_way(view, taken, k, r),
+            }
         } else {
             take_companion(view, taken, k, r, standing, cuts)
         };
@@ -757,6 +778,19 @@ fn take_holders(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, stan
     } else {
         taken.batch = taken.batch.put(Draft::of(key.clone(), KIND_HOLDERS, row.place, &carried));
     }
+    taken
+}
+
+/// The list of another row on a unit's row's way to a reader (a claim's subject, a source), after its judge: it
+/// lands as it came only while that row and any list of it are not here, so a row about a held row, or written from
+/// one, that lands first is held as that row is; once that row is here, its own unit decides its list.
+fn take_list_on_the_way(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row) -> Taken {
+    let Some(about) = core_memory::row_of_holders_key(key) else { return taken };
+    if view.get(&about).is_some() || view.get(key).is_some() {
+        return taken;
+    }
+    taken.batch = taken.batch.expect(key.clone(), Expected::Absent);
+    taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
     taken
 }
 

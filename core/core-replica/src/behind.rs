@@ -244,8 +244,14 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
         return None;
     }
     // A row read by its holders alone reaches a peer only with the list it is judged by (the row only named holders
-    // read, 2a "The replica"): the list rides in the row's unit, as the lineage does.
-    let with: Vec<(RowKey, Row)> = [lineage_key(key), holders_key(key)].into_iter().filter_map(|at| snapshot.get(&at).map(|row| (at, row))).collect();
+    // read, 2a "The replica"): the list rides in the row's unit, as the lineage does. So does the list of each row on
+    // its way to a reader (a claim's subject, each source of its lineage), so that a row about a held row, or written
+    // from one, is held where it lands before that row (Memory's `on_the_way`).
+    let lineage = snapshot.get(&lineage_key(key)).and_then(|row| row.read::<core_memory::lineage::Lineage>());
+    let subject = core_rows::memory::claim_of_key(key).map(|(entity, _)| core_memory::entity_key(entity));
+    let on_the_way = std::iter::once(key.clone()).chain(subject).chain(lineage.into_iter().flat_map(|l| l.sources.into_keys()));
+    let lists: Vec<RowKey> = on_the_way.map(|row| holders_key(&row)).collect();
+    let with: Vec<(RowKey, Row)> = std::iter::once(lineage_key(key)).chain(lists).filter_map(|at| snapshot.get(&at).map(|row| (at, row))).collect();
     let rule = rule_for(kind, &key.table, MergeRule::LaterStamp);
     Some(Unit::Row(CarriedRow::new(key.clone(), row.clone(), rule, with)))
 }
