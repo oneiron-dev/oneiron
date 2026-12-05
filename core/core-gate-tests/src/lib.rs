@@ -18,6 +18,8 @@ mod commit;
 #[cfg(test)]
 mod g1;
 #[cfg(test)]
+mod personband_probe;
+#[cfg(test)]
 mod tick;
 #[cfg(test)]
 mod walk;

@@ -83,6 +83,8 @@ pub fn kinds() -> Vec<KindDecl> {
         archive,
         swept,
         by_key,
+        // The row only named holders read: a held row's holders travel with it, as its lineage does.
+        KindDecl::new(core_rows::memory::KIND_HOLDERS, core_rows::memory::TABLE_HOLDERS, Shape::Table),
         // Need TASK-ABOUT-READ: an entity's erase-only bind to a row travels as the entity does.
         KindDecl::new(crate::goes_with::KIND_GOES_WITH, crate::goes_with::TABLE_GOES_WITH, Shape::Table),
     ]
