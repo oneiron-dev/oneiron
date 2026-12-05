@@ -9,6 +9,7 @@
 
 use crate::log::MemberFold;
 use crate::room::{RoomRoster, RoomState};
+use crate::stricter::Meet;
 use crate::thread::{PrivateThread, ThreadState};
 use crate::VaultStanding;
 use core_base::fingerprint::Id;
@@ -28,28 +29,12 @@ pub struct SeenMember {
     pub stretches: Vec<Window>,
 }
 
-/// The moments two windows share, when they share one.
-pub fn overlap(a: &Window, b: &Window) -> Option<Window> {
-    let from = match (a.from, b.from) {
-        (Some(x), Some(y)) => Some(x.max(y)),
-        (x, y) => x.or(y),
-    };
-    let until = match (a.until, b.until) {
-        (Some(x), Some(y)) => Some(x.min(y)),
-        (x, y) => x.or(y),
-    };
-    match (from, until) {
-        (Some(f), Some(u)) if f >= u => None,
-        _ => Some(Window { from, until }),
-    }
-}
-
 /// The people of `fold` through the reader's `sight`, within `asked`, ordered by id.
 fn seen(fold: BTreeMap<Id, MemberFold>, sight: &[Window], asked: &Window) -> Vec<SeenMember> {
-    let lens: Vec<Window> = sight.iter().filter_map(|s| overlap(s, asked)).collect();
+    let lens: Vec<Window> = sight.iter().filter_map(|s| s.meet(asked)).collect();
     fold.into_values()
         .filter_map(|f| {
-            let stretches: Vec<Window> = f.stretches.iter().flat_map(|s| lens.iter().filter_map(move |l| overlap(s, l))).collect();
+            let stretches: Vec<Window> = f.stretches.iter().flat_map(|s| lens.iter().filter_map(move |l| s.meet(l))).collect();
             let role = f.role.filter(|_| f.is_in);
             (!stretches.is_empty()).then_some(SeenMember { who: f.who, in_now: f.is_in, role, stretches })
         })
@@ -78,23 +63,5 @@ impl PrivateThread {
         }
         let sight: Vec<Window> = self.sights_of(reader).into_iter().map(|s| s.window).collect();
         Some(seen(self.fold(), &sight, asked))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core_rows::scope::Moment;
-
-    fn w(from: Option<u64>, until: Option<u64>) -> Window {
-        Window { from: from.map(Moment), until: until.map(Moment) }
-    }
-
-    #[test]
-    fn two_windows_share_only_their_common_moments() {
-        assert_eq!(overlap(&Window::ALWAYS, &w(Some(5), None)), Some(w(Some(5), None)));
-        assert_eq!(overlap(&w(None, Some(10)), &w(Some(5), None)), Some(w(Some(5), Some(10))));
-        assert_eq!(overlap(&w(Some(1), Some(5)), &w(Some(5), Some(9))), None, "an end is exclusive");
-        assert_eq!(overlap(&w(Some(7), Some(9)), &w(Some(1), Some(3))), None);
     }
 }
