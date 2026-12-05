@@ -35,6 +35,7 @@ const NOTE: Name = Name::new("diary.note");
 const SHELVE: Name = Name::new("diary.shelve");
 const RECALL: Name = Name::new("diary.recall");
 const RECALLED: Name = Name::new("diary.recalled");
+const REMARK: Name = Name::new("diary.remark");
 const UNSHELVE: Name = Name::new("diary.unshelve");
 const NOTE_KIND: Name = Name::new("diary.open_note");
 const DROP: Name = Name::new("diary.drop");
@@ -53,6 +54,11 @@ fn recalled_kind() -> KindDecl {
     KindDecl::new(RECALLED, core_rows::memory::TABLE_RECORD, Shape::Record)
 }
 
+/// A remark about the page: a claim read by the band, held where its subject is held.
+fn remark_kind() -> KindDecl {
+    KindDecl::new(REMARK, core_rows::memory::TABLE_CLAIM, Shape::Claim)
+}
+
 /// B's open note: an entity with a text document, words indexed, read by the band.
 fn note_kind() -> KindDecl {
     let indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
@@ -64,9 +70,9 @@ fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     let (form, keep) = (Name::new("diary.form"), Name::new("diary.keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
-    d.kinds = vec![page_kind(), note_kind(), recalled_kind()];
+    d.kinds = vec![page_kind(), note_kind(), recalled_kind(), remark_kind()];
     let write = |verb: Name| VerbDecl::write(verb.clone(), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb }, std::slice::from_ref(&keep));
-    d.verbs = vec![write(PUT), write(DROP), write(NOTE), write(RECALL), write(SHELVE), write(UNSHELVE), VerbDecl::read(PEEK, form.clone(), form)];
+    d.verbs = vec![write(PUT), write(DROP), write(NOTE), write(RECALL), write(REMARK), write(SHELVE), write(UNSHELVE), VerbDecl::read(PEEK, form.clone(), form)];
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
     d
@@ -92,6 +98,8 @@ struct Peek {
     entries: usize,
     /// The texts of the records the reader is given.
     records: Vec<String>,
+    /// The values of the claims the reader is given.
+    claims: Vec<String>,
 }
 
 impl Peek {
@@ -125,6 +133,11 @@ impl CompiledBody for DiaryBody {
             let (_, batch) = memory.put_record(view, &recalled_kind(), &writer, new)?;
             return Ok(Answer { batch, ..Answer::default() });
         }
+        if *name == REMARK {
+            let new = core_rows::memory::NewClaim { subject: page(), predicate: REMARK, value: WORDS.into(), holds: core_rows::scope::Window::ALWAYS, place: cx.place, source: Source::UserStated, stake: core_rows::memory::Stake::Ordinary, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a-remark".to_vec() };
+            let (_, batch) = memory.state_claim(view, &remark_kind(), &writer, new)?;
+            return Ok(Answer { batch, ..Answer::default() });
+        }
         if *name == SHELVE {
             return Ok(Answer { batch: memory.archive(view, &writer, &page_key())?, ..Answer::default() });
         }
@@ -139,7 +152,8 @@ impl CompiledBody for DiaryBody {
         let count = memory.read_rows(view, &core_rows::memory::TABLE_ENTITY, &core_rows::memory::Filter::default(), 0).len();
         let entries = view.scan(&core_memory::index::TABLE_ROW, b"").len();
         let records = memory.read_rows(view, &core_rows::memory::TABLE_RECORD, &core_rows::memory::Filter::default(), 0).into_iter().filter_map(|seen| seen.row.body::<core_rows::memory::RecordBody>().map(|b| b.text)).collect();
-        let peek = Peek { get: view.get(&page_key()).is_some(), read_at: memory.read_at(view, DocumentId::head(page()), None).map(|read| read.text), hits, count, entries, records };
+        let claims = memory.read_rows(view, &core_rows::memory::TABLE_CLAIM, &core_rows::memory::Filter::default(), 0).into_iter().filter_map(|seen| seen.row.body::<core_rows::memory::ClaimBody>().map(|b| b.value)).collect();
+        let peek = Peek { get: view.get(&page_key()).is_some(), read_at: memory.read_at(view, DocumentId::head(page()), None).map(|read| read.text), hits, count, entries, records, claims };
         Ok(Answer { output: postcard::to_allocvec(&peek).expect("a peek encodes"), ..Answer::default() })
     }
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
@@ -179,7 +193,7 @@ fn member_role_with_the_diary(gate: &mut Gate, ms: u64) {
     let in_force = core_setting::value_in_force(&view, &gate.tables.keys, &core_grant::KEY_ROLE_TABLE, &core_setting::ReadAt::vault()).expect("the role table reads").value;
     let Value::Map(mut roles) = in_force else { panic!("the role table is a map") };
     let Some(Value::List(member)) = roles.get_mut(core_decls::grant::roles::MEMBER.as_str()) else { panic!("a member row") };
-    member.extend([PUT, PEEK, DROP, NOTE, RECALL, SHELVE, UNSHELVE].map(Value::Name));
+    member.extend([PUT, PEEK, DROP, NOTE, RECALL, REMARK, SHELVE, UNSHELVE].map(Value::Name));
     let wider = core_decls::setting::SlotValue { key: core_grant::KEY_ROLE_TABLE, place: core_setting::SettingPlace::Vault, value: Value::Map(roles) };
     done(call(gate, "member role with the diary", "setting.set", &wider, vault_place(), at(ms)));
 }
@@ -533,17 +547,19 @@ fn a_holders_list_that_memorys_move_does_not_make_is_refused_on_machine_2() {
     assert_eq!((both.b_on_two(5_400), both.a_on_two(5_410).page()), (both.b_sees_two.clone(), (true, Some(WORDS))), "B is given nothing and A reads on machine 2");
 }
 
-/// Piece 4: A writes a record from its held page; the record's unit arrives on machine 2 BEFORE the page's (and in the
-/// other order). B is given neither its words nor the page's id at any step, and A reads the record on machine 2.
+/// Piece 4: A writes a record from its held page and a claim about it; their units arrive on machine 2 BEFORE the
+/// page's (and in the other order). B is given neither their words nor the page's id at any step, and A reads both on
+/// machine 2.
 #[test]
-fn a_record_written_from_a_held_page_arriving_before_the_page_gives_b_nothing() {
+fn a_record_or_claim_about_a_held_page_arriving_before_the_page_gives_b_nothing() {
     for page_first in [false, true] {
         let mut both = TwoMachines::new();
         done(as_member(&mut both.one, &both.a, "A recalls its page in a record", &RECALL, 4_500));
+        done(as_member(&mut both.one, &both.a, "A remarks on its page in a claim", &REMARK, 4_600));
         let units = both.units_for_two(5_000);
-        let is_record = |u: &Unit| matches!(u, Unit::Row(c) if c.key.table == core_rows::memory::TABLE_RECORD);
+        let is_record = |u: &Unit| matches!(u, Unit::Row(c) if c.key.table == core_rows::memory::TABLE_RECORD || c.key.table == core_rows::memory::TABLE_CLAIM);
         let (record, page): (Vec<Unit>, Vec<Unit>) = (units.iter().filter(|u| is_record(u)).cloned().collect(), units.iter().filter(|u| key_of(u) == Some(&page_key())).cloned().collect());
-        assert_eq!(record.len(), 1, "machine 1 sends the record");
+        assert_eq!(record.len(), 2, "machine 1 sends the record and the claim");
         let order = if page_first { [page, record] } else { [record, page] };
         let mut ms = 5_100;
         for part in &order {
@@ -555,7 +571,8 @@ fn a_record_written_from_a_held_page_arriving_before_the_page_gives_b_nothing() 
         }
         in_step(&mut both.one, &mut both.two.gate, ms);
         assert_eq!(both.b_on_two(ms + 100), both.b_sees_two, "after every unit B is given nothing (page first: {page_first})");
-        assert_eq!(both.a_on_two(ms + 200).records, vec![WORDS.to_string()], "A reads its record on machine 2 (page first: {page_first})");
+        let a = both.a_on_two(ms + 200);
+        assert_eq!((a.records, a.claims), (vec![WORDS.to_string()], vec![WORDS.to_string()]), "A reads its record and its claim on machine 2 (page first: {page_first})");
     }
 }
 
