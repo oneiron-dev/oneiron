@@ -16,7 +16,6 @@ use crate::judge::ProvedActor;
 use crate::types::{ActDraft, ReadState, Times};
 use crate::Gate;
 use core_people::ProofKind;
-use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_secret::{KeyHandle, PublicKey};
 use core_vault::{ActBody, SignedAct};
@@ -185,25 +184,7 @@ pub(crate) fn device_signed_for(act: &SignedAct, use_of: core_secret::SignatureU
 /// the heads of the log as its parents; each later one names the one before; each signer's
 /// number counts on from its last act in the log and from the drafts it signed before in this run.
 pub(crate) fn sign_drafts(gate: &Gate, read: &ReadState, actor: &ProvedActor, drafts: &[ActDraft], times: Times) -> Result<Vec<SignedAct>, Refusal> {
-    sign_in_order(gate, read, actor, None, drafts, times, &[])
-}
-
-/// [`sign_drafts`] for a call that names the capsules a close of the policy's window drops ([`drops_named`]): every
-/// other way of signing names none, so a close through it that drops a live capsule is refused
-/// (`core_gate_read::crypto_policy::close_names_its_drops`).
-pub(crate) fn sign_drafts_naming_drops(gate: &Gate, read: &ReadState, actor: &ProvedActor, drafts: &[ActDraft], times: Times, drops: &[Id]) -> Result<Vec<SignedAct>, Refusal> {
-    sign_in_order(gate, read, actor, None, drafts, times, drops)
-}
-
-/// The capsules a call of `setting.set` names as dropped by a close of the policy's window: the list of capsule ids
-/// (postcard) that FOLLOWS the verb's own arguments (`SlotValue`) in the input frame, the Owner's screen's list. The
-/// body reads the arguments as before and never this list; the signed act carries none (the signed record does not
-/// yet name what was dropped: a `drops` entry in grammar 2 goes with the fence on old builds). Any other verb, an
-/// input that does not read, or no list: none named.
-pub(crate) fn drops_named(verb: &core_pack_api::VerbDecl, place: &core_rows::scope::Place, input: &[u8]) -> Vec<Id> {
-    let args = (verb.name == crate::core_body::part_a::setting::SET).then(|| core_pack_api::read_input(verb, place, input).ok()).flatten().map(|frame| frame.args);
-    let after_the_value = |args: &[u8]| postcard::take_from_bytes::<core_decls::setting::SlotValue>(args).ok().and_then(|(_, rest)| postcard::from_bytes::<Vec<Id>>(rest).ok());
-    args.and_then(|args| after_the_value(&args)).unwrap_or_default()
+    sign_in_order(gate, read, actor, None, drafts, times)
 }
 
 /// The pack tap: the key this machine keeps that signs for `person`, the person whose install act named the agent
@@ -217,18 +198,18 @@ pub(crate) fn key_of_person(gate: &Gate, folded: &crate::folded::Folded, person:
 
 /// [`sign_drafts`] with every draft signed by `key` ([`key_of_person`]), in order, as that key's own acts.
 pub(crate) fn sign_drafts_with(gate: &Gate, read: &ReadState, actor: &ProvedActor, key: (KeyHandle, PublicKey), drafts: &[ActDraft], times: Times) -> Result<Vec<SignedAct>, Refusal> {
-    sign_in_order(gate, read, actor, Some(key), drafts, times, &[])
+    sign_in_order(gate, read, actor, Some(key), drafts, times)
 }
 
-fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Option<(KeyHandle, PublicKey)>, drafts: &[ActDraft], times: Times, drops: &[Id]) -> Result<Vec<SignedAct>, Refusal> {
+fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Option<(KeyHandle, PublicKey)>, drafts: &[ActDraft], times: Times) -> Result<Vec<SignedAct>, Refusal> {
     if drafts.is_empty() {
         return Ok(Vec::new());
     }
-    // The close names what it drops: a draft that closes the policy's window is signed only when every live capsule
-    // it drops is named by the call, on every way of signing.
+    // The close names what it drops: a draft that closes the policy's window is signed only when its own value names
+    // every live capsule it drops (grammar 2's `drops`), on every way of signing.
     for draft in drafts.iter().filter(|draft| core_gate_read::crypto_policy::writes_the_policy(&draft.kind, &draft.payload)) {
         let written = core_setting::SettingActPayload::values_written(&draft.kind, &draft.payload, &core_secret::policy::KEY_CRYPTO_POLICY);
-        core_gate_read::crypto_policy::close_names_its_drops(&read.snapshot, &written, drops)?;
+        core_gate_read::crypto_policy::close_names_its_drops(&read.snapshot, &written)?;
     }
     let Some(vault) = read.folded.vault.vault() else {
         return Err(Refusal::new(crate::core_body::part_b::words::NEEDS_ROOT, "a signed act of the authority log needs a rooted vault"));

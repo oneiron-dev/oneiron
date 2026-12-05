@@ -46,6 +46,11 @@ const CLASSES: &str = "classes";
 const PAYLOAD_CIPHER: &str = "payload_cipher";
 const SIGNED_AS: &str = "signed_as";
 const CLOSES: &str = "closes";
+/// Grammar 2's one entry beyond grammar 1: the capsules a close drops, by id (hex text of the stored id).
+const DROPS: &str = "drops";
+/// The policy's grammar 2: grammar 1 and a `drops` entry. A value writes it only when it names a drop, so every value
+/// of grammar 1 keeps its bytes; a build that reads grammar 1 alone reads it as a higher grammar (revision and line).
+pub const GRAMMAR_DROPS: i64 = 2;
 const RULE: &str = "rule";
 const WRITTEN: &str = "written";
 const READ: &str = "read";
@@ -165,6 +170,9 @@ pub struct Policy {
     pub signed_as: u8,
     /// Stated only by the act that closes a window.
     pub closes: Option<Close>,
+    /// Stated only beside `closes` (grammar 2): the capsules the close drops, the Owner's screen's list, so the SIGNED
+    /// record names them. Empty in grammar 1: an old record names no drop.
+    pub drops: Vec<core_base::fingerprint::Id>,
 }
 
 fn whole(map: &BTreeMap<String, Value>, entry: &str, least: i64) -> Result<u64, Unreadable> {
@@ -174,6 +182,24 @@ fn whole(map: &BTreeMap<String, Value>, entry: &str, least: i64) -> Result<u64, 
 
 fn list<'v>(map: &'v BTreeMap<String, Value>, entry: &str) -> Result<&'v [Value], Unreadable> {
     map.get(entry).and_then(Value::as_list).ok_or_else(|| shape(format!("{entry} is a list")))
+}
+
+/// The ids of grammar 2's `drops`: a list, not empty, of the hex text of stored ids in rising order, none twice (the
+/// one way [`Policy::to_value`] writes them).
+fn dropped_ids(stored: &Value) -> Result<Vec<core_base::fingerprint::Id>, Unreadable> {
+    let texts = stored.as_list().filter(|texts| !texts.is_empty()).ok_or_else(|| shape("drops is a list of ids, not empty"))?;
+    let mut ids = Vec::with_capacity(texts.len());
+    let mut before: Option<&str> = None;
+    for text in texts {
+        let text = match text {
+            Value::Text(text) if before.is_none_or(|b| b < text.as_str()) => text.as_str(),
+            _ => return Err(shape("drops holds hex ids in rising order, none twice")),
+        };
+        let id = core_base::hex::decode_vec(text).and_then(|bytes| core_base::fingerprint::Id::from_stored(&bytes));
+        ids.push(id.ok_or_else(|| shape("drops holds stored ids"))?);
+        before = Some(text);
+    }
+    Ok(ids)
 }
 
 fn id_of(stored: &Value) -> Option<u16> {
@@ -334,7 +360,7 @@ impl Policy {
     /// at the new epoch too (the span that ended at this revision goes on, or a new one starts). What it can NOT
     /// reach: an act or a row; it makes a value that an act may state.
     pub fn next_revision(&self) -> Policy {
-        let mut after = Policy { revision: self.revision + 1, closes: None, ..self.clone() };
+        let mut after = Policy { revision: self.revision + 1, closes: None, drops: Vec::new(), ..self.clone() };
         for class in &mut after.classes {
             match class.read.iter_mut().find(|span| span.list == class.written && span.to == self.revision) {
                 Some(span) => span.to = after.revision,
@@ -358,6 +384,7 @@ impl Policy {
             payload_cipher: PayloadCipher { written: REVISION_1_PAYLOAD_CIPHER, read: vec![REVISION_1_PAYLOAD_CIPHER] },
             signed_as: crate::SIGNATURE_FORMAT,
             closes: None,
+            drops: Vec::new(),
         }
     }
 
@@ -386,6 +413,13 @@ impl Policy {
         if let Some(close) = self.closes {
             map.insert(CLOSES.to_string(), Value::Name(Name::new(close.name())));
         }
+        if !self.drops.is_empty() {
+            let mut drops: Vec<String> = self.drops.iter().map(core_base::fingerprint::Id::to_hex).collect();
+            drops.sort();
+            drops.dedup();
+            map.insert(GRAMMAR.to_string(), Value::Int(GRAMMAR_DROPS));
+            map.insert(DROPS.to_string(), Value::List(drops.into_iter().map(Value::Text).collect()));
+        }
         Value::Map(map)
     }
 
@@ -395,12 +429,26 @@ impl Policy {
     /// record's own revision. `Value::Absent` is no policy: it is unreadable, which is "seal to no public key".
     pub fn read(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<Policy, Unreadable> {
         let map = value.as_map().ok_or_else(|| shape("a policy is a map"))?;
-        match map.get(GRAMMAR).map(Value::as_int) {
-            Some(Some(rule::GRAMMAR_V1)) => {}
+        let grammar = match map.get(GRAMMAR).map(Value::as_int) {
+            Some(Some(version @ (rule::GRAMMAR_V1 | GRAMMAR_DROPS))) => version,
             Some(Some(other)) => return Err(Unreadable::GrammarVersion(other)),
             _ => return Err(shape("a policy states its grammar version as a whole number")),
-        }
-        let map = entries(value, &[GRAMMAR, REVISION, MARKS_SEEN, COUNTED_AS_NOTHING, WITHDRAWN, CLASSES, PAYLOAD_CIPHER, SIGNED_AS, CLOSES], "a policy")?;
+        };
+        let allowed: &[&str] = match grammar {
+            GRAMMAR_DROPS => &[GRAMMAR, REVISION, MARKS_SEEN, COUNTED_AS_NOTHING, WITHDRAWN, CLASSES, PAYLOAD_CIPHER, SIGNED_AS, CLOSES, DROPS],
+            _ => &[GRAMMAR, REVISION, MARKS_SEEN, COUNTED_AS_NOTHING, WITHDRAWN, CLASSES, PAYLOAD_CIPHER, SIGNED_AS, CLOSES],
+        };
+        // Of grammar 2 this build reads the one form it writes, grammar 1 and `drops`; a value of grammar 2 with any
+        // other entry, or with no `drops`, is of a grammar this build does not know (read as every grammar is kept).
+        let map = match entries(value, allowed, "a policy") {
+            Err(_) if grammar == GRAMMAR_DROPS => return Err(Unreadable::GrammarVersion(grammar)),
+            other => other?,
+        };
+        let drops = match (grammar, map.get(DROPS)) {
+            (GRAMMAR_DROPS, Some(stored)) => dropped_ids(stored)?,
+            (GRAMMAR_DROPS, None) => return Err(Unreadable::GrammarVersion(grammar)),
+            _ => Vec::new(),
+        };
         let names = CapsuleClass::ALL.map(CapsuleClass::name);
         let classes = entries(map.get(CLASSES).ok_or_else(|| shape("a policy states its three classes"))?, &names, "the classes")?;
         let class = |name: &str| classes.get(name).ok_or_else(|| shape(format!("a policy states the class {name}")));
@@ -416,6 +464,9 @@ impl Policy {
             Some(Some(name)) => Some([Close::Acknowledged, Close::Anyway].into_iter().find(|close| close.name() == name).ok_or_else(|| shape("a close is acknowledged or anyway"))?),
             Some(None) => return Err(shape("a close is a name")),
         };
+        if !drops.is_empty() && closes.is_none() {
+            return Err(shape("a policy names drops only beside the close that makes them"));
+        }
         // THE PREFLIGHT, on the borrowed values, in the order the faults always came: every list of the policy and
         // of all three classes is judged, and every object epoch held against the record's revision, BEFORE a
         // list of any class is collected. A fault in the last class leaves no list of an earlier one made.
@@ -439,6 +490,7 @@ impl Policy {
             payload_cipher: PayloadCipher { written: SuiteId(written), read: ciphers.iter().filter_map(id_of).map(SuiteId).collect() },
             signed_as,
             closes,
+            drops,
         })
     }
 

@@ -1,7 +1,7 @@
 //! The close names what it drops (the switch review's close MED):
 //! the Owner's call of `setting.set` that closes the policy's window is refused while a live capsule stands at a
-//! point that leaves, unless the call names that capsule after the verb's arguments. The signed act carries no list:
-//! the signed record does not yet name what was dropped (a `drops` entry in grammar 2 goes with the fence).
+//! point that leaves, unless the value it states names that capsule in grammar 2's `drops`: the signed record names
+//! what the close dropped.
 
 use super::crypto_switch::{FRODO, ML_KEM, X25519, owner_states};
 use super::*;
@@ -21,15 +21,12 @@ fn id_of(what: &[u8]) -> Id {
     Id::of(core_base::Purpose::new("test.close_drops"), &[what])
 }
 
-/// The Owner's call of `setting.set` on the policy, with `drops` after the arguments (none: no list at all).
-fn owner_sets(gate: &mut Gate, what: &[u8], value: &Policy, drops: Option<&[Id]>, t: u64) -> CallAnswer {
+/// The Owner's call of `setting.set` on the policy.
+fn owner_sets(gate: &mut Gate, what: &[u8], value: &Policy, t: u64) -> CallAnswer {
     let call = CallId::of(&[what]);
     let presented = gate.present_signing_key(call, at(t)).expect("the Owner's key is this machine's");
     let set = crate::core_body::part_a::setting::SlotValue { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault, value: value.to_value() };
-    let mut args = postcard::to_allocvec(&set).expect("encodes");
-    if let Some(drops) = drops {
-        args.extend(postcard::to_allocvec(&drops.to_vec()).expect("encodes"));
-    }
+    let args = postcard::to_allocvec(&set).expect("encodes");
     let input = core_pack_api::ActInput { args, ..Default::default() }.encode();
     gate.call(CallReq { call, verb: crate::core_body::part_a::setting::SET, input, presented, for_whom: None, place: core_vault::log::log_place() }, at(t))
 }
@@ -52,8 +49,9 @@ fn kept_at_revision_1(what: &[u8], cipher: u16) -> Registration {
 }
 
 /// The promise and its door: the window of revision 2 lets today's list leave "kept for years"; a live capsule
-/// stands at that point. The Owner's "closes: anyway" is refused while the call names nothing, and while it names
-/// another capsule; named, the close counts, and the policy in force is the close.
+/// stands at that point. The Owner's "closes: anyway" is refused while the value the call states names no drop (a
+/// value of grammar 1, as an old record is), and while it names another capsule; named, the close counts, and the
+/// policy in force is the close, whose signed value names the capsule it dropped.
 #[test]
 fn a_close_that_drops_a_live_capsule_counts_only_when_the_call_names_it() {
     let mut gate = open(Start::OwnersKey);
@@ -77,13 +75,17 @@ fn a_close_that_drops_a_live_capsule_counts_only_when_the_call_names_it() {
         other => panic!("refused: {other:?}"),
     };
     let unnamed = core_secret::words::POLICY_CLOSE_DROPS_UNNAMED;
-    assert_eq!(refused(owner_sets(&mut gate, b"close, naming nothing", &closed, None, 1_200)), unnamed);
-    assert_eq!(refused(owner_sets(&mut gate, b"close, naming another", &closed, Some(&[id_of(b"another")]), 1_210)), unnamed);
+    assert_eq!(refused(owner_sets(&mut gate, b"close, naming nothing", &closed, 1_200)), unnamed);
+    let naming = |drops: Vec<Id>| Policy { drops, ..closed.clone() };
+    assert_eq!(refused(owner_sets(&mut gate, b"close, naming another", &naming(vec![id_of(b"another")]), 1_210)), unnamed);
     let slot = core_setting::SlotId { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault };
     let in_force = |gate: &Gate| gate.folded.setting.read(&slot, &gate.tables.keys, &core_setting::SlotRead::NoRow).map(|(read, _)| read);
     assert_eq!(in_force(&gate), Some(core_setting::SlotRead::Value(window.to_value())), "the window stays open");
 
-    let answer = owner_sets(&mut gate, b"close, naming the capsule", &closed, Some(&[registration.capsule]), 1_300);
+    let named = naming(vec![registration.capsule]);
+    let answer = owner_sets(&mut gate, b"close, naming the capsule", &named, 1_300);
     assert!(matches!(answer, CallAnswer::Done { .. }), "{answer:?}");
-    assert_eq!(in_force(&gate), Some(core_setting::SlotRead::Value(closed.to_value())), "the close counts");
+    assert_eq!(in_force(&gate), Some(core_setting::SlotRead::Value(named.to_value())), "the close counts");
+    let stated = Policy::read(&named.to_value(), &core_secret::rule::catalogue_facts()).expect("grammar 2 reads back");
+    assert_eq!(stated.drops, vec![registration.capsule], "the signed record names the capsule the close dropped");
 }

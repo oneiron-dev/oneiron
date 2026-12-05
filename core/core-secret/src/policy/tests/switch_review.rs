@@ -133,3 +133,33 @@ fn an_act_beside_a_raise_that_meets_a_lower_line_reads_as_not_there_while_they_s
     SettingFold.fold_act_at_lines(&mut part, &ends.parts, &handed_after, 2, 2).expect("the fold holds the act");
     assert_eq!(read(&part), (SlotRead::Value(next(&raise).to_value()), SlotStanding::Settled), "the Owner's act after both ends it at the higher line");
 }
+
+/// Grammar 2 (the switch review's close MED): a close that names its drops writes grammar 2 with a `drops` entry and
+/// reads back whole; a value with no drop keeps grammar 1 and its bytes; `drops` beside no close, an empty list, and
+/// ids out of order are not the one way a value is written, and do not read.
+#[test]
+fn a_close_names_its_drops_in_grammar_2_and_a_value_with_none_keeps_grammar_1() {
+    let catalogue = crate::rule::catalogue_facts();
+    let closed = Policy { closes: Some(Close::Anyway), ..next(&Policy::default_of_the_build()) };
+    let grammar = |value: &Value| value.as_map().and_then(|map| map.get("grammar")).and_then(Value::as_int);
+    assert_eq!(grammar(&closed.to_value()), Some(crate::rule::GRAMMAR_V1), "no drop: grammar 1, as before");
+    let (a, b) = (core_base::fingerprint::Id::of(core_base::Purpose::new("test.drops"), &[b"a"]), core_base::fingerprint::Id::of(core_base::Purpose::new("test.drops"), &[b"b"]));
+    let named = Policy { drops: vec![a, b], ..closed.clone() };
+    let value = named.to_value();
+    assert_eq!(grammar(&value), Some(crate::policy::GRAMMAR_DROPS));
+    let back = Policy::read(&value, &catalogue).expect("grammar 2 reads back");
+    assert_eq!(back.drops.len(), 2);
+    assert_eq!(back.to_value(), value, "one way to write it");
+    let with = |entry: Value, closes: bool| {
+        let Value::Map(mut map) = value.clone() else { unreachable!("a policy is a map") };
+        map.insert("drops".into(), entry);
+        if !closes {
+            map.remove("closes");
+        }
+        Value::Map(map)
+    };
+    let Some(Value::List(ids)) = value.as_map().and_then(|map| map.get("drops")).cloned() else { panic!("drops is a list") };
+    assert!(Policy::read(&with(Value::List(ids.clone()), false), &catalogue).is_err(), "drops beside no close");
+    assert!(Policy::read(&with(Value::List(Vec::new()), true), &catalogue).is_err(), "an empty list");
+    assert!(Policy::read(&with(Value::List(ids.into_iter().rev().collect()), true), &catalogue).is_err(), "ids out of order");
+}

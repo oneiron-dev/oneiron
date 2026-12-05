@@ -1525,8 +1525,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
                 let mark = core_people::acts::SudoMark { person, opened_by_key: row.opened_by == core_checkin::ProofKind::HolderKey, opened_at: row.opened_at, last_use: row.last_use };
                 answer.acts.insert(0, crate::types::ActDraft { kind: core_people::acts::KIND_SUDO_MARK, payload: postcard::to_allocvec(&mark).expect("plain data encodes") });
             }
-            let drops = sign::drops_named(&judged.verb, &cx.place, &f.input);
-            let acts = sign::sign_drafts_naming_drops(gate, &read, &judged.actor, &answer.acts, times, &drops)?;
+            let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
             // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
             let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts).and(last_uses_at_give(&read, &acts, times));
             Ok(Ran::Answered(BodyOut { output: answer.output, batch, acts, outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: view.served(), read_inside: Vec::new(), asked: Vec::new(), after: hands::After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None, named: Default::default() }))
