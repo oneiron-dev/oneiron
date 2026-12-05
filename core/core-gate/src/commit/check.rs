@@ -604,8 +604,8 @@ fn held_rows_as_memory_made(view: &dyn View, batch: &Batch, tables: &Tables, cal
 /// take_out`), and no holder is left to read one.
 pub(crate) fn owner_access_records(seen: &dyn View, readers: &[crate::view::Reader], verb: &Name, served: &[RowKey], batch: &Batch, call: Id, at: Moment) -> Batch {
     use core_rows::memory::{OwnerAccess, OwnerAct};
-    // An export gives every row of the vault, outside any view: each held row is given.
-    let export = verb.as_str().ends_with("export");
+    // An export (with secrets or without) gives every row of the vault, outside any view: each held row is given.
+    let export = [crate::core_body::part_b::replica::EXPORT, crate::core_body::part_b::replica::EXPORT_WITH_SECRETS].contains(verb);
     let read_word = if export { OwnerAct::Export } else { OwnerAct::Read };
     let written: std::collections::BTreeSet<(RowKey, OwnerAct)> = batch
         .wants
