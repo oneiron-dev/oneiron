@@ -153,9 +153,11 @@ pub struct MadeByMemory {
     /// ([`MadeByMemory::handed_whole`]).
     pub handed: Vec<Batch>,
     /// Need DOCED-KIND: the batch of every move of Memory's that wrote a row of ANOTHER pack's kind which the door
-    /// admitted for this act (`KindDecl::writer_admission`: an edit, a fork or an import of its document, a record put).
-    /// The commit takes a step that names such a row only as a step of one of these, held whole
-    /// ([`MadeByMemory::admitted_step`]).
+    /// admitted for this act (`KindDecl::writer_admission`: an edit, a fork or an import of its document, a record put),
+    /// and of every `put_entity` of the pack's OWN kind, at the key Memory made from that kind and an origin: no row of
+    /// another kind rightly stands at such a key, so the pack's own move there replaces an entity put there by hand
+    /// (the third run's squat). The commit takes a step that names a row of another
+    /// pack's kind only as a step of one of these, held whole ([`MadeByMemory::admitted_step`]).
     pub admitted: Vec<Batch>,
 }
 
@@ -304,8 +306,9 @@ impl NarrowedView {
         self.made.borrow_mut().handed.push(batch.clone());
     }
 
-    /// Keeps the batch of a move of Memory's that wrote a row of another pack's kind ([`MadeByMemory::admitted`]).
-    /// Only the act's door to Memory calls it, for a kind it admitted by `KindDecl::writer_admission`.
+    /// Keeps the batch of a move of Memory's that wrote a row of another pack's kind, or that put an entity of the
+    /// pack's own kind at the key made from that kind and an origin ([`MadeByMemory::admitted`]). Only the act's door
+    /// to Memory calls it: for a kind it admitted by `KindDecl::writer_admission`, and for its own `put_entity`.
     pub(crate) fn keep_admitted(&self, batch: &Batch) {
         self.made.borrow_mut().admitted.push(batch.clone());
     }

@@ -200,6 +200,18 @@ impl ActMemory<'_> {
         self.kept(answered, batch)
     }
 
+    /// [`Self::kept`], for `put_entity`, which puts an entity (or writes it again) at the key Memory makes from its kind
+    /// and an origin: kept as admitted too (`view::MadeByMemory::admitted`). A row of another kind put by hand at such a
+    /// key is replaced by the move of the kind the key was made from, and by nothing else: no other kind's move makes
+    /// that key. A record needs no such keep: Memory puts one only where nothing stands. An edit is not kept so: it
+    /// names an entity, it keys none.
+    fn kept_keyed<T>(&self, answered: Result<T, Refusal>, batch: impl Fn(&T) -> &Batch) -> Result<T, Refusal> {
+        if let Ok(answer) = &answered {
+            self.0.keep_admitted(batch(answer));
+        }
+        self.kept(answered, batch)
+    }
+
     /// The context a move of Memory's is called with: the moment the body names, and the writer by ONE rule. The door
     /// writes the proved actor's id always. A body may say that what it writes is an agent's, the outside's or
     /// generated (it claims no person), and it may never say `Human` for an act no human made: there the proved
@@ -261,7 +273,7 @@ impl MemoryCalls for ActMemory<'_> {
         let kinds = &self.0.tables().kinds;
         let own = |name: &Name| self.own_kind_named(name) && kinds.get(name).is_some_and(|kind| kind.readers != ReaderRule::SubjectAndOwner);
         let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
-        self.kept(core_memory::put_entity_with_claims_from_own_rows(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &sees_reading, &own, &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
+        self.kept_keyed(core_memory::put_entity_with_claims_from_own_rows(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &sees_reading, &own, &|key| self.import_admitted(key), kind, &self.proved(cx), new, claims), |(_, _, batch)| batch)
     }
     fn state_claim(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
         self.kept(core_memory::state_claim_from_shown_for(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &|kind, place| self.erase_word_seen(kind, place), &|key| self.import_admitted(key), self.own_kind(kind)?, &self.proved(cx), new), |(_, batch)| batch)

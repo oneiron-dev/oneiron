@@ -582,6 +582,21 @@ fn j3_a_packs_own_kind_put_over_another_packs_row_is_refused_alone_and_beside_an
     }
 }
 
+/// The third run's own reading (a squat): an entity of `inks`'s own kind put by hand at the key where `pages` will make
+/// a page (nothing stands there yet, so it lands) does not block `pages`: its own `put_entity` keys the page from its
+/// kind and the origin, so its move replaces the squat, and the page then reads as `pages` wrote it. Without the keyed
+/// move the root rule refused `pages` at its own key.
+#[test]
+fn j3_an_entity_put_by_hand_at_a_key_another_pack_will_make_does_not_block_that_packs_own_move() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    done(ask(&mut gate, "squat a page", "inks.put_over", &named("later"), 4_000));
+    assert_eq!(gate.store.snapshot().get(&core_memory::entity_key(page("later"))).map(|row| row.kind), Some(INK_PAGE), "the squat landed");
+    done(ask(&mut gate, "put the page", "pages.put", &Ask { text: "grey cat".into(), ..named("later") }, 4_100));
+    assert_eq!(gate.store.snapshot().get(&core_memory::entity_key(page("later"))).map(|row| row.kind), Some(PAGE));
+    assert_eq!(read(&mut gate, "read the page", "pages.read", &named("later"), 4_200).map(|seen| seen.text), Some("grey cat".to_string()));
+}
+
 /// The count MED of reading 2 (the third run): Memory writes no row of the shared word counts since the index's fourth
 /// pass, so no move holds a count step and a pack's body writes none: a count of the record table drafted by hand
 /// beside an admitted note of `pages` and a note of `inks`'s own kind is refused, and no count row stands. The two
