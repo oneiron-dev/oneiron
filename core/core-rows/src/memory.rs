@@ -91,6 +91,47 @@ pub const KIND_LINEAGE: Name = Name::new("memory.lineage");
 
 pub const KIND_ARCHIVE_MARK: Name = Name::new("memory.archive_mark");
 
+/// The side table of a held row's holders: one row per row whose kind declares
+/// `ReaderRule::Holders`, keyed as the lineage of the row it is about, written by Memory's move only (never by a
+/// body's put), carried and erased with its row.
+pub const TABLE_HOLDERS: Name = Name::new("memory.holders");
+
+/// The kind of a row of [`TABLE_HOLDERS`].
+pub const KIND_HOLDERS: Name = Name::new("memory.holders");
+
+/// One holder of a held row (`ReaderRule::Holders`): a person by their id, or every holder of a power at the row's
+/// place. Memory's move names the writer at the write; no body names a holder.
+// TRIAL[cw-c-personband-1]: a `Power` holder reads nothing until the run that judges powers (the design's run 3).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Holder {
+    /// A person, by their id.
+    Person(Id),
+    /// Every holder of this power at the row's place.
+    Power(Name),
+}
+
+/// The body of a row of [`TABLE_HOLDERS`]: who holds the row and whether the Owner reads it beside them, as the
+/// row's kind declared at the write (`ReaderRule::Holders { owner }`). The list is sorted and holds each holder once.
+/// It can NOT reach a row's words: it is judged by Scope (`core_scope::reader::held_row_readable`) with the row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holders {
+    /// The holders, sorted, each once.
+    pub named: Vec<Holder>,
+    /// Whether the vault's Owner reads the row beside its holders, as its kind declared.
+    pub owner: crate::store::OwnerReads,
+}
+
+impl Holders {
+    /// A held row's first list: its writer alone.
+    pub fn of_writer(writer: Id, owner: crate::store::OwnerReads) -> Holders {
+        Holders { named: vec![Holder::Person(writer)], owner }
+    }
+    /// True when `person` is a named person holder.
+    pub fn names_person(&self, person: Id) -> bool {
+        self.named.iter().any(|holder| *holder == Holder::Person(person))
+    }
+}
+
 /// Who wrote a row, as far as content trust needs it (DESIGN.md 3.5: "who wrote it"). The Gate
 /// makes it from the proved caller; a body never hands one in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

@@ -89,6 +89,27 @@ pub enum ReaderRule {
     /// Whoever may read the row's place and every row it names as a source. A row that names no
     /// source is read by the Owner alone.
     ReadersOfSources,
+    /// The row's named HOLDERS read it (the row only named holders read: NOTE-N9 and its family): Memory's move
+    /// writes the list (`core_rows::memory::Holders`) beside the row, the writer its first holder; the place,
+    /// moment, band and sources still admit each holder (the rule narrows, never widens). `owner` says whether the
+    /// vault's Owner reads such a row beside its holders: a kind SAYS it from its own brief, there is no default.
+    /// Fits a Memory entity or record only (`KindDecl::reader_rule_fits`). It can NOT open a row to anyone the
+    /// row's place, band or sources keep out, nor to a holder named by a body at the write.
+    Holders {
+        /// Whether the Owner reads a held row beside its holders.
+        owner: OwnerReads,
+    },
+}
+
+/// Whether the vault's Owner reads a row whose kind declares [`ReaderRule::Holders`], beside its holders. The kind
+/// says one or the other; how the core reads each is ONE function (`core_scope::reader::owner_reads_held_row`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum OwnerReads {
+    /// The Owner does not read the row; it shows that the row exists (an erase list, a count of storage) and he
+    /// may erase it.
+    No,
+    /// The Owner reads the row beside its holders.
+    Yes,
 }
 
 impl ReaderRule {
@@ -258,8 +279,15 @@ impl KindDecl {
     /// `ReaderRule::SubjectAndOwner` fits NO kind for now: the rule compares the reader with the first stored id
     /// of the row's key, an id the pack chose, and which id a pack puts there is not settled.
     // TRIAL[cw2-m1-memory-2]: `SubjectAndOwner` fits a plain table again once the subject's id is settled (the person's id as the Gate proves it, or a mapping in the Gate).
+    /// `ReaderRule::Holders` fits a Memory entity or record (Memory's move writes the holders row beside such a
+    /// row) and no plain table: the Gate's view judges a plain table's rows by its own rule (a later run).
     pub fn reader_rule_fits(&self) -> bool {
-        self.readers.is_undeclared() || (self.shape == Shape::Table && self.readers != ReaderRule::SubjectAndOwner)
+        match self.readers {
+            ReaderRule::Undeclared => true,
+            ReaderRule::Holders { .. } => matches!(self.shape, Shape::Entity { .. } | Shape::Record),
+            ReaderRule::SubjectAndOwner => false,
+            ReaderRule::AnyoneInThePlace | ReaderRule::ReadersOfSources => self.shape == Shape::Table,
+        }
     }
     /// This kind with a reader rule declared (a plain table's; need G95).
     pub fn read_by(mut self, readers: ReaderRule) -> KindDecl {

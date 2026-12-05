@@ -178,6 +178,27 @@ pub fn sealed_row_opened_by_its_writer(reader: &ScopeValue, written_by: Id, aske
     asked.row.level >= level::SEALED && reader.reader == written_by && !readable(reader, [at_its_place]).is_empty()
 }
 
+/// THE judge of a held row (`ReaderRule::Holders`; the row only named holders read): true when `reader` is a named
+/// person holder of the row, or is the Owner (the one scope that reaches the sealed band of the row's place) and the
+/// row's kind says the Owner reads it ([`owner_reads_held_row`]); and in every case the reader rule ([`readable`])
+/// admits the reader at the row's place and moment and at every source of its words (the band is Memory's other
+/// test, which this judge is asked beside: it narrows, it never widens). For ONE reader's own value, never one met
+/// into one ([`met_into_one`] keeps the caller's name). It opens nothing to a power holder yet (a later run judges
+/// powers), nothing to a scope of no sight, nothing whose sources are unproved, and no row to a pack or a machine
+/// that acts for a holder.
+pub fn held_row_readable(reader: &ScopeValue, holders: &core_rows::memory::Holders, asked: &Asked<()>) -> bool {
+    let named = holders.names_person(reader.reader);
+    let the_owner = owner_reads_held_row(holders.owner) && reader.admits(&asked.row.place, asked.row.written, level::SEALED);
+    let at_its_place = Asked { row: Shown { level: level::PUBLIC, ..asked.row }, sources: asked.sources.clone(), body: () };
+    (named || the_owner) && !readable(reader, [at_its_place]).is_empty()
+}
+
+/// How the core reads a held row's [`OwnerReads`](core_rows::store::OwnerReads): true when the vault's Owner reads
+/// the row beside its holders. The ONE place the answer to "may the Owner read a member's held row" is read.
+pub fn owner_reads_held_row(owner: core_rows::store::OwnerReads) -> bool {
+    owner == core_rows::store::OwnerReads::Yes
+}
+
 /// [`readable`], with who an addressed source is for.
 pub(crate) fn readable_where<T>(reader: &ScopeValue, asked: impl IntoIterator<Item = Asked<T>>, is_for: &dyn Fn(&Addressed) -> bool) -> Vec<Readable<T>> {
     if reader.sights.is_empty() {
@@ -223,6 +244,8 @@ pub fn plain_row_readable(rule: ReaderRule, reader: &ScopeValue, asked: &PlainRo
             Sources::Proved(named) if !named.is_empty() => by_the_reader_rule(),
             _ => at_band(level::SEALED),
         },
+        // A plain row carries no holders row (the rule fits no plain table yet): no one reads it by this rule.
+        ReaderRule::Holders { .. } => false,
     }
 }
 
