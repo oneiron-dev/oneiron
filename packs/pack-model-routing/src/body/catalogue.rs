@@ -9,7 +9,7 @@ use crate::{PACK, keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -333,15 +333,15 @@ fn remove(act: &Act<'_>, kind: Name) -> Result<Answer, Refusal> {
     let Named { name } = read(&act.input.args, "the row's name")?;
     bounded_name(&name, "the row's name")?;
     let key = key_at(&kind, &name, &act.cx.place);
-    if act.view.get(&key).is_none() {
+    let Some(row) = act.view.get(&key) else {
         return Err(Refusal::new(words::NO_SUCH_ROW, format!("no row of {kind} with this name stands at this place")));
-    }
+    };
     let batch = if kind == kinds::SEASON { Batch::new() } else { act.with_turns_put_again(Batch::new()) };
-    // A model's heal counts go with its row.
-    let counts = if kind == kinds::MODEL { super::heal::counts_going_with(act, &name, &key) } else { Vec::new() };
-    let removed = 1 + counts.len() as u32;
-    let batch = counts.into_iter().fold(batch.delete(key), Batch::delete);
-    Ok(Answer { output: encode(&RowsChanged { put: 0, removed }), batch, ..Answer::default() })
+    // The row goes as it was read; a model's heal counts go with it, each as it was read (a report beside the remove
+    // refuses the later of the two: `heal::counts_going_with`).
+    let batch = batch.expect(key.clone(), Expected::Version(row.version())).delete(key.clone());
+    let (batch, counts) = if kind == kinds::MODEL { super::heal::counts_going_with(act, &name, &key, batch) } else { (batch, 0) };
+    Ok(Answer { output: encode(&RowsChanged { put: 0, removed: 1 + counts }), batch, ..Answer::default() })
 }
 
 pub(super) fn put_or_remove(act: &Act<'_>) -> Result<Answer, Refusal> {

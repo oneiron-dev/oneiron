@@ -282,12 +282,14 @@ fn a_reply_that_does_not_fit_is_asked_again_only_over_a_route_attested_as_no_thi
 }
 
 // A filler's report is a fact of one machine: its rows do not travel, so no other machine's report reads as "ready
-// here". The turn of a place's fills is one machine's too: a held fill waits on one machine. Every other kind travels.
+// here". The turn of a place's fills is one machine's too: a held fill waits on one machine. A heal count is a sum
+// that a plain table would merge by the later stamp, dropping the other machine's adds: each machine counts its own
+// (need MR-1 names the machine). Every other kind travels.
 #[test]
-fn the_rows_of_model_here_and_the_fill_turns_stay_on_the_machine_that_wrote_them_and_every_other_kind_travels() {
+fn the_rows_of_model_here_the_fill_turns_and_the_heal_counts_stay_on_the_machine_that_wrote_them_and_every_other_kind_travels() {
     let declared = crate::declaration();
     let staying: Vec<_> = declared.kinds.iter().filter(|kind| !kind.travels()).map(|kind| kind.name.clone()).collect();
-    assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL], "a filler's report and the turn of held fills are one machine's");
+    assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL, crate::kinds::HEAL], "a filler's report, the turn of held fills and a heal count are one machine's");
     assert_eq!(declared.kinds.len(), 8);
 }
 

@@ -63,8 +63,9 @@ pub fn declaration() -> Declaration {
     // The heal counts, by model and place. They go with the model's row: its remove takes them (`model.model.remove`).
     // Declared to go with the core's erase of that row too; today that reaches no row of this kind, because the
     // core finds a plain kind's rows by a key that starts with a stored id, and a model's row is keyed by its name
-    // and place (need MR-HEAL-ERASE).
-    d.kinds.push(KindDecl::new(kinds::HEAL, kinds::HEAL, Shape::Table).goes_with(&[kinds::MODEL]));
+    // and place (need MR-HEAL-ERASE). A count is a SUM: a plain table merges by the later stamp, so two machines'
+    // adds would drop one side. Each machine counts its own heals until the act names a machine (need MR-1).
+    d.kinds.push(KindDecl::new(kinds::HEAL, kinds::HEAL, Shape::Table).goes_with(&[kinds::MODEL]).stays_on_one_machine("each machine counts its own heals: a sum merged by the later stamp would lose the other machine's adds"));
     // A caller of a kind of call names the fill turn of its place in a held call: one yes carries the walk. A fill
     // is bound to the turn only under such a call; every other fill is bound to its offer's row, which travels.
     d.named_by_callers = vec![kinds::FILL];
@@ -183,10 +184,12 @@ fn error_words() -> Vec<Name> {
     all
 }
 
-/// Who may do what by default: a member calls models and reports and reads the heals of their replies; a steward keeps the catalogue and puts a resting offer back.
+/// Who may do what by default: a member calls models and reads the heal counts; a steward keeps the catalogue and
+/// puts a resting offer back. `model.heal.report` is in no preset: it adds to ONE count shared by every caller at a
+/// place, so it is a power a seat's Grant names (the lead's ruling, model-routing-6).
 fn role_presets() -> Vec<RolePreset> {
     use verbs::*;
-    let member: Vec<Name> = CALLS.iter().map(|(name, _)| name.clone()).chain([CHOOSE, OFFERS, BIND, HEAL_REPORT, HEAL_COUNT]).chain(ATTEMPTS).collect();
+    let member: Vec<Name> = CALLS.iter().map(|(name, _)| name.clone()).chain([CHOOSE, OFFERS, BIND, HEAL_COUNT]).chain(ATTEMPTS).collect();
     let steward = vec![PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE, COOLDOWN_CLEAR];
     vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: STEWARD, powers: steward }]
 }
