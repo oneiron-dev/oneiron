@@ -2,13 +2,13 @@
 
 use super::{Act, bounded_name, encode, read, read_with_last_flag, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
-use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes, PaidBy, PassedOver, ProviderRow, RowsChanged, Season, SlotDescribed, Unable, bounds};
+use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds, route_name_of};
 use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
 use crate::{PACK, keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::{Moment, Place, level};
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
 use serde::Serialize;
@@ -52,7 +52,7 @@ pub(super) fn fill_turn_key(place: &Place) -> RowKey {
 
 /// The rows of the catalogue that are in force for one act.
 pub(super) struct Catalogue {
-    pub providers: BTreeMap<String, ProviderRow>,
+    pub providers: BTreeMap<String, Provider>,
     pub models: BTreeMap<String, Model>,
     pub offers: BTreeMap<String, Offer>,
     /// The offers whose row is marked as an outside agent, by name.
@@ -108,7 +108,7 @@ impl Act<'_> {
         let rows = self.nearest::<OfferRow>(&kinds::OFFER, |row| row.name.clone());
         Catalogue {
             outside_agents: rows.iter().filter(|(_, row)| row.outside_agent).map(|(name, _)| name.clone()).collect(),
-            providers: self.nearest::<ProviderRow>(&kinds::PROVIDER, |row| row.name.clone()),
+            providers: self.nearest::<Provider>(&kinds::PROVIDER, |row| row.name.clone()),
             models: self.nearest::<Model>(&kinds::MODEL, |row| row.id.clone()),
             offers: rows.into_iter().map(|(name, row)| (name, row.offer())).collect(),
             seasons: self.nearest::<Season>(&kinds::SEASON, |row| row.name.clone()),
@@ -284,12 +284,8 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
     });
     let offers = OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable };
     if act.name != &verbs::BIND {
-        // Each able offer's route and its default leave level, after the bytes of what was shown before 0.3.0.
-        let route = |able: &OfferAble| {
-            let provider = catalogue.providers.get(&able.provider);
-            let route_name = provider.and_then(ProviderRow::route_name).map(|route| route.as_str().to_string()).unwrap_or_default();
-            OfferRoute { offer: able.offer.clone(), route_name, default_leave_level: provider.map_or(level::PUBLIC, ProviderRow::default_leave_level_or_rule) }
-        };
+        // Each able offer's route and the host its requests go to, after the bytes of what was shown before 0.3.0.
+        let route = |able: &OfferAble| OfferRoute { offer: able.offer.clone(), route_name: route_name_of(&able.offer), host: catalogue.providers.get(&able.provider).and_then(|provider| provider.host.clone()) };
         let routes = offers.able.iter().map(route).collect();
         return Ok(Answer { output: encode(&OffersShownOnRoutes { offers, routes }), ..Answer::default() });
     }
@@ -324,19 +320,6 @@ fn read_offer(bytes: &[u8]) -> Result<OfferRow, Refusal> {
     read_with_last_flag(bytes, "the row")
 }
 
-/// The provider's row a caller puts. [`ProviderRow::default_leave_level`] is left out of the bytes when it is the
-/// rule's, and a caller that writes a [`Provider`](crate::forms::Provider) puts the same bytes. A level above the
-/// rule's widens what may leave by the route: only the Owner's own call sets it (the core's mark of a widening
-/// Setting, risky; no Grant passes it here, which is stricter).
-fn read_provider(act: &Act<'_>, bytes: &[u8]) -> Result<ProviderRow, Refusal> {
-    let row: ProviderRow = read_with_last_flag(bytes, "the row")?;
-    let widens = row.default_leave_level.is_some_and(|set| set > row.leave_level_by_rule());
-    if widens && !(act.cx.actor_is_owner(&act.core.owners()?) && !act.core.called_by_a_body()) {
-        return Err(Refusal::new(words::LEAVE_RAISE_NOT_THE_OWNERS, "a route's default leave level above its rule (a host: PRIVATE; this machine: RESTRICTED) is set by the Owner alone; the core's Setting leave.route.level is the one in force"));
-    }
-    Ok(row)
-}
-
 /// Puts one catalogue row at the act's place: the row of this name that this place wrote, and no other place's.
 fn put<T: Serialize + DeserializeOwned>(act: &Act<'_>, kind: Name, read_row: impl Fn(&[u8]) -> Result<T, Refusal>, name_of: impl Fn(&T) -> &str, check: impl Fn(&T) -> Result<(), FactFault>) -> Result<Answer, Refusal> {
     let row: T = read_row(&act.input.args)?;
@@ -369,7 +352,7 @@ pub(super) fn put_or_remove(act: &Act<'_>) -> Result<Answer, Refusal> {
         read(bytes, "the row")
     }
     match act.name {
-        n if n == &verbs::PROVIDER_PUT => put::<ProviderRow>(act, kinds::PROVIDER, |bytes| read_provider(act, bytes), |row| &row.name, model_facts::check_provider_row),
+        n if n == &verbs::PROVIDER_PUT => put::<Provider>(act, kinds::PROVIDER, as_it_is, |row| &row.name, model_facts::check_provider),
         n if n == &verbs::MODEL_PUT => put::<Model>(act, kinds::MODEL, as_it_is, |row| &row.id, model_facts::check_model),
         n if n == &verbs::OFFER_PUT => put::<OfferRow>(act, kinds::OFFER, read_offer, |row| &row.name, |row| model_facts::check_offer(&row.clone().offer())),
         n if n == &verbs::SEASON_PUT => put::<Season>(act, kinds::SEASON, as_it_is, |row| &row.name, model_facts::check_season),
@@ -407,7 +390,7 @@ pub(super) fn cooldown_clear(act: &Act<'_>) -> Result<Answer, Refusal> {
 /// filler's row. A filler that is not installed or is switched off serves nothing here: its row goes.
 pub(super) fn here_report(act: &Act<'_>) -> Result<Answer, Refusal> {
     // The fillers are told apart BEFORE the bound: many providers' rows of one filler take no other filler's place.
-    let named: BTreeSet<Name> = act.rows::<ProviderRow>(&kinds::PROVIDER, |row| act.in_force(row)).into_iter().map(|provider| provider.filler).collect();
+    let named: BTreeSet<Name> = act.rows::<Provider>(&kinds::PROVIDER, |row| act.in_force(row)).into_iter().map(|provider| provider.filler).collect();
     let (mut batch, mut changed) = (Batch::new(), RowsChanged::default());
     // Whether a filler's report SAYS something else than its row said (its moment apart): then the turns are put again.
     let mut says_else = false;

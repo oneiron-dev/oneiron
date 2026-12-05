@@ -7,7 +7,7 @@
 //! told at the notice days, once each. Replaced: the engine's own modules; the vendor name lists are rows of
 //! `model.provider`.
 
-use crate::forms::{CallKind, Chosen, Locality, Message, Model, ModelDescribed, Offer, Part, Provider, ProviderRow, Role, Season, bounds};
+use crate::forms::{CallKind, Chosen, Locality, Message, Model, ModelDescribed, Offer, Part, Provider, Role, Season, bounds};
 use std::collections::BTreeSet;
 
 
@@ -39,19 +39,6 @@ pub fn check_provider(provider: &Provider) -> Result<(), FactFault> {
     let cache = &provider.cache;
     if cache.long_warm_secs != 0 && cache.long_warm_secs < cache.warm_secs {
         return Err(invalid("cache.long_warm_secs: shorter than warm_secs"));
-    }
-    Ok(())
-}
-
-/// A provider's row: its provider, a name that forms its route's name, and a leave level that is a band of the
-/// scope's levels (PUBLIC to RESTRICTED; SEALED travels on no route).
-pub fn check_provider_row(row: &ProviderRow) -> Result<(), FactFault> {
-    check_provider(&row.clone().provider())?;
-    if row.route_name().is_none() {
-        return Err(invalid("name: forms no route name (model.route.<name>: a-z, 0-9, '_', '-', joined by '.')"));
-    }
-    if row.default_leave_level.is_some_and(|set| set > core_pack_api::rows::scope::level::RESTRICTED) {
-        return Err(invalid("default_leave_level: a band of the scope's levels, PUBLIC to RESTRICTED; a sealed row travels on no route"));
     }
     Ok(())
 }
@@ -289,24 +276,6 @@ mod tests {
     use crate::forms::{CacheWindows, PaidBy, Prices, Scored};
     use core_pack_api::base::register::Name;
     use std::collections::BTreeMap;
-
-    #[test]
-    fn a_provider_row_at_the_rules_level_has_its_providers_bytes_its_route_is_named_by_its_name_and_only_a_band_below_sealed_is_a_level() {
-        use core_pack_api::rows::scope::level;
-        let hosted = ProviderRow::of(provider());
-        assert_eq!(postcard::to_allocvec(&hosted).unwrap(), postcard::to_allocvec(&provider()).unwrap(), "no byte is added");
-        assert_eq!(hosted.route_name().map(|route| route.as_str().to_string()), Some("model.route.p".to_string()));
-        let local = ProviderRow { host: None, locality: Locality::OnDevice, ..hosted.clone() };
-        // A host is a host whatever the row calls itself: an own server is judged as a third party.
-        let own_server = ProviderRow { locality: Locality::OwnServer, ..hosted.clone() };
-        assert_eq!([hosted.default_leave_level_or_rule(), own_server.default_leave_level_or_rule(), local.default_leave_level_or_rule()], [level::PRIVATE, level::PRIVATE, level::RESTRICTED]);
-        assert!(check_provider_row(&ProviderRow { default_leave_level: Some(level::RESTRICTED), ..hosted.clone() }).is_ok());
-        for not_a_band in [level::RESTRICTED + 1, level::SEALED] {
-            assert!(check_provider_row(&ProviderRow { default_leave_level: Some(not_a_band), ..hosted.clone() }).is_err(), "{not_a_band}");
-            assert_eq!(ProviderRow { default_leave_level: Some(not_a_band), ..hosted.clone() }.default_leave_level_or_rule(), level::PUBLIC, "falls to the staying side");
-        }
-        assert!(check_provider_row(&ProviderRow { name: "A Provider".into(), ..hosted }).is_err(), "a name that forms no route name");
-    }
 
     fn provider() -> Provider {
         Provider { name: "p".into(), filler: Name::new("filler"), locality: Locality::ThirdParty, host: Some("api.example.com".into()), base_path: "/v1".into(), login: None, codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".into())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 }

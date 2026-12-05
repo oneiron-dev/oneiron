@@ -212,8 +212,8 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         return answered(failed(FailureClass::Unsupported, &shown), Batch::new());
     }
     let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice.as_deref().map(|voice| voice.split_once('/').filter(|(named, _)| *named == offer.provider).map_or(voice, |(_, own)| own).to_string()), raw_controls: raw_controls_admitted(&limits) };
-    // The request names its route, the catalogue's name for it (`model.route.<provider>`), after the request's bytes.
-    let request = SlotRequestOnRoute { request, route_name: provider.route_name().map(|route| route.as_str().to_string()).unwrap_or_default() };
+    // The request names its route, the catalogue's name for it (`model.route.<offer>`), after the request's bytes.
+    let request = SlotRequestOnRoute { request, route_name: crate::forms::route_name_of(&offer.name) };
     let fill = |filler: &Name| act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(filler.clone()), &encode(&request), Some(&envelope));
     let outcome = match standing {
         None => fill(&provider.filler),

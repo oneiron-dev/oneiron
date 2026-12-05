@@ -576,7 +576,7 @@ pub struct CallAsked {
 }
 
 /// What an attempt hands the filler at `model.slot`'s `serve`: the [`SlotRequest`], then the name of the route the
-/// request leaves by ([`ProviderRow::route_name`]), so the core can bind the route it judges. Its bytes are the
+/// request leaves by ([`route_name_of`] its offer), so the core can bind the route it judges. Its bytes are the
 /// `SlotRequest`'s with the name after them: a filler that reads a `SlotRequest` alone reads the same request. The
 /// name is the catalogue's, never a row's key or a word of the person. NAMES[model-wire]: read this form to hear the
 /// route.
@@ -594,8 +594,7 @@ pub enum Locality {
     /// outside port of its own), so it gives neither the schema re-ask nor an own-server-only parameter (need G35).
     OnDevice,
     /// The owner's own server. No rule reads it today: a provider's row with a host is a third party for every
-    /// rule until the Gate attests the route a request left by, and its route's default leave level is a host's,
-    /// PRIVATE ([`ProviderRow::leave_level_by_rule`]).
+    /// rule until the Gate attests the route a request left by.
     OwnServer,
     /// A provider's cloud.
     ThirdParty,
@@ -757,15 +756,24 @@ pub struct OfferAble {
     pub paid: PaidBy,
 }
 
-/// The route an able offer's request leaves by, as `model.offers` shows it.
+/// The route an able offer's requests leave by, as `model.offers` shows it. A route is an OFFER. The pack names
+/// no level: what may leave by a route is the core's Setting, keyed by the route.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferRoute {
     pub offer: String,
-    /// [`ProviderRow::route_name`]; empty when its provider's row forms none.
+    /// [`route_name_of`] the offer.
     pub route_name: String,
-    /// [`ProviderRow::default_leave_level_or_rule`]: the default of the core's Setting `leave.route.level`, which
-    /// judges what leaves.
-    pub default_leave_level: u8,
+    /// The host its requests go to, from its provider's row; None: a model on this machine.
+    pub host: Option<String>,
+}
+
+/// The first segments of every route's name: `model.route.<offer's name>`.
+pub const ROUTE_NAME_PREFIX: &str = "model.route.";
+
+/// The name of the route an offer's requests leave by: `model.route.<offer's name>`, one per offer. Empty when the
+/// offer's name forms no name (`a-z`, `0-9`, `_`, `-`, joined by `.`).
+pub fn route_name_of(offer: &str) -> String {
+    Name::parse(&format!("{ROUTE_NAME_PREFIX}{offer}")).map(|name| name.as_str().to_string()).unwrap_or_default()
 }
 
 /// The answer of `model.offers`: what it showed before 0.3.0, then the route of each able offer in the same order.

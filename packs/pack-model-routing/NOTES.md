@@ -1107,37 +1107,27 @@ Tests and words only; no body changed.
   the job `model.here.report` (the next run's first piece).
 - NUMBERS (on the builders' machine): code +60 -36 lines (heal.rs, catalogue.rs, declaration.rs), tests +78 -13 (a unit test at the foot of heal.rs, the declaration test, the heal doors).
 
-## The twenty-fourth run (the person-window design's row for this pack: a route and its default leave level)
-- THE VERSION: 0.3.0. The heal report's 0.2.0 had not landed when this run began (the shared branch still holds
-  0.1.0), so this run rises to 0.3.0 over it: a stored row's form gains a field and two answers gain a part.
-- PROBE P11, turned (the person-window design, section e): an offer with a host was a third party and nothing on a
-  provider row said what may leave on it. NOW a row of `model.provider` is a `ProviderRow`: the twelve fields of a
-  `Provider`, then `default_leave_level: Option<u8>`, left out of the bytes when None. A put of a `Provider` and
-  every row written before 0.3.0 read with None, by the rule: a row WITH a host (third party or own server alike:
-  no host is attested by the Gate) PRIVATE; a row with NO host (on this machine) RESTRICTED; SEALED never.
-  `leave_route::p11_turned_…`, `leave_route::a_provider_row_of_the_landed_form_…`.
-- THE ROUTE NAME: `model.route.<provider's name>`, one per provider row (the row is keyed by its name); a put whose
-  name forms no name is refused `model.row_invalid` (every provider name of the packs' tests forms one).
-- THE CORE JUDGES, THIS ROW GIVES ITS DEFAULT. The core's Setting `leave.route.level` (the design's section c, C2)
-  is the one in force once the core's judge lands; this row's level is its default. The pack judges nothing.
-- THE OWNER'S RAISE: a level above the rule's widens what leaves; only the Owner, in a call of his own (not called by
-  a body), puts it; anyone else is refused `model.leave_raise_not_the_owners`. That is the core's mark of a
-  widening Setting (risky) made STRICTER: no Grant of the Owner's passes it here, and the core's "more than a
-  sign-in" on a hosted vault cannot be asked by a pack (need MR-LEAVE-SUDO). A level at or below the rule's
-  (stricter) is any steward's. A level above RESTRICTED is no band: refused `model.row_invalid`; one that is stored
-  anyway reads as PUBLIC (the staying side).
-  `leave_route::the_owners_raise_of_a_hosted_route_is_read_back_…`.
-- `model.offers` answers `OffersShownOnRoutes`: the `OffersShown` of before, then one `OfferRoute { offer,
-  route_name, default_leave_level }` per able offer in the same order. `OfferAble` is UNCHANGED: pack-persona
-  builds one by literal, and it and pack-personal-asr keep copies of its bytes. `model.bind`'s `Bound` is unchanged.
+## The twenty-fourth run (the person-window design's row for this pack, as the chief corrected it on Sun 6 Dec: a route is an offer)
+- THE VERSION: 0.3.0. The heal report's 0.2.0 had not landed when this run began (the shared branch holds 0.1.0),
+  so this run rises to 0.3.0 over it: two answers gain a trailing part.
+- PROBE P11, turned: an offer with a host was a third party and nothing named its route. NOW A ROUTE IS AN OFFER:
+  `model.route.<offer's name>` (`forms::route_name_of`; empty when the name forms none), and `model.offers` answers
+  `OffersShownOnRoutes`: the `OffersShown` of before, then one `OfferRoute { offer, route_name, host }` per able
+  offer in the same order, `host` from its provider's row (None: a model on this machine). `OfferAble`, `Bound` and
+  every stored row are UNCHANGED (pack-persona builds an `OfferAble` by literal; it and pack-personal-asr keep copies
+  of its bytes). `leave_route::p11_turned_…`.
+- NO LEVEL ANYWHERE IN THE PACK (the chief's correction): what may leave by a route is the core's risky Setting
+  keyed by the route, set by the Owner alone, its default by host (the chief's run c-leavejudge-1). A first commit of
+  this run put a level on the provider row; the next commit took it out (a steward puts provider rows, and the
+  Owner's words ask a level per offer). `leave_route::no_form_of_the_route_carries_a_level_…`.
 - THE REQUEST NAMES THE ROUTE: the attempt hands the filler a `SlotRequestOnRoute { request, route_name }`, whose
   bytes are the `SlotRequest`'s, then the name: model-wire and every test filler that reads a `SlotRequest` with
-  `postcard::from_bytes` read the same request; `SlotRequest` itself is unchanged (model-wire builds it by literal).
-  The test filler reads the new form whole and exactly and records the route it heard:
+  `postcard::from_bytes` read the same request; `SlotRequest` is unchanged (model-wire builds it by literal). The
+  test filler reads the new form whole and exactly and records the route it heard:
   `leave_route::the_request_a_filler_hears_names_its_offers_route_…`. The name is the catalogue's: no row key, no
   word of the person. How the Gate's C2 takes it from the fill is the core's (need MR-ROUTE-BIND).
-- KNOWN AND NOT MENDED: the route name follows the provider's NAME, not its host: a steward's put that moves a row
-  to another host keeps its route name, so a value the Owner gives the core's Setting `leave.route.level` for that
-  route would follow the new host (need MR-ROUTE-HOST). The row's own raised level does not follow: a level above
-  the rule's is put again only by the Owner.
+- KNOWN AND NOT MENDED: the route name follows the offer's NAME; a steward who moves the offer's provider row to
+  another host keeps the route's name, so the core's Setting for that route would follow the new host
+  (need MR-ROUTE-HOST). An offer whose name forms no route name hands the wire an empty one: the core must read it
+  as no route.
 - THE INSTALL over the landed version: NOT PASSED (CODEH-N4).
