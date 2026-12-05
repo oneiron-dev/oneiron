@@ -45,8 +45,11 @@ use std::sync::Arc;
 
 /// The prefix of the tables Memory keeps: a row under it is given by Memory's read rule, reader by reader.
 pub use core_rows::memory::MEMORY;
-/// Memory's tables of remembered content that its read rule answers for row by row.
-const CONTENT: [Name; 4] = [core_rows::memory::TABLE_ENTITY, core_rows::memory::TABLE_RECORD, core_rows::memory::TABLE_CLAIM, core_memory::shapes::TABLE_EDGE];
+/// A table of Memory's content whose rows Memory's read judges one by one: every content table but the documents,
+/// which are judged through their entity (the four tables of a conversation among them, need G50).
+fn content(table: &Name) -> bool {
+    *table != core_memory::shapes::TABLE_DOCUMENT && core_memory::shapes::is_content_table(table)
+}
 
 /// The purpose of the id a served row carries in Scope's `Shown` (its table and key).
 pub const PURPOSE_SHOWN_ROW: Purpose = Purpose::new("gate.shown_row");
@@ -524,7 +527,7 @@ impl NarrowedView {
     // TRIAL[gate-g3-29]: Memory's moves, run by a pack's body over this view, cannot see the erase mark of a row the caller may not see (ME-4: an erased id never comes back); the commit must check a body's Memory batch against the whole view.
     fn memory_admits(&self, reader: &Reader, key: &RowKey, row: &Row) -> bool {
         let t = &key.table;
-        if CONTENT.contains(t) {
+        if content(t) {
             let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
             // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it.
             return core_memory::read_row_by_one_reader(&*self.base.borrow(), &scope, key).is_some();
@@ -534,7 +537,7 @@ impl NarrowedView {
         }
         if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
             let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };
-            if !(CONTENT.contains(&about.table) || about.table == core_memory::shapes::TABLE_DOCUMENT) {
+            if !core_memory::shapes::is_content_table(&about.table) {
                 return false;
             }
             let stands = self.base.borrow().get(&about);
@@ -720,6 +723,9 @@ fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
     } else if *t == core_memory::shapes::TABLE_DOCUMENT {
         // An old-door edit and a text operation (need G37) alike: the level of the entity their KEY names.
         core_memory::level_of(base, key, row)
+    } else if let Some(band) = core_rows::conversation::level_of_kept(t, row) {
+        // Need G50: a conversation's row at the band its keeper stamped.
+        return band;
     } else {
         return level::UNSTAMPED;
     };
@@ -973,6 +979,25 @@ mod tests {
         v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), row.place, &body)), &stamp)).expect("the inner act lowers the note's band");
         view.see_own_inner_commit(v.store.snapshot());
         assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::RESTRICTED], "the band it was served at");
+    }
+
+    /// Need G50, the reading of the person's window (its HIGH on view.rs): a turn is shown at the band its keeper
+    /// stamped, a SEALED turn SEALED (before this run every row outside Memory's five tables was UNSTAMPED), and a
+    /// reader whose floor at its place is below that band is given nothing of it.
+    #[test]
+    fn a_turn_is_shown_at_the_band_its_keeper_stamped_and_given_to_no_reader_below_it() {
+        use core_rows::conversation::{ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId};
+        let mut v = vault();
+        let key = RowKey::by_id(TABLE_TURN, TurnId::of(&[b"a sealed turn"]).0);
+        let body = TurnBody { conversation: ConversationId::of(&[b"c"]), session: SessionId::of(&[b"s"]), author: id("owner"), at: Moment(50), follows: None, thread: None, text: "the harbour plans".into(), level: level::SEALED, kept: Vec::new() };
+        let stamp = Stamp { who: id("owner"), when: Moment(50), basis: id("the keeper's receipt"), machine: id("this machine") };
+        let draft = Draft::in_form(key.clone(), TABLE_TURN, world("a"), &body).expect("a turn encodes");
+        v.write.apply(Change::from_batch(Batch::new().put(draft), &stamp)).expect("the turn lands");
+        let owners = view(&v, owner());
+        owners.get(&key).expect("the Owner opens the sealed turn");
+        assert_eq!(owners.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::SEALED], "shown at the band it was stamped");
+        let below = view(&v, person("bea", &[world("a")], level::RESTRICTED));
+        assert!(below.get(&key).is_none() && below.scan(&TABLE_TURN, &[]).is_empty(), "a reader below its band is given nothing");
     }
 
     /// The second reading of c-gate-23b (MED, view.rs record): a row the body read, its own inner act then RAISED, and

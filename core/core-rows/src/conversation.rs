@@ -4,8 +4,10 @@
 //! [`crate::store::KindDecl::keeper_port`]), and only by [`OPERATION_CREATE_ONCE`]: each row is born once and never
 //! rewritten. Erase and receive stay the core's.
 //!
-//! Every form carries the band its keeper stamped (`level`, as a record's), and the Gate's view reads it
-//! ([`level_of_kept`]); a row whose form does not read is SEALED. The four tables are Memory content tables, so a row
+//! Each row is stored in the stored form with names ([`crate::form`], version 1: `Draft::in_form`,
+//! `Row::read_in_form`), so a form grows by a defaulted field and not by a new version. Every form carries the band
+//! its keeper stamped (`level`, as a record's), and the Gate's view reads it ([`level_of_kept`]); the commit takes a
+//! put only when its body reads as its kind's form ([`reads_as_its_form`]), and a row that does not read is SEALED. The four tables are Memory content tables, so a row
 //! written from turns (a fold's stub, an epoch, a summary, a claim) names them as its sources, at their bands, and
 //! goes with their erase.
 //!
@@ -120,16 +122,26 @@ pub struct MessageBody {
 /// The band stamped on a row of one of the four tables: `None` for a row of another table; SEALED (`u8::MAX`) for a
 /// row whose form does not read.
 pub fn level_of_kept(table: &Name, row: &Row) -> Option<u8> {
-    let level = if *table == TABLE_CONVERSATION {
-        row.read::<ConversationBody>().map(|b| b.level)
+    level_in(table, &row.body).map(|level| level.unwrap_or(u8::MAX))
+}
+
+/// True when `body` reads as the stored form of the kind of `table`, one of the four (false for another table).
+pub fn reads_as_its_form(table: &Name, body: &[u8]) -> bool {
+    matches!(level_in(table, body), Some(Some(_)))
+}
+
+/// The band in `body` read as the form of `table`'s kind: `None` for another table, `Some(None)` when it does not read.
+fn level_in(table: &Name, body: &[u8]) -> Option<Option<u8>> {
+    use crate::form::decode;
+    Some(if *table == TABLE_CONVERSATION {
+        decode::<ConversationBody>(body).ok().map(|b| b.level)
     } else if *table == TABLE_SESSION {
-        row.read::<SessionBody>().map(|b| b.level)
+        decode::<SessionBody>(body).ok().map(|b| b.level)
     } else if *table == TABLE_TURN {
-        row.read::<TurnBody>().map(|b| b.level)
+        decode::<TurnBody>(body).ok().map(|b| b.level)
     } else if *table == TABLE_MESSAGE {
-        row.read::<MessageBody>().map(|b| b.level)
+        decode::<MessageBody>(body).ok().map(|b| b.level)
     } else {
         return None;
-    };
-    Some(level.unwrap_or(u8::MAX))
+    })
 }
