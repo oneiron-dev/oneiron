@@ -33,12 +33,14 @@ fn an_erase_of_the_repository_takes_its_commits_trees_pointers_changes_conflicts
     vault.ticks(3);
 
     // Where the words sit before the erase.
-    let markers = ["marker-avocet", "marker-godwit", "marker-plover", "marker_curlew", "marker-knot", "marker_sanderling"];
+    // Since 0.2.0: a file of the repository as a document; its path and its text go with the repository.
+    let _: FileOpened = call(&mut vault, verbs::FILE_OPEN, &FileOpenArgs { repository, path: "src/marker_whimbrel.rs".into(), text: "pub fn marker_turnstone() {}\n".into() });
+    let markers = ["marker-avocet", "marker-godwit", "marker-plover", "marker_curlew", "marker-knot", "marker_sanderling", "marker_whimbrel", "marker_turnstone"];
     for marker in markers {
         assert!(!vault.tables_holding(marker.as_bytes()).is_empty(), "{marker} is stored before the erase");
     }
     let before = rows_of_the_pack(&mut vault);
-    for kind in [kinds::REPOSITORY, kinds::SNAPSHOT, kinds::COMMIT, kinds::CHANGE, kinds::CONFLICT, kinds::POINTER, kinds::INGEST, kinds::BLOB, kinds::SYMBOL, kinds::EDGE] {
+    for kind in [kinds::REPOSITORY, kinds::SNAPSHOT, kinds::COMMIT, kinds::CHANGE, kinds::CONFLICT, kinds::POINTER, kinds::INGEST, kinds::BLOB, kinds::SYMBOL, kinds::EDGE, kinds::FILE] {
         assert!(before.iter().any(|row| row.ends_with(&format!("({kind})"))), "a row of {kind} is stored before the erase: {before:?}");
     }
     assert!(!vault.large_bytes_holding(b"marker_dunlin").is_empty(), "the files' bytes are stored before the erase");

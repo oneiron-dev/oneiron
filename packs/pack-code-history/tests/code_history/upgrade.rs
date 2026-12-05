@@ -57,9 +57,12 @@ impl CompiledBody for Landed {
 /// of 0.1.0 with a repository, three commits, green and the ingest's row, reopened under a build of 0.2.0, takes
 /// 0.2.0 by `pack.upgrade` and its test run; after it the trees and the ingest's row read as they were written,
 /// the unset ceiling reads as no ceiling (a walk of three commits is not refused), and no refused-ingest row stands.
-/// The candidate coming INTO FORCE is need CODEH-N4.
+/// The candidate coming INTO FORCE is need CODEH-N4. The rows "of the old form" are written by today's code under
+/// the landed pin: this version changed none of their writers or forms (only the refused-ingest row is new). The
+/// walk of three commits holds under either strictest value (no row is unreadable here): it shows the default is
+/// carried, not the strictest's mend, which `src/tests.rs` proves on the declaration.
 #[test]
-fn a_vault_holding_the_landed_version_takes_the_new_one_by_upgrade_and_its_test_run_and_every_stored_row_of_the_old_form_reads_by_the_said_rule() {
+fn a_vault_holding_the_landed_version_is_offered_the_new_one_by_upgrade_runs_its_test_and_every_stored_row_of_the_old_form_reads_by_the_said_rule() {
     let (old, new) = (landed(), declaration());
     assert_eq!((old.version, new.version), (Version::new(0, 1, 0), Version::new(0, 2, 0)), "a key changed meaning: the minor number rose");
     let mut vault = Vault::open(Build::default().with_pack(old.clone(), Landed { pin: old.pin(), inner: body() }));

@@ -86,7 +86,8 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 
 ## What stays after an erase, and why
 
-- After the erase of a REPOSITORY: no row and no large bytes of the pack's (the scan above). The core's own rows keep
+- After the erase of a REPOSITORY: no row and no large bytes of the pack's (the scan above), its files' documents
+  (`code.file`: path and text) with them since 0.2.0. The core's own rows keep
   ids, as for every pack.
 - After the erase of ONE FILE's bytes (the row of the kind `code.blob`): the bytes, the symbols read from them and
   the edges of those symbols are gone, and a read of that path answers `code.version_missing`. The commits that
@@ -110,7 +111,8 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 - A file as a document, beyond its kind and its first open: a commit over documents, a live read by `code.read`,
   forks under a change, blame and diff by operation, a rename, a path's mode and presence as operations, the erase of
   one file's document. The door is there (J3); NOT DONE in the minutes of the run after the landing. A file's document is
-  written from its repository, so the repository's erase takes it by lineage: declared, NOT yet proved by a door. The key `code.file.document_bytes` is read (a file past it
+  written from its repository, so the repository's erase takes it by Memory's lineage: its path and its text are
+  in the scan of `owed::an_erase_of_the_repository_takes_...` (body switched off). The erase of ONE file is sentence 7. The key `code.file.document_bytes` is read (a file past it
   is not read as text by the ingest, the diff and the blame, and nothing is refused) and is offered at the vault
   ALONE: the ingest is a job that hears at the vault and reads the values of its one act.
 - The brief's key `code.index.at` is NOT declared until G37: no code would read it (the ingest reads the tree green
@@ -198,8 +200,9 @@ alone, no tree) and `ReadWhat::Change { change }` -> `ReadAnswer::Change(ChangeS
   ingest's row `<id>/ingest`) is CARRIED OVER: its form is unchanged and reads as written;
 - the chain's ceiling: a value the Owner set is carried over; no value reads as the default, no ceiling;
 - the refused-ingest row and file documents are OFF until written: no row of them stands after the upgrade.
-Proved by `upgrade::a_vault_holding_the_landed_version_takes_the_new_one_by_upgrade_and_its_test_run_and_every_stored_row_of_the_old_form_reads_by_the_said_rule`
-(the landed declaration rebuilt field for field in the test, its body the pack's code under the landed pin; the
+Proved by `upgrade::a_vault_holding_the_landed_version_is_offered_the_new_one_by_upgrade_runs_its_test_and_every_stored_row_of_the_old_form_reads_by_the_said_rule`
+(the landed declaration rebuilt field for field in the test, its body today's code under the landed pin, so the
+rows of the old form are written by today's writers, which this version did not change; the
 vault reopened under a build of 0.2.0, then `pack.upgrade` and its test run). NOT PASSED in it: the candidate
 coming INTO FORCE. No step of the Gate calls `accept_upgrade` yet (the core's own TRIAL[join-T17-upgrade]), so the
 pin in force stays 0.1.0's; a verb of 0.2.0 is still dispatched (the build's verb table) and its act is refused only
