@@ -41,13 +41,15 @@ pub const PACK: Name = Name::new("fed");
 /// Its kinds.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// Terms prepared here for another vault, not signed by anyone: ids, key records, places and powers. A plain
-    /// table of the pack's; it grants nothing.
+    /// Terms prepared here for another vault, not signed by anyone: ids, key records, places and powers. A table of
+    /// the pack's, written from the row of each project of this vault its shares name, so an erase of one takes the
+    /// offer. Read by `fed`'s own verbs alone; it grants nothing.
     pub const OFFER: Name = Name::new("fed.offer");
     /// An invite: the hash of a link's token, who made it, its state. A plain table of the pack's.
     pub const INVITE: Name = Name::new("fed.invite");
     /// "This person here and that person in the other vault are one": a table of the pack's, keyed under the person
-    /// here and written from that person's row, so an erase of the person takes it. Ids and a state.
+    /// here and written from that person's row, so an erase of the person takes it. Ids and a state. Read by `fed`'s
+    /// own verbs alone: the kind declares no shared reader rule, so a pack that hears it is handed no link.
     pub const PERSON_LINK: Name = Name::new("fed.person_link");
 }
 
@@ -69,29 +71,6 @@ pub mod verbs {
     pub const READ: Name = Name::new("fed.read");
 }
 
-/// Its Settings, all at the vault. Three are RISKY (a secret leaving, outside text steering an agent, data with
-/// no copy); the rest are normal.
-pub mod keys {
-    use core_pack_api::base::register::Name;
-    /// RISKY. What crosses to another vault holds no roster, Grant, log, count or shape of this vault and no
-    /// secret in custody. Guards a secret leaving.
-    pub const WRAPPER_STRIPS_VAULT_SHAPE: Name = Name::new("fed.wrapper.strips_vault_shape");
-    /// RISKY. A received row is read and answered from; it is not proposed as this vault's own belief and is not
-    /// delivered to a third vault. Guards a secret leaving and outside text steering an agent.
-    pub const RECEIVED_STAYS_FOREIGN: Name = Name::new("fed.received.stays_foreign");
-    /// RISKY. A delete that arrives from another vault is admitted only for a row that same vault delivered under
-    /// the same Grant. Guards data with no copy.
-    pub const PEER_DELETE_ONLY_OWN_DELIVERY: Name = Name::new("fed.peer_delete.only_own_delivery");
-    /// `ask`, `honour` or `decline`: the standing reply to an ask to delete.
-    pub const UNSEND_REPLY: Name = Name::new("fed.unsend.reply");
-    /// Seconds an ask to delete is tried for; then its state is `unreachable`.
-    pub const UNSEND_RETRY_UNTIL_S: Name = Name::new("fed.unsend.retry_until_s");
-    /// What was received under an ended pact is left out of a read that names no place.
-    pub const STALE_LEFT_OUT: Name = Name::new("fed.stale.left_out");
-    /// When an invite ends: `when_revoked_or_ended`.
-    pub const INVITE_ENDS: Name = Name::new("fed.invite.ends");
-}
-
 /// The one effect its writes reach: its own rows change. Unguarded.
 pub const EFFECT_ROWS: Name = Name::new("fed.rows");
 
@@ -100,6 +79,8 @@ pub mod others {
     use core_pack_api::base::register::Name;
     /// The core's kind of a person: a link is about one and goes with their erase.
     pub const PERSON: Name = Name::new("people.person");
+    /// The core's kind of a project: an offer goes with the erase of each project of this vault its shares name.
+    pub const PROJECT: Name = Name::new("project.project");
     /// The fact of a shown `people.person` entity that says whether they are in the vault (`in`, `out`).
     pub const PERSON_STANDING: &str = "standing";
 }
@@ -115,11 +96,13 @@ pub mod words {
     pub const TERMS_MALFORMED: Name = Name::new("fed.terms_malformed");
     /// The terms name more shares than this build reads (a ceiling in code, on what a caller hands in).
     pub const TOO_LARGE: Name = Name::new("fed.too_large");
+    /// The call's place holds as many open offers as this build keeps there (a ceiling in code): withdraw one first.
+    pub const TOO_MANY_OPEN_OFFERS: Name = Name::new("fed.too_many_open_offers");
     /// No open offer by that id at the call's place.
     pub const NO_SUCH_OFFER: Name = Name::new("fed.no_such_offer");
     /// No invite by that link at the call's place.
     pub const NO_SUCH_INVITE: Name = Name::new("fed.no_such_invite");
-    /// The link redeemed is an invite this vault made itself, or one it revoked.
+    /// The link named is an invite this vault made itself, or one it revoked: no draft is prepared from it here.
     pub const INVITE_NOT_REDEEMABLE: Name = Name::new("fed.invite_not_redeemable");
     /// No person by that id that the caller is shown and who is in the vault.
     pub const NO_SUCH_PERSON: Name = Name::new("fed.no_such_person");
@@ -130,7 +113,7 @@ pub mod words {
     pub const PACT_ACT_NOT_JOINED: Name = Name::new("fed.pact_act_not_joined");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("fed.no_such_entry");
-    pub const ALL: &[Name] = &[UNREADABLE, OWNER_ONLY, TERMS_MALFORMED, TOO_LARGE, NO_SUCH_OFFER, NO_SUCH_INVITE, INVITE_NOT_REDEEMABLE, NO_SUCH_PERSON, NO_SUCH_LINK, PACT_ACT_NOT_JOINED, NO_SUCH_ENTRY];
+    pub const ALL: &[Name] = &[UNREADABLE, OWNER_ONLY, TERMS_MALFORMED, TOO_LARGE, TOO_MANY_OPEN_OFFERS, NO_SUCH_OFFER, NO_SUCH_INVITE, INVITE_NOT_REDEEMABLE, NO_SUCH_PERSON, NO_SUCH_LINK, PACT_ACT_NOT_JOINED, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

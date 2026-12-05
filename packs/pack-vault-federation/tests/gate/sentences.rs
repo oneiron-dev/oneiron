@@ -1,7 +1,7 @@
 //! The doors of the gate's sentences, each named for the part of its sentence that it proves, and the four tests
 //! every pack owes on the pack's own rows.
 
-use core_gate::types::CallAnswer;
+use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{GuestPower, Holder, PactEndKind, PactParty, PactShare, PactTerms, Reach};
@@ -14,85 +14,88 @@ use proofs_host::{Build, LetIn, Vault, done, refused};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
-const TEST: Purpose = Purpose::new("fed.gate_test");
+pub(crate) const TEST: Purpose = Purpose::new("fed.gate_test");
 
-fn id(text: &str) -> Id {
+pub(crate) fn id(text: &str) -> Id {
     Id::of(TEST, &[text.as_bytes()])
 }
 
 /// The vault's own level, where the rows of its people sit: the Owner's offers, invites and links are made here.
-fn level() -> Place {
+pub(crate) fn level() -> Place {
     core_vault::log::log_place()
 }
 
 /// A rooted vault with the pack installed by the core's verb, on the shipped defaults.
-fn vault() -> Vault {
+pub(crate) fn vault() -> Vault {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
     vault.install(&declaration());
     vault
 }
 
-fn party(name: &str) -> PactParty {
+pub(crate) fn party(name: &str) -> PactParty {
     PactParty { vault: id(name), key: format!("stand-in-key-record-of-{name}").into_bytes() }
 }
 
 /// A named place of a vault: one project of its world, never the whole world.
-fn project(world: &str, name: &str) -> Place {
+pub(crate) fn project(world: &str, name: &str) -> Place {
     Place { project: Axis::One(id(name)), ..Place::whole_world(id(world)) }
 }
 
 /// Terms of epoch 1: this vault shows one project to read, the other vault shows nothing (one place, one way).
-fn terms(opening: &str) -> PactTerms {
+pub(crate) fn terms(opening: &str) -> PactTerms {
     let shown: BTreeSet<PactShare> = [PactShare { place: project("world-a", "garden"), powers: [GuestPower::Read].into() }].into();
     PactTerms::new(id(opening), 1, (party("vault-a"), shown), (party("vault-b"), BTreeSet::new()))
 }
 
-fn offer(vault: &mut Vault, terms: &PactTerms) -> OfferAnswer {
+pub(crate) fn offer(vault: &mut Vault, terms: &PactTerms) -> OfferAnswer {
     vault.owner(verbs::OFFER_MAKE, &OfferArgs { terms: terms.clone() }, level())
 }
 
-fn read(vault: &mut Vault) -> ReadAnswer {
+pub(crate) fn read(vault: &mut Vault) -> ReadAnswer {
     vault.owner(verbs::READ, &(), level())
 }
 
 /// The offers a read shows, as (id, origin, state).
-fn offers(vault: &mut Vault) -> Vec<(Id, OfferOrigin, OfferState)> {
+pub(crate) fn offers(vault: &mut Vault) -> Vec<(Id, OfferOrigin, OfferState)> {
     read(vault).offers.into_iter().map(|offer| (offer.offer, offer.origin, offer.state)).collect()
 }
 
-/// The word a call of `who` ends refused with: at once, or, when the Gate holds the act for its ask, after the
-/// Owner's yes to that ask.
-fn refusal_word<T: Serialize>(vault: &mut Vault, who: &LetIn, verb: Name, args: &T) -> String {
-    match vault.call_signed(&who.key, verb.clone(), args, level()) {
-        CallAnswer::Held { held, .. } => {
+/// The word `answer` ends refused with: at once, or, when the Gate holds the act for its ask, the word of THIS
+/// call's own refused receipt after the Owner's yes to that ask (found by the held call's id, not by its order).
+pub(crate) fn end_word(vault: &mut Vault, answer: CallAnswer, verb: &Name) -> String {
+    match answer {
+        CallAnswer::Held { held, receipt } => {
+            assert_eq!(&receipt.verb, verb, "the act that is held is the {verb} that was asked for");
             vault.answer_the_ask_of(held);
-            let refusals = vault.ticks_and_refusals(8).1;
-            refusals.last().unwrap_or_else(|| panic!("the resumed {verb} ends refused")).word.to_string()
+            let receipts = vault.ticks_and_refusals(8).0;
+            let ends: Vec<_> = receipts.iter().filter(|end| end.call == receipt.call && end.end == ReceiptEnd::Refused).collect();
+            assert_eq!(ends.len(), 1, "the held {verb} ends refused once: {receipts:?}");
+            ends[0].word.as_ref().unwrap_or_else(|| panic!("the refused {verb} names its word")).to_string()
         }
         other => refused(other).word.to_string(),
     }
 }
 
+/// The word a call of `who` ends refused with.
+pub(crate) fn refusal_word<T: Serialize>(vault: &mut Vault, who: &LetIn, verb: Name, args: &T) -> String {
+    let answer = vault.call_signed(&who.key, verb.clone(), args, level());
+    end_word(vault, answer, &verb)
+}
+
 /// The Owner withdraws an offer: done at once, or held for his own confirm and then confirmed.
-fn withdraw(vault: &mut Vault, offer: Id) {
+pub(crate) fn withdraw(vault: &mut Vault, offer: Id) {
     let answer = vault.owner_answer(verbs::OFFER_WITHDRAW, &OfferRef { offer }, level());
     vault.done_or_confirmed(answer, &verbs::OFFER_WITHDRAW);
 }
 
 /// The word a call of the Owner's ends refused with: at once, or after his own confirm of the act.
 fn owner_refusal<T: Serialize>(vault: &mut Vault, verb: Name, args: &T, place: Place) -> String {
-    match vault.owner_answer(verb.clone(), args, place) {
-        CallAnswer::Held { held, .. } => {
-            vault.answer_the_ask_of(held);
-            let refusals = vault.ticks_and_refusals(8).1;
-            refusals.last().unwrap_or_else(|| panic!("the confirmed {verb} ends refused")).word.to_string()
-        }
-        other => refused(other).word.to_string(),
-    }
+    let answer = vault.owner_answer(verb.clone(), args, place);
+    end_word(vault, answer, &verb)
 }
 
 /// The stored rows of the pack's own kinds that still hold a body, as "table (kind)".
-fn rows_of_the_pack(vault: &mut Vault) -> Vec<String> {
+pub(crate) fn rows_of_the_pack(vault: &mut Vault) -> Vec<String> {
     let rows = vault.stored_rows().into_iter().filter(|(_, row)| row.kind.as_str().starts_with("fed.") && !row.body.is_empty());
     let named = rows.map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
     vault.reopen();
@@ -179,16 +182,19 @@ fn terms_with_no_epoch_with_one_vault_twice_or_with_a_base_place_are_refused_and
 }
 
 /// An invite's life: made open, revoked, opened again by the same link; a link that names no invite here is
-/// refused. Redeeming: a link this vault made itself is not redeemed here; another vault's link opens an offer
-/// whose origin names that invite.
+/// refused; a revoke of a revoked invite answers that nothing changed. Redeeming is the preparation of a local
+/// draft: a link this vault made itself is not redeemed here; any other link opens an offer whose origin names
+/// that link as UNVERIFIED (nothing proves where it came from or that its invite lives).
 #[test]
-fn an_invite_is_made_revoked_and_made_again_and_only_another_vaults_link_is_redeemed_into_an_offer() {
+fn an_invite_is_made_revoked_and_made_again_and_a_link_that_is_no_invite_of_this_vault_is_prepared_as_an_unverified_draft() {
     let mut vault = vault();
     let ours = InviteRef { link: id("the hash of our link's token") };
     let made: InviteAnswer = vault.owner(verbs::INVITE_MAKE, &ours, level());
-    assert_eq!(made, InviteAnswer { link: ours.link, state: InviteState::Open });
+    assert_eq!(made, InviteAnswer { link: ours.link, state: InviteState::Open, changed: true });
     let revoked: InviteAnswer = vault.owner(verbs::INVITE_REVOKE, &ours, level());
-    assert_eq!(revoked.state, InviteState::Revoked);
+    assert_eq!((revoked.state, revoked.changed), (InviteState::Revoked, true));
+    let revoked_again: InviteAnswer = vault.owner(verbs::INVITE_REVOKE, &ours, level());
+    assert_eq!((revoked_again.state, revoked_again.changed), (InviteState::Revoked, false), "a revoke of a revoked invite says that nothing changed");
     assert_eq!(read(&mut vault).invites.iter().map(|invite| (invite.link, invite.state)).collect::<Vec<_>>(), vec![(ours.link, InviteState::Revoked)]);
     let unknown = refused(vault.owner_answer(verbs::INVITE_REVOKE, &InviteRef { link: id("no invite") }, level()));
     assert_eq!(unknown.word.as_str(), "fed.no_such_invite");
@@ -198,10 +204,8 @@ fn an_invite_is_made_revoked_and_made_again_and_only_another_vaults_link_is_rede
     assert_eq!(again.state, InviteState::Open);
     let theirs = id("the hash of the other vault's link's token");
     let redeemed: OfferAnswer = vault.owner(verbs::INVITE_REDEEM, &RedeemArgs { link: theirs, terms: terms("opening-2") }, level());
-    assert_eq!(redeemed.state, OfferState::Open);
-    assert_eq!(offers(&mut vault), vec![(redeemed.offer, OfferOrigin::Invite(theirs), OfferState::Open)]);
-    assert_eq!(offer(&mut vault, &terms("opening-2")).offer, redeemed.offer);
-    assert_eq!(offers(&mut vault), vec![(redeemed.offer, OfferOrigin::Invite(theirs), OfferState::Open)], "a make of terms that stand open leaves their origin");
+    assert_eq!((redeemed.state, redeemed.origin, redeemed.changed), (OfferState::Open, OfferOrigin::UnverifiedLink(theirs), true), "the draft names its link as unverified");
+    assert_eq!(offers(&mut vault), vec![(redeemed.offer, OfferOrigin::UnverifiedLink(theirs), OfferState::Open)]);
 }
 
 /// Owed 2: close, reopen and tick with the same result once. The offer, the invite and the link read the same
@@ -220,10 +224,12 @@ fn closed_reopened_and_ticked_the_offer_the_invite_and_the_link_read_the_same_on
     vault.reopen();
     vault.ticks(3);
     assert_eq!(read(&mut vault), before);
-    assert_eq!(offer(&mut vault, &terms).offer, made.offer);
-    let _: InviteAnswer = vault.owner(verbs::INVITE_MAKE, &invite, level());
+    let made_again = offer(&mut vault, &terms);
+    assert_eq!((made.changed, made_again.offer, made_again.changed), (true, made.offer, false), "a make of an open offer says that nothing changed");
+    let invited_again: InviteAnswer = vault.owner(verbs::INVITE_MAKE, &invite, level());
+    assert!(!invited_again.changed, "a make of an open invite says that nothing changed");
     let again: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
-    assert_eq!(again, linked, "the link that stands is answered again, not stated twice");
+    assert_eq!((linked.changed, again), (true, LinkAnswer { changed: false, ..linked }), "the link that stands is answered again, not stated twice, and the answer says that nothing changed");
     let after = read(&mut vault);
     assert_eq!((after.offers.len(), after.invites.len(), after.links.len()), (1, 1, 1));
     assert_eq!(after, before);
@@ -263,7 +269,7 @@ fn a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_of
     assert_eq!(rows_of_the_pack(&mut vault), vec!["fed.offer (fed.offer)".to_string()], "no member's call left a row");
 }
 
-/// A link's life: put, it is proposed; the Owner confirms it and nothing else does; put again while it stands,
+/// A link's life: put, it is proposed; the Owner of this vault consents and nothing else does; put again while it stands,
 /// nothing changes; removed, it reads removed and can be neither removed nor confirmed; put again it is proposed
 /// again. A person who is not in the vault is no person to link.
 #[test]
@@ -275,10 +281,12 @@ fn a_link_is_proposed_confirmed_by_the_owner_removed_and_proposed_again() {
     let put: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
     assert_eq!(put.state, LinkStateSeen::Proposed);
     let confirmed: LinkAnswer = vault.owner(verbs::LINK_CONFIRM, &link, level());
-    assert_eq!(confirmed.state, LinkStateSeen::Confirmed);
+    assert_eq!((confirmed.state, confirmed.changed), (LinkStateSeen::ConfirmedHere, true));
     let stands: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
-    assert_eq!(stands.state, LinkStateSeen::Confirmed, "a put of a link that stands leaves it as it is");
-    assert_eq!(states(&mut vault), vec![(link, LinkStateSeen::Confirmed)]);
+    assert_eq!((stands.state, stands.changed), (LinkStateSeen::ConfirmedHere, false), "a put of a link that stands leaves it as it is and says that nothing changed");
+    let confirmed_again: LinkAnswer = vault.owner(verbs::LINK_CONFIRM, &link, level());
+    assert_eq!((confirmed_again.state, confirmed_again.changed), (LinkStateSeen::ConfirmedHere, false));
+    assert_eq!(states(&mut vault), vec![(link, LinkStateSeen::ConfirmedHere)]);
     let removed: LinkAnswer = vault.owner(verbs::LINK_REMOVE, &link, level());
     assert_eq!(removed.state, LinkStateSeen::Removed);
     assert_eq!(states(&mut vault), vec![(link, LinkStateSeen::Removed)]);
@@ -291,34 +299,42 @@ fn a_link_is_proposed_confirmed_by_the_owner_removed_and_proposed_again() {
     assert_eq!(refused(vault.owner_answer(verbs::LINK_PUT, &nobody, level())).word.as_str(), "fed.no_such_person");
 }
 
-/// Owed 3, for every row of the pack: a second reader who must not see does not see. The offer and the link are
-/// stored (found by their kinds in the stored rows) and the Owner's `fed.read` shows both. A member at the same
-/// place, by the role alone, is given neither by the core's own reads (by kind, by key); a member whom the Owner
-/// gave those reads and `fed.read` by name, over the whole vault, is given neither as well, and the pack's read
-/// refuses him.
+/// Owed 3, for every row of the pack: a second reader who must not see does not see. The offer, the invite and the
+/// link are stored (found by their kinds in the stored rows) and the Owner's `fed.read` shows all three: the positive
+/// control. THE PROOF is the refusal of `fed.read`: to a member by the role alone at the Grant, to a member the
+/// Owner gave `fed.read` by name by the body, and the same two words to the LINKED PERSON, of whose row the link is
+/// written. The two reads of Memory's are a GUARD, not the proof: Memory's reads give no row of a pack's plain
+/// table to anyone (the Owner's own two reads are asserted empty as well), so they hold only that these kinds
+/// never become rows of Memory's.
 #[test]
-fn a_member_reads_no_offer_and_no_link_by_the_cores_reads_nor_by_the_packs_read_given_by_name() {
+fn a_member_and_the_linked_person_read_no_offer_no_invite_and_no_link_by_the_packs_read_given_by_name() {
     use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SeenRow};
     let mut vault = vault();
-    let person = vault.let_in("person-p", Some(level())).person.0;
-    let link = LinkArgs { here: person, vault: id("vault-b"), there: id("that person there") };
+    let linked = vault.let_in("person-p", Some(level()));
+    let link = LinkArgs { here: linked.person.0, vault: id("vault-b"), there: id("that person there") };
     let _: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
+    let _: InviteAnswer = vault.owner(verbs::INVITE_MAKE, &InviteRef { link: id("the hash of our link's token") }, level());
     offer(&mut vault, &terms("opening-1"));
     let shown = read(&mut vault);
-    assert_eq!((shown.offers.len(), shown.links.len()), (1, 1), "the Owner reads both");
+    assert_eq!((shown.offers.len(), shown.invites.len(), shown.links.len()), (1, 1, 1), "the Owner reads all three");
     let stored: Vec<(RowKey, Name)> = vault.stored_rows().into_iter().filter(|(_, row)| row.kind.as_str().starts_with("fed.")).map(|(key, row)| (key, row.kind)).collect();
     vault.reopen();
-    assert_eq!(stored.iter().map(|(_, kind)| kind.as_str()).collect::<BTreeSet<_>>(), ["fed.offer", "fed.person_link"].into(), "both rows are stored");
+    assert_eq!(stored.iter().map(|(_, kind)| kind.as_str()).collect::<BTreeSet<_>>(), ["fed.invite", "fed.offer", "fed.person_link"].into(), "the three rows are stored");
     let plain = vault.let_in("member-m", Some(level()));
     let given = vault.let_in("member-n", Some(level()));
     vault.give(Holder::person(given.person), None, &[memory_verbs::READ_BY_KIND, memory_verbs::READ_ROW, verbs::READ], Reach::Vault);
-    for (who, word) in [(&plain, "grant.missing_power"), (&given, "fed.owner_only")] {
+    for (who, word) in [(&plain, "grant.missing_power"), (&linked, "grant.missing_power"), (&given, "fed.owner_only")] {
+        assert_eq!(refusal_word(&mut vault, who, verbs::READ, &()), word);
+    }
+    vault.give(Holder::person(linked.person), None, &[verbs::READ], Reach::Vault);
+    assert_eq!(refusal_word(&mut vault, &linked, verbs::READ, &()), "fed.owner_only", "the linked person, given the read by name, is handed nothing");
+    // The guard: no read of Memory's gives a row of these tables, to the Owner (None) or to a member.
+    for who in [None, Some(plain.key), Some(given.key)] {
         for (key, kind) in &stored {
             let by_kind = KindSelection { kind: kind.clone(), limit: 0 };
-            assert!(vault.done_by::<_, Vec<SeenRow>>(Some(who.key), memory_verbs::READ_BY_KIND, &by_kind, level()).is_empty(), "no {kind} by its kind");
-            assert!(vault.done_by::<_, Option<SeenRow>>(Some(who.key), memory_verbs::READ_ROW, key, level()).is_none(), "no {kind} by its key");
+            assert!(vault.done_by::<_, Vec<SeenRow>>(who, memory_verbs::READ_BY_KIND, &by_kind, level()).is_empty(), "no {kind} by its kind");
+            assert!(vault.done_by::<_, Option<SeenRow>>(who, memory_verbs::READ_ROW, key, level()).is_none(), "no {kind} by its key");
         }
-        assert_eq!(refusal_word(&mut vault, who, verbs::READ, &()), word);
     }
 }
 

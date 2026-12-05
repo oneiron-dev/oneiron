@@ -4,9 +4,9 @@
 //! signed acts, so these properties hold the pack's functions to the fold's stated rule, not to its code.
 
 use crate::delivery_ledger::{Delivery, peer_delete_admitted};
-use crate::pact_terms::{TermsFault, check_narrow, check_rescope, check_terms, covered, offer_id};
+use crate::pact_terms::{TermsFault, check_narrow, check_rescope, check_terms, offer_id};
 use crate::unsend::{Arrival, Choice, DeliveryState, ReplySetting, check_answer, land_reply};
-use crate::{declaration, keys};
+use crate::declaration;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{GuestPower, PactParty, PactShare, PactState, PactTerms};
 use core_pack_api::rows::scope::{Axis, Place};
@@ -62,22 +62,33 @@ fn the_declaration_validates_and_its_pin_is_stable() {
     assert_eq!(d.pin(), declaration().pin());
 }
 
+/// A key is offered only where code of this build reads it: no live verb reads one of the brief's seven, so the
+/// declaration offers none (a switch that changes nothing would look like a guard).
 #[test]
-fn the_three_keys_that_guard_a_loss_are_risky_and_on_and_the_other_four_are_normal() {
-    let d = declaration();
-    let risky: BTreeSet<_> = d.keys.iter().filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
-    assert_eq!(risky, [keys::WRAPPER_STRIPS_VAULT_SHAPE, keys::RECEIVED_STAYS_FOREIGN, keys::PEER_DELETE_ONLY_OWN_DELIVERY].into());
-    assert_eq!(d.keys.len(), 7);
+fn the_declaration_offers_no_setting_while_no_verb_of_this_build_reads_one() {
+    assert_eq!(declaration().keys.iter().map(|key| key.name.as_str()).collect::<Vec<_>>(), Vec::<&str>::new());
 }
 
-/// A withdrawal drops the only stored copy of what an offer shows: the verb says it is one-way and names the loss.
+/// A link is the Owner's and an offer is read by the pack's own verbs: no kind of the pack declares a reader rule
+/// that would hand its rows to a pack that hears it, and each row that names a person or a place goes with it.
 #[test]
-fn the_withdrawal_of_an_offer_declares_that_it_is_one_way_and_loses_data_with_no_copy() {
+fn no_kind_of_the_pack_is_shared_with_a_pack_that_hears_it_and_the_link_and_the_offer_go_with_their_sources() {
+    let d = declaration();
+    assert!(d.kinds.iter().all(|kind| kind.readers.is_undeclared()), "{:?}", d.kinds);
+    let goes_with = |name: &core_pack_api::base::register::Name| d.kinds.iter().find(|kind| &kind.name == name).expect("declared").goes_with.clone();
+    assert_eq!(goes_with(&crate::kinds::PERSON_LINK), vec![crate::others::PERSON]);
+    assert_eq!(goes_with(&crate::kinds::OFFER), vec![crate::others::PROJECT]);
+}
+
+/// A withdrawal drops the only stored copy of what an offer shows: the verb says it is one-way, names the loss and
+/// is of the class of an act that deletes items.
+#[test]
+fn the_withdrawal_of_an_offer_declares_the_class_of_deleting_items_one_way_and_the_loss_of_data_with_no_copy() {
     use core_pack_api::decls::setting::Loss;
     use core_pack_api::{Access, Undo};
     let d = declaration();
     let withdraw = d.verbs.iter().find(|verb| verb.name == crate::verbs::OFFER_WITHDRAW).expect("declared");
-    assert!(matches!(&withdraw.access, Access::Write { undo: Undo::OneWay, .. }), "{:?}", withdraw.access);
+    assert!(matches!(&withdraw.access, Access::Write { undo: Undo::OneWay, class } if *class == core_pack_api::decls::checkin::classes::DELETE_ITEMS), "{:?}", withdraw.access);
     assert_eq!(withdraw.losses, vec![Loss::DataWithNoCopy]);
 }
 
@@ -95,26 +106,16 @@ proptest! {
         prop_assert_eq!(check_narrow(&ceiling, &ceiling), Ok(()));
     }
 
-    /// A narrowing never widens: one share more at a place the ceiling's side does not hold, or one power more
-    /// than the ceiling gives there, is refused, and so is a share moved to the other side.
+    /// A narrowing never widens: one share more at a place no side of the ceiling holds is refused on either side,
+    /// whatever its powers (the strategy's ceilings sit at facets 0 to 2; this place is of another facet, so the
+    /// expected answer needs no call of the rule under test).
     #[test]
-    fn a_share_or_a_power_the_ceiling_does_not_give_is_no_narrowing(a in side(), b in side(), extra in share()) {
+    fn a_share_at_a_place_the_ceiling_does_not_hold_is_no_narrowing(a in side(), b in side(), powers in powers(), project in proptest::option::of(0u8..2)) {
         let ceiling = terms_of(1, a.clone(), b.clone());
-        let mut wider = a.clone();
-        wider.insert(extra.clone());
-        let asked = terms_of(1, wider, b.clone());
-        prop_assert_eq!(check_narrow(&asked, &ceiling).is_ok(), covered(&extra, &a));
-        // What one side shows gives the other side nothing.
-        let mut crossed = b.clone();
-        crossed.insert(extra.clone());
-        prop_assert_eq!(check_narrow(&terms_of(1, a.clone(), crossed), &ceiling).is_ok(), covered(&extra, &b));
-        // A place above a shared one is outside it, whatever its powers.
-        let above = PactShare { place: Place { project: Axis::Whole, ..extra.place }, powers: extra.powers.clone() };
-        if extra.place.project != Axis::Whole && !covered(&above, &a) {
-            let mut up = a.clone();
-            up.insert(above);
-            prop_assert!(check_narrow(&terms_of(1, up, b), &ceiling).is_err());
-        }
+        let outside = PactShare { place: place(7, project), powers };
+        let with = |side: &BTreeSet<PactShare>| side.iter().cloned().chain([outside.clone()]).collect::<BTreeSet<_>>();
+        prop_assert!(check_narrow(&terms_of(1, with(&a), b.clone()), &ceiling).is_err());
+        prop_assert!(check_narrow(&terms_of(1, a.clone(), with(&b)), &ceiling).is_err());
     }
 
     /// A narrowing names the signed terms' own pact, epoch and parties: the same shares under another epoch or
@@ -154,6 +155,24 @@ proptest! {
         base.insert(PactShare { place: Place::whole_world(id("world")), powers: [GuestPower::Read].into() });
         prop_assert!(matches!(check_terms(&terms_of(epoch, base, b)), Err(TermsFault::Malformed(_))));
     }
+}
+
+/// The narrowing's expected cases, written out: within the ceiling are the ceiling itself, nothing at all, a
+/// project inside a shared place and fewer powers; outside it are one power more, the place above, another
+/// project and a share moved to the other side (what one side shows gives the other side nothing).
+#[test]
+fn a_power_more_the_place_above_another_project_or_the_other_side_is_no_narrowing_and_a_share_inside_is() {
+    let read = |place| PactShare { place, powers: [GuestPower::Read].into() };
+    let both = |place| PactShare { place, powers: [GuestPower::Read, GuestPower::Propose].into() };
+    let ceiling = terms_of(1, [read(place(0, Some(0))), both(place(1, None))].into(), BTreeSet::new());
+    let asked = |a: &[PactShare], b: &[PactShare]| check_narrow(&terms_of(1, a.iter().cloned().collect(), b.iter().cloned().collect()), &ceiling).is_ok();
+    assert!(asked(&[read(place(0, Some(0))), both(place(1, None))], &[]), "the ceiling itself");
+    assert!(asked(&[], &[]), "everything dropped");
+    assert!(asked(&[read(place(1, Some(1)))], &[]), "a project inside a shared place, with one power of its two");
+    assert!(!asked(&[both(place(0, Some(0)))], &[]), "one power more than the ceiling gives there");
+    assert!(!asked(&[read(place(0, None))], &[]), "the place above a shared project");
+    assert!(!asked(&[read(place(0, Some(1)))], &[]), "another project of the same facet");
+    assert!(!asked(&[], &[read(place(0, Some(0)))]), "a share moved to the other side");
 }
 
 /// The two ceilings on what a caller hands in, each refused with its own fault: a key record over 65,536 bytes and a

@@ -35,7 +35,8 @@ pub struct OfferRef {
     pub offer: Id,
 }
 
-/// What `fed.offer.make`, `fed.offer.withdraw` and `fed.invite.redeem` answer: ids, a number and a state.
+/// What `fed.offer.make`, `fed.offer.withdraw` and `fed.invite.redeem` answer: ids, a number, a state, where the
+/// row's terms came from, and whether THIS call wrote.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferAnswer {
     /// The offer's id: the fingerprint of its terms. The same terms are the same offer.
@@ -44,6 +45,12 @@ pub struct OfferAnswer {
     pub pact: PactId,
     pub epoch: u64,
     pub state: OfferState,
+    /// Where the terms of the row that stands came from. A redeem of terms that stood open answers the origin they
+    /// had: the row is left as it was.
+    pub origin: OfferOrigin,
+    /// False: nothing changed. The row stood so already and this call wrote nothing, so there is nothing of this
+    /// call to undo (the verb's declared undo applies only to a call that answers true).
+    pub changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,8 +65,10 @@ pub enum OfferState {
 pub enum OfferOrigin {
     /// An Owner of this vault prepared them (`fed.offer.make`).
     MadeHere,
-    /// An Owner of this vault redeemed another vault's invite, named by its link's hash (`fed.invite.redeem`).
-    Invite(Id),
+    /// A local draft an Owner of this vault PREPARED from a link he was handed, named by the hash of its token
+    /// (`fed.invite.redeem`). NOTHING IS VERIFIED: neither that the link came from the other vault nor that its
+    /// invite lives there (both wait for the way in for another vault's rows, the brief's need G59).
+    UnverifiedLink(Id),
 }
 
 /// The stored row of `fed.offer`. Ids, key records, places, powers, a state and a moment: no word of content and
@@ -89,6 +98,8 @@ pub struct InviteRef {
 pub struct InviteAnswer {
     pub link: Id,
     pub state: InviteState,
+    /// False: nothing changed (the invite stood in this state and this call wrote nothing; nothing to undo).
+    pub changed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,7 +117,8 @@ pub struct Invite {
 }
 
 /// `fed.invite.redeem` (`fed.form.redeem_args`): in the vault of the Owner who was handed a link, the link's hash
-/// and the terms that Owner prepares in answer. It opens an offer whose origin names the invite.
+/// and the terms that Owner prepares in answer. It PREPARES a local draft (an open offer whose origin names the
+/// link, unverified) unless these terms stand open already.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedeemArgs {
     pub link: Id,
@@ -138,19 +150,38 @@ pub struct LinkArgs {
     pub there: Id,
 }
 
-/// What the three link verbs answer: a state.
+/// What the three link verbs answer: a state, and whether THIS call wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkAnswer {
     pub state: LinkStateSeen,
+    /// False: nothing changed (the link stood in this state and this call wrote nothing; nothing to undo).
+    pub changed: bool,
 }
 
-/// A link's state. `Proposed`: put, not yet confirmed by the Owner. `Confirmed`: by the Owner; nothing else
-/// confirms a link. A link is shared with no vault in this build.
+/// A link's state. EVERY state of this build is PROVISIONAL: the far end (the other vault's person) is proved by
+/// nothing, so no state here says the two are a linked pair that may be used. `Proposed`: put. `ConfirmedHere`:
+/// the Owner of THIS vault consented; it records this side's consent alone. A link is shared with no vault in
+/// this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkStateSeen {
     Proposed,
-    Confirmed,
+    ConfirmedHere,
     Removed,
+}
+
+impl LinkStateSeen {
+    /// Whether a link in this state is a LINKED PAIR, usable across a pact: never, in this build. OWED BY THE RUN
+    /// THAT JOINS G59 (the old `crates/oneiron/src/federation/coreference.rs`, lines 78 to 96 and 331 to 339, and
+    /// `crates/oneiron/src/note/coreference/access.rs`, lines 30 to 45 and 72 to 89): a missing endpoint or one
+    /// that is no person is refused on BOTH sides; the two consents have distinct authors; both Owners consent to
+    /// this exact pair. Only a state written with the peer's VERIFIED consent may answer true here, and no verb of
+    /// this build writes one.
+    #[must_use]
+    pub const fn is_linked_pair(self) -> bool {
+        match self {
+            LinkStateSeen::Proposed | LinkStateSeen::ConfirmedHere | LinkStateSeen::Removed => false,
+        }
+    }
 }
 
 /// The stored row of `fed.person_link`, and a link as `fed.read` shows it: ids, a state and a moment.

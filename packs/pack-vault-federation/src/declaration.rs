@@ -1,11 +1,11 @@
 //! The declaration of the vault-federation pack: data only; the core works on it alone.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, keys, kinds, others, verbs, words};
+use crate::{EFFECT_ROWS, PACK, kinds, others, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
-use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
+use core_pack_api::decls::setting::Loss;
+use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
@@ -16,17 +16,21 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    // Three tables of the pack's own: ids, key records, places and states, no word of content. No erase reaches an
-    // offer or an invite, and neither holds a person's id. A link is keyed under its person and written from that
-    // person's row: it goes with the person's erase, and the body's view gives it only to a reader of that row.
+    // Three tables of the pack's own: ids, key records, places and states, no word of content. NONE declares a
+    // shared reader rule: each is read by this pack's own verbs alone, and a pack that lists one in `hears` is
+    // handed no row of it (a kind read by "the readers of its sources" is given to every pack that hears it; a
+    // link is the Owner's). An offer is written from the row of each project of this vault its shares name, a
+    // link from its person's row: the lineage brings the erase of the source to the row, with the body switched
+    // off. An invite holds a hash and a state, no id of a person or a place.
     d.kinds = vec![
-        KindDecl::new(kinds::OFFER, kinds::OFFER, Shape::Table),
+        KindDecl::new(kinds::OFFER, kinds::OFFER, Shape::Table).goes_with(&[others::PROJECT]),
         KindDecl::new(kinds::INVITE, kinds::INVITE, Shape::Table),
-        KindDecl::new(kinds::PERSON_LINK, kinds::PERSON_LINK, Shape::Table).read_by(ReaderRule::ReadersOfSources).goes_with(&[others::PERSON]),
+        KindDecl::new(kinds::PERSON_LINK, kinds::PERSON_LINK, Shape::Table).goes_with(&[others::PERSON]),
     ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
-    d.keys = declared_keys();
+    // No Setting: a key is offered only where code of this build reads it, and no live verb reads one of the
+    // brief's seven (NOTES.md lists each with the verb that will bring it).
     // No role preset: the Owner holds every power by his own proof, and nobody else holds one of this pack's.
     d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ALL.to_vec(), role_presets: Vec::new() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
@@ -35,42 +39,31 @@ pub fn declaration() -> Declaration {
 
 fn declared_verbs() -> Vec<VerbDecl> {
     // Every write of this build changes rows of the pack's own and nothing else: nothing leaves the vault, so no
-    // write is a send. A verb names an undo only where that verb really takes it back.
+    // write is a send. A verb names an undo only where that verb really takes it back, and an undo applies only to
+    // a call that WROTE: each answer says so in its member `changed` (a call that found the row standing wrote
+    // nothing, and its declared undo would take back another call's act).
     let write = |name: Name, input: Name, output: Name, undo: Name| VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::ByVerb { verb: undo }, &[EFFECT_ROWS]);
     vec![
         write(verbs::OFFER_MAKE, form::OFFER_ARGS, form::OFFER_ANSWER, verbs::OFFER_WITHDRAW),
         // A withdrawal drops what each side shows and both key records from the offer's row: the only copy the vault
-        // keeps. The same terms made again open the same offer, but only a caller who still has them can: one-way.
-        VerbDecl { losses: vec![Loss::DataWithNoCopy], ..VerbDecl::write(verbs::OFFER_WITHDRAW, form::OFFER_REF, form::OFFER_ANSWER, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]) },
+        // keeps. The same terms made again open the same offer, but only a caller who still has them can: one-way,
+        // data with no copy, and the class of an act that deletes items (a policy on deleting governs it).
+        VerbDecl { losses: vec![Loss::DataWithNoCopy], ..VerbDecl::write(verbs::OFFER_WITHDRAW, form::OFFER_REF, form::OFFER_ANSWER, DELETE_ITEMS, Undo::OneWay, &[EFFECT_ROWS]) },
         write(verbs::INVITE_MAKE, form::INVITE_REF, form::INVITE_ANSWER, verbs::INVITE_REVOKE),
         write(verbs::INVITE_REVOKE, form::INVITE_REF, form::INVITE_ANSWER, verbs::INVITE_MAKE),
+        // The PREPARATION of a local draft from a link the Owner was handed: nothing of the link is verified (not
+        // where it came from, not that its invite lives) before the way in for another vault's rows (need G59).
+        // It writes only where it opens a draft, so its undo reaches only a draft this verb opened.
         write(verbs::INVITE_REDEEM, form::REDEEM_ARGS, form::OFFER_ANSWER, verbs::OFFER_WITHDRAW),
         // CLOSED: each needs one of Grant's signed acts of a pact. A READ that refuses: a read is never held, so no
         // hold keeps its frame, and it writes nothing.
         VerbDecl::read(verbs::ACCEPT, form::ACCEPT_ARGS, form::NOTHING),
         VerbDecl::read(verbs::END, form::END_ARGS, form::NOTHING),
         write(verbs::LINK_PUT, form::LINK_ARGS, form::LINK_ANSWER, verbs::LINK_REMOVE),
-        // No verb takes a confirmation back to proposed, and a removed link put again is proposed, not what it
+        // No verb takes this side's consent back to proposed, and a removed link put again is proposed, not what it
         // was: neither names an undo.
         VerbDecl::write(verbs::LINK_CONFIRM, form::LINK_ARGS, form::LINK_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]),
         VerbDecl::write(verbs::LINK_REMOVE, form::LINK_ARGS, form::LINK_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]),
         VerbDecl::read(verbs::READ, form::NOTHING, form::READ_ANSWER),
-    ]
-}
-
-/// The Settings (the pack brief, section 2), each at the vault with today's value as its default. The three RISKY
-/// keys are on, and on is their strictest value.
-fn declared_keys() -> Vec<KeyDecl> {
-    let risky_on = |name: Name| KeyDecl::new(name, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).at(&[PlaceKind::Vault]).risky();
-    let normal = |name: Name, value: Value| KeyDecl::new(name, value.clone(), value, CompareRule::NotComparable).at(&[PlaceKind::Vault]);
-    vec![
-        risky_on(keys::WRAPPER_STRIPS_VAULT_SHAPE),
-        risky_on(keys::RECEIVED_STAYS_FOREIGN),
-        risky_on(keys::PEER_DELETE_ONLY_OWN_DELIVERY),
-        normal(keys::UNSEND_REPLY, Value::Name(Name::new("ask"))),
-        // 7 days of trying (old `crates/oneiron/src/deletion/setting_keys.rs`, lines 24 to 35).
-        normal(keys::UNSEND_RETRY_UNTIL_S, Value::Int(crate::unsend::RETRY_UNTIL_S_DEFAULT as i64)),
-        normal(keys::STALE_LEFT_OUT, Value::Bool(true)),
-        normal(keys::INVITE_ENDS, Value::Name(Name::new("when_revoked_or_ended"))),
     ]
 }

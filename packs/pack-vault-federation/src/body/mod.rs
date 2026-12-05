@@ -7,7 +7,8 @@ mod offer;
 use crate::forms::{AcceptArgs, EndArgs, ReadAnswer};
 use crate::{verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{Batch, RowKey, View};
+use core_pack_api::rows::memory::WriteContext;
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -117,4 +118,20 @@ pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Answer {
 pub(crate) fn own_row<T: DeserializeOwned + Serialize>(act: &Act, key: &RowKey) -> Result<Option<T>, Refusal> {
     let Some(row) = act.view.get(key).filter(|row| row.place.is_inside(&act.cx.place)) else { return Ok(None) };
     row.read_in_form::<T>().map(Some).map_err(|_| unreadable("a stored row of the fed pack"))
+}
+
+/// The rows of `kind` inside the call's place, read in their form: the one place-filtered scan of the pack.
+pub(crate) fn rows_here<T: DeserializeOwned + Serialize>(act: &Act, kind: &Name) -> Result<Vec<T>, Refusal> {
+    let inside = act.view.scan(kind, &[]).into_iter().filter(|(_, row)| row.place.is_inside(&act.cx.place));
+    inside.map(|(_, row)| row.read_in_form::<T>().map_err(|_| unreadable("a stored row of the fed pack"))).collect()
+}
+
+/// Puts `row` at `key`, at the call's place, WRITTEN FROM `sources` through Memory's own move: the lineage brings an
+/// erase of any source to the row with the body switched off, and a put again replaces the sources the row had. A
+/// source the act is not shown refuses the move.
+pub(crate) fn put_from<T: Serialize>(act: &Act, key: RowKey, kind: &Name, row: &T, sources: &[RowKey]) -> Result<Batch, Refusal> {
+    let writer = act.core.memory().writer().ok_or_else(|| Refusal::new(words::OWNER_ONLY, "a row of the fed pack is written by the Owner, and this act has no proved writer"))?;
+    let draft = Draft::in_form(key, kind.clone(), act.cx.place, row).map_err(|_| unreadable("a row of the fed pack"))?;
+    let decl = act.d.kinds.iter().find(|decl| &decl.name == kind).expect("a kind of the pack");
+    act.core.memory().put_table_row(act.view, decl, &WriteContext { writer, at: act.cx.at }, draft, sources)
 }

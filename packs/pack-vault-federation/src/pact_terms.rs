@@ -17,6 +17,9 @@ use std::collections::BTreeSet;
 pub const SHARES_MAX: usize = 4_096;
 /// The longest key record of a party, in bytes: a ceiling in code on what a caller hands in.
 pub const KEY_RECORD_MAX_BYTES: usize = 65_536;
+/// The most open offers the pack keeps at one place: a ceiling in code (the pack is not told which vault this is,
+/// so terms between any two vaults are kept as an open row; this bounds how many).
+pub const OPEN_OFFERS_MAX: usize = 64;
 
 /// An offer's id: a fingerprint of the bytes both Owners would sign.
 const PURPOSE_OFFER: Purpose = Purpose::new("fed.offer");
