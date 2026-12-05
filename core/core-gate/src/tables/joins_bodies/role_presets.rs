@@ -54,6 +54,8 @@ fn a_member_calls_the_verb_a_packs_preset_names_while_the_pack_is_in_force_and_o
     let count = |b: &mut Bench, name: &str, verb: Name, ms: u64| b.call(key, name, verb, &(), home(), ms);
 
     assert_eq!(word(count(&mut b, "before the install", COUNT, 2_200)), crate::words::NO_SUCH_VERB, "the pack is not in force yet");
+    // The doors before the verdict need code held: the Owner turns Pack's hold on (it is off by default).
+    done(b.call(b.owner, "hold code until tested", Name::new("setting.set"), &core_decls::setting::SlotValue { key: core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) }, vault(), 2_900));
     done(b.call_raw(b.owner, "install", INSTALL, declaration().encode(), vault(), 3_000));
     assert!(b.gate.verbs.role_presets().is_empty(), "a candidate adds nothing: {:?}", b.gate.verbs.role_presets());
     for ms in [3_100, 3_200] {

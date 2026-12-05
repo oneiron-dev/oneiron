@@ -1,13 +1,13 @@
 # The engine's new workspace (branch `rebuild`). It started empty: no file of the old engine is in it.
 # core/    the 23 crates of the core, one notion's rules each, values apart from logic
-# leaves/  three leaf crates copied from the old engine as they are
+# leaves/  leaf crates: three copied from the old engine as they are, and leaf-fixed-shape-runtime (new)
 # packs/   packs; a pack names `core-pack-api` and nothing else of the core
 # proofs/  the harnesses and the Store pilot
 # hosts/   the base host: the one program that carries calls to the Gate
 # tools/   the order check, the boundary lint, the budget check, the timing scripts (tools/README.md)
 [workspace]
 resolver = "3"
-members = ["core/*", "leaves/*", "packs/*", "proofs/*", "hosts/*"]
+members = ["core/*", "leaves/*", "packs/*", "proofs/*", "hosts/*", "import/*", "workspace-hack"]
 
 [workspace.package]
 version = "0.0.1"
@@ -51,7 +51,10 @@ ed25519-dalek = "2.2"
 getrandom = "0.2"
 chacha20poly1305 = "0.10"
 tempfile = "3"
-proptest = "1.12"
+# proptest and serde_json carry the features any member turns on, so that every selection builds them alike
+# (Cargo unifies features over the members one command selects; a member that named a feature of its own made
+# `cargo test -p <member>` and `cargo test --workspace` build them, and everything above them, in two variants).
+proptest = { version = "1.12", features = ["handle-panics"] }
 proptest-state-machine = "0.9"
 # core-base: the canonical record bytes (named MessagePack, written one way)
 rmp = "0.8"
@@ -61,19 +64,23 @@ rmpv = "1"
 proc-macro2 = "1"
 quote = "1"
 syn = "2"
-# The three leaves (leaves/): outside crates that two of them share.
+# The leaves (leaves/): outside crates that two of them share.
 thiserror = "2"
 zeroize = { version = "=1.9.0", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # hosts/node alone (TLS of the outside port), and the stand-in service of the tests: synchronous, one crypto provider.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 
 # The canary packs: the two packs whose tests a change of the core runs before a merge (`tools/test_change.py`; every
-# pack's tests run after the merge). Why these two: notes is the smallest pack; mail has a wire, a login, a send and a job.
+# pack's tests run after the merge). Why these two: the test client is the smallest pack; mail has a wire, a login, a send and a job.
 [workspace.metadata.tests]
-canary_packs = ["pack-notes", "pack-mail"]
+canary_packs = ["proofs-test-client", "pack-mail"]
+# The member every test build of tools/test_change.py selects beside the members it tests: it names, as dev-dependencies,
+# the outside crates that one member alone would build with other features than the whole workspace
+# (tools/workspace_hack.py writes it and checks it), so that no selection builds them, and the crates above them, again.
+unify_features_with = "workspace-hack"
 
 [profile.dev]
 debug = "line-tables-only"

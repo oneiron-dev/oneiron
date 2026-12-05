@@ -161,7 +161,7 @@ impl<'a> At<'a> {
     fn standing_of(&self, span: &Span, purpose: &str) -> Result<Option<Standing>, Refusal> {
         let id = self.summary_id(span, purpose);
         let standing = id.and_then(|id| self.standing(id));
-        if standing.is_none() && id.is_none_or(|id| self.cover_list(id).is_some()) {
+        if standing.is_none() && id.is_some_and(|id| self.cover_list(id).is_some()) {
             return Err(Refusal::new(words::WITHHELD, "the summary of this span is withheld from this reader (withdrawn, or a source is not shown): nothing is composed over it; a withdrawn summary comes back with Memory's restore"));
         }
         Ok(standing)
@@ -206,7 +206,13 @@ impl<'a> At<'a> {
 
     /// Calls a verb at the call's place with these arguments.
     fn call<T: Serialize>(&self, verb: &Name, args: &T) -> InnerCall {
-        let input = ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() };
+        self.call_naming(verb, args, Vec::new())
+    }
+
+    /// Calls a verb at the call's place with these arguments, naming the rows its run binds (`ActInput::binds`): a
+    /// yes that holds this act first covers an act below it bound to a named row, with no second ask.
+    fn call_naming<T: Serialize>(&self, verb: &Name, args: &T, binds: Vec<RowKey>) -> InnerCall {
+        let input = ActInput { args: postcard::to_allocvec(args).expect("plain data"), binds, ..ActInput::default() };
         self.core.call_verb(verb, &input.encode())
     }
 

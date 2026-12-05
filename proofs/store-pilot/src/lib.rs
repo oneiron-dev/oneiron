@@ -32,4 +32,6 @@ mod model;
 #[cfg(test)]
 mod pilot;
 #[cfg(test)]
+mod runs;
+#[cfg(test)]
 mod tests;

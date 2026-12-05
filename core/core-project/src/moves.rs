@@ -9,8 +9,8 @@ use crate::fold::{Handed, InForce, counts_after, in_force, may, moves_between, s
 use crate::graph::{Link, check_no_cycle, chain_from_links};
 use crate::life::{PROJECT_LIFE, ProjectMove, ProjectState};
 use crate::read::{
-    effective_slice, held_ids, history, in_force_key, links, read_in_force, read_revision, revision_key, root_key, root_project,
-    through_parent, unknown_project,
+    Fresh, effective_slice, held_ids, history, in_force_key, links, read_in_force, read_revision, revision_key, root_key, root_project,
+    through_parent, through_parent_as, unknown_project,
 };
 use crate::revision::{
     CardId, GoalRecord, Revision, RevisionId, RevisionKind, SignedRevision, Slice, folded_digest, home_room_of, place_of,
@@ -328,7 +328,7 @@ pub fn revise(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Resu
     if signed.body.seats.parents != followed.body.seats.parents || signed.body.slice != followed.body.slice {
         check_links_and_slice(view, project, &signed.body)?;
     }
-    Ok(put_revision(signed).and(refresh_with(view, project, std::slice::from_ref(signed), handed)?.1))
+    Ok(put_revision(signed).and(refreshed_with_children(view, signed, handed)?.1))
 }
 
 /// The body of a resolution of the fork in force: the state now in force (the meet), following the
@@ -377,7 +377,7 @@ pub fn resolve(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Res
     counts_after(&followed.body, signed, signer, &at_anchor)?;
     check_seated(handed.people, &signed.body.seats)?;
     check_links_and_slice(view, project, &signed.body)?;
-    installed(signed, refresh_with(view, project, std::slice::from_ref(signed), handed)?)
+    installed(signed, refreshed_with_children(view, signed, handed)?)
 }
 
 /// The body of an Owner's seal over the state in force, naming every seal held. At the rooting, a
@@ -439,7 +439,7 @@ pub fn seal(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result
     }
     check_seated(handed.people, &signed.body.seats)?;
     check_links_and_slice(view, project, &signed.body)?;
-    installed(signed, refresh_with(view, project, std::slice::from_ref(signed), handed)?)
+    installed(signed, refreshed_with_children(view, signed, handed)?)
 }
 
 /// The revision's batch, once its fold makes it the revision in force ("The live write then refuses
@@ -449,6 +449,17 @@ fn installed(signed: &SignedRevision, (after, refresh): (Option<InForce>, Batch)
         return Err(Refusal::new(words::DID_NOT_INSTALL, "the revision would not be the one in force"));
     }
     Ok(put_revision(signed).and(refresh))
+}
+
+/// The project's state in force with `signed` folded in, and in the same batch every project below
+/// it folded again on the state it leaves: a parent's change reaches its children on the machine
+/// where it is made as on the one that takes it in (need LANE-N4).
+fn refreshed_with_children(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result<(Option<InForce>, Batch), Refusal> {
+    let project = signed.body.project;
+    let (after, refresh) = refresh_with(view, project, std::slice::from_ref(signed), handed)?;
+    let fresh = Fresh::from([(project, after.clone())]);
+    let below = crate::read::descendants_as(view, project, &fresh).into_iter().collect();
+    Ok((after, refresh.and(fold_again(view, below, fresh, handed))))
 }
 
 /// Receive: a revision from another machine. Its form and signature are checked; whether it counts
@@ -469,13 +480,87 @@ pub fn refresh(view: &dyn View, project: ProjectId, handed: &Handed) -> Result<B
     Ok(refresh_with(view, project, &[], handed)?.1)
 }
 
+/// The state in force of every project this machine holds whose row is not what a fold here gives
+/// now (the row missing; stale since revisions arrived from a peer; or folded before a parent's
+/// state in force changed), folded again in ONE batch: the row stays on one machine and each
+/// machine folds its own (need LANE-N4). It writes `project.in_force` alone; it reaches no
+/// revision, no card and no row of another part.
+pub fn fold_unfolded(view: &dyn View, handed: &Handed) -> Batch {
+    fold_again(view, crate::read::held_projects(view), Fresh::new(), handed)
+}
+
+/// `pending` folded again, parents first, each on its parents as this batch leaves them (`fresh`),
+/// and written where its fold differs from its row. A project waits while a parent of its state in
+/// force (its fold as this batch leaves its parents: the revisions that count, as the cycle check
+/// reads them) is still pending, never on a parent only a superseded revision names; a project that
+/// folds to nothing (no revision of it counts, or it is torn down) names none and never holds a
+/// child back. A child whose parent this batch writes is folded again (read::descendants); each
+/// project is written at most once, so the batch ends. When every project left waits (a ring), the
+/// ring is folded at its rest ([`ring_at_rest`]) or left as it stands. A fold whose parents would
+/// close a cycle over what this batch leaves is not written: the project stays as it was.
+fn fold_again(view: &dyn View, mut pending: BTreeSet<ProjectId>, mut fresh: Fresh, handed: &Handed) -> Batch {
+    let mut batch = Batch::new();
+    loop {
+        let waits = |p: &ProjectId| refresh_as(view, *p, &[], handed, &fresh).0.is_some_and(|f| f.seats.parents.iter().any(|q| q != p && pending.contains(q)));
+        let ready: Vec<ProjectId> = pending.iter().filter(|p| !waits(p)).copied().collect();
+        if pending.is_empty() {
+            return batch;
+        }
+        let (ready, rest) = match ready.is_empty() {
+            false => (ready, Fresh::new()),
+            true => match ring_at_rest(view, &pending, &fresh, handed) {
+                Some(rest) => (pending.iter().copied().collect(), rest),
+                None => return batch,
+            },
+        };
+        for p in ready {
+            pending.remove(&p);
+            let row: Option<InForce> = view.get(&in_force_key(p)).and_then(|r| r.read());
+            let seen: Fresh = rest.clone().into_iter().chain(fresh.clone()).collect();
+            let (after, write) = refresh_as(view, p, &[], handed, &seen);
+            if after != row && !fresh.contains_key(&p) && closes_no_cycle(view, &seen, p, &after) {
+                batch = batch.and(write);
+                pending.extend(crate::read::descendants_as(view, p, &fresh).into_iter().filter(|d| !fresh.contains_key(d)));
+                fresh.insert(p, after);
+            }
+        }
+    }
+}
+
+/// The rest of a ring: every project of `ring` waits on another, so each is folded on the others'
+/// folds of the pass before (the first pass on the rows as they stand, over `fresh`), until a pass
+/// gives each what it was handed; at most one pass per project of the ring after the first, the
+/// same in every order. `None` when no pass rests within that, or when the rest closes a cycle of
+/// parents: the ring then stays as it stands (fail closed).
+fn ring_at_rest(view: &dyn View, ring: &BTreeSet<ProjectId>, fresh: &Fresh, handed: &Handed) -> Option<Fresh> {
+    let mut seen = fresh.clone();
+    for _ in 0..=ring.len() {
+        let next: Fresh = ring.iter().map(|p| (*p, refresh_as(view, *p, &[], handed, &seen).0)).collect();
+        if ring.iter().all(|p| seen.get(p) == next.get(p)) {
+            return ring.iter().all(|p| closes_no_cycle(view, &seen, *p, &next[p])).then_some(next);
+        }
+        seen.extend(next);
+    }
+    None
+}
+
+/// True when `after`, `project`'s fold, names no parent that reaches `project` over the rows as
+/// `fresh` leaves them (`graph::check_no_cycle`): a cycle serves no authority, so it is never written.
+fn closes_no_cycle(view: &dyn View, fresh: &Fresh, project: ProjectId, after: &Option<InForce>) -> bool {
+    after.as_ref().is_none_or(|f| check_no_cycle(&crate::read::links_as(view, fresh), project, &f.seats.parents).is_ok())
+}
+
 fn refresh_with(view: &dyn View, project: ProjectId, extra: &[SignedRevision], handed: &Handed) -> Result<(Option<InForce>, Batch), Refusal> {
+    Ok(refresh_as(view, project, extra, handed, &Fresh::new()))
+}
+
+fn refresh_as(view: &dyn View, project: ProjectId, extra: &[SignedRevision], handed: &Handed, fresh: &Fresh) -> (Option<InForce>, Batch) {
     let mut held = history(view, project);
     held.extend(extra.iter().cloned());
     let mut ids = held_ids(view, project);
     ids.extend(extra.iter().map(SignedRevision::id));
     let mut values = handed.clone();
-    values.through_parent = through_parent(view, held.iter().flat_map(|r| r.body.seats.parents.iter().copied()).collect::<BTreeSet<_>>());
+    values.through_parent = through_parent_as(view, held.iter().flat_map(|r| r.body.seats.parents.iter().copied()).collect::<BTreeSet<_>>(), fresh);
     let key = in_force_key(project);
     let current = view.get(&key);
     let expect = current.as_ref().map_or(Expected::Absent, |r| Expected::Version(r.version()));
@@ -484,10 +569,10 @@ fn refresh_with(view: &dyn View, project: ProjectId, extra: &[SignedRevision], h
         Some(mut f) => {
             f.folded = folded_digest(&ids);
             let batch = Batch::new().expect(key.clone(), expect).put(Draft::of(key, KIND_IN_FORCE, f.place, &f));
-            Ok((Some(f), batch))
+            (Some(f), batch)
         }
-        None if current.is_some() => Ok((None, Batch::new().expect(key.clone(), expect).delete(key))),
-        None => Ok((None, Batch::new())),
+        None if current.is_some() => (None, Batch::new().expect(key.clone(), expect).delete(key)),
+        None => (None, Batch::new()),
     }
 }
 

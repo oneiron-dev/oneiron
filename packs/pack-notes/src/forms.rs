@@ -1,93 +1,406 @@
-//! The pack's input and output forms: the arguments inside the core's frame (`core_pack_api::ActInput::args`)
-//! and the output bytes of each verb, encoded with postcard. The core never reads them; their names
-//! in the declaration are [`names`].
+//! The pack's input and output forms: the arguments inside the core's frame (`core_pack_api::ActInput::args`) and
+//! the output bytes of each verb, postcard, fields in the order written here. An enum is its variant's number, in
+//! the order written. The core never reads them; their names in the declaration are [`names`].
+//!
+//! `Id` is `core_pack_api::base::fingerprint::Id`, `RowKey` `core_pack_api::rows::store::RowKey`, `Moment`
+//! `core_pack_api::rows::scope::Moment`, `Source` `core_pack_api::rows::memory::Source`, and a place in a note's
+//! text is the core's: `core_pack_api::document::{TextCursor, Version}`.
 
+use crate::note_kinds::{Extraction, Level, NoteOverrides, Retention};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::document::{TextCursor, Version};
+use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
     use core_pack_api::base::register::Name;
-    pub const PUT_ARGS: Name = Name::new("notes.form.put_args");
-    pub const PUT_OUTPUT: Name = Name::new("notes.form.put_output");
-    pub const ARCHIVE_ARGS: Name = Name::new("notes.form.archive_args");
-    pub const ARCHIVE_OUTPUT: Name = Name::new("notes.form.archive_output");
+    pub const CREATE_ARGS: Name = Name::new("notes.form.create_args");
+    pub const CREATED: Name = Name::new("notes.form.created");
+    pub const NOTE_NAMED: Name = Name::new("notes.form.note_named");
+    pub const NOTE_STATE: Name = Name::new("notes.form.note_state");
+    pub const CITE_ARGS: Name = Name::new("notes.form.cite_args");
+    pub const CITED: Name = Name::new("notes.form.cited");
+    pub const UNCITE_ARGS: Name = Name::new("notes.form.uncite_args");
+    pub const BRIEF_VIEW: Name = Name::new("notes.form.brief_view");
+    pub const DIARY_READ_ARGS: Name = Name::new("notes.form.diary_read_args");
+    pub const DIARY_READ: Name = Name::new("notes.form.diary_read");
+    pub const READ_RECORDS: Name = Name::new("notes.form.read_records");
+    pub const REVIEW_NEXT_ARGS: Name = Name::new("notes.form.review_next_args");
+    pub const NOTES_FOR_REVIEW: Name = Name::new("notes.form.notes_for_review");
+    pub const REVIEW_ARGS: Name = Name::new("notes.form.review_args");
+    pub const PAD_OPEN_ARGS: Name = Name::new("notes.form.pad_open_args");
+    pub const PAD_LINE_ARGS: Name = Name::new("notes.form.pad_line_args");
+    pub const PAD_MARK_ARGS: Name = Name::new("notes.form.pad_mark_args");
+    pub const PAD_STATE: Name = Name::new("notes.form.pad_state");
+    pub const PAD_RECALL_ARGS: Name = Name::new("notes.form.pad_recall_args");
+    pub const PAD_RECALLED: Name = Name::new("notes.form.pad_recalled");
+    pub const KIND_ARGS: Name = Name::new("notes.form.kind_args");
+    pub const KIND_NAMED: Name = Name::new("notes.form.kind_named");
+    pub const NOTHING: Name = Name::new("notes.form.nothing");
+    pub const PROPOSED: Name = Name::new("notes.form.proposed");
+    pub const KINDS: Name = Name::new("notes.form.kinds");
     pub const LIST_ARGS: Name = Name::new("notes.form.list_args");
-    pub const FIND_ARGS: Name = Name::new("notes.form.find_args");
     pub const NOTES: Name = Name::new("notes.form.notes");
+    pub const FIND_ARGS: Name = Name::new("notes.form.find_args");
     pub const FOUND: Name = Name::new("notes.form.found");
-    pub const DIGEST_ARGS: Name = Name::new("notes.form.digest_args");
-    pub const DIGESTS: Name = Name::new("notes.form.digests");
-    /// The job's verb takes nothing but its frame (the Gate puts a due row's cursor in `args`) and
-    /// answers how many notes it counted (a `u64`).
-    pub const COUNT_ARGS: Name = Name::new("notes.form.count_args");
+    /// The forms of the ports this pack fills, by the names their offerers gave them.
+    pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
+    pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
+    pub const ARTIFACT_ASKED: Name = Name::new("artifacts.form.artifact_asked");
+    pub const VERSION_ASKED: Name = Name::new("artifacts.form.version_asked");
+    pub const CARRY_ASKED: Name = Name::new("artifacts.form.carry_asked");
+    pub const ARTIFACT_VERSIONS: Name = Name::new("artifacts.form.versions");
+    pub const ARTIFACT_UNITS: Name = Name::new("artifacts.form.units");
+    pub const CARRIED: Name = Name::new("artifacts.form.carried");
+    pub const FILE_MADE: Name = Name::new("artifacts.form.file_made");
+    pub const PINNED: Name = Name::new("artifacts.form.pinned");
+    /// A job's verb takes the core's own frame and answers a count (`u64`).
+    pub const CORE_FRAME: Name = Name::new("notes.form.core_frame");
     pub const COUNTED: Name = Name::new("notes.form.counted");
 }
 
-/// `notes.note.put`: the note's text. Its place is the call's.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PutArgs {
-    pub text: String,
+/// A note's own overrides of its kind's defaults, each left out or given. `archive_after_days` is given exactly
+/// with `retention: Some(Retention::ArchiveAfterDays)`, and is then positive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Overrides {
+    pub extraction: Option<Extraction>,
+    pub level: Option<Level>,
+    pub retention: Option<Retention>,
+    pub archive_after_days: Option<u32>,
 }
 
-/// What `put` answers: the new note's id and the length of its text in bytes.
+impl From<Overrides> for NoteOverrides {
+    fn from(o: Overrides) -> NoteOverrides {
+        NoteOverrides { extraction: o.extraction, level: o.level, retention: o.retention, archive_after_days: o.archive_after_days }
+    }
+}
+
+/// `notes.create`: one note at the call's place, its text the first version of its document. It asks no model
+/// and calls no other pack.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PutOutput {
+pub struct CreateArgs {
+    /// The kind's name: a shipped one (`scratchpad`, `observation`, `handoff`, `research`, `reflection`, `diary`)
+    /// or a registered one (`brief`, `<pack>/<tag>`). Another name ends in `notes.kind_unknown`.
+    pub kind: String,
+    /// The title shown to people. Two notes may carry one title.
+    pub title: String,
+    /// The markdown of the note.
+    pub text: String,
+    pub tags: Vec<String>,
+    /// The entities the note is about.
+    pub about: Vec<Id>,
+    pub overrides: Overrides,
+    /// Where the words came from, by the core's label.
+    pub source: Source,
+    /// The rows the words came from (an asset's text, an admitted room note, a transcript); empty: the writer's own.
+    /// A row the caller is not shown refuses the call.
+    pub written_from: Vec<RowKey>,
+    /// What makes the note one of its own, for a caller that may run again (a landing of one transcript): the
+    /// same origin is the same note, and the call then answers that note with nothing written. `None`: the act.
+    pub origin: Option<Vec<u8>>,
+}
+
+/// What `notes.create` answers: the note's id (its row is `RowKey::by_id(TABLE_ENTITY, note)`) and the length of
+/// its text in bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Created {
     pub note: Id,
     pub bytes: u64,
 }
 
-/// `notes.note.archive`: the note to take out of `list` and `find`.
+/// One note, named by its id.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArchiveArgs {
+pub struct NoteNamed {
     pub note: Id,
 }
 
+/// Where a note stands. The marks concern reach, not whether its text may change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    Active,
+    Sealed,
+    Archived,
+}
+
+/// What a write that changes a note's standing answers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ArchiveOutput {
+pub struct NoteState {
     pub note: Id,
+    pub status: Status,
 }
 
-/// `notes.note.list`: how many of the newest; `None` reads `notes.list.default_count`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct ListArgs {
-    pub count: Option<u32>,
-}
-
-/// `notes.note.find`: the words to search for, and how many; `None` reads `notes.list.default_count`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FindArgs {
-    pub words: String,
-    pub count: Option<u32>,
-}
-
-/// One note as a read gives it.
+/// One note as a read gives it, without its text (`notes.brief.view` gives the text).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteSeen {
     pub note: Id,
-    pub text: String,
-    /// When the Gate stamped it (the recording clock).
+    pub kind: String,
+    pub title: String,
+    pub tags: Vec<String>,
+    pub about: Vec<Id>,
+    pub status: Status,
+    /// When the Gate stamped its row last (the recording clock).
     pub written: Moment,
     /// Who wrote it, by the stamp.
     pub writer: Id,
 }
 
-/// One note that `find` gives, with the score the core's search gave it.
+/// `notes.list`: the notes the caller is shown inside the call's place, the newest first; each filter left out
+/// selects every note. `count`: at most so many (`None`: all).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListArgs {
+    pub kind: Option<String>,
+    pub tag: Option<String>,
+    pub about: Option<Id>,
+    pub count: Option<u32>,
+}
+
+/// `notes.find`: Memory's plain search by words of the title and the text, inside the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindArgs {
+    pub words: String,
+    pub kind: Option<String>,
+    pub count: Option<u32>,
+}
+
+/// One note `notes.find` gives, with the score of the core's search; the best first.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NoteFound {
     pub note: NoteSeen,
     pub score: f32,
 }
 
-/// `notes.digest.read`: no arguments; the digests are those at the call's place.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct DigestArgs {}
-
-/// One digest as `notes.digest.read` gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DigestSeen {
-    /// Days since 1 January 1970, on the recording clock.
-    pub day: u64,
-    pub count: u64,
+/// One claim, named as Memory keys it: `claim_key(EntityId(subject), ClaimId(claim))`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ClaimNamed {
+    pub subject: Id,
+    pub claim: Id,
 }
+
+/// `notes.cite`: the passage between two cursors of a read of the note's document at `version` cites `claims`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiteArgs {
+    pub note: Id,
+    pub version: Version,
+    pub from: TextCursor,
+    pub to: TextCursor,
+    pub claims: Vec<ClaimNamed>,
+}
+
+/// What `notes.cite` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cited {
+    pub note: Id,
+    pub citation: Id,
+}
+
+/// `notes.uncite`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnciteArgs {
+    pub note: Id,
+    pub citation: Id,
+}
+
+/// One citation as the brief shows it to THIS reader, resolved at the moment of the read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CitationView {
+    pub citation: Id,
+    /// The passage in `BriefView::text`, in characters; `None` where the anchor no longer maps, and for a hidden one.
+    pub span: Option<(u32, u32)>,
+    /// The reader's view withholds a cited claim: nothing of it is shown.
+    pub hidden: bool,
+    /// A cited claim is no longer believed, or its evidence moved since the citation.
+    pub stale: bool,
+    /// The anchor no longer maps onto the text.
+    pub drifted: bool,
+    /// How sure the least sure cited claim is as read now, in thousandths; none for a hidden citation and where a
+    /// cited claim states no sureness (Memory's claim states none today: always none). Never a made-up number.
+    pub confidence: Option<u16>,
+    /// The cited claims; empty for a hidden citation.
+    pub claims: Vec<ClaimNamed>,
+}
+
+/// What `notes.brief.view` answers for a live note, and `notes.archived.view` (the recorded read) for an archived
+/// one: the note, its text, and each citation resolved now through the reader's view. A note with no citation
+/// reads the same way. `notes.brief.view` of an archived note ends in `notes.archived`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BriefView {
+    pub note: NoteSeen,
+    pub text: String,
+    /// The version of the document the text was read at (a pin for `notes.cite`); `None` where the core's text
+    /// door gives a body no read at a version.
+    pub version: Option<Version>,
+    pub citations: Vec<CitationView>,
+}
+
+/// `notes.diary.read`: a private note of another, read with a stated reason in one line.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiaryReadArgs {
+    pub note: Id,
+    pub reason: String,
+}
+
+/// What `notes.diary.read` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiaryRead {
+    pub note: NoteSeen,
+    pub text: String,
+}
+
+/// One recorded read of a private note, as `notes.diary.reads` gives it to the note's author.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadRecord {
+    pub note: Id,
+    pub reader: Id,
+    pub at: Moment,
+    pub reason: String,
+}
+
+/// `notes.review.next`: the notes the Dreamer may read that have no review of their text as it stands, the
+/// oldest first. `count`: at most so many (`None`: all).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewNextArgs {
+    pub count: Option<u32>,
+}
+
+/// How a note was read for the Dreamer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadMode {
+    Allowed,
+    Sealed,
+    SealedPad,
+}
+
+/// One note for a review: its text in ordered parts, each at most `notes.note.max_bytes` in force (one part where no cap is set). Of a sealed pad a
+/// scratch line is blank and `keep` names the byte range of each keep line in the whole text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteForReview {
+    pub note: Id,
+    pub kind: String,
+    pub title: String,
+    pub mode: ReadMode,
+    pub parts: Vec<String>,
+    pub keep: Vec<(u64, u64)>,
+    /// The text as read, by the core's hash with the mode's name: hand it back to `notes.review.record`.
+    pub text_read: Id,
+}
+
+/// The Dreamer's verdict on a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Verdict {
+    Promote,
+    Extract,
+    Skip,
+}
+
+/// `notes.review.record`: the verdict on one note at the text `text_read` names. A newer review replaces it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewArgs {
+    pub note: Id,
+    pub text_read: Id,
+    pub verdict: Verdict,
+    pub importance: u8,
+    /// The topic the review names, as the Dreamer classed it.
+    pub topic: Option<String>,
+}
+
+/// A line's mark on a pad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mark {
+    Keep,
+    Scratch,
+}
+
+/// `notes.pad.open`: the caller's own pad of one run. Opening it again answers the same pad.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadOpenArgs {
+    pub run: Id,
+}
+
+/// `notes.pad.line`: one more line on the pad.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadLineArgs {
+    pub pad: Id,
+    pub text: String,
+    pub mark: Option<Mark>,
+    pub pin: bool,
+}
+
+/// `notes.pad.mark`: the mark and the pin of the line `line` (0 is the oldest) as they stand after the call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadMarkArgs {
+    pub pad: Id,
+    pub line: u32,
+    pub mark: Option<Mark>,
+    pub pin: bool,
+}
+
+/// What the pad's writes answer: the pad and how many lines it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadState {
+    pub pad: Id,
+    pub lines: u32,
+}
+
+/// `notes.pad.recall`: the lines of a pad that hold every word of the query, the newest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadRecallArgs {
+    pub pad: Id,
+    pub query: String,
+}
+
+/// What `notes.pad.recall` answers: `(line, text)` of each line given, and how many more matched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PadRecalled {
+    pub lines: Vec<(u32, String)>,
+    pub more: u32,
+}
+
+/// `notes.kind.register`: a kind of note with its defaults.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindArgs {
+    /// The kind's name: `brief`, or `<pack>/<tag>` for a kind another pack registers.
+    pub kind: String,
+    /// The name shown to people.
+    pub name: String,
+    pub extraction: Extraction,
+    pub level: Level,
+    pub retention: Retention,
+    pub archive_after_days: Option<u32>,
+}
+
+/// One kind, named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindNamed {
+    pub kind: String,
+}
+
+/// One kind in force, as `notes.kind.list` gives it: its defaults with the Settings at its row applied.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindSeen {
+    pub kind: String,
+    pub name: String,
+    pub shipped: bool,
+    pub extraction: Extraction,
+    pub level: Level,
+    pub retention: Retention,
+    pub archive_after_days: Option<u32>,
+}
+
+/// One note the monthly review proposed to delete, as `notes.tombstone.proposed` gives it: archived by its kind's
+/// time, long archived, linked from nothing, read by nobody. Its title only where the reader is given the note.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposed {
+    pub note: Id,
+    pub title: Option<String>,
+    pub archived_at: Moment,
+    pub proposed_at: Moment,
+    /// The days of its kind's time when it was proposed.
+    pub days: u32,
+}
+
+/// No arguments.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nothing {}

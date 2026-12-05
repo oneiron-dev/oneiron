@@ -148,7 +148,7 @@ fn a_body_s_move_takes_no_source_no_subject_and_no_entity_its_reader_is_not_show
         assert_eq!(word(put_table_row(&view, SideRows(&view), &shown, &card_kind(), &human(30), Draft::of(RowKey::new(card_kind().table, &b"card-1"[..]), card_kind().name, whole(), &"a card".to_string()), &from)), w::SOURCE_NOT_SHOWN);
     }
     assert_eq!(word(state_claim_from_shown(&view, &shown, &claim_kind(), &human(30), claim(hidden_entity, vec![], "act-3/3"))), w::SOURCE_NOT_SHOWN, "a subject the reader is not shown");
-    assert_eq!(word(put_entity_with_document(&view, &shown, &page_kind(), &human(30), page("act-2/2", None, vec![]))), w::ROW_EXISTS, "an entity the reader is not shown is not rewritten");
+    assert_eq!(word(put_entity_with_document(&view, &shown, &page_kind(), &human(30), page("act-2/2", None, vec![]))), w::ID_TAKEN, "an entity the reader is not shown is not rewritten");
 
     // From the source it is shown, the claim's batch holds the claim, its lineage and index entries, and names that source alone.
     let (cid, batch) = state_claim_from_shown(&view, &shown, &claim_kind(), &human(30), claim(subject, vec![shown_source.clone()], "act-3/4")).expect("the claim is stated");
@@ -204,12 +204,13 @@ fn a_row_of_a_plain_table_names_its_sources_and_is_sealed_and_erased_with_them()
     assert_eq!(band_and_sources(level::UNSTAMPED, &lineage_held(&v.view(), &card)).0, level::SEALED);
     assert_eq!(presence(&v.view(), &card), Some(PresenceState::Sealed));
 
-    // An erase of the source reaches the row by its lineage; it is never made again (a body is answered the one word).
+    // An erase of the source reaches the row by its lineage; it is never made again: its key answers the word of a key
+    // closed by an erase.
     let (statement, taken) = erase_taken(&v.view(), &human(40), &source).expect("the erase is taken");
     assert!(statement.reach.iter().any(|r| r.key == card && r.why == Reach::DerivedFrom(source.clone())));
     v.apply(&human(40), taken);
     assert!(v.view().get(&card).is_none() && v.view().get(&lineage_key(&card)).is_none(), "the row and its lineage are gone");
-    assert_eq!(word(put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(50), draft("a card again"), &[source.clone()])), w::NOT_SHOWN);
+    assert_eq!(word(put_table_row(&v.view(), SideRows(&v.view()), &all, &card_kind(), &human(50), draft("a card again"), &[source.clone()])), w::ROW_ERASED);
 }
 
 /// The door a seal could slip through: a plain row is rewritten from a view taken BEFORE its source was redacted.

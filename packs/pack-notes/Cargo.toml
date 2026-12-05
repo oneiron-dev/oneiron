@@ -1,14 +1,11 @@
 [package]
 name = "pack-notes"
-description = "A small pack, the plan's test: added without a change to the core; its own check runs alone."
+description = "Notes and briefs: which kinds of note the vault keeps, and what each kind owes through its life."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# A pack names `core-pack-api` and nothing else of the core: the declaration, the body's contract and the values
-# they are made of. No crate that holds rules is below it, so a change of logic in the core does not check the
-# pack again (`tools/check_order.py` holds this). The Gate is reached only at run time, through the contract.
-
+# A pack names `core-pack-api` and nothing else of the core.
 [package.metadata.order]
 layer = "pack"
 
@@ -17,18 +14,21 @@ core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
 
-# The pack's tests: its body on a bench (`src/tests.rs`) and the pack in a real vault (`tests/real_vault.rs`,
-# DESIGN.md 4.3 item 16), where a host opens a vault through the Gate in a temporary folder with the core and this
-# pack and nothing else, on the machine and with the calls of `proofs-host`. Only the tests see these crates.
+# The pack's tests: the pure parts (in each module and `src/tests.rs`) and the pack in a real, rooted vault through
+# the base host (`tests/notes/`, ONE binary), with the set-up of `proofs-host`. The two packs whose ports this pack
+# fills are named for the tests alone: each asks this pack's entries through its own verbs. `pack-document-editing`
+# is named for the tests alone too: the hook `notes.sealed_head` is run before its two verbs.
 [dev-dependencies]
 core-gate = { workspace = true }
 core-grant = { workspace = true }
-core-memory = { workspace = true }
 core-pack = { workspace = true }
-core-people = { workspace = true }
-core-schedule = { workspace = true }
-core-secret = { workspace = true }
-core-setting = { workspace = true }
-core-store = { workspace = true }
 core-vault = { workspace = true }
+pack-artifacts = { path = "../pack-artifacts" }
+pack-context-board = { path = "../pack-context-board" }
+pack-document-editing = { path = "../pack-document-editing" }
 proofs-host = { workspace = true }
+proptest = { workspace = true }
+
+[[test]]
+name = "notes"
+path = "tests/notes/main.rs"

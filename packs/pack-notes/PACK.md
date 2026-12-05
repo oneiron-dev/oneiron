@@ -1,9 +1,12 @@
 # notes
 
-Short notes that a person or an agent keeps in a project, to find again later.
+A note is the working text of a person or an agent: free markdown about one or more things, kept apart from claims,
+summaries and deliverables. Writing a note asks no model and waits for none.
 
-- `notes.note.put` keeps a note at the place you call from. Archive it with `notes.note.archive`.
-- `notes.note.list` gives the newest notes at that place; `notes.note.find` finds notes by their words.
-- `notes.digest.read` gives how many notes were written there on each day; a daily job counts them.
+Kinds that ship: `scratchpad` (one pad for each run; its lines are marked keep, scratch or pin), `observation`,
+`handoff` (archived after 60 days), `research`, `reflection`, `diary` (the writer's own; another person reads it
+only with a Grant and a stated reason, and the read leaves a record the author reads). A `brief` and every other
+kind is registered with `notes.kind.register`.
 
-A note is text only. Write it as plain sentences; the words are what `find` searches.
+Write with `notes.create`; find with `notes.find` and `notes.list`; read one note with `notes.brief.view`, which
+shows each citation as it stands now for you. A note's text is one document of the core.

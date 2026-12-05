@@ -12,6 +12,8 @@ use proofs_host::{Answer, Authority, Build, Route, Service, Vault, done, holds};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+mod marked_read;
+
 const ISSUER: &str = "issuer.example";
 const MAIL: &str = "mail.example";
 const REFRESH: &[u8] = b"stand-in-refresh-0001";
@@ -42,6 +44,12 @@ struct Far {
 /// A rooted vault that reaches the two stand-ins over TLS, with the client's secret and the refresh value kept:
 /// the login renews itself at the issuer as a CONFIDENTIAL client. Gives the login's use, ready to be asked.
 fn renewing() -> (Vault, Far, UseArgs) {
+    renewing_for(Build::default(), &[secret_verbs::USE])
+}
+
+/// [`renewing`] over `build`, the login bound for each verb of `purposes` (the first is the binding handed back).
+/// The mail service also answers `GET /status`: "not authorized" to the first value bought, and 200 to a later one.
+fn renewing_for(build: Build, purposes: &[core_pack_api::base::register::Name]) -> (Vault, Far, UseArgs) {
     let (authority, issuer) = (Authority::new(), Arc::new(Issuer::default()));
     let says = issuer.clone();
     let token = Route::new("POST", "/token", move |seen| {
@@ -67,13 +75,18 @@ fn renewing() -> (Vault, Far, UseArgs) {
         _ => Answer::new(401, "not authorized"),
     });
     let at_the_issuer = Service::start_over_tls(vec![token], authority.certificate_for(ISSUER));
-    let mail = Service::start_over_tls(vec![send], authority.certificate_for(MAIL));
-    let mut vault = Vault::open(Build::default().reaching_over_tls(MAIL, &mail, &authority).reaching_over_tls(ISSUER, &at_the_issuer, &authority));
+    let status = Route::new("GET", "/status", |seen| match seen.header("authorization") {
+        Some(login) if login.starts_with("Bearer stand-in-access-") && login != "Bearer stand-in-access-0001" => Answer::new(200, "fine"),
+        _ => Answer::new(401, "not authorized"),
+    });
+    let mail = Service::start_over_tls(vec![send, status], authority.certificate_for(MAIL));
+    let mut vault = Vault::open(build.reaching_over_tls(MAIL, &mail, &authority).reaching_over_tls(ISSUER, &at_the_issuer, &authority));
     let at_issuer = Destination { host: ISSUER.into(), subdomains: false };
     let client: PutDone = vault.owner(secret_verbs::PUT, &PutArgs { bindings: Vec::new(), placement: Placement::ClientSecret { issuer: at_issuer.clone() }, paid: false, value: CLIENT_SECRET.to_vec() }, vault_place());
-    let binding = Binding { account: Id::of(Purpose::new("proofs.host_test"), &[b"an account"]), destination: Destination { host: MAIL.into(), subdomains: false }, purpose: secret_verbs::USE };
+    let bound = |purpose: &core_pack_api::base::register::Name| Binding { account: Id::of(Purpose::new("proofs.host_test"), &[b"an account"]), destination: Destination { host: MAIL.into(), subdomains: false }, purpose: purpose.clone() };
+    let binding = bound(&purposes[0]);
     let placement = Placement::BearerRenewedByClient { issuer: at_issuer, path: "/token".into(), client: RenewalClient::Confidential { id: "stand-in-client".into(), secret: Handle(client.secret) } };
-    let login: PutDone = vault.owner(secret_verbs::PUT, &PutArgs { bindings: vec![binding.clone()], placement, paid: false, value: REFRESH.to_vec() }, vault_place());
+    let login: PutDone = vault.owner(secret_verbs::PUT, &PutArgs { bindings: purposes.iter().map(bound).collect(), placement, paid: false, value: REFRESH.to_vec() }, vault_place());
     let request = OutsideRequest { host: MAIL.into(), method: "POST".into(), path: "/send".into() };
     (vault, Far { issuer, at_the_issuer, mail }, UseArgs { secret: login.secret, binding, request })
 }

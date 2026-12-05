@@ -92,16 +92,22 @@ impl Lineage {
         self.sources.insert(key, mark);
     }
     /// Adds one reading of a source made in THIS write; `kept` is the level kept beside it where it comes, unknown,
-    /// from a source's own lineage. Two readings of one source in ONE write that differ (the source as it stands,
-    /// and another source whose words came from it as it stood): one reading cannot stand for both, and the row
-    /// admits no one through it. The higher of their levels is kept beside the unknown reading.
+    /// from a source's own lineage. Two readings of one source in ONE write that differ in its place or its moment
+    /// (the source as it stands, and another source whose words came from it as it stood): one reading cannot stand
+    /// for both, and the row admits no one through it. The higher of their levels is kept beside the unknown
+    /// reading. Two readings at ONE place and ONE moment are one state of the source, whatever their levels (a row
+    /// made of it keeps the band it once read it at as its floor): the reading stands, at the higher level.
     fn add(&mut self, key: RowKey, mark: SourceMark, kept: Option<u8>) {
         let level = match mark {
             SourceMark::Seen { level, .. } => Some(level),
             SourceMark::Unknown => kept,
         };
         let floor = self.level_read(&key).max(level);
-        let mark = if self.sources.get(&key).is_some_and(|held| *held != mark) { SourceMark::Unknown } else { mark };
+        let one_state = |held: &SourceMark| match (held, &mark) {
+            (SourceMark::Seen { place: held_at, written: held_when, .. }, SourceMark::Seen { place, written, .. }) => held_at == place && held_when == written,
+            _ => *held == mark,
+        };
+        let mark = if self.sources.get(&key).is_some_and(|held| !one_state(held)) { SourceMark::Unknown } else { mark };
         self.set(key, mark, floor);
     }
     pub(crate) fn seal(&mut self, cause: SealCause) {
@@ -111,6 +117,22 @@ impl Lineage {
     /// that the index narrows by the same rule as the read ([`reader_admits`]).
     pub fn marks(&self) -> Vec<SourceMark> {
         canonical_marks(self.sources.values().copied())
+    }
+    /// Whether this lineage holds the reading of `key` exactly as `other` does: the same mark and the same level
+    /// kept beside it (both absent counts as the same).
+    pub(crate) fn reads_as(&self, other: &Lineage, key: &RowKey) -> bool {
+        self.sources.get(key) == other.sources.get(key) && self.kept_levels.get(key) == other.kept_levels.get(key)
+    }
+    /// Whether this write read `key` again, by its key, at a band no lower than `older` holds it: its place and
+    /// moment may be later (the source saved again since). [`Lineage::join_named`] then keeps this write's own
+    /// reading of it, with no byte of `older`'s. Need HEALTH-PUT-AGAIN.
+    pub(crate) fn reads_again(&self, older: &Lineage, key: &RowKey) -> bool {
+        self.sources.contains_key(key) && self.level_read(key) >= older.level_read(key)
+    }
+    /// Whether `older`, left as it stands, already says all this lineage would: every direct source of this one is
+    /// one of `older`'s, every reading is `older`'s own, and this one is not sealed. Need HEALTH-PUT-AGAIN.
+    pub(crate) fn adds_nothing_to(&self, older: &Lineage) -> bool {
+        self.sealed.is_none() && self.written_from.is_subset(&older.written_from) && self.sources.keys().all(|key| self.reads_as(older, key))
     }
     /// Joins the lineage the row carried BEFORE this write of it (`self` is the later write's): it only grows, so
     /// every source the row ever named stays on it, and a seal stays. A source the later write read again keeps the
@@ -132,6 +154,15 @@ impl Lineage {
         if let Some(c) = older.sealed {
             self.seal(c);
         }
+    }
+    /// Need CHID-N8, for a put again of a plain row: [`Lineage::join`] of the older lineage CUT to the sources this
+    /// write still names (directly or through a source). Their bands only grow, as a join keeps them; a source only
+    /// the older write named is no source of the row any more, and the row's direct sources are this write's.
+    pub(crate) fn join_named(&mut self, mut older: Lineage) {
+        older.sources.retain(|key, _| self.sources.contains_key(key));
+        older.kept_levels.retain(|key, _| self.sources.contains_key(key));
+        older.written_from.clear();
+        self.join(older);
     }
     /// Grows this lineage by `other`, with THIS lineage's readings kept: every source and direct source `other`
     /// names is added, a source both name stays as this lineage read it, and the stronger seal stands. For a caller
@@ -205,9 +236,16 @@ pub(crate) fn lineage_draft(row: &RowKey, place: Place, lineage: &Lineage) -> Dr
 /// (table 1.5, last row; ME-13). A source the view does not hold is `Unknown` and admits no one. A
 /// proposed or rejected claim is not built on.
 pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, Refusal> {
+    lineage_read(view, written_from, &BTreeSet::new())
+}
+
+/// [`lineage_for`] where some sources are rows of a plain table (`plain`; `crate::source_in_batch` says which it
+/// takes). Such a row carries no band of its own: it is read at the band every plain row is judged at
+/// (`level::UNSTAMPED`), with its place, its moment and the sources of its own lineage beside it.
+pub(crate) fn lineage_read(view: &dyn View, written_from: &[RowKey], plain: &BTreeSet<RowKey>) -> Result<Lineage, Refusal> {
     let mut out = Lineage::default();
     for key in written_from {
-        if !is_content_table(&key.table) {
+        if !is_content_table(&key.table) && !plain.contains(key) {
             return Err(Refusal::new(words::SOURCE_NOT_MEMORY, format!("a source in {} is not a row of Memory", key.table)));
         }
         out.written_from.insert(key.clone());
@@ -237,7 +275,8 @@ pub fn lineage_for(view: &dyn View, written_from: &[RowKey]) -> Result<Lineage, 
                 return Err(Refusal::new(words::SOURCE_NOT_APPROVED, "a proposed or rejected claim is not built on"));
             }
         }
-        let mark = match level_of(view, key, &row) {
+        let band = if plain.contains(key) { Some(level::UNSTAMPED) } else { level_of(view, key, &row) };
+        let mark = match band {
             Some(level) => SourceMark::Seen { place: row.place, written: row.stamp.when, level },
             None => SourceMark::Unknown,
         };
@@ -264,7 +303,7 @@ pub(crate) fn canonical_marks(marks: impl IntoIterator<Item = SourceMark>) -> Ve
 
 /// Scope's `Shown` names a row by an id that the reader rule never compares, and the marks
 /// Memory keeps of a source hold none: every `Shown` made here carries this one.
-static UNNAMED: std::sync::LazyLock<Id> = std::sync::LazyLock::new(|| Id::of(crate::index::PURPOSE_SOURCES, &[]));
+pub(crate) static UNNAMED: std::sync::LazyLock<Id> = std::sync::LazyLock::new(|| Id::of(crate::index::PURPOSE_SOURCES, &[]));
 
 fn shown(place: Place, written: Moment, level: u8) -> Shown {
     Shown { row: *UNNAMED, place, written, level }
@@ -491,6 +530,8 @@ pub enum Reach {
     PartOf(RowKey),
     /// Derived from this row: its lineage names it.
     DerivedFrom(RowKey),
+    /// An entity bound to go with the erase of this row (need TASK-ABOUT-READ; `crate::bind_goes_with`).
+    GoesWith(RowKey),
 }
 
 /// One row an erase will reach on this machine.
@@ -609,7 +650,10 @@ pub(crate) fn erase_statement_said(
             Walk::Erase(DerivedOnErase::KeepsWhatItHad) | Walk::Delete => Vec::new(),
         };
         let derived = derived.into_iter().map(|d| (d, Reach::DerivedFrom(k.clone())));
-        for (key, why) in parts.chain(derived).collect::<Vec<_>>() {
+        // An erase-only bind is followed by an erase, under either reading, and never by a delete.
+        let bound = if matches!(walk, Walk::Erase(_)) { crate::goes_with_erase_of(view, &k) } else { Vec::new() };
+        let bound = bound.into_iter().map(|b| (b, Reach::GoesWith(k.clone())));
+        for (key, why) in parts.chain(derived).chain(bound).collect::<Vec<_>>() {
             // THE fence of a reach: a key enters it only where Memory takes a row out by that key when asked. The
             // parts a held delete mark names and the key a lineage row sits under are bytes a sender may have
             // written (Replica lands a mark and a lineage row as sent), so neither walks another notion's row, or

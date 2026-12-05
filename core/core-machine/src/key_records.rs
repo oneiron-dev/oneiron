@@ -40,7 +40,7 @@ use core_base::fingerprint::{Id, file_hash};
 use core_base::register::{Invariant, Life, Name, Refusal, Row};
 use core_people::{ActDraft, Rooting};
 use core_secret::{AlgorithmId, CapsuleClass, ReceivingKey};
-use core_vault::{ActId, VaultId};
+use core_vault::{ActId, Ancestry, VaultId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -317,6 +317,49 @@ pub struct LiveCapsules {
     pub records: BTreeSet<KeyRecordId>,
 }
 
+/// The payload of `machine.key_records_named`: the capsule `capsule` (the id its registration names it by) names
+/// these key records. Signed in the commit that seals the capsule, so the inventory's answer for a retirement is a
+/// value of the log: every machine judges a retirement by the namings and releases the retirement SAW.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRecordsNamed {
+    pub capsule: Id,
+    pub records: Vec<KeyRecordId>,
+}
+
+/// The payload of `machine.key_records_released`: the capsule ended, and names no key record from here on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRecordsReleased {
+    pub capsule: Id,
+}
+
+/// What the log says of one capsule: each naming that counted, by its act, and an Owner's releases, each of which
+/// ends every naming of the capsule.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CapsuleFacts {
+    named: BTreeMap<ActId, Naming>,
+    released: BTreeSet<ActId>,
+}
+
+/// One naming of a capsule: its signer's machine (`None`: an Owner's key), the records it names, whether it is a
+/// FIRST naming (one that saw no naming of the capsule in force among its ancestors, or only its own signer's ended
+/// ones: the machine that sealed the capsule), and
+/// the releases of machines that end it. Each is judged by its act's own ancestry, so the facts are alike in every
+/// order of arrival.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Naming {
+    by: Option<MachineId>,
+    records: BTreeSet<KeyRecordId>,
+    first: bool,
+    ended: BTreeSet<ActId>,
+}
+
+impl CapsuleFacts {
+    /// The namings among the ancestors `seen` gives.
+    fn seen_by<'a>(&'a self, seen: &'a dyn Fn(&ActId) -> bool) -> impl Iterator<Item = &'a Naming> + 'a {
+        self.named.iter().filter(move |(act, _)| seen(act)).map(|(_, naming)| naming)
+    }
+}
+
 /// One recipient, purpose and algorithm: the unit that has at most one active record.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct Slot {
@@ -426,6 +469,51 @@ impl MachinePart {
     }
 }
 
+impl MachinePart {
+    /// THE INVENTORY'S ANSWER AS A VALUE OF THE LOG, as an act with these parents saw it: the key records named by
+    /// a capsule whose naming is among the act's ancestors and whose release is not. The Gate's fold hands it to
+    /// `machine.key_record_retired` ([`Handed::live_capsules`]), so the retirement's guard is the same on every
+    /// machine and in every order of arrival. It reads acts taken in, never a row, and can NOT reach a capsule.
+    pub fn live_capsules_seen_by(&self, parents: &[ActId], ancestry: &Ancestry) -> LiveCapsules {
+        self.live_capsules(parents.iter().copied().collect(), &|act| saw(parents, ancestry, act))
+    }
+
+    /// The same answer at this machine's own head, with every act taken in: what a READER hands to
+    /// [`KeyRecord::opens`], and what the door of a retirement written here reads.
+    pub fn live_capsules_now(&self) -> LiveCapsules {
+        self.live_capsules(BTreeSet::new(), &|_| true)
+    }
+
+    /// The records of every naming seen, of a capsule whose release is not seen: two namings that did not see each
+    /// other both guard what they name.
+    fn live_capsules(&self, at: BTreeSet<ActId>, seen: &dyn Fn(&ActId) -> bool) -> LiveCapsules {
+        let live = self.capsule_names.values().filter(|capsule| !capsule.released.iter().any(seen));
+        let named = |capsule: &CapsuleFacts| capsule.seen_by(seen).filter(|naming| !naming.ended.iter().any(seen)).flat_map(|naming| naming.records.iter().copied()).collect::<Vec<_>>();
+        LiveCapsules { at, records: live.flat_map(named).collect() }
+    }
+}
+
+/// Machine's folded key records as a seal asks them (Secret's seam for the inventory): the ACTIVE record of each
+/// algorithm of a recipient's purpose, each with its id, what it states and its public bytes. A staged record, one
+/// that only opens and a retired one are never answered, so a sender cannot choose them; a machine that is not in
+/// answers nothing; a record whose key travels as a digest answers nothing until its bytes are fetched. Two kinds
+/// of recipient that share an id are answered together, which the seal refuses as no one set. It gives ids and
+/// public bytes and can NOT reach a private half.
+impl core_secret::ActiveKeyRecords for MachinePart {
+    fn active_set(&self, recipient: Id, purpose: &str) -> Vec<core_secret::HandedKeyRecord<'_>> {
+        let of_the_slot = self.key_records.slots.iter().filter(|(slot, _)| slot.recipient.id == recipient && slot.purpose.as_str() == purpose);
+        of_the_slot
+            .filter(|(slot, _)| slot.recipient.role != RecipientRole::Machine || self.is_in(&MachineId(slot.recipient.id)))
+            .filter_map(|(slot, facts)| {
+                let active = facts.records().find(|record| record.state == KeyRecordState::Active)?.id;
+                let (stated, _) = facts.published.get(&active)?;
+                let KeyMaterial::Bytes(public) = &stated.material else { return None };
+                Some(core_secret::HandedKeyRecord { id: active.0, recipient, purpose: stated.purpose.as_str(), algorithm: slot.algorithm, public })
+            })
+            .collect()
+    }
+}
+
 /// The draft of `machine.key_record_published`: the record enters staged. Signed by the trust
 /// path of the recipient's kind ([`RecipientRole`]).
 pub fn key_record_draft(stated: &KeyStated) -> ActDraft {
@@ -435,6 +523,17 @@ pub fn key_record_draft(stated: &KeyStated) -> ActDraft {
 /// The draft of `machine.key_record_activated`: a staged record becomes the one senders take.
 pub fn key_activation_draft(record: KeyRecordId) -> ActDraft {
     ActDraft::of(crate::acts::KIND_KEY_RECORD_ACTIVATED, &KeyRecordRef { record })
+}
+
+/// The draft of `machine.key_records_named` for a capsule's registration: its id and the key records it names.
+/// It goes into the commit that stores or sends the capsule, beside the registration's row.
+pub fn key_records_named_draft(capsule: Id, records: &[Id]) -> ActDraft {
+    ActDraft::of(crate::acts::KIND_KEY_RECORDS_NAMED, &KeyRecordsNamed { capsule, records: records.iter().copied().map(KeyRecordId).collect() })
+}
+
+/// The draft of `machine.key_records_released`: it goes into the commit that ends the capsule.
+pub fn key_records_released_draft(capsule: Id) -> ActDraft {
+    ActDraft::of(crate::acts::KIND_KEY_RECORDS_RELEASED, &KeyRecordsReleased { capsule })
 }
 
 /// The draft of `machine.key_record_retired`: a record that no live capsule names is retired.
@@ -601,6 +700,73 @@ pub(crate) fn retired(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordRef, h: &
     change(p, &slot, x.record, KeyRecordMove::Retire, |f| {
         f.retired.entry(x.record).or_default().insert(act.id);
     })
+}
+
+/// Who may say that a capsule names key records: a machine of the vault, for what it sealed (its own key, standing
+/// at the act's parents), or an Owner. A naming binds no key byte and changes no record's state: all it can do is
+/// hold a retirement back until the capsule's release. Gives the signer's machine, `None` for an Owner's key.
+fn seals_or_owns(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<Option<MachineId>, Refusal> {
+    let machine_in = p.machine_of_key(&act.signer).filter(|machine| p.stood_for(machine, &act.id, act.parents, h.ancestry));
+    if machine_in.is_some() || h.signer_acts_as_owner {
+        Ok(machine_in)
+    } else {
+        refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a capsule's naming of key records is signed by a machine of the vault or by an Owner")
+    }
+}
+
+/// `machine.key_records_named`: the capsule names these records from this act on, for every act that saw it. The
+/// machine that sealed it names it first, in the commit of its seal. A capsule's id is the digest of its bytes, so
+/// a naming that SAW the capsule named, by another signer or with other records, is refused: no machine becomes a
+/// namer of what another sealed by naming it again. One that saw only its own signer's namings with the same records,
+/// one of them not ended by a release it saw, states nothing new and is kept as nothing, so its signer's release
+/// still ends what it named first; one that saw every such naming ended names the capsule anew and guards it again.
+/// Namings that did not see each other all count and guard the union of what they name (a naming can hold a
+/// retirement back, never let one through), whatever their ids.
+pub(crate) fn named_by_capsule(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordsNamed, h: &Handed<'_>) -> Result<(), Refusal> {
+    let by = seals_or_owns(p, act, h)?;
+    let records: BTreeSet<KeyRecordId> = x.records.into_iter().collect();
+    let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
+    let earlier: Vec<&Naming> = p.capsule_names.get(&x.capsule).map(|facts| facts.seen_by(&seen).collect()).unwrap_or_default();
+    if earlier.iter().any(|naming| naming.by != by || naming.records != records) {
+        return refuse(words::CAPSULE_NAMED_OTHERWISE, "this capsule is already named, by another signer or with other key records; its id is the digest of its bytes, so its sealer names one set");
+    }
+    if earlier.iter().any(|naming| !naming.ended.iter().any(seen)) {
+        return Ok(());
+    }
+    p.capsule_names.entry(x.capsule).or_default().named.insert(act.id, Naming { by, records, first: true, ended: BTreeSet::new() });
+    Ok(())
+}
+
+/// `machine.key_records_released`: the capsule ended; an act that saw this release names it live no more. PROVED,
+/// NOT CLAIMED, by the namings among the release's OWN ancestors: a machine's release ends each seen naming it is the
+/// first namer of (it sealed the capsule) or whose key records, as stated among the release's own ancestors, are its
+/// own (it opens it), and counts only when it
+/// ends one; an Owner's release ends every naming. No machine lifts the guard of a naming it neither made first nor
+/// opens (a naming of its own made beside the sealer's ends only its own), and the answer is alike in every order.
+pub(crate) fn released_by_capsule(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordsReleased, h: &Handed<'_>) -> Result<(), Refusal> {
+    let machine = seals_or_owns(p, act, h)?;
+    let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
+    let stated_seen = |r: &KeyRecordId| p.key_records.slot_of(r).filter(|(_, facts)| facts.published.get(r).is_some_and(|(_, by)| by.iter().any(seen)));
+    let opens = |naming: &Naming, m: &MachineId| naming.records.iter().filter_map(stated_seen).any(|(slot, _)| slot.recipient.role == RecipientRole::Machine && slot.recipient.id == m.0);
+    let proves = |naming: &Naming, m: &MachineId| (naming.first && naming.by == Some(*m)) || opens(naming, m);
+    if h.signer_acts_as_owner {
+        p.capsule_names.entry(x.capsule).or_default().released.insert(act.id);
+        return Ok(());
+    }
+    let ends: Vec<ActId> = match (machine, p.capsule_names.get(&x.capsule)) {
+        (Some(m), Some(facts)) => facts.named.iter().filter(|(naming, n)| seen(naming) && proves(n, &m)).map(|(naming, _)| *naming).collect(),
+        _ => Vec::new(),
+    };
+    if ends.is_empty() {
+        return refuse(words::KEY_SIGNER_NOT_ON_TRUST_PATH, "a capsule's release is signed by the machine that named it first, by a machine whose key records it names, or by an Owner, after the naming");
+    }
+    let facts = p.capsule_names.entry(x.capsule).or_default();
+    for naming in ends {
+        facts.named.entry(naming).and_modify(|n| {
+            n.ended.insert(act.id);
+        });
+    }
+    Ok(())
 }
 
 /// `machine.receiving_key` as generations: the one receiving key a machine states is generation 1
