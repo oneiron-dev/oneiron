@@ -187,6 +187,10 @@ pub mod words {
     /// file, key or agent the pack does not declare itself, a risky key, or a key of a type a call cannot take.
     pub const JOB_CALL: Name = Name::new("pack.job_call");
 
+    /// Need G34: a carry the declaration names is not admitted (its why says which rule: the entry, its life, a
+    /// target missing, direct-only, another bridge's entry, or a write under `reads_only`).
+    pub const CARRY_NOT_ADMITTED: Name = Name::new("pack.carry_not_admitted");
+
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
         AGENT_NOT_TAPPED, AGENT_ADMITTED_ALREADY, NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
@@ -194,7 +198,7 @@ pub mod words {
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
-        BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT,
+        BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT, CARRY_NOT_ADMITTED,
     ];
 }
 

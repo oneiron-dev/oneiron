@@ -1748,7 +1748,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     // PK21: a hook after the verb refuses nothing and changes nothing of the result.
-    let (output, hook_work) = hooks::after(gate, judged, &f.input, out.output, &mut notes);
+    let forwarded = matches!(f.origin, Origin::Nested { carried: Some(_), .. });
+    let (output, hook_work) = hooks::after(gate, judged, &f.input, out.output, forwarded, &mut notes);
     // Card T13: what the hooks added is kept on the act's measurement row, beside its receipt (`measurement`).
     // TRIAL[gate-g6-7]: a refusal at the write keeps the notes of the hooks before the verb only, and an act held for an ask keeps none.
 
@@ -1810,7 +1811,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     };
     // Need G3: an act that read large bytes keeps no answer either. A kept answer is a stored row, and the erase of
     // the row the bytes went with frees their file and no kept answer.
-    let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_));
+    // Need G34, until the second run serves kept answers through the forward door after the session check
+    // (DESIGN-READING line 9): a forward, and every act under one, keeps no answer.
+    let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_)) && !matches!(f.origin, Origin::Nested { carried: Some(_), .. });
     // Need SKILL-N4: a put a pack caused (the act's pack, or one that wrote its input) whose content holds a value of a
     // pattern of Secret's scan is refused, naming the pattern and the put, before any byte reaches the Store; the core's
     // own acts are not scanned. The answer is read when the act keeps it or an act waits on it (c-gate-18b's MED 3).

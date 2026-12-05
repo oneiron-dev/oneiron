@@ -222,7 +222,10 @@ fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged
 /// measurement row (a failure by the hook's name only). The calls the hooks enqueued are answered beside the
 /// result ([`HookWork`]): the write makes them work in the act's own commit (`work::batch_of_hooks`).
 // TRIAL[join-hook-owed]: a proposal of a hook after the verb is owed work the Gate composes into its own batch (`AtPoint::owed`); nothing composes it yet, so it is noted as not taken and the act goes on.
-pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>, notes: &mut Vec<HookNote>) -> (Vec<u8>, Vec<HookWork>) {
+/// Need G34 (DESIGN-READING line 6), `forwarded`: the act is a forward or under one. A hook after it is handed no
+/// result and a view that shows it no reader's row, and no call it enqueues is taken: the carried answer reaches
+/// no hearing pack and no work that keeps no sources.
+pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>, forwarded: bool, notes: &mut Vec<HookNote>) -> (Vec<u8>, Vec<HookWork>) {
     use core_pack::hooks::{AtPoint, Notice, Owed};
     use core_pack_api::HookEnd;
     let verb = judged.verb.name.clone();
@@ -241,7 +244,7 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
                 // After a READ, a hook that may enqueue is handed no result and a view that shows it no reader's row:
                 // the answer and the rows were served under the reader's sights, and work keeps no sources, so an
                 // erase would not follow them into the work.
-                let may_carry = judged.verb.is_write() || !hook.decl.outcomes.contains(&core_pack_api::OutcomeKind::Enqueue);
+                let may_carry = !forwarded && (judged.verb.is_write() || !hook.decl.outcomes.contains(&core_pack_api::OutcomeKind::Enqueue));
                 let seen = HookPoint { verb: verb.clone(), phase: Phase::After, args: input.to_vec(), result: may_carry.then(|| point.bytes.clone()) };
                 let view = if may_carry { view_for(&read, judged, &hook.owner) } else { view_seeing_no_reader(&read, judged, &hook.owner) };
                 match context_for(&read, judged, &hook.owner).and_then(|context| body.hook(&hook.decl.name, &context, &view, &seen)) {
@@ -264,6 +267,7 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
     for owed in point.owed {
         match owed {
             Owed::Propose { hook, .. } => notes.push(HookNote::of(&hook, "the hook proposed rows after the verb, which is not taken yet".into())),
+            Owed::Enqueue { hook, .. } if forwarded => notes.push(HookNote::of(&hook, "the hook's enqueued call was not taken: a hook enqueues no work after a forwarded act".into())),
             Owed::Enqueue { hook, verb, input } => {
                 // One piece of work for each enqueued call of each act: the act's id, the hook, the call's number.
                 let key = [judged.call.0.to_stored().as_slice(), hook.as_str().as_bytes(), &(work.len() as u32).to_be_bytes()].concat();

@@ -211,6 +211,15 @@ impl<'g> GateCalls<'g> {
         self.carried_answer.get()
     }
 
+    /// Need G34, until the answer's way back is built (run 3): once a forward of this body was answered, the body
+    /// calls no verb, no port and stages nothing, so no act of the bridge's own carries the answer on.
+    fn no_carried_answer_held(&self) -> Result<(), Refusal> {
+        match self.carried_answer.get() {
+            true => Err(Refusal::new(carry::words::CARRY_ANSWER_NOT_KEPT, "a step that was handed a forward's answer calls no verb or port and stages nothing: the bridge keeps nothing of a carried answer")),
+            false => Ok(()),
+        }
+    }
+
     pub(crate) fn used_the_seed(&self) -> bool {
         self.random.1.get() > 0 || self.next.get() > 0 || !self.fill_slots.borrow().is_empty()
     }
@@ -759,6 +768,9 @@ impl CoreCalls for GateCalls<'_> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return InnerCall::Refused(refusal);
         }
+        if let Err(refusal) = self.no_carried_answer_held() {
+            return InnerCall::Refused(refusal);
+        }
         match self.placed(verb, input) {
             Ok((input, at)) => self.inner_act(verb, input, self.chain.clone(), None, None, at, None),
             Err(refusal) => InnerCall::Refused(refusal),
@@ -773,6 +785,7 @@ impl CoreCalls for GateCalls<'_> {
         if let Some(refusal) = self.stopped.borrow().clone() {
             return Err(refusal);
         }
+        self.no_carried_answer_held()?;
         use crate::tables::{LARGE_BYTES_ONE_DEFAULT, keys};
         let mut gate = self.gate.try_borrow_mut().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
         let (one, act) = (crate::tick::number_in_force(&gate, &keys::LARGE_BYTES_ONE_MAX, LARGE_BYTES_ONE_DEFAULT)?, crate::tick::bound_in_force(&gate, &keys::LARGE_BYTES_ACT_MAX)?);
@@ -829,7 +842,7 @@ impl CoreCalls for GateCalls<'_> {
     }
 
     fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
-        match self.port_call(call, request, bound) {
+        match self.no_carried_answer_held().and_then(|()| self.port_call(call, request, bound)) {
             Ok(answer) => answer,
             Err(refusal) => PortAnswer::Refused(refusal),
         }

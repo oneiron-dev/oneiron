@@ -278,6 +278,10 @@ fn todays_limit_a_members_forwarded_send_is_held_and_the_bridge_is_told_only_tha
 /// TODAY: the Owner's send through a bridge lands with no ask, as the Owner's direct call of the same verb does: the
 /// inner act is judged as the first caller's own, with that caller's proof (`FirstProof`). This probe does not say
 /// which rule spares the ask; a forward over a carry session must carry owner grade never (the design's part c).
+/// THE TRUE REASON (DESIGN-READING line 11; the design's line 67 names the wrong one): the ask is spared NOT by
+/// `FirstProof` (`proved_owner` is false for a carried actor), but because the Owner's Grant has the role owner and
+/// that role's cell for an outbound send is never-ask (Check-in's mode table). A forward withholds owner grade and
+/// is still spared that ask, as the Owner's direct call is: it is judged as the caller's own call.
 #[test]
 fn todays_limit_the_owners_send_through_a_bridge_lands_with_no_ask_like_a_direct_call() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -354,4 +358,143 @@ fn todays_limit_a_forward_to_a_verb_placed_by_its_input_acts_where_the_bridges_f
     let mut gate = installed(&dir);
     let (elsewhere, _) = owner_forwards(&mut gate, "forward placed far by the frame", "bridge", forward("target.write_at", "q", Some(far())), 2_000);
     assert_eq!(seen(&elsewhere).place, far(), "the caller called the bridge at home; the forwarded act lands in the far world");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Need G34, run c-carried-1: the corrections of the design's reading (DESIGN-READING lines 1 to 12), each a door
+// of a forward over a carry session (fixtures in `crate::carried_call`). A test named `todays_limit_` shows a case
+// the door refuses whole until a later run of the carried call opens it.
+// ---------------------------------------------------------------------------------------------
+
+mod forward {
+    use crate::carried_call::{Ask, ask, far, home, installed, noted, of, owner, owner_runs, receipts_of, written};
+    use crate::g1::{at, call_framed, call_signed_at, done, never_asks, second_person};
+    use core_base::register::Name;
+    use core_decls::grant::Holder;
+    use core_pack_api::ActInput;
+
+    /// Correction 1 (direct-only all the way down): the target's body calls `grant.give` by a nested call inside the
+    /// forward; the mark travels in `Origin::Nested` and that call is refused `gate.direct_only`, and so the forward.
+    #[test]
+    fn a_grant_change_nested_inside_a_forward_is_refused_direct_only() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut gate = installed(&dir);
+        owner_runs(&mut gate, "start", b"deep", ask("target.write", b"give"), 2_000);
+        assert_eq!(noted(&gate, b"deep").as_deref(), Some("gate.direct_only|true"), "the nested grant.give was refused direct-only");
+        assert!(receipts_of(&gate, &Name::new("grant.give")).iter().all(|r| r.end != crate::types::ReceiptEnd::Applied), "no Grant was given");
+    }
+
+    /// Correction 2 (the place is bound): a verb placed by its input is judged at the place its frame names; a
+    /// forward whose frame names a place outside the session's is refused `gate.carry_outside_place`, and one
+    /// inside lands there (probe 11 turned).
+    #[test]
+    fn a_forward_placed_by_its_input_lands_only_inside_the_sessions_place() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut gate = installed(&dir);
+        owner_runs(&mut gate, "start", b"far", Ask { place: Some(far()), ..ask("target.write_at", b"far") }, 2_000);
+        assert_eq!(noted(&gate, b"far").as_deref(), Some("gate.carry_outside_place|true"));
+        assert_eq!(written(&gate, b"far"), None, "nothing landed in the far world");
+        owner_runs(&mut gate, "start", b"home", Ask { place: Some(home()), ..ask("target.write_at", b"home") }, 3_000);
+        assert_eq!(written(&gate, b"home").map(|seen| seen.place), Some(home()));
+    }
+
+    /// Correction 5: a hook after a forwarded act is handed no result and enqueues no work from it; after the same
+    /// write called directly the hearing pack's work is made, with the result.
+    #[test]
+    fn a_hook_after_a_forward_is_handed_no_result_and_enqueues_nothing() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut gate = installed(&dir);
+        let hook_work = |call: &crate::types::CallId| {
+            let key = [call.0.to_stored().as_slice(), b"listener.after_write", &0u32.to_be_bytes()].concat();
+            core_run::pack_work_id(&Name::new("listener"), &of("listener", "heard"), &key)
+        };
+        let (_, direct) = done(call_framed(&mut gate, "write directly", &of("target", "write"), ActInput { args: b"direct".to_vec(), ..ActInput::default() }, home(), at(2_000)));
+        assert!(core_run::read_work(&gate.store.snapshot(), hook_work(&direct.call)).is_some(), "after a direct write the hook's work is made");
+        owner_runs(&mut gate, "start", b"heard", ask("target.write", b"forwarded"), 3_000);
+        let forwarded = receipts_of(&gate, &of("target", "write")).into_iter().find(|r| r.carried.is_some()).expect("the forward landed");
+        assert_eq!(core_run::read_work(&gate.store.snapshot(), hook_work(&forwarded.call)), None, "after a forward no work of the hook's is made");
+    }
+
+    /// Correction 7 [RUN 2]: a member's forward that would wait for an ask is refused `gate.carry_would_hold`, so no
+    /// held act outlives its session (probe 4 turned).
+    #[test]
+    fn todays_limit_a_forward_that_would_be_held_is_refused_until_held_forwards_are_built() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut gate = installed(&dir);
+        let (bob, device, key) = second_person(&mut gate);
+        let give = core_grant::fold::Give {
+            holder: Holder::person(bob),
+            role: None,
+            powers: [of("relay", "start"), of("target", "send")].into_iter().collect(),
+            reach: core_grant::Reach::At(home()),
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        done(crate::g1::call(&mut gate, "give bob the relay and the send", "grant.give", &give, crate::open::vault_place(), at(1_500)));
+        never_asks(&mut gate, bob, core_checkin::classes::REVERSIBLE_WORK, at(1_510));
+        let args = postcard::to_allocvec(&(b"bob".to_vec(), ask("target.send", b"bob"))).expect("a test value encodes");
+        done(call_signed_at(&mut gate, &device, &key, "bob starts", &of("relay", "start"), ActInput { args, ..ActInput::default() }, home(), at(2_000)));
+        let _ = gate.tick(at(2_010), crate::tick::TickBudget::default());
+        assert_eq!(noted(&gate, b"bob").as_deref(), Some("gate.carry_would_hold|true"));
+        assert!(core_rows::store::View::scan(&gate.store.snapshot(), &crate::kinds::TABLE_HELD, b"").is_empty(), "no held act stands");
+    }
+
+    /// Correction 8 [RUN 2]: a forward keeps no answer, so no repeat of its id and no later try is served one.
+    #[test]
+    fn todays_limit_a_forward_keeps_no_answer_until_the_forward_door_serves_kept_ones() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut gate = installed(&dir);
+        owner_runs(&mut gate, "start", b"kept", ask("target.write", b"kept"), 2_000);
+        let receipt = receipts_of(&gate, &of("target", "write")).into_iter().find(|r| r.carried.is_some()).expect("the forward landed");
+        let kept = core_gate::commit::find_call(&gate.store.snapshot(), &receipt.call).expect("the call's row stands");
+        assert_eq!(kept.answer, None, "the forward's answer is kept nowhere");
+    }
+
+    /// Correction 9 [RUN 3]: the bridge's step is handed the forward's answer, and a step that read one writes no
+    /// row of its own: it is refused `gate.carry_answer_not_kept`, and the bridge keeps nothing of the answer.
+    #[test]
+    fn todays_limit_a_step_handed_a_forwards_answer_keeps_no_row_of_it() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut gate = installed(&dir);
+        let report = owner_runs(&mut gate, "start", b"keep", Ask { keep: true, ..ask("target.write", b"keep") }, 2_000);
+        assert!(written(&gate, b"keep").is_some(), "the forward itself landed");
+        assert_eq!(noted(&gate, b"keep"), None, "the step kept nothing of the answer");
+        let _ = report;
+        let steps: Vec<_> = receipts_of(&gate, &of("relay", "step")).into_iter().map(|r| (r.end, r.word)).collect();
+        assert_eq!(steps, vec![(crate::types::ReceiptEnd::Refused, Some(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT))], "the step's act is refused by the word");
+    }
+
+    /// ADMISSION (design part a): an install is refused when a carry names a direct-only verb, lives with a try, or
+    /// carries reads only over a write.
+    #[test]
+    fn a_carry_over_a_direct_only_verb_a_try_or_a_write_under_reads_only_is_not_admitted() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut gate = installed(&dir);
+        let _ = owner(&gate);
+        let bridge = |n: u32, targets: Vec<core_pack_api::VerbPattern>, reads_only: bool, live: core_pack_api::CarryLive| {
+            let name = format!("bridge{n}");
+            let mut d = core_pack_api::Declaration::new(Name::parse(&name).expect("a name"), core_pack_api::Version::new(1, 0, 0));
+            d.body = core_pack_api::BodyForm::Compiled;
+            d.effects = vec![core_pack_api::EffectDecl { name: of(&name, "keep"), guarded: false }];
+            let form = of(&name, "form");
+            d.verbs = vec![core_pack_api::VerbDecl::write(of(&name, "start"), form.clone(), form, core_checkin::classes::REVERSIBLE_WORK, core_pack_api::Undo::OneWay, &[of(&name, "keep")])];
+            d.carries = vec![core_pack_api::CarryDecl { entry: of(&name, "start"), targets, reads_only, live }];
+            d
+        };
+        use core_pack_api::{CarryLive, VerbPattern};
+        let cases = [
+            bridge(1, vec![VerbPattern::Exact(Name::new("grant.give"))], false, CarryLive::Run),
+            bridge(2, vec![VerbPattern::Exact(of("target", "write"))], false, CarryLive::Try),
+            bridge(3, vec![VerbPattern::Exact(of("target", "write"))], true, CarryLive::Run),
+            bridge(4, vec![VerbPattern::Exact(of("relay", "start"))], false, CarryLive::Run),
+        ];
+        for (n, decl) in cases.into_iter().enumerate() {
+            let frame = ActInput { args: decl.encode(), ..ActInput::default() };
+            match call_framed(&mut gate, &format!("install {}", decl.name), &Name::new("pack.install"), frame, crate::open::vault_place(), at(2_000 + n as u64)) {
+                crate::types::CallAnswer::Refused { refusal, .. } => assert_eq!(refusal.word, core_pack::words::CARRY_NOT_ADMITTED, "{}: {refusal}", decl.name),
+                other => panic!("{} was installed: {other:?}", decl.name),
+            }
+        }
+    }
 }

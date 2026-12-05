@@ -293,6 +293,7 @@ pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<Vec<NameUsed
         &decl.values.iter().map(|v| (v.key.clone(), v.value.clone())).collect::<Vec<_>>(),
     )?;
     blocking_hooks_ask_their_powers(tables, decl)?;
+    carries_admitted(tables, decl)?;
     let mut b = TablesBuilder::from_tables(tables, &decl.name);
     b.add_without_keys(decl)
 }
@@ -320,6 +321,43 @@ fn blocking_hooks_ask_their_powers(tables: &Tables, decl: &Declaration) -> Resul
         if let Some((verb, power, of_the_core)) = named.chain(in_force).find(|(verb, power, of_the_core)| !asks_the_power(&decl.grant_asked.powers, &hook.at, verb, power, *of_the_core)) {
             let narrower = if of_the_core { "the power to run before a verb is taken for a verb of a pack, not for one of the core".to_string() } else { format!("or, for a hook before the verb, the narrower {}", crate::hooks::run_before(&verb)) };
             return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act (it declares Skip or Ask) and binds to the verb {verb}, whose power {power} the pack does not ask for: a hook is run only inside its pack's own Grant, so add {power} to grant_asked.powers; {narrower}", hook.name, decl.name)));
+        }
+    }
+    Ok(())
+}
+
+/// Need G34 (the design "Carried calls", part a, ADMISSION): each carry's entry is a verb of the pack's own that
+/// holders of its power call and that is not direct-only; its life is a run (a try and an attachment are not built
+/// yet); every target exists (an exact verb in force or of this declaration, or `Under` a pack in force that is not
+/// the core), is not an exact direct-only verb (a direct-only verb `Under` a pack is refused at every forward), is
+/// no carry entry (no bridge behind a bridge), and is a read when the carry carries reads only.
+fn carries_admitted(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> {
+    let refused = |carry: &core_pack_api::CarryDecl, why: String| Err(Refusal::new(words::CARRY_NOT_ADMITTED, format!("the carry of {} by {}: {why}", carry.entry, decl.name)));
+    let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name).map(|entry| (entry.what.decl.clone(), entry.what.direct_only));
+    let verbs: Vec<(VerbDecl, bool)> = in_force.chain(decl.verbs.iter().map(|v| (v.clone(), decl.is_direct_only(v)))).collect();
+    let entries: BTreeSet<&Name> = tables.carries.keys().chain(decl.carries.iter().map(|c| &c.entry)).collect();
+    for carry in &decl.carries {
+        match decl.verbs.iter().find(|v| v.name == carry.entry) {
+            Some(entry) if !decl.is_direct_only(entry) => {}
+            _ => return refused(carry, "the entry is no verb of the pack's own that holders of its power call".into()),
+        }
+        if carry.live != core_pack_api::CarryLive::Run {
+            return refused(carry, "only a carry that lives with a run is built; a try's and an attachment's come later".into());
+        }
+        for pattern in &carry.targets {
+            let reached: Vec<&(VerbDecl, bool)> = verbs.iter().filter(|(v, _)| pattern.matches(&v.name)).collect();
+            match pattern {
+                VerbPattern::Under(pack) if *pack == CORE || !tables.pins.iter().any(|p| &p.name == pack) && *pack != decl.name => return refused(carry, format!("{pack} is no pack in force whose verbs it may carry")),
+                VerbPattern::Exact(verb) if reached.is_empty() => return refused(carry, format!("no verb {verb} is in force")),
+                VerbPattern::Exact(verb) if reached.iter().any(|(_, direct_only)| *direct_only) => return refused(carry, format!("{verb} is direct-only: the caller calls it themselves")),
+                _ => {}
+            }
+            if let Some((v, _)) = reached.iter().find(|(v, _)| entries.contains(&v.name)) {
+                return refused(carry, format!("{} is a carry entry: no bridge behind a bridge", v.name));
+            }
+            if carry.reads_only && let Some((v, _)) = reached.iter().find(|(v, _)| v.is_write()) {
+                return refused(carry, format!("it carries reads only, and {} writes", v.name));
+            }
         }
     }
     Ok(())
