@@ -341,7 +341,8 @@ pub(crate) struct CapsuleFacts {
 }
 
 /// One naming of a capsule: its signer's machine (`None`: an Owner's key), the records it names, whether it is a
-/// FIRST naming (one that saw no naming of the capsule among its ancestors: the machine that sealed the capsule), and
+/// FIRST naming (one that saw no naming of the capsule in force among its ancestors, or only its own signer's ended
+/// ones: the machine that sealed the capsule), and
 /// the releases of machines that end it. Each is judged by its act's own ancestry, so the facts are alike in every
 /// order of arrival.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -716,8 +717,11 @@ fn seals_or_owns(p: &MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<Opti
 /// `machine.key_records_named`: the capsule names these records from this act on, for every act that saw it. The
 /// machine that sealed it names it first, in the commit of its seal. A capsule's id is the digest of its bytes, so
 /// a naming that SAW the capsule named, by another signer or with other records, is refused: no machine becomes a
-/// namer of what another sealed by naming it again. Namings that did not see each other all count and guard the
-/// union of what they name (a naming can hold a retirement back, never let one through), whatever their ids.
+/// namer of what another sealed by naming it again. One that saw only its own signer's namings with the same records,
+/// one of them not ended by a release it saw, states nothing new and is kept as nothing, so its signer's release
+/// still ends what it named first; one that saw every such naming ended names the capsule anew and guards it again.
+/// Namings that did not see each other all count and guard the union of what they name (a naming can hold a
+/// retirement back, never let one through), whatever their ids.
 pub(crate) fn named_by_capsule(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordsNamed, h: &Handed<'_>) -> Result<(), Refusal> {
     let by = seals_or_owns(p, act, h)?;
     let records: BTreeSet<KeyRecordId> = x.records.into_iter().collect();
@@ -726,22 +730,24 @@ pub(crate) fn named_by_capsule(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecord
     if earlier.iter().any(|naming| naming.by != by || naming.records != records) {
         return refuse(words::CAPSULE_NAMED_OTHERWISE, "this capsule is already named, by another signer or with other key records; its id is the digest of its bytes, so its sealer names one set");
     }
-    let first = earlier.is_empty();
-    p.capsule_names.entry(x.capsule).or_default().named.insert(act.id, Naming { by, records, first, ended: BTreeSet::new() });
+    if earlier.iter().any(|naming| !naming.ended.iter().any(seen)) {
+        return Ok(());
+    }
+    p.capsule_names.entry(x.capsule).or_default().named.insert(act.id, Naming { by, records, first: true, ended: BTreeSet::new() });
     Ok(())
 }
 
 /// `machine.key_records_released`: the capsule ended; an act that saw this release names it live no more. PROVED,
 /// NOT CLAIMED, by the namings among the release's OWN ancestors: a machine's release ends each seen naming it is the
-/// first namer of (it sealed the capsule) or whose key records are its own (it opens it), and counts only when it
+/// first namer of (it sealed the capsule) or whose key records, as stated among the release's own ancestors, are its
+/// own (it opens it), and counts only when it
 /// ends one; an Owner's release ends every naming. No machine lifts the guard of a naming it neither made first nor
 /// opens (a naming of its own made beside the sealer's ends only its own), and the answer is alike in every order.
 pub(crate) fn released_by_capsule(p: &mut MachinePart, act: &Seen<'_>, x: KeyRecordsReleased, h: &Handed<'_>) -> Result<(), Refusal> {
     let machine = seals_or_owns(p, act, h)?;
     let seen = |a: &ActId| saw(act.parents, h.ancestry, a);
-    let opens = |naming: &Naming, m: &MachineId| {
-        naming.records.iter().filter_map(|r| p.key_records.slot_of(r)).any(|(slot, _)| slot.recipient.role == RecipientRole::Machine && slot.recipient.id == m.0)
-    };
+    let stated_seen = |r: &KeyRecordId| p.key_records.slot_of(r).filter(|(_, facts)| facts.published.get(r).is_some_and(|(_, by)| by.iter().any(seen)));
+    let opens = |naming: &Naming, m: &MachineId| naming.records.iter().filter_map(stated_seen).any(|(slot, _)| slot.recipient.role == RecipientRole::Machine && slot.recipient.id == m.0);
     let proves = |naming: &Naming, m: &MachineId| (naming.first && naming.by == Some(*m)) || opens(naming, m);
     if h.signer_acts_as_owner {
         p.capsule_names.entry(x.capsule).or_default().released.insert(act.id);

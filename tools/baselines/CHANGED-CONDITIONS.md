@@ -508,3 +508,11 @@ another hash under them is refused at install, for a removed pack too.
 - core-grant `tests::tests_second::tests_rule::t2_each_kind_of_grant_says_which_standing_it_ends_and_agrees_with_the_act`:
   the new kind `grant.act.pact_end_v2` (need G52) ends a pact's standing, so it joins the list of ending kinds the
   test checks (with an end by this vault's Owner); before, every kind outside the list ended nothing. The name is kept.
+- core-gate-tests `call::fill_tests::g1_a_fill_whose_filler_changed_on_a_retry_of_the_outer_act_is_refused_and_not_done_twice`:
+  a body's inner calls and fill slots are now named by the outer act's id AND its request's digest (second reading of
+  the switch's join 5, HIGH), so a retry with another input is another act with fills of its own. The test changed the
+  filler through the outer INPUT; it now keeps the input and changes the filler through a note of the board's own, as
+  its comment says a pack does. Same promise (FILL_CHANGED, no second fill, the first filler found done). The name is kept.
+- core-gate-tests `tick::hear_tests::retry::g2_a_firing_tried_again_after_a_refusal_is_the_same_act_though_its_stretch_grew`:
+  `every_receipt` lists receipts by id; the test took the first applied receipt as the earlier act, which held only by
+  the ids' order. It now asks that the applied acts CONTAIN the refused one. The name is kept.

@@ -47,6 +47,18 @@ pub mod names {
     pub const RULINGS: Name = Name::new("persona.form.rulings");
     pub const KIT_COMPILE_ARGS: Name = Name::new("persona.form.kit_compile_args");
     pub const KIT: Name = Name::new("persona.form.kit");
+    pub const SEAT_PROPOSE_ARGS: Name = Name::new("persona.form.seat_propose_args");
+    pub const SEAT_PROPOSED: Name = Name::new("persona.form.seat_proposed");
+    pub const SEAT_ADMIT_ARGS: Name = Name::new("persona.form.seat_admit_args");
+    pub const SEAT_WRITTEN: Name = Name::new("persona.form.seat_written");
+    pub const SEATS: Name = Name::new("persona.form.seats");
+    pub const SEAT_THING: Name = Name::new("persona.form.seat_thing");
+    pub const PROBE_ARGS: Name = Name::new("persona.form.probe_args");
+    pub const PROBE_WRITTEN: Name = Name::new("persona.form.probe_written");
+    pub const PROBES: Name = Name::new("persona.form.probes");
+    pub const ANSWER_CHECK_ARGS: Name = Name::new("persona.form.answer_check_args");
+    pub const ANSWER_CHECKED: Name = Name::new("persona.form.answer_checked");
+    pub const UNADMITTED: Name = Name::new("persona.form.unadmitted");
 }
 
 /// The predicates of the kind `persona.expression`, one live value each for a subject.
@@ -448,6 +460,11 @@ pub struct Kit {
     pub parts: Vec<KitPart>,
     pub cut: Vec<KitCut>,
 }
+
+// ---- The seat: the models a person is admitted on, the probes, the comparator (`forms/seat.rs`) -----------------
+
+mod seat;
+pub use seat::*;
 
 // ---- The card ---------------------------------------------------------------------------------------------------
 

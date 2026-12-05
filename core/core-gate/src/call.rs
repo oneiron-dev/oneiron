@@ -573,13 +573,17 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     let mut asked = Vec::new();
     let answer = match origin {
         Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),
-        origin => match (req.call, admit(gate, req, origin, FirstProof::default(), times)) {
-            (_, Ok(flight)) => through_the_door(gate, flight, times, &mut asked),
-            // A repeat of a hand-over whose offer's commit did not land, by the host and the first call's actor (`repeat`
-            // judged both): that word is committed now, as after the first commit, and only then is the image handed.
-            (call, Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. })) if refusal.word == hands::OFFER_NOT_LEFT => hands::offer_leaves_again(gate, call, times).unwrap_or_else(unstored),
-            (_, Err(turned)) => turned.answer,
-        },
+        origin => {
+            let (again, from) = (req.clone(), origin.clone());
+            match admit(gate, req, origin, FirstProof::default(), times) {
+                Ok(flight) => through_the_door(gate, flight, times, &mut asked),
+                // A repeat of a hand-over whose offer's commit did not land: that word is committed now, as after the first
+                // commit, and only then is the image handed. The refusal's word only starts it: `offer_leaves_again`
+                // judges the origin, the actor and the record's state itself.
+                Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. }) if refusal.word == hands::OFFER_NOT_LEFT => hands::offer_leaves_again(gate, &again, &from, times).unwrap_or_else(unstored),
+                Err(turned) => turned.answer,
+            }
+        }
     };
     (answer, asked)
 }
@@ -1559,7 +1563,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, f.request, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
             calls.end_guests(matches!(&answer, Ok(answered) if answered.waits_on.is_none()));

@@ -4,6 +4,7 @@ mod cards;
 mod claims;
 mod continuity;
 mod kit;
+mod seat;
 mod writes;
 
 use crate::expression::{self, Candidate};
@@ -229,6 +230,26 @@ impl CompiledBody for PersonaBody {
             write.kit_compile(args)
         } else if name == &verbs::BOARD_SECTION {
             self.board_section(&claims, self.args(name, cx, input)?)
+        } else if name == &verbs::SEAT_PROPOSE {
+            write.seat_propose(self.kind(&kinds::SEAT_VERSION), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+        } else if name == &verbs::SEAT_ADMIT {
+            write.seat_admit(self.kind(&kinds::SEAT), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+        } else if name == &verbs::SEAT_LIST || name == &verbs::SEAT_THING || name == &verbs::UNADMITTED_LIST {
+            let person = self.args::<OfPerson>(name, cx, input)?.person;
+            may_read_the_book_of(cx, core, &person)?;
+            if name == &verbs::SEAT_LIST { write.seat_list(person) } else if name == &verbs::SEAT_THING { write.seat_thing(person) } else { write.unadmitted_list(person) }
+        } else if name == &verbs::PROBE_ADD {
+            write.probe_add(self.kind(&kinds::PROBE), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+        } else if name == &verbs::PROBE_LIST {
+            write.probe_list(self.args::<OfPerson>(name, cx, input)?.person, of_a_live_owner(cx, core))
+        } else if name == &verbs::ANSWER_CHECK {
+            write.answer_check(self.kind(&kinds::UNADMITTED), self.args(name, cx, input)?, of_a_live_owner(cx, core))
+        } else if name == &verbs::SEAT_MAKE {
+            write.seat_make(self.args(name, cx, input)?)
+        } else if name == &verbs::SEAT_COMPARE {
+            write.seat_compare(self.args(name, cx, input)?)
+        } else if name == &verbs::SEAT_RUN {
+            write.seat_run(self.kind(&kinds::PROBE_ANSWER), self.args(name, cx, input)?)
         } else {
             Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the persona pack has no entry {name}")))
         }
