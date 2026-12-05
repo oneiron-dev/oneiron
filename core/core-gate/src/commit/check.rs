@@ -486,25 +486,26 @@ fn admitted(owner: &Name, power: &Name, kind: &core_rows::store::KindDecl, shape
 }
 
 /// Need G50: a put of a kind a keeper port keeps (`KindDecl::keeper_port`: a conversation, a session, a turn, a
-/// message), taken only from the body of the ONE pack that fills the port, at the pin in force (`Tables::keeper_of`;
-/// a body runs only at the pin in force), as the row's birth (the batch expects its key absent), whose body reads as
-/// its kind's form (`core_rows::conversation::reads_as_its_form`). The core's own
-/// bodies are refused too: no generic writer of the core's writes these kinds. Erase and receive do not pass here
+/// message), taken only from the body of the ONE pack that fills the port (`Tables::keeper_of`, resolved by its pin
+/// from the declarations in force; the call door runs a pack's body only at the pin in force), as the row's birth (the
+/// batch expects its key absent), whose body reads as its kind's form at the key that form names
+/// (`core_rows::conversation::fits_its_form`: a turn's key hangs on its conversation's, so its erase reaches it). The
+/// core's own bodies are refused too: no generic writer of the core's writes these kinds. Erase and receive do not pass here
 /// and stay the core's. It can NOT admit the keeper to any other kind (each kind names its port), a delete, an
 /// archive mark, a lineage row or an index entry of a kept row (`check_put` takes none of them as the keeper's own).
 fn check_kept_put(owner: &Name, port: &core_rows::store::KeeperPort, d: &Draft, batch: &Batch, tables: &Tables) -> Result<(), Refusal> {
     let Some(keeper) = tables.keeper_of(&port.port) else {
         return refuse(NO_KEEPER, format!("no pack in force fills the keeper port {}: the kind {} stays unwritten", port.port, d.kind));
     };
-    if &keeper.name != owner || !tables.pins.contains(keeper) {
+    if &keeper.name != owner {
         return refuse(NOT_THE_KEEPER, format!("a row of {} is written only by {}, the pack that fills {}; {owner} does not", d.kind, keeper.name, port.port));
     }
     let born = batch.expects.iter().any(|e| e.key == d.key && e.is == core_rows::store::Expected::Absent);
     if port.operation != core_rows::conversation::OPERATION_CREATE_ONCE || !born {
         return refuse(KEPT_ROW_BORN_ONCE, format!("a row of {} is born once: its put expects its key absent, and it is never rewritten", d.kind));
     }
-    if !core_rows::conversation::reads_as_its_form(&d.key.table, &d.body) {
-        return refuse(core_memory::words::WRONG_SHAPE, format!("a row of {} is its kind's stored form with names (core_rows::conversation), and this body does not read as one", d.kind));
+    if !core_rows::conversation::fits_its_form(&d.key, &d.body) {
+        return refuse(core_memory::words::WRONG_SHAPE, format!("a row of {} is its kind's stored form with names at the key that form names (core_rows::conversation), and this one is not", d.kind));
     }
     Ok(())
 }

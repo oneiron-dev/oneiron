@@ -988,7 +988,7 @@ mod tests {
     fn a_turn_is_shown_at_the_band_its_keeper_stamped_and_given_to_no_reader_below_it() {
         use core_rows::conversation::{ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId};
         let mut v = vault();
-        let key = RowKey::by_id(TABLE_TURN, TurnId::of(&[b"a sealed turn"]).0);
+        let key = core_rows::conversation::turn_key(ConversationId::of(&[b"c"]), TurnId::of(&[b"a sealed turn"]));
         let body = TurnBody { conversation: ConversationId::of(&[b"c"]), session: SessionId::of(&[b"s"]), author: id("owner"), at: Moment(50), follows: None, thread: None, text: "the harbour plans".into(), level: level::SEALED, kept: Vec::new() };
         let stamp = Stamp { who: id("owner"), when: Moment(50), basis: id("the keeper's receipt"), machine: id("this machine") };
         let draft = Draft::in_form(key.clone(), TABLE_TURN, world("a"), &body).expect("a turn encodes");

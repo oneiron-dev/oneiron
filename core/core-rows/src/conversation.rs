@@ -7,16 +7,20 @@
 //! Each row is stored in the stored form with names ([`crate::form`], version 1: `Draft::in_form`,
 //! `Row::read_in_form`), so a form grows by a defaulted field and not by a new version. Every form carries the band
 //! its keeper stamped (`level`, as a record's), and the Gate's view reads it ([`level_of_kept`]); the commit takes a
-//! put only when its body reads as its kind's form ([`reads_as_its_form`]), and a row that does not read is SEALED. The four tables are Memory content tables, so a row
-//! written from turns (a fold's stub, an epoch, a summary, a claim) names them as its sources, at their bands, and
-//! goes with their erase.
+//! put only when its body reads as its kind's form at the key that form names ([`fits_its_form`]), and a row that
+//! does not read is SEALED. The four tables are Memory content tables, so a row written from turns (a fold's stub,
+//! an epoch, a summary, a claim) names them as its sources, at their bands, and goes with their erase.
+//!
+//! The keys hang on the conversation's ([`conversation_key`], [`session_key`], [`turn_key`], [`message_key`]): the
+//! core's erase of a conversation takes its sessions, turns and messages, and the erase of a turn its messages
+//! (`KindDecl::erased_with`, by key prefix).
 //!
 //! The shape (the conversation's thread of turns): a turn stores its own text and the turn it follows; a fork is a
 //! second turn that follows the same turn; nothing copies a prefix. The keeper's own fields (an end, a once-for, an
 //! ask-again) travel in `kept`, its own stored form, which the core never reads.
 
 use crate::scope::Moment;
-use crate::store::Row;
+use crate::store::{Row, RowKey};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use serde::{Deserialize, Serialize};
@@ -110,6 +114,7 @@ pub struct TurnBody {
 /// A later message of a turn: one ordered part after the turn's own text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageBody {
+    pub conversation: ConversationId,
     pub turn: TurnId,
     /// Its place among the turn's later messages, from 0.
     pub order: u32,
@@ -125,9 +130,44 @@ pub fn level_of_kept(table: &Name, row: &Row) -> Option<u8> {
     level_in(table, &row.body).map(|level| level.unwrap_or(u8::MAX))
 }
 
-/// True when `body` reads as the stored form of the kind of `table`, one of the four (false for another table).
-pub fn reads_as_its_form(table: &Name, body: &[u8]) -> bool {
-    matches!(level_in(table, body), Some(Some(_)))
+/// The key of a conversation.
+pub fn conversation_key(conversation: ConversationId) -> RowKey {
+    RowKey::by_id(TABLE_CONVERSATION, conversation.0)
+}
+
+/// The key of a session: it hangs on its conversation's.
+pub fn session_key(conversation: ConversationId, session: SessionId) -> RowKey {
+    RowKey::new(TABLE_SESSION, [conversation.0.to_stored(), session.0.to_stored()].concat())
+}
+
+/// The key of a turn: it hangs on its conversation's.
+pub fn turn_key(conversation: ConversationId, turn: TurnId) -> RowKey {
+    RowKey::new(TABLE_TURN, [conversation.0.to_stored(), turn.0.to_stored()].concat())
+}
+
+/// The key of a later message: it hangs on its turn's (and so on its conversation's).
+pub fn message_key(conversation: ConversationId, turn: TurnId, message: MessageId) -> RowKey {
+    RowKey::new(TABLE_MESSAGE, [conversation.0.to_stored(), turn.0.to_stored(), message.0.to_stored()].concat())
+}
+
+/// True when `body` reads as the stored form of the kind of `key`'s table, one of the four, and `key` is the key
+/// that form names: its own id after the ids its form says it hangs on (false for another table).
+pub fn fits_its_form(key: &RowKey, body: &[u8]) -> bool {
+    use crate::form::decode;
+    let own = |n: usize| key.key.len() == 33 * n && Id::from_stored(&key.key[33 * (n - 1)..]).is_some();
+    let starts = |ids: &[Id]| key.key.starts_with(&ids.iter().flat_map(|id| id.to_stored()).collect::<Vec<u8>>());
+    let t = &key.table;
+    if *t == TABLE_CONVERSATION {
+        decode::<ConversationBody>(body).is_ok() && own(1)
+    } else if *t == TABLE_SESSION {
+        decode::<SessionBody>(body).is_ok_and(|b| own(2) && starts(&[b.conversation.0]))
+    } else if *t == TABLE_TURN {
+        decode::<TurnBody>(body).is_ok_and(|b| own(2) && starts(&[b.conversation.0]))
+    } else if *t == TABLE_MESSAGE {
+        decode::<MessageBody>(body).is_ok_and(|b| own(3) && starts(&[b.conversation.0, b.turn.0]))
+    } else {
+        false
+    }
 }
 
 /// The band in `body` read as the form of `table`'s kind: `None` for another table, `Some(None)` when it does not read.

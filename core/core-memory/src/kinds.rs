@@ -96,15 +96,21 @@ pub fn kinds() -> Vec<KindDecl> {
 
 /// Need G50: the four kinds of a person's conversation (`core_rows::conversation`), each in its own table, written
 /// only by the one pack that fills the keeper port, each row born once. Nothing indexes them: the keeper keeps the
-/// order of a thread in a table of its own, so Memory makes no index row of one, and a put of one is forged.
+/// order of a thread in a table of its own, so Memory makes no index row of one, and a put of one is forged. A
+/// conversation's sessions, turns and messages, and a turn's messages, go with its erase: their keys hang on its key.
 fn kept_kinds(with_any_row: &[core_base::register::Name]) -> Vec<KindDecl> {
-    use core_rows::conversation::{KEPT_TABLES, OPERATION_CREATE_ONCE, PORT_CONVERSATION_KEEPER};
+    use core_rows::conversation::{KEPT_TABLES, OPERATION_CREATE_ONCE, PORT_CONVERSATION_KEEPER, TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN};
     use core_rows::store::KeeperPort;
     KEPT_TABLES
         .iter()
         .map(|table| {
             let mut kind = KindDecl::new(table.clone(), table.clone(), Shape::Table);
             kind.erased_with = with_any_row.to_vec();
+            if *table == TABLE_CONVERSATION {
+                kind.erased_with.extend([TABLE_SESSION, TABLE_TURN, TABLE_MESSAGE]);
+            } else if *table == TABLE_TURN {
+                kind.erased_with.push(TABLE_MESSAGE);
+            }
             kind.keeper_port = Some(KeeperPort { port: PORT_CONVERSATION_KEEPER, operation: OPERATION_CREATE_ONCE });
             kind
         })

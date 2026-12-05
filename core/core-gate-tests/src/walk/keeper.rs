@@ -9,8 +9,8 @@ use core_base::register::{Name, Refusal};
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use core_rows::conversation::{
-    ConversationBody, ConversationId, MessageBody, MessageId, PORT_CONVERSATION_KEEPER, SessionBody, SessionId, TABLE_CONVERSATION, TABLE_MESSAGE,
-    TABLE_SESSION, TABLE_TURN, TurnBody, TurnId,
+    ConversationBody, ConversationId, MessageBody, MessageId, PORT_CONVERSATION_KEEPER, SessionBody, SessionId, TABLE_MESSAGE, TABLE_TURN, TurnBody,
+    TurnId, conversation_key, message_key, session_key,
 };
 use core_rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
 use core_rows::scope::{Moment, level};
@@ -45,7 +45,7 @@ fn turn(name: &str) -> TurnId {
 }
 
 fn turn_key(name: &str) -> RowKey {
-    RowKey::by_id(TABLE_TURN, turn(name).0)
+    core_rows::conversation::turn_key(conversation(), turn(name))
 }
 
 fn note_kind(pack: &Name) -> KindDecl {
@@ -63,7 +63,7 @@ fn declaration(pack: Name) -> Declaration {
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["begin", "say", "say_again", "message", "roster", "grant", "record", "forge_index", "summary"].into_iter().map(write).collect();
+    d.verbs = ["begin", "say", "say_again", "say_astray", "message", "roster", "grant", "record", "forge_index", "summary"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
@@ -115,19 +115,21 @@ impl CompiledBody for TalkBody {
             "begin" => {
                 let c = ConversationBody { person: cx.actor.id, at, level: ask.level, kept: Vec::new() };
                 let s = SessionBody { conversation: conversation(), at, anchor: None, seated: None, level: ask.level, kept: Vec::new() };
-                let b = born(Batch::new(), RowKey::by_id(TABLE_CONVERSATION, conversation().0), cx, &c);
-                let b = born(b, RowKey::by_id(TABLE_SESSION, session().0), cx, &s);
+                let b = born(Batch::new(), conversation_key(conversation()), cx, &c);
+                let b = born(b, session_key(conversation(), session()), cx, &s);
                 born(b, turn_key(&ask.name), cx, &a_turn(cx, &ask))
             }
             "say" => born(Batch::new(), turn_key(&ask.name), cx, &a_turn(cx, &ask)),
+            // A turn at a key that does not hang on its conversation's: an erase of the conversation would miss it.
+            "say_astray" => born(Batch::new(), RowKey::by_id(TABLE_TURN, turn(&ask.name).0), cx, &a_turn(cx, &ask)),
             // The same turn put again over the one that stands: a rewrite.
             "say_again" => {
                 let stands = view.get(&turn_key(&ask.name)).ok_or_else(bad)?;
                 Batch::new().expect(turn_key(&ask.name), Expected::Version(stands.version())).put(Draft::in_form(turn_key(&ask.name), TABLE_TURN, cx.place, &a_turn(cx, &ask)).expect("a form encodes"))
             }
             "message" => {
-                let m = MessageBody { turn: turn(&ask.name), order: 0, text: ask.text.clone(), level: ask.level, kept: Vec::new() };
-                born(Batch::new(), RowKey::by_id(TABLE_MESSAGE, MessageId::of(&[ask.text.as_bytes()]).0), cx, &m)
+                let m = MessageBody { conversation: conversation(), turn: turn(&ask.name), order: 0, text: ask.text.clone(), level: ask.level, kept: Vec::new() };
+                born(Batch::new(), message_key(conversation(), turn(&ask.name), MessageId::of(&[ask.text.as_bytes()])), cx, &m)
             }
             // A row of the core's other notions, beside a turn of its own.
             "roster" => {
@@ -205,9 +207,9 @@ fn g50_the_keeper_writes_a_conversation_a_session_two_turns_and_a_fork() {
     done(ask(&mut gate, "talker.say", &said("t3", Some("t1"), "another way on"), 4_200));
     done(ask(&mut gate, "talker.message", &said("t2", None, "and a second part"), 4_300));
     let snapshot = gate.store.snapshot();
-    let session: SessionBody = snapshot.get(&RowKey::by_id(TABLE_SESSION, session().0)).and_then(|row| row.read_in_form().ok()).expect("the session stands");
+    let session: SessionBody = snapshot.get(&session_key(conversation(), session())).and_then(|row| row.read_in_form().ok()).expect("the session stands");
     assert_eq!((session.conversation, session.seated), (conversation(), None), "a session of the conversation, seated nowhere");
-    assert!(snapshot.get(&RowKey::by_id(TABLE_CONVERSATION, conversation().0)).is_some(), "the conversation stands");
+    assert!(snapshot.get(&conversation_key(conversation())).is_some(), "the conversation stands");
     let [t1, t2, t3] = ["t1", "t2", "t3"].map(|t| stored_turn(&gate, t).expect("the turn stands"));
     assert_eq!((t1.follows, t1.text.as_str()), (None, "hello"));
     assert_eq!((t2.follows, t2.text.as_str()), (Some(turn("t1")), "how are you"), "the second turn holds its own text alone");
@@ -229,6 +231,8 @@ fn g50_a_second_packs_turn_and_a_rewrite_are_refused_and_without_a_keeper_nothin
     assert_eq!(refusal.word, core_gate::commit::words::NOT_THE_KEEPER, "{refusal}");
     let (refusal, _) = refused(ask(&mut gate, "talker.say_again", &said("t1", None, "hello, rewritten"), 4_200));
     assert_eq!(refusal.word, core_gate::commit::words::KEPT_ROW_BORN_ONCE, "{refusal}");
+    let (refusal, _) = refused(ask(&mut gate, "talker.say_astray", &said("t9", Some("t1"), "a turn its conversation's erase would miss"), 4_250));
+    assert_eq!(refusal.word, core_memory::words::WRONG_SHAPE, "{refusal}");
     assert_eq!(stored_turn(&gate, "t1").map(|t| t.text), Some("hello".into()), "the turn reads as it was born");
     assert!(stored_turn(&gate, "t2").is_none());
 
@@ -311,4 +315,23 @@ fn g50_an_erased_turn_takes_what_was_written_from_it_and_is_never_born_again() {
     let (refusal, _) = refused(ask(&mut gate, "talker.say", &said("t1", None, "the harbour plans, again"), 4_500));
     assert!([core_memory::words::ROW_ERASED, core_memory::words::NOT_SHOWN].contains(&refusal.word), "the erased key is never born again: {refusal}");
     assert!(stored_turn(&gate, "t1").is_none());
+}
+
+/// The erase of a conversation takes its session, its turns and their later messages: their keys hang on its key,
+/// and the core's erase follows them (`KindDecl::erased_with`, by key prefix).
+#[test]
+fn g50_an_erased_conversation_takes_its_session_turns_and_messages() {
+    let f = Folders::new();
+    let mut gate = vault(&f, &[BYSTANDER, TALKER]);
+    done(ask(&mut gate, "talker.begin", &said("t1", None, "hello"), 4_000));
+    done(ask(&mut gate, "talker.say", &said("t2", Some("t1"), "how are you"), 4_100));
+    done(ask(&mut gate, "talker.message", &said("t2", None, "and a second part"), 4_200));
+    let me = owner(&gate);
+    let (held_id, _) = held(call(&mut gate, me, "erase the conversation", "memory.erase", &conversation_key(conversation()), home(), at(4_300)));
+    confirm_own(&mut gate, me, "his own confirm", &held_id, at(4_400));
+    tick_quiet(&mut gate, 4_500, 8);
+    let snapshot = gate.store.snapshot();
+    for table in core_rows::conversation::KEPT_TABLES {
+        assert!(snapshot.scan(&table, &[]).is_empty(), "the erase left a row of {table}");
+    }
 }
