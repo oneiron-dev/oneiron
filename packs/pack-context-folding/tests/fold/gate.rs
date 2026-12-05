@@ -63,7 +63,7 @@ fn a_fold_by_kind_puts_a_stub_with_its_handle_in_the_window_and_fold_unfold_appe
 #[test]
 fn a_reader_who_may_not_read_one_turn_of_the_span_gets_no_fold_of_it_and_that_readers_window_holds_the_raw_turns() {
     let mut vault = vault();
-    let reader = vault.let_in_agent("Scout", Some(home()));
+    let reader = vault.let_in_agent("reader-agent", Some(home()));
     // Turn 1 sits in another world the reader is not let into.
     let turns = vec![turn(&mut vault, "read the seed catalogue", home()), turn(&mut vault, "the neighbour's private plot plan", elsewhere()), turn(&mut vault, "plan the beds", home())];
     let m = marked(&mut vault, &mark(&turns, 0, 2, Some(FoldKind::ReplOutput), "three turns", 2), home());
