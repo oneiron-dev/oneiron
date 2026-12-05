@@ -31,7 +31,7 @@ fn every_name_the_declaration_uses_is_under_the_packs_own_and_every_key_is_norma
 fn every_verb_the_declaration_names_has_an_entry_in_the_body_and_no_entry_is_undeclared() {
     let declared: BTreeSet<_> = declaration().verbs.into_iter().map(|verb| verb.name).collect();
     use verbs::*;
-    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, BIND, CHOOSE, COOLDOWN_CLEAR, HERE_REPORT, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE]).collect();
+    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, BIND, CHOOSE, COOLDOWN_CLEAR, HERE_REPORT, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE, HEAL_REPORT, HEAL_COUNT]).collect();
     assert_eq!(declared, entries);
 }
 
@@ -288,7 +288,7 @@ fn the_rows_of_model_here_and_the_fill_turns_stay_on_the_machine_that_wrote_them
     let declared = crate::declaration();
     let staying: Vec<_> = declared.kinds.iter().filter(|kind| !kind.travels()).map(|kind| kind.name.clone()).collect();
     assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL], "a filler's report and the turn of held fills are one machine's");
-    assert_eq!(declared.kinds.len(), 7);
+    assert_eq!(declared.kinds.len(), 8);
 }
 
 // The old raw-control admission as a rule: every raw spelling of a tool needs tool calling, every raw spelling of a
