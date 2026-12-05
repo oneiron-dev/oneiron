@@ -77,7 +77,10 @@ admits no writer of this pack's: `text_door::on_a_page_whose_kind_admits_no_docu
   `documents.reopen`: the opener's own take-back of a withdraw is the Admin's or the Owner's. A reopen scoped to the
   opener's own withdrawal needs a power the Gate scopes to a row (need DOCED-OWN-REOPEN); not built.
 - 18 (an anchor's frontier known to the target line and above its floor before it authorises an edit, old
-  `entity_doc/verbs.rs` 438 to 474): NOT DONE in this run.
+  `entity_doc/verbs.rs` 438 to 474): MENDED in part. Each version a call's anchors name is read on the target line
+  first (after the anchor's document, before its span): an operation no line holds, or one of an unmerged fork, is
+  `documents.not_shown` (`mend::an_anchor_whose_version_the_target_line_does_not_know_authorises_no_edit`). Above the
+  line's history floor: the core's (need DOCED-HISTORY-FLOOR).
 - OPEN, written down with their old lines, no mend: 16 (the old proposal held forks of several entities and settled
   the set, old `entity_doc/forks.rs` 438 to 466, 512 to 522, 610 to 645); 17 (a cursor carried past a deleted
   character, old `entity_doc/verbs.rs` 460 to 474: DOCED-CURSOR); 19 (operations arriving on a settled fork, and the

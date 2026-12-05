@@ -13,6 +13,7 @@
 - DOCED-VERSION-OF-LINE | `MemoryCalls::read_at(view, document, Some(at))` refuses (`None`) a version that names an operation not of `document`'s line (an unimported fork's on the head) | the read folds any heads handed for the entity | 8 (the pack checks what it sees; an operation wholly taken out on its fork escapes it)
 - DOCED-OPENER-LINEAGE | the Gate hands a body, for a held act's answer and for a verdict, whether the actor is in the run tree of a named holder at a named moment (`ActContext::in_run_tree_of(&Holder, Moment) -> bool`, or the lineage of the held answer) | nobody settles a proposal his own run tree made | 4 (an answer from another member of the opener's run tree)
 - DOCED-OWN-REOPEN | a power the Gate scopes to a row's opener (`documents.reopen` of a fork its caller withdrew), given by the Member preset | a withdraw's declared undo is the opener's own | none (the declared undo is the Admin's today)
+- DOCED-HISTORY-FLOOR | a body learns whether a version of a line is above that line's history floor (`MemoryCalls::read_at` refuses one below it, or a `floor_of(document) -> Version`) | an anchor below the floor authorises no edit (old verbs.rs 438-474) | none (reading 18's second half)
 
 Landed (run J3, the text door, landing 126) and used: G37-DOOR (the Gate's door to the text layer), G45 (one
 accept is one commit), DOCED-KIND (another pack's kind admits this pack's writers by `writer_admission`) and the

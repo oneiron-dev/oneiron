@@ -160,6 +160,7 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     sources_fit(&args.sources)?;
     let (_, kind) = act.entity(args.document.entity)?;
     open_line(act, args.document)?;
+    let mut known_versions = std::collections::BTreeSet::new();
     let live = act.text(args.document, None)?;
     // The read is walked once for the call, for the cursors its edits name: each edit's span and quote are then
     // look-ups, not walks of the text.
@@ -175,6 +176,12 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         // The old order: the anchor's document first, then its span, then (for a replace) its quote.
         if anchor.document.entity != args.document.entity {
             return Err(refusal_of(AnchorRefusal::AnotherDocument));
+        }
+        // An anchor authorises an edit only from a version the target line knows (old `entity_doc/verbs.rs` lines
+        // 438 to 474): each version the call's anchors name is read on that line, once (an operation no line holds,
+        // or one of another line, is not shown). Whether it is above the line's history floor is the core's.
+        if known_versions.insert(&anchor.version) {
+            act.text(args.document, Some(&anchor.version))?;
         }
         // A cursor that is no character of the live text gives no span: the anchor is detached.
         let detached = || refusal_of(AnchorRefusal::QuotedSpanChanged);

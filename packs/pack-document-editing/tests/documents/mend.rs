@@ -273,3 +273,27 @@ fn sentence_1_on_two_machines_two_peoples_edits_meet_at_the_exchange_and_a_delet
     assert_eq!(refused(tried).word.as_str(), "documents.anchor_detached", "today's answer of the clause that waits for DOCED-CURSOR");
     assert_eq!(text_of(&mut first, head, None).0, "the egret stood in the reeds atdawn", "the detached edit wrote nothing");
 }
+
+/// Reading 18 (old `entity_doc/verbs.rs` lines 438 to 474): an anchor's version must be one the target line knows
+/// before the anchor authorises an edit. An anchor whose cursors and quote fit the live text but whose version
+/// names an operation no line of the entity holds is refused, and nothing is written; an anchor of an unmerged
+/// fork's version is refused on the head.
+#[test]
+fn an_anchor_whose_version_the_target_line_does_not_know_authorises_no_edit() {
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    let dawn = anchor(&mut vault, None, head, 35, 39);
+    let unknown = Version::of([core_pack_api::document::OpId(core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("documents.real_vault_test"), &[b"no operation"]))]);
+    let forged = Anchor { version: unknown, ..dawn.clone() };
+    let refusal = refused(vault.owner_answer(verbs::EDIT, &replace(head, forged, "dusk", Vec::new()), home()));
+    assert_eq!(refusal.word.as_str(), "documents.not_shown", "a version no line holds authorises nothing");
+    let forked: Forked = by(&mut vault, None, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
+    let heron = anchor(&mut vault, None, forked.fork, 4, 9);
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(forked.fork, heron, "egret", Vec::new()));
+    let (_, fork_version) = text_of(&mut vault, forked.fork, None);
+    let of_the_fork = Anchor { version: fork_version, ..dawn.clone() };
+    assert_eq!(refused(vault.owner_answer(verbs::EDIT, &replace(head, of_the_fork, "dusk", Vec::new()), home())).word.as_str(), "documents.not_shown", "a fork's version is no version of the head");
+    assert_eq!(text_of(&mut vault, head, None).0, TEXT, "nothing was written");
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(head, dawn, "dusk", Vec::new()));
+    assert_eq!(text_of(&mut vault, head, None).0, "the heron stood in the shallows at dusk", "the anchor of the head's own version still edits");
+}
