@@ -190,3 +190,21 @@ fn an_erase_with_the_body_switched_off_takes_the_run_its_calls_and_its_end() {
     let left: Vec<String> = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::CALL || k.table == kinds::RESULT).map(|(k, _)| k.table.as_str().to_owned()).collect();
     assert!(left.is_empty(), "no call or end row stays: {left:?}");
 }
+
+/// A cancelled run has no next try: cancel by its starter ends a stopped run, a resume and a second cancel are
+/// refused `codemode.run_ended`; another person's cancel of a run they are not shown is `codemode.unknown_run`.
+#[test]
+fn a_cancelled_run_has_no_next_try() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    script.stopping.store(true, Ordering::SeqCst);
+    let stopped = answer_of(vault.owner_answer(verbs::EXECUTE, &program("list\nstop\nlist", &[notes::LIST]), home()));
+    script.stopping.store(false, Ordering::SeqCst);
+    let away = vault.let_in("member-away-0002", Some(elsewhere()));
+    assert_eq!(word(vault.call_as(&away.key, verbs::CANCEL, &run_named(stopped.run), elsewhere())), words::UNKNOWN_RUN);
+    let cancelled: RunStatus = vault.owner(verbs::CANCEL, &run_named(stopped.run), home());
+    assert_eq!((cancelled.state, cancelled.calls), (RunState::Cancelled, 1));
+    assert_eq!(word(vault.owner_answer(verbs::RESUME, &run_named(stopped.run), home())), words::RUN_ENDED);
+    assert_eq!(word(vault.owner_answer(verbs::CANCEL, &run_named(stopped.run), home())), words::RUN_ENDED);
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 1, "nothing ran after the cancel");
+}
