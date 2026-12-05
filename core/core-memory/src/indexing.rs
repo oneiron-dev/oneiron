@@ -23,15 +23,19 @@ use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Indexed, KindDecl, Row, RowKey, View};
 use std::collections::BTreeSet;
 
-/// True when a kind declares anything indexed.
-pub(crate) fn indexes_anything(indexed: &Indexed) -> bool {
-    indexed.words || indexed.vector || indexed.graph
+/// True when a row of this kind enters the shared index: its kind declares something indexed and is not held. A
+/// held row (`ReaderRule::Holders`) enters none: an entry is judged by the marks it carries, which name no holder,
+/// and its words would move every other reader's counts and scores. The ONE test of it, for a row being written
+/// ([`index_into`]), a row already stored ([`index_arrived`]: arrived, back from an archive, restored) and a way in
+/// that owes entries (Replica's `owes_index`).
+// CHOICE[cw-c-personband-1]: a held row enters no shared index; its own reader finds it by a read, never by a search.
+pub fn enters_shared_index(kind: &KindDecl) -> bool {
+    (kind.indexed.words || kind.indexed.vector || kind.indexed.graph) && !matches!(kind.readers, core_rows::store::ReaderRule::Holders)
 }
 
-/// Joins one row onto the batch's upkeep when its kind declares something indexed.
-// CHOICE[cw-c-personband-1]: a held row (`ReaderRule::Holders`) enters no shared index: an entry is judged by the marks it carries, which name no holder, and its words would move every other reader's counts and scores.
+/// Joins one row onto the batch's upkeep when it enters the shared index ([`enters_shared_index`]).
 pub(crate) fn index_into(ix: &mut Upkeep<'_>, kind: &KindDecl, doc: &IndexDoc) {
-    if indexes_anything(&kind.indexed) && !matches!(kind.readers, core_rows::store::ReaderRule::Holders) {
+    if enters_shared_index(kind) {
         ix.index(doc, &kind.indexed);
     }
 }
@@ -266,11 +270,12 @@ fn document_row_entity(view: &dyn View, key: &RowKey) -> Option<EntityId> {
     view.get(key).and_then(|row| crate::keys::entity_of_document_row(key, &row))
 }
 
-/// Indexes one stored row as its kind declares when it is shown here, else takes its entries out.
+/// Indexes one stored row as its kind declares when it is shown here and enters the shared index
+/// ([`enters_shared_index`]: a held row never does), else takes its entries out.
 fn index_stored(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey, kinds: &Register<KindDecl>) {
-    let declared = stored_doc(view, key).and_then(|(kind, doc)| kinds.get(&kind).map(|k| (k.indexed.clone(), doc)));
+    let declared = stored_doc(view, key).and_then(|(kind, doc)| kinds.get(&kind).filter(|k| enters_shared_index(k)).map(|k| (k.indexed.clone(), doc)));
     match declared {
-        Some((indexed, doc)) if indexes_anything(&indexed) => {
+        Some((indexed, doc)) => {
             ix.index(&doc, &indexed);
         }
         _ => {
