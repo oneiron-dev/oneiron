@@ -1,0 +1,120 @@
+//! The pack's input and output forms (postcard, fields in the order written) and its stored forms. Another pack
+//! calls `codemode.execute`, `codemode.resume` and `codemode.status` with these; `NOTES.md` copies them.
+
+use core_pack_api::base::Id;
+use core_pack_api::base::register::Name;
+use serde::{Deserialize, Serialize};
+
+/// The names of the forms, as the verbs' declarations give them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const EXECUTE: Name = Name::new("codemode.form.execute");
+    pub const RUN_NAMED: Name = Name::new("codemode.form.run_named");
+    pub const RUN_ANSWER: Name = Name::new("codemode.form.run_answer");
+    pub const RUN_STATUS: Name = Name::new("codemode.form.run_status");
+    pub const RESULT_READ: Name = Name::new("codemode.form.result_read");
+    pub const RESULT_SLICE: Name = Name::new("codemode.form.result_slice");
+}
+
+/// Where a program came from. `Vault`: its caller's own code. `Outside`: text that came from outside the vault (a
+/// foreign pack's script, a page, a message), named by where it came from; it runs only after a review while
+/// `codemode.outside_code.review` is on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CodeSource {
+    Vault,
+    Outside { origin: String },
+}
+
+/// `codemode.execute`: the program as text (no model writes or changes it: CHOICE[CMODE-1]), the input handed to
+/// it, the verbs it may call (each import is a verb of the catalogue, called by its name with the program's bytes
+/// as its args), and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Execute {
+    pub code: String,
+    pub input: Vec<u8>,
+    pub imports: Vec<Name>,
+    pub source: CodeSource,
+}
+
+/// `codemode.resume`, `codemode.cancel`, `codemode.status`: one run, by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunNamed {
+    pub run: Id,
+}
+
+/// Where a run is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunState {
+    /// Started and not ended: a run whose act was stopped, or held on a call that asks.
+    Running,
+    /// Ended with its output.
+    Finished,
+    /// Ended on a fault of the program or a stop of the bridge, with that word (`codemode.diverged` among them).
+    Failed { word: Name },
+    /// Cancelled: it has no next try.
+    Cancelled,
+    /// Code from outside the vault, not run: it waits on a reviewer's yes (`codemode.outside_code.review` is on).
+    AwaitingReview,
+}
+
+/// The answer of `codemode.execute` and `codemode.resume`: the run, where it is, how many calls it settled, and
+/// the program's output when it finished (the Gate keeps no copy of this answer: `answer_not_kept`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAnswer {
+    pub run: Id,
+    pub state: RunState,
+    pub calls: u64,
+    pub output: Vec<u8>,
+}
+
+/// The answer of `codemode.status` and `codemode.cancel`: where the run is, never its code or its output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStatus {
+    pub run: Id,
+    pub state: RunState,
+    pub calls: u64,
+    pub outside: bool,
+}
+
+/// `codemode.result.read`: a stretch of a finished run's output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultRead {
+    pub run: Id,
+    pub from: u64,
+    pub len: u64,
+}
+
+/// The answer of `codemode.result.read`: the output's whole length and the stretch asked (cut at its end).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultSlice {
+    pub total: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// What the guest is handed as its input: the caller's input, and the clock and seed from the run's row
+/// (CMODE-I4): a re-run sees the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestInput {
+    pub input: Vec<u8>,
+    pub frozen_unix_ms: u64,
+    pub seed: [u8; 32],
+}
+
+/// The stored form of a run's end (`codemode.result`, key `<run>/end`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEnd {
+    pub state: RunState,
+    pub output: Vec<u8>,
+}
+
+/// The value a form of this pack reads as: only the bytes `encode` wrote.
+pub fn read<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    match postcard::take_from_bytes::<T>(bytes) {
+        Ok((value, [])) => Some(value),
+        _ => None,
+    }
+}
+
+pub fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("a form of this pack is plain data")
+}
