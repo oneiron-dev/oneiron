@@ -122,3 +122,29 @@ fn a_reply_that_does_not_heal_is_kept_as_a_step_and_the_try_parks_for_the_next()
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|window| window == needle)
 }
+
+/// A key-shaped value of the scan's patterns, assembled at run time from short parts (no literal of it in the code).
+fn planted() -> String {
+    ["AK", "IA", "7Q3M", "X9P2", "R4T8", "V6W5"].concat()
+}
+
+fn repeats_the_planted_value() -> pack_model_routing::forms::SlotAnswer {
+    replies(&format!("```ts\nconst found = \"{}\";\n```", planted()))
+}
+
+/// Sentence 9 (the half the core lets pass): a reply that repeats a planted secret meets the core's write-time scan
+/// at `loop.step`: the step is not written, no row holds the value, and the run fails with the scan's word. The
+/// turn's half is NOT PASSED with G34 (no turn is posted yet).
+#[test]
+fn a_reply_that_repeats_a_planted_secret_meets_the_cores_write_time_scan_at_loop_step() {
+    let mut vault = vault(repeats_the_planted_value);
+    let cause = message(&mut vault, "find the value", home());
+    let ended: SeatEnded = vault.owner(TRY, &the_try(&cause), home());
+    assert_eq!(requests(&mut vault), 1, "the model was called and its reply came back");
+    assert_eq!(ended.end, SeatEnd::Failed { word: core_pack_api::base::register::Name::new("secret.content_holds_a_secret") });
+    assert!(step_rows(&mut vault).is_empty(), "no step was written");
+    let stored = vault.stored_rows();
+    vault.reopen();
+    let holding: Vec<_> = stored.iter().filter(|(key, row)| contains(&row.body, planted().as_bytes()) || contains(&key.key, planted().as_bytes())).map(|(key, _)| key.table.clone()).collect();
+    assert!(holding.is_empty(), "no row holds the planted value: {holding:?}");
+}
