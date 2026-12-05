@@ -78,3 +78,24 @@ fn a_marker_is_due_for_two_live_replacements_at_one_place_and_never_across_two()
     assert_eq!(two_live_replacements([(b.clone(), here), (a.clone(), here), (a.clone(), here)]), Some(both), "the members once each, in key order");
     assert_eq!(two_live_replacements([(a, here), (b, there)]), None, "a marker sits at one place and joins no two");
 }
+
+proptest::proptest! {
+    /// What arrives is data: whatever speaker a caller names, a candidate's trust is never above the label of the
+    /// record it was read from, nor above its speaker's own class; with no label the speaker's class stands.
+    #[test]
+    fn a_candidates_trust_is_never_above_its_records_label_or_its_speakers_class(speaker in 0usize..7, imported in proptest::bool::ANY, label in proptest::option::of(0usize..6)) {
+        use crate::forms::Speaker;
+        use core_pack_api::rows::memory::Source;
+        let speakers = [Speaker::Person, Speaker::Agent, Speaker::Counterparty, Speaker::System, Speaker::Tool, Speaker::Injected, Speaker::Unknown];
+        let labels = [Source::UserStated, Source::Observed, Source::Inferred, Source::Generated, Source::ToolOutput, Source::Imported];
+        let label = label.map(|i| labels[i]);
+        let alone = crate::body::candidate_evidence(speakers[speaker], imported, None);
+        let bounded = crate::body::candidate_evidence(speakers[speaker], imported, label);
+        proptest::prop_assert!(crate::trust::source_rank(bounded) <= crate::trust::source_rank(alone));
+        if let Some(label) = label {
+            proptest::prop_assert!(crate::trust::source_rank(bounded) <= crate::trust::source_rank(label));
+        } else {
+            proptest::prop_assert_eq!(bounded, alone);
+        }
+    }
+}

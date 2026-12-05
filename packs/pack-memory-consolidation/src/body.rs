@@ -5,7 +5,7 @@ use crate::declaration::declaration;
 use crate::forms::*;
 use crate::plan::{PlanCandidate, PlanHead, PlanRules, SourceRead, plan_round, quote_at_span};
 use crate::strength::{ArchiveCandidate, ArchivePolicy, StrengthScales, StrengthWeights, archive_fence, offered_to_archive, signals_from_evidence, strength_score};
-use crate::trust::{TurnRole, turn_trust_class};
+use crate::trust::{TurnRole, source_meet, turn_trust_class};
 use crate::{PACK, cohort, evidence, keys, kinds, lanes, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -197,14 +197,9 @@ impl ConsolidateBody {
             };
             subjects.extend(subject);
             let (read, age_ms) = self.source_read(cx, view, core, candidate);
-            let role = match candidate.speaker {
-                Speaker::Person => TurnRole::User,
-                Speaker::Agent => TurnRole::Assistant,
-                Speaker::Counterparty => TurnRole::Counterparty,
-                Speaker::System | Speaker::Tool | Speaker::Injected | Speaker::Unknown => TurnRole::Other,
-            };
-            // Words of a tool, of the system or of an unknown speaker are a tool's output as evidence: the least trust.
-            let evidence = turn_trust_class(role, candidate.imported).unwrap_or(Source::ToolOutput);
+            // The speaker is the caller's word; the pinned record's own label bounds it (need G131 until then).
+            let label = core.memory().read_row(view, &candidate.source.key).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read::<RecordBody>()).map(|body| body.source);
+            let evidence = candidate_evidence(candidate.speaker, candidate.imported, label);
             planned.push(PlanCandidate { subject, predicate: candidate.predicate.clone(), value: candidate.value.clone(), place: candidate.place, source: candidate.source.key.clone(), evidence, read, age_ms });
         }
         let mut heads = Vec::new();
@@ -527,6 +522,22 @@ impl ConsolidateBody {
 /// The frame of a call of one of Memory's verbs on the row at `key`, at the act's own place.
 fn memorys_frame(cx: &ActContext, key: &RowKey) -> Vec<u8> {
     encode(&ActInput { place: Some(cx.place), args: encode(key), ..ActInput::default() })
+}
+
+/// The trust a candidate's words carry as evidence: the class of its speaker (words of a tool, of the system or of an
+/// unknown speaker are a tool's output, the least trust), never above the label of the record it was read from when
+/// that is a record (what arrives is data: a caller who names a person as the speaker of a tool's output gains
+/// nothing). A source that is no record (a document) has no label to bound it until the core's read of a row's
+/// trust (need G131).
+pub fn candidate_evidence(speaker: Speaker, imported: bool, label: Option<Source>) -> Source {
+    let role = match speaker {
+        Speaker::Person => TurnRole::User,
+        Speaker::Agent => TurnRole::Assistant,
+        Speaker::Counterparty => TurnRole::Counterparty,
+        Speaker::System | Speaker::Tool | Speaker::Injected | Speaker::Unknown => TurnRole::Other,
+    };
+    let spoken = turn_trust_class(role, imported).unwrap_or(Source::ToolOutput);
+    label.map_or(spoken, |label| source_meet(spoken, label))
 }
 
 /// The members of a marker over the live replacements of one claim: `None` unless two or more are live and all sit
