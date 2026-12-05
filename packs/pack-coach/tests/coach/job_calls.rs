@@ -28,6 +28,8 @@ use serde::{Deserialize, Serialize};
 const DAY_MS: u64 = 86_400_000;
 const DISPATCH: Name = Name::new("dispatch");
 const WAKES: Name = Name::new("dispatch.wake_seen");
+/// The test's own record of every call received, by its act: the job its cause names (not a row of agent-dispatch's).
+const CALLS: Name = Name::new("dispatch.call_received");
 const FORM: Name = Name::new("dispatch.form.any");
 
 /// `Cause`, `MessageClass`, `JobWake` and `WakeArgs` as agent-dispatch's names page spells them (postcard, fields in
@@ -77,7 +79,7 @@ struct WakeSeen {
 fn dispatch() -> Declaration {
     let mut d = Declaration::new(DISPATCH, Version::new(0, 0, 1));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(WAKES, WAKES, Shape::Table)];
+    d.kinds = vec![KindDecl::new(WAKES, WAKES, Shape::Table), KindDecl::new(CALLS, CALLS, Shape::Table)];
     d.effects = vec![EffectDecl { name: WAKES, guarded: false }];
     d.verbs = vec![VerbDecl::write(verbs::DISPATCH_WAKE, FORM, FORM, REVERSIBLE_WORK, Undo::Unstated, &[WAKES])];
     d
@@ -95,12 +97,13 @@ impl CompiledBody for DispatchInItsPlace {
         let args: WakeArgs = postcard::from_bytes(&frame.args).map_err(|_| unreadable())?;
         let wake = Id::of(Purpose::new("dispatch.wake.id"), &[&args.agent.to_stored(), args.cause.kind.as_str().as_bytes(), args.cause.row.table.as_str().as_bytes(), &args.cause.row.key]);
         let key = RowKey::new(WAKES, wake.to_stored().to_vec());
+        let call = Draft::of(RowKey::new(CALLS, cx.act.to_stored().to_vec()), CALLS, cx.place, &args.cause.kind);
         // A second wake for the same agent and cause answers the first and writes no second row (the names page).
         let batch = if view.get(&key).is_some() {
-            Batch::new()
+            Batch::new().put(call)
         } else {
             let seen = WakeSeen { args, occurrence: cx.act, at: cx.at, by_the_coach: cx.actor == pack_holder(&PACK) };
-            Batch::new().put(Draft::of(key, WAKES, cx.place, &seen))
+            Batch::new().put(call).put(Draft::of(key, WAKES, cx.place, &seen))
         };
         Ok(Answer { output: postcard::to_allocvec(&Woken { wake, class: MessageClass::FollowUp }).expect("plain data"), batch, ..Answer::default() })
     }
@@ -152,6 +155,16 @@ fn seen(vault: &mut Vault) -> Vec<WakeSeen> {
     let rows = vault.rows_of::<WakeSeen>(&WAKES);
     vault.reopen();
     rows
+}
+
+/// How many calls each job has made so far, by the test pack's record.
+fn calls_by_job(vault: &mut Vault) -> std::collections::BTreeMap<String, usize> {
+    let rows = vault.rows_of::<Name>(&CALLS);
+    vault.reopen();
+    rows.into_iter().fold(Default::default(), |mut by, job| {
+        *by.entry(job.as_str().to_string()).or_default() += 1;
+        by
+    })
 }
 
 fn shipped_on() -> Vec<Name> {
@@ -214,10 +227,19 @@ fn a_late_coach_job_fires_once_after_a_reopen_and_counts_on_from_now_tune_lapses
     }
     let (switched, _) = wakes_in_ticks(&mut vault, 3);
     assert_eq!(switched, 1, "tune, switched on, is armed and called at once; seats, switched off, is not called again");
-    vault.reopen();
+    // The read closes the vault and opens it again: the close and the reopen of the sentence.
+    let before = calls_by_job(&mut vault);
     vault.machine.later(3 * DAY_MS);
     let (late, refused) = wakes_in_ticks(&mut vault, 3);
-    assert_eq!(late, 3, "three periods late, issues, improve and cases_author are each called once");
+    assert_eq!(late, 3, "three periods late, three calls");
+    let after = calls_by_job(&mut vault);
+    let new = |job: &Name| after.get(job.as_str()).copied().unwrap_or(0) - before.get(job.as_str()).copied().unwrap_or(0);
+    for job in [jobs::ISSUES, jobs::IMPROVE, jobs::CASES_AUTHOR] {
+        assert_eq!(new(&job), 1, "{job}, three periods late, is called ONCE");
+    }
+    for job in [jobs::SEATS, jobs::TUNE, jobs::AUDITS, jobs::DISTILL, jobs::JUDGMENTS] {
+        assert_eq!(new(&job), 0, "{job} is not called: switched off, or lapsed");
+    }
     let lapsed: Vec<&Refusal> = refused.iter().filter(|r| r.word == Name::new("schedule.past_its_window")).collect();
     assert_eq!(lapsed.len(), 1, "tune lapses once and is not called: {refused:?}");
     assert!(lapsed[0].why.contains(jobs::TUNE.as_str()), "{lapsed:?}");
