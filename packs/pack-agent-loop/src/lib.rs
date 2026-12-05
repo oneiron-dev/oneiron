@@ -123,22 +123,35 @@ pub mod outside {
     /// holds its power, because it runs inside the member's call").
     pub const MODEL_BIND: Name = Name::new("model.bind");
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    /// No paid attempt is among them (`model.attempt.paid`, `.unkept`): until a request is journalled before its send
+    /// (the core's c-sendmark-1), this seat asks no route paid by use (the chief's order B1).
     pub const MODEL_CALL_POWERS: [Name; 3] = [MODEL_GENERATE_UNKEPT, MODEL_BIND, MODEL_ATTEMPT_FREE_UNKEPT];
     /// model-routing's words (its names, `words` and `words::failure`) that say its call SENT NOTHING and that a
     /// wait may change: no offer bound, every offer or the asked one resting, an offer changed while held, a limit
     /// of the provider's, nothing left this machine, a route not admitted. Only these park a try.
     pub const MODEL_LEFT_NOTHING: [&str; 8] = ["model.no_offer", "model.all_cooling", "model.offer_cooling", "model.offer_changed", "model.failure.rate_limited", "model.failure.quota_spent", "model.failure.not_sent", "model.failure.route_refused"];
+    /// model-routing's words for a failure the provider ANSWERED that a wait may change: an outage (`server_error`,
+    /// `empty`) or a sign-in (`auth`, `seat_signed_out`). The end is known (the provider answered), so the strict
+    /// rule does not hold them: the try parks on `loop.retry_waits` and the run waits it out (the lead's ruling A1;
+    /// the owner's ruling of 28 Nov: no limit on approved work).
+    pub const MODEL_WAITED_OUT: [&str; 4] = ["model.failure.server_error", "model.failure.empty", "model.failure.auth", "model.failure.seat_signed_out"];
+    /// model-routing's sentences (its `walk.rs` and `attempt.rs`) that say a `model.failure.timeout` STARTED NO
+    /// REQUEST: the deadline had passed at the bind or at the attempt, or every offer rests past it. Such a timeout
+    /// is no unknown outcome (the lead's ruling A2); any other timeout came after a send and stays not confirmed.
+    pub const MODEL_TIMEOUT_SENT_NOTHING: [&str; 2] = ["no request was started", "rests past the call's deadline"];
     /// model-routing's words whose end IS known and that no wait changes: the request itself failed (its
-    /// `AfterFailure::EndCall`), the provider answered with a failure, or the call cannot be made as asked. The step
-    /// closes failed with the word. Every other word of model-routing's (`model.not_confirmed`, a cut after the
-    /// send, a timeout, a word this build does not know) is an end NOT KNOWN: the step closes not confirmed.
-    pub const MODEL_FAILED: [&str; 22] = [
+    /// `AfterFailure::EndCall`), or the call cannot be made as asked. The step closes failed with the word. Every
+    /// other word of model-routing's (`model.not_confirmed`, a cut after the send, a timeout after a send, a word
+    /// this build does not know) is an end NOT KNOWN: the step closes not confirmed.
+    pub const MODEL_FAILED: [&str; 18] = [
         "model.failure.invalid_request", "model.failure.context_exceeded", "model.failure.content_filtered", "model.failure.unsupported",
-        "model.failure.server_error", "model.failure.auth", "model.failure.seat_signed_out", "model.failure.empty",
         "model.offer_paid_by_use", "model.offer_not_paid_by_use", "model.paid_not_carried", "model.quote_below_cost", "model.unpaid",
         "model.schema_not_met", "model.voice_not_served", "model.answer_kept", "model.offer_not_bound", "model.over_bound", "model.unreadable",
         "model.row_invalid", "model.no_such_row", "model.no_such_verb",
     ];
+    /// model-routing's report of one healed reply (`HealReport { model, repairs }`): a seat's power, held so each
+    /// heal is counted against the model that wrote the reply.
+    pub const MODEL_HEAL_REPORT: Name = Name::new("model.heal.report");
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.
     pub const TASKS_FACT: Name = Name::new("tasks.fact");
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names

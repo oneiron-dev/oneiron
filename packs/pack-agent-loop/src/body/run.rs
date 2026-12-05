@@ -21,7 +21,7 @@ use crate::{kinds, keys, outside, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{EntityBody, RecordBody, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{EntityBody, EntityId, RecordBody, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 
@@ -45,15 +45,22 @@ pub fn source_of(run: &SeatRun) -> Option<RowKey> {
     Some(cause.row.clone())
 }
 
-/// The task the model reads: the words of the row the step is written from, as the view serves them (a message's
-/// or a prompt's text, a task's name), and nothing else: no row key and no internal id (old
-/// `engine_executor/repl/request.rs` sent the task's text). None: the view shows no text of it, and no model is called.
-pub fn shown_text(view: &dyn View, source: &RowKey) -> Option<String> {
+/// The task the model reads: the words of the row the step is written from, as the view serves them, and nothing
+/// else: no row key and no internal id (old `engine_executor/repl/request.rs` sent the task's text). A message's or a
+/// prompt's text; for an entity (a task) its document, its brief, under its name, read through Memory's own read
+/// of a document (the view gives every edit of it or none; no power of the tasks pack's is needed). None: the view
+/// shows no such text (a task with no brief shown too), and no model is called.
+pub fn shown_text(view: &dyn View, core: &dyn CoreCalls, source: &RowKey) -> Option<String> {
     let row = view.get(source)?;
     let text = if source.table == TABLE_RECORD {
         row.read::<RecordBody>()?.text
     } else if source.table == TABLE_ENTITY {
-        row.read::<EntityBody>()?.label
+        let label = row.read::<EntityBody>()?.label;
+        let brief = core.memory().read_document(view, EntityId(Id::from_stored(&source.key)?))?;
+        if brief.trim().is_empty() {
+            return None;
+        }
+        format!("{label}\n\n{brief}")
     } else {
         return None;
     };
@@ -90,6 +97,38 @@ fn retry_waits(cx: &ActContext) -> Vec<u64> {
     }
 }
 
+/// What a refusal of the model call does to its step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterRefusal {
+    /// The end is known and a wait may change it: the step closes waiting on the word, the try parks.
+    Parks,
+    /// No request was started and none can be before the run's wrap: the run ends landed.
+    Lands,
+    /// The end is known and no wait changes it: the step closes failed with the word.
+    Fails,
+    /// The request may have left and its end is not known: the step closes not confirmed, never sent again.
+    NotConfirmed,
+}
+
+/// The rule of a refusal of `model.generate.unkept` (model-routing's words, its names `words` and `words::failure`).
+/// THE STRICT RULE IS FOR AN UNKNOWN OUTCOME ONLY: a timeout that started no request ends landed when the run has a
+/// wrap (the call's deadline is the wrap) and parks otherwise; an answered outage or sign-in parks.
+pub fn after_refusal(refusal: &Refusal, wraps: bool) -> AfterRefusal {
+    let word = refusal.word.as_str();
+    let sent_nothing = word == "model.failure.timeout" && outside::MODEL_TIMEOUT_SENT_NOTHING.iter().any(|sentence| refusal.why.contains(sentence));
+    if sent_nothing {
+        if wraps { AfterRefusal::Lands } else { AfterRefusal::Parks }
+    } else if outside::MODEL_LEFT_NOTHING.contains(&word) || outside::MODEL_WAITED_OUT.contains(&word) {
+        AfterRefusal::Parks
+    } else if !word.starts_with("model.") || outside::MODEL_FAILED.contains(&word) {
+        // A refusal of the core's (a missing power, the hub not installed, an answer withheld) or an end
+        // model-routing knows.
+        AfterRefusal::Fails
+    } else {
+        AfterRefusal::NotConfirmed
+    }
+}
+
 /// What the model said, healed onto the bare wire. The reply kept is the text the heal cleaned (the program, then
 /// the speech), so the kept reply and the kept program never disagree; a console block the model wrote is in
 /// neither (LOOP-I4). A reply that did not heal keeps no word: its refusal goes back to the model.
@@ -108,6 +147,11 @@ pub fn replied_from(reply_parts: &[&str], finished_cleanly: bool, model: String)
     };
     let reply = [program.as_deref(), speech.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n");
     Replied { model, reply, heal, program, speech }
+}
+
+/// How many repairs the heal took: each of the three cleanings once, and each console block it threw away.
+pub fn repairs_of(heal: &HealSeen) -> u32 {
+    [heal.trimmed_transport_whitespace, heal.stripped_code_fence, heal.stripped_exec_wrapper].into_iter().map(u32::from).sum::<u32>().saturating_add(heal.discarded_console_blocks)
 }
 
 /// How a step with a reply ends while its program cannot go out. NEEDS[G34]: here the program's calls run, each as
@@ -169,8 +213,13 @@ impl Try<'_> {
 
     /// The try the opened part names sends its request once and commits the closed part with the reply.
     fn send(&self, step: u64, opened: &StepOpened, kept: &[KeptStep]) -> Result<Answer, Refusal> {
-        // Another try than the one named finds the step open with no closed part: its request may have left.
-        if opened.calls_at != self.run.landed {
+        // The opening try handed again (an earlier `landed` than the one named) has sent nothing: the step stays open
+        // and the try parks; the try named sends. A LATER try finds the step open with no closed part: the named try
+        // may have sent, so its request may have left (the lead's ruling A3).
+        if opened.calls_at > self.run.landed {
+            return Ok(ended(SeatEnd::Parked { after_ms: 0, left: self.run.left.clone().unwrap_or_default() }).ending_in(words::STEP_OPENED));
+        }
+        if opened.calls_at < self.run.landed {
             return self.close_failed(step, StepEnd::NotConfirmed);
         }
         let Some(Built { call, made, .. }) = window::build(self.cx, self.view, self.core, &self.run, kept) else {
@@ -195,17 +244,18 @@ impl Try<'_> {
             // The call ran before and its answer is not at hand: whether it was served is not known.
             InnerCall::DoneNotAtHand(_) => return self.close_failed(step, StepEnd::NotConfirmed),
             InnerCall::Refused(refusal) => {
-                let word = refusal.word.as_str();
-                return if outside::MODEL_LEFT_NOTHING.contains(&word) {
-                    // Nothing left, and a wait may change it: the step closes waiting on the word, the try parks.
-                    let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end: StepEnd::Waits { on: refusal.word.clone() } }))?;
-                    Ok(self.parked(batch, words::PARKED))
-                } else if !word.starts_with("model.") || outside::MODEL_FAILED.contains(&word) {
-                    // A refusal of the core's (a missing power, the hub not installed, an answer withheld) or an end
-                    // model-routing knows: the step closes failed with its word.
-                    self.close_failed(step, StepEnd::Failed { word: refusal.word })
-                } else {
-                    self.close_failed(step, StepEnd::NotConfirmed)
+                return match after_refusal(&refusal, self.run.wrap_at.is_some()) {
+                    AfterRefusal::Parks => {
+                        // A wait may change it: the step closes waiting on the word, the try parks.
+                        let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end: StepEnd::Waits { on: refusal.word.clone() } }))?;
+                        Ok(self.parked(batch, words::PARKED))
+                    }
+                    AfterRefusal::Lands => {
+                        let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end: StepEnd::Waits { on: refusal.word.clone() } }))?;
+                        Ok(Answer { batch, ..ended(SeatEnd::Ended).ending_in(words::LANDED) })
+                    }
+                    AfterRefusal::Fails => self.close_failed(step, StepEnd::Failed { word: refusal.word }),
+                    AfterRefusal::NotConfirmed => self.close_failed(step, StepEnd::NotConfirmed),
                 };
             }
         };
@@ -214,7 +264,15 @@ impl Try<'_> {
         };
         let texts: Vec<&str> = head.parts.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
         let replied = replied_from(&texts, head.finish == Finish::Stop, head.served_model.clone());
-        let healed = replied.heal.refusal.is_none() && (replied.heal.stripped_code_fence || replied.heal.stripped_exec_wrapper || replied.heal.trimmed_transport_whitespace || replied.heal.discarded_console_blocks != 0);
+        let repairs = repairs_of(&replied.heal);
+        let healed = replied.heal.refusal.is_none() && repairs != 0;
+        if healed {
+            // Each heal is reported against the model that wrote the reply (model-routing's `model.heal.report`, a
+            // seat's power): a count and a moment, never a word of the reply. A report refused leaves the step as it
+            // is: the count is model-routing's, the step this pack's.
+            let report = ActInput { args: encode(&HealReport { model: replied.model.clone(), repairs }), ..ActInput::default() }.encode();
+            let _ = self.core.call_verb(&outside::MODEL_HEAL_REPORT, &report);
+        }
         let closed = closed_after(replied);
         let end = closed.end.clone();
         let batch = self.put(step, Half::Closed, StepPart::Closed(closed))?;

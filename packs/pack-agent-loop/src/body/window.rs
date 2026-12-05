@@ -86,10 +86,10 @@ fn log(run: &SeatRun, kept: &[KeptStep]) -> (Vec<PastStep>, Vec<RowKey>) {
 
 /// The window of the next model call of `run`, from the rows the act's view gives. None: the view shows no text of
 /// the row the step is written from (the new turn), and no model is called.
-pub fn build(cx: &ActContext, view: &dyn View, _core: &dyn CoreCalls, run: &SeatRun, kept: &[KeptStep]) -> Option<Built> {
+pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatRun, kept: &[KeptStep]) -> Option<Built> {
     let source = source_of(run)?;
     // Part 5, read first: with no new turn shown there is no window.
-    let task = shown_text(view, &source)?;
+    let task = shown_text(view, core, &source)?;
     let mut parts = Vec::new();
     // Part 1, the stable prefix: this pack's teaching of the wire, the language Setting, the opener's grammar.
     // NEEDS[agent-definitions]: the definition's instructions and soul by `agentdef.get` (the run names no definition

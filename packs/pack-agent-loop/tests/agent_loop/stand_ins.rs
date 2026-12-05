@@ -5,14 +5,14 @@
 //! - `wire`: fills `model.slot` as an endpoint does (model-routing's test filler, as seat-endpoint's tests copy it):
 //!   it answers with the reply a test scripts and counts every request it was handed in a row of its own.
 
-use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::MEMBER;
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, Source, TABLE_RECORD};
+use core_pack_api::rows::memory::{EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, Source, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
+use core_pack_api::rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
 use pack_agent_loop::forms::names as form;
 use pack_agent_loop::forms::{Cause, MessageClass, RunRef, SeatEnd, SeatEnded, SeatRun, WakeCarried};
@@ -42,11 +42,13 @@ fn unreadable() -> Refusal {
 pub const TRY: Name = Name::new("dispatch.try");
 /// The kind of the message that wakes a run in these tests: a record of Memory (a room's message stands in its place).
 pub const MESSAGE: Name = Name::new("dispatch.tests_message");
+/// A task of the stand-in's: an entity of Memory's with a text document (its brief), as the tasks pack keeps one.
+pub const TASK: Name = Name::new("dispatch.tests_task");
 
 pub fn dispatch() -> Declaration {
     let mut d = Declaration::new(Name::new("dispatch"), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(MESSAGE, TABLE_RECORD, Shape::Record) }];
+    d.kinds = vec![KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(MESSAGE, TABLE_RECORD, Shape::Record) }, KindDecl::new(TASK, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })];
     d.ports_offered = vec![
         PortDecl::new(outside::DISPATCH_SEAT, form::SEAT_RUN, form::SEAT_ENDED)
             .with(PortOperation::new(outside::DISPATCH_SEAT_DESCRIBE, Reach::Inside, form::SEAT_NOTHING, form::SEAT_DESCRIBED))
@@ -61,7 +63,8 @@ pub fn dispatch() -> Declaration {
     d.words.role_presets = vec![RolePreset { role: MEMBER, powers: vec![TRY] }];
     // Every holder on the way narrows the onward calls: the dispatcher holds the power of the seat's model call
     // (NAMES[agent-dispatch], "THE DISPATCHER HOLDS, FOR ITS SEATS": a line for its lead adds it).
-    d.grant_asked.powers = outside::MODEL_CALL_POWERS.into_iter().chain([core_pack_api::decls::grant::powers::READ]).collect();
+    // The dispatcher holds every power of its seat's onward calls (every holder on the way narrows them).
+    d.grant_asked.powers = outside::MODEL_CALL_POWERS.into_iter().chain([core_pack_api::decls::grant::powers::READ, outside::MODEL_HEAL_REPORT]).collect();
     d
 }
 
@@ -156,6 +159,11 @@ impl CompiledBody for Wire {
 /// installed with the core's verb and a tick; the model put by the Owner through model-routing's verbs and bound to
 /// the role our own agents' turns use.
 pub fn vault(script: Script) -> Vault {
+    vault_paid_by(script, PaidBy::Free)
+}
+
+/// The vault with its one offer paid as `paid`.
+pub fn vault_paid_by(script: Script, paid: PaidBy) -> Vault {
     let build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(wire(), Wire(wire(), script))
@@ -180,7 +188,7 @@ pub fn vault(script: Script) -> Vault {
         max_output_tokens: 0,
     };
     let model = Model { id: "family/wire".to_string(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: Prices::default(), descriptions: ["a model".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
-    let offer = OfferRow { name: SLUG.to_string(), model: model.id.clone(), provider: WIRE.to_string(), wire_model: "wire-model".to_string(), kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false };
+    let offer = OfferRow { name: SLUG.to_string(), model: model.id.clone(), provider: WIRE.to_string(), wire_model: "wire-model".to_string(), kinds: vec![CallKind::Generate], paid, outside_agent: false };
     let season = Season { name: "latest".to_string(), roles: BTreeMap::from([(outside::MODEL_ROLE.to_string(), vec![SLUG.to_string()])]), replaced: None };
     put(&mut vault, pack_model_routing::verbs::PROVIDER_PUT, &provider);
     put(&mut vault, pack_model_routing::verbs::MODEL_PUT, &model);
@@ -248,4 +256,29 @@ pub fn step_rows(vault: &mut Vault) -> Vec<pack_agent_loop::forms::StepRow> {
     let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_agent_loop::kinds::STEP).filter_map(|(_, row)| row.read_in_form().ok()).collect();
     vault.reopen();
     rows
+}
+
+/// A task the Owner puts at home: an entity labelled `label`, its id made from `origin`, with `brief` as its text
+/// document when given.
+pub fn task(vault: &mut Vault, origin: &[u8], label: &str, brief: Option<&str>) -> EntityId {
+    let put = PutEntityInput { kind: TASK, origin: origin.to_vec(), label: label.to_owned(), fields: BTreeMap::new(), level: level::PRIVATE, written_from: Vec::new() };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&put).expect("plain data"), ..ActInput::default() };
+    let key: RowKey = postcard::from_bytes(&proofs_host::done(vault.owner_frame(PUT_ENTITY, frame, home()), &PUT_ENTITY).0).expect("the entity's key");
+    let entity = EntityId(Id::from_stored(&key.key).expect("an entity's key is its id"));
+    if let Some(brief) = brief {
+        let edit = EditDocumentInput { entity, offset: 0, remove: 0, insert: brief.to_owned(), source: Source::UserStated, written_from: Vec::new() };
+        let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("plain data"), ..ActInput::default() };
+        proofs_host::done(vault.owner_frame(EDIT_DOCUMENT, frame, home()), &EDIT_DOCUMENT);
+    }
+    entity
+}
+
+/// One try of a run woken by a fact of `task` (the cause's key starts with the task's id, as the tasks pack keys a
+/// fact), its run named by `run`.
+pub fn task_try(task: EntityId, run: &[u8]) -> SeatRun {
+    let mut key = task.id().to_stored().to_vec();
+    key.extend_from_slice(b"fact 0001");
+    let cause = Cause { kind: outside::TASKS_FACT, row: RowKey::new(outside::TASKS_FACT, key) };
+    let wake = WakeCarried { wake: Id::of(Purpose::new("loop.tests"), &[b"wake", run]), cause, class: MessageClass::FollowUp, caused_by: agent() };
+    SeatRun { run: RunRef::OfAgent { agent: agent(), n: 1 }, id: Id::of(Purpose::new("loop.tests"), &[run]), agent: agent(), landed: 0, wakes: vec![wake], line: None, recipe: None, wrap_at: None, child: None, left: None }
 }

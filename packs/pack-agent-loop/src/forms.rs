@@ -436,6 +436,14 @@ pub enum Finish {
     Incomplete,
 }
 
+/// The input of `model.heal.report` (model-routing 0.2.0, `forms::rows`): the id of the `model.model` row the reply
+/// was served by, and how many repairs the one reply took (at least 1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealReport {
+    pub model: String,
+    pub repairs: u32,
+}
+
 /// The first fields of `CallAnswered` up to the served model (`parts`, `finish`, `usage`, `served.offer`,
 /// `served.model`); the rest of the bytes is model-routing's and is left unread. `usage` is `Option<Usage>`, whose
 /// six counts (`input.total`, `input.cache_read`, `input.cache_write`, `output.total`, `output.text`,

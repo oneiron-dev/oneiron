@@ -7,9 +7,9 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::TABLE_RECORD;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
-use pack_agent_loop::forms::{SeatEnd, SeatRun};
+use pack_agent_loop::forms::{SeatEnd, SeatEnded, SeatRun};
 use pack_agent_loop::words;
-use pack_model_routing::forms::FailureClass;
+use pack_model_routing::forms::{FailureClass, HealCount, Named, PaidBy};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -94,11 +94,11 @@ fn a_rate_limit_parks_on_the_first_of_the_retry_waits() {
     assert_eq!(requests(&mut vault), 1);
 }
 
-/// HIGH 2 (e): a stop after the model answered and before the step's commit (here the core's write-time scan
-/// refuses the reply's row): the next try sends nothing and closes the step not confirmed. (The same try handed
-/// again with the SAME bytes is not proved here: on this bench it sends again; NOTES.md, what is not done.)
+/// HIGH 2 (e): the core's write-time scan refuses the closed part (the reply repeats a planted value), and a later
+/// try sends nothing and closes the step not confirmed. (The same try handed again with the SAME bytes is not
+/// proved here: on this bench it sends again; NOTES.md, what is not done.)
 #[test]
-fn a_stop_after_the_answer_and_before_the_commit_sends_nothing_again() {
+fn a_reply_the_write_time_scan_refuses_is_not_sent_again_by_a_later_try() {
     let planted = ["AK", "IA", "7Q3M", "X9P2", "R4T8", "V6W5"].concat();
     let mut vault = vault(|| replies(&format!("const found = \"{}\";", ["AK", "IA", "7Q3M", "X9P2", "R4T8", "V6W5"].concat())));
     let cause = message(&mut vault, "find the value", home());
@@ -108,4 +108,79 @@ fn a_stop_after_the_answer_and_before_the_commit_sends_nothing_again() {
     assert_eq!(after.end, SeatEnd::Failed { word: words::NOT_CONFIRMED });
     assert_eq!(requests(&mut vault), 1, "the request is not sent again");
     assert!(vault.tables_holding(planted.as_bytes()).is_empty());
+}
+
+/// MED (lib.rs:134; the lead's ruling A1): a provider's ANSWERED failure is a known end: an outage
+/// (`server_error`, `empty`) or a sign-in (`auth`, `seat_signed_out`) parks the try on the first of
+/// `loop.retry_waits` after one call, and the run waits it out.
+#[test]
+fn an_outage_or_a_sign_in_the_provider_answered_parks_on_the_first_retry_wait() {
+    let scripts: [Script; 4] = [|| fails(FailureClass::ServerError), || fails(FailureClass::Empty), || fails(FailureClass::Auth), || fails(FailureClass::SeatSignedOut)];
+    for script in scripts {
+        let mut vault = vault(script);
+        let cause = message(&mut vault, "a provider that answered with a failure", home());
+        let (ended, _) = drive(&mut vault, the_try(&cause));
+        assert!(matches!(ended.end, SeatEnd::Parked { after_ms: 250, .. }), "{:?}", ended.end);
+        assert_eq!(requests(&mut vault), 1);
+    }
+}
+
+/// MED (run.rs:236; ruling A3): the opening try handed again (the same `landed`) has sent nothing: the step stays
+/// open and the try parks; the try the opened part names sends the request once.
+#[test]
+fn the_opening_try_handed_again_leaves_the_step_open_and_the_named_try_sends_once() {
+    let mut vault = vault(a_program);
+    let cause = message(&mut vault, "open me twice", home());
+    let run = the_try(&cause);
+    let opened: SeatEnded = vault.owner(TRY, &run, home());
+    assert!(matches!(opened.end, SeatEnd::Parked { after_ms: 0, .. }), "{:?}", opened.end);
+    let again: SeatEnded = vault.owner(TRY, &run, home());
+    assert!(matches!(again.end, SeatEnd::Parked { .. }), "the step stays open: {:?}", again.end);
+    let (ended, _) = drive(&mut vault, SeatRun { landed: 1, ..run });
+    assert_eq!(ended.end, SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED });
+    assert_eq!(requests(&mut vault), 1, "the request is sent once");
+}
+
+/// MED (run.rs:59; ruling A4): a task's wake sends the task's document (its brief) when the view shows it; a task
+/// with no document shown makes no call.
+#[test]
+fn a_tasks_wake_sends_its_brief_and_a_task_with_no_brief_makes_no_call() {
+    let mut vault = vault(a_program);
+    let briefed = task(&mut vault, b"stand-in task 0001", "Invoice review", Some("Count the open invoices of account 7731 and list the oldest."));
+    let _ = drive(&mut vault, task_try(briefed, b"briefed run"));
+    let sent = sent(&mut vault);
+    assert_eq!(sent.len(), 1, "one request");
+    assert!(sent[0].contains("Count the open invoices of account 7731 and list the oldest."), "the brief is sent: {:?}", sent[0]);
+    let bare = task(&mut vault, b"stand-in task 0002", "A task with no brief", None);
+    let (ended, _) = drive(&mut vault, task_try(bare, b"bare run"));
+    assert_eq!(ended.end, SeatEnd::Failed { word: words::CAUSE_NOT_SHOWN });
+    assert_eq!(requests(&mut vault), 1, "no call for the task with no brief");
+}
+
+/// The chief's order B1: until a request is journalled before its send (the core's c-sendmark-1), the seat asks
+/// no route paid by use: its Grant holds neither paid attempt, and with only a paid offer no request leaves.
+#[test]
+fn a_paid_offer_is_never_called_and_the_seat_holds_no_paid_power() {
+    let powers = pack_agent_loop::declaration().grant_asked.powers;
+    for paid in [Name::new("model.attempt.paid"), Name::new("model.attempt.paid.unkept")] {
+        assert!(!powers.contains(&paid), "the seat asks no power of {paid}");
+    }
+    let mut vault = vault_paid_by(a_program, PaidBy::Use);
+    let cause = message(&mut vault, "only a paid offer", home());
+    let (ended, _) = drive(&mut vault, the_try(&cause));
+    assert!(!matches!(ended.end, SeatEnd::Failed { ref word } if word == &words::PROGRAM_NOT_CARRIED), "no reply came: {:?}", ended.end);
+    assert_eq!(requests(&mut vault), 0, "a paid offer is never called");
+}
+
+/// The chief's order B2 (sentence 4's half): each healed reply is reported to model-routing against the model that
+/// wrote it (`model.heal.report`), and its count at the run's place reads one reply healed.
+#[test]
+fn a_healed_reply_is_counted_against_its_model() {
+    let mut vault = vault(|| replies("```ts\nconst healed = 1;\n```"));
+    let cause = message(&mut vault, "heal me", home());
+    let (ended, _) = drive(&mut vault, the_try(&cause));
+    assert_eq!(ended.end, SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED });
+    let count: HealCount = vault.owner(pack_model_routing::verbs::HEAL_COUNT, &Named { name: "family/wire".to_string() }, home());
+    assert_eq!(count.replies, 1, "{count:?}");
+    assert!(count.repairs >= 1, "{count:?}");
 }

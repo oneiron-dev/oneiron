@@ -85,12 +85,12 @@ fn a_reply_that_did_not_finish_cleanly_keeps_no_program() {
 }
 
 /// Sentence 9's own-row half, on the declaration only: the Grant the pack asks for itself LISTS its own entries and
-/// moments, the seat's model call (`model.bind` among them, which writes model-routing's fill rows inside the call)
-/// and the core's read, and no power that gives a Grant; the pack's own effects are `loop.*`.
+/// moments, the seat's model call (`model.bind` among them, which writes model-routing's fill rows inside the call),
+/// the report of a heal, and the core's read, and no power that gives a Grant; the pack's own effects are `loop.*`.
 #[test]
-fn the_packs_own_grant_lists_only_its_entries_its_moments_the_seats_model_call_and_read() {
+fn the_packs_own_grant_lists_only_its_entries_its_moments_the_seats_model_call_the_heal_report_and_read() {
     let d = declaration();
-    let allowed: Vec<_> = [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ].into_iter().chain(outside::MODEL_CALL_POWERS).collect();
+    let allowed: Vec<_> = [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ, outside::MODEL_HEAL_REPORT].into_iter().chain(outside::MODEL_CALL_POWERS).collect();
     for power in &d.grant_asked.powers {
         assert!(allowed.contains(power), "{power} is not a power the pack needs");
         assert!(!power.as_str().starts_with("grant."), "{power} gives a Grant");
@@ -188,4 +188,28 @@ fn a_console_tag_inside_a_string_of_the_program_stays_alike_in_the_program_and_t
     let replied = replied_from(&[program], true, model());
     assert_eq!(replied.program.as_deref(), Some(program));
     assert!(replied.reply.contains(program), "{:?}", replied.reply);
+}
+
+/// MED (lib.rs:134, run.rs:271; the lead's rulings A1 and A2): the strict rule is for an unknown outcome only. An
+/// outage or a sign-in the provider answered parks; a timeout that started no request (model-routing's own
+/// sentences, its `walk.rs` and `attempt.rs`) ends the run landed; a timeout after a send, `model.not_confirmed` and
+/// a word this build does not know stay not confirmed; a request the provider cannot take fails.
+#[test]
+fn only_an_unknown_outcome_is_not_confirmed() {
+    use crate::body::run::{AfterRefusal, after_refusal};
+    use core_pack_api::base::register::{Name, Refusal};
+    let refused = |word: &'static str, why: &str| after_refusal(&Refusal::new(Name::new(word), why), true);
+    for word in ["model.failure.server_error", "model.failure.empty", "model.failure.auth", "model.failure.seat_signed_out", "model.failure.rate_limited", "model.all_cooling"] {
+        assert_eq!(refused(word, "the provider answered"), AfterRefusal::Parks, "{word}");
+    }
+    for why in ["the call's deadline had passed when it was bound: no request was started", "the call's deadline has passed: no request was started", "every offer of the role rests past the call's deadline"] {
+        assert_eq!(refused("model.failure.timeout", why), AfterRefusal::Lands, "{why}");
+    }
+    // With no wrap there is no deadline to be past: such a timeout parks.
+    assert_eq!(after_refusal(&Refusal::new(Name::new("model.failure.timeout"), "every offer of the role rests past the call's deadline"), false), AfterRefusal::Parks);
+    assert_eq!(refused("model.failure.timeout", "no offer of the role served; the last one failed (offer-wire: Failed(Timeout))"), AfterRefusal::NotConfirmed);
+    assert_eq!(refused("model.not_confirmed", "this call was bound before and its binding is not at hand"), AfterRefusal::NotConfirmed);
+    assert_eq!(refused("model.a_word_of_a_later_build", ""), AfterRefusal::NotConfirmed);
+    assert_eq!(refused("model.failure.invalid_request", ""), AfterRefusal::Fails);
+    assert_eq!(refused("grant.missing_power", ""), AfterRefusal::Fails);
 }
