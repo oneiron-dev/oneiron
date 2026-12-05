@@ -17,7 +17,7 @@ with `loop.program_not_carried`. Every place the next run fills is marked `NEEDS
   after a one-line edit 0.88 s, the workspace check 1.02 s, the tests 11.41 s; 3,541 lines of Rust in the crate by
   the tool's count. `tools/test_change.py pack-agent-loop` after a one-line edit: 3.3 to 12.6 s across this run's
   runs (the same load).
-- Tests: 58 (52 in the library, 6 doors through the base host), all passing.
+- Tests: 59 (53 in the library, 6 doors through the base host), all passing.
 
 ## The gate, sentence by sentence (the brief, part 6)
 | # | Result | Test or need |
@@ -54,6 +54,8 @@ The pure modules are in PORTED.md.
 ## Rules kept, and choices made
 - LOOP-I2: the opened part holds the reply before anything of it runs. In this issue nothing of the program runs, so
   the two parts are written in ONE batch; when G34 lands the opened part commits first (marked in `closed_after`).
+- The source of a step is the row agent-dispatch writes its wake from (its names, CHANGED-5): a child's prompt; for
+  a cause of kind `tasks.fact` the task's entity (the first 33 bytes of the fact's key); else the cause row itself.
 - LOOP-I3: a closed step is not run again: a try that finds the run's last step ended (`Rested`, `Declined`,
   `NotCarried`) answers as it ended and makes no model call (the reopen door).
 - LOOP-I4: a console block the model wrote is in no row: the kept reply is the reply with every block thrown away
