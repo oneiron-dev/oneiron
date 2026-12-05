@@ -78,7 +78,9 @@ fn installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member
     // A whole new text of the head is not a member's by the preset (the brief's list): the Owner holds it.
     let whole = WriteWholeArgs { entity: head.entity, base: None, text: "the egret".into(), proposal: None, reason: None, sources: Vec::new() };
     assert_eq!(refused(vault.call_as(&member.key, verbs::WRITE_WHOLE, &whole, home())).word.as_str(), "grant.missing_power");
-    assert_eq!(refused(vault.owner_answer(verbs::WRITE_WHOLE, &whole, home())).word.as_str(), "documents.not_shown", "the Owner's reaches the body (no text is read through the Gate yet)");
+    // The Owner's reaches the body, which reads the text through the Gate (the text door, run J3); the page's kind is
+    // the test pack `pages`'s and admits no write by documents, so the door refuses the edit.
+    assert_eq!(refused(vault.owner_answer(verbs::WRITE_WHOLE, &whole, home())).word.as_str(), "memory.wrong_shape", "the Owner's reaches the body, which reads the text; the page's kind admits no write by documents");
     assert!(vault.open_asks().is_empty(), "no refused call opened an ask");
 }
 

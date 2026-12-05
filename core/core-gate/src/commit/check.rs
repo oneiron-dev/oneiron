@@ -12,10 +12,12 @@ use super::words::{KIND_NOT_DECLARED, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
 use crate::words::{NOT_YOUR_TABLE, READ_WROTE};
 use core_base::fingerprint::Id;
 use core_rows::scope::Moment;
-use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_INDEX_OWED, WORK_VECTOR, WordCount, decode_row_key, encode_row_key};
+use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_INDEX_OWED, WORK_VECTOR, decode_row_key, encode_row_key};
 use core_memory::keys::{entity_of_document_key, row_of_archive_key, row_of_lineage_key};
 use core_rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, TABLE_CLAIM, TABLE_RECORD};
 use core_memory::shapes::{ClaimBody, DocumentEdit, EdgeBody, KIND_DOCUMENT_EDIT, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE};
+use core_memory::text_ops::{KIND_DOCUMENT_OP, OpRow, op_of_key};
+use core_memory::layout_ops::{KIND_LAYOUT_OP, LayoutOpRow, layout_op_of_key};
 use core_rows::memory::TABLE_ENTITY;
 use core_pack_api::VerbDecl;
 use core_pack::{CORE, CORE_PREFIXES, Tables};
@@ -58,11 +60,11 @@ fn is_index_table(table: &Name) -> bool {
 }
 
 /// The tables of Memory's content that hold a kind the pack declared (of Memory's shape).
-fn own_memory_tables(owner: &Name, tables: &Tables) -> BTreeSet<Name> {
+fn own_memory_tables(owner: &Name, power: &Name, tables: &Tables) -> BTreeSet<Name> {
     tables
         .kinds
         .iter()
-        .filter(|k| &k.owner == owner && shape_table_fits(&k.what.table, &k.what.shape).is_some())
+        .filter(|k| (&k.owner == owner || k.what.admits_writer(owner, power)) && shape_table_fits(&k.what.table, &k.what.shape).is_some())
         .map(|k| k.what.table.clone())
         .collect()
 }
@@ -88,19 +90,6 @@ fn indexed_row_of(table: &Name, body: &[u8]) -> Option<RowKey> {
     of.map(|of| of.row)
 }
 
-/// The content table a shared count's partition counts, from its body or, for a delete, its key
-/// (the partition key starts with the indexed table's name and a zero byte).
-fn counted_table(want: &Want) -> Option<Name> {
-    match want {
-        Want::Put(d) => postcard::from_bytes::<WordCount>(&d.body).ok().map(|c| c.table),
-        Want::Delete(key) => {
-            let zero = key.key.iter().position(|b| *b == 0)?;
-            Name::parse(std::str::from_utf8(&key.key[..zero]).ok()?).ok()
-        }
-        Want::Owe { .. } => None,
-    }
-}
-
 /// Memory's rows of a pack's batch that are not rows of the pack's own kinds, and the rows of
 /// Memory's content they hang from, by Memory's own keys (`core_memory::keys`) and its index
 /// bodies (J7-C, notes-17; gate-g5-5, gate-g5-12, gate-g5-13).
@@ -119,7 +108,7 @@ struct MemorySide {
 }
 
 impl MemorySide {
-    fn of(owner: &Name, batch: &Batch, tables: &Tables) -> MemorySide {
+    fn of(owner: &Name, power: &Name, batch: &Batch, tables: &Tables) -> MemorySide {
         let mut own = BTreeSet::new();
         let mut named = BTreeSet::new();
         let mut with_lineage = BTreeSet::new();
@@ -127,14 +116,14 @@ impl MemorySide {
         for want in &batch.wants {
             match want {
                 Want::Put(d) => {
-                    let own_kind = tables.kinds.get(&d.kind).filter(|k| tables.kinds.owner_of(&d.kind) == Some(owner) && k.table == d.key.table);
+                    let own_kind = tables.kinds.get(&d.kind).filter(|k| (tables.kinds.owner_of(&d.kind) == Some(owner) || admitted(owner, power, k, Shape::Record)) && k.table == d.key.table);
                     if own_kind.is_some_and(|k| shape_table_fits(&k.table, &k.shape).is_some()) {
                         own.insert(d.key.clone());
                     } else if own_kind.is_some_and(|k| k.shape == Shape::Table) {
                         with_lineage.insert(d.key.clone());
-                    } else if let Some(entity) = Some(d).filter(|d| d.kind == KIND_DOCUMENT_EDIT && d.key.table == TABLE_DOCUMENT).and_then(|d| entity_of_document_key(&d.key)) {
-                        // An edit of a document hangs from its entity: a row of the pack's kind in this batch, or one
-                        // already there, whose kind `check_side_rows_over` reads.
+                    } else if let Some(entity) = Some(d).filter(|d| is_document_row(d)).and_then(|d| entity_of_document_key(&d.key)) {
+                        // An edit of a document, and a text operation (need G37), hangs from its entity: a row of the
+                        // pack's kind in this batch, or one already there, whose kind `check_side_rows_over` reads.
                         named.insert(RowKey::by_id(TABLE_ENTITY, entity.0));
                         edited.insert(RowKey::by_id(TABLE_ENTITY, entity.0));
                         with_lineage.insert(d.key.clone());
@@ -157,8 +146,8 @@ impl MemorySide {
     /// An archive mark of a row this batch does not put is let through only for a row in a table
     /// that holds a kind the pack declared; its own kind is the store's to tell.
     // TRIAL[gate-j7c-2]: `check_batch` is handed no view, so the kind of a row already there (an archive's row) cannot be read: a row named but not put passes when its table holds one of the pack's kinds; `check_side_rows_over` reads the kind, and call.rs must call it.
-    fn check(&self, owner: &Name, tables: &Tables) -> Result<(), Refusal> {
-        let mine = own_memory_tables(owner, tables);
+    fn check(&self, owner: &Name, power: &Name, tables: &Tables) -> Result<(), Refusal> {
+        let mine = own_memory_tables(owner, power, tables);
         for row in self.named.iter().filter(|r| !self.own.contains(*r)) {
             if !(CONTENT_TABLES.contains(&row.table) && mine.contains(&row.table)) {
                 return refuse(NOT_YOUR_TABLE, format!("the pack {owner} writes Memory's side rows only of rows of its own kinds; {} is not", row.table));
@@ -168,8 +157,10 @@ impl MemorySide {
     }
 
     /// A delete of an index entry: its key ends with the stored key of the row it indexes
-    /// (`index::encode_row_key`), which must be one of the rows this batch's side rows hang from;
-    /// a count's partition must count one of their tables.
+    /// (`index::encode_row_key`), which must be one of the rows this batch's side rows hang from.
+    /// No step in the shared counts: Memory has written none since the index's fourth pass (`index::TABLE_COUNT`),
+    /// so no move holds one, and a count every pack's rows of one table share is no pack's to write (reading 2's MED
+    /// of the third text-door run: an own record beside an admitted one moved the other pack's count).
     fn admits_index(&self, want: &Want) -> bool {
         let table = match want {
             Want::Put(d) => &d.key.table,
@@ -177,7 +168,7 @@ impl MemorySide {
             Want::Owe { .. } => return false,
         };
         if table == &TABLE_COUNT {
-            return counted_table(want).is_some_and(|t| self.rows().any(|r| r.table == t));
+            return false;
         }
         match want {
             Want::Put(d) => indexed_row_of(table, &d.body).is_some_and(|r| self.rows().any(|m| *m == r)),
@@ -220,14 +211,14 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
         return refuse(crate::call::words::LARGE_BYTES_USE_REFUSED, format!("{} binds large bytes to a row of {} that its batch does not put", verb.name, u.key.table));
     }
     let core = owner == &CORE;
-    let side = MemorySide::of(owner, batch, tables);
+    let side = MemorySide::of(owner, &verb.power, batch, tables);
     if !core {
-        side.check(owner, tables)?;
+        side.check(owner, &verb.power, tables)?;
     }
 
     for want in &batch.wants {
         match want {
-            Want::Put(d) => check_put(owner, core, d, tables, &side)?,
+            Want::Put(d) => check_put(owner, &verb.power, core, d, tables, &side)?,
             Want::Delete(key) => {
                 if let Some(p) = NO_BODY_WRITES.iter().find(|p| key.table.is_under(p)) {
                     return refuse(NOT_YOUR_TABLE, format!("no body deletes a row of {p}'s tables"));
@@ -335,7 +326,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         return refuse(NOT_YOUR_TABLE, format!("{} expects a row of {} that its batch does not write, its act's view did not give and no move of Memory's expected: a body asks the commit only about its own rows", verb.name, asked.key.table));
     }
     if let Some(drafted) = batch.wants.iter().find_map(|want| match want {
-        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key.table) && !made.made_whole(d, batch) => Some(d),
+        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key) && !made.made_whole(d, batch) => Some(d),
         _ => None,
     }) {
         return refuse(crate::words::NOT_MEMORYS_MOVE, format!("{} answered with a row of {} that no move of Memory's made in this act, or without the rows and the expectations that move answered beside it: a claim and an edge enter through Memory's moves (`state_claim`, `put_entity_with_claims`), which set their approval, belief and writer; answer with the move's whole batch", verb.name, drafted.key.table));
@@ -347,11 +338,11 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     // Nor a step by hand at a side row of a claim or an edge where the move wrote NO row: a person's accept and a
     // withdrawal read the claim's lineage and write none, and a lineage drafted there would say anew who may read it.
     let put_by_a_move: Vec<&RowKey> = batch.wants.iter().filter_map(|want| match want {
-        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key.table) => Some(&d.key),
+        Want::Put(d) if MadeByMemory::only_by_a_move(&d.key) => Some(&d.key),
         _ => None,
     }).collect();
     let beside_a_moves_row = |want: &Want| match want {
-        Want::Put(Draft { key, .. }) | Want::Delete(key) if row_of_lineage_key(key).is_some_and(|row| MadeByMemory::only_by_a_move(&row.table)) => true,
+        Want::Put(Draft { key, .. }) | Want::Delete(key) if row_of_lineage_key(key).is_some_and(|row| MadeByMemory::only_by_a_move(&row)) => true,
         Want::Put(d) if is_index_table(&d.key.table) => indexed_row_of(&d.key.table, &d.body).is_some_and(|row| put_by_a_move.contains(&&row)),
         Want::Delete(key) if is_index_table(&key.table) => put_by_a_move.iter().any(|row| key.key.ends_with(&encode_row_key(row))),
         _ => false,
@@ -384,13 +375,36 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
             return refuse(OUTSIDE_THE_PLACE, format!("{} answered with a row of {} to write {cure}", verb.name, key.table));
         }
     }
-    let side = MemorySide::of(owner, by_hand, tables);
+    let side = MemorySide::of(owner, &verb.power, by_hand, tables);
     for row in side.named.iter().filter(|r| !side.own.contains(*r)) {
         let kind = view.get(row).map(|r| r.kind);
-        if kind.as_ref().and_then(|k| tables.kinds.owner_of(k)) != Some(owner) {
+        // Need DOCED-KIND: the document of another pack's entity whose kind admits this act's power.
+        let admitted_document = side.edited.contains(row) && kind.as_ref().and_then(|k| tables.kinds.get(k)).is_some_and(|k| matches!(k.shape, Shape::Entity { document: Some(_) }) && k.admits_writer(owner, &verb.power));
+        if kind.as_ref().and_then(|k| tables.kinds.owner_of(k)) != Some(owner) && !admitted_document {
             let whose = kind.as_ref().and_then(|k| tables.kinds.owner_of(k)).map_or("nobody", |n| n.as_str());
             return refuse(NOT_YOUR_TABLE, format!("the pack {owner} writes Memory's side rows only of rows of its own kinds; that row is {whose}'s"));
         }
+    }
+    // Need DOCED-KIND, at the root: a row of ANOTHER pack's kind that this act may write (an entity whose document, a
+    // record, its kind's `writer_admission` admits) enters only by the move of Memory's that the door admitted for it,
+    // as that move made it. Every step that names such a row (its put, a row of its document, a lineage row, an index
+    // entry or a count of its table, an archive mark, owed work) is a step of such a move, which the batch holds whole
+    // (`MadeByMemory::admitted_step`). An archive mark, a seal, a level change or a delete of another pack's row is no
+    // admitted move's step, whatever stands beside it.
+    // A row is another's when ANY kind at its key is not the pack's own: a kind the batch puts there or the kind of the
+    // row that stands there (the third run's HIGH). A put of the pack's own kind over another pack's row names that
+    // row, so the put itself, and its archive mark, level and seal beside it, is taken only as an admitted step.
+    let theirs: Vec<&RowKey> = side.rows().filter(|row| {
+        let put = by_hand.wants.iter().filter_map(|w| match w {
+            Want::Put(d) if d.key == **row => Some(d.kind.clone()),
+            _ => None,
+        });
+        let kinds: Vec<Name> = put.chain(view.get(row).map(|r| r.kind)).collect();
+        kinds.is_empty() || kinds.iter().any(|k| tables.kinds.owner_of(k) != Some(owner))
+    }).collect();
+    if let Some(step) = by_hand.wants.iter().find(|step| theirs.iter().any(|row| names_row(step, row)) && !made.admitted_step(step, batch)) {
+        let table = match step { Want::Put(d) => &d.key.table, Want::Delete(key) => &key.table, Want::Owe { work, .. } => work };
+        return refuse(NOT_YOUR_TABLE, format!("{} answered with a step in {table} about a row of another pack's kind that no move of Memory's admitted for this act made: another pack's row is written only by the move its kind admits (an edit, a fork or an import of its document, a record put), whole; its archive, seal, level and delete are that pack's", verb.name));
     }
     // A body replaces a document whole: an edit for an entity this batch does not put is taken only for an entity the
     // act's own view gave, whatever made the draft (Memory's door asks the same of its own edits).
@@ -408,7 +422,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         if let Want::Delete(key) = want {
             core_memory::delete_of_table_row(core_memory::SideRows(view), given, &tables.kinds, key)?;
             // An archive mark is taken back only by Memory's restore kept in this act (it judged every reader), whole.
-            let restored = made.moves.iter().any(|m| m.wants.contains(want) && m.wants.iter().all(|w| batch.wants.contains(w)) && m.expects.iter().all(|e| batch.expects.contains(e)));
+            let restored = made.moves.iter().any(|m| m.wants.contains(want) && MadeByMemory::holds_whole(m, batch));
             if key.table == TABLE_ARCHIVED && !restored {
                 return refuse(NOT_YOUR_TABLE, format!("{} takes an archive mark back by hand: only Memory's restore does", verb.name));
             }
@@ -421,6 +435,12 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         // been shown it at the place its mark keeps (`view::erase_word_seen`); else the one word.
         let could_see = |kind: Option<&Name>, place: &Place| kind.and_then(|kind| tables.kinds.owner_of(kind)) == Some(owner) && crate::view::erase_word_seen(readers, owner, kind, place);
         if CONTENT_TABLES.contains(&d.key.table) {
+            // A put over a row of another owner's kind replaces that row (commit/hook.rs `values_leaving` reads it as
+            // the row leaving): taken only as a step of a move the door admitted for that row, held whole, whatever
+            // kind the put names and whether or not `MemorySide` counted the put as the pack's own.
+            if view.get(&d.key).is_some_and(|row| tables.kinds.owner_of(&row.kind) != Some(owner)) && !made.admitted_step(want, batch) {
+                return refuse(NOT_YOUR_TABLE, format!("{} answered with a row of {} at a key where another pack's row stands: that row is written only by the move its kind admits, whole", verb.name, d.key.table));
+            }
             if let Some(closed) = core_memory::closed_by_a_mark_for(core_memory::SideRows(view), &d.key, &could_see) {
                 return Err(closed);
             }
@@ -445,7 +465,26 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     Ok(())
 }
 
-fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &MemorySide) -> Result<(), Refusal> {
+/// True when `step` names `row` of Memory's content: a step at its key, at its archive mark, at a row of its document
+/// (an entity's), at the lineage row of it or of such a row, an index entry of it, or owed work for it. (A count is no
+/// body's step at all: `MemorySide::admits_index`.)
+fn names_row(step: &Want, row: &RowKey) -> bool {
+    let of_row = |key: &RowKey| key == row || entity_of_document_key(key).is_some_and(|e| RowKey::by_id(TABLE_ENTITY, e.0) == *row);
+    let at = |key: &RowKey| of_row(key) || row_of_archive_key(key).as_ref() == Some(row) || row_of_lineage_key(key).is_some_and(|of| of_row(&of));
+    match step {
+        Want::Put(d) => at(&d.key) || (is_index_table(&d.key.table) && indexed_row_of(&d.key.table, &d.body).as_ref() == Some(row)),
+        Want::Delete(key) => at(key) || (is_index_table(&key.table) && key.key.ends_with(&encode_row_key(row))),
+        Want::Owe { key, .. } => decode_row_key(key).as_ref() == Some(row),
+    }
+}
+
+/// Need DOCED-KIND: true when `kind`, of the shape `shape`, is another pack's kind whose `writer_admission` admits an
+/// act of `owner` judged on `power` (`KindDecl::admits_writer`).
+fn admitted(owner: &Name, power: &Name, kind: &core_rows::store::KindDecl, shape: Shape) -> bool {
+    kind.shape == shape && kind.admits_writer(owner, power)
+}
+
+fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, tables: &Tables, side: &MemorySide) -> Result<(), Refusal> {
     let Some(kind) = tables.kinds.get(&d.kind) else {
         return refuse(KIND_NOT_DECLARED, format!("no declaration in force declares the kind {}", d.kind));
     };
@@ -461,7 +500,8 @@ fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &Memory
     if let Some(p) = core_only(&d.key.table) {
         return refuse(NOT_YOUR_TABLE, format!("only the core's verb for it writes {p}'s tables (DESIGN.md 4.4)"));
     }
-    if tables.kinds.owner_of(&d.kind) == Some(owner) {
+    // A record of another pack's kind that admits this act (need DOCED-KIND) is taken as the pack's own record.
+    if tables.kinds.owner_of(&d.kind) == Some(owner) || admitted(owner, power, kind, Shape::Record) {
         return match shape_table_fits(&kind.table, &kind.shape) {
             Some(false) => refuse(NOT_YOUR_TABLE, format!("the kind {} does not have the shape of {}", d.kind, kind.table)),
             _ => Ok(()),
@@ -475,7 +515,7 @@ fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &Memory
     // `check_side_rows_over` judge it), and the lineage row of a plain row or of such an edit put in this batch.
     let side_row = (d.kind == KIND_LINEAGE && row_of_lineage_key(&d.key).is_some_and(|r| side.own.contains(&r) || side.with_lineage.contains(&r)))
         || (d.kind == KIND_ARCHIVE_MARK && row_of_archive_key(&d.key).is_some())
-        || (d.kind == KIND_DOCUMENT_EDIT && side.with_lineage.contains(&d.key));
+        || (is_document_row(d) && side.with_lineage.contains(&d.key));
     // Need TASK-ABOUT-READ: a bind's row, taken only as Memory's move made it in this act (`check_side_rows_over`).
     let bind = d.kind == core_memory::KIND_GOES_WITH && d.key.table == core_memory::TABLE_GOES_WITH;
     if side_row || bind || (is_index_table(&d.key.table) && side.admits_index(&Want::Put(d.clone()))) {
@@ -488,17 +528,38 @@ fn check_put(owner: &Name, core: bool, d: &Draft, tables: &Tables, side: &Memory
     )
 }
 
-/// The writer a row of Memory's names, for the tables whose bodies carry one.
-fn writer_of(table: &Name, body: &[u8]) -> Option<Option<Id>> {
+/// A row of a document a pack's batch may hold beside its entity: an old-door edit, or a text operation (need G37) or
+/// a layout operation (need G48) at an operation's key (each enters only as Memory's move made it,
+/// `MadeByMemory::only_by_a_move`).
+fn is_document_row(d: &Draft) -> bool {
+    let operation = (d.kind == KIND_DOCUMENT_OP && op_of_key(&d.key).is_some()) || (d.kind == KIND_LAYOUT_OP && layout_op_of_key(&d.key).is_some());
+    d.key.table == TABLE_DOCUMENT && (d.kind == KIND_DOCUMENT_EDIT || operation)
+}
+
+/// The writer a row of Memory's names, for the tables whose bodies carry one, each row read whole by its OWN form: a
+/// row of a document by its key (an old-door edit, a text operation of need G37, a layout operation of need G48; any
+/// other key there reads as no row of Memory's).
+fn writer_of(key: &RowKey, body: &[u8]) -> Option<Option<Id>> {
+    use core_memory::stored::read_whole;
     let read = |w: Option<core_rows::memory::Writer>| Some(w.map(|w| w.id));
+    let table = &key.table;
+    if table == &TABLE_DOCUMENT {
+        return if op_of_key(key).is_some() {
+            read(read_whole::<OpRow>(body).map(|b| b.writer))
+        } else if layout_op_of_key(key).is_some() {
+            read(read_whole::<LayoutOpRow>(body).map(|b| b.writer))
+        } else if core_memory::keys::document_key_parts(key).is_some() {
+            read(read_whole::<DocumentEdit>(body).map(|b| b.writer))
+        } else {
+            Some(None)
+        };
+    }
     if table == &TABLE_RECORD {
-        read(postcard::from_bytes::<RecordBody>(body).ok().map(|b| b.writer))
+        read(read_whole::<RecordBody>(body).map(|b| b.writer))
     } else if table == &TABLE_CLAIM {
-        read(postcard::from_bytes::<ClaimBody>(body).ok().map(|b| b.writer))
-    } else if table == &TABLE_DOCUMENT {
-        read(postcard::from_bytes::<DocumentEdit>(body).ok().map(|b| b.writer))
+        read(read_whole::<ClaimBody>(body).map(|b| b.writer))
     } else if table == &TABLE_EDGE {
-        read(postcard::from_bytes::<EdgeBody>(body).ok().map(|b| b.writer))
+        read(read_whole::<EdgeBody>(body).map(|b| b.writer))
     } else {
         None
     }
@@ -527,20 +588,20 @@ pub(super) fn check_writers(before: &dyn View, batch: &Batch, who: &Id) -> Resul
     for want in &batch.wants {
         let Want::Put(d) = want else { continue };
         if d.body.is_empty()
-            && writer_of(&d.key.table, &d.body).is_some()
+            && writer_of(&d.key, &d.body).is_some()
             && before.get(&d.key).is_some_and(|old| !old.body.is_empty())
             && erase_begun(before, batch, &d.key)
         {
             continue;
         }
-        let Some(new) = writer_of(&d.key.table, &d.body) else { continue };
+        let Some(new) = writer_of(&d.key, &d.body) else { continue };
         let Some(new) = new else {
             return refuse(WRITER_MISMATCH, format!("a row of {} does not read as Memory's", d.key.table));
         };
         if &new == who {
             continue;
         }
-        let kept = before.get(&d.key).and_then(|old| writer_of(&d.key.table, &old.body)).flatten();
+        let kept = before.get(&d.key).and_then(|old| writer_of(&d.key, &old.body)).flatten();
         if kept != Some(new) {
             return refuse(WRITER_MISMATCH, format!("a row of {} names a writer that is not the act's actor", d.key.table));
         }

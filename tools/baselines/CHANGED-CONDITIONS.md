@@ -516,3 +516,11 @@ another hash under them is refused at install, for a removed pack too.
 - core-gate-tests `tick::hear_tests::retry::g2_a_firing_tried_again_after_a_refusal_is_the_same_act_though_its_stretch_grew`:
   `every_receipt` lists receipts by id; the test took the first applied receipt as the earlier act, which held only by
   the ids' order. It now asks that the applied acts CONTAIN the refused one. The name is kept.
+
+## The text door reads a document through the Gate (run J3, the third text-door run, Dec 2026)
+
+- pack-document-editing `gate::installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member_holds_no_power_to_settle`:
+  the Owner's `documents.write_whole` was pinned at `documents.not_shown` while no text was read through the Gate. The
+  door now reads the text, so the body goes on to `memory.edit` of the page, whose kind is the test pack `pages`'s and
+  admits no write by documents (`KindDecl::writer_admission`): the door answers `memory.wrong_shape`. Its other
+  assertions are as they were. The name is kept as the rule asks.

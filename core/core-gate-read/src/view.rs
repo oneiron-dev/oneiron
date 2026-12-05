@@ -29,7 +29,7 @@ use crate::types::{ReadState, ServedRow};
 use core_base::fingerprint::{Id, Purpose};
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES};
 use core_rows::memory::{EntityBody, EntityId, RecordBody};
-use core_memory::{ClaimBody, DocumentEdit, EdgeBody, SourceMark};
+use core_memory::{ClaimBody, EdgeBody, SourceMark};
 use core_pack::Tables;
 use core_base::register::Name;
 use core_scope::audience::Shown;
@@ -152,6 +152,13 @@ pub struct MadeByMemory {
     /// move answered: the commit takes the act's batch only where it holds each of them as the move read it
     /// ([`MadeByMemory::handed_whole`]).
     pub handed: Vec<Batch>,
+    /// Need DOCED-KIND: the batch of every move of Memory's that wrote a row of ANOTHER pack's kind which the door
+    /// admitted for this act (`KindDecl::writer_admission`: an edit, a fork or an import of its document, a record put),
+    /// and of every `put_entity` of the pack's OWN kind, at the key Memory made from that kind and an origin: no row of
+    /// another kind rightly stands at such a key, so the pack's own move there replaces an entity put there by hand
+    /// (the third run's squat). The commit takes a step that names a row of another
+    /// pack's kind only as a step of one of these, held whole ([`MadeByMemory::admitted_step`]).
+    pub admitted: Vec<Batch>,
 }
 
 impl MadeByMemory {
@@ -160,7 +167,22 @@ impl MadeByMemory {
     /// each expectation. A move's draft taken out of its batch is no move of Memory's.
     pub fn made_whole(&self, draft: &Draft, batch: &Batch) -> bool {
         let drafted = |made: &Batch| made.wants.iter().any(|want| matches!(want, Want::Put(d) if d == draft));
-        self.moves.iter().any(|made| drafted(made) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+        self.moves.iter().any(|made| drafted(made) && Self::holds_whole(made, batch))
+    }
+
+    /// True when `batch` holds every step and every expectation of the move's batch `made` (in any order).
+    pub fn holds_whole(made: &Batch, batch: &Batch) -> bool {
+        made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e))
+    }
+
+    /// Need DOCED-KIND: true when `step` is a step of a move kept in [`MadeByMemory::admitted`] and `batch` holds that
+    /// move whole and in its order: each step and each expectation, and at each key the move writes, the batch's last
+    /// step there is the move's last step there (the Store applies steps in order; a move's own delete moved after its
+    /// put at one key would take out what it wrote). An archive mark, a seal, a level change or a delete of another
+    /// pack's row is no such move's step.
+    pub fn admitted_step(&self, step: &Want, batch: &Batch) -> bool {
+        let in_order = |made: &Batch| made.wants.iter().all(|want| key_of(want).is_none_or(|key| last_at(batch, key) == last_at(made, key)));
+        self.admitted.iter().any(|made| made.wants.contains(step) && Self::holds_whole(made, batch) && in_order(made))
     }
 
     /// True when `batch` holds every batch handed to a move that read its sources from it, as that move read it:
@@ -168,10 +190,9 @@ impl MadeByMemory {
     /// the last put of a key). A body that handed one draft of a source and answers with another, or with none,
     /// lands no row read from the draft it did not answer with.
     pub fn handed_whole(&self, batch: &Batch) -> bool {
-        let last_at = |key: &RowKey| batch.wants.iter().rev().find(|want| matches!(want, Want::Put(d) if d.key == *key) || matches!(want, Want::Delete(k) if k == key));
         self.handed.iter().all(|handed| {
             let steps = handed.wants.iter().all(|want| match want {
-                Want::Put(draft) => last_at(&draft.key) == Some(want),
+                Want::Put(draft) => last_at(batch, &draft.key).as_ref() == Some(want),
                 other => batch.wants.contains(other),
             });
             steps && handed.expects.iter().all(|e| batch.expects.contains(e))
@@ -183,20 +204,17 @@ impl MadeByMemory {
     /// different row at the same key. The Store applies a change's steps in order and a later step stands, so a
     /// batch that holds a move whole and adds to it at the move's keys would land something no move made. A move
     /// is taken when the batch holds the claim or the edge it drafted. Two moves that write the SAME row at one
-    /// key are no fault: each step there is the other's too.
+    /// key are no fault: each step there is the other's too. One move's own steps at one key (Memory's withdraw of a
+    /// claim indexed by words deletes and puts each posting again: need CASE-INDEX-STRIKE) are no fault either: a step
+    /// is beside a move only where some taken move wrote its key and does not hold that very step.
     pub fn touched_beside<'b>(&self, batch: &'b Batch) -> Option<&'b Want> {
-        let key_of = |want: &Want| match want {
-            Want::Put(draft) => Some(draft.key.clone()),
-            Want::Delete(key) => Some(key.clone()),
-            Want::Owe { .. } => None,
-        };
-        let made: Vec<(RowKey, &Want)> = self.taken(batch).flat_map(|made| made.wants.iter()).filter_map(|want| key_of(want).map(|key| (key, want))).collect();
-        batch.wants.iter().find(|step| key_of(step).is_some_and(|key| made.iter().any(|(at, want)| *at == key && want != step)))
+        let taken: Vec<&Batch> = self.taken(batch).collect();
+        batch.wants.iter().find(|step| key_of(step).is_some_and(|key| taken.iter().any(|made| made.wants.iter().any(|want| key_of(want) == Some(key)) && !made.wants.contains(step))))
     }
 
     /// The moves `batch` takes: those whose claim or edge, as drafted, it holds.
     fn taken<'a>(&'a self, batch: &'a Batch) -> impl Iterator<Item = &'a Batch> {
-        self.moves.iter().filter(move |made| made.wants.iter().any(|want| (matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) || Self::deletes(made)) && batch.wants.contains(want)))
+        self.moves.iter().filter(move |made| made.wants.iter().any(|want| (matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key)) || Self::deletes(made)) && batch.wants.contains(want)))
     }
 
     /// True when `step` is, as it stands, a step of a move `batch` takes. A side row of a claim or an edge (its
@@ -210,7 +228,7 @@ impl MadeByMemory {
     /// (`MemoryCalls::delete_own_kind`) and `batch` holds everything that move answered: the move judged the row and
     /// what goes with it against the act's own view, so the commit takes its delete, marks and index upkeep as made.
     pub fn deleted_step(&self, step: &Want, batch: &Batch) -> bool {
-        self.moves.iter().any(|made| Self::deletes(made) && made.wants.contains(step) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+        self.moves.iter().any(|made| Self::deletes(made) && made.wants.contains(step) && Self::holds_whole(made, batch))
     }
 
     /// True for a batch that deletes a row of Memory's content tables, or that puts a delete mark (a row of the pack's
@@ -220,12 +238,29 @@ impl MadeByMemory {
         batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if content.contains(&key.table)) || matches!(want, Want::Put(d) if d.kind == core_memory::shapes::KIND_DELETE_MARK))
     }
 
-    /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
+    /// True for a key whose row enters only by a move of Memory's: a claim and an edge carry their approval,
     /// their belief and their writer's class, which the move sets and a draft by hand would choose; an erase-only
-    /// bind (need TASK-ABOUT-READ) is judged by the move against the act's view, which a draft by hand passes by.
-    pub fn only_by_a_move(table: &Name) -> bool {
-        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE, core_memory::TABLE_GOES_WITH].contains(table)
+    /// bind (need TASK-ABOUT-READ) is judged by the move against the act's view, which a draft by hand passes by; a
+    /// text operation (need G37) and a layout operation (need G48), at an operation's key whatever kind the draft
+    /// names, are bound to their content and their cause, which a draft by hand would forge, and are judged by the move
+    /// against the document the view gives.
+    pub fn only_by_a_move(key: &RowKey) -> bool {
+        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE, core_memory::TABLE_GOES_WITH].contains(&key.table) || core_memory::text_ops::op_of_key(key).is_some() || core_memory::layout_ops::layout_op_of_key(key).is_some()
     }
+}
+
+/// The key a step writes at: a put's or a delete's; owed work writes no row.
+fn key_of(want: &Want) -> Option<&RowKey> {
+    match want {
+        Want::Put(draft) => Some(&draft.key),
+        Want::Delete(key) => Some(key),
+        Want::Owe { .. } => None,
+    }
+}
+
+/// The last step `batch` takes at `key` (the Store applies steps in order: the last one stands).
+fn last_at(batch: &Batch, key: &RowKey) -> Option<Want> {
+    batch.wants.iter().rev().find(|want| key_of(want) == Some(key)).cloned()
 }
 
 impl NarrowedView {
@@ -271,12 +306,19 @@ impl NarrowedView {
         self.made.borrow_mut().handed.push(batch.clone());
     }
 
+    /// Keeps the batch of a move of Memory's that wrote a row of another pack's kind, or that put an entity of the
+    /// pack's own kind at the key made from that kind and an origin ([`MadeByMemory::admitted`]). Only the act's door
+    /// to Memory calls it: for a kind it admitted by `KindDecl::writer_admission`, and for its own `put_entity`.
+    pub(crate) fn keep_admitted(&self, batch: &Batch) {
+        self.made.borrow_mut().admitted.push(batch.clone());
+    }
+
     pub(crate) fn keep_made(&self, batch: &Batch) {
         let mut made = self.made.borrow_mut();
         made.expects.extend(batch.expects.iter().cloned());
         // A move that drafts a claim or an edge, and a restore (it takes an archive mark back, which no body does by hand).
         let restores = batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if key.table == core_memory::shapes::TABLE_ARCHIVED));
-        if restores || MadeByMemory::deletes(batch) || batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
+        if restores || MadeByMemory::deletes(batch) || batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key))) {
             made.moves.push(batch.clone());
         }
     }
@@ -384,6 +426,30 @@ impl NarrowedView {
         }
     }
 
+    /// The row as the body is handed it, once [`Self::gives`] said yes. The text line's pass 5 (the second reading's
+    /// MED): the mark of a document row an erase PURGED is given to a pack's body where the document is
+    /// (`memory_admits`), also to a reader from whom the erased row was withheld; it is handed with what it says of
+    /// the erase cut: an erase's `case` is the marked row's own key and its `detail` (the keys it reached, the
+    /// machines that confirmed it) is none, a delete's `parts` are empty. The text layer reads only that the key is
+    /// kept out (`Mark::keeps_out`). It can NOT tell which row the erase was asked for nor what else it reached.
+    /// Such a mark that does not read as a mark, or whose cut form does not encode, is handed with an empty body:
+    /// the cut fails closed.
+    fn handed(&self, key: &RowKey, row: Row) -> Row {
+        let purged_document_row = || core_memory::keys::row_of_side_key(key).filter(|about| about.table == core_memory::shapes::TABLE_DOCUMENT && self.base.borrow().get(about).is_none());
+        let about = match (&self.body, key.table == core_memory::shapes::TABLE_MARK) {
+            (BodyOf::Pack(_), true) => purged_document_row(),
+            _ => None,
+        };
+        let Some(about) = about else { return row };
+        let cut = match row.read::<core_memory::Mark>() {
+            Some(core_memory::Mark::Erased { at, stage, kind, .. }) => Some(core_memory::Mark::Erased { at, case: about, stage, detail: None, kind }),
+            Some(core_memory::Mark::Deleted { at, by_retention, kind, .. }) => Some(core_memory::Mark::Deleted { at, by_retention, parts: Vec::new(), kind }),
+            Some(redacted @ core_memory::Mark::Redacted { .. }) => Some(redacted),
+            None => None,
+        };
+        Row { body: cut.and_then(|cut| postcard::to_allocvec(&cut).ok()).unwrap_or_default(), ..row }
+    }
+
     /// True when the body may be given this row.
     fn gives(&self, key: &RowKey, row: &Row) -> bool {
         match &self.body {
@@ -437,6 +503,14 @@ impl NarrowedView {
         self.readers.iter().map(|reader| reader.value_over(&self.worlds_of_row(reader, key, row))).collect()
     }
 
+    /// A row of a document (an old-door edit, a text operation, or the key of one an erase purged) is given where
+    /// the reader is given the entity's document whole (`core_memory::read_document_by_one_reader`).
+    fn document_admits(&self, reader: &Reader, key: &RowKey) -> bool {
+        let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
+        let scope = reader.value_over(&self.worlds_of_document(reader, entity));
+        core_memory::read_document_by_one_reader(&*self.base.borrow(), &scope, entity).is_some()
+    }
+
     /// Memory's read rule for one reader, called, not rewritten. Side rows (a row's lineage, its
     /// mark, its archive mark) are given where the row they are about is given, because Memory's
     /// own moves read them through the view the body hands on (`lineage_for` reads a source's
@@ -456,17 +530,21 @@ impl NarrowedView {
             return core_memory::read_row_by_one_reader(&*self.base.borrow(), &scope, key).is_some();
         }
         if *t == core_memory::shapes::TABLE_DOCUMENT {
-            let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
-            let scope = reader.value_over(&self.worlds_of_document(reader, entity));
-            return core_memory::read_document_by_one_reader(&*self.base.borrow(), &scope, entity).is_some();
+            return self.document_admits(reader, key);
         }
         if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
             let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };
             if !(CONTENT.contains(&about.table) || about.table == core_memory::shapes::TABLE_DOCUMENT) {
                 return false;
             }
-            let Some(about_row) = self.base.borrow().get(&about) else { return false };
-            return self.memory_admits(reader, &about, &about_row);
+            let stands = self.base.borrow().get(&about);
+            return match stands {
+                Some(about_row) => self.memory_admits(reader, &about, &about_row),
+                // The text line's pass 5 (HIGH): the mark of a document row an erase PURGED is given where the
+                // document is, so the text layer reads the erase of an old-door edit and keeps the operations hung
+                // on it (`core_memory::text_ops`). A mark tells that a key was erased, never a word of its row.
+                None => *t == core_memory::shapes::TABLE_MARK && about.table == core_memory::shapes::TABLE_DOCUMENT && self.document_admits(reader, &about),
+            };
         }
         if t.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(t) {
             let worlds = match reader {
@@ -519,7 +597,7 @@ impl View for NarrowedView {
             return None;
         }
         self.record(key, &row);
-        Some(row)
+        Some(self.handed(key, row))
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
@@ -533,7 +611,7 @@ impl View for NarrowedView {
         for (k, row) in &out {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
         }
-        out
+        out.into_iter().map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row))).collect()
     }
 
     /// The range is read in windows, each narrowed before the cut at `limit`, so a withheld row never
@@ -558,7 +636,7 @@ impl View for NarrowedView {
         for (k, row) in &out {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
         }
-        out
+        out.into_iter().map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row))).collect()
     }
 
     fn seq(&self) -> u64 {
@@ -630,10 +708,8 @@ fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
     } else if *t == core_memory::shapes::TABLE_EDGE {
         row.read::<EdgeBody>().map(|b| b.level)
     } else if *t == core_memory::shapes::TABLE_DOCUMENT {
-        row.read::<DocumentEdit>()
-            .and_then(|e| base.get(&RowKey::by_id(core_rows::memory::TABLE_ENTITY, e.entity.0)))
-            .and_then(|r| r.read::<EntityBody>())
-            .map(|b| b.level)
+        // An old-door edit and a text operation (need G37) alike: the level of the entity their KEY names.
+        core_memory::level_of(base, key, row)
     } else {
         return level::UNSTAMPED;
     };
@@ -663,6 +739,7 @@ mod tests {
     const P: Purpose = Purpose::new("test.gate.view");
     const NOTES: Name = Name::new("notes");
     const NOTE: Name = Name::new("notes.note");
+    const PAGE: Name = Name::new("notes.page");
 
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
@@ -678,7 +755,8 @@ mod tests {
         notes.body = BodyForm::Compiled;
         let mut note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
         note.indexed = Indexed { words: true, vector: false, graph: false };
-        notes.kinds = vec![note];
+        let page = KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(core_rows::store::DocumentForm::Text) });
+        notes.kinds = vec![note, page];
         Arc::new(put_together(&core, &[notes]).expect("the test build puts together"))
     }
 
@@ -970,5 +1048,24 @@ mod tests {
         assert!(view.get(&key).is_none(), "the note is gone from the view");
         assert!(view.sources() != core_scope::reader::Sources::Unproved, "the act's sources stay proved");
         assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::PRIVATE], "judged as it was served");
+    }
+
+    /// The third text-door run's LOW (reading 1, `handed`): the mark of a purged document row is handed to a pack's
+    /// body cut; a row there that does not read as a mark is handed with an EMPTY body, never as it is stored (the cut
+    /// fails closed). Before, it was handed as stored.
+    #[test]
+    fn a_purged_document_rows_mark_that_does_not_read_is_handed_with_an_empty_body() {
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("the page kind is declared").clone();
+        let cx = WriteContext { writer: Writer { id: id("owner"), class: WriterClass::Human }, at: Moment(50) };
+        let entity = core_memory::entity_id(&PAGE, b"origin 1");
+        let page = core_rows::memory::EntityBody::new(PAGE, "a page");
+        let batch = core_memory::put_entity(&v.store.snapshot(), &kind, &cx, entity, world("home"), &page, &[]).expect("Memory's put");
+        let purged = core_memory::shapes::document_key(entity, 1, id("owner"));
+        let mark = Draft { key: core_memory::mark_key_of(&purged), kind: core_memory::shapes::KIND_ERASE_MARK, place: world("home"), body: b"not a mark".to_vec() };
+        let stamp = Stamp { who: id("owner"), when: Moment(50), basis: id("receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(batch.put(mark.clone()), &stamp)).expect("applied");
+        let given = view(&v, owner()).get(&mark.key).expect("the mark is given where the document is");
+        assert!(given.body.is_empty(), "handed with an empty body, not as stored: {:?}", given.body);
     }
 }
