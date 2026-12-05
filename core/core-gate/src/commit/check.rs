@@ -536,17 +536,11 @@ fn is_document_row(d: &Draft) -> bool {
     d.key.table == TABLE_DOCUMENT && (d.kind == KIND_DOCUMENT_EDIT || operation)
 }
 
-/// A body read whole as `T`: the bytes are the one form of the value they read as (written again, they are the same
-/// bytes), never a prefix of a longer body or the fields of another form.
-fn read_whole<T: serde::Serialize + serde::de::DeserializeOwned>(body: &[u8]) -> Option<T> {
-    let value: T = postcard::from_bytes(body).ok()?;
-    (postcard::to_allocvec(&value).ok()? == body).then_some(value)
-}
-
 /// The writer a row of Memory's names, for the tables whose bodies carry one, each row read whole by its OWN form: a
 /// row of a document by its key (an old-door edit, a text operation of need G37, a layout operation of need G48; any
 /// other key there reads as no row of Memory's).
 fn writer_of(key: &RowKey, body: &[u8]) -> Option<Option<Id>> {
+    use core_memory::stored::read_whole;
     let read = |w: Option<core_rows::memory::Writer>| Some(w.map(|w| w.id));
     let table = &key.table;
     if table == &TABLE_DOCUMENT {
