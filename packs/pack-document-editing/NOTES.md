@@ -75,8 +75,9 @@ The numbered fixes of the kept files, and where each stands:
 - `pins.rs`: FIX 853 (an anchor is sealed by its quote and hash: `sealed` in `body/edit.rs`, the bench; that its
   version and cursors decode is the form's; the whole anchor of a CITING row has no caller: no row here stores an
   anchor); FIX 3464 (a version holds the anchor's operations: the core's read at a version, and the anchor's quote
-  stood at its own version, asked by `documents.anchor`'s resolve through the Gate; the twins of two histories: no
-  caller); FIX 3520, 3552, 4247, 11535 (the pin tables, the
+  stood at its own version, asked by `documents.anchor`'s resolve through the Gate, as the old pin's install asked
+  it, old `pins.rs` line 264; an edit, as the old verb did, old `verbs.rs` line 594, compares the live span only;
+  the twins of two histories: no caller); FIX 3520, 3552, 4247, 11535 (the pin tables, the
   purge door, pins carried between machines): DROP rows, the Store's.
 - `proposal_text.rs`, `receipts.rs`: FIX 9810 and FIX 10930 (`receipt_admission`). FIX 10930, 10933 and 11350 (the
   attribution of a change) and the earliest opening wait for DOCED-WRITER, out of the crate. FIX 6479 (cutting a receipted commit message)
@@ -147,8 +148,6 @@ next settlement, after an erase of that PERSON (an id, no word; the rows go with
   made from the undo's head move (`before`: the accepted version, `after`), read at both.
 - A refused or lapsed ask reaches no body (G170): the fork of a refused accept stays open; a person rejects it.
   Live typing as one receipt (G190) and when a document is indexed again (G192): can wait, as the brief says.
-- An edit made with an anchor whose quote never stood at its own version is not refused (only `documents.anchor`'s
-  resolve asks it): the edit replaces what the caller quotes and the live text reads; one more read per call.
 - Two machines: no test.
 - The change that undoes an accept is stamped as its caller's text.
 
