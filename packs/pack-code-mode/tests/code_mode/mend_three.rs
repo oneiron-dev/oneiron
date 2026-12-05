@@ -102,9 +102,9 @@ fn a_call_row_holds_the_verb_and_the_number_and_no_digest_of_the_args() {
     let script = Arc::new(Script::default());
     let mut vault = vault_with(&script);
     give_the_pack(&mut vault, &[notes::FIND]);
-    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &program("find stand-in-secret-0001", &[notes::FIND]), home()));
+    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &program("find marker-private-words-0001", &[notes::FIND]), home()));
     assert_eq!((ran.state, ran.calls), (RunState::Finished, 1));
-    let args = postcard::to_allocvec(&FindArgs { words: "stand-in-secret-0001".into(), count: None }).expect("plain data");
+    let args = postcard::to_allocvec(&FindArgs { words: "marker-private-words-0001".into(), count: None }).expect("plain data");
     // The old identity: `Id::of("codemode.call_request", [verb, args])`, which any reader can compute again.
     let guessed = Id::of(Purpose::new("codemode.call_request"), &[notes::FIND.as_str().as_bytes(), &args]);
     let holding = vault.tables_holding(&guessed.to_stored());

@@ -12,6 +12,11 @@
     names another interpreter. A guest starts only on text that cleared the screen, at the one start site, on
     execute and on resume (`Screened` in `src/body.rs`). The runner's fence names no language, so the pack cannot ask
     the runner to refuse a guest of another one (CMODE-FENCE-LANGUAGE).
+  - THE SECOND COST, plainly: the closed profile of the screen resolves no call of an import's dotted name
+    (`notes.note.list(...)`), so no Python program that calls an import clears it today, the Owner's own record
+    included (before this run the Owner's record ran unscreened). The screen learns the import's call form with the
+    runner's published names (NAMES[sandbox-runner]); until then the doors' programs are comments read by the test's
+    interpreter (HONEST MEASURE).
   - When a body asked for the act (`core.called_by_a_body()`), `Execute::framed` is ignored: every import's bytes are
     args; such an act's record is never of the Owner's own hand.
   - A call row holds the verb, the call's number, its moments and its answer marker: NO digest of the args (a reader

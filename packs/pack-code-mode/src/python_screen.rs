@@ -66,29 +66,19 @@ pub fn screen_script(path: &str, source: &str, allowed_calls: &BTreeSet<String>)
 }
 
 /// The line (1 or 2) of a PEP 263 coding declaration, in any spelling: a `#` on the line and, after it, `coding`
-/// followed by `:` or `=`, in any case. Lines end at `\r\n`, `\n` or a lone `\r` (the interpreter's universal
-/// newlines); a UTF-8 byte order mark is skipped. Wider than the interpreter's own pattern, never narrower.
+/// followed by `:` or `=`, in any case. The first two lines are taken twice, once ending at `\n` alone and once at
+/// `\r\n`, `\n` or a lone `\r` (universal newlines), so a reader of either kind finds no declaration this misses; a
+/// UTF-8 byte order mark is skipped. Wider than the interpreter's own pattern, never narrower.
 pub fn coding_declaration(source: &str) -> Option<usize> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let mut lines = Vec::with_capacity(2);
-    let mut rest = source;
-    while lines.len() < 2 {
-        match rest.find(['\n', '\r']) {
-            Some(end) => {
-                lines.push(&rest[..end]);
-                let skip = if rest[end..].starts_with("\r\n") { 2 } else { 1 };
-                rest = &rest[end + skip..];
-            }
-            None => {
-                lines.push(rest);
-                break;
-            }
-        }
-    }
-    lines.iter().position(|line| {
+    let declares = |line: &str| {
         let lower = line.to_ascii_lowercase();
         lower.find('#').is_some_and(|hash| lower[hash..].match_indices("coding").any(|(at, _)| matches!(lower.as_bytes().get(hash + at + 6), Some(b':' | b'='))))
-    }).map(|index| index + 1)
+    };
+    let universal = source.replace("\r\n", "\n");
+    let by_newline = source.split('\n').take(2).position(declares);
+    let by_any_end = universal.split(['\n', '\r']).take(2).position(declares);
+    by_newline.into_iter().chain(by_any_end).min().map(|index| index + 1)
 }
 
 /// A first line `#!...` that does not name Python: the body is another language's, whatever parses.
@@ -444,6 +434,7 @@ mod tests {
             "\u{feff}#CODING=latin-1\n",
             "print(1)\r# Coding: utf-7\r",
             "print(1)\r\n  \x0c# encoding:utf-8\r\n",
+            "print(1)\rprint(2)\n# coding: latin-1\n",
         ] {
             assert!(coding_declaration(source).is_some(), "{source:?}");
             assert!(screen(source, &["print"]).unwrap_err().contains("coding declaration"), "{source:?}");

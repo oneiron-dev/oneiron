@@ -84,11 +84,12 @@ fn the_runs_source_follows_the_proved_writer() {
     assert_eq!(source_of(&writer(WriterClass::Outside)), Source::ToolOutput);
 }
 
-/// Ruling 3 of the third mend: when a body asked for the act, `Execute::framed` is ignored: a framed import's bytes
-/// reach the Gate as the args of a frame at the call's place, never as a frame the guest wrote (payer, amount,
-/// place). Through the door, only the Owner's own call hands a framed import its bytes whole.
+/// Ruling 3 of the third mend, the bridge's half: when a body asked for the act, a framed import's bytes reach the
+/// Gate as the args of a frame at the call's place, never as a frame the guest wrote (payer, amount, place); only a
+/// call through the door hands a framed import its bytes whole. (The half in `execute` that stores no framed list for
+/// a body's call is reached by no harness before G34: the test core has no body caller.)
 #[test]
-fn a_body_called_execute_hands_every_import_args_only() {
+fn the_bridge_hands_a_framed_import_as_args_when_a_body_asked_for_the_act() {
     let list = Name::new("notes.note.list");
     let bytes = core_pack_api::ActInput { args: vec![1, 2, 3], ..Default::default() }.encode();
     let wrapped = core_pack_api::ActInput { args: bytes.clone(), ..Default::default() }.encode();
