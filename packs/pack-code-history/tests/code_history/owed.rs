@@ -286,6 +286,12 @@ fn an_erase_of_one_files_bytes_takes_its_symbols_their_edges_every_path_that_nam
         assert_eq!(file_at(&mut vault, repository, commit, kept.0), kept.1.as_bytes(), "the rest is served");
         assert_eq!(tree_at(&mut vault, repository, At::Commit(commit)).1, hashes(&[kept]), "a tree serves the paths whose names stand");
     }
+    // The erased path and a path no commit ever named get one refusal, word and why alike, and its why says nothing
+    // of an erase: a probe learns no name and no erase from it.
+    let refusal = |vault: &mut Vault, path: &str| proofs_host::refused(asked(vault, verbs::READ, &ReadArgs { repository, at: At::Commit(first), what: ReadWhat::File { path: path.into(), from: 0, len: u64::MAX } }));
+    let (erased_answer, never_answer) = (refusal(&mut vault, erased_path), refusal(&mut vault, "src/never_named.rs"));
+    assert_eq!((&erased_answer.word, &erased_answer.why), (&never_answer.word, &never_answer.why), "the erased path and a path never named answer alike");
+    assert!(!never_answer.why.contains("erase"), "the why of a path never named says nothing of an erase: {}", never_answer.why);
     let verified: Verified = call(&mut vault, verbs::VERIFY, &VerifyArgs { repository, head: second });
     assert_eq!(verified.commits, 2, "the commits still fold: a tree row keeps the bytes' hash and the id of its name row, never the path");
     let mut answers = Vec::new();

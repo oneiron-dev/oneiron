@@ -56,8 +56,10 @@ impl Act<'_> {
             return answer(&ReadAnswer::Commit(at.commit_seen(&commit)));
         }
         let (tree, unnamed) = at.tree_read(&commit.stored)?;
-        // A path that matches no name of a tree whose entry lost its name may be that entry's: a missing version.
-        let no_path = || if unnamed { Refusal::new(words::VERSION_MISSING, "the path is not among the names that stand at that commit, and a file it pinned was erased") } else { not_there("the path at that commit") };
+        // A path that matches no name of a tree whose entry lost its name may be that entry's: a missing version
+        // (sentence 7, CHOICE[CODEH-10]). The erase took the name, so the erased path and a path never there are not
+        // told apart, and the why names no erase: a probe learns neither a name nor that an erase happened.
+        let no_path = || if unnamed { Refusal::new(words::VERSION_MISSING, "the path names no version that this commit's tree holds") } else { not_there("the path at that commit") };
         match args.what {
             ReadWhat::File { path, from, len } => match tree.get(&path).ok_or_else(no_path)? {
                 TreePath::Bytes { hash, bytes: total, mode } => {
