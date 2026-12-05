@@ -566,6 +566,37 @@ pub(crate) fn rides_beside(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
     is_lineage_of(own, key, row) || is_holders_of(own, key, row)
 }
 
+/// THE ONE JUDGE of a holders list that arrives beside its row: it is taken only as Memory's move makes it. Memory
+/// writes a list at a held row's birth, in the row's own batch (`with_holders_at_birth`: the writer alone, at the
+/// row's place), and changes it only by a person's erase (`holders_without`). So a list is refused by word
+/// ([`words::HOLDERS_NOT_AS_MEMORY_MADE`]) when it is not at its row's key or place, when the row's kind HERE
+/// (`kind`, `None` for a kind this machine does not know yet) is not held, when it names any holder but the person
+/// who wrote it (its stamp's actor) or, beside the row's birth write (one act), another than the row's writer, or
+/// when it is later than the list held here and differs from it by more than the persons an erase here took off.
+/// `view` is `None` on a fresh state, which replaces the part whole and holds no list to compare. A give that
+/// changes a list (a later run) travels with its act and is judged there, not here.
+pub(crate) fn holders_as_memory_made(view: Option<&dyn View>, own: &CarriedRow, kind: Option<&KindDecl>, key: &RowKey, row: &Row) -> Result<(), Refusal> {
+    let refused = |why: &str| Err(Refusal::new(words::HOLDERS_NOT_AS_MEMORY_MADE, why.to_string()));
+    let Some(list) = row.body::<Holders>().filter(|_| is_holders_of(own, key, row)) else { return refused("a holders list rides beside its own row, at that row's key") };
+    if row.place != own.row.place {
+        return refused("a holders list stands at its row's place");
+    }
+    if kind.is_some_and(|k| k.readers != ReaderRule::Holders) {
+        return refused("a holders list rides beside a row of a held kind only");
+    }
+    let born_together = own.row.stamp.basis == row.stamp.basis;
+    if list.named.iter().any(|holder| *holder != Holder::Person(row.stamp.who) || (born_together && *holder != Holder::Person(own.row.stamp.who))) {
+        return refused("a holders list names its row's writer alone");
+    }
+    let Some(view) = view else { return Ok(()) };
+    let Some(held) = view.get(key) else { return Ok(()) };
+    let changed = held.body::<Holders>().map_or(true, |here| list.named.iter().filter(|holder| !erased_here(view, holder)).ne(here.named.iter()));
+    if changed && crate::merge::later(&held, row) == std::cmp::Ordering::Less {
+        return refused("a later holders list differs from the one held here by more than a person erased here");
+    }
+    Ok(())
+}
+
 /// The checks of a row that rides beside a unit's own row, before anything of the unit is written:
 /// the door ([`may_land`]); it is that row's lineage, at that row's place, or that row's holders
 /// list, and nothing else, so no unit writes another table of this machine beside its own row; and
@@ -576,6 +607,9 @@ pub(crate) fn rides_beside(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
 /// [`take_companion`] says what becomes of it. It reaches no table but Memory's lineage.
 fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed<'_>) -> Result<(), Refusal> {
     may_land(view, key, Some(row), h)?;
+    if key.table == TABLE_HOLDERS && !is_mark_table(&c.key) {
+        holders_as_memory_made(Some(view), c, h.kinds.get(&c.row.kind), key, row)?;
+    }
     if is_mark_table(&c.key) || !rides_beside(c, key, row) {
         return Err(Refusal::new(words::NOT_ITS_LINEAGE, format!("a row of {} rides beside a row; only the row's own lineage, at the row's place, and its holders list do", key.table)));
     }

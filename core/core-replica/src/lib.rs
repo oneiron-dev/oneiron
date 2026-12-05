@@ -323,6 +323,10 @@ pub mod words {
     pub const NOT_ITS_HOLDERS: Name = Name::new("replica.not_its_holders");
     /// A row of a kind that its holders alone read came without its holders list: it lands only with it.
     pub const HELD_WITHOUT_ITS_HOLDERS: Name = Name::new("replica.held_without_its_holders");
+    /// A holders list rode beside a row as Memory's move never makes it: beside a row of a kind that is not held, at
+    /// another place than its row's, naming another than its writer, or differing from the list held here by more
+    /// than a person erased here.
+    pub const HOLDERS_NOT_AS_MEMORY_MADE: Name = Name::new("replica.holders_not_as_memory_made");
 }
 
 /// Every word of [`words`] (the whole crate's: [`notion::words`]).
@@ -360,6 +364,7 @@ pub fn words() -> Vec<Name> {
         NOT_ITS_LINEAGE,
         NOT_ITS_HOLDERS,
         HELD_WITHOUT_ITS_HOLDERS,
+        HOLDERS_NOT_AS_MEMORY_MADE,
     ]
 }
 

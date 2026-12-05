@@ -9,7 +9,7 @@ use crate::holding::{Carriage, follows_of};
 use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
 use crate::merge::{AnyMark, MergeRule, Merged, later, merge_rows, rule_for};
 use crate::reach::{KeptOut, MarkChain, Removal, delete_mark_here, is_mark_table, kept_out_by, kept_out_here};
-use crate::receive::{Outcome, Taken, index_marker, owes_index, rides_beside};
+use crate::receive::{Outcome, Taken, holders_as_memory_made, index_marker, owes_index, rides_beside};
 use crate::residence::{level_row, residence_level};
 use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, mark_key_in};
 use crate::{KIND_CONFLICT, KIND_PEER, PURPOSE_HOLDING_DIGEST, TABLE_CONFLICT, TABLE_DELETE_MARK, TABLE_PEER, words};
@@ -405,7 +405,7 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, KeptOut) {
                 // `receive` refuses the unit and seals a lineage past a removal cut, here the rest
                 // is left out and the lineage lands as it came: a fresh state is one peer's copy of
                 // the part taken whole, and no row of it is judged by a Grant or a cut.
-                for (k, r) in c.with.iter().filter(|(k, r)| rides_beside(c, k, r)) {
+                for (k, r) in c.with.iter().filter(|(k, r)| rides_beside(c, k, r) && (k.table != TABLE_HOLDERS || holders_as_memory_made(None, c, None, k, r).is_ok())) {
                     rows.insert(k.clone(), r.clone());
                 }
             }

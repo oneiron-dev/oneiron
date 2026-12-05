@@ -22,7 +22,7 @@ use core_people::PersonId;
 use core_replica::{CarriedRow, MergeRule, Unit};
 use core_rows::document::DocumentId;
 use core_rows::memory::{EntityId, Holder, Holders, NewEntity, Source, TABLE_HOLDERS, WriteContext, Writer, WriterClass};
-use core_rows::store::{DocumentForm, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_rows::store::{DocumentForm, KindDecl, ReaderRule, Row, RowKey, Shape, View};
 use core_secret::{KeyHandle, Keystore};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -397,6 +397,60 @@ fn after_every_unit_b_is_given_nothing_on_either_machine_and_a_reads_on_both() {
 fn index_entry_of_the_page(gate: &Gate) -> bool {
     let view = gate.store.snapshot();
     view.get(&RowKey::new(core_memory::index::TABLE_ROW, core_memory::index::encode_row_key(&page_key()))).is_some()
+}
+
+/// The unit of the row at `key` among machine 1's units for machine 2, with every holders row beside it replaced by
+/// `list` (a sender that forges or changes the list).
+fn unit_with_list(units: &[Unit], key: &RowKey, list: Option<(RowKey, Row)>) -> Unit {
+    let Some(Unit::Row(c)) = units.iter().find(|u| matches!(u, Unit::Row(c) if c.key == *key)) else { panic!("machine 1 sends the row at {key:?}") };
+    let with = c.with.iter().filter(|(k, _)| k.table != TABLE_HOLDERS).cloned().chain(list).collect();
+    Unit::Row(CarriedRow::new(c.key.clone(), c.row.clone(), c.merge, with).using(c.uses.clone()))
+}
+
+/// A holders row for the row at `key`: `named`, at `place`, under `stamp`.
+fn forged_list(key: &RowKey, named: Vec<Holder>, place: core_rows::scope::Place, stamp: core_rows::store::Stamp) -> (RowKey, Row) {
+    (core_memory::holders_key(key), Row::new(core_rows::memory::KIND_HOLDERS, place, stamp, core_memory::stored::bytes(&Holders { named })))
+}
+
+/// Piece 2 of the mend: machine 2 takes a holders list only as Memory's move makes it. Each forged list below rides
+/// beside its row in that row's unit and is refused by word, and machine 2 holds what it held: a list that names B
+/// (under A's stamp, and under B's own beside A's birth write), a list beside B's open note (a kind that is not held),
+/// the true list at another place, and a later list that drops A, whose erase does not stand here.
+#[test]
+fn a_holders_list_that_memorys_move_does_not_make_is_refused_on_machine_2() {
+    let mut both = TwoMachines::new();
+    let units = both.units_for_two(5_000);
+    let true_list = both.one.store.snapshot().get(&core_memory::holders_key(&page_key())).expect("machine 1 holds the page's list");
+    let page_row = both.one.store.snapshot().get(&page_key()).expect("the page");
+    let (a, b) = (Holder::Person(both.a.person.0), Holder::Person(both.b.person.0));
+    let elsewhere = vault_place();
+    assert_ne!(elsewhere, true_list.place, "the vault's place is not the page's");
+    let later = core_rows::store::Stamp { when: core_rows::scope::Moment(true_list.stamp.when.0 + 1_000), ..true_list.stamp };
+    let note = units.iter().find_map(|u| match u {
+        Unit::Row(c) if c.row.kind == NOTE_KIND => Some((c.key.clone(), c.row.clone())),
+        _ => None,
+    });
+    let (note_key, note_row) = note.expect("machine 1 sends B's note");
+    let forged = [
+        ("names B under A's stamp", unit_with_list(&units, &page_key(), Some(forged_list(&page_key(), vec![b.clone()], true_list.place, true_list.stamp)))),
+        ("names B under B's stamp", unit_with_list(&units, &page_key(), Some(forged_list(&page_key(), vec![b.clone()], true_list.place, core_rows::store::Stamp { who: both.b.person.0, ..page_row.stamp })))),
+        ("beside a row whose kind is not held", unit_with_list(&units, &note_key, Some(forged_list(&note_key, vec![b.clone()], note_row.place, note_row.stamp)))),
+        ("at another place", unit_with_list(&units, &page_key(), Some(forged_list(&page_key(), vec![a.clone()], elsewhere, true_list.stamp)))),
+    ];
+    for (what, unit) in &forged {
+        let report = both.two_receives(std::slice::from_ref(unit), 5_100);
+        let words: Vec<Name> = report.refused.iter().map(|r| r.word.clone()).collect();
+        assert_eq!(words, [core_replica::words::HOLDERS_NOT_AS_MEMORY_MADE], "a list that {what} is refused by word");
+        assert_eq!(both.lists_on_two(), Vec::new(), "no list stands on machine 2 after a list that {what}");
+    }
+    in_step(&mut both.one, &mut both.two.gate, 5_200);
+    let held = both.lists_on_two();
+    let drops_a = unit_with_list(&units, &page_key(), Some(forged_list(&page_key(), Vec::new(), true_list.place, later)));
+    let report = both.two_receives(&[drops_a], 5_300);
+    let words: Vec<Name> = report.refused.iter().map(|r| r.word.clone()).collect();
+    assert_eq!(words, [core_replica::words::HOLDERS_NOT_AS_MEMORY_MADE], "a later list that drops A, whose erase does not stand here, is refused");
+    assert_eq!(both.lists_on_two(), held, "machine 2 keeps the list it held");
+    assert_eq!((both.b_on_two(5_400), both.a_on_two(5_410).page()), (both.b_sees_two.clone(), (true, Some(WORDS))), "B is given nothing and A reads on machine 2");
 }
 
 /// Piece 1 of the mend: A archives its held page on machine 1 and restores it; the restore owes the page's index
