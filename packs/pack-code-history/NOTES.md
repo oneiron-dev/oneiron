@@ -115,8 +115,7 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 
 - A file as a document, beyond a commit over documents, a live read, a rename by a commit and the erase of one file
   (all built since 0.2.0): forks under a change (`documents.fork` under a `code.change`), blame and diff by operation
-  (DOCED-WRITER), a path's mode and presence as operations, a tree that mixes bytes and documents in one handing (a
-  tree is all bytes or all documents; a revert copies either), the file's own path after a rename (the entity keeps
+  (DOCED-WRITER), a path's mode and presence as operations, the file's own path after a rename (the entity keeps
   the path it was opened at: `code.file.open` at the new path makes a second document). A file's document is
   written from its repository, so the repository's erase takes it by Memory's lineage: its path and its text are
   in the scan of `owed::an_erase_of_the_repository_takes_...` (body switched off). The erase of ONE file is sentence 7. The key `code.file.document_bytes` is read (a file past it
@@ -202,7 +201,8 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 `code.chain.commits` reads an unreadable row as 0 (no ceiling) where 0.1.0 read it as 1, and it no longer declares a
 work-refusal. It gains the kind `code.file`, the verb `code.file.open`, the receipt word `code.file_opened` (also in
 the member's preset), the row of a refused ingest, the commit over documents (`TreePath::Document { file, version,
-mode }`, `TreeHanded::Documents(Vec<FileNamed>)`, `ReadWhat::Live { path }`, all variants appended; `TreePath` is no
+mode }`, `TreeHanded::Documents { files: Vec<FileNamed>, bytes: Vec<FileBytes> }` (documents and bytes in one tree),
+`ReadWhat::Live { path }`, all variants appended; `TreePath` is no
 longer `Copy`; a tree of bytes alone hashes as before, so 0.1.0's commits verify unchanged), `code.file.open`
 answering the standing file of a path, and two reads of `code.read` asked for by `code-workspace` (variants
 appended, so an older caller's bytes read as before): `ReadWhat::Commit` -> `ReadAnswer::Commit(CommitSeen)` (a commit
@@ -236,7 +236,7 @@ archive's true undo). `CHOICE[CODEH-10]` bytes that are gone are a missing versi
 `code.conflict.resolve`, `code.change.open`, `code.repo.register`, `code.repo.capture`, `code.file.open` (since
 0.2.0: `FileOpenArgs { repository, path, text }` -> `FileOpened { file }`, the standing file again for the same path
 and text, `code.invalid` for another text or a text past `code.file.document_bytes`; a commit over file documents:
-`TreeHanded::Documents(vec![FileNamed { path, file, mode }])`; `ReadWhat::Live { path }`; the file's document is
+`TreeHanded::Documents { files: vec![FileNamed { path, file, mode }], bytes: vec![FileBytes { .. }] }`; `ReadWhat::Live { path }`; the file's document is
 `DocumentId::head(EntityId(file))`, edited by the pack `documents`, the one writer its kind admits); they hear the kind
 `code.pointer`, the ONE kind with a reader rule (`code.blob` and `code.ingest` declare none: a pack that lists them
 in `hears` is told nothing); `artifacts` calls the entry `code.artifact.versions` once the Owner names this pack as the filler

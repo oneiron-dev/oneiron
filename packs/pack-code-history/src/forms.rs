@@ -116,9 +116,10 @@ pub enum TreeHanded {
     /// Every path by hash only: the bytes stay in the folder outside (a repository kept by pointer). A path handed
     /// here as a document is refused: a version is pinned by the read of `Documents`, never named by a caller.
     Hashes(TreeMap),
-    /// Every path a file document of this repository, each read at its head in the act's one view and pinned at the
-    /// version read (`TreePath::Document`). Since 0.2.0.
-    Documents(Vec<FileNamed>),
+    /// The paths `files` file documents of this repository, each read at its head in the act's one view and pinned at
+    /// the version read (`TreePath::Document`), and the paths `bytes` with their bytes, kept in the vault as `Files`'
+    /// are. A path is named once across both. Since 0.2.0.
+    Documents { files: Vec<FileNamed>, bytes: Vec<FileBytes> },
 }
 
 /// `code.commit.record`. `evidence` is what the caller hands in to say the tree was tested (ids of its own rows,

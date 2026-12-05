@@ -18,7 +18,7 @@ const MODE: u32 = 0o100_644;
 /// A commit whose every path is a file document of the repository.
 pub fn commit_documents(vault: &mut Vault, repository: Id, parent: Option<Id>, message: &str, of: &[(&str, DocumentId)]) -> Id {
     let named = of.iter().map(|(path, document)| FileNamed { path: (*path).to_owned(), file: document.entity.0, mode: MODE }).collect();
-    let recorded: CommitRecorded = call(vault, verbs::COMMIT_RECORD, &CommitRecordArgs { repository, parent, message: message.into(), tree: TreeHanded::Documents(named), evidence: Vec::new() });
+    let recorded: CommitRecorded = call(vault, verbs::COMMIT_RECORD, &CommitRecordArgs { repository, parent, message: message.into(), tree: TreeHanded::Documents { files: named, bytes: Vec::new() }, evidence: Vec::new() });
     recorded.commit
 }
 
@@ -94,7 +94,7 @@ fn a_commit_over_three_edited_file_documents_pins_their_versions_so_a_read_at_th
 /// The doors around sentence 1: a version is pinned by the pack's own read, never named by a caller (a tree by
 /// hashes that names a document is refused `code.invalid`), and a file of another repository is not there.
 #[test]
-fn a_tree_by_hashes_that_names_a_document_is_refused_and_a_file_of_another_repository_is_not_there() {
+fn a_tree_by_hashes_that_names_a_document_is_refused_a_file_of_another_repository_is_not_there_and_bytes_stand_beside_documents() {
     let mut vault = vault_with_documents();
     let repository = repository(&mut vault);
     let other = super::repository(&mut vault);
@@ -105,8 +105,15 @@ fn a_tree_by_hashes_that_names_a_document_is_refused_and_a_file_of_another_repos
     let handed = CommitRecordArgs { repository, parent: Some(committed), message: "by hand".into(), tree: TreeHanded::Hashes(tree), evidence: Vec::new() };
     assert_eq!(word(asked(&mut vault, verbs::COMMIT_RECORD, &handed)), words::INVALID, "a pin named by a caller is refused");
     let named = FileNamed { path: "src/b.rs".into(), file: theirs.entity.0, mode: MODE };
-    let foreign = CommitRecordArgs { repository, parent: Some(committed), message: "theirs".into(), tree: TreeHanded::Documents(vec![named]), evidence: Vec::new() };
+    let foreign = CommitRecordArgs { repository, parent: Some(committed), message: "theirs".into(), tree: TreeHanded::Documents { files: vec![named], bytes: Vec::new() }, evidence: Vec::new() };
     assert_eq!(word(asked(&mut vault, verbs::COMMIT_RECORD, &foreign)), words::NOT_THERE, "another repository's file is not this one's");
+    // Bytes beside a document in one tree: both are read back; a path named in both is refused.
+    let named = FileNamed { path: "src/a.rs".into(), file: mine.entity.0, mode: MODE };
+    let mixed = |bytes: &[(&str, &str)]| CommitRecordArgs { repository, parent: Some(committed), message: "mixed".into(), tree: TreeHanded::Documents { files: vec![named.clone()], bytes: files(bytes) }, evidence: Vec::new() };
+    let recorded: CommitRecorded = call(&mut vault, verbs::COMMIT_RECORD, &mixed(&[("logo.bin", "\u{0}\u{1}bytes")]));
+    assert_eq!(file_at(&mut vault, repository, recorded.commit, "logo.bin"), b"\x00\x01bytes", "the bytes beside the document");
+    assert_eq!(text_at(&mut vault, repository, recorded.commit, "src/a.rs"), "mine\n", "the document beside the bytes");
+    assert_eq!(word(asked(&mut vault, verbs::COMMIT_RECORD, &mixed(&[("src/a.rs", "twice")]))), words::INVALID, "a path is named once across both");
     let bytes_path = commit(&mut vault, repository, Some(committed), "bytes", &[("src/c.rs", "bytes\n")]);
     let live = ReadArgs { repository, at: At::Commit(bytes_path), what: ReadWhat::Live { path: "src/c.rs".into() } };
     assert_eq!(word(asked(&mut vault, verbs::READ, &live)), words::INVALID, "a path of bytes has no live text");

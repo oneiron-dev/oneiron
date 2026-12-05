@@ -130,39 +130,39 @@ impl Act<'_> {
     /// The tree a caller handed in, checked, with the rows of the bytes it brought.
     fn tree_handed(&self, repository: Id, handed: TreeHanded) -> Result<(TreeMap, Batch), Refusal> {
         let (mut tree, mut batch, mut kept) = (TreeMap::new(), Batch::new(), BTreeSet::new());
-        match handed {
+        let named_once = || Refusal::new(words::INVALID, "a tree names a path once");
+        let (bytes, named) = match handed {
             TreeHanded::Hashes(hashes) => {
                 // A version is pinned by this pack's own read of the file's head, never named by a caller.
                 if hashes.values().any(|entry| matches!(entry, TreePath::Document { .. })) {
                     return Err(Refusal::new(words::INVALID, "a tree by hashes names bytes only: a file document is handed by its entity and read here"));
                 }
-                tree = hashes
+                tree = hashes;
+                (Vec::new(), Vec::new())
             }
-            TreeHanded::Documents(named) => {
-                for file in &named {
-                    check_repository_path(&file.path).map_err(invalid)?;
-                    validate_code_file_mode(file.mode).map_err(invalid)?;
-                    self.file_of(repository, file.file)?;
-                }
-                // Every file read in the act's ONE view: the pins are of one moment.
-                let asked: Vec<_> = named.iter().map(|file| (DocumentId::head(EntityId(file.file)), None)).collect();
-                for (file, read) in named.into_iter().zip(self.core.memory().read_many_at(self.view, &asked)) {
-                    let read = read.ok_or_else(|| not_there("the file's document"))?;
-                    if tree.insert(file.path, TreePath::Document { file: file.file, version: read.version, mode: file.mode }).is_some() {
-                        return Err(Refusal::new(words::INVALID, "a tree names a path once"));
-                    }
-                }
+            TreeHanded::Files(files) => (files, Vec::new()),
+            TreeHanded::Documents { files, bytes } => (bytes, files),
+        };
+        for file in bytes {
+            check_repository_path(&file.path).map_err(invalid)?;
+            validate_code_file_mode(file.mode).map_err(invalid)?;
+            let (hash, with) = self.keep_bytes(repository, &file.bytes, &mut kept, batch)?;
+            batch = with;
+            if tree.insert(file.path, TreePath::Bytes { hash: hash.0, bytes: file.bytes.len() as u64, mode: file.mode }).is_some() {
+                return Err(named_once());
             }
-            TreeHanded::Files(files) => {
-                for file in files {
-                    check_repository_path(&file.path).map_err(invalid)?;
-                    validate_code_file_mode(file.mode).map_err(invalid)?;
-                    let (hash, with) = self.keep_bytes(repository, &file.bytes, &mut kept, batch)?;
-                    batch = with;
-                    if tree.insert(file.path, TreePath::Bytes { hash: hash.0, bytes: file.bytes.len() as u64, mode: file.mode }).is_some() {
-                        return Err(Refusal::new(words::INVALID, "a tree names a path once"));
-                    }
-                }
+        }
+        for file in &named {
+            check_repository_path(&file.path).map_err(invalid)?;
+            validate_code_file_mode(file.mode).map_err(invalid)?;
+            self.file_of(repository, file.file)?;
+        }
+        // Every file read in the act's ONE view: the pins are of one moment.
+        let asked: Vec<_> = named.iter().map(|file| (DocumentId::head(EntityId(file.file)), None)).collect();
+        for (file, read) in named.into_iter().zip(self.core.memory().read_many_at(self.view, &asked)) {
+            let read = read.ok_or_else(|| not_there("the file's document"))?;
+            if tree.insert(file.path, TreePath::Document { file: file.file, version: read.version, mode: file.mode }).is_some() {
+                return Err(named_once());
             }
         }
         check_tree(&tree).map_err(invalid)?;
