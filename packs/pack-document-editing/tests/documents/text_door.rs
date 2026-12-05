@@ -2,7 +2,6 @@
 //! every text is read and written through the Gate on a page whose kind ADMITS the documents pack's writers
 //! (`pages.page`, `writer_admission: documents`). A page whose kind admits none is refused at the door: the last test.
 
-use crate::pages::{self, PageArgs};
 use crate::{closed_page, home, page, vault};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -102,8 +101,18 @@ fn an_anchor_whose_quote_never_stood_at_its_own_version_is_refused_when_it_is_re
     let the = anchor(&mut vault, None, head, 0, 4);
     let _: Edited = by(&mut vault, None, verbs::EDIT, &one_edit(head, Placement::InsertAfterAnchor, the, "grey"));
     assert_eq!(text_of(&mut vault, head, None).0, "the greyheron stood in the shallows at dawn");
-    let refusal = refused(vault.owner_answer(verbs::ANCHOR, &AnchorArgs::Resolve { anchor: forged, document: head, at: None }, home()));
+    let refusal = refused(vault.owner_answer(verbs::ANCHOR, &AnchorArgs::Resolve { anchor: forged.clone(), document: head, at: None }, home()));
     assert_eq!(refusal.word.as_str(), "documents.anchor_detached", "a quote that was never at its version resolves nowhere");
+    // The anchor's own line is read as any line: an anchor of an archived fork reads nothing of it until a reopen.
+    let archived = fork(&mut vault, None, head, None);
+    let on_fork = anchor(&mut vault, None, archived.fork, 0, 3);
+    let _: Settled = by(&mut vault, None, verbs::REJECT, &ForkRef { fork: archived.fork });
+    let refusal = refused(vault.owner_answer(verbs::ANCHOR, &AnchorArgs::Resolve { anchor: on_fork, document: head, at: None }, home()));
+    assert_eq!(refusal.word.as_str(), "documents.fork_not_open", "the archived fork's text is not read");
+    // Another entity's anchor is refused as such first, before any read of its line.
+    let other = page(&mut vault, "egret", "an egret");
+    let refusal = refused(vault.owner_answer(verbs::ANCHOR, &AnchorArgs::Resolve { anchor: forged, document: other, at: None }, home()));
+    assert_eq!(refusal.word.as_str(), "documents.another_document");
 }
 
 /// Sentences 2 and 9: a fork at a version, edits on the fork while the head moves, an accept by merge: the head holds
@@ -141,7 +150,8 @@ fn sentence_2_and_9_a_merge_keeps_both_sides_one_head_move_names_both_versions_i
     assert_eq!((&moved.before, &moved.after, moved.how, moved.fork), (&before, &after, HeadMoveHow::Merge, forked.fork), "the head move names both versions");
     assert_eq!(forks.iter().map(|f| f.state).collect::<Vec<_>>(), vec![ForkState::Merged]);
     // Sentence 9: the one receipt of the accept names the head move's row AND the head's new operation (one
-    // commit). The refused switch above has no receipt that changed anything.
+    // commit). The refused switch above left the head's version, and stored no head move: one stands after the
+    // merge (below).
     let changed: Vec<&RowKey> = receipt.changed.iter().collect();
     assert!(changed.iter().any(|k| k.table == kinds::HEAD_MOVE), "the head move is in the accept's commit: {changed:?}");
     assert!(changed.iter().any(|k| k.table.as_str() == "memory.document" && k.key.starts_with(&head.entity.id().to_stored())), "the head's operation is in the same commit: {changed:?}");
@@ -306,6 +316,4 @@ fn on_a_page_whose_kind_admits_no_documents_writer_the_door_refuses_every_write_
     let whole = WriteWholeArgs { entity: head.entity, base: None, text: "the egret".into(), proposal: None, reason: None, sources: Vec::new() };
     assert_eq!(refused(vault.owner_answer(verbs::WRITE_WHOLE, &whole, home())).word.as_str(), "memory.wrong_shape");
     assert_eq!(text_of(&mut vault, head, None).0, TEXT, "nothing was written");
-    let _ = PageArgs { name: String::new(), text: String::new(), closed: true };
-    let _ = pages::CLOSED_PAGE;
 }

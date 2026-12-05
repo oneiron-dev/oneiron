@@ -134,8 +134,9 @@ next settlement, after an erase of that PERSON (an id, no word; the rows go with
 - An accept that brings MORE THAN ONE fork into the head: refused `documents.one_fork_in_an_accept`, nothing
   recorded (DOCED-IMPORT-BATCH). The plan walks any number of forks in order (`fork_settlement::plan_accept`, a
   property); the body lets one import through. The old rule this narrows: the forks of one proposal settle together
-  (old `forks.rs` lines 438 to 474). PACK.md and the ask's text do not yet name this limit: naming it changes the
-  declaration's file, so its version rises and a test must install it over the landed one (a next run).
+  (old `forks.rs` lines 438 to 474). PACK.md names the limit (since the landed tree); Check-in's ask carries no
+  text a pack writes (it shows the class, the effect and the rows the call binds), so a holder can still say yes
+  to an accept that is then refused: DOCED-ASK-LINE.
 - The declared undo of `documents.accept` is `documents.undo_accept`, also for an accept whose verdicts are all
   rejects, whose true undo is `documents.reopen` of each fork; and `documents.write_whole` declares
   `documents.edit` for both branches, while its rewrite fork is taken back by `documents.withdraw` (the answer

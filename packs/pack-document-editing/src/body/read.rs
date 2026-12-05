@@ -64,8 +64,13 @@ pub(super) fn anchor(act: &Act, args: AnchorArgs) -> Result<Answer, Refusal> {
             let quote = sealed(&anchor)?;
             act.entity(document.entity)?;
             act.line_is_read(document)?;
-            // The anchor's quote must have stood at its OWN version (old lines 244 to 262): a sealed quote that was
-            // never at the anchor's span is no anchor, refused as detached and never resolved.
+            // The old order: the anchor's document first. Then its quote must have stood at its OWN version (old
+            // lines 244 to 262): a sealed quote that was never at the anchor's span is no anchor, refused as
+            // detached and never resolved. The anchor's own line is read only as any line is: not an archived fork.
+            if anchor.document.entity != document.entity {
+                return Err(refusal_of(AnchorRefusal::AnotherDocument));
+            }
+            act.line_is_read(anchor.document)?;
             let own = act.text(anchor.document, Some(&anchor.version))?;
             let at_its_version = own.offset(&anchor.from).zip(own.offset(&anchor.to)).ok_or_else(|| refusal_of(AnchorRefusal::QuoteNotAtVersion))?;
             check_quote_at_version(&own.text, at_its_version, quote).map_err(refusal_of)?;
