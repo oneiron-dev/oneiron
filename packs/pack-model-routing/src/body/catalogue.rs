@@ -66,7 +66,7 @@ pub(super) struct Catalogue {
 impl Act<'_> {
     /// A row of the catalogue counts for an act at the row's own place or inside it; the pack's own job, which runs
     /// at the vault's level, reads every row. The view does not narrow a pack's own tables: this cut does.
-    fn in_force(&self, row: &Row) -> bool {
+    pub(super) fn in_force(&self, row: &Row) -> bool {
         self.cx.is_own_act_of(&PACK) || self.cx.place.is_inside(&row.place)
     }
 
@@ -328,7 +328,7 @@ fn put<T: Serialize + DeserializeOwned>(act: &Act<'_>, kind: Name, read_row: imp
     Ok(Answer { output: encode(&RowsChanged { put: 1, removed: 0 }), batch: batch.put(draft), ..Answer::default() })
 }
 
-/// Removes the catalogue row of this name that the act's place wrote.
+/// Removes the catalogue row of this name that the act's place wrote; a model's row takes its heal counts with it.
 fn remove(act: &Act<'_>, kind: Name) -> Result<Answer, Refusal> {
     let Named { name } = read(&act.input.args, "the row's name")?;
     bounded_name(&name, "the row's name")?;
@@ -337,7 +337,11 @@ fn remove(act: &Act<'_>, kind: Name) -> Result<Answer, Refusal> {
         return Err(Refusal::new(words::NO_SUCH_ROW, format!("no row of {kind} with this name stands at this place")));
     }
     let batch = if kind == kinds::SEASON { Batch::new() } else { act.with_turns_put_again(Batch::new()) };
-    Ok(Answer { output: encode(&RowsChanged { put: 0, removed: 1 }), batch: batch.delete(key), ..Answer::default() })
+    // A model's heal counts go with its row.
+    let counts = if kind == kinds::MODEL { super::heal::counts_going_with(act, &name, &key) } else { Vec::new() };
+    let removed = 1 + counts.len() as u32;
+    let batch = counts.into_iter().fold(batch.delete(key), Batch::delete);
+    Ok(Answer { output: encode(&RowsChanged { put: 0, removed }), batch, ..Answer::default() })
 }
 
 pub(super) fn put_or_remove(act: &Act<'_>) -> Result<Answer, Refusal> {
