@@ -186,3 +186,24 @@ fn a_healed_reply_is_counted_against_its_model() {
     assert_eq!(count.replies, 1, "{count:?}");
     assert!(count.repairs >= 1, "{count:?}");
 }
+
+/// MED (window.rs:228): the journal's digest covers what the step is ABOUT (the row it is written from and the kept
+/// steps), not what a query reads: a memory that matches the new turn, written between the try that opens the step
+/// and the try that sends it, does not reopen the step; the request is sent once and carries the memory read then.
+#[test]
+fn a_memory_written_between_the_opening_and_the_sending_try_rides_and_does_not_reopen_the_step() {
+    let mut vault = vault_with(a_program, &[Beside::Recall]);
+    let cause = message(&mut vault, "where are the receipts of account 6619", home());
+    let run = the_try(&cause);
+    let opened: SeatEnded = vault.owner(TRY, &run, home());
+    assert!(matches!(opened.end, SeatEnd::Parked { after_ms: 0, .. }), "{:?}", opened.end);
+    let _ = message_from(&mut vault, "the receipts of account 6619 are kept in the green box", home(), b"stand-in room message 0004");
+    let (ended, _) = drive(&mut vault, SeatRun { landed: 1, ..run });
+    assert_eq!(ended.end, SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED });
+    let sent = sent(&mut vault);
+    assert_eq!(sent.len(), 1, "the request is sent once");
+    assert!(sent[0].contains("kept in the green box"), "the sending try sends the memory it reads then: {:?}", sent[0]);
+    let steps = step_rows(&mut vault);
+    assert_eq!(steps.len(), 2, "one step, opened and closed, not reopened: {steps:?}");
+    assert!(steps.iter().all(|row| row.step == 0), "{steps:?}");
+}

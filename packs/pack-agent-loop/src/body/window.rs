@@ -4,8 +4,9 @@
 //! never from text a caller hands in, so the core sees each source.
 //!
 //! The design's parts: 1 the stable prefix, 2 the epoch, 3 the log, 4 the board, 5 the new turn, 6 MEMORIES, 7 the
-//! opener; today the messages carry 1, 5, 3, 4, 6, 7 (the new turn before the run's own steps, which answer it). A
-//! part that waits on another pack or on the core is a marked place below, never a stand-in.
+//! opener; today the messages carry 1, 4, 5, 3, 6, 7 (the board before the new turn; the run's own steps, which
+//! answer the new turn, after it). A part that waits on another pack or on the core is a marked place below, never a
+//! stand-in.
 
 use super::run::{WIRE_TEACHING, shown_text, source_of};
 use super::encode;
@@ -26,8 +27,10 @@ const REQUEST_DIGEST: Purpose = Purpose::new("loop.request.digest");
 const BOARD_STEP: Purpose = Purpose::new("loop.board.step");
 
 /// The grammar of the opener, said once in the stable prefix (old `context_board/turn_opener.rs`
-/// `TURN_WAKE_GRAMMAR`, FIX 15011), without the clock: the window holds no date (the design, section b, part 7).
-pub const WAKE_GRAMMAR: &str = "A turn that an event started closes with <turn wake=\"...\" response=\"optional\"/>; wake names the event: inbox, task or room. Read the live state first. response=\"optional\" is about speech only: no output for the room is a valid completion.";
+/// `TURN_WAKE_GRAMMAR`, FIX 15011), without the clock: the window holds no date (the design, section b, part 7). It
+/// keeps the old claim rule whole. It names only the wakes this pack opens ([`wake_line`]): review and channel join
+/// when those wakes exist. NAMES[rooms]: no rooms pack has published its claim verb; the sentence keeps the old name.
+pub const WAKE_GRAMMAR: &str = "A turn that an event started closes with <turn wake=\"...\" response=\"optional\"/>; wake names the event: inbox, task or room. Read the live state first. To answer in a room, take the eligible claim first (rooms.claim, or the turn an accepted offer binds). HeldBy or NotAddressed means no ordinary room reply. response=\"optional\" is about speech only: no output for the room is a valid completion.";
 
 /// One window built for one model call: the call as model-routing reads it, the journal of its request, and the
 /// window as `loop.window` answers it.
@@ -154,8 +157,8 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     // Part 5, read first: with no new turn shown there is no window.
     let task = shown_text(view, core, &source).ok_or(words::CAUSE_NOT_SHOWN)?;
     let mut parts = Vec::new();
-    // Part 1, the stable prefix: this pack's teaching of the wire, the language Setting, the opener's grammar, then
-    // a child's definition's instructions by `agentdef.get`. NEEDS[agent-definitions]: an agent's own run names no
+    // Part 1, the stable prefix: a child's definition's instructions by `agentdef.get` LEAD it, then this pack's
+    // teaching of the wire, the language Setting and the opener's grammar. NEEDS[agent-definitions]: an agent's own run names no
     // definition in `dispatch.seat.run` (its `agent` is a person id), and agent-definitions publishes no read from
     // an agent to its definition; the soul is in no published field. NEEDS[persona.kit.compile]: persona publishes
     // no kit compile yet (its names give `persona.standing.compile`). NEEDS[board grammar]: context-board publishes
@@ -165,25 +168,26 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     if let Some(child) = &run.child {
         let (text, version) = instructions(core, child)?;
         if !text.trim().is_empty() {
-            system_prompt = format!("{system_prompt}\n\nThe instructions of this agent:\n{text}");
+            system_prompt = format!("The instructions of this agent:\n{text}\n\n{system_prompt}");
         }
         prefix_rows.push(version);
     }
     parts.push(WindowPart { part: WindowPartName::Prefix, rows: prefix_rows });
-    // Part 5 rides right after the prefix today (old `engine_executor/repl/request.rs`'s order): the log is the run's
-    // own steps, which answer it. NEEDS[C1]: with the talk log along HEAD, the new turn moves after the log and board.
-    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: vec![source.clone()] });
     // Part 2, the epoch: NEEDS[C1]: `fold.window` folds talk's turns, and talk stores none before C1.
-    // Part 3, the log.
-    let (past_steps, log_rows) = log(run, kept);
-    if !log_rows.is_empty() {
-        parts.push(WindowPart { part: WindowPartName::Log, rows: log_rows });
-    }
-    // Part 4, the board, state only.
+    // Part 4, the board, state only, BEFORE the new turn (the design's order).
     let (board_state, board_rows) = board(core, run, kept, &source);
     let board_rode = board_state.is_some();
     if board_rode {
         parts.push(WindowPart { part: WindowPartName::Board, rows: board_rows });
+    }
+    // Part 5, the new turn. NEEDS[C1] (the marked place): when the keeper stores talk's turns and the fold join lands,
+    // talk's log along HEAD (part 3) comes before the board and the new turn moves after it. Today the log is the
+    // run's own steps, which ANSWER the new turn, so they follow it (old `engine_executor/repl/request.rs`'s order).
+    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: vec![source.clone()] });
+    // Part 3 today, the run's own steps.
+    let (past_steps, log_rows) = log(run, kept);
+    if !log_rows.is_empty() {
+        parts.push(WindowPart { part: WindowPartName::Log, rows: log_rows });
     }
     // Part 6, MEMORIES.
     let (memory_note, memory_rows) = memories(cx, core, &task, &source);
@@ -195,6 +199,12 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     if opener.is_some() && past_steps.is_empty() {
         parts.push(WindowPart { part: WindowPartName::Opener, rows: Vec::new() });
     }
+    // The journal's digest covers what the step is ABOUT: the row it is written from with its words, the prefix, the
+    // opener and the kept steps. The parts a query reads (the board's state, MEMORIES) are not in it: a row that
+    // arrives between the opening try and the sending try changes what is sent, never whether the step sends. The
+    // sending try sends what it reads then.
+    let kept_closed: Vec<(u64, &StepClosed)> = kept.iter().filter_map(|step| step.closed.as_ref().map(|closed| (step.step, closed))).collect();
+    let digest = Id::of(REQUEST_DIGEST, &[&encode(&(&source, &task, &system_prompt, &opener, &kept_closed))]);
     let assembled = model_request::assemble_request(RequestParts {
         system_prompt,
         task: &task,
@@ -202,7 +212,7 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
         past_steps,
         trailing_fold_tail: Vec::new(),
         bindings_brief: None,
-        board_state,
+        board_state: None,
         memory_note,
         continuation: None,
         turn_interrupts: None,
@@ -211,8 +221,12 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     });
     let earlier = if kept.iter().any(|step| step.closed.as_ref().is_some_and(|closed| closed.replied.is_some())) { EarlierLines::RetainedLog } else { EarlierLines::Cold };
     let action = if earlier == EarlierLines::Cold { RequestAction::First } else { RequestAction::Continue };
+    let mut assembled = assembled.messages;
+    // The board's state rides right after the prefix, before the new turn's words.
+    if let Some(board_state) = board_state {
+        assembled.insert(1.min(assembled.len()), model_request::RequestMessage::user(board_state));
+    }
     let messages: Vec<Message> = assembled
-        .messages
         .into_iter()
         .map(|message| Message {
             role: match message.role {
@@ -226,7 +240,7 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     // The request names the role it is bound to; model-routing chooses the offer and names its route in its answer.
     // This pack judges no route and no level of what leaves.
     let call = CallAsked { bind: Bind::Role(outside::MODEL_ROLE.to_owned()), messages: messages.clone(), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
-    let made = RequestMade { digest: Id::of(REQUEST_DIGEST, &[&encode(&call)]), earlier, board_rode, action };
+    let made = RequestMade { digest, earlier, board_rode, action };
     // NEEDS[C2]: the left-out counts come with the core's leave judge.
     Ok(Built { call, made, window: Window { messages, parts, left_out: Vec::new() } })
 }

@@ -228,8 +228,9 @@ impl Try<'_> {
             Err(word) => return self.close_failed(step, StepEnd::Failed { word }),
         };
         if made.digest != opened.request.digest {
-            // A row the request is made from changed since the step opened (a redaction, a step erased): nothing
-            // was sent; the step closes waiting and the next try opens the next one from the rows as they stand.
+            // What the request is about changed since the step opened (the source row redacted, a step erased; never
+            // a row a query reads): nothing was sent; the step closes waiting and the next try opens the next one
+            // from the rows as they stand.
             let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end: StepEnd::Waits { on: words::REQUEST_CHANGED } }))?;
             return Ok(Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left: self.run.left.clone().unwrap_or_default() }).ending_in(words::STEP_CLOSED) });
         }

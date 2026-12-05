@@ -84,7 +84,8 @@ pub struct Replied {
 /// What one model request was assembled from (#9382).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestMade {
-    /// The fingerprint of the request's bytes.
+    /// The fingerprint of what the request is ABOUT: the row the step is written from with its words, the prefix,
+    /// the opener and the kept steps; never the parts a query reads (the board's state, MEMORIES).
     pub digest: Id,
     pub earlier: EarlierLines,
     /// Whether the board's frame rode in the request.
