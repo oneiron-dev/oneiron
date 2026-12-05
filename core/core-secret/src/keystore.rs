@@ -389,6 +389,10 @@ impl Keystore {
     pub fn open_sealed_to_key_records(&self, policy: &crate::PolicyRead, context: &crate::OpenContext<'_>, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
         let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's keys for this purpose and thing");
         let stamped = match sealed.stamped_class().ok_or_else(not_for_this_machine)? {
+            // `0x0101` carries no class byte: its class is its purpose's (`policy::unstamped_class`), whatever class
+            // the context names. While "kept for years" writes the pair (revision 1), a capsule sealed under it IS a
+            // `0x0101`, so a refusal of the pair under another class would leave that capsule unopenable here; and no
+            // list-form capsule can be turned into a `0x0101` one without its plaintext.
             None => return self.open_sealed_for_this_machine(policy, purpose, binding, sealed),
             Some(stamped) => stamped,
         };
