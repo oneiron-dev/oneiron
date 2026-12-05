@@ -11,6 +11,10 @@ stand-in for the carried call and no caller identity of its own: such a step is 
 with `loop.program_not_carried`. Every place the next run fills is marked `NEEDS[G34]`.
 
 ## The three numbers (on the builders' machine)
+- The third mend (Sun 6 Dec): code +72 -34 lines (run.rs +32 -13, window.rs +33 -19, declaration.rs +5 -1, forms.rs
+  +2 -1), tests +108 -17 (five doors new or renamed and sharpened). After a one-line touch `cargo check -p
+  pack-agent-loop` 0.48 s; `tools/test_change.py pack-agent-loop` 83 passed (57 in the library, 26 doors through the
+  base host) in 23.3 s, the doors 18.6 s, with the load average near 15.
 - Lines of Rust: the second mend and the window's first parts added 614 lines of code and removed 101 (window.rs
   232, forms 236: the window's forms and the published forms of the four reads it makes; run.rs +84 -87), and 336
   lines of tests (removed 19). Earlier runs: about 2,500 lines of code and 1,030 of tests; `tools/check_budget.py`
@@ -180,6 +184,9 @@ The pure modules are in PORTED.md.
   the source named at the put); the door scans every stored row for the reply's words after it.
 - The Gate keeps the answer of the run entry (`SeatEnded`): an end and words of this pack, no content.
 - What the view served the step (the board's frame, other messages) is not a source yet: NEED-NOW record_served.
+  Since the third mend the opened part's digest holds no hash of a memory's or a board row's words (it covers only
+  the source row, the prefix, the opener and the kept steps), so an erase of such a row leaves no fingerprint of it in
+  a step it did not write.
 
 ## What is NOT done, each with its reason
 - A STOP OF THE SENDING TRY ITSELF: when the try that sends is handed again with the SAME bytes (its entry's commit
