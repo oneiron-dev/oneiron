@@ -139,9 +139,9 @@ pub fn direct_only_refused(read: &ReadState, verb: &Name, bridge: &Name) -> Resu
 }
 
 /// Correction 2 of the design's reading: the place a forwarded act is judged at (the frame's, after every hook's
-/// rewrite) lies inside the session's place, and the frame names no payer and no amount. THE MONEY RULE of run 1:
-/// a forward moves no money, because a session binds no payer line and no amount (a later run may bind the line of
-/// the session's place, within the caller's own maxima, as the caller's direct call there would pay).
+/// rewrite) lies inside the session's place, and the frame names no payer and no amount. THE MONEY RULE: a forward
+/// pays only from the line of the session's place, at a price a Setting sets, within the caller's own maxima (the
+/// caller's direct call there pays so); a payer line or an amount the bridge's frame names is refused.
 /// Asked where the flight is judged, so again after a before-hook rewrote the input.
 pub fn input_bound(read: &ReadState, carried: &CarriedBy, work: WorkId, input: &core_pack_api::InputRead) -> Result<(), Refusal> {
     let session = live_session(read, work)?;
@@ -151,8 +151,8 @@ pub fn input_bound(read: &ReadState, carried: &CarriedBy, work: WorkId, input: &
     if !input.place.is_inside(&session.place) {
         return Err(Refusal::new(words::CARRY_OUTSIDE_PLACE, format!("the forward acts outside the place the session of {} was opened at", session.bridge)));
     }
-    if input.money.is_some() {
-        return Err(Refusal::new(words::CARRY_PAYER_NOT_BOUND, format!("a forward through {} names no payer line and no amount: the session binds none", session.bridge)));
+    if input.money.as_ref().is_some_and(|money| matches!(money.line, core_pack_api::LineRead::Line(_)) || matches!(money.amount, core_pack_api::Amount::Given(_))) {
+        return Err(Refusal::new(words::CARRY_PAYER_NOT_BOUND, format!("a forward through {} names no payer line and no amount: it pays only from the line of the session's place, at the price a Setting sets", session.bridge)));
     }
     Ok(())
 }

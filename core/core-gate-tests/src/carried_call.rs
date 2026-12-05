@@ -38,6 +38,8 @@ pub(crate) struct Ask {
     pub args: Vec<u8>,
     pub place: Option<Place>,
     pub keep: bool,
+    pub payer: Option<Id>,
+    pub amount: Option<u64>,
 }
 
 /// What a target's write was judged for, as its body saw it: kept in the row it writes.
@@ -60,7 +62,9 @@ fn target() -> Declaration {
     let form = of("target", "form");
     let write = |verb: &str| VerbDecl::write(of("target", verb), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of("target", verb) }, &[of("target", "keep")]);
     let send = VerbDecl::write(of("target", "send"), form.clone(), form.clone(), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[of("target", "keep")]);
-    d.verbs = vec![write("write"), VerbDecl { place: PlaceFrom::Input, ..write("write_at") }, send];
+    // A buy whose frame names its payer line and its amount.
+    let money = core_pack_api::MoneyOut { quote: core_pack_api::Quote::Input { unit: of("target", "credit") }, payer: core_pack_api::PayerLine::Input };
+    d.verbs = vec![write("write"), VerbDecl { place: PlaceFrom::Input, ..write("write_at") }, send, VerbDecl { money: Some(money), losses: vec![core_decls::setting::Loss::MoneyLeaving], ..write("buy") }];
     d
 }
 
@@ -139,7 +143,7 @@ impl CompiledBody for Relay {
         }
         let tr = WorkTry::read(input)?;
         let ask: Ask = postcard::from_bytes(&tr.bytes).map_err(|_| bad())?;
-        let inner = ActInput { args: ask.args, place: ask.place, ..ActInput::default() };
+        let inner = ActInput { args: ask.args, place: ask.place, payer: ask.payer, amount: ask.amount, ..ActInput::default() };
         let session = core.carry_session().is_some();
         let note = |text: String| Batch::new().put(Draft::of(RowKey::new(of("relay", "seen"), tr.key.clone()), of("relay", "seen"), cx.place, &text));
         match core.forward(&Name::parse(&ask.verb).map_err(|_| bad())?, &inner.encode(), &Narrowing::default()) {

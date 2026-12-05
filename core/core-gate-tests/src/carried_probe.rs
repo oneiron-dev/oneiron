@@ -398,6 +398,18 @@ mod forward {
         assert_eq!(written(&gate, b"home").map(|seen| seen.place), Some(home()));
     }
 
+    /// Correction 6 (money): a forward whose frame names a payer line and an amount is refused
+    /// `gate.carry_payer_not_bound`: a forward pays only from the line of the session's place.
+    #[test]
+    fn a_forward_that_names_a_payer_or_an_amount_is_refused() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut gate = installed(&dir);
+        let payer = core_base::fingerprint::Id::of(core_base::fingerprint::Purpose::new("test.gate.carried_call"), &[b"a line of the caller's"]);
+        owner_runs(&mut gate, "start", b"buy", Ask { payer: Some(payer), amount: Some(5), ..ask("target.buy", b"buy") }, 2_000);
+        assert_eq!(noted(&gate, b"buy").as_deref(), Some("gate.carry_payer_not_bound|true"));
+        assert_eq!(written(&gate, b"buy"), None);
+    }
+
     /// Correction 5: a hook after a forwarded act is handed no result and enqueues no work from it; after the same
     /// write called directly the hearing pack's work is made, with the result.
     #[test]
