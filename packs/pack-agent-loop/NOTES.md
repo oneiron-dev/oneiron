@@ -11,15 +11,15 @@ stand-in for the carried call and no caller identity of its own: such a step is 
 with `loop.program_not_carried`. Every place the next run fills is marked `NEEDS[G34]`.
 
 ## The three numbers (on the builders' machine)
-- Lines of Rust: the crate holds about 2,500 lines of code (doc comments included) and about 1,030 lines of tests.
-  This run added about 1,050 lines of code (forms 374, body 335, lib 106, declaration 94, steps 82, replay 59) and
-  519 lines of tests (src/tests.rs 144, tests/agent_loop 375); the pure modules of the fan-out (PORTED.md) are
-  1,455 lines of code.
-- `tools/crate_seconds.sh pack-agent-loop` (median of 3, load average near 120 on the builders' machine): the check
-  after a one-line edit 0.88 s, the workspace check 1.02 s, the tests 11.41 s; 3,541 lines of Rust in the crate by
-  the tool's count. `tools/test_change.py pack-agent-loop` after a one-line edit: 3.3 to 12.6 s across this run's
-  runs (the same load).
-- Tests: 59 (53 in the library, 6 doors through the base host), all passing.
+- Lines of Rust: the second mend and the window's first parts added 614 lines of code and removed 101 (window.rs
+  232, forms 236: the window's forms and the published forms of the four reads it makes; run.rs +84 -87), and 336
+  lines of tests (removed 19). Earlier runs: about 2,500 lines of code and 1,030 of tests; `tools/check_budget.py`
+  counts 4,702 and 1,553 now.
+- After a one-line touch: `cargo check -p pack-agent-loop` 0.53 s, `cargo test -p pack-agent-loop` 19.9 s (load
+  average near 13). `tools/test_change.py pack-agent-loop`: 79 passed (58 in the library, 21 doors through the base
+  host), 122 s with the load average near 129 (other builders' builds), 14.5 s on an earlier run of this mend.
+- The doors install the real `model-routing`, and where a window part is proved, the real `recall-ranking`,
+  `agent-definitions` or `context-board` (dev-dependencies).
 
 ## The gate, sentence by sentence (the brief, part 6)
 | # | Result | Test or need |
