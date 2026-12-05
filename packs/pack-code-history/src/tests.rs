@@ -168,7 +168,7 @@ mod properties {
                 // A document's pin is its entity, every operation of its version, and its mode.
                 TreePath::Document { file, version, mode } => {
                     let more = Version::of(version.heads.iter().copied().chain([OpId::of(&[b"another"])]));
-                    vec![TreePath::Document { file: id(201), version: version.clone(), mode }, TreePath::Document { file, version: more, mode }, TreePath::Document { file, version, mode: mode ^ 0o111 }]
+                    vec![TreePath::Document { file: Id::of(TEST, &[b"another file"]), version: version.clone(), mode }, TreePath::Document { file, version: more, mode }, TreePath::Document { file, version, mode: mode ^ 0o111 }]
                 }
             };
             for changed in changes {

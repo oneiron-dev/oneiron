@@ -108,14 +108,14 @@ fn kinds_stored(rows: &[(RowKey, core_pack_api::rows::store::Row)]) -> Vec<Strin
     rows.iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK)).map(|(_, row)| row.kind.as_str().to_owned()).collect()
 }
 
-/// SENTENCE 7. The erase of ONE file: its document, its fork, the symbols read from it, their edges and their index
-/// entries are gone IN THE ERASE'S OWN COMMIT, with the body switched off: the store is scanned (every table and the
+/// SENTENCE 7. The erase of ONE file: its document, its fork, the symbols read from it and their edges are gone IN
+/// THE ERASE'S OWN COMMIT, with the body switched off: the store is scanned (every table and the
 /// large bytes) right after the tick whose receipt is the erase's, before any reopen, for a marker in the file's
 /// text, in its fork's text and in a symbol's name. Then `code.read` at the older commit answers
 /// `code.version_missing` for that path and serves the rest. The older commit's tree row keeps the path, the file's
 /// entity id and the ids of the version's operations: no word of the text (the scan proves it).
 #[test]
-fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_their_edges_and_index_entries_in_the_erases_own_commit_and_an_older_commit_answers_version_missing_for_that_path_and_serves_the_rest() {
+fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_and_their_edges_in_the_erases_own_commit_and_an_older_commit_answers_version_missing_for_that_path_and_serves_the_rest() {
     let mut vault = vault_with_documents();
     let repository = repository(&mut vault);
     let erased = file(&mut vault, repository, "src/erased.rs", "pub fn marker_whimbrel() { marker_turnstone(); kept(); }\npub fn marker_turnstone() {}\n");
@@ -134,6 +134,17 @@ fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_their_edges_and_
     let before = vault.stored_rows();
     let files_before = kinds_stored(&before).iter().filter(|kind| *kind == kinds::FILE.as_str()).count();
     assert_eq!(files_before, 2, "two file documents before the erase");
+    // The ids that must leave Memory's index with the file: the file's entity and the symbols read from it.
+    let read_from_erased = |row: &core_pack_api::rows::store::Row| row.kind == kinds::SYMBOL && row.read::<EntityBody>().is_some_and(|body| body.fields.get("path").is_some_and(|path| path == "src/erased.rs"));
+    let symbol_ids = before.iter().filter(|(_, row)| read_from_erased(row)).filter_map(|(key, _)| Id::from_stored(&key.key));
+    let gone_ids: Vec<Vec<u8>> = std::iter::once(erased.entity.0).chain(symbol_ids).map(|id| id.as_bytes().to_vec()).collect();
+    assert_eq!(gone_ids.len(), 3, "the file and its two symbols");
+    let indexed = |rows: &[(RowKey, core_pack_api::rows::store::Row)]| -> Vec<String> {
+        let under_index = rows.iter().filter(|(key, _)| key.table.as_str().starts_with("memory.index"));
+        under_index.filter(|(key, row)| gone_ids.iter().any(|id| holds(&key.key, id) || holds(&row.body, id))).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect()
+    };
+    // Memory's index holds no entry of a code file or a symbol in this vault (its one row is another entity's): the
+    // clause "their index entries" has nothing to take here, and the check below only says none appears.
     vault.reopen();
 
     proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
@@ -154,6 +165,7 @@ fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_their_edges_and_
         let held: Vec<String> = rows.iter().filter(|(key, row)| holds(&row.body, marker.as_bytes()) || holds(&key.key, marker.as_bytes())).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
         assert!(held.is_empty(), "rows that still hold {marker:?} at the erase's commit: {held:?}");
     }
+    assert_eq!(indexed(&rows), Vec::<String>::new(), "no index row names the file or its symbols at the erase's commit");
     let files_after: Vec<String> = rows.iter().filter(|(_, row)| row.kind == kinds::FILE).filter_map(|(_, row)| row.read::<EntityBody>()).map(|body| body.label).collect();
     assert_eq!(files_after, vec!["src/kept.rs".to_owned()], "the erased file's document row is gone, the other stands");
     let symbols_after: Vec<String> = rows.iter().filter(|(_, row)| row.kind == kinds::SYMBOL).filter_map(|(_, row)| row.read::<EntityBody>()).map(|body| body.label).collect();
