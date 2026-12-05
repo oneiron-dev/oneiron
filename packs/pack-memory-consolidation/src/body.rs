@@ -496,6 +496,8 @@ impl ConsolidateBody {
             own_generated: claim.source == Source::Generated && claim.writer.id == cx.actor.id,
             active: claim.belief == BeliefState::Believed,
             approved: claim.approval == ApprovalState::Approved,
+            // The old fence's "any critical confirmation settled": Memory holds a critical claim as proposed until it
+            // is confirmed, so `approved` above already fences an open confirmation.
             confirmations_settled: true,
             ask_pending: proposed || in_marker,
             learned_at_ms: row.stamp.when.0,
