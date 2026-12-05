@@ -3,12 +3,11 @@
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::memory::{RecordId, record_key};
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::memory::Source;
+use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::RowKey;
 use pack_context_folding::forms::{FoldKind, FoldList, ListArgs, MarkArgs, Marked};
 use pack_context_folding::verbs;
-use proofs_test_client::forms::{PutArgs, PutOutput};
 use core_pack_api::Declaration;
 use proofs_host::{Build, Vault};
 
@@ -47,10 +46,19 @@ pub fn vault_with(add: impl FnOnce(Build) -> Build, first: &[Declaration]) -> Va
     vault
 }
 
-/// The Owner writes one turn of the log at `place`; its key.
+/// The Owner writes one turn of the log at `place`, PUBLIC (a span of PUBLIC turns is the one a fold hands its writer
+/// until the one leave judge lands); its key.
 pub fn turn(vault: &mut Vault, text: &str, place: Place) -> RowKey {
-    let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: text.to_string() }, place);
-    record_key(RecordId(put.note))
+    turn_at(vault, text, place, level::PUBLIC)
+}
+
+/// The Owner writes one turn of the log at `place` and at the band `band` (a record of the notes pack's kind, put with
+/// the core's `memory.put_record`); its key.
+pub fn turn_at(vault: &mut Vault, text: &str, place: Place, band: u8) -> RowKey {
+    use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+    let input = PutRecordInput { kind: proofs_test_client::kinds::NOTE, text: text.to_string(), fields: Default::default(), source: Source::UserStated, level: band, written_from: Vec::new(), origin: Vec::new() };
+    let frame = core_pack_api::ActInput { place: Some(place), args: postcard::to_allocvec(&input).expect("encodes"), ..core_pack_api::ActInput::default() };
+    proofs_host::decode(&proofs_host::done(vault.owner_frame(PUT_RECORD, frame, place), &PUT_RECORD).0)
 }
 
 /// A log of `texts.len()` turns at `place`.
