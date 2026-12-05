@@ -9,7 +9,7 @@ use crate::{PACK, keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -66,7 +66,7 @@ pub(super) struct Catalogue {
 impl Act<'_> {
     /// A row of the catalogue counts for an act at the row's own place or inside it; the pack's own job, which runs
     /// at the vault's level, reads every row. The view does not narrow a pack's own tables: this cut does.
-    fn in_force(&self, row: &Row) -> bool {
+    pub(super) fn in_force(&self, row: &Row) -> bool {
         self.cx.is_own_act_of(&PACK) || self.cx.place.is_inside(&row.place)
     }
 
@@ -328,16 +328,20 @@ fn put<T: Serialize + DeserializeOwned>(act: &Act<'_>, kind: Name, read_row: imp
     Ok(Answer { output: encode(&RowsChanged { put: 1, removed: 0 }), batch: batch.put(draft), ..Answer::default() })
 }
 
-/// Removes the catalogue row of this name that the act's place wrote.
+/// Removes the catalogue row of this name that the act's place wrote; a model's row takes its heal counts with it.
 fn remove(act: &Act<'_>, kind: Name) -> Result<Answer, Refusal> {
     let Named { name } = read(&act.input.args, "the row's name")?;
     bounded_name(&name, "the row's name")?;
     let key = key_at(&kind, &name, &act.cx.place);
-    if act.view.get(&key).is_none() {
+    let Some(row) = act.view.get(&key) else {
         return Err(Refusal::new(words::NO_SUCH_ROW, format!("no row of {kind} with this name stands at this place")));
-    }
+    };
     let batch = if kind == kinds::SEASON { Batch::new() } else { act.with_turns_put_again(Batch::new()) };
-    Ok(Answer { output: encode(&RowsChanged { put: 0, removed: 1 }), batch: batch.delete(key), ..Answer::default() })
+    // The row goes as it was read; a model's heal counts go with it, each as it was read (a report beside the remove
+    // refuses the later of the two: `heal::counts_going_with`).
+    let batch = batch.expect(key.clone(), Expected::Version(row.version())).delete(key.clone());
+    let (batch, counts) = if kind == kinds::MODEL { super::heal::counts_going_with(act, &name, &key, batch) } else { (batch, 0) };
+    Ok(Answer { output: encode(&RowsChanged { put: 0, removed: 1 + counts }), batch, ..Answer::default() })
 }
 
 pub(super) fn put_or_remove(act: &Act<'_>) -> Result<Answer, Refusal> {
