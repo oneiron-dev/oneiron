@@ -15,6 +15,14 @@ pub fn bytes<T: Serialize>(body: &T) -> Vec<u8> {
     postcard::to_allocvec(body).expect("a row body of Memory is plain data")
 }
 
+/// The value the stored bytes of a body read as, WHOLE: the bytes are the one form of that value (written again by
+/// [`bytes`], they are the same bytes), never a prefix of a longer body or the fields of another form. For a reader
+/// that holds a body's bytes and no row (the Gate's commit check reads the writer a draft names).
+pub fn read_whole<T: Serialize + DeserializeOwned>(body: &[u8]) -> Option<T> {
+    let value: T = postcard::from_bytes(body).ok()?;
+    (postcard::to_allocvec(&value).ok()? == body).then_some(value)
+}
+
 /// A draft of a row of Memory (public for a test outside this crate that makes one by hand).
 pub fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, body: &T) -> Draft {
     Draft::of(key, kind, place, body)
