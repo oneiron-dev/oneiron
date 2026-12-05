@@ -254,7 +254,8 @@ fn a_pin_proved_by_another_key_counts_for_nothing() {
 
 /// The door of the vouch: an offer of a key's pins that the act binding the key names as its parent but that ANOTHER
 /// key signed (here the root, replaying the key's own proof before the kit's enrolment) was vouched by nobody: the key
-/// stays unpinned. Only the offer the binding's own signer made and named pins it.
+/// stays unpinned. Only the offer the binding's own signer made and named pins it. Line 2 stands here, so the kit's
+/// enrolment of an Owner's key left unpinned counts for nothing (S1 of the pin line, judged in the fold).
 #[test]
 fn an_offer_another_key_signed_is_vouched_by_nobody() {
     let (mut m, mut a, _, _) = raised_by_the_pinned_root();
@@ -263,6 +264,7 @@ fn an_offer_another_key_signed_is_vouched_by_nobody() {
     let stray = a.s.next(&m, &owner, a.vault, core_vault::part::KIND_SIGNER_PINNED, offered(&a, &fresh));
     assert_eq!(m.take(&stray), FoldOutcome::Counted, "an offer is kept, vouched by nobody yet");
     let enrol = as_the_kit(&mut a, KIND_KEY_ENROLLED, enrol, vec![stray.id()]);
-    assert_eq!(m.take(&enrol), FoldOutcome::Counted, "the kit enrols the key on top of an offer it did not sign");
+    assert_eq!(m.take(&enrol), FoldOutcome::Refused, "the kit enrols the key on top of an offer it did not sign");
+    assert_eq!(verdict_of(&m, &enrol), Some(Verdict::CountsForNothing(core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED)));
     assert!(m.folded.vault.pins_of(&fresh_pub).is_none(), "no pin the binding's signer did not offer");
 }

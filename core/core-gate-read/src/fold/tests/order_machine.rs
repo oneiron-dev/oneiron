@@ -6,8 +6,8 @@
 //! - S1: while line 2 stands among an act's ancestors, no act that binds an owner-grade key, or gives its person the
 //!   Owner's Grant, COUNTS unless that key holds pins at it, whatever flow or machine signed it.
 //! - S2: a key's pins are the pins vouched by the act that binds it (an offer among its own parents, signed by its
-//!   own signer; for a hosted binding, by the enrolment it binds) and no other; two such offers with different pins
-//!   pin none.
+//!   own signer; for a hosted binding, by the enrolment it binds; for a landing, by the hold it lands) and no other;
+//!   two such offers with different pins pin none.
 //! - S3: every verdict on a raise is a function of the raise's own ancestry: the same as on a machine that holds
 //!   only its ancestors, and the same after a refold.
 
@@ -34,8 +34,6 @@ struct World {
     base: Vec<SignedAct>,
     steps: Vec<(&'static str, SignedAct)>,
     keys: Vec<PublicKey>,
-    /// Line 2 was raised in the base (by a raise that counted).
-    line_2_in_base: bool,
 }
 
 /// What a walk met: the orders of arrival walked and the states checked (one after each arrival).
@@ -118,7 +116,7 @@ impl World {
         let (f, view) = (&m.folded, m.view());
         let ancestry = &f.values.ancestry;
         let counted = |id: &ActId| log::verdict(&view, id) == Some(Verdict::Counted);
-        let line_2 = |id: &ActId| self.line_2_in_base || self.steps.iter().any(|(_, s)| raises(s) && counted(&s.id()) && ancestry.is_ancestor(&s.id(), id));
+        let line_2 = |id: &ActId| self.base.iter().chain(self.steps.iter().map(|(_, s)| s)).any(|s| raises(s) && counted(&s.id()) && ancestry.is_ancestor(&s.id(), id));
         let pinned_at = |key: &PublicKey, id: &ActId| f.vault.pins_of(key).is_some() && f.vault.pinned_by(&key.id()).is_some_and(|by| by == *id || ancestry.is_ancestor(&by, id));
         for key in &self.keys {
             let pins = f.vault.pins_of(key).and_then(|k| PostQuantumPins::of(&k));
@@ -158,12 +156,15 @@ impl World {
     }
 
     /// S2's model: the pins of the offers of `key` that counted, are parents of the binding (or of the enrolment a
-    /// hosted binding binds) and were signed by its signer: one set of pins, or none.
+    /// hosted binding binds, or of the hold a landing lands) and were signed by its signer: one set of pins, or none.
     fn pins_vouched_by_the_binding(&self, m: &TestMachine, key: &PublicKey, bound: &ActId) -> Option<PostQuantumPins> {
         let binding = self.act(bound)?;
         let mut vouchers = vec![binding];
         if binding.body.kind == people_acts::KIND_HUMAN_BINDING {
             vouchers.extend(m.folded.people.key_standing_acts(key).0.and_then(|e| self.act(&e)));
+        }
+        if let (Some(person), Some(settler)) = (m.folded.people.person_of_key(key), m.folded.machine.machine_of_key(&binding.body.signer)) {
+            vouchers.extend(m.folded.people.hold_landed_for(key, &person, &binding.body.parents, settler.0).and_then(|hold| self.act(&hold)));
         }
         let mut found: Vec<PostQuantumPins> = Vec::new();
         for voucher in vouchers {
@@ -222,8 +223,7 @@ fn bindings_under_line_2() -> World {
         tables: super::policy_line::policy_tables(),
         base,
         steps: vec![("the kit offers K1's pins", offer), ("the kit enrols K1 on its offer", on_its_offer), ("the root enrols K2 with no pins", unpinned)],
-        keys: vec![offering_pub, plain_pub],
-        line_2_in_base: true,
+        keys: vec![offering_pub, plain_pub]
     }
 }
 
@@ -254,8 +254,8 @@ fn an_offer_vouched_by_another_act() -> World {
     let offer = a.s.next(&m, &root, a.vault, KIND_SIGNER_PINNED, bytes(&offer));
     let at = Moment(10 + a.s.seq.get(&root_pub).copied().unwrap_or(0) + 1);
     let possession = a.s.ks.sign(&k, PURPOSE_KEY_POSSESSION, &possession_message(Some(a.vault), x, k_pub, KeyClass::Device)).expect("sign");
-    let machine = MachineId::of_key(&a.s.ks.public(&a.machine).expect("the machine's key")).0;
-    let hold = people_acts::WayBackHeld { person: x, new_key: k_pub, class: KeyClass::Device, possession, remove: vec![], ends_at: at, settles: machine };
+    let settles = m.folded.machine.first_machine().expect("the machine at the root").0;
+    let hold = people_acts::WayBackHeld { person: x, new_key: k_pub, class: KeyClass::Device, possession, remove: vec![], ends_at: at, settles };
     let hold = a.s.sign(&root, a.vault, people_acts::KIND_WAY_BACK_HELD, bytes(&hold), vec![offer.id()]);
     let enrol = enrolment_of(&a, &k, first_person());
     let enrol = as_the_kit(&mut a, KIND_KEY_ENROLLED, enrol, vec![hold.id()]);
@@ -264,8 +264,7 @@ fn an_offer_vouched_by_another_act() -> World {
         tables,
         base,
         steps: vec![("X offers pins for K", offer), ("X holds a way back naming K", hold), ("the Owner's kit enrols K with no offer", enrol)],
-        keys: vec![k_pub],
-        line_2_in_base: false,
+        keys: vec![k_pub]
     }
 }
 
@@ -278,8 +277,7 @@ fn two_bindings_of_one_key() -> (World, ActId, ActId) {
     m.take_all(&a.acts);
     root_pinned(&mut a, &mut m);
     let second = an_owner_key_pinned_at_its_enrolment(&mut a, &mut m, PersonId::of(&[b"a second Owner"]));
-    let held = log::acts(&m.view());
-    let base: Vec<SignedAct> = core_vault::fold_order(held.iter(), &BTreeSet::new()).acts.iter().filter_map(|id| held.iter().find(|a| a.id() == *id).cloned()).collect();
+    let base = held_in_order(&m);
     let heads = log::heads(&m.view());
     let (k, k_pub) = a.s.key();
     let enrol = enrolment_of(&a, &k, first_person());
@@ -293,10 +291,119 @@ fn two_bindings_of_one_key() -> (World, ActId, ActId) {
         tables,
         base,
         steps: vec![("the kit binds K", by_the_kit), ("the root binds K", by_the_root), ("the second Owner raises on the kit's binding", raised)],
-        keys: vec![k_pub],
-        line_2_in_base: false,
+        keys: vec![k_pub]
     };
     (world, one, two)
+}
+
+/// S1 and S2 on a way back (the first HIGH's second way): line 2 stands; the Owner's recovery root holds a way back
+/// for a new key K (on top of K's offer of its pins when `offer`), the machine at the root ends the hold as landed
+/// and lands K. With the offer the landing binds K pinned (the hold it lands vouched for the offer); without, the
+/// landing binds an owner key with no pins and counts for nothing.
+fn a_way_back_under_line_2(offer: bool) -> World {
+    let tables = machine_tables();
+    let mut m = TestMachine::new(&tables, false);
+    let mut a = start_a(&m);
+    m.take_all(&a.acts);
+    let mut base = a.acts.clone();
+    base.push(root_pinned(&mut a, &mut m));
+    let root = a.owner;
+    let raised = dual_act(&mut a, &root, &raise(), &[], log::heads(&m.view()));
+    assert_eq!(m.take(&raised), FoldOutcome::Counted, "the pinned root, the one Owner's key, raises the line");
+    base.push(raised);
+    let (k, k_pub) = a.s.key();
+    let recovery = a.recovery;
+    let mut steps = Vec::new();
+    let mut parents = log::heads(&m.view());
+    if offer {
+        let offered = PinOffered { pinned: core_vault::signer_pinned(&a.s.ks, &k, a.vault).expect("K's keys"), key: k_pub };
+        let offered = a.s.sign(&recovery, a.vault, KIND_SIGNER_PINNED, bytes(&offered), parents);
+        parents = vec![offered.id()];
+        steps.push(("the recovery root offers K's pins", offered));
+    }
+    let at = Moment(10 + a.s.seq.get(&a.recovery_pub).copied().unwrap_or(0) + 1);
+    let possession = a.s.ks.sign(&k, PURPOSE_KEY_POSSESSION, &possession_message(Some(a.vault), first_person(), k_pub, KeyClass::Device)).expect("sign");
+    let settles = m.folded.machine.first_machine().expect("the machine at the root").0;
+    let hold = people_acts::WayBackHeld { person: first_person(), new_key: k_pub, class: KeyClass::Device, possession, remove: vec![], ends_at: at, settles };
+    let hold = a.s.sign(&recovery, a.vault, people_acts::KIND_WAY_BACK_HELD, bytes(&hold), parents);
+    let machine = a.machine;
+    let end = people_acts::WayBackEnd { hold: hold.id(), how: people_acts::HowEnded::Landed };
+    let end = signed_at(&mut a, &machine, people_acts::KIND_WAY_BACK_ENDED, bytes(&end), vec![hold.id()], at);
+    let enrol = enrolment_of(&a, &k, first_person());
+    let landing = signed_at(&mut a, &machine, KIND_KEY_ENROLLED, enrol, vec![end.id()], at);
+    steps.extend([("the recovery root holds a way back for K", hold), ("the machine ends the hold, landed", end), ("the machine lands K", landing)]);
+    World { name: if offer { "a way back with K's pins" } else { "a way back with no pins" }, tables, base, steps, keys: vec![k_pub] }
+}
+
+#[test]
+fn s1_s2_a_way_back_lands_an_owner_key_only_with_the_pins_its_hold_vouched_for_in_any_order() {
+    let mut walked = Walked::default();
+    for offer in [true, false] {
+        let world = a_way_back_under_line_2(offer);
+        let landing = world.steps.last().expect("the landing").1.id();
+        let k = world.keys[0];
+        walked += world.walk().unwrap_or_else(|e| panic!("{e}"));
+        let mut m = TestMachine::new(&world.tables, false);
+        m.take_all(&world.base);
+        world.steps.iter().for_each(|(_, step)| arrive(&mut m, step));
+        let verdict = log::verdict(&m.view(), &landing);
+        match offer {
+            true => assert!(verdict == Some(Verdict::Counted) && m.folded.vault.pins_of(&k).is_some(), "the landing binds K pinned: {verdict:?}"),
+            false => assert_eq!(verdict, Some(Verdict::CountsForNothing(core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED)), "a landing with no pins under line 2"),
+        }
+    }
+    eprintln!("the order machine, a way back: {} sequences, {} states", walked.sequences, walked.states);
+}
+
+/// An act of `key` stamped `at` (a settling machine's end and landing, at or after the end of the wait).
+fn signed_at(a: &mut StartA, key: &KeyHandle, kind: Name, payload: Vec<u8>, parents: Vec<ActId>, at: Moment) -> SignedAct {
+    let signer = a.s.ks.public(key).expect("a key of this test");
+    let seq = a.s.seq.entry(signer).or_insert(0);
+    *seq += 1;
+    let body = ActBody { vault: Some(a.vault), kind, payload, signer, seq: *seq, parents, at, actor: None };
+    SignedAct::sign(body, &a.s.ks, key).expect("the keystore signs")
+}
+
+/// Every act `m` holds, parents first.
+fn held_in_order(m: &TestMachine) -> Vec<SignedAct> {
+    let held = log::acts(&m.view());
+    core_vault::fold_order(held.iter(), &BTreeSet::new()).acts.iter().filter_map(|id| held.iter().find(|a| a.id() == *id).cloned()).collect()
+}
+
+/// S1 for a give of the Owner's role: a second Owner whose kit bound a key of owner grade with no pins has the
+/// Owner's role taken back; the root raises the line (that key is no Owner's then); the root gives the role again.
+fn an_owners_grant_given_again_under_line_2() -> World {
+    let tables = super::policy_line::policy_tables();
+    let mut m = TestMachine::new(&tables, false);
+    let mut a = start_a(&m);
+    m.take_all(&a.acts);
+    root_pinned(&mut a, &mut m);
+    let q = PersonId::of(&[b"an Owner whose key holds no pins"]);
+    let admitted = Admitted { person: q, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
+    let admit = a.s.next(&m, &a.owner, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted));
+    assert_eq!(m.take(&admit), FoldOutcome::Counted);
+    let (key, give, _) = made_an_owner_with_an_owner_key(&mut a, &mut m, q);
+    let key_pub = a.s.ks.public(&key).expect("a key of this test");
+    let take = a.s.next(&m, &a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: GrantId::of(&[&give.id().0.to_stored()]) }));
+    assert_eq!(m.take(&take), FoldOutcome::Counted, "the Owner's role taken back");
+    let root = a.owner;
+    let raised = dual_act(&mut a, &root, &raise(), &[], log::heads(&m.view()));
+    assert_eq!(m.take(&raised), FoldOutcome::Counted, "the raise asks no key of a person who is no Owner");
+    let role = Give { holder: Holder::person(q), role: Some(core_grant::roles::OWNER), powers: BTreeSet::new(), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+    let again = a.s.next(&m, &root, a.vault, grant_kinds::GIVE, grant_payload(&role));
+    World { name: "an Owner's Grant given again", tables, base: held_in_order(&m), steps: vec![("the root gives the Owner's role again", again)], keys: vec![key_pub] }
+}
+
+#[test]
+fn s1_the_owners_grant_is_not_given_to_a_person_with_an_unpinned_owner_key_under_line_2() {
+    let world = an_owners_grant_given_again_under_line_2();
+    let again = world.steps[0].1.id();
+    let walked = world.walk().unwrap_or_else(|e| panic!("{e}"));
+    let mut m = TestMachine::new(&world.tables, false);
+    m.take_all(&world.base);
+    arrive(&mut m, &world.steps[0].1);
+    assert_eq!(log::verdict(&m.view(), &again), Some(Verdict::CountsForNothing(core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED)));
+    eprintln!("the order machine, a give: {} sequences, {} states", walked.sequences, walked.states);
 }
 
 #[test]

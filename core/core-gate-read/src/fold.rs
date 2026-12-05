@@ -730,7 +730,7 @@ fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
     match kind_owners().get(&act.body.kind) {
         Some(KindOwner::Vault) => fold_vault(next, act),
         Some(KindOwner::People) => fold_people(next, proved_at, cx, act),
-        Some(KindOwner::Grant) => fold_grant(next, proved_at, act),
+        Some(KindOwner::Grant) => fold_grant(next, proved_at, cx, act),
         Some(KindOwner::Machine) => fold_machine(next, proved_at, cx, act),
         Some(KindOwner::Setting) => fold_setting(next, cx, act, parts),
         Some(KindOwner::Secret) => fold_secret(next, act),
@@ -1006,24 +1006,76 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
     // account alone vouches" in Vault's part too. Only that kind moves two parts, so only it keeps
     // People's part as it was until Vault's has taken its half.
     let binds = *k == KIND_HUMAN_BINDING && f.vault.state() == RootState::RootedNoOwnerKey;
-    let people_before = binds.then(|| f.people.clone());
+    // S1 of the pin line: an act that may bind a key is judged after People's rule and Vault's pins have moved, so
+    // the two parts are kept as they were until it is.
+    let binding = key_the_act_binds(act);
+    let before = (binds || binding.is_some()).then(|| (f.people.clone(), f.vault.clone()));
     // Card T24: with the ancestry, so that a cancel counts for a landing only when it is among
     // the landing's own ancestors. People's rule leaves its part as it was when it refuses.
-    match proved_at {
-        Some(at) => core_people::acts::fold_act_at(&mut f.people, act, &h, &at.values.ancestry)?,
-        None => core_people::acts::fold_act_at(&mut f.people, act, &h, &f.values.ancestry)?,
+    let folded = match proved_at {
+        Some(at) => core_people::acts::fold_act_at(&mut f.people, act, &h, &at.values.ancestry),
+        None => core_people::acts::fold_act_at(&mut f.people, act, &h, &f.values.ancestry),
+    };
+    if let Err(r) = folded {
+        // S3 of the pin line: a binding refused only because the key's binding on a branch beside it came first in
+        // Vault's order still binds the key for the acts that descend from it (People's `key_bound_among`).
+        if let Some(key) = binding.filter(|_| r.word == core_people::words::KEY_NOT_FRESH)
+            && f.people.key_bound_by(&key).is_some_and(|other| f.values.ancestry.concurrent(&other, &act.id()))
+        {
+            f.people.note_bound_beside(key, act.id());
+        }
+        return Err(r);
     }
-    if let Some(before) = people_before
+    if binds
         && let Some(b) = act.read::<HumanBinding>()
         && f.people.key_record(&b.key).is_some_and(|r| r.owner_grade)
         && let Err(r) = f.vault.owner_key_enrolled()
     {
-        f.people = before;
+        f.people = before.map(|(people, _)| people).expect("kept for a binding");
         return Err(r);
     }
     grants_end_with_a_put_out(f, act);
     pins_at_binding(f, act);
+    if let Some(key) = binding.filter(|key| f.people.key_bound_by(key) == Some(act.id()))
+        && let Err(r) = owner_key_pinned_at_binding(f, cx, act, &key)
+    {
+        (f.people, f.vault) = before.expect("kept for a binding");
+        return Err(r);
+    }
     Ok(())
+}
+
+/// S1 of the pin line, IN THE FOLD where every act is judged, whatever flow or machine signed it: while line 2 stands
+/// among the act's ancestors, an act that binds a key of owner grade counts only when the key's pins stand from it
+/// (an offer it vouched for, [`pins_at_binding`]). The Gate's door before signing is the early refusal; this is the
+/// rule. What it can NOT reach: a key of no owner grade, a recovery root (it signs as the kit and enrols a key).
+fn owner_key_pinned_at_binding(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct, key: &PublicKey) -> Result<(), Refusal> {
+    let id = act.id();
+    let owner_grade = f.people.key_record(key).is_some_and(|r| r.owner_grade && r.class != core_people::KeyClass::RecoveryRoot);
+    if !owner_grade || f.vault.pinned_by(&key.id()) == Some(id) || f.vault.pins_among(key, &f.values.ancestry, &id).is_some() {
+        return Ok(());
+    }
+    let line = crate::crypto_policy::line_among(&f.setting, &cx.tables.keys, &f.values.ancestry, &id);
+    if line < core_secret::SIGNATURE_FORMAT_DUAL {
+        return Ok(());
+    }
+    let why = format!("line {line} stands among the act's ancestors and the owner key {} it binds holds no pins: the key offers its pins before the act that binds it", key.id());
+    Err(Refusal::new(core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED, why))
+}
+
+/// S1 of the pin line for a give of the Owner's role over the vault: while line 2 stands among the give's ancestors,
+/// every live key of owner grade of the person given it holds pins among them. What it can NOT reach: a give of any
+/// other role, a recovery root.
+fn owner_keys_pinned_at_give(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct, person: &PersonId) -> Result<(), Refusal> {
+    let id = act.id();
+    let unpinned = f.people.owner_keys_of(person).into_iter().filter(|key| f.people.key_record(key).is_some_and(|r| r.class != core_people::KeyClass::RecoveryRoot));
+    let Some(key) = unpinned.into_iter().find(|key| f.vault.pins_among(key, &f.values.ancestry, &id).is_none()) else { return Ok(()) };
+    let line = crate::crypto_policy::line_among(&f.setting, &cx.tables.keys, &f.values.ancestry, &id);
+    if line < core_secret::SIGNATURE_FORMAT_DUAL {
+        return Ok(());
+    }
+    let why = format!("line {line} stands among the give's ancestors and the person's owner key {} holds no pins: that key is removed, or the Owner's Grant waits", key.id());
+    Err(Refusal::new(core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED, why))
 }
 
 /// The pins a key offered stand from the act that BOUND it to its person (People's `key_bound_by`: an Owner's or the
@@ -1032,30 +1084,54 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
 /// ancestors (Vault's `take_pins_at_binding`). Read only while an offer waits. What it can NOT reach: a key this act
 /// does not name or bind.
 fn pins_at_binding(f: &mut Folded, act: &SignedAct) {
+    // An invitee's accept that carries its key's own pins: the accept's signer is the key it binds.
+    if act.body.kind == people_acts::KIND_INVITEE_ACCEPTED
+        && f.people.key_bound_by(&act.body.signer) == Some(act.id())
+        && let Some(own) = act.read::<people_acts::InviteeAcceptedPinned>()
+    {
+        core_vault::part::pin_at_own_binding(&mut f.vault, &act.body.signer, &own.pinned, act.id());
+    }
     let offered = core_vault::keys_offered(&f.vault);
     if offered.is_empty() {
         return;
     }
-    if let Some(named) = key_the_act_names(act).filter(|key| offered.contains(key)) {
-        core_vault::vouch_for_offer(&mut f.vault, &named, &act.body.signer, &act.body.parents);
-    }
     let id = act.id();
+    if let Some(named) = key_the_act_names(act).filter(|key| offered.contains(key)) {
+        core_vault::vouch_for_offer(&mut f.vault, &named, &act.body.signer, &act.body.parents, id);
+    }
     for key in offered.into_iter().filter(|key| f.people.key_bound_by(key) == Some(id)) {
-        core_vault::take_pins_at_binding(&mut f.vault, &key, id, &f.values.ancestry);
+        // S2 of the pin line: the vouchers are the binding itself and the act it binds for: the enrolment a hosted
+        // binding binds, the hold a way back's landing lands. No other act's vouch pins.
+        let mut vouchers = vec![id];
+        if act.body.kind == people_acts::KIND_HUMAN_BINDING {
+            vouchers.extend(f.people.key_standing_acts(&key).0);
+        }
+        if let (Some(machine), Some(person)) = (signer_machine(f, act), f.people.person_of_key(&key)) {
+            vouchers.extend(f.people.hold_landed_for(&key, &person, &act.body.parents, machine.0));
+        }
+        core_vault::take_pins_at_binding(&mut f.vault, &key, id, &vouchers, &f.values.ancestry);
     }
 }
 
-/// The key a People act enrols, binds, or holds a way back for (the acts that may vouch for an offer of its pins).
-fn key_the_act_names(act: &SignedAct) -> Option<PublicKey> {
+/// The key a People act binds to its person: an enrolment's, a binding's, an invitee's accept's (its signer).
+fn key_the_act_binds(act: &SignedAct) -> Option<PublicKey> {
     let k = &act.body.kind;
     if *k == people_acts::KIND_KEY_ENROLLED {
         act.read::<people_acts::KeyEnrolment>().map(|e| e.key)
     } else if *k == people_acts::KIND_HUMAN_BINDING {
         act.read::<people_acts::HumanBinding>().map(|b| b.key)
-    } else if *k == people_acts::KIND_WAY_BACK_HELD {
-        act.read::<people_acts::WayBackHeld>().map(|h| h.new_key)
+    } else if *k == people_acts::KIND_INVITEE_ACCEPTED {
+        Some(act.body.signer)
     } else {
         None
+    }
+}
+
+/// The key a People act binds, or holds a way back for (the acts that may vouch for an offer of its pins).
+fn key_the_act_names(act: &SignedAct) -> Option<PublicKey> {
+    match act.body.kind == people_acts::KIND_WAY_BACK_HELD {
+        true => act.read::<people_acts::WayBackHeld>().map(|h| h.new_key),
+        false => key_the_act_binds(act),
     }
 }
 
@@ -1093,7 +1169,7 @@ fn recovery_wait_at(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct) -> Option
     }
 }
 
-fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, act: &SignedAct) -> Result<(), Refusal> {
+fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
     let k = &act.body.kind;
     let (history, proves) = {
         let s: &Folded = proved_at.unwrap_or(f);
@@ -1136,8 +1212,22 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, act: &SignedAct) -> Re
         s.vault.root().and_then(|r| s.people.person_of_key(&r.key))
     };
     let handed = core_grant::fold::Handed { people, role_table, chain: &chain, history: &history, rooting };
+    // S1 of the pin line: a give of the Owner's role is judged after Grant's rule, over a copy of Grant's part.
+    let owner_given = (*k == grant_kinds::GIVE)
+        .then(|| act.read::<Give>())
+        .flatten()
+        .filter(|g| g.role == Some(core_grant::roles::OWNER) && g.reach == Reach::Vault)
+        .and_then(|g| core_grant::HolderPerson::as_person(&g.holder));
+    let grant_before = owner_given.map(|_| f.grant.clone());
     // Card T23: the act counts for the person People says its signer proves, and for nobody else.
-    core_grant::fold::fold_act_proved_rooted(&mut f.grant, act, &proves, &handed, root_holder)
+    core_grant::fold::fold_act_proved_rooted(&mut f.grant, act, &proves, &handed, root_holder)?;
+    if let (Some(person), Some(before)) = (owner_given, grant_before)
+        && let Err(r) = owner_keys_pinned_at_give(f, cx, act, &person)
+    {
+        f.grant = before;
+        return Err(r);
+    }
+    Ok(())
 }
 
 /// Machine's rule for one act, on values of the log alone. THE FOLD IS A FUNCTION OF THE LOG: Machine is
@@ -1300,10 +1390,17 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
             .filter(|(g, _)| g.role == Some(core_grant::roles::OWNER) && g.reach == Reach::Vault && core_grant::stands_for(&f.grant, &g.id, &at))
             .filter_map(|(g, _)| core_grant::HolderPerson::as_person(&g.holder))
             .collect();
+        // S3 of the pin line: a key bound on the raise's branch by an act refused here only because the key's binding
+        // beside it came first in Vault's order is asked as well, unless an end of the key reaches the raise.
+        let ended = |key: &PublicKey| {
+            f.values.ends.of_key(&f.people, key).any(|end| ancestry.reaches(&end, &id))
+                || f.people.key_standing_acts(key).1.is_some_and(|end| ancestry.is_ancestor(&end, &id))
+        };
+        let bound_beside_only = |key: &PublicKey| !f.people.key_bound_by(key).is_some_and(|bound| ancestry.is_ancestor(&bound, &id)) && !ended(key);
         let signs_as_owner = |key: &PublicKey| {
             f.people.key_record(key).is_some_and(|r| r.owner_grade && r.class != core_people::KeyClass::RecoveryRoot)
-                && f.people.key_bound_by(key).is_some_and(|bound| ancestry.is_ancestor(&bound, &id))
-                && key_stood_for(f, key, act)
+                && f.people.key_bound_among(key, |bound| ancestry.is_ancestor(bound, &id))
+                && (key_stood_for(f, key, act) || bound_beside_only(key))
         };
         let owner_keys: Vec<PublicKey> = owners.iter().flat_map(|owner| f.people.roster_keys_of(owner)).filter(signs_as_owner).collect();
         crate::crypto_policy::owners_pinned_for_a_raise(&written, &before, &owner_keys, |key| f.vault.pins_among(key, ancestry, &id).is_some())?;

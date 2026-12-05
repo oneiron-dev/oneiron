@@ -125,6 +125,15 @@ pub(crate) fn policy_values_written(kind: &Name, payload: &[u8]) -> Vec<Value> {
     core_setting::SettingActPayload::values_written(kind, payload, &KEY_CRYPTO_POLICY)
 }
 
+/// The highest signature line the policy's values among an act's own ancestors ask (format 1 when none asks one): what
+/// S1 of the pin line reads for an act that binds an owner key or gives the Owner's Grant, the same on every machine.
+pub(crate) fn line_among(setting: &core_setting::SettingPart, keys: &KeyTable, ancestry: &core_vault::Ancestry, act: &core_vault::ActId) -> u8 {
+    let slot = core_setting::SlotId { key: KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
+    let ancestors: BTreeSet<Id> = ancestry.ancestors(act).into_iter().map(|a| a.0).collect();
+    let values = setting.values_replaced(&slot, keys, &[], &ancestors).unwrap_or_default();
+    values.iter().filter_map(core_secret::policy::line_asked).max().unwrap_or(core_secret::SIGNATURE_FORMAT)
+}
+
 /// Line 2 is ENTERED only where every key that signs as an Owner holds hash-based pins (the switch review, its first
 /// HIGH): a key with none signs no act at that line, so a raise by another would leave its Owner with no say over
 /// the policy for good. An act whose `written` values ask a line of format 2 or above, higher than every value it

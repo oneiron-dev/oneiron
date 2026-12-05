@@ -167,8 +167,8 @@ pub struct VaultPart {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pinned_by: BTreeMap<Id, ActId>,
     /// Pins a key OFFERED before the act that binds it ([`fold_pins_offered`]), by the offer's id: the key, the pins,
-    /// the offer's signer, and whether an act naming the key vouched for it ([`vouch_for_offer`]). Taken at the
-    /// binding when a vouched offer is among its ancestors ([`take_pins_at_binding`]), never otherwise.
+    /// the offer's signer, and the acts naming the key that vouched for it ([`vouch_for_offer`]). Taken at the
+    /// binding only when the binding itself, or the act it binds for, vouched for it ([`take_pins_at_binding`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     offered: BTreeMap<ActId, Offer>,
     /// The hand-over of the root the frame verified last as a dual signature under the root's rule ([`fold_frame`]),
@@ -489,7 +489,9 @@ struct Offer {
     key: PublicKey,
     pins: PostQuantumPins,
     signer: PublicKey,
-    vouched: bool,
+    /// The acts that vouched for the offer: each named the key, has the offer among its parents and the offer's signer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    vouched_by: Vec<ActId>,
 }
 
 /// The payload of [`KIND_SIGNER_PINNED`] by a key that VOUCHES for another's pins (the enroller, on a device that
@@ -535,7 +537,7 @@ pub fn fold_pins_offered(part: &mut VaultPart, act: &SignedAct, bound: bool) -> 
     if !crate::pins_proved(vault, key, &pinned) {
         return Err(Refusal::new(words::BAD_SIGNATURE, "the proof is not the key's own dual signature over the vault and the keys it pins"));
     }
-    part.offered.insert(act.id(), Offer { key, pins: pinned.pins, signer: act.body.signer, vouched: false });
+    part.offered.insert(act.id(), Offer { key, pins: pinned.pins, signer: act.body.signer, vouched_by: Vec::new() });
     Ok(())
 }
 
@@ -549,29 +551,54 @@ pub fn keys_offered(part: &VaultPart) -> Vec<PublicKey> {
 
 /// An act that names `key` (its enrolment, its binding, the hold of a way back that brings it in), signed by
 /// `signer` with `parents`, VOUCHES for the offer of the key's pins that is one of its parents and that the same key
-/// signed: the signer stated exactly those pins by signing over the offer's id. An offer some other key signed, or
-/// one the act only reaches through older acts, is vouched by nobody. True when an offer is vouched.
-pub fn vouch_for_offer(part: &mut VaultPart, key: &PublicKey, signer: &PublicKey, parents: &[ActId]) -> bool {
+/// signed: the signer stated exactly those pins by signing over the offer's id. The offer keeps the voucher `by`: only
+/// the act that binds the key, or the act it binds for, makes its pins stand ([`take_pins_at_binding`]). An offer some
+/// other key signed, or one the act only reaches through older acts, is vouched by nobody. True when an offer is vouched.
+pub fn vouch_for_offer(part: &mut VaultPart, key: &PublicKey, signer: &PublicKey, parents: &[ActId], by: ActId) -> bool {
     let mut vouched = false;
     for parent in parents {
         if let Some(offer) = part.offered.get_mut(parent).filter(|offer| offer.key == *key && offer.signer == *signer) {
-            offer.vouched = true;
+            offer.vouched_by.push(by);
             vouched = true;
         }
     }
     vouched
 }
 
-/// The pins of `key` stand from `bound`, the act that bound the key to its person, when an offer of them that an act
-/// naming the key VOUCHED for ([`vouch_for_offer`]) is among that act's ancestors (the first by id when several
-/// are). The pins are judged for an act only where `bound` is among its ancestors ([`VaultPart::pins_among`]). Every
-/// offer of the key is spent: an offer nobody vouched for, or one the binding did not build on, never pins. True when
-/// the key is pinned by it.
-pub fn take_pins_at_binding(part: &mut VaultPart, key: &PublicKey, bound: ActId, ancestry: &Ancestry) -> bool {
-    let vouched = part.offered.iter().find(|(id, offer)| offer.key == *key && offer.vouched && ancestry.is_ancestor(id, &bound)).map(|(_, offer)| offer.pins.clone());
+/// The pins of `key` stand from `bound`, the act that bound the key to its person, when the offers among its ancestors
+/// that `vouchers` vouched for ([`vouch_for_offer`]) name ONE set of pins: `vouchers` is the binding itself, and the act
+/// it binds for (the enrolment a hosted binding binds, the hold a way back's landing lands). An offer another act or
+/// another signer vouched for never pins; two vouched offers with different pins pin none. The pins are judged for an
+/// act only where `bound` is among its ancestors ([`VaultPart::pins_among`]). Every offer of the key is spent. True
+/// when the key is pinned by it.
+pub fn take_pins_at_binding(part: &mut VaultPart, key: &PublicKey, bound: ActId, vouchers: &[ActId], ancestry: &Ancestry) -> bool {
+    let mut vouched: Vec<&PostQuantumPins> = Vec::new();
+    for (id, offer) in &part.offered {
+        if offer.key == *key && offer.vouched_by.iter().any(|by| vouchers.contains(by)) && ancestry.is_ancestor(id, &bound) && !vouched.contains(&&offer.pins) {
+            vouched.push(&offer.pins);
+        }
+    }
+    let pins = match vouched.as_slice() {
+        [one] => Some((*one).clone()),
+        _ => None,
+    };
     part.offered.retain(|_, offer| offer.key != *key);
-    let Some(pins) = vouched.filter(|_| !part.pins.contains_key(&key.id())) else { return false };
+    let Some(pins) = pins.filter(|_| !part.pins.contains_key(&key.id())) else { return false };
     part.pins.insert(key.id(), pins);
+    part.pinned_by.insert(key.id(), bound);
+    true
+}
+
+/// The pins a key brings IN the act that binds it, which that key itself signs (an invitee's accept): the act vouches
+/// for its own pins, and they stand from it when they are the key's own dual signature over the vault and the keys.
+/// What it can NOT reach: a key pinned already (a pin is never replaced), the root, any key but `key`. True when the
+/// key is pinned by it.
+pub fn pin_at_own_binding(part: &mut VaultPart, key: &PublicKey, pinned: &SignerPinned, bound: ActId) -> bool {
+    let Some(vault) = part.vault else { return false };
+    if part.pins.contains_key(&key.id()) || part.root.is_some_and(|root| root.key == key.id()) || !crate::pins_proved(vault, *key, pinned) {
+        return false;
+    }
+    part.pins.insert(key.id(), pinned.pins.clone());
     part.pinned_by.insert(key.id(), bound);
     true
 }
