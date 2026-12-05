@@ -339,6 +339,16 @@ pub(crate) fn restore_over_live_under(
     restore_opened(view, image, open_image(image, key)?, facts, reading)
 }
 
+/// The image's holders list at `key` without every person whose erase stands here, under the image's stamp; `None`
+/// for a row that is not a holders list or one that names no such person (it comes back as the image holds it).
+fn list_without_the_erased(view: &dyn WholeView, key: &RowKey, imaged: &Row) -> Option<Row> {
+    use core_memory::Body;
+    let mut list = imaged.body::<core_rows::memory::Holders>().filter(|_| key.table == core_rows::memory::TABLE_HOLDERS)?;
+    let named = list.named.len();
+    list.named.retain(|holder| !crate::receive::erased_here(view, holder));
+    (list.named.len() != named).then(|| Row::new(imaged.kind.clone(), imaged.place, imaged.stamp, core_memory::stored::bytes(&list)))
+}
+
 /// The restore over a live vault of an image already opened.
 pub(crate) fn restore_opened(
     view: &dyn WholeView,
@@ -400,6 +410,14 @@ pub(crate) fn restore_opened(
                     count(&mut report.deleted_since, &kind);
                 } else if key.table == TABLE_CUSTODY && !custody_allows(i, facts.custody)? {
                     report.custody_retired += 1;
+                } else if let Some(listed) = list_without_the_erased(view, key, i) {
+                    use core_memory::Body;
+                    // A holders list of the image names a person an erase removed here: it comes back without them,
+                    // and not at all where the live list already reads so.
+                    if l.and_then(|l| l.body::<core_rows::memory::Holders>()).as_ref() != listed.body::<core_rows::memory::Holders>().as_ref() {
+                        count(&mut report.taken, &kind);
+                        puts.push((key.clone(), listed, l.map(Row::version)));
+                    }
                 } else {
                     count(&mut report.taken, &kind);
                     puts.push((key.clone(), i.clone(), l.map(Row::version)));

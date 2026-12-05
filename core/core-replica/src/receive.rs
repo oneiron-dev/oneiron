@@ -799,7 +799,7 @@ fn take_list_on_the_way(view: &dyn View, mut taken: Taken, key: &RowKey, row: &R
 }
 
 /// True for a person holder whose own row an erase here keeps out.
-fn erased_here(view: &dyn View, holder: &Holder) -> bool {
+pub(crate) fn erased_here(view: &dyn View, holder: &Holder) -> bool {
     matches!(holder, Holder::Person(person) if matches!(core_memory::mark_of(view, &RowKey::by_id(TABLE_ENTITY, *person)), Some(Mark::Erased { .. })))
 }
 
