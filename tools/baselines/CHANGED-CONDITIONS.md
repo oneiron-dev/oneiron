@@ -508,3 +508,21 @@ another hash under them is refused at install, for a removed pack too.
 - core-grant `tests::tests_second::tests_rule::t2_each_kind_of_grant_says_which_standing_it_ends_and_agrees_with_the_act`:
   the new kind `grant.act.pact_end_v2` (need G52) ends a pact's standing, so it joins the list of ending kinds the
   test checks (with an end by this vault's Owner); before, every kind outside the list ended nothing. The name is kept.
+- core-gate `walk::bytes_on_two_machines::g3_the_delete_of_a_row_frees_its_large_bytes_on_both_machines`: no longer
+  ignored. A body's plain delete travels (need ART-N5): the commit door applies `core_replica::deletes_that_travel`,
+  whose delete mark of a plain row is ordered by stamps, so it no longer takes away a row written again later under
+  the same key (`g3_a_row_deleted_and_made_again_later_reaches_the_second_machine` holds beside it). The name is kept.
+- pack-speaker-recognition `on_two_machines_a_print_travels_and_a_forgotten_print_comes_back_at_the_next_exchange_until_a_bodys_delete_travels`:
+  it pinned the limit its name gives; a body's delete travels now, so after the exchange the forgotten print is gone
+  on both machines (the exchange right after the forget lets its one late copy through). The name is kept as the
+  rule asks.
+- pack-affect `gate::its_acts_change_only_its_own_rows_and_memorys_rows_through_memorys_moves`: the rows the removal
+  changes name `replica.delete_mark` (the mark that makes the delete travel) and the deleted reading's
+  `memory.lineage` (it goes with the reading on the writer as on every machine the mark reaches). The name is kept.
+- pack-artifacts `trees::marker_art_n5_an_unpublished_pointer_comes_back_from_a_second_machine_at_the_exchange_until_the_core_gives_a_delete_that_travels`:
+  it pinned the fault its name gives; a body's delete travels now (need ART-N5), so after the exchange the unpublished
+  pointer is refused to the tier's readers on both machines (the exchange right after the unpublish lets the second
+  machine's one late copy through). The name is kept as the rule asks.
+- core-replica `tests_second_pass::rp_3_a_delete_here_outranks_an_approval_of_retained_rows_and_a_relink`: the approval
+  is applied by `Approved::into_change` (each row under the stamp it had in the copy, need ART-N5) instead of as a
+  batch under the approving act's stamp; what it asserts is unchanged. The name is kept.

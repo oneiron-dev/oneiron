@@ -343,10 +343,11 @@ fn a_tree_that_names_one_hundred_thousand_and_one_entries_is_refused_over_ceilin
     assert_eq!(word(vault.owner_answer(verbs::TREE_READ, &at_pointer(&sketch, "manifest.json"), home())), words::NO_TREE_ENTRY, "nothing was pinned");
 }
 
-/// MARKER of today's fault and its need ART-N5: an unpublish is a body's plain Delete, and on a vault with two
-/// machines the pointer comes back at the next exchange; the serve, the tree read and `artifacts.admits` then admit
-/// the tier's readers again. The day the core gives a delete that travels (ART-N5), this test turns round: the
-/// asserts after the exchange become the ones before it.
+/// MARKER of need ART-N5, turned round now that the core gives a delete that travels (the name is the baseline's and
+/// stays): an unpublish is a body's plain Delete, and on a vault with two machines the pointer is gone on every
+/// machine after the exchange; the serve, the tree read and `artifacts.admits` refuse the tier's readers on both.
+/// (The second machine's copy crosses the delete on the way once and is refused by the machine that unpublished:
+/// `exchange_after_an_erase_with`.)
 #[test]
 fn marker_art_n5_an_unpublished_pointer_comes_back_from_a_second_machine_at_the_exchange_until_the_core_gives_a_delete_that_travels() {
     let mut vault = vault_with_trees();
@@ -363,7 +364,8 @@ fn marker_art_n5_an_unpublished_pointer_comes_back_from_a_second_machine_at_the_
     assert_eq!(reads(&mut vault), (true, true, words::FORM_REFUSED), "published: Ned is let through (a tree is read entry by entry)");
     done(vault.owner_answer(verbs::UNPUBLISH, &admits(&sketch), home()), &verbs::UNPUBLISH);
     assert_eq!(reads(&mut vault), (false, false, words::NOT_PUBLISHED), "unpublished, on this machine");
+    vault.exchange_after_an_erase_with(&mut second);
     vault.exchange_with(&mut second);
-    // TODAY'S FAULT (ART-N5): the deleted pointer and its tree came back from the second machine.
-    assert_eq!(reads(&mut vault), (true, true, words::FORM_REFUSED), "after the exchange the pointer stands again: NOT PASSED on two machines");
+    assert_eq!(reads(&mut vault), (false, false, words::NOT_PUBLISHED), "unpublished on every machine: no exchange brings the pointer back");
+    assert_eq!(reads(&mut second), (false, false, words::NOT_PUBLISHED), "and the second machine no longer serves it");
 }
