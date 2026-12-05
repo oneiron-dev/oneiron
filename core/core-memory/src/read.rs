@@ -67,6 +67,37 @@ pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -
     shows_by(view, key, &row, false, &|level, lineage| crate::lineage::admits_one_reader(own, &row, level, lineage)).then_some(row)
 }
 
+/// THE read of a write's target (piece 0 of the row only named holders read: a row a caller is not shown is a row
+/// that caller cannot write, by any path). The row at `key` as ONE reader's own value `own` is shown it, by the judge
+/// of every read ([`read_row_by_one_reader`]; with `ignoring_archive`, the same with the archive mark ignored, for
+/// a restore and a put over an archived row). A row withheld answers the word of a row that is not there
+/// (`memory.no_such_row`), and its caller writes nothing. Every write verb of Memory's own asks it before it writes;
+/// a pack's body's moves are handed the act's view, which gives a row only where this judge shows it. A row of
+/// a table that is not Memory's content (a pack's plain table, a notion's row) is given as it stands: its own
+/// notion and the act's place judge it. It can NOT tell a withheld row from an absent one, and opens no row a read
+/// does not.
+pub fn write_target(view: &dyn View, own: &ScopeValue, key: &RowKey, ignoring_archive: bool) -> Result<Row, core_base::register::Refusal> {
+    let absent = || core_base::register::Refusal::new(crate::words::NO_SUCH_ROW, "no such row");
+    let row = view.get(key).ok_or_else(absent)?;
+    let shown = match key.table {
+        ref table if !is_content_table(table) => true,
+        ref table if *table == TABLE_DOCUMENT => edit_shown(view, own, key),
+        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage| crate::lineage::admits_one_reader(own, &row, level, lineage)),
+    };
+    shown.then_some(row).ok_or_else(absent)
+}
+
+/// The erase's read of its target: [`write_target`] with the archive mark ignored, and besides it the Owner (the one
+/// scope that reaches the sealed band of the row's place), whose erase reaches every row, a held row he does not
+/// read included. A row not there, and a row of Memory's content that no read shows any more (deleted, its erase
+/// begun), pass to the erase as before. It can NOT give the erase a row another reader is shown and this one is not.
+pub fn erase_target(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Result<(), core_base::register::Refusal> {
+    let Some(row) = view.get(key) else { return Ok(()) };
+    let readable_now = matches!(presence(view, key), Some(PresenceState::Shown | PresenceState::Archived | PresenceState::Sealed));
+    let the_owner = core_scope::ScopeValueRules::admits(own, &row.place, row.stamp.when, core_rows::scope::level::SEALED);
+    if is_content_table(&key.table) && readable_now && !the_owner { write_target(view, own, key, true).map(|_| ()) } else { Ok(()) }
+}
+
 /// "Would this reader be given the row but for its archive?" [`read_row`] with ONE thing ignored, the archive
 /// mark: the row is judged by the same rule (its place, moment and level, every source, a seal at the sealed
 /// band) as if it were not archived, and given as it stands. For the core's judgement of an ARCHIVED row (what a

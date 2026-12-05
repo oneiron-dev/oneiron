@@ -440,8 +440,9 @@ fn todays_limit_memorys_edit_document_lets_b_change_a_sealed_page_b_is_not_shown
     let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page("sealed-a"), offset: 0, remove: 0, insert: "B was here. ".into(), source: Source::UserStated, written_from: Vec::new() };
     let answer = as_member_at(&mut gate, &b, "B edits A's sealed document", &Name::new("memory.edit_document"), &edit, 5_000);
     let after: Peek = output(as_member(&mut gate, &a, "A reads its sealed page after B", &PEEK, &"sealed-a".to_string(), 6_000));
-    assert!(matches!(answer, CallAnswer::Done { .. }), "TODAY: B's edit of a page B is not shown lands: {answer:?}");
-    assert_eq!((after.get, after.read_at), (true, None), "TODAY: after B's edit A is given its sealed page's row and not its text");
+    // Piece 0: the edit verb reads its target through B's own reader first, and B is shown nothing of the page.
+    assert!(matches!(&answer, CallAnswer::Refused { refusal, .. } if refusal.word == core_memory::words::NO_SUCH_ROW), "B's edit of a page B is not shown is answered as for a row that is not there: {answer:?}");
+    assert_eq!(after, as_a_wrote_it(), "A's sealed page reads as A wrote it");
 }
 
 
@@ -588,40 +589,41 @@ fn todays_limit_an_admitted_writer_of_another_pack_changes_the_page_a_wrote() {
 fn todays_limit_memorys_put_entity_lets_b_rewrite_the_page_a_wrote() {
     assert!(b_moves("a-diary", Step::Core("memory.put_entity", core_rows::scope::level::PRIVATE)).landed(), "TODAY: B's put_entity rewrites A's private page row");
     let sealed = b_moves("sealed-a", Step::Core("memory.put_entity", core_rows::scope::level::PRIVATE));
-    assert!(sealed.landed() && sealed.b.read_at.as_deref() == Some(WORDS), "TODAY: B's put_entity takes A's sealed page down to the private band, and B reads A's words");
+    assert_eq!((sealed.word(), sealed.a, sealed.b), (Some(core_memory::words::NO_SUCH_ROW), as_a_wrote_it(), Peek::default()), "piece 0: B's put_entity over a page B is not shown is refused, A's sealed page as A wrote it");
 }
 
 #[test]
 fn todays_limit_memorys_put_entity_lets_b_seal_the_page_a_wrote() {
-    for named in ["a-diary", "sealed-a"] {
-        let after = b_moves(named, Step::Core("memory.put_entity", core_rows::scope::level::SEALED));
-        assert!(after.landed() && after.a == Peek::default(), "TODAY: B's sealed put_entity takes {named} from A");
-    }
+    let private = b_moves("a-diary", Step::Core("memory.put_entity", core_rows::scope::level::SEALED));
+    assert!(private.landed() && private.a == Peek::default(), "TODAY: B's sealed put_entity takes A's private page from A");
+    let sealed = b_moves("sealed-a", Step::Core("memory.put_entity", core_rows::scope::level::SEALED));
+    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NO_SUCH_ROW), as_a_wrote_it()), "piece 0: refused on the sealed page, A's page as A wrote it");
 }
 
 #[test]
 fn todays_limit_memorys_put_entity_lets_b_change_the_band_of_the_page_a_wrote() {
-    for named in ["a-diary", "sealed-a"] {
-        let after = b_moves(named, Step::Core("memory.put_entity", core_rows::scope::level::PUBLIC));
-        assert!(after.landed() && after.b.read_at.as_deref() == Some(WORDS), "TODAY: B's put_entity moves {named} to the public band");
-    }
+    let private = b_moves("a-diary", Step::Core("memory.put_entity", core_rows::scope::level::PUBLIC));
+    assert!(private.landed() && private.b.read_at.as_deref() == Some(WORDS), "TODAY: B's put_entity moves A's private page to the public band");
+    let sealed = b_moves("sealed-a", Step::Core("memory.put_entity", core_rows::scope::level::PUBLIC));
+    assert_eq!((sealed.word(), sealed.a, sealed.b), (Some(core_memory::words::NO_SUCH_ROW), as_a_wrote_it(), Peek::default()), "piece 0: refused on the sealed page, A's page as A wrote it and B given nothing");
 }
 
 #[test]
 fn todays_limit_memorys_archive_lets_b_take_a_sealed_page_b_is_not_shown() {
     let sealed = b_moves("sealed-a", Step::Core("memory.archive", 0));
-    assert!(sealed.landed() && sealed.a == Peek::default(), "TODAY: B's memory.archive takes A's sealed page out of A's reads");
+    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NO_SUCH_ROW), as_a_wrote_it()), "piece 0: B's memory.archive of a page B is not shown is refused, A's sealed page as A wrote it");
 }
 
 /// The member role holds neither the power to delete nor to erase: B's delete, erase and redaction are refused by
-/// the Grant, and B's delete of its own refused by the stamp, on both pages. A caller who holds the power is judged
-/// by the row's read (piece 0's mend) as well.
+/// the Grant, on both pages. B's delete of its own: on the private page B is shown, refused by the stamp; on the
+/// sealed page B is not shown, answered as for a row that is not there (piece 0: the core's verb reads its target
+/// through the caller's own reader first). A caller who holds the power is judged by the row's read as well.
 #[test]
 fn todays_limit_memorys_delete_erase_and_redact_are_refused_to_b_by_the_grant() {
-    for named in ["a-diary", "sealed-a"] {
-        for (verb, word) in [("memory.delete", "grant.missing_power"), ("memory.erase", "grant.missing_power"), ("memory.redact", "grant.missing_power"), ("memory.delete_own", "gate.not_own_row")] {
+    for (named, own_word) in [("a-diary", "gate.not_own_row"), ("sealed-a", "memory.no_such_row")] {
+        for (verb, word) in [("memory.delete", "grant.missing_power"), ("memory.erase", "grant.missing_power"), ("memory.redact", "grant.missing_power"), ("memory.delete_own", own_word)] {
             let after = b_moves(named, Step::Core(verb, 0));
-            assert_eq!(after.word(), Some(Name::parse(word).expect("a word")), "{verb} on {named}");
+            assert_eq!((after.word(), after.a.get), (Some(Name::parse(word).expect("a word")), true), "{verb} on {named}");
         }
     }
 }
