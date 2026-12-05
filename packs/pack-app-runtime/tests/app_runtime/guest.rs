@@ -241,9 +241,10 @@ fn sentence_3_two_writers_compare_and_set_one_lands_and_after_a_reopen_the_state
 fn sentence_6_a_state_row_a_guest_wrote_goes_with_the_artifacts_erase_with_the_body_switched_off() {
     let script = Arc::new(Script::default());
     let mut vault = vault_running(&script);
-    let artifact = artifact(&mut vault, "write note marker-ibis");
+    // The key's name is the request's path: it stands in no row of the tree, only in the state row's key.
+    let artifact = artifact(&mut vault, "write {path} marker-ibis");
     enable(&mut vault, &artifact);
-    let _: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
+    let _: AppResponse = vault.owner(verbs::HANDLE, &AppRequest { path: "/marker-kite".into(), ..request(&artifact) }, home());
     let holding = vault.tables_holding(b"marker-ibis");
     vault.reopen();
     assert!(holding.iter().any(|table| table.starts_with("app.state")), "the guest's row holds the marker before the erase: {holding:?}");
@@ -257,6 +258,11 @@ fn sentence_6_a_state_row_a_guest_wrote_goes_with_the_artifacts_erase_with_the_b
     assert_eq!(at.app_rows, Vec::new(), "no row of the app's is left of the erased artifact at the erase's commit");
     assert_eq!(at.rows_holding, Vec::<String>::new(), "no row of ANY table holds the guest's value or the handler's code at the erase's commit");
     assert_eq!(at.large_bytes, Vec::<String>::new(), "no large bytes hold the handler's code at the erase's commit, scanned before any reopen");
+    // NEED APP-N2: the NAME of the state key the guest wrote (its row key) stays after the erase in the core's own
+    // records, the Gate's receipt lines and Memory's erase mark; no row of the app's and no lineage holds it. When the
+    // core takes them with the erase, this line turns.
+    let key_name: BTreeSet<String> = every_stored_row(&mut vault).into_iter().filter(|(key, row)| holds(&key.key, b"marker-kite") || holds(&row.body, b"marker-kite")).map(|(key, _)| key.table.to_string()).collect();
+    assert_eq!(key_name, BTreeSet::from(["gate.receipt_line".to_owned(), "memory.mark".to_owned()]), "what holds the state key's name after the erase (APP-N2)");
 }
 
 /// Sentence 7 (PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER), as far as G39 does not stand in its way: the request's

@@ -27,7 +27,7 @@ with, command by command, each command one import, then answers what it was hand
 | 6.5 a reader with no `app.admin` gets nothing from `app.state.read` | PASSED | `a_reader_with_no_app_admin_gets_nothing_from_app_state_read` (a guest's state seeded first; the member gets the Gate's own `grant.missing_power`, which carries nothing of it; the Owner reads the seeded key. APP-N1 stands as filed: the core's read by kind answers nobody a row of a pack's table today, so its half proves today's state) |
 | 6.5 a visitor is shown only what the pointer's tier may see | NOT PASSED: G8 | |
 | 6.6 erase the artifact: its `app.backend` row gone in the erase's commit | PASSED | `erase_the_artifact_its_app_backend_row_is_gone_in_the_erases_commit` (body switched off; the store looked at right after the tick whose receipts hold the erase applied, before any later tick and any reopen: no app row, no row of ANY table holding the tree's words, no large bytes holding them, scanned first) |
-| 6.6 every `app.state` row gone in the erase's commit | PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER | `sentence_6_a_state_row_a_guest_wrote_goes_with_the_artifacts_erase_with_the_body_switched_off` (the same look at the erase's own commit: every table, the guest's value and the handler's code; large bytes before any reopen). A key of the app's state CLEARED before the erase leaves its name behind: APP-N2, below |
+| 6.6 every `app.state` row gone in the erase's commit | PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER | `sentence_6_a_state_row_a_guest_wrote_goes_with_the_artifacts_erase_with_the_body_switched_off` (the same look at the erase's own commit: every table, the guest's value and the handler's code; large bytes before any reopen). The state key's NAME stays in the Gate's receipt lines and Memory's erase mark: NOT PASSED for that word, APP-N2 |
 | 6.7 secret leaving: the guest's request carries no credential or cookie | PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER | `sentence_7_the_headers_the_guest_is_handed_carry_no_credential_or_cookie_and_keep_a_plain_one`, and pure: `the_guest_sees_no_private_or_hop_header_and_keeps_every_plain_one` |
 | 6.7 data with no copy, money leaving, the owner locked out (nested verbs under the app's Grant) | NOT PASSED: G39 | |
 
@@ -110,8 +110,10 @@ anyone else as one not shown it (old: 404). Left to the host (the PORT row's "re
 No row of the app's: both kinds are written from the artifact's row and go with its erase, looked at in the erase's
 own commit. No handler is stored by this pack: its bytes are the artifact's tree's (staged in each act for the
 runner, never kept in a row of the app). `app.handle`'s answer is not kept by the Gate (`answer_not_kept`). What
-stays: the NAME of a state key cleared before the erase, in the Gate's receipt line and Replica's delete mark
-(APP-N2, a need of the core).
+stays: the NAME of every state key the guest wrote (its row key) in the Gate's receipt lines and Memory's erase
+mark, and of a key cleared before the erase also in Replica's delete mark (APP-N2, a need of the core; both tests
+pin what stays). A pack-side way round (keying the rows by a hash of the name) is not built: a hash of a short name
+is guessed back, and the need is the core's.
 
 ## What is NOT done, each with its reason
 - 6.2 and 6.7's nested verbs: G39 (the app's own Grant). `app.import.call_verb` is refused `app.no_app_grant`.
