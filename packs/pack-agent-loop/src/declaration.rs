@@ -46,7 +46,11 @@ pub fn declaration() -> Declaration {
     // seat-endpoint holds its attempt's). Nothing an agent's program can use and no write beyond `loop.*` (G34
     // decided B: a forwarded call is judged as its proved caller's own; this pack holds no power of the agent's).
     // The core's read power: the entry reads the run's kept steps and names the waking message as their source, and
-    // is shown a row only where every holder on the way may read it.
+    // is shown a row only where every holder on the way may read it. LIMIT TODAY (agent-dispatch's DISP-N12, the
+    // core's c-workwait-1 piece 4): a try of the dispatcher's work has no person and the dispatcher holds READ at the
+    // vault's reach, so inside it this seat, holding READ, is shown a Memory row of ANY world, not only the run's place.
+    // READ stays (no run starts without it); this pack leans on no row outside the run's place, and the limit narrows
+    // when the core narrows a work try's view to its run's place and person.
     d.grant_asked = GrantAsked { powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ].into_iter().chain(outside::MODEL_CALL_POWERS).chain([outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET, outside::BOARD_FRAME_PEEK]).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

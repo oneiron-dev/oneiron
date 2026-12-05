@@ -175,13 +175,16 @@ fn a_paid_offer_is_never_called_and_the_seat_holds_no_paid_power() {
 }
 
 /// The chief's order B2 (sentence 4's half): each healed reply is reported to model-routing against the model that
-/// wrote it (`model.heal.report`), and its count at the run's place reads one reply healed.
+/// wrote it (`model.heal.report`), once its closed part stands, and its count at the run's place reads one reply
+/// healed, also after a later try of the ended run.
 #[test]
-fn a_healed_reply_is_counted_against_its_model() {
+fn a_healed_reply_is_counted_once_against_its_model() {
     let mut vault = vault(|| replies("```ts\nconst healed = 1;\n```"));
     let cause = message(&mut vault, "heal me", home());
-    let (ended, _) = drive(&mut vault, the_try(&cause));
+    let (ended, next) = drive(&mut vault, the_try(&cause));
     assert_eq!(ended.end, SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED });
+    let (again, _) = drive(&mut vault, next);
+    assert_eq!(again.end, ended.end);
     let count: HealCount = vault.owner(pack_model_routing::verbs::HEAL_COUNT, &Named { name: "family/wire".to_string() }, home());
     assert_eq!(count.replies, 1, "{count:?}");
     assert!(count.repairs >= 1, "{count:?}");
@@ -206,4 +209,43 @@ fn a_memory_written_between_the_opening_and_the_sending_try_rides_and_does_not_r
     let steps = step_rows(&mut vault);
     assert_eq!(steps.len(), 2, "one step, opened and closed, not reopened: {steps:?}");
     assert!(steps.iter().all(|row| row.step == 0), "{steps:?}");
+}
+
+/// LOW (run.rs:276): a heal is reported only after the step's closed part stands: a fenced reply the core's
+/// write-time scan refuses (it repeats a planted value) is healed but never kept, and it is not counted.
+#[test]
+fn a_healed_reply_the_write_time_scan_refuses_is_not_counted() {
+    let planted = ["AK", "IA", "4N8B", "Y2C6", "D7F3", "H5J9"].concat();
+    let mut vault = vault(|| replies(&format!("```ts\nconst found = \"{}\";\n```", ["AK", "IA", "4N8B", "Y2C6", "D7F3", "H5J9"].concat())));
+    let cause = message(&mut vault, "find the value and fence it", home());
+    let (stopped, _) = drive(&mut vault, the_try(&cause));
+    assert_eq!(stopped.end, SeatEnd::Failed { word: Name::new("secret.content_holds_a_secret") });
+    let count: HealCount = vault.owner(pack_model_routing::verbs::HEAL_COUNT, &Named { name: "family/wire".to_string() }, home());
+    assert_eq!(count.replies, 0, "a reply never kept is not counted: {count:?}");
+    assert!(vault.tables_holding(planted.as_bytes()).is_empty());
+}
+
+/// The narrowed digest still guards what the step is ABOUT: the task's brief edited between the try that opens the
+/// step and the try that sends it closes that step waiting on `loop.request_changed` with nothing sent, and the next
+/// step sends the brief as it stands, once.
+#[test]
+fn a_brief_edited_between_the_opening_and_the_sending_try_reopens_the_step_and_sends_the_new_words_once() {
+    use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput};
+    use core_pack_api::rows::memory::Source;
+    let mut vault = vault(a_program);
+    let briefed = task(&mut vault, b"stand-in task 0003", "Receipt review", Some("Count the receipts of account 6620."));
+    let run = task_try(briefed, b"edited run");
+    let opened: SeatEnded = vault.owner(TRY, &run, home());
+    assert!(matches!(opened.end, SeatEnd::Parked { after_ms: 0, .. }), "{:?}", opened.end);
+    let edit = EditDocumentInput { entity: briefed, offset: 0, remove: 0, insert: "Only the paid ones. ".to_owned(), source: Source::UserStated, written_from: Vec::new() };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("plain data"), ..core_pack_api::ActInput::default() };
+    proofs_host::done(vault.owner_frame(EDIT_DOCUMENT, frame, home()), &EDIT_DOCUMENT);
+    let (ended, _) = drive(&mut vault, SeatRun { landed: 1, ..run });
+    assert_eq!(ended.end, SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED });
+    let sent = sent(&mut vault);
+    assert_eq!(sent.len(), 1, "the request is sent once: {sent:?}");
+    assert!(sent[0].contains("Only the paid ones. Count the receipts of account 6620."), "{:?}", sent[0]);
+    let steps = step_rows(&mut vault);
+    assert!(steps.iter().any(|row| matches!(&row.part, pack_agent_loop::forms::StepPart::Closed(closed) if row.step == 0 && closed.end == pack_agent_loop::forms::StepEnd::Waits { on: words::REQUEST_CHANGED })), "{steps:?}");
+    assert_eq!(steps.len(), 4, "two steps, each opened and closed: {steps:?}");
 }

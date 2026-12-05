@@ -162,6 +162,26 @@ pub fn closed_after(replied: Replied) -> StepClosed {
     StepClosed { replied: Some(replied), console: String::new(), acts: Vec::new(), turn: None, end }
 }
 
+/// The report of a reply the heal cleaned with at least one repair and no refusal; None for any other reply.
+fn heal_to_report(replied: &Replied) -> Option<HealReport> {
+    let repairs = repairs_of(&replied.heal);
+    (replied.heal.refusal.is_none() && repairs != 0).then(|| HealReport { model: replied.model.clone(), repairs })
+}
+
+/// Each heal is reported against the model that wrote the reply (model-routing's `model.heal.report`, a seat's
+/// power): a count and a moment, never a word of the reply. Only the try right after the one that closed the step
+/// reports, so a closed part the core refused (it never stands) is not counted, and a later try does not count it
+/// again. A report refused leaves the step as it is: the count is model-routing's, the step this pack's.
+fn report_heal(core: &dyn CoreCalls, run: &SeatRun, last: &KeptStep) -> bool {
+    let (Some(opened), Some(closed)) = (&last.opened, &last.closed) else { return false };
+    let Some(report) = closed.replied.as_ref().and_then(heal_to_report) else { return false };
+    if run.landed != opened.calls_at.saturating_add(1) {
+        return false;
+    }
+    let report = ActInput { args: encode(&report), ..ActInput::default() }.encode();
+    matches!(core.call_verb(&outside::MODEL_HEAL_REPORT, &report), InnerCall::Done(_))
+}
+
 /// One try of one run, at the place and for the act the Gate judged.
 struct Try<'a> {
     cx: &'a ActContext,
@@ -267,22 +287,17 @@ impl Try<'_> {
         };
         let texts: Vec<&str> = head.parts.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
         let replied = replied_from(&texts, head.finish == Finish::Stop, head.served_model.clone());
-        let repairs = repairs_of(&replied.heal);
-        let healed = replied.heal.refusal.is_none() && repairs != 0;
-        if healed {
-            // Each heal is reported against the model that wrote the reply (model-routing's `model.heal.report`, a
-            // seat's power): a count and a moment, never a word of the reply. A report refused leaves the step as it
-            // is: the count is model-routing's, the step this pack's.
-            let report = ActInput { args: encode(&HealReport { model: replied.model.clone(), repairs }), ..ActInput::default() }.encode();
-            let _ = self.core.call_verb(&outside::MODEL_HEAL_REPORT, &report);
-        }
+        let healed = heal_to_report(&replied).is_some();
         let closed = closed_after(replied);
         let end = closed.end.clone();
         let batch = self.put(step, Half::Closed, StepPart::Closed(closed))?;
         Ok(match end {
             // The refusal goes back to the model: that is the next step, after the wait of `loop.retry_waits`.
             StepEnd::Unreadable => self.parked(batch, words::STEP_CLOSED),
-            _ => Answer { batch, ..ended(SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED }).ending_in(if healed { words::HEALED } else { words::STEP_CLOSED }) },
+            // A healed reply is reported by the next try, once this closed part stands (a nested call commits at
+            // once, and the write-time scan may still refuse this batch): the try parks with no wait.
+            _ if healed => Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left: self.run.left.clone().unwrap_or_default() }).ending_in(words::STEP_CLOSED) },
+            _ => Answer { batch, ..ended(SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED }).ending_in(words::STEP_CLOSED) },
         })
     }
 }
@@ -293,7 +308,10 @@ pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: 
         return Ok(ended(SeatEnd::Failed { word: words::NO_SOURCE }));
     };
     let kept = kept_steps(view, &run.id);
-    if let Some((end, word)) = kept.last().and_then(|step| step.closed.as_ref()).and_then(|closed| end_of_the_run(&closed.end)) {
+    if let Some(last) = kept.last()
+        && let Some((end, word)) = last.closed.as_ref().and_then(|closed| end_of_the_run(&closed.end))
+    {
+        let word = if report_heal(core, &run, last) { words::HEALED } else { word };
         return Ok(ended(end).ending_in(word));
     }
     // A job's wake at or past its wrap time: the run ends landed, with no new work and no model call (the design's
