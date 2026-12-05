@@ -185,17 +185,27 @@ fn a_stored_value_of_the_switch_of_the_landed_form_selects_the_same_position_in_
     assert_eq!(catalogue.pin_in_force(), Some(declaration().pin()), "the fresh vault runs the new version's declaration");
 }
 
-/// CODEH-N4, NOT PASSED: no step of the Gate accepts an upgrade yet, so the install of 0.2.0 over the landed 0.1.0
-/// is not proved. This marker pins today's answer; when it turns, prove the carry-over above across the upgrade.
+/// CODEH-N4, NOT PASSED: no step of the Gate accepts an upgrade yet. This marker pins today's answers to 0.2.0 over
+/// the landed 0.1.0: the install is refused `pack.already_installed`; `pack.upgrade` is done (a candidate stands
+/// beside the pin), but after the ticks the pin in force is still 0.1.0's, and the switch's stored value stands.
+/// When the pin moves, this fails: prove the carry-over across the upgrade (the switch selects the new row).
 #[test]
 fn the_install_over_the_landed_version_is_not_passed_codeh_n4() {
     let mut landed = declaration();
     landed.version = core_pack_api::Version::new(0, 1, 0);
     let mut vault = Vault::open(Build::default().with_declaration(landed.clone()));
     vault.install(&landed);
-    let answer = vault.call(None, core_pack::verbs::INSTALL, ActInput { args: declaration().encode(), ..ActInput::default() }, log_place());
-    let refusal = refused(answer);
-    assert!(!refusal.word.as_str().is_empty(), "the install over the landed version is refused today: {refusal}");
+    let installed_again = vault.call(None, core_pack::verbs::INSTALL, ActInput { args: declaration().encode(), ..ActInput::default() }, log_place());
+    assert_eq!(refused(installed_again).word, core_pack::words::ALREADY_INSTALLED, "another version goes by pack.upgrade");
+    let set = vault.set_signed(None, model_switch::KEY, Value::Name(model_switch::SECOND));
+    vault.done_or_confirmed(set, &SET);
+    let upgraded = vault.call(None, core_pack::verbs::UPGRADE, ActInput { args: declaration().encode(), ..ActInput::default() }, log_place());
+    done(upgraded, &core_pack::verbs::UPGRADE);
+    vault.ticks(6);
+    let pin = catalogue_row(&mut vault).1.pin_in_force();
+    assert_eq!(pin, Some(landed.pin()), "CODEH-N4: the pin stays on 0.1.0 after the upgrade and the ticks");
+    assert_ne!(pin, Some(declaration().pin()));
+    assert_eq!(owner_reads(&mut vault, &model_switch::KEY).value, Value::Name(model_switch::SECOND), "the stored value of the switch stands");
 }
 
 /// NOT a part of the sentence 6.3 (that sentence needs a wake: G22, G30 and `dispatch.wake`). One of the four every

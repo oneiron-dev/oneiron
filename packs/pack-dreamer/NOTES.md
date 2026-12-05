@@ -129,7 +129,9 @@ test: the pack has none).
   that names no position reads as the first, as before. Proved in a fresh vault of 0.2.0:
   `a_stored_value_of_the_switch_of_the_landed_form_selects_the_same_position_in_a_fresh_vault_of_the_new_version`.
 - The install of 0.2.0 over the landed 0.1.0: NOT PASSED, CODEH-N4 (no step of the Gate accepts an upgrade yet).
-  Marker: `the_install_over_the_landed_version_is_not_passed_codeh_n4`.
+  Marker `the_install_over_the_landed_version_is_not_passed_codeh_n4`: `pack.install` of 0.2.0 is refused
+  `pack.already_installed`; `pack.upgrade` is done (a candidate beside the pin), and after the ticks the pin in force
+  is still 0.1.0's, the switch's stored value standing.
 
 ## The jobs (after J4, landing 128)
 - `jobs_when_a_job_names_its_verb()` declares each job's call of `dispatch.wake` (`.calls`), the weave's period from
