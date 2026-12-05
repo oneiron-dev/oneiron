@@ -309,6 +309,11 @@ fn shown(place: Place, written: Moment, level: u8) -> Shown {
     Shown { row: *UNNAMED, place, written, level }
 }
 
+/// [`shown`], for the holders rule beside it (`crate::holders`).
+pub(crate) fn shown_at(place: Place, written: Moment, level: u8) -> Shown {
+    shown(place, written, level)
+}
+
 /// The marks of a row's sources as Scope's reader rule takes them. One unknown source and the
 /// sources are unproved: a failed proof is no band, and no reader passes it, the Owner included.
 pub(crate) fn proved<'a>(marks: impl IntoIterator<Item = &'a SourceMark>) -> Sources {

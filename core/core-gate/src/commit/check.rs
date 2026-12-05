@@ -515,7 +515,8 @@ fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, tables: &Tables,
     // `check_side_rows_over` judge it), and the lineage row of a plain row or of such an edit put in this batch.
     let side_row = (d.kind == KIND_LINEAGE && row_of_lineage_key(&d.key).is_some_and(|r| side.own.contains(&r) || side.with_lineage.contains(&r)))
         || (d.kind == KIND_ARCHIVE_MARK && row_of_archive_key(&d.key).is_some())
-        || (is_document_row(d) && side.with_lineage.contains(&d.key));
+        || (is_document_row(d) && side.with_lineage.contains(&d.key))
+        || (d.kind == core_rows::memory::KIND_HOLDERS && core_memory::row_of_holders_key(&d.key).is_some_and(|r| side.own.contains(&r)));
     // Need TASK-ABOUT-READ: a bind's row, taken only as Memory's move made it in this act (`check_side_rows_over`).
     let bind = d.kind == core_memory::KIND_GOES_WITH && d.key.table == core_memory::TABLE_GOES_WITH;
     if side_row || bind || (is_index_table(&d.key.table) && side.admits_index(&Want::Put(d.clone()))) {

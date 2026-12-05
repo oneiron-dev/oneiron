@@ -52,6 +52,7 @@ pub fn row_of_side_key(key: &RowKey) -> Option<RowKey> {
         .or_else(|| row_of_archive_key(key))
         .or_else(|| about(key, &TABLE_ERASE_SWEPT, swept_key))
         .or_else(|| crate::goes_with::row_of_bind_key(key))
+        .or_else(|| crate::holders::row_of_holders_key(key))
 }
 
 /// The key of every marker of an erase (`memory.erase.purge`, `.sweep`, `.carry`,

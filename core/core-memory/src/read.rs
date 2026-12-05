@@ -6,6 +6,7 @@
 use crate::stored::Body;
 use crate::index::{self, Hit, Query};
 use crate::life::PresenceState;
+use crate::holders::held_admits;
 use crate::lineage::{admits, lineage_held};
 use crate::marks::presence;
 use crate::moves::claim_row;
@@ -27,12 +28,13 @@ fn shows(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
 
 /// [`shows`], and with `ignoring_archive` the same rule for a row that carries an archive mark.
 fn shows_at(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row, ignoring_archive: bool) -> bool {
-    shows_by(view, key, row, ignoring_archive, &|level, lineage| admits(scope, row, level, lineage))
+    shows_by(view, key, row, ignoring_archive, &|level, lineage, holders| admits(scope, row, level, lineage) && held_admits(scope, row, level, lineage, holders))
 }
 
 /// THE test of one content row for a read: its table, its presence, its level, and then `admitted`, the judgement
-/// of the reader over the row's level and lineage.
-fn shows_by(view: &dyn View, key: &RowKey, row: &Row, ignoring_archive: bool, admitted: &dyn Fn(u8, &crate::lineage::Held) -> bool) -> bool {
+/// of the reader over the row's level, its lineage and, for a held row, its holders (`crate::holders`; `None`: the
+/// row is not held). Every read of Memory's ends here, and a document's read through the entity it is given.
+fn shows_by(view: &dyn View, key: &RowKey, row: &Row, ignoring_archive: bool, admitted: &dyn Fn(u8, &crate::lineage::Held, Option<&core_rows::memory::Holders>) -> bool) -> bool {
     if !is_content_table(&key.table) || key.table == TABLE_DOCUMENT {
         return false;
     }
@@ -44,7 +46,7 @@ fn shows_by(view: &dyn View, key: &RowKey, row: &Row, ignoring_archive: bool, ad
         _ => return false,
     }
     let Some(level) = level_of(view, key, row) else { return false };
-    admitted(level, &lineage_held(view, key))
+    admitted(level, &lineage_held(view, key), crate::holders::holders_of(view, key).as_ref())
 }
 
 /// Reads one row by its key, through the reader's scope. `None` when it is not there and when the
@@ -64,7 +66,7 @@ pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row
 /// deleted or erased row; an edit of a document; an index entry (a search does not find the row).
 pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
-    shows_by(view, key, &row, false, &|level, lineage| crate::lineage::admits_one_reader(own, &row, level, lineage)).then_some(row)
+    shows_by(view, key, &row, false, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders)).then_some(row)
 }
 
 /// THE read of a write's target (piece 0 of the row only named holders read: a row a caller is not shown is a row
@@ -82,7 +84,7 @@ pub fn write_target(view: &dyn View, own: &ScopeValue, key: &RowKey, ignoring_ar
     let shown = match key.table {
         ref table if !is_content_table(table) => true,
         ref table if *table == TABLE_DOCUMENT => edit_shown(view, own, key),
-        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage| crate::lineage::admits_one_reader(own, &row, level, lineage)),
+        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders)),
     };
     shown.then_some(row).ok_or_else(absent)
 }

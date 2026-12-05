@@ -758,7 +758,8 @@ fn erase_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKe
     let person = found.filter(|row| row.kind == core_people::person::KIND_PERSON).and_then(|_| core_base::fingerprint::Id::from_stored(&key.key));
     if let Some(person) = person {
         let (rosters, acts) = super::scope::roster_erasures(view, facts, person, cx.actor.id, cx.at);
-        erased.batch = erased.batch.and(core_checkin::erase_person(view, core_people::PersonId(person))).and(rosters);
+        // The erased person leaves every holders list (the row only named holders read).
+        erased.batch = erased.batch.and(core_checkin::erase_person(view, core_people::PersonId(person))).and(rosters).and(core_memory::holders_without(view, person));
         erased.acts = acts;
     }
     // The ruling ERASE-WAIT: the erase's entry of the vault's activity, in the erase's own commit.

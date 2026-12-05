@@ -3,10 +3,11 @@
 //! pack `diary`, B reads it by every read path this crate reaches. Each test is named `todays_limit_...` and holds
 //! what happens TODAY, one path each, so the mend turns each one (its assertion becomes "B is given nothing").
 //!
-//! The nearest declaration of "writer-only" that exists today: none of a kind. `ReaderRule::SubjectAndOwner` is the
-//! narrowest rule and is refused at the install for every kind (the last test); a Memory entity carries no reader
-//! rule at all; a page is stored at Memory's level `PRIVATE` at the call's place, which every member whose scope
-//! reaches the place at that band reads. So the page here declares nothing, as the real notes pack's diary does.
+//! Since the first build run of the row only named holders read, the page's kind declares
+//! `ReaderRule::Holders { owner: OwnerReads::No }`: Memory writes the page's holders row (its writer alone) beside it,
+//! and every read and write of Memory's judges the row by it. Each test keeps its name and holds the new condition:
+//! B is given nothing, the Owner is given nothing, B's write is refused and A's page reads as A wrote it. Before the
+//! run the page declared nothing (no rule of a Memory kind existed) and every member at the place read it.
 
 use crate::g1::{at, call, call_framed, call_signed_at, done};
 use crate::open::{OpenArgs, Start, StoreAt, vault_place};
@@ -46,7 +47,8 @@ fn home() -> Place {
 fn page_kind() -> KindDecl {
     let indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
     let marked = Some(core_rows::layout::DocumentLayout::MarkedText);
-    KindDecl { indexed, writer_admission: vec![QUILL], document_layout: marked, ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
+    let held = ReaderRule::Holders { owner: core_rows::store::OwnerReads::No };
+    KindDecl { indexed, writer_admission: vec![QUILL], document_layout: marked, readers: held, ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
 }
 
 fn declaration(pack: Name) -> Declaration {
@@ -260,6 +262,15 @@ fn open_carrying(dir: &tempfile::TempDir, packs: &[Name]) -> Result<Gate, Refusa
 
 /// The rooted vault with `diary` installed, members A and B at home, and A's page written by A.
 fn a_wrote_a_page(dir: &tempfile::TempDir) -> (Gate, Member, Member) {
+    let (mut gate, a, b) = two_members(dir);
+    done(as_member(&mut gate, &a, "A writes its page", &PUT, &"a-diary".to_string(), 2_000));
+    let own = output::<Peek>(as_member(&mut gate, &a, "A reads its own page", &PEEK, &"a-diary".to_string(), 2_010));
+    assert_eq!(own.read_at.as_deref(), Some(WORDS), "the writer reads its own page: the row is there");
+    (gate, a, b)
+}
+
+/// The rooted vault with `diary` and `quill` installed, members A and B at home, and nothing written by either.
+fn two_members(dir: &tempfile::TempDir) -> (Gate, Member, Member) {
     let mut gate = open_carrying(dir, &[DIARY, QUILL]).unwrap_or_else(|r| panic!("the vault opens: {r}"));
     assert!(gate.folded.rooted, "the vault is rooted");
     let a = invite_member(&mut gate, "member-a", 1_200);
@@ -271,9 +282,6 @@ fn a_wrote_a_page(dir: &tempfile::TempDir) -> (Gate, Member, Member) {
     member_role_with_the_diary(&mut gate, 1_520);
     let report = gate.tick(at(1_550), crate::tick::TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
-    done(as_member(&mut gate, &a, "A writes its page", &PUT, &"a-diary".to_string(), 2_000));
-    let own = output::<Peek>(as_member(&mut gate, &a, "A reads its own page", &PEEK, &"a-diary".to_string(), 2_010));
-    assert_eq!(own.read_at.as_deref(), Some(WORDS), "the writer reads its own page: the row is there");
     (gate, a, b)
 }
 
@@ -285,35 +293,35 @@ fn b_peeks(gate: &mut Gate, b: &Member) -> Peek {
 fn todays_limit_a_pack_body_get_gives_b_the_page_a_wrote() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, b) = a_wrote_a_page(&dir);
-    assert!(b_peeks(&mut gate, &b).get, "TODAY: View::get hands B's act A's page row");
+    assert!(!b_peeks(&mut gate, &b).get, "View::get gives B's act nothing of A's held page");
 }
 
 #[test]
 fn todays_limit_a_pack_body_scan_gives_b_the_page_a_wrote() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, b) = a_wrote_a_page(&dir);
-    assert_eq!(b_peeks(&mut gate, &b).scan, 1, "TODAY: View::scan hands B's act A's page row");
+    assert_eq!(b_peeks(&mut gate, &b).scan, 0, "View::scan gives B's act nothing of A's held page");
 }
 
 #[test]
 fn todays_limit_a_pack_body_scan_range_gives_b_the_page_a_wrote() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, b) = a_wrote_a_page(&dir);
-    assert_eq!(b_peeks(&mut gate, &b).scan_range, 1, "TODAY: View::scan_range hands B's act A's page row");
+    assert_eq!(b_peeks(&mut gate, &b).scan_range, 0, "View::scan_range gives B's act nothing of A's held page");
 }
 
 #[test]
 fn todays_limit_the_text_door_read_at_gives_b_the_words_a_wrote() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, b) = a_wrote_a_page(&dir);
-    assert_eq!(b_peeks(&mut gate, &b).read_at.as_deref(), Some(WORDS), "TODAY: read_at hands B A's words");
+    assert_eq!(b_peeks(&mut gate, &b).read_at, None, "read_at gives B none of A's words");
 }
 
 #[test]
 fn todays_limit_the_text_door_read_many_at_gives_b_the_words_a_wrote() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, b) = a_wrote_a_page(&dir);
-    assert_eq!(b_peeks(&mut gate, &b).read_many_at.as_deref(), Some(WORDS), "TODAY: read_many_at hands B A's words");
+    assert_eq!(b_peeks(&mut gate, &b).read_many_at, None, "read_many_at gives B none of A's words");
 }
 
 #[test]
@@ -321,7 +329,7 @@ fn todays_limit_memorys_read_document_gives_b_the_words_a_wrote() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, b) = a_wrote_a_page(&dir);
     let text: Option<String> = output(as_member(&mut gate, &b, "B reads A's document", &Name::new("memory.read_document"), &page("a-diary"), 3_100));
-    assert_eq!(text.as_deref(), Some(WORDS), "TODAY: memory.read_document hands B A's words");
+    assert_eq!(text, None, "memory.read_document gives B none of A's words");
 }
 
 #[test]
@@ -330,7 +338,7 @@ fn todays_limit_memorys_read_by_kind_gives_b_the_page_a_wrote() {
     let (mut gate, _a, b) = a_wrote_a_page(&dir);
     let kind = crate::core_body::part_a::memory::KindSelection { kind: PAGE, limit: 0 };
     let rows: Vec<crate::core_body::part_a::memory::SeenRow> = output(as_member(&mut gate, &b, "B lists pages", &Name::new("memory.read_by_kind"), &kind, 3_100));
-    assert_eq!(rows.len(), 1, "TODAY: memory.read_by_kind hands B A's page row");
+    assert!(rows.is_empty(), "memory.read_by_kind gives B no page row of A's");
 }
 
 #[test]
@@ -339,7 +347,7 @@ fn todays_limit_memorys_search_finds_b_the_page_a_wrote() {
     let (mut gate, _a, b) = a_wrote_a_page(&dir);
     let query = crate::core_body::part_a::memory::SearchQuery { words: Some("harbour".into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
     let hits: Vec<crate::core_body::part_a::memory::SearchHit> = output(as_member(&mut gate, &b, "B searches", &Name::new("memory.search"), &query, 3_100));
-    assert_eq!(hits.len(), 1, "TODAY: memory.search finds B A's page by a word of it");
+    assert!(hits.is_empty(), "memory.search finds B nothing of A's held page");
 }
 
 #[test]
@@ -347,7 +355,7 @@ fn todays_limit_the_owner_reads_the_page_a_member_wrote() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, _b) = a_wrote_a_page(&dir);
     let text: Option<String> = output(call(&mut gate, "the Owner reads A's document", "memory.read_document", &page("a-diary"), home(), at(3_100)));
-    assert_eq!(text.as_deref(), Some(WORDS), "TODAY: the Owner reads a member's diary page; the notes brief says nobody but its writer");
+    assert_eq!(text, None, "the Owner is given nothing of a member's held page whose kind says `owner: No`");
 }
 
 #[test]
@@ -384,7 +392,7 @@ fn todays_limit_a_page_its_writer_stamps_sealed_is_not_found_by_bs_search() {
     let query = crate::core_body::part_a::memory::SearchQuery { words: Some("harbour".into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
     let hits: Vec<crate::core_body::part_a::memory::SearchHit> = output(as_member(&mut gate, &b, "B searches", &Name::new("memory.search"), &query, 4_100));
     let sealed = core_memory::shapes::entity_key(page("sealed-a"));
-    assert!(hits.len() == 1 && hits.iter().all(|hit| hit.key != sealed), "TODAY: B's search finds A's private page and not the sealed one: {hits:?}");
+    assert!(hits.iter().all(|hit| hit.key != sealed) && hits.is_empty(), "B's search finds neither of A's held pages: {hits:?}");
 }
 
 /// What NOTE-N9 must turn and G82 and TALK-N1 must keep: the Owner opens a sealed page a member wrote.
@@ -393,7 +401,7 @@ fn todays_limit_the_owner_opens_a_page_a_member_stamped_sealed() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, _b) = a_sealed_a_page(&dir);
     let text: Option<String> = output(call(&mut gate, "the Owner reads A's sealed page", "memory.read_document", &page("sealed-a"), home(), at(4_100)));
-    assert_eq!(text.as_deref(), Some(WORDS), "TODAY: the Owner opens it; the notes brief says nobody but its writer");
+    assert_eq!(text, None, "the Owner is given nothing of a held page whose kind says `owner: No`, sealed or not");
 }
 
 // The write side (the lead's answer of 02:35): what B can CHANGE of A's page. A row a caller is not shown should be
@@ -407,9 +415,9 @@ fn a_reads(gate: &mut Gate, a: &Member) -> Peek {
 fn todays_limit_the_text_door_edit_lets_b_change_the_page_a_wrote() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, a, b) = a_wrote_a_page(&dir);
-    done(as_member(&mut gate, &b, "B scribbles on A's page", &SCRIBBLE, &"a-diary".to_string(), 5_000));
-    let after = a_reads(&mut gate, &a).read_at.unwrap_or_default();
-    assert_eq!(after, format!("{WORDS} (scribbled)"), "TODAY: B's edit through the text door lands in A's page");
+    let answer = as_member(&mut gate, &b, "B scribbles on A's page", &SCRIBBLE, &"a-diary".to_string(), 5_000);
+    assert!(matches!(&answer, CallAnswer::Refused { refusal, .. } if refusal.word == Name::new("diary.not_given")), "the text door gives B no document to edit: {answer:?}");
+    assert_eq!(a_reads(&mut gate, &a), as_a_wrote_it(), "A's page reads as A wrote it");
 }
 
 #[test]
@@ -417,17 +425,18 @@ fn todays_limit_memorys_edit_document_lets_b_change_the_words_a_wrote() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, a, b) = a_wrote_a_page(&dir);
     let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page("a-diary"), offset: 0, remove: 0, insert: "B was here. ".into(), source: Source::UserStated, written_from: Vec::new() };
-    done(as_member_at(&mut gate, &b, "B edits A's document", &Name::new("memory.edit_document"), &edit, 5_000));
-    let after = a_reads(&mut gate, &a).read_at.unwrap_or_default();
-    assert_eq!(after, format!("B was here. {WORDS}"), "TODAY: memory.edit_document by B lands in A's page");
+    let answer = as_member_at(&mut gate, &b, "B edits A's document", &Name::new("memory.edit_document"), &edit, 5_000);
+    assert!(matches!(&answer, CallAnswer::Refused { refusal, .. } if refusal.word == core_memory::words::NO_SUCH_ROW), "B's edit is answered as for a row that is not there: {answer:?}");
+    assert_eq!(a_reads(&mut gate, &a), as_a_wrote_it(), "A's page reads as A wrote it");
 }
 
 #[test]
 fn todays_limit_memorys_archive_lets_b_take_the_page_a_wrote_out_of_as_own_reads() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, a, b) = a_wrote_a_page(&dir);
-    done(as_member_at(&mut gate, &b, "B archives A's page", &Name::new("memory.archive"), &core_memory::shapes::entity_key(page("a-diary")), 5_000));
-    assert_eq!(a_reads(&mut gate, &a), Peek::default(), "TODAY: B's archive takes A's page out of A's own reads");
+    let answer = as_member_at(&mut gate, &b, "B archives A's page", &Name::new("memory.archive"), &core_memory::shapes::entity_key(page("a-diary")), 5_000);
+    assert!(matches!(&answer, CallAnswer::Refused { refusal, .. } if refusal.word == core_memory::words::NO_SUCH_ROW), "B's archive is answered as for a row that is not there: {answer:?}");
+    assert_eq!(a_reads(&mut gate, &a), as_a_wrote_it(), "A's page stays in A's own reads");
 }
 
 /// The write side's worst path today: B is shown NOTHING of A's sealed page (the tests above), yet Memory's own edit
@@ -514,116 +523,159 @@ fn b_moves(named: &str, step: Step) -> AfterB {
     AfterB { answer, a: a_peek, b: b_peek }
 }
 
+/// B's move on both of A's held pages: refused with `word`, A's page as A wrote it, B given nothing of it.
+fn refused_on_both_pages(step: Step, word: Name) {
+    for named in ["a-diary", "sealed-a"] {
+        let after = b_moves(named, step);
+        assert_eq!((after.word(), &after.a, &after.b), (Some(word.clone()), &as_a_wrote_it(), &Peek::default()), "{step:?} on {named}");
+    }
+}
+
 #[test]
 fn todays_limit_bs_put_through_the_door_writes_over_the_page_a_wrote() {
-    let private = b_moves("a-diary", Step::Door(Move::PutOver));
-    assert!(private.landed() && private.a.read_at.as_deref() == Some("B's words"), "TODAY: B's put replaces A's private page's words");
-    let sealed = b_moves("sealed-a", Step::Door(Move::PutOver));
-    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+    refused_on_both_pages(Step::Door(Move::PutOver), core_memory::words::NOT_SHOWN);
 }
 
 #[test]
 fn todays_limit_bs_put_at_the_sealed_band_takes_the_page_a_wrote() {
-    let private = b_moves("a-diary", Step::Door(Move::PutSealed));
-    assert!(private.landed() && private.a == Peek::default(), "TODAY: B's sealed put takes A's private page from A");
-    let sealed = b_moves("sealed-a", Step::Door(Move::PutSealed));
-    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+    refused_on_both_pages(Step::Door(Move::PutSealed), core_memory::words::NOT_SHOWN);
 }
 
 #[test]
 fn todays_limit_bs_put_at_the_public_band_moves_the_page_a_wrote() {
-    let private = b_moves("a-diary", Step::Door(Move::PutPublic));
-    assert!(private.landed() && private.a.read_at.as_deref() == Some("B's words"), "TODAY: B's public put lands on A's private page");
-    let sealed = b_moves("sealed-a", Step::Door(Move::PutPublic));
-    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+    refused_on_both_pages(Step::Door(Move::PutPublic), core_memory::words::NOT_SHOWN);
 }
 
 #[test]
 fn todays_limit_bs_fork_at_forks_the_page_a_wrote() {
-    assert!(b_moves("a-diary", Step::Door(Move::Fork)).landed(), "TODAY: B forks A's private page");
-    let sealed = b_moves("sealed-a", Step::Door(Move::Fork));
-    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+    refused_on_both_pages(Step::Door(Move::Fork), core_memory::words::NOT_SHOWN);
 }
 
 #[test]
 fn todays_limit_bs_import_brings_a_line_into_the_page_a_wrote() {
-    assert!(b_moves("a-diary", Step::Door(Move::Import(DocumentId::head(page("a-diary"))))).landed(), "TODAY: B imports its fork into A's private page");
-    let sealed = b_moves("sealed-a", Step::Door(Move::Import(DocumentId::head(page("sealed-a")))));
-    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+    refused_on_both_pages(Step::Door(Move::Import(DocumentId::head(page("a-diary")))), core_memory::words::NOT_SHOWN);
 }
 
 #[test]
 fn todays_limit_bs_layout_edit_marks_the_page_a_wrote() {
-    assert!(b_moves("a-diary", Step::Door(Move::Layout)).landed(), "TODAY: B's layout edit lands on A's private page");
-    let sealed = b_moves("sealed-a", Step::Door(Move::Layout));
-    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+    refused_on_both_pages(Step::Door(Move::Layout), core_memory::words::NOT_SHOWN);
 }
 
 #[test]
 fn todays_limit_bs_archive_through_the_door_takes_the_page_a_wrote_out_of_as_reads() {
-    let private = b_moves("a-diary", Step::Door(Move::Archive));
-    assert!(private.landed() && private.a == Peek::default(), "TODAY: B's archive through the door takes A's private page from A");
-    let sealed = b_moves("sealed-a", Step::Door(Move::Archive));
-    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NO_SUCH_ROW), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+    refused_on_both_pages(Step::Door(Move::Archive), core_memory::words::NO_SUCH_ROW);
 }
 
 #[test]
 fn todays_limit_bs_delete_of_own_kind_deletes_the_page_a_wrote() {
-    let private = b_moves("a-diary", Step::Door(Move::DeleteOwnKind));
-    assert!(private.landed() && private.a == Peek::default(), "TODAY: B deletes A's private page through the pack's door");
-    let sealed = b_moves("sealed-a", Step::Door(Move::DeleteOwnKind));
-    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+    refused_on_both_pages(Step::Door(Move::DeleteOwnKind), core_memory::words::NOT_SHOWN);
 }
 
 #[test]
 fn todays_limit_an_admitted_writer_of_another_pack_changes_the_page_a_wrote() {
-    let private = b_moves("a-diary", Step::Quill);
-    assert_eq!(private.a.read_at, Some(format!("{WORDS} (scribbled)")), "TODAY: B's act of quill, which the page kind admits as a writer, edits A's private page");
-    let sealed = b_moves("sealed-a", Step::Quill);
-    assert!(!sealed.landed() && sealed.a == as_a_wrote_it(), "the sealed page: quill's door gives B nothing to edit, A's page as A wrote it");
+    refused_on_both_pages(Step::Quill, Name::new("diary.not_given"));
 }
 
-/// The core's `memory.put_entity` judges the target by the act's place alone: B rewrites A's page row at the band B
-/// names, A's sealed page included, which then reads at the private band to every member.
+/// The core's `memory.put_entity` reads its target through B's own reader first (piece 0): a page B is not shown is
+/// answered as for a row that is not there, whatever band B names.
 #[test]
 fn todays_limit_memorys_put_entity_lets_b_rewrite_the_page_a_wrote() {
-    assert!(b_moves("a-diary", Step::Core("memory.put_entity", core_rows::scope::level::PRIVATE)).landed(), "TODAY: B's put_entity rewrites A's private page row");
-    let sealed = b_moves("sealed-a", Step::Core("memory.put_entity", core_rows::scope::level::PRIVATE));
-    assert_eq!((sealed.word(), sealed.a, sealed.b), (Some(core_memory::words::NO_SUCH_ROW), as_a_wrote_it(), Peek::default()), "piece 0: B's put_entity over a page B is not shown is refused, A's sealed page as A wrote it");
+    refused_on_both_pages(Step::Core("memory.put_entity", core_rows::scope::level::PRIVATE), core_memory::words::NO_SUCH_ROW);
 }
 
 #[test]
 fn todays_limit_memorys_put_entity_lets_b_seal_the_page_a_wrote() {
-    let private = b_moves("a-diary", Step::Core("memory.put_entity", core_rows::scope::level::SEALED));
-    assert!(private.landed() && private.a == Peek::default(), "TODAY: B's sealed put_entity takes A's private page from A");
-    let sealed = b_moves("sealed-a", Step::Core("memory.put_entity", core_rows::scope::level::SEALED));
-    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NO_SUCH_ROW), as_a_wrote_it()), "piece 0: refused on the sealed page, A's page as A wrote it");
+    refused_on_both_pages(Step::Core("memory.put_entity", core_rows::scope::level::SEALED), core_memory::words::NO_SUCH_ROW);
 }
 
 #[test]
 fn todays_limit_memorys_put_entity_lets_b_change_the_band_of_the_page_a_wrote() {
-    let private = b_moves("a-diary", Step::Core("memory.put_entity", core_rows::scope::level::PUBLIC));
-    assert!(private.landed() && private.b.read_at.as_deref() == Some(WORDS), "TODAY: B's put_entity moves A's private page to the public band");
-    let sealed = b_moves("sealed-a", Step::Core("memory.put_entity", core_rows::scope::level::PUBLIC));
-    assert_eq!((sealed.word(), sealed.a, sealed.b), (Some(core_memory::words::NO_SUCH_ROW), as_a_wrote_it(), Peek::default()), "piece 0: refused on the sealed page, A's page as A wrote it and B given nothing");
+    refused_on_both_pages(Step::Core("memory.put_entity", core_rows::scope::level::PUBLIC), core_memory::words::NO_SUCH_ROW);
 }
 
 #[test]
 fn todays_limit_memorys_archive_lets_b_take_a_sealed_page_b_is_not_shown() {
-    let sealed = b_moves("sealed-a", Step::Core("memory.archive", 0));
-    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NO_SUCH_ROW), as_a_wrote_it()), "piece 0: B's memory.archive of a page B is not shown is refused, A's sealed page as A wrote it");
+    refused_on_both_pages(Step::Core("memory.archive", 0), core_memory::words::NO_SUCH_ROW);
 }
 
 /// The member role holds neither the power to delete nor to erase: B's delete, erase and redaction are refused by
-/// the Grant, on both pages. B's delete of its own: on the private page B is shown, refused by the stamp; on the
-/// sealed page B is not shown, answered as for a row that is not there (piece 0: the core's verb reads its target
-/// through the caller's own reader first). A caller who holds the power is judged by the row's read as well.
+/// the Grant, on both pages. B's delete of its own: B is shown neither held page, so it is answered as for a row that
+/// is not there (piece 0: the core's verb reads its target through the caller's own reader first). A caller who
+/// holds the power is judged by the row's read as well.
 #[test]
 fn todays_limit_memorys_delete_erase_and_redact_are_refused_to_b_by_the_grant() {
-    for (named, own_word) in [("a-diary", "gate.not_own_row"), ("sealed-a", "memory.no_such_row")] {
+    for (named, own_word) in [("a-diary", "memory.no_such_row"), ("sealed-a", "memory.no_such_row")] {
         for (verb, word) in [("memory.delete", "grant.missing_power"), ("memory.erase", "grant.missing_power"), ("memory.redact", "grant.missing_power"), ("memory.delete_own", own_word)] {
             let after = b_moves(named, Step::Core(verb, 0));
             assert_eq!((after.word(), after.a.get), (Some(Name::parse(word).expect("a word")), true), "{verb} on {named}");
         }
     }
+}
+
+// The proofs of the holders rule (the first build run): the writer still reads, and B's answers do not depend on
+// whether A's held rows exist (the NI-1 shape of `core_scope::reader`).
+
+/// A held page's writer is given it by every door of a body and by Memory's own read verbs. Search is the one path
+/// that gives the writer nothing: a held row enters no shared index (this run's choice; an index by holder is later).
+#[test]
+fn the_writer_of_a_held_page_still_reads_it_on_every_path_but_search() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, _b) = a_wrote_a_page(&dir);
+    assert_eq!(a_reads(&mut gate, &a), as_a_wrote_it(), "A's five doors give A its page");
+    let text: Option<String> = output(as_member(&mut gate, &a, "A reads its document", &Name::new("memory.read_document"), &page("a-diary"), 6_100));
+    assert_eq!(text.as_deref(), Some(WORDS), "memory.read_document gives A its words");
+    let kind = crate::core_body::part_a::memory::KindSelection { kind: PAGE, limit: 0 };
+    let rows: Vec<crate::core_body::part_a::memory::SeenRow> = output(as_member(&mut gate, &a, "A lists pages", &Name::new("memory.read_by_kind"), &kind, 6_110));
+    assert_eq!(rows.len(), 1, "memory.read_by_kind gives A its page row");
+    let query = crate::core_body::part_a::memory::SearchQuery { words: Some("harbour".into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
+    let hits: Vec<crate::core_body::part_a::memory::SearchHit> = output(as_member(&mut gate, &a, "A searches", &Name::new("memory.search"), &query, 6_120));
+    assert!(hits.is_empty(), "a held row enters no shared index: A's search does not find it either");
+}
+
+/// The writer still writes its own held page through the door and through Memory's edit verb.
+#[test]
+fn the_writer_of_a_held_page_still_edits_it() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, _b) = a_wrote_a_page(&dir);
+    done(as_member(&mut gate, &a, "A scribbles on its page", &SCRIBBLE, &"a-diary".to_string(), 5_000));
+    let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page("a-diary"), offset: 0, remove: 0, insert: "Dear diary, ".into(), source: Source::UserStated, written_from: Vec::new() };
+    done(as_member_at(&mut gate, &a, "A edits its document", &Name::new("memory.edit_document"), &edit, 5_100));
+    assert_eq!(a_reads(&mut gate, &a).read_at, Some(format!("Dear diary, {WORDS} (scribbled)")), "both of A's edits land on A's page");
+}
+
+/// B's answers, path by path, in one vault before A writes two held pages and after: B's own page, written first,
+/// is there to be found. Every answer B is given after is the same bytes as before (the NI-1 shape: a vault with
+/// the held rows and one without give B the same answers).
+#[test]
+fn b_is_given_the_same_bytes_whether_or_not_as_held_pages_exist() {
+    fn answers(gate: &mut Gate, b: &Member, ms: u64) -> Vec<Vec<u8>> {
+        let mut given = Vec::new();
+        for named in ["a-diary", "sealed-a"] {
+            given.push(done(as_member(gate, b, "B peeks", &PEEK, &named.to_string(), ms)).0);
+            given.push(done(as_member(gate, b, "B reads the document", &Name::new("memory.read_document"), &page(named), ms + 10)).0);
+            let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page(named), offset: 0, remove: 0, insert: "B was here. ".into(), source: Source::UserStated, written_from: Vec::new() };
+            let refused = |answer: CallAnswer| match answer { CallAnswer::Refused { refusal, .. } => refusal.word.as_str().as_bytes().to_vec(), other => panic!("B's write landed: {other:?}") };
+            given.push(refused(as_member_at(gate, b, "B edits", &Name::new("memory.edit_document"), &edit, ms + 20)));
+            given.push(refused(as_member(gate, b, "B scribbles", &SCRIBBLE, &named.to_string(), ms + 30)));
+            given.push(refused(as_member_at(gate, b, "B archives", &Name::new("memory.archive"), &core_memory::shapes::entity_key(page(named)), ms + 40)));
+        }
+        let kind = crate::core_body::part_a::memory::KindSelection { kind: PAGE, limit: 0 };
+        given.push(done(as_member(gate, b, "B lists pages", &Name::new("memory.read_by_kind"), &kind, ms + 50)).0);
+        let query = crate::core_body::part_a::memory::SearchQuery { words: Some("harbour".into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
+        given.push(done(as_member(gate, b, "B searches", &Name::new("memory.search"), &query, ms + 60)).0);
+        given
+    }
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, b) = two_members(&dir);
+    done(as_member(&mut gate, &b, "B writes its own page", &PUT, &"b-diary".to_string(), 1_900));
+    let without = answers(&mut gate, &b, 2_000);
+    done(as_member(&mut gate, &a, "A writes its page", &PUT, &"a-diary".to_string(), 3_000));
+    done(as_member(&mut gate, &a, "A writes a sealed page", &PUT, &"sealed-a".to_string(), 3_100));
+    assert_eq!(a_reads(&mut gate, &a), as_a_wrote_it(), "A's held page is there");
+    let with = answers(&mut gate, &b, 4_000);
+    assert_eq!(with.len(), without.len());
+    for (at, (one, other)) in with.iter().zip(&without).enumerate() {
+        assert_eq!(one, other, "B's answer number {at} differs with A's held pages");
+    }
+    assert!(without.iter().any(|answer| answer.len() > 40), "B's own page is found: the answers are not all empty");
 }

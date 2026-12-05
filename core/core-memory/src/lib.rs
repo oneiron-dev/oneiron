@@ -59,6 +59,7 @@ pub mod children;
 pub mod contact;
 pub mod erase_steps;
 pub mod goes_with;
+pub mod holders;
 pub mod index;
 pub mod indexing;
 pub mod keys;
@@ -82,6 +83,7 @@ mod tests_marks_by_key;
 mod tests_second_pass;
 
 pub use arrived::{Arrived, MarkLanding, delete_arrived, delete_arrived_with, erase_arrived, erase_arrived_with, redaction_arrived};
+pub use holders::{holders_key, holders_of, holders_without, row_of_holders_key};
 pub use goes_with::{KIND_GOES_WITH, TABLE_GOES_WITH, bind_goes_with, goes_with_erase_of};
 pub use children::{ChildPick, children_of, delete_with_children, erase_with_children};
 pub use body_moves::{SideRows, accept_claim_shown, closed_by_a_mark, closed_by_a_mark_for, could_see_erased, delete_of_own_kind, delete_of_own_kind_with_children, delete_of_table_row, kept_out_by_a_mark, put_entity_with_claims, put_entity_with_claims_admitted, put_entity_with_claims_over, put_entity_with_document, put_table_row, put_table_row_for, rows_written_from, sources_of, sources_seen, state_claim_about_record, state_claim_from_shown, state_claim_from_shown_admitted, state_claim_from_shown_for, supersede_claim_shown, withdraw_claim_shown};
