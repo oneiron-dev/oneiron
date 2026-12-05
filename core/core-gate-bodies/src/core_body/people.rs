@@ -9,7 +9,7 @@
 //! landing) in the commit of the act that starts it: People sits below Schedule and declares no
 //! job, the core's declaration holds both (`tables::jobs`).
 
-use super::{act, args, effects, needs_root, output, person_of, read, write, words};
+use super::{act, args, draft, effects, needs_root, output, person_of, read, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_decls::grant::powers;
@@ -36,6 +36,8 @@ pub const PUT_OUT: Name = Name::new("people.put_out");
 /// An Owner lets a person who left or was put out back in, as the same identity (the undo of a put-out).
 pub const LET_BACK_IN: Name = Name::new("people.let_back_in");
 pub const ENROL_KEY: Name = Name::new("people.enrol_key");
+/// A person binds a key our host enrolled for them (PE-6), signed by that key, which offers its pins before it.
+pub const BIND_OWN_KEY: Name = Name::new("people.bind_own_key");
 pub const REMOVE_KEY: Name = Name::new("people.remove_key");
 pub const SET_RECOVERY_ROOT: Name = Name::new("people.set_recovery_root");
 pub const START_WAY_BACK: Name = Name::new("people.start_way_back");
@@ -75,6 +77,28 @@ pub struct EnrolKeyArgs {
     pub possession: Option<Signature>,
 }
 
+/// `people.enrol_key` for a key this machine does NOT keep (a key vouched by a key of the person's own, on another
+/// device): [`EnrolKeyArgs`]'s fields, then the new key's own proof of its post-quantum keys, made where it is kept
+/// (`core_vault::signer_pinned(&keystore, &key, vault)`). The enrolment is signed on top of an act that offers them, so
+/// the enroller vouches for exactly these pins. What it can NOT do: pin a key with pins its own key did not prove.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrolPinnedKeyArgs {
+    pub person: PersonId,
+    pub key: PublicKey,
+    pub class: KeyClass,
+    pub possession: Option<Signature>,
+    pub pinned: core_vault::part::SignerPinned,
+}
+
+/// `people.bind_own_key`: the person and the key our host enrolled for them, with the key's own proof of its
+/// post-quantum keys when the key is on the caller's own device (the Gate makes it where it keeps the key).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindOwnKeyArgs {
+    pub person: PersonId,
+    pub key: PublicKey,
+    pub pinned: Option<core_vault::part::SignerPinned>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoveKeyArgs {
     pub person: PersonId,
@@ -98,6 +122,18 @@ pub struct WayBackArgs {
     pub class: KeyClass,
     pub possession: Signature,
     pub remove: Vec<PublicKey>,
+}
+
+/// `people.start_way_back` with the new key's own proof of its post-quantum keys, made on the new device
+/// (`core_vault::signer_pinned`): the hold is signed on top of their offer, so the landing that enrols the key pins it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayBackPinnedArgs {
+    pub person: PersonId,
+    pub new_key: PublicKey,
+    pub class: KeyClass,
+    pub possession: Signature,
+    pub remove: Vec<PublicKey>,
+    pub pinned: core_vault::part::SignerPinned,
 }
 
 /// What the start of a way back in answers: the end of the wait (the Gate writes Schedule's due row
@@ -157,6 +193,8 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             run: let_back_in,
         },
         CoreVerb { decl: write(ENROL_KEY, "people.enrol_key_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: REMOVE_KEY }, &keys, &locked, ENROL_KEY), run: enrol_key },
+        // The hosted binding (PE-6): the key itself signs, after its offer of its pins; its standing changes, as an enrolment's.
+        CoreVerb { decl: write(BIND_OWN_KEY, "people.bind_own_key_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: REMOVE_KEY }, &keys, &locked, ENROL_KEY), run: bind_own_key },
         CoreVerb { decl: write(REMOVE_KEY, "people.remove_key_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, REMOVE_KEY), run: remove_key },
         CoreVerb {
             decl: write(SET_RECOVERY_ROOT, "people.recovery_root_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, SET_RECOVERY_ROOT),
@@ -378,11 +416,31 @@ fn let_back_in(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
     Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch), acts: Vec::new() })
 }
 
+/// Enrol a key. With the key's own pins ([`EnrolPinnedKeyArgs`]) the enroller first signs the offer of them, and the
+/// enrolment builds on it (the pin bound to the enrolment, Vault's `take_pins_at_binding`); where this machine keeps
+/// the key the Gate signs that offer itself (`call::sign`).
 fn enrol_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&ENROL_KEY, facts)?;
-    let a: EnrolKeyArgs = args(&ENROL_KEY, input)?;
+    let (a, pinned) = match args::<EnrolPinnedKeyArgs>(&ENROL_KEY, input) {
+        Ok(p) => (EnrolKeyArgs { person: p.person, key: p.key, class: p.class, possession: p.possession }, Some(p.pinned)),
+        Err(_) => (args::<EnrolKeyArgs>(&ENROL_KEY, input)?, None),
+    };
     let d = core_people::keys::enrol_key(&facts.folded.people, a.person, a.key, a.class, a.possession)?;
-    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: pins_offered(a.key, pinned).into_iter().chain([act(d)]).collect() })
+}
+
+/// The offer of `key`'s own pins, signed before the act that binds the key (Vault's `PinOffered`).
+fn pins_offered(key: PublicKey, pinned: Option<core_vault::part::SignerPinned>) -> Option<crate::types::ActDraft> {
+    pinned.map(|pinned| draft(core_vault::part::KIND_SIGNER_PINNED, &core_vault::part::PinOffered { pinned, key }))
+}
+
+/// The person's own binding of a key our host enrolled (PE-6), signed by that key, on top of its offer of its pins
+/// (handed in from the caller's device, or made by the Gate where it keeps the key).
+fn bind_own_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&BIND_OWN_KEY, facts)?;
+    let a: BindOwnKeyArgs = args(&BIND_OWN_KEY, input)?;
+    let d = core_people::keys::bind_own_key(&facts.folded.people, a.person, a.key)?;
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: pins_offered(a.key, a.pinned).into_iter().chain([act(d)]).collect() })
 }
 
 fn remove_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -405,7 +463,11 @@ fn set_recovery_root(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &C
 /// step arms the landing's due row once the act has its id (`call/hands.rs`, `Step::WayBack`).
 pub(crate) fn start_way_back(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&START_WAY_BACK, facts)?;
-    let a: WayBackArgs = args(&START_WAY_BACK, input)?;
+    let (a, pinned) = match args::<WayBackPinnedArgs>(&START_WAY_BACK, input) {
+        Ok(p) => (WayBackArgs { person: p.person, new_key: p.new_key, class: p.class, possession: p.possession, remove: p.remove }, Some(p.pinned)),
+        Err(_) => (args::<WayBackArgs>(&START_WAY_BACK, input)?, None),
+    };
+    let new_key = a.new_key;
     let wait = match cx.settings.get(&RECOVERY_WAIT_KEY) {
         Some(core_decls::setting::Value::Int(ms)) if *ms >= 0 => *ms as u64,
         _ => RECOVERY_WAIT_DEFAULT_MS,
@@ -422,7 +484,7 @@ pub(crate) fn start_way_back(cx: &ActContext, _view: &dyn View, input: &[u8], fa
         return Err(Refusal::new(core_people::words::HOLD_NAMES_NO_SETTLER, "the vault names no machine at its root to settle the hold"));
     }
     let started = WayBackStarted { due: start.due, may_cancel: start.ask };
-    Ok(CoreAnswer { output: output(&started), batch: Batch::new(), acts: vec![act(start.act)] })
+    Ok(CoreAnswer { output: output(&started), batch: Batch::new(), acts: pins_offered(new_key, pinned).into_iter().chain([act(start.act)]).collect() })
 }
 
 fn cancel_way_back(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {

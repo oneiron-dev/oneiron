@@ -654,7 +654,7 @@ mod tests {
         }
         let mut reads_both = policy::Policy::default_of_the_build();
         reads_both.payload_cipher.read.push(other_cipher);
-        let read = PolicyRead { value: reads_both.to_value(), standing: policy::PolicyStanding::Settled, restored_copy: false };
+        let read = PolicyRead { value: reads_both.to_value(), standing: policy::PolicyStanding::Settled, restored_copy: false, heads: Vec::new() };
         assert_eq!(other.every_capsule_point(&|point| read.reads(policy::CapsuleClass::BetweenYourMachines, point)), Some(true), "the policy reads its point and its cipher");
         assert_eq!(ks.open_sealed_for_this_machine(&read, A, b"thing", &ours).unwrap(), b"plain");
         assert_eq!(ks.open_sealed_for_this_machine(&read, A, b"thing", &other).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);

@@ -425,6 +425,7 @@ mod tests {
     fn every_verb_that_reaches_a_guarded_effect_names_it() {
         let expected: &[(&str, Name)] = &[
             ("people.enrol_key", guarded::KEYS_OR_RECOVERY_CHANGE),
+            ("people.bind_own_key", guarded::KEYS_OR_RECOVERY_CHANGE),
             ("people.remove_key", guarded::KEYS_OR_RECOVERY_CHANGE),
             ("people.set_recovery_root", guarded::KEYS_OR_RECOVERY_CHANGE),
             ("people.cancel_way_back", guarded::KEYS_OR_RECOVERY_CHANGE),

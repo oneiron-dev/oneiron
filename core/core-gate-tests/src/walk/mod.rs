@@ -17,6 +17,7 @@ mod hear_on_two_machines;
 mod receipts_judged_on_another_machine;
 mod model_read_on_another_machine;
 mod root_hand_over_signed;
+mod pin_before_binding;
 
 mod item_01_made_and_opened;
 mod item_02_people_and_grants;

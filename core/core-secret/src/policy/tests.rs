@@ -5,6 +5,8 @@
 //! families.
 
 use super::*;
+
+mod switch_review;
 use crate::envelope::{Sealing, seal_for, seal_for_machine};
 use crate::inventory::{CapsuleContext, Protects};
 use crate::rule::{Level, Line};
@@ -119,7 +121,7 @@ fn policy_read(part: &SettingPart) -> PolicyRead {
         SlotStanding::Unreadable => PolicyStanding::Unreadable,
     };
     let value = if let SlotRead::Value(value) = read { value } else { Value::Absent };
-    PolicyRead { value, standing, restored_copy: false }
+    PolicyRead { value, standing, restored_copy: false, heads: Vec::new() }
 }
 
 /// Acts of the Owner's, each of which saw the one before and counted.
@@ -272,8 +274,8 @@ fn a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its
 fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed() {
     let to = Keystore::in_memory().receiving_key().unwrap();
     let default = Policy::default_of_the_build().to_value();
-    let at = |standing| PolicyRead { value: default.clone(), standing, restored_copy: false };
-    let with = |value: Value| PolicyRead { value, standing: PolicyStanding::Settled, restored_copy: false };
+    let at = |standing| PolicyRead { value: default.clone(), standing, restored_copy: false, heads: Vec::new() };
+    let with = |value: Value| PolicyRead { value, standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() };
     let later_grammar = || {
         let mut map = default.as_map().unwrap().clone();
         map.insert("grammar".to_string(), Value::Int(2));
@@ -877,7 +879,7 @@ fn a_capsule_whose_payload_cipher_the_policy_no_longer_reads_does_not_open() {
     let sealed = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     let under = |read: Vec<SuiteId>| {
         let policy = Policy { payload_cipher: PayloadCipher { written: SuiteId::AES256GCM_V1, read }, ..next(&Policy::default_of_the_build()) };
-        PolicyRead { value: policy.to_value(), standing: PolicyStanding::Settled, restored_copy: false }
+        PolicyRead { value: policy.to_value(), standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() }
     };
     let both = under(vec![SuiteId::XCHACHA20POLY1305_V1, SuiteId::AES256GCM_V1]);
     assert_eq!(ks.open_sealed_for_this_machine(&both, T, b"thing", &sealed).unwrap(), b"plain", "its cipher is still read");
