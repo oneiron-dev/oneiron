@@ -78,14 +78,19 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     } else if *name == proofs_test_client::verbs::DIGEST_READ {
         vec![encode(&DigestArgs {})]
     } else if *name == core_pack_api::READ_ROSTER {
-        // The bench makes no room: an id no roster has, over the whole history and over a past stretch, answers `None`
-        // in every twin (a room and a thread of the bench would ask more; need Roster's next run).
-        [Window::ALWAYS, Window { from: None, until: Some(core_pack_api::rows::scope::Moment(1)) }].map(|within| encode(&core_pack_api::ScopeRosterQuery { of: id("no room of the bench"), within })).to_vec()
+        // The garden's room the reader is in, the private thread of it and the cellar's room that only the woven twin
+        // holds, and an id no roster has; each over the whole history and over a past stretch.
+        roster_ids(scene).into_iter().flat_map(|of| [Window::ALWAYS, Window { from: None, until: Some(core_pack_api::rows::scope::Moment(1)) }].map(|within| encode(&core_pack_api::ScopeRosterQuery { of, within }))).collect()
     } else if *name == core_pack_api::AGENTS_BROUGHT {
         vec![proofs_test_client::declaration().encode()]
     } else {
         Vec::new()
     }
+}
+
+/// The rosters `scope.read_roster` is asked about: the garden's room, the woven rosters, and an id no roster has.
+fn roster_ids(scene: &Scene) -> Vec<core_pack_api::base::fingerprint::Id> {
+    [scene.room].into_iter().chain(scene.hidden_rosters.iter().map(|(_, of)| *of)).chain([id("no room of the bench")]).collect()
 }
 
 /// The items a value of a family key is asked at: the garden's line, the hidden line, and an id no item has.
@@ -160,6 +165,7 @@ fn ask_every_read_verb(reader_of: ReaderOf) -> Asking {
     let one_place = reader_of == ReaderOf::OnePlace;
     assert_eq!(hidden, if one_place { (4, 2, true, true, true, true) } else { (1, 0, false, false, false, false) }, "the hidden rows, notes, line, project, cap and document of {reader_of:?}");
     assert!(scene.document.is_ok(), "the entity of the garden: {:?}", scene.document);
+    assert_eq!(scene.hidden_rosters.len(), 2, "the private thread with its member and the cellar's room of {reader_of:?}");
     let mut lines = BTreeMap::new();
     for (owner, decl) in read_verbs() {
         let mut line = Line { owner: owner.to_string(), ..Line::default() };
@@ -193,7 +199,7 @@ fn ask_every_read_verb(reader_of: ReaderOf) -> Asking {
         lines.insert(decl.name, line);
     }
     let name = |what: &str| format!("for the reader of {}: {what}", if reader_of == ReaderOf::OnePlace { "one place" } else { "every world" });
-    let hidden = scene.hidden.iter().map(|(what, _)| *what).chain(scene.hidden_notes.iter().copied());
+    let hidden = scene.hidden.iter().map(|(what, _)| *what).chain(scene.hidden_notes.iter().copied()).chain(scene.hidden_rosters.iter().map(|(what, _)| *what));
     (lines, hidden.map(name).collect(), scene.not_woven.iter().map(|why| name(why)).collect())
 }
 
@@ -259,4 +265,33 @@ fn h4_the_digest_a_reader_reads_does_not_count_the_hidden_notes() {
     assert_eq!(counts(&asked.plain), [1], "the job ran and counted the reader's one note");
     assert_eq!(counts(&asked.woven), [1], "the hidden notes are not counted for this reader");
     assert_eq!(asked.plain.answer, asked.woven.answer, "the digest's bytes are the same");
+}
+
+/// The roster read hides what the reader is not in and still answers what it is in: the garden's room lists the
+/// reader and the other person in every twin, and the woven private thread (a member added, the reader of the room
+/// not in it) and the cellar's room answer the very bytes of an id no roster has. For both readers: the reader of
+/// every world reaches the thread's place and the cellar, so only the rosters themselves keep it out.
+#[test]
+fn h4_a_reader_reads_the_room_it_is_in_and_not_the_woven_thread_or_room() {
+    use core_pack_api::{READ_ROSTER, ScopeRoster, ScopeRosterQuery};
+    for reader_of in [ReaderOf::OnePlace, ReaderOf::EveryWorld] {
+        let scene = Scene::weave(reader_of);
+        assert_eq!(scene.hidden_rosters.len(), 2, "both rosters were woven: {:?}", scene.not_woven);
+        let ask = |of, place| scene.twins.ask(&READ_ROSTER, encode(&ScopeRosterQuery { of, within: Window::ALWAYS }), place);
+        let room = ask(scene.room, scene.garden);
+        assert!(room.leak().is_none() && room.plain.applied, "{reader_of:?}: the room reads the same in every twin");
+        let seen: Option<ScopeRoster> = proofs_gate::decode(&room.woven.answer[b"applied:".len()..]);
+        assert_eq!(seen.map(|r| r.members.iter().filter(|m| m.in_now).count()), Some(3), "{reader_of:?}: the Owner, the reader and the other person");
+        // The reader of every world is asked at the vault's place too, where the act's place covers every roster.
+        let places = if reader_of == ReaderOf::EveryWorld { vec![scene.garden, proofs_gate::vault_place()] } else { vec![scene.garden] };
+        for place in places {
+            let nothing = ask(id("no room of the bench"), place);
+            for (what, of) in &scene.hidden_rosters {
+                let asked = ask(*of, place);
+                assert!(asked.woven.applied, "{reader_of:?}: {what}: the read is answered");
+                assert_eq!(asked.woven.answer, nothing.woven.answer, "{reader_of:?}: {what}: answered as an id no roster has");
+                assert!(asked.leak().is_none(), "{reader_of:?}: {what}: {:?}", asked.leak());
+            }
+        }
+    }
 }
