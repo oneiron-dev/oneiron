@@ -1,8 +1,8 @@
 # pack-memory-consolidation: notes of the first build (pack `consolidate`)
 
 ## The three numbers (on the builders' machine, shared with other builders)
-- Lines of Rust: 3,093 of code (`src/` without its test modules) and 1,413 of tests (947 in the test modules of `src/`,
-  466 in `tests/memory_consolidation/main.rs`, one binary). The old lines this build stands for: the table below.
+- Lines of Rust: 3,111 of code (`src/` without its test modules) and 1,448 of tests (968 in the test modules of `src/`,
+  480 in `tests/memory_consolidation/main.rs`, one binary). The old lines this build stands for: the table below.
 - `cargo check -p pack-memory-consolidation` after a one-line edit: see "Seconds" at the end of this page.
 - `python3 -I tools/test_change.py pack-memory-consolidation` after a one-line edit: 7.5 to 8.3 s (69 tests: 61 of the
   pure parts and the declaration, 8 doors through the base host; the doors' binary runs in about 2.5 s).
@@ -58,8 +58,8 @@ names for a restore is Memory's archive; the pack's own archive refuses a claim 
 | `selection` | 72 | `dreamer_consolidation/selection.rs` | 197 |
 | `trust` | 78 | parts of `provenance.rs`, `claim_lineage.rs`, `conflict.rs`, `dreamer_promotion.rs` | about 60 |
 | `plan` | 256 | `dreamer_consolidation/assembly.rs` (the order of the lanes in one round) | 303 |
-| `body`, `declaration`, `forms`, `lib` | 1,341 | REWRITE `dreamer_consolidation/mod.rs` and `setting_keys.rs` (344); the spine of `strength.rs` (the archive and restore, 185); the DROPPED wake (`partition.rs`, `redirty.rs`, `wake_plan.rs` and its folder, `running_buckets.rs`: 3,737), whose invariant is the job's cursor | 4,266 |
-| total | 3,093 | | about 7,300 |
+| `body`, `declaration`, `forms`, `lib` | 1,359 | REWRITE `dreamer_consolidation/mod.rs` and `setting_keys.rs` (344); the spine of `strength.rs` (the archive and restore, 185); the DROPPED wake (`partition.rs`, `redirty.rs`, `wake_plan.rs` and its folder, `running_buckets.rs`: 3,737), whose invariant is the job's cursor | 4,266 |
+| total | 3,111 | | about 7,300 |
 `PORTED.md` names every rule each pure module keeps and what it does not keep. The old settle, revert, verdict,
 parallel and writer rows (the brief's section 3) wait with G49, G130 and G9: no line of this build stands for them.
 
