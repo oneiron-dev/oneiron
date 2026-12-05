@@ -656,7 +656,8 @@ fn armer_now(gate: &Gate, item: &DueItem, job: &JobDecl, times: Times) -> Armer 
         None => core_grant::Reach::Vault,
     };
     // The project's real chain, as `schedule.arm` judged it: a Grant at a parent project still reaches.
-    let chain = chain_of(&read.snapshot, place);
+    // A chain that does not read lapses the firing: a failed read ends no arming.
+    let Ok(chain) = chain_of(&read.snapshot, place) else { return Armer::Lapses };
     let person = core_decls::grant::Holder::person(armer.who);
     let f = &gate.folded;
     let holds = |power: &Name| core_grant::judge_with(&person, power, &reach, &f.grant, f.role_table(), &f.people, &chain, times.authority).into_result().is_ok();
@@ -678,7 +679,7 @@ fn armer_now(gate: &Gate, item: &DueItem, job: &JobDecl, times: Times) -> Armer 
 fn switch_on_at(gate: &Gate, view: &dyn View, job: &JobDecl, item: &DueItem) -> Result<bool, Refusal> {
     let Some(key) = &job.switch else { return Ok(true) };
     let place = item.location.place().copied().unwrap_or_else(crate::open::vault_place);
-    let at = core_setting::ReadAt { chain: chain_of(view, place), ..core_setting::ReadAt::vault() };
+    let at = core_setting::ReadAt { chain: chain_of(view, place)?, ..core_setting::ReadAt::vault() };
     Ok(core_setting::value_in_force(view, &gate.tables.keys, key, &at)?.value == core_decls::setting::Value::Bool(true))
 }
 
@@ -696,12 +697,14 @@ pub(super) fn held_firing_may_go(gate: &Gate, work: core_run::WorkId, times: Tim
     armer_now(gate, &item, job, times) == Armer::Holds && switch_on_at(gate, &view, job, &item).unwrap_or(false)
 }
 
-/// The parent chain of `place`'s project (Project's links), the place alone when it names none or the chain does not
-/// read: the chain a Grant and a Setting are judged on at a firing.
-fn chain_of(view: &dyn View, place: core_rows::scope::Place) -> core_scope::ParentChain {
+/// The parent chain of `place`'s project (Project's links), the place alone when it names none: the chain a Grant and
+/// a Setting are judged on at a firing. `Err` when the chain does not read: the firing is refused, never judged on a
+/// shorter chain that would skip a parent project's switch or Setting.
+// NEED[c-jobs-3]: one pub helper in core-project for a place's chain, for this, `core_body::chain_at` and `judge::parent_chain_of`.
+fn chain_of(view: &dyn View, place: core_rows::scope::Place) -> Result<core_scope::ParentChain, Refusal> {
     match place.project {
-        core_rows::scope::Axis::One(project) => core_project::parent_chain(view, core_project::ProjectId(project)).unwrap_or_else(|_| core_scope::ParentChain::alone(place)),
-        core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(place),
+        core_rows::scope::Axis::One(project) => core_project::parent_chain(view, core_project::ProjectId(project)),
+        core_rows::scope::Axis::Whole => Ok(core_scope::ParentChain::alone(place)),
     }
 }
 
@@ -815,7 +818,7 @@ fn declared_call_input(gate: &Gate, item: &DueItem, job: &JobDecl, owner: &Name,
             // The pin in force's file, on the catalogue row as it stands at the firing (Pack's one lookup).
             ArgSource::FilePin(path) => encode(&core_pack::files::file_in_force(owner, core_pack::catalogue::read_row(&view, owner)?.as_ref(), path)?.file.hash),
             ArgSource::Setting(key) => {
-                let at = core_setting::ReadAt { chain: chain_of(&view, *place), ..core_setting::ReadAt::vault() };
+                let at = core_setting::ReadAt { chain: chain_of(&view, *place)?, ..core_setting::ReadAt::vault() };
                 let value = core_setting::value_in_force(&view, &gate.tables.keys, key, &at)?.value;
                 match value {
                     core_decls::setting::Value::Bool(b) => encode(&b),

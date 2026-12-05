@@ -184,6 +184,10 @@ fn armable_by(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, job: &Nam
 /// the same of the armer again at every firing.
 fn arm(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ArmJob = args(&arm_decl(), cx, input)?;
+    // Each firing judges the armer as the person the row names; an agent or a machine would be refused at every one.
+    if cx.actor.kind != core_decls::grant::HolderKind::Person {
+        return Err(not_armable(&a.job));
+    }
     let (job, grant) = armable_by(cx, view, facts, &a.job)?;
     if a.subject.is_some_and(|subject| !core_gate_read::judge::subject_shown(view, &cx.scope, subject)) {
         return Err(not_armable(&a.job));
