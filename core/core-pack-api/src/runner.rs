@@ -4,22 +4,38 @@
 //! The port is [`PORT`] (`gate.sandbox_runner`), with three operations, each inside the vault's machines:
 //! [`START`] takes a [`RunnerStart`], [`RESUME`] takes a [`RunnerResume`], both answer a [`RunnerStep`]; [`DROP`]
 //! takes a [`RunnerDrop`] and answers empty bytes. A pack calls them as every port operation, with
-//! [`crate::CoreCalls::call_port`] and `PortCall::new(runner::PORT, runner::START).filled_by(<the runner pack>)`;
-//! a runner pack fills them with verbs that say `fills` them. [`port_decl`] is the core's declaration of the port.
+//! [`crate::CoreCalls::call_port`] and `PortCall::new(runner::PORT, runner::START)`, its verb listing the line in
+//! `ports`. The Gate fills them itself, with the host's local runner (run J1): the interpreters compiled into the
+//! host ([`InProgramFence`], each handed in under the name of the fence it is, a pack's interpreter among them). A
+//! call that names a filler is refused (no pack runs a guest), and so is every call on a host that has no runner.
+//! [`port_decl`] is the core's declaration of the port, and the Gate offers exactly it.
 //!
 //! What the forms can NOT reach, for every operation: a guest has no way out but its imports, and every import comes
-//! back to the act that started the guest ([`RunnerStep::Import`]), never to the runner pack, which judges no effect
-//! and calls no verb for the guest. A step is not an act of its own: it carries the context of the calling act (its
-//! caller, pin, place and try) and reaches only what that act may reach. An instance lives in the runner's process
-//! only: a reopen of the vault ends every instance, and the caller journals the answers it gave, never an instance.
+//! back to the act that started the guest ([`RunnerStep::Import`]), never to a runner, which judges no effect and
+//! calls no verb for the guest. A step is not an act of its own: the Gate binds each instance to the act that
+//! started it (its caller, pack, pin, place and try) and checks that binding on every step, so another act's START,
+//! RESUME or DROP reaches no guest. An instance lives in memory only: a reopen of the vault ends every instance, and
+//! the caller journals the answers it gave, never an instance.
 //!
-//! A re-run of the caller (its body runs again after a hold, a refusal or a reopen) REPLAYS its guest: the runner's
-//! entries write no row, so they run again; START draws the same handle and replaces the guest under it, and each
-//! import is asked again at the same step and answered from the same inner act (no second act is started). A RESUME
-//! answers one import by its instance and step: any other is refused [`STEP_NOT_WAITING`].
+//! No guest outlives the run of the body that started it: the Gate ends every guest the body left waiting when it
+//! returns. A re-run of the caller (its body runs again after a hold or a refusal) REPLAYS its guest: START with the
+//! same request starts a new guest under a NEW instance (an old instance, kept or journalled, reaches nothing), and
+//! each import is asked again at the same step. The Gate keeps, per START, the digest of the import FIRST asked at
+//! each step (never an answer) until the act's commit has landed; an act that ends refused or held keeps them. A
+//! re-run's RESUME hands the guest the answer THIS run gives (a `DoneNotAtHand`, a refusal, bytes of a read that
+//! changed during the hold): bytes the Gate withholds today never reach a guest. An import that is not the one first
+//! asked at its step ends the guest ([`REPLAY_DIVERGED`]) before the caller answers it, and so does a re-run's START
+//! with another request. A RESUME answers one import by its instance and step: any other is refused [`STEP_NOT_WAITING`].
 //!
-//! No privileged default: the core names no runner pack and runs no guest by itself. Until the Gate's join (run J1)
-//! lands, a call of these operations is refused as before (a sandboxed verb is not available here).
+//! THE LIMITS of that guard, today: the digests are memory of the open Gate, within its bounds (the Gate's
+//! `MAX_RUNNER_SLOTS` and `MAX_RUNNER_STEPS`). Past a bound the oldest START is forgotten and its re-run's START
+//! answers `Trapped` with [`REPLAY_DIVERGED`]; after a REOPEN of the vault nothing is kept, so a re-run after a reopen
+//! replays with no check of what its guest asked before (an act whose guest asks an effect should end, not wait, when
+//! its replay must be checked across a reopen).
+//!
+//! No privileged default: the core names no interpreter and runs no guest by itself; a host that hands the Gate no
+//! runner refuses every call of the port, and a fence no interpreter of the host is runs nothing (never a weaker
+//! one in its place).
 //!
 //! Every form is a stored form with names, read only through the strict reader (`read`, `None` for any other
 //! bytes, an unknown variant among them) and written with `encode`.
@@ -30,11 +46,11 @@ use core_base::register::Name;
 use core_rows::form;
 use serde::{Deserialize, Serialize};
 
-/// The runner port, filled by ONE runner pack a call names. It can NOT be filled by default: the core keeps no
-/// filler and a call names none of its own (see [`crate::PortCall::filled_by`]).
+/// The runner port, filled by the Gate with the host's local runner. A call names NO filler (one that does is
+/// refused): no pack runs a guest, and a host that has no runner refuses every call.
 ///
 /// ```text
-/// let call = PortCall::new(runner::PORT, runner::START).filled_by(Name::new("sandbox"));
+/// let call = PortCall::new(runner::PORT, runner::START); // the verb lists `ports: gate.sandbox_runner gate.sandbox_runner.start`
 /// let step = RunnerStep::read(&core.call_port(&call, &start.encode(), None).answered()?);
 /// ```
 pub const PORT: Name = Name::new("gate.sandbox_runner");
@@ -57,15 +73,26 @@ pub const DROPPED_FORM: Name = Name::new("gate.runner_dropped");
 /// The word a [`RESUME`] is refused with when its instance waits on no import at its step (gone, never started,
 /// replaced by a START, or waiting at another step): [`RunnerResume::answers`] is false. The guest is left as it was.
 pub const STEP_NOT_WAITING: Name = Name::new("gate.runner_step_not_waiting");
-/// The word a caller refuses an import with that its [`RunnerStart::imports`] does not name.
+/// The word a caller refuses an import with that its [`RunnerStart::imports`] does not name; the Gate ends a guest
+/// with it (`RunnerStep::Trapped`) when its runner hands back such an import.
 pub const IMPORT_NOT_NAMED: Name = Name::new("gate.runner_import_not_named");
+/// The word a [`START`] is refused with when its `guest` names no bytes the calling act staged in this act.
+pub const GUEST_NOT_STAGED: Name = Name::new("gate.runner_guest_not_staged");
+/// The word a guest ends with (`RunnerStep::Trapped`) when, in a replay, it asks at a step another import or other
+/// arguments than the guest of the same START asked there first: the replay cannot go on, and the caller is never
+/// handed that import (a second effect the first run never asked for).
+pub const REPLAY_DIVERGED: Name = Name::new("gate.runner_replay_diverged");
+/// The fence of a guest that runs in an interpreter compiled into the host ([`InProgramFence`]), the name a host
+/// hands its in-program interpreter in under and a [`RunnerStart`] asks for. The core names no interpreter for it: a
+/// host that hands in none under this name runs nothing behind it ([`RunnerStep::Trapped`] with its word).
+pub const FENCE_IN_PROGRAM: Name = Name::new("sandbox.fence.in_program");
 /// The word of [`ImportAnswer::DoneNotAtHand`] for [`AnswerNotAtHand::NotKept`].
 pub const ANSWER_NOT_KEPT: Name = Name::new("gate.runner_answer_not_kept");
 /// The word of [`ImportAnswer::DoneNotAtHand`] for [`AnswerNotAtHand::Withheld`].
 pub const ANSWER_WITHHELD: Name = Name::new("gate.runner_answer_withheld");
 
 /// The core's declaration of the runner port: its three operations, each inside the vault's machines, with the
-/// forms above. The Gate offers it in its tables; a runner pack's verbs fill it.
+/// forms above. The Gate offers exactly it in its tables and fills it with the host's local runner.
 ///
 /// ```text
 /// let port = runner::port_decl();
@@ -78,55 +105,57 @@ pub fn port_decl() -> PortDecl {
         .with(PortOperation::new(DROP, Reach::Inside, DROP_FORM, DROPPED_FORM))
 }
 
-/// One guest that waits on an import, by a handle its runner made. Opaque to the caller: it is handed back as it
+/// One guest that waits on an import, by a handle the Gate made. Opaque to the caller: it is handed back as it
 /// came, in [`RunnerResume`] or [`RunnerDrop`]. It is NOT a row and is never journalled: a reopen of the vault ends
 /// it. It can NOT be carried to another caller, run or place: the Gate binds each instance to the act that started
-/// it, and a handle made by hand, replayed from another act or kept past a reopen reaches no guest.
+/// it, and a handle made by hand, replayed from another act, kept past a reopen or kept past a START that replaced
+/// its guest reaches no guest.
 ///
-/// The core draws the same random bytes for a START each time the caller's body runs again, so a re-run's START
-/// meets its own handle in use: START REPLACES, the runner drops the guest under the handle first and starts the new
-/// one at its first step. A caller that answers [`crate::Answer::waiting_on`] may DROP its instance first, to free
-/// it while the hold lasts; it need not.
+/// The Gate makes the handle from the calling act's seed, the START's slot and the generation of that slot: a
+/// re-run's START (same act, same slot) ends the guest the first run left and starts the new one under a new
+/// instance, so a late RESUME of the old guest never answers the new one. No guest outlives the run of the body
+/// that started it: when the body returns (an answer, [`crate::Answer::waiting_on`] or a refusal), the Gate ends
+/// every guest it left waiting; a DROP ends one sooner.
 ///
 /// ```text
-/// // in the runner pack only: the handle is drawn from the random bytes the core draws for its act
-/// let instance = RunnerInstance::new(core.act_random()?);
-/// guests.insert(*instance.handle(), guest); // START: a guest already under the handle is dropped, never resumed
+/// let Some(RunnerStep::Import { instance, .. }) = RunnerStep::read(&started) else { /* done, trapped, out of budget */ };
+/// let _ = core.call_port(&PortCall::new(runner::PORT, runner::DROP), &RunnerDrop { instance }.encode(), None);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RunnerInstance(#[serde(with = "core_rows::form::bytes32")] [u8; 32]);
 
 impl RunnerInstance {
-    /// The instance with this handle: for the runner pack, which keeps its guests under it.
+    /// The instance with this handle: for the Gate, which makes it, and a runner, which keeps its guests under it.
     pub fn new(handle: [u8; 32]) -> RunnerInstance {
         RunnerInstance(handle)
     }
-    /// The handle, for the runner pack's own table of guests.
+    /// The handle, for a runner's own table of guests.
     pub fn handle(&self) -> &[u8; 32] {
         &self.0
     }
 }
 
 /// The request of [`START`]: the guest by the hash of its code, its input, the fence asked for, and the names of
-/// the imports it may use. It can NOT: run a guest whose bytes the calling act did not stage in this act, run
+/// the imports it may use. It can NOT: run a guest whose bytes the calling act did not stage in this act (refused
+/// [`GUEST_NOT_STAGED`]), run
 /// behind a weaker fence than the one asked for (a runner that has no such fence, or none proved, answers
 /// [`RunnerStep::Trapped`] with its word and runs nothing), or give the guest an import not named in `imports`
 /// (the guest has no other way out: no file, network, clock or random number but through an import).
 ///
 /// ```text
 /// let guest = ContentHash(core.stage_blob(&code)?.0); // the bytes this act staged, by their plain hash
-/// let start = RunnerStart::new(guest, input, Name::new("sandbox.fence.in_program"), vec![Name::new("code.tool.search")]);
-/// let call = PortCall::new(runner::PORT, runner::START).filled_by(Name::new("sandbox"));
+/// let start = RunnerStart::new(guest, input, runner::FENCE_IN_PROGRAM, vec![Name::new("code.tool.search")]);
+/// let call = PortCall::new(runner::PORT, runner::START);
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerStart {
-    /// The plain hash of the guest's code: bytes the calling act staged in this act ([`crate::CoreCalls::stage_blob`]),
-    /// the only source a start may name until run J1 checks more. The Gate hands those bytes to the runner's entry;
-    /// a runner runs only the bytes it is handed, never code it keeps under a hash in its own rows.
+    /// The plain hash of the guest's code: bytes the calling act staged in this act ([`crate::CoreCalls::stage_blob`]).
+    /// The Gate checks it and hands those bytes to the runner; a runner runs only the bytes it is handed.
     pub guest: ContentHash,
     #[serde(with = "core_rows::form::bytes")]
     pub input: Vec<u8>,
-    /// The fence asked for, by a name of the runner pack's: the guest runs behind it or a stricter one.
+    /// The fence asked for, by the name an interpreter of the host is handed in under: the guest runs behind it or a
+    /// stricter one.
     pub fence: Name,
     /// The imports the guest may use. Written sorted by value, each once, in whatever order they were listed.
     pub imports: Vec<Name>,
@@ -218,7 +247,7 @@ impl ImportAnswer {
 ///
 /// ```text
 /// let drop = RunnerDrop { instance };
-/// core.call_port(&PortCall::new(runner::PORT, runner::DROP).filled_by(runner_pack), &drop.encode(), None);
+/// core.call_port(&PortCall::new(runner::PORT, runner::DROP), &drop.encode(), None);
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunnerDrop {
@@ -265,6 +294,40 @@ impl RunnerStep {
             _ => None,
         }
     }
+}
+
+/// What one step of a guest in an interpreter ended in (moved here from the base host, so that a pack's interpreter
+/// names the core only).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GuestStep {
+    Done { output: Vec<u8> },
+    /// It waits on the import `import` with `args`.
+    Import { import: Name, args: Vec<u8> },
+    Trapped { word: Name },
+    /// Its fuel is spent.
+    OutOfFuel,
+}
+
+/// One guest inside an interpreter. It reaches nothing outside itself (no file, socket, clock, random number or
+/// process) but by asking an import.
+pub trait InProgramGuest: Send {
+    /// Runs until the guest ends or asks an import: from its start (`answer` is `None`), else with the answer to its
+    /// last import. Spends `fuel`, and answers `OutOfFuel` when it is gone.
+    fn step(&mut self, answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep;
+}
+
+/// An interpreter compiled into the host: a fence of its own name, which a pack may write and the host hands the
+/// Gate's local runner. It can NOT reach a row, a verb, a port or the host: the runner hands it code and input, and
+/// takes back only a [`GuestStep`].
+///
+/// ```text
+/// impl InProgramFence for MyInterpreter { fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> { .. } }
+/// let runner = host_node::runner::Runner::new(vec![(runner::FENCE_IN_PROGRAM, Arc::new(MyInterpreter))])?;
+/// ```
+pub trait InProgramFence: Send + Sync {
+    /// A guest of `code` with `input`; the word when the code is no program of this interpreter. The load is part of
+    /// the first step: it spends `fuel` (what is left is the first step's) and counts in that step's time.
+    fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name>;
 }
 
 macro_rules! read_and_encode {

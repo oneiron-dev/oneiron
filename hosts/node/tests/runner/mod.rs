@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+mod through_the_gate;
+
 const LINES: Name = Name::new("test.fence.lines");
 const SEARCH: Name = Name::new("code.tool.search");
 const TRAPPED: Name = Name::new("test.guest_trapped");

@@ -105,8 +105,7 @@ impl View for Without<'_> {
 /// nothing changes).
 pub(crate) fn reindex_entities_losing_edits(view: &dyn View, ix: &mut Upkeep<'_>, gone: &[RowKey]) {
     let gone: BTreeSet<RowKey> = gone.iter().cloned().collect();
-    let reads = |key: &&RowKey| key.table == TABLE_DOCUMENT && view.get(key).is_some_and(|row| row.body::<DocumentEdit>().is_some() || row.body::<crate::text_ops::OpRow>().is_some());
-    let entities: BTreeSet<EntityId> = gone.iter().filter(reads).filter_map(crate::keys::entity_of_document_key).filter(|entity| !gone.contains(&entity_key(*entity))).collect();
+    let entities: BTreeSet<EntityId> = gone.iter().filter_map(|key| document_row_entity(view, key)).filter(|entity| !gone.contains(&entity_key(*entity))).collect();
     let left = Without { view, gone: &gone };
     for id in entities {
         let entity = entity_key(id);
@@ -252,14 +251,18 @@ pub fn index_arrived_many(view: &dyn View, rows: &[RowKey], kinds: &Register<Kin
     ix.finish()
 }
 
-/// The row whose index entries an arrived row changes: an edit of a document changes its
-/// entity's; any other row its own. `None` for an edit that does not read as one.
+/// The row whose index entries an arrived row changes: a row of a document (an edit, a text or a layout operation)
+/// changes its entity's; any other row its own. `None` for a document row that does not read as one.
 fn indexed_key_of(view: &dyn View, row: &RowKey) -> Option<RowKey> {
     if row.table == TABLE_DOCUMENT {
-        let reads = view.get(row).is_some_and(|r| r.body::<DocumentEdit>().is_some() || r.body::<crate::text_ops::OpRow>().is_some());
-        return crate::keys::entity_of_document_key(row).filter(|_| reads).map(entity_key);
+        return document_row_entity(view, row).map(entity_key);
     }
     Some(row.clone())
+}
+
+/// The entity of the stored row at `key` where it reads as a row of a document (`crate::keys::entity_of_document_row`).
+fn document_row_entity(view: &dyn View, key: &RowKey) -> Option<EntityId> {
+    view.get(key).and_then(|row| crate::keys::entity_of_document_row(key, &row))
 }
 
 /// Indexes one stored row as its kind declares when it is shown here, else takes its entries out.

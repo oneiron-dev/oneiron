@@ -229,11 +229,8 @@ pub fn level_of(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
     } else if *t == TABLE_EDGE {
         row.body::<EdgeBody>().map(|b| b.level)
     } else if *t == TABLE_DOCUMENT {
-        // An edit, and a text operation (need G37), has the level of its entity.
-        if row.body::<DocumentEdit>().is_none() && row.body::<crate::text_ops::OpRow>().is_none() {
-            return None;
-        }
-        let entity = view.get(&entity_key(crate::keys::entity_of_document_key(key)?))?;
+        // An edit, a text operation (need G37) and a layout operation (need G48) have the level of their entity.
+        let entity = view.get(&entity_key(crate::keys::entity_of_document_row(key, row)?))?;
         entity.body::<EntityBody>().map(|b| b.level)
     } else {
         None

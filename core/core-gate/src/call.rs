@@ -195,6 +195,10 @@ pub mod words {
             ENQUEUE_REFUSED,
             WORK_ENTRY_GUARDED,
             NAMED_ROW_NOT_NAMEABLE,
+            core_pack_api::runner::STEP_NOT_WAITING,
+            core_pack_api::runner::IMPORT_NOT_NAMED,
+            core_pack_api::runner::GUEST_NOT_STAGED,
+            core_pack_api::runner::REPLAY_DIVERGED,
         ]
     }
 }
@@ -208,7 +212,7 @@ pub(crate) fn words() -> Vec<Name> {
 /// The purposes this module makes ids under: besides those declared elsewhere (`CallId`'s for a nested call, G3's
 /// for a pack's holder and an effect, G5's for a request), the one of an act's random bytes.
 pub(crate) fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![PURPOSE_ACT_RANDOM]
+    vec![PURPOSE_ACT_RANDOM, nested::runner::PURPOSE_RUNNER_HANDLE, nested::runner::PURPOSE_RUNNER_ACT]
 }
 
 /// The purpose of an act's random bytes and of the seed of an act a body called (needs HEALTH-RANDOM, ESIGN-LINK).
@@ -1558,6 +1562,7 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
+            calls.end_guests(matches!(&answer, Ok(answered) if answered.waits_on.is_none()));
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
