@@ -1,7 +1,7 @@
 # pack-document-editing (the pack `documents`): notes of the first build, its mend run, and the run on the text door
 
 ## The three numbers
-- Lines of Rust: 1,807 of code and 1,817 of tests (budget 40,000). The run on the text door took 137 lines of
+- Lines of Rust: 1,812 of code and 1,832 of tests (budget 40,000). The run on the text door took 132 lines of
   code out net (the admission of a change's record, the whole anchor of a citing row and the twins: no caller)
   and added the tests of the gate through the base host. The old code it stands for: 2,439 lines of
   `crates/oneiron/src/entity_doc/{verbs,forks,pins}.rs` and 922 of `crates/oneiron/src/edit_distance/proposal_text.rs`

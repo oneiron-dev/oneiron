@@ -200,6 +200,10 @@ fn sentence_6_a_reader_not_shown_the_entity_gets_no_forks_text_no_reason_and_no_
     let forked = fork(&mut vault, None, head, Some("REASON-MARKER-6"));
     let dawn = anchor(&mut vault, None, forked.fork, 35, 39);
     let _: Edited = by(&mut vault, None, verbs::EDIT, &one_edit(forked.fork, Placement::ReplaceQuotedSpan, dawn.clone(), "FORK-MARKER-6"));
+    // First, what is there to see: the Owner reads the fork's text and the proposal's reason.
+    assert!(text_of(&mut vault, forked.fork, None).0.contains("FORK-MARKER-6"), "the fork's text holds its marker");
+    let DocumentSeen::Tree { proposals, forks, .. } = tree(&mut vault, head.entity, true) else { panic!("a tree") };
+    assert_eq!((proposals.iter().filter_map(|p| p.reason.as_deref()).collect::<Vec<_>>(), forks.len()), (vec!["REASON-MARKER-6"], 1), "the tree shows the reason and the fork");
     let stranger = vault.let_in("a reader of another world", Some(elsewhere()));
     let reads = [
         ReadArgs::Text { document: head, at: None },
@@ -249,8 +253,11 @@ fn sentence_7_an_erase_with_the_body_off_takes_forks_their_text_proposals_and_he
     for table in [kinds::FORK, kinds::PROPOSAL, kinds::HEAD_MOVE] {
         assert!(before.iter().any(|k| k.table == table), "a row of {table} stands under the page before the erase");
     }
-    for marker in markers {
-        assert!(!vault.tables_holding(marker).is_empty(), "the marker is stored before the erase");
+    // First, where each marker sits before the erase: the fork's text in the page's document, the reason in the
+    // proposal's row, the head move's body in its own table.
+    for (marker, table) in markers.iter().zip(["memory.document", "documents.proposal", "documents.head_move"]) {
+        let tables = vault.tables_holding(marker);
+        assert!(tables.iter().any(|t| t.starts_with(table)), "the marker sits in {table} before the erase: {tables:?}");
     }
     vault.reopen();
     let off = vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place());
