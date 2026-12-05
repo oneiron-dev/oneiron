@@ -1,10 +1,13 @@
 # NOTES of pack-app-runtime (first build, its mend run, and the run after the landing, Sun 6 Dec 2026)
 
 ## The three numbers
-- Lines of Rust: see HAND-IN of the run after the landing for this run's count (`src/` without `tests.rs`; tests
-  apart). The old code it stands for: 622 lines (backend.rs 373, backend_runtime.rs 249).
-- `test_change.py pack-app-runtime`: 102.7 s cold after the merge of rebuild (21 tests); warm figures in the hand-in.
-- Crate lines: under 2,000 with tests (budget 40,000).
+- Lines of Rust: 944 of code (`src/` without `tests.rs`), 882 of tests (the run after the landing: +170 -84 code,
+  +316 net tests, of which 129 the test filler `trees`; the mend run: 858 and 486). The old code it stands for: 622
+  lines (backend.rs 373, backend_runtime.rs 249); the brief expects about 1,400 with the guest running, as the old
+  code held no state, no Grant for an app and no verbs.
+- `test_change.py pack-app-runtime` on the builders' machine: 102.7 s cold after the merge of rebuild (21 tests);
+  after this run's change 43.7 s with the build, 26 tests, the base host's 13 in 21.6 s at a load of 145 (shared).
+- Crate lines: 1,826 with tests (budget 40,000).
 
 ## The gate (brief section 6), sentence by sentence
 "PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER": the guest is run by the base host's in-program runner (J1) with the
