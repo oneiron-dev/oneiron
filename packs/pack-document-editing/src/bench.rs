@@ -522,20 +522,22 @@ fn on_the_bench_an_accept_brings_one_fork_in_and_forks_accepted_one_by_one_chain
 }
 
 /// `documents.write_whole` with `documents.diff.wait` 0 goes the way of a rewrite fork and reads the CALLER'S
-/// proposal by the rule of a join (old `verbs.rs` lines 271 to 276): another's proposal is refused. The fork's
-/// text in the act that opens it waits for the core (DOCED-FORK-TEXT): the core refuses it today and nothing
-/// lands, so that the fork joined, and the answer that names `documents.withdraw`, are NOT proved here.
+/// proposal by the rule of a join (old `verbs.rs` lines 271 to 276): another's proposal is refused. The fork opens
+/// WITH its whole text in one move of the core's (`fork_at_and_edit`), joins the caller's proposal, and the answer
+/// names `documents.withdraw` as what takes it back; the head is not written.
 #[test]
-fn on_the_bench_a_whole_text_with_no_wait_reads_the_callers_proposal_and_its_fork_waits_for_the_core() {
+fn on_the_bench_a_whole_text_with_no_wait_joins_the_callers_proposal_as_a_rewrite_fork_with_its_text() {
     let mut b = Bench::new();
     let head = b.page("page/heron", HERON);
     let first = b.fork("birch", head, None);
     b.settings.insert(keys::DIFF_WAIT, Value::Int(0));
     let whole = |text: &str, proposal| WriteWholeArgs { entity: head.entity, base: None, text: text.into(), proposal, reason: None, sources: Vec::new() };
-    let refused = b.call::<_, WholeWritten>("birch", verbs::WRITE_WHOLE, &whole("the egret stood in the shallows at dawn", Some(first.proposal))).expect_err("the fork's text in the act that opens it");
-    assert!(refused.word.as_str().starts_with("memory."), "the core's own word (DOCED-FORK-TEXT): {refused:?}");
     assert_eq!(word(b.call::<_, WholeWritten>("cedar", verbs::WRITE_WHOLE, &whole("the egret stood", Some(first.proposal)))), words::NO_SUCH_PROPOSAL, "a proposal of its own opener's only");
-    assert_eq!((b.text(head).text.as_str(), b.tree(head, true).1.len()), (HERON, 1), "nothing landed");
+    let written = b.call::<_, WholeWritten>("birch", verbs::WRITE_WHOLE, &whole("the egret stood in the shallows at dawn", Some(first.proposal))).expect("a rewrite fork with its text");
+    let WholeWritten::RewriteFork { fork, taken_back_by } = written else { panic!("a rewrite fork: {written:?}") };
+    assert_eq!((fork.proposal, taken_back_by), (first.proposal, verbs::WITHDRAW), "it joined the caller's proposal and names its true undo");
+    assert_eq!(b.text(fork.fork).text, "the egret stood in the shallows at dawn", "the fork holds the whole text");
+    assert_eq!((b.text(head).text.as_str(), b.tree(head, true).1.len()), (HERON, 2), "the head is as it was; two forks stand");
 }
 
 /// The words of a text with the place of each, in characters.
