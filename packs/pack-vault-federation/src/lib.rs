@@ -8,16 +8,24 @@
 
 mod body;
 mod declaration;
-pub mod delivery_ledger;
-pub mod diverged_copy_ask;
+#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
+pub(crate) mod delivery_ledger;
+#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
+pub(crate) mod diverged_copy_ask;
 pub mod forms;
-pub mod guest_envelope;
-pub mod inquiry_edge;
-pub mod pact_terms;
-pub mod person_link;
-pub mod received_place;
-pub mod relationship_label;
-pub mod unsend;
+#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
+pub(crate) mod guest_envelope;
+#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
+pub(crate) mod inquiry_edge;
+pub(crate) mod pact_terms;
+#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
+pub(crate) mod person_link;
+#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
+pub(crate) mod received_place;
+#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
+pub(crate) mod relationship_label;
+#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
+pub(crate) mod unsend;
 
 #[cfg(test)]
 mod tests;

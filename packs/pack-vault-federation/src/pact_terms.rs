@@ -64,7 +64,8 @@ pub fn check_terms(terms: &PactTerms) -> Result<(), TermsFault> {
 /// Whether `share` lies inside one share of `ceiling`: its place inside that share's place, its powers among its
 /// powers. The rule by which Grant's fold reads "below the signed ceiling".
 #[must_use]
-pub fn covered(share: &PactShare, ceiling: &BTreeSet<PactShare>) -> bool {
+#[allow(dead_code)] // called by `check_narrow` alone
+pub(crate) fn covered(share: &PactShare, ceiling: &BTreeSet<PactShare>) -> bool {
     ceiling.iter().any(|c| share.place.is_inside(&c.place) && share.powers.is_subset(&c.powers))
 }
 
@@ -74,7 +75,8 @@ pub fn covered(share: &PactShare, ceiling: &BTreeSet<PactShare>) -> bool {
 ///
 /// # Errors
 /// The rule that refuses.
-pub fn check_narrow(requested: &PactTerms, ceiling: &PactTerms) -> Result<(), &'static str> {
+#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
+pub(crate) fn check_narrow(requested: &PactTerms, ceiling: &PactTerms) -> Result<(), &'static str> {
     if requested.opening != ceiling.opening || requested.epoch != ceiling.epoch || requested.parties != ceiling.parties {
         return Err("a narrowing names the pact, the epoch and the parties of the signed terms");
     }
@@ -87,7 +89,8 @@ pub fn check_narrow(requested: &PactTerms, ceiling: &PactTerms) -> Result<(), &'
 ///
 /// # Errors
 /// The rule that refuses.
-pub fn check_rescope(state: PactState, current_epoch: u64, offered_epoch: u64) -> Result<(), &'static str> {
+#[allow(dead_code)] // no verb calls it yet: PORTED.md names its first caller
+pub(crate) fn check_rescope(state: PactState, current_epoch: u64, offered_epoch: u64) -> Result<(), &'static str> {
     if state.is_ended() {
         return Err("an ended pact takes no rescope");
     }

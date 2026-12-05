@@ -113,6 +113,77 @@ the tests 0.4 s, on the builders' machine.
   member's entity id (now the recipient's name); the caller's signer (Secret's use `sign`; the signature names its
   parts, as the design of the switch asks); MessagePack (now `postcard`).
 
+## The first caller of each module, and what is open against OLD (the mend run)
+
+NO VERB OF THIS BUILD CALLS THESE MODULES. Since the mend run each is `pub(crate)`: where a line above says
+"Public", read "offered to the pack's own verbs". None of them is a name another pack may lean on, and no wire and
+no row format of theirs is published. Each is mended WITH ITS FIRST CALLER, through the Gate, not before: the
+lines below are a second reader's findings against the old code, copied with the old file and lines as that reader
+gave them (not opened again in the mend run), so that the run which writes the caller starts from them.
+
+- `pact_terms::check_narrow` and `covered`. First caller: `fed.narrow` (G52-J6). Open against OLD:
+  (1) old `crates/oneiron/src/authority/slip_vault/connect_lifecycle.rs` 191-221 lets a party alter ONLY ITS OWN
+  outbound half (FIX 7933); `check_narrow` takes changes on both halves within the ceiling, and Grant's fold consumes
+  both. Owed: the narrowing is bound to the proved party's outbound half and leaves the other half alone; the pack's
+  duplicate rule goes when Grant holds it. (2) the old narrowing compares sets axis by axis
+  (`crates/oneiron-authority/src/federation/pact_scope.rs` 122, 212-215); `covered` scans every share of the ceiling
+  for every requested share: quadratic for each half, up to 4,096 by 4,096 at `SHARES_MAX`. Owed: Grant's own rule
+  of cover at its scoped door, or the ceiling indexed by place.
+- `pact_terms::check_rescope`. First caller: `fed.rescope` (G52-J6). The second reader named no line against it.
+- The opening of terms (`body/offer.rs`, LIVE as a preparation; its signed caller is `fed.accept`, G52-J6). Open
+  against OLD: old `crates/oneiron/src/authority/slip_vault/connect.rs` 273-285 checks the local party, the counted
+  guest Grant and one live pact for each peer before terms open; the body keeps unsigned terms with none of these
+  facts (it says so: a preparation). Owed: the three checks at Grant's real door, never in a second table of
+  authority here.
+- `received_place`. First callers: `fed.deliver` on the receiving side (the place of what arrived) and the entry
+  that hears Grant's end of a pact (the stale mark). Open against OLD: (1) old
+  `crates/oneiron/src/federation/stale.rs` 509-535, 540-573 stops reading a place as stale as soon as a live inbound
+  ceiling shares it again, before any changed row arrives; `reads_stale` takes an UNPROVED boolean that no code
+  derives. Owed: liveness derived from the inbound terms and the registered places in the same snapshot the Gate
+  judged, and a test of a place shared again with no new delivery. (2) old
+  `crates/oneiron/src/federation/foreign_world.rs` 88-105 keeps claims bound to a machine, and a machine's history,
+  OUT, where a remap would lose their proof (FIX 4383); no admission and no property hold it here. Owed: that
+  rule at the way in (G59), and a test that the rest still lands.
+- `delivery_ledger`. First callers: `fed.deliver` (it writes what was delivered), then `fed.unsend.ask` and
+  `fed.unsend.answer` (they read it; `peer_delete_admitted` is the receiver's check). Open against OLD: (1) old
+  `crates/oneiron/src/federation/courtesy_scope.rs` 85-115 starts its scan at the key prefix of the pact asked
+  about; `covered_records` walks every delivery handed in. Owed: a stored row keyed under its pact and a scan of
+  that prefix; the filter by the recipient's copy for the scope of an ask. (2) old
+  `crates/oneiron/src/federation/delivery_record.rs` 61-99 pins the digest FROM THE LANDED ROW in the same
+  transaction and does not register the place of a copied inquiry answer for the stale mark; `Delivery` carries a
+  digest somebody supplied and there is no landing batch. Owed: the digest made from the committed row, in the same
+  batch, and no stale registration for an inquiry's copy.
+- `guest_envelope`. First caller: `fed.deliver` (through the port `fed.exit`; G59, G19, G5). Open against OLD: old
+  `crates/oneiron/src/federation/guest.rs` 95-106, 129-137 validates the scope and signs a pinned encoding with a
+  typed member id; the port serializes a raw recipient text, an unchecked reference to the pact and an opaque
+  update, under another transcript. Owed: the core's validated pact and recipient and the narrowed update as its
+  forms, and ONE versioned wire agreed before anything is sent. THE SAME FOR EVERY DORMANT WIRE AND LEDGER HERE: raw
+  32-byte ids stand where the contract has `PactId` and `Id`; they become the contract's before a wire or a row
+  format is published.
+- `unsend`. First callers: `fed.unsend.ask`, `fed.unsend.answer`, the job `fed.unsend.retry` (G59, G19, G5). Open
+  against OLD: old `crates/oneiron/src/deletion/coop_delivery.rs` 542-544, 608-612, 625-636 NEVER SENDS A LEG THAT
+  IS SETTLED and settles under the matching lease in one transaction with the queue's progress;
+  `state_after_try` only maps a result and knows no job and no fence. Owed: the check of the settled leg, and the
+  outcome, the ledger's change and Schedule's progress in one checked commit, before a retry is switched on.
+- `diverged_copy_ask`. First caller: `fed.unsend.answer` (an answer that keeps a copy which diverged). Open against
+  OLD (FIX 11074): old `crates/oneiron/src/inbox/outbox_ask.rs` 28-54, 86-101 opens ONE ASK FOR EACH LIVE OWNER and
+  closes only the rows of its own producer; `settled_asks` takes an untyped list and filters neither. Owed: typed
+  asks of this producer only, opened and closed through the core's rows for each live Owner; the one-pass set
+  lookup stays.
+- `inquiry_edge`. First callers: `fed.inquiry.tell`, `fed.inquiry.told` (G59). Open against OLD: old
+  `crates/oneiron/src/federation/shared_act/membership/invitation/inquiry_edge.rs` 34-53, 90-113 proves the invitee
+  again, apart from the spent slip, and looks up the invitee's own receipt of acceptance before a replay;
+  `join_step` takes two booleans, which do not show that a retry is THE SAME join. Owed: the verified seat, the
+  first receipt and the exact terms of the pact name a retry; a test through the real door.
+- `relationship_label`. First caller: the read of the kind `fed.relationship`, once it is declared (`NOTES.md`).
+  Open against OLD: old `crates/oneiron/src/federation/relationships.rs` 44-79, 270-286 removes the claims the read
+  does not admit BEFORE it picks the winner; `resolve_member` is handed candidates it takes as filtered. Owed: only
+  candidates the Gate showed this reader; old lines 99-150 stay cases for the core's circles, never a power read
+  from a label.
+- `person_link`. First caller: `fed.link.share` (G52-J6, G59). Open against OLD: the rule of a LINKED PAIR, written
+  at `forms::LinkStateSeen::is_linked_pair` (missing or non-person ends refused on both sides, two different
+  authors, both Owners' consent to this exact pair).
+
 ## Left for the spine
 
 - Every rule above marked NOT KEPT that reads or writes a row, calls the core, signs, or decides who may.
