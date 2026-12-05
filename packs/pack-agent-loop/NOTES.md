@@ -13,8 +13,10 @@ with `loop.program_not_carried`. Every place the next run fills is marked `NEEDS
   This run added about 1,050 lines of code (forms 374, body 335, lib 106, declaration 94, steps 82, replay 59) and
   519 lines of tests (src/tests.rs 144, tests/agent_loop 375); the pure modules of the fan-out (PORTED.md) are
   1,455 lines of code.
-- `cargo check -p pack-agent-loop` after a one-line edit, and `tools/test_change.py pack-agent-loop` after one: see
-  HAND-IN of the run (the machine was loaded; measured numbers only).
+- `tools/crate_seconds.sh pack-agent-loop` (median of 3, load average near 120 on the builders' machine): the check
+  after a one-line edit 0.88 s, the workspace check 1.02 s, the tests 11.41 s; 3,541 lines of Rust in the crate by
+  the tool's count. `tools/test_change.py pack-agent-loop` after a one-line edit: 3.3 to 12.6 s across this run's
+  runs (the same load).
 - Tests: 58 (52 in the library, 6 doors through the base host), all passing.
 
 ## The gate, sentence by sentence (the brief, part 6)
