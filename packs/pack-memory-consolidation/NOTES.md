@@ -1,7 +1,7 @@
 # pack-memory-consolidation: notes of the first build (pack `consolidate`)
 
 ## The three numbers (on the builders' machine, shared with other builders)
-- Lines of Rust: 3,083 of code (`src/` without its test modules) and 1,412 of tests (946 in the test modules of `src/`,
+- Lines of Rust: 3,093 of code (`src/` without its test modules) and 1,413 of tests (947 in the test modules of `src/`,
   466 in `tests/memory_consolidation/main.rs`, one binary). The old lines this build stands for: the table below.
 - `cargo check -p pack-memory-consolidation` after a one-line edit: see "Seconds" at the end of this page.
 - `python3 -I tools/test_change.py pack-memory-consolidation` after a one-line edit: 7.5 to 8.3 s (68 tests: 60 of the
@@ -58,8 +58,8 @@ names for a restore is Memory's archive; the pack's own archive refuses a claim 
 | `selection` | 72 | `dreamer_consolidation/selection.rs` | 197 |
 | `trust` | 78 | parts of `provenance.rs`, `claim_lineage.rs`, `conflict.rs`, `dreamer_promotion.rs` | about 60 |
 | `plan` | 256 | `dreamer_consolidation/assembly.rs` (the order of the lanes in one round) | 303 |
-| `body`, `declaration`, `forms`, `lib` | 1,331 | REWRITE `dreamer_consolidation/mod.rs` and `setting_keys.rs` (344); the spine of `strength.rs` (the archive and restore, 185); the DROPPED wake (`partition.rs`, `redirty.rs`, `wake_plan.rs` and its folder, `running_buckets.rs`: 3,737), whose invariant is the job's cursor | 4,266 |
-| total | 3,083 | | about 7,300 |
+| `body`, `declaration`, `forms`, `lib` | 1,341 | REWRITE `dreamer_consolidation/mod.rs` and `setting_keys.rs` (344); the spine of `strength.rs` (the archive and restore, 185); the DROPPED wake (`partition.rs`, `redirty.rs`, `wake_plan.rs` and its folder, `running_buckets.rs`: 3,737), whose invariant is the job's cursor | 4,266 |
+| total | 3,093 | | about 7,300 |
 `PORTED.md` names every rule each pure module keeps and what it does not keep. The old settle, revert, verdict,
 parallel and writer rows (the brief's section 3) wait with G49, G130 and G9: no line of this build stands for them.
 
@@ -87,6 +87,11 @@ the source and finds the key in no table of the pack.
 - The fill of `experiment.target` (the brief's section 2, "a claim's value written by tournament"): not in this build's
   list; its run writes a claim's value, a derived item of Memory's (G49).
 - The upkeep hears nothing yet (G2): it runs at its cadence and reads by written time.
+- Declared for the verbs that wait and read by no code of this build (published names others build against):
+  the keys `consolidate.cohort.floor` (cohorts by likeness), `consolidate.stance.oppose`,
+  `consolidate.observed.min_observations` and `consolidate.observed.min_sessions` (the verdict and the preference lane
+  of a round); the five receipt words (a round's items); the refusal words `consolidate.source_moved` and
+  `consolidate.quote_not_found` (a round names them per item) and `consolidate.changed_since` (the demotion).
 
 ## Names other packs lean on
 The whole list is the `NAMES.md` the lead published (names commit a23c8ce6d), with two changes of this build: one kind
