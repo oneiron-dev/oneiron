@@ -164,3 +164,4 @@ fn a_foreign_script_with_exec_is_refused_before_start_with_the_key_on_and_off() 
     vault.reopen();
     assert_eq!(runs, 0, "no run was written");
 }
+
