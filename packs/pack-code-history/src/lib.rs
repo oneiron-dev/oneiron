@@ -5,7 +5,10 @@
 //! Claim. Every name the pack declares is a constant here. The forms other packs build against: [`forms`].
 //! The pure parts (parsers, the fold, the claim, the locator) are the modules `PORTED.md` lists.
 //!
-//! NEED[G37]: a file as a document (its versions, forks and cursors) is not built: every path is bytes by hash.
+//! A file as a document (`kinds::FILE`, the verb `code.file.open`; the pack `documents` edits it through the Gate's
+//! door) is pinned by a commit's tree since 0.2.0: the tree row keeps the file's entity and the ids of the version's
+//! operations, and the path the tree gives it stands in a name row written from the file (`kinds::PATH_NAME`), so
+//! the file's erase takes the name with the text.
 
 pub mod cjs_symbols;
 pub mod code_locator;
@@ -62,6 +65,13 @@ pub mod kinds {
     /// What the ingest last made for a repository: a row of the table `code.ingest`, keyed
     /// `<the repository's stored id>/ingest`; ids and counts only.
     pub const INGEST: Name = Name::new("code.ingest");
+    /// A file of a repository as a DOCUMENT: an Entity with a text document, written from its repository (its
+    /// erase takes it), its label the path. The pack `documents` edits, forks and accepts it through the Gate's
+    /// door (`writer_admission`); no other pack writes it. Since 0.2.0.
+    pub const FILE: Name = Name::new("code.file");
+    /// The path one commit's tree gives one file document: a Record whose text is the path, written FROM the file
+    /// and from its repository, so the erase of either takes it. The tree row names it by its id and holds no path. Since 0.2.0.
+    pub const PATH_NAME: Name = Name::new("code.path_name");
 }
 
 pub mod verbs {
@@ -86,7 +96,12 @@ pub mod verbs {
     pub const SYMBOLS_INGEST: Name = Name::new("code.symbols.ingest");
     /// The entry that fills `artifacts.kind.versions` for a repository: its versions are the commits under head.
     pub const ARTIFACT_VERSIONS: Name = Name::new("code.artifact.versions");
+    /// A file of a repository made a document with its first text (`code.file`). Since 0.2.0.
+    pub const FILE_OPEN: Name = Name::new("code.file.open");
 }
+
+/// The pack whose verbs a file's document admits as its writers: `documents` edits, forks and accepts it.
+pub const FILE_WRITERS: Name = Name::new("documents");
 
 pub mod keys {
     use core_pack_api::base::register::Name;
@@ -138,7 +153,8 @@ pub mod words {
     pub const CONFLICT_RECORDED: Name = Name::new("code.conflict_recorded");
     pub const RESOLVED: Name = Name::new("code.resolved");
     pub const RESTORED: Name = Name::new("code.restored");
-    pub const RECEIPT_WORDS: &[Name] = &[RESTORED, REGISTERED, CAPTURED, ARCHIVED, OPENED, WITHDRAWN, COMMITTED, ADVANCED, REVERTED, CONFLICT_RECORDED, RESOLVED];
+    pub const FILE_OPENED: Name = Name::new("code.file_opened");
+    pub const RECEIPT_WORDS: &[Name] = &[FILE_OPENED, RESTORED, REGISTERED, CAPTURED, ARCHIVED, OPENED, WITHDRAWN, COMMITTED, ADVANCED, REVERTED, CONFLICT_RECORDED, RESOLVED];
 }
 
 /// The relations of the edges between symbols.
