@@ -197,6 +197,11 @@ fn installed_and_used_with_no_step_by_hand() {
     vault.reopen();
     let apart = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: vec![candidate(home()), candidate(elsewhere())] }, home()));
     assert_eq!(apart.word, words::NOT_ONE_PLACE, "{apart:?}");
+    // A candidate that cites more quotes than one round reads refuses the round, naming the ceiling.
+    let mut cites_too_much = candidate(home());
+    cites_too_much.evidence = vec![cites_too_much.evidence[0].clone(); pack_memory_consolidation::body::CITATIONS_PER_CANDIDATE_AT_MOST + 1];
+    let over = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: vec![cites_too_much] }, home()));
+    assert!(over.word == words::OVER_CEILING && over.why.contains("1024"), "{over:?}");
     let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: vec![candidate(home())] }, home()));
     assert_eq!(refusal.word, words::NOT_BUILT, "{refusal:?}");
     assert!(refusal.why.contains("1 items for 1 candidates"), "the round was planned up to its items: {}", refusal.why);

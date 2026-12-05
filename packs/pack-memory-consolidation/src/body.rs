@@ -36,6 +36,8 @@ pub const PAGE: usize = 64;
 pub const CLAIMS_PER_RUN_AT_MOST: usize = 4_096;
 pub const CLAIMS_OF_ONE_READ_AT_MOST: usize = 65_536;
 pub const PAGE_AT_MOST: usize = 2_048;
+/// The citations of one candidate a round reads, each one read of a row (rule 5: a count the caller chose).
+pub const CITATIONS_PER_CANDIDATE_AT_MOST: usize = 1_024;
 
 /// The predicate of a marker that the upkeep opens where one claim has two live replacements.
 pub const TWO_LIVE_REPLACEMENTS: Name = Name::new("consolidate.conflict.two_live_replacements");
@@ -184,6 +186,9 @@ impl ConsolidateBody {
     fn settle(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: SettleAsked) -> Result<Answer, Refusal> {
         if asked.candidates.len() > lanes::CANDIDATES_AT_MOST {
             return Err(Refusal::new(words::OVER_CEILING, format!("at most {} candidates in one round", lanes::CANDIDATES_AT_MOST)));
+        }
+        if let Some(over) = asked.candidates.iter().position(|c| c.evidence.len() > CITATIONS_PER_CANDIDATE_AT_MOST) {
+            return Err(Refusal::new(words::OVER_CEILING, format!("candidate {over} cites more than {CITATIONS_PER_CANDIDATE_AT_MOST} quotes: at most that many in one candidate")));
         }
         if let Some(apart) = asked.candidates.iter().position(|c| !c.place.is_inside(&cx.place)) {
             return Err(Refusal::new(words::NOT_ONE_PLACE, format!("candidate {apart} lies outside the place of the call: one place for the whole round")));
