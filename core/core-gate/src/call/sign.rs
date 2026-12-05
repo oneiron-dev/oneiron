@@ -222,10 +222,13 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     // spares the offer the act that binds the key must name as its parent.
     let mut offered: Vec<PublicKey> = Vec::new();
     let mut to_sign_all: Vec<DraftToSign> = drafts.iter().map(|d| DraftToSign::of(&read.folded.people, d)).collect();
-    // A body's offer of a key's pins is signed by the key that signs the act it is offered for, the next draft: that
-    // act builds on it and so vouches for it.
+    // A body's offer of a key's pins is signed by the key that signs the act it is offered for, the next draft, when
+    // that draft binds the offered key: that act builds on it and so vouches for it. An offer before any other draft
+    // keeps its own signer.
     for i in (1..to_sign_all.len()).rev() {
-        if to_sign_all[i - 1].draft.kind == core_vault::part::KIND_SIGNER_PINNED {
+        let offered_key = postcard::from_bytes::<core_vault::part::PinOffered>(&to_sign_all[i - 1].draft.payload).ok().map(|offer| offer.key);
+        let binds_it = offered_key.is_some_and(|key| key_the_draft_binds(&to_sign_all[i].draft).is_some_and(|(_, bound)| bound == key));
+        if to_sign_all[i - 1].draft.kind == core_vault::part::KIND_SIGNER_PINNED && binds_it {
             to_sign_all[i - 1].signer = to_sign_all[i].signer;
         }
     }
