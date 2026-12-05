@@ -142,3 +142,40 @@ mod replay_rules {
         assert_eq!(replayed.end, None);
     }
 }
+
+mod the_source_of_a_step {
+    use crate::body::run::source_of;
+    use crate::forms::{Cause, ChildStart, MessageClass, RunRef, SeatRun, WakeCarried};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::RowKey;
+
+    fn id(n: &[u8]) -> Id {
+        Id::of(Purpose::new("loop.test.source"), &[n])
+    }
+
+    fn run_woken_by(kind: &'static str, row: RowKey) -> SeatRun {
+        let wake = WakeCarried { wake: id(b"w"), cause: Cause { kind: Name::new(kind), row }, class: MessageClass::FollowUp, caused_by: id(b"a") };
+        SeatRun { run: RunRef::OfAgent { agent: id(b"a"), n: 1 }, id: id(b"r"), agent: id(b"a"), landed: 0, wakes: vec![wake], line: None, recipe: None, wrap_at: None, child: None, left: None }
+    }
+
+    /// As agent-dispatch writes its wake: a task's fact gives the task's entity, any other cause the row itself, a
+    /// child its prompt.
+    #[test]
+    fn a_step_is_written_from_the_row_its_wakes_cause_gives() {
+        let task = id(b"task");
+        let mut fact_key = task.to_stored().to_vec();
+        fact_key.push(b'/');
+        fact_key.extend_from_slice(&id(b"fact").to_stored());
+        let by_fact = run_woken_by("tasks.fact", RowKey::new(Name::new("tasks.fact"), fact_key));
+        assert_eq!(source_of(&by_fact), Some(RowKey::by_id(TABLE_ENTITY, task)));
+        let message = RowKey::new(Name::new("memory.record"), vec![1, 2, 3]);
+        assert_eq!(source_of(&run_woken_by("talk.message", message.clone())), Some(message.clone()));
+        let prompt = RowKey::new(Name::new("memory.record"), vec![9]);
+        let child = ChildStart { definition: id(b"d"), version: 1, need: Name::new("review.code"), prompt: prompt.clone(), narrowing: None, parent: None };
+        assert_eq!(source_of(&SeatRun { child: Some(child), ..run_woken_by("talk.message", message) }), Some(prompt));
+        // A fact's key too short to hold a task's id names no source: the run fails `loop.no_source`.
+        assert_eq!(source_of(&run_woken_by("tasks.fact", RowKey::new(Name::new("tasks.fact"), vec![0; 10]))), None);
+    }
+}

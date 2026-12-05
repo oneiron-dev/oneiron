@@ -17,7 +17,7 @@ use crate::{kinds, keys, outside, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, AnswerNotAtHand, CoreCalls, InnerCall};
 use std::collections::BTreeMap;
@@ -32,10 +32,20 @@ const REQUEST_DIGEST: Purpose = Purpose::new("loop.request.digest");
 /// them, so the try parks. Every other refusal fails the run with its word.
 const MODEL_ROUTING_WORDS: &str = "model.";
 
-/// The row a step is written FROM: a child's prompt, else the cause of the first wake (the message that woke the
-/// run). Its readers read the step, and its erase takes the step with the reply it kept.
+/// The row a step is written FROM, by agent-dispatch's own rule for its wake (NAMES[agent-dispatch], CHANGED-5): a
+/// child's prompt; else the row the first wake's cause gives: for a cause of kind `tasks.fact` (a plain table) the
+/// task's entity, whose id is the first 33 bytes of the fact's key (NAMES[tasks]); for any other cause the cause row
+/// itself. Its readers read the step, and its erase takes the step with the reply it kept.
 pub fn source_of(run: &SeatRun) -> Option<RowKey> {
-    run.child.as_ref().map(|child| child.prompt.clone()).or_else(|| run.wakes.first().map(|wake| wake.cause.row.clone()))
+    if let Some(child) = &run.child {
+        return Some(child.prompt.clone());
+    }
+    let cause = &run.wakes.first()?.cause;
+    if cause.kind == outside::TASKS_FACT {
+        let task = Id::from_stored(cause.row.key.get(..33)?)?;
+        return Some(RowKey::by_id(TABLE_ENTITY, task));
+    }
+    Some(cause.row.clone())
 }
 
 /// A step that ended the run answers as it ended, again, with its receipt word; None: the run goes on with a new step.

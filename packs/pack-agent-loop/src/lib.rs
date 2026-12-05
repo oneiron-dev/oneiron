@@ -110,6 +110,8 @@ pub mod outside {
     pub const MODEL_BIND: Name = Name::new("model.bind");
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     pub const MODEL_CALL_POWERS: [Name; 3] = [MODEL_GENERATE_UNKEPT, MODEL_BIND, MODEL_ATTEMPT_FREE_UNKEPT];
+    // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.
+    pub const TASKS_FACT: Name = Name::new("tasks.fact");
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names
     /// `chat` and `compaction`; the agent's definition does not name a role yet).
     pub const MODEL_ROLE: &str = "chat";
