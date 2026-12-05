@@ -1105,4 +1105,4 @@ Tests and words only; no body changed.
 - KNOWN AND NOT MENDED: the remove takes this machine's counts only; another machine's counts of the removed model
   stay there, holding the model's id, unread (no model in force) until the erase need MR-HEAL-ERASE or a sweep by
   the job `model.here.report` (the next run's first piece).
-- NUMBERS (on the builders' machine): code +62 -24 lines (heal.rs, catalogue.rs, declaration.rs), tests +55 -12.
+- NUMBERS (on the builders' machine): code +60 -36 lines (heal.rs, catalogue.rs, declaration.rs), tests +78 -13 (a unit test at the foot of heal.rs, the declaration test, the heal doors).
