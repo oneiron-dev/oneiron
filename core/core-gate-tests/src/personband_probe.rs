@@ -29,6 +29,7 @@ const DIARY: Name = Name::new("diary");
 const PAGE: Name = Name::new("diary.page");
 const PUT: Name = Name::new("diary.put");
 const PEEK: Name = Name::new("diary.peek");
+const SCRIBBLE: Name = Name::new("diary.scribble");
 const LEDGER: Name = Name::new("ledger");
 const WORDS: &str = "a private line about the harbour";
 
@@ -51,7 +52,7 @@ fn declaration(pack: Name) -> Declaration {
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     if pack == DIARY {
         d.kinds = vec![page_kind()];
-        d.verbs = vec![VerbDecl::write(PUT, form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: PUT }, std::slice::from_ref(&keep)), VerbDecl::read(PEEK, form.clone(), form)];
+        d.verbs = vec![VerbDecl::write(PUT, form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: PUT }, std::slice::from_ref(&keep)), VerbDecl::write(SCRIBBLE, form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SCRIBBLE }, std::slice::from_ref(&keep)), VerbDecl::read(PEEK, form.clone(), form)];
     } else {
         // The narrowest reader rule there is: a plain table whose rows the subject of their key and the Owner read.
         d.kinds = vec![KindDecl::new(of("entry"), of("entry"), Shape::Table).read_by(ReaderRule::SubjectAndOwner)];
@@ -102,8 +103,17 @@ impl CompiledBody for DiaryBody {
             return Ok(Answer { batch, ..Answer::default() });
         }
         let asked = core_memory::shapes::entity_key(entity);
-        let of_page = |rows: Vec<(Vec<u8>, core_rows::store::Row)>| rows.into_iter().filter(|(key, _)| *key == asked.key).count();
         let head = DocumentId::head(entity);
+        if *name == SCRIBBLE {
+            // The text door's edit: the words " (scribbled)" added at the end of the page's head, as it reads now.
+            let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
+            let read = memory.read_at(view, head, None).ok_or_else(|| Refusal::new(Name::new("diary.not_given"), "the door gave no document"))?;
+            let end = read.cursor(read.text.chars().count());
+            let change = core_rows::document::TextChange { from: end.clone(), to: end, insert: " (scribbled)".into() };
+            let (_, batch) = memory.edit(view, &page_kind(), &writer, head, &read.version, vec![change], Source::UserStated, &[])?;
+            return Ok(Answer { batch, ..Answer::default() });
+        }
+        let of_page = |rows: Vec<(Vec<u8>, core_rows::store::Row)>| rows.into_iter().filter(|(key, _)| *key == asked.key).count();
         let peek = Peek {
             get: view.get(&asked).is_some(),
             scan: of_page(view.scan(&core_rows::memory::TABLE_ENTITY, b"")),
@@ -145,13 +155,19 @@ fn member_role_with_the_diary(gate: &mut Gate, ms: u64) {
     let in_force = core_setting::value_in_force(&view, &gate.tables.keys, &core_grant::KEY_ROLE_TABLE, &core_setting::ReadAt::vault()).expect("the role table reads").value;
     let Value::Map(mut roles) = in_force else { panic!("the role table is a map") };
     let Some(Value::List(member)) = roles.get_mut(core_decls::grant::roles::MEMBER.as_str()) else { panic!("a member row") };
-    member.extend([PUT, PEEK].map(Value::Name));
+    member.extend([PUT, PEEK, SCRIBBLE].map(Value::Name));
     let wider = core_decls::setting::SlotValue { key: core_grant::KEY_ROLE_TABLE, place: core_setting::SettingPlace::Vault, value: Value::Map(roles) };
     done(call(gate, "member role with the diary", "setting.set", &wider, vault_place(), at(ms)));
 }
 
 fn as_member<T: Serialize>(gate: &mut Gate, m: &Member, name: &str, verb: &Name, form: &T, ms: u64) -> CallAnswer {
     let frame = ActInput { args: postcard::to_allocvec(form).expect("a test form encodes"), ..ActInput::default() };
+    call_signed_at(gate, &m.device, &m.key, name, verb, frame, home(), at(ms))
+}
+
+/// [`as_member`] for a verb of the core whose frame names its place.
+fn as_member_at<T: Serialize>(gate: &mut Gate, m: &Member, name: &str, verb: &Name, form: &T, ms: u64) -> CallAnswer {
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(form).expect("a test form encodes"), ..ActInput::default() };
     call_signed_at(gate, &m.device, &m.key, name, verb, frame, home(), at(ms))
 }
 
@@ -308,4 +324,52 @@ fn todays_limit_the_owner_opens_a_page_a_member_stamped_sealed() {
     let (mut gate, _a, _b) = a_sealed_a_page(&dir);
     let text: Option<String> = output(call(&mut gate, "the Owner reads A's sealed page", "memory.read_document", &page("sealed-a"), home(), at(4_100)));
     assert_eq!(text.as_deref(), Some(WORDS), "TODAY: the Owner opens it; the notes brief says nobody but its writer");
+}
+
+// The write side (the lead's answer of 02:35): what B can CHANGE of A's page. A row a caller is not shown should be
+// a row it cannot write by any path; today a member writes a page it is shown, whoever wrote it.
+
+fn a_reads(gate: &mut Gate, a: &Member) -> Peek {
+    output(as_member(gate, a, "A reads its page after B", &PEEK, &"a-diary".to_string(), 6_000))
+}
+
+#[test]
+fn todays_limit_the_text_door_edit_lets_b_change_the_page_a_wrote() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, b) = a_wrote_a_page(&dir);
+    done(as_member(&mut gate, &b, "B scribbles on A's page", &SCRIBBLE, &"a-diary".to_string(), 5_000));
+    let after = a_reads(&mut gate, &a).read_at.unwrap_or_default();
+    assert_eq!(after, format!("{WORDS} (scribbled)"), "TODAY: B's edit through the text door lands in A's page");
+}
+
+#[test]
+fn todays_limit_memorys_edit_document_lets_b_change_the_words_a_wrote() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, b) = a_wrote_a_page(&dir);
+    let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page("a-diary"), offset: 0, remove: 0, insert: "B was here. ".into(), source: Source::UserStated, written_from: Vec::new() };
+    done(as_member_at(&mut gate, &b, "B edits A's document", &Name::new("memory.edit_document"), &edit, 5_000));
+    let after = a_reads(&mut gate, &a).read_at.unwrap_or_default();
+    assert_eq!(after, format!("B was here. {WORDS}"), "TODAY: memory.edit_document by B lands in A's page");
+}
+
+#[test]
+fn todays_limit_memorys_archive_lets_b_take_the_page_a_wrote_out_of_as_own_reads() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, b) = a_wrote_a_page(&dir);
+    done(as_member_at(&mut gate, &b, "B archives A's page", &Name::new("memory.archive"), &core_memory::shapes::entity_key(page("a-diary")), 5_000));
+    assert_eq!(a_reads(&mut gate, &a), Peek::default(), "TODAY: B's archive takes A's page out of A's own reads");
+}
+
+/// The write side's worst path today: B is shown NOTHING of A's sealed page (the tests above), yet Memory's own edit
+/// verb takes B's edit of it: the edit is judged by something other than the view B reads by. And after it A, the writer,
+/// is given its page's row but no longer its text: B's edit blinds A to A's own sealed page.
+#[test]
+fn todays_limit_memorys_edit_document_lets_b_change_a_sealed_page_b_is_not_shown() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, b) = a_sealed_a_page(&dir);
+    let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page("sealed-a"), offset: 0, remove: 0, insert: "B was here. ".into(), source: Source::UserStated, written_from: Vec::new() };
+    let answer = as_member_at(&mut gate, &b, "B edits A's sealed document", &Name::new("memory.edit_document"), &edit, 5_000);
+    let after: Peek = output(as_member(&mut gate, &a, "A reads its sealed page after B", &PEEK, &"sealed-a".to_string(), 6_000));
+    assert!(matches!(answer, CallAnswer::Done { .. }), "TODAY: B's edit of a page B is not shown lands: {answer:?}");
+    assert_eq!((after.get, after.read_at), (true, None), "TODAY: after B's edit A is given its sealed page's row and not its text");
 }
