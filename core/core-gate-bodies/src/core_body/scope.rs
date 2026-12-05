@@ -336,25 +336,21 @@ fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
 
 /// Whether the proved mover stands as an Owner of the vault, the implicit owner of every room, judged as the fold of
 /// Scope's signed acts judges it (`core-gate-read`, `fold_scope` with `owner_grade_at`): an Owner by Grant's answer AND
-/// proved at owner grade by the key that signs the act (People's `whom_signer_proves`: an owner key, the first Owner's
-/// sign-in; never a device key or a limited key). That key is the Gate's when it holds one for the mover
-/// (`facts.signer`); else a key on the mover's own device signs ("sign this first"). A line written on a standing the
-/// fold rebuilds otherwise (Outside against Roster) would count for nothing.
-// TRIAL[c-roster-2-signer-grade]: a body is not handed the device key that signs; such a mover is taken at owner grade only when every key People binds to them is owner-grade, so an Owner holding an owner key on one device and a plain device key on another, signing with the owner key, is judged Other here and Owner by the fold (NEED-NOW in the hand-in: the signing key's grade among the body's facts).
+/// proved at owner grade by the key that signs the act (`CoreFacts::signer`: this machine's key when it speaks for the
+/// mover, else the key on the mover's own device; People's `whom_signer_proves`: an owner key or the first Owner's
+/// sign-in, never a device key or a limited key). With no root nothing is signed and no fold judges the move: Grant's
+/// answer stands alone. A line written on a standing the fold rebuilds otherwise (Outside against Roster) would count
+/// for nothing; an Owner whom no key here signs for stands as anyone else, and the Gate refuses the act's drafts.
 fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
     let (grant, people) = (&facts.folded.grant, &facts.folded.people);
     let Some(person) = cx.actor.as_person().filter(|p| core_grant::is_owner(*p, grant, people)) else { return VaultStanding::Other };
-    let at_owner_grade = |key: &core_secret::PublicKey| {
+    let proves_owner_grade = |key: &core_secret::PublicKey| {
         core_people::whom_signer_proves(people, &facts.folded.rooting(), &core_people::SignerSeen::key_now(*key)).is_some_and(|s| s.person == person && s.owner_grade())
     };
-    let signs_at_owner_grade = match &facts.signer {
-        Some(key) => at_owner_grade(key),
-        None => {
-            let keys = people.keys_of(&person);
-            !keys.is_empty() && keys.iter().all(at_owner_grade)
-        }
-    };
-    if signs_at_owner_grade { VaultStanding::Owner } else { VaultStanding::Other }
+    match !facts.folded.rooted || facts.signer.as_ref().is_some_and(proves_owner_grade) {
+        true => VaultStanding::Owner,
+        false => VaultStanding::Other,
+    }
 }
 
 /// The mover's proved standing in the vault, for a private thread's people (design chapter 6: "anyone in the thread or
