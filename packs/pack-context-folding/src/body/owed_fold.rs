@@ -140,7 +140,9 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     // A second ask before its fold starts joins its note to the waiting one (old `folds.rs`, `SelfFoldCall::Compact`);
     // the ask in flight keeps its own, in its own row.
     let waiting: Vec<&(RowKey, CompactAsk)> = asks.iter().filter(|(_, ask)| !ask.in_flight).collect();
-    let earlier: Vec<(String, Vec<RowKey>)> = waiting.iter().filter_map(|(key, ask)| note_of(call, key, &ask.asked_on)).collect();
+    // An earlier note one of whose sources is sealed since is not joined (nothing is written from a sealed row): it
+    // would refuse every later ask of the run, even one with no note of its own, and leave the run stuck.
+    let earlier: Vec<(String, Vec<RowKey>)> = waiting.iter().filter_map(|(key, ask)| note_of(call, key, &ask.asked_on)).filter(|(_, sources)| super::band_of_rows(call, sources).is_ok()).collect();
     let noted_on = union_of(earlier.iter().map(|(_, sources)| sources.as_slice()).chain([args.turns.as_slice()]));
     let note = earlier.into_iter().map(|(note, _)| note).chain(args.note).reduce(|a, b| format!("{a}\n{b}"));
     if args.turns.is_empty() {
