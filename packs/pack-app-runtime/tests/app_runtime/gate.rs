@@ -134,3 +134,41 @@ fn erase_the_artifact_its_app_backend_row_is_gone_in_the_erases_commit() {
     assert_eq!(at.rows_holding, Vec::<String>::new(), "no row of any table holds the tree's words at the erase's commit");
     assert_eq!(at.large_bytes, Vec::<String>::new(), "no large bytes hold them, scanned before any reopen");
 }
+
+/// The forms of `artifacts` this pack spells as a caller (`forms::artifacts`) are the real pack's, byte for byte: one
+/// request and one answer of each verb it calls, at both pointers and both ways of naming a tree.
+#[test]
+fn the_forms_of_artifacts_the_pack_spells_are_the_real_packs_byte_for_byte() {
+    use pack_app_runtime::forms::artifacts as spelled;
+    use pack_artifacts::forms as real;
+    let artifact = RowKey::new(Name::new("artifacts.entity"), b"page".to_vec());
+    let bytes = |value: &dyn erased::Encode| value.encode();
+    for (mine, theirs) in [(spelled::Pointer::Published, real::Pointer::Published), (spelled::Pointer::Preview, real::Pointer::Preview)] {
+        let named = (spelled::PointerNamed { artifact: artifact.clone(), pointer: mine }, real::PointerNamed { artifact: artifact.clone(), pointer: theirs });
+        assert_eq!(bytes(&named.0), bytes(&named.1), "artifacts.admits' request at {mine:?}");
+        let at = [(spelled::TreeAt::Pointer(mine), real::TreeAt::Pointer(theirs)), (spelled::TreeAt::Version(7), real::TreeAt::Version(7))];
+        for (at_mine, at_theirs) in at {
+            let asked = spelled::TreeReadAsked { artifact: artifact.clone(), at: at_mine, path: "server/handler.js".into(), from: 3, len: Some(9) };
+            let real_asked = real::TreeReadAsked { artifact: artifact.clone(), at: at_theirs, path: "server/handler.js".into(), from: 3, len: Some(9) };
+            assert_eq!(bytes(&asked), bytes(&real_asked), "artifacts.tree.read's request");
+        }
+    }
+    let admitted = (spelled::Admission { admitted: true }, real::Admission { admitted: true });
+    assert_eq!(bytes(&admitted.0), bytes(&admitted.1), "artifacts.admits' answer");
+    let hash = core_pack_api::rows::store::BlobHash([7; 32]);
+    let read = spelled::EntryRead { version: 2, path: "oneiron.backend.json".into(), hash: hash.clone(), total: 4, bytes: b"{}..".to_vec() };
+    let real_read = real::EntryRead { version: 2, path: "oneiron.backend.json".into(), hash, total: 4, bytes: b"{}..".to_vec() };
+    assert_eq!(bytes(&read), bytes(&real_read), "artifacts.tree.read's answer");
+}
+
+/// The bytes of a form as the core frames it (postcard), for a value of either pack.
+mod erased {
+    pub trait Encode {
+        fn encode(&self) -> Vec<u8>;
+    }
+    impl<T: serde::Serialize> Encode for T {
+        fn encode(&self) -> Vec<u8> {
+            postcard::to_allocvec(self).expect("plain data")
+        }
+    }
+}
