@@ -55,9 +55,11 @@ impl Act<'_> {
         if args.what == ReadWhat::Commit {
             return answer(&ReadAnswer::Commit(at.commit_seen(&commit)));
         }
-        let tree = at.tree(&commit.stored)?;
+        let (tree, unnamed) = at.tree_read(&commit.stored)?;
+        // A path that matches no name of a tree whose entry lost its name may be that entry's: a missing version.
+        let no_path = || if unnamed { Refusal::new(words::VERSION_MISSING, "the path is not among the names that stand at that commit, and a file it pinned was erased") } else { not_there("the path at that commit") };
         match args.what {
-            ReadWhat::File { path, from, len } => match tree.get(&path).ok_or_else(|| not_there("the path at that commit"))? {
+            ReadWhat::File { path, from, len } => match tree.get(&path).ok_or_else(no_path)? {
                 TreePath::Bytes { hash, bytes: total, mode } => {
                     let (hash, total, mode) = (*hash, *total, *mode);
                     let bytes = at.file_bytes(args.repository, &hash, from.min(total), len.min(total.saturating_sub(from)))?;
@@ -69,7 +71,7 @@ impl Act<'_> {
                     answer(&text_answer(commit.id, &read.text, *mode, from, len))
                 }
             },
-            ReadWhat::Live { path } => match tree.get(&path).ok_or_else(|| not_there("the path at that commit"))? {
+            ReadWhat::Live { path } => match tree.get(&path).ok_or_else(no_path)? {
                 TreePath::Document { file, mode, .. } => {
                     let read = at.document_at(*file, None).ok_or_else(|| not_there("the file's document"))?;
                     answer(&text_answer(commit.id, &read.text, *mode, 0, u64::MAX))
@@ -170,9 +172,10 @@ impl Act<'_> {
             // A side that is absent is the empty text; a side that is no text or not in the vault gives no units.
             let side = |entry: Option<&TreePath>| if entry.is_none() { Some(String::new()) } else { at.text(args.repository, entry) };
             let (old_text, new_text) = (side(old), side(new));
-            // A file document pinned again at another version whose text is the same did not change.
-            let both_documents = matches!((old, new), (Some(TreePath::Document { .. }), Some(TreePath::Document { .. })));
-            if both_documents && old_text.is_some() && old_text == new_text {
+            // The same file document pinned again at another version whose text is the same, at the same mode, did
+            // not change; another file or another mode under one path did.
+            let same_file = matches!((old, new), (Some(TreePath::Document { file: a, mode: m, .. }), Some(TreePath::Document { file: b, mode: n, .. })) if a == b && m == n);
+            if same_file && old_text.is_some() && old_text == new_text {
                 continue;
             }
             let units = old_text.zip(new_text).and_then(|(old, new)| code_text_diff(path, &old, &new).ok()).unwrap_or_default();
@@ -248,7 +251,7 @@ impl Act<'_> {
             }
             // A commit that is gone is left out: the fold of the chain then says which link misses it.
             let Some(commit) = at.commit_of_any(id) else { continue };
-            let again = tree_hash(&commit.message, &at.tree(&commit.stored)?);
+            let again = tree_hash(&commit.message, &at.stored_tree(&commit.stored)?);
             if again != commit.stored.tree_hash {
                 return Err(differs(format!("the tree of the commit {} does not hash to its stored hash", id.short())));
             }
@@ -292,12 +295,15 @@ impl Act<'_> {
         let (mut versions, mut lengths) = (Vec::new(), HashMap::new());
         for (number, commit) in chain.iter().rev().enumerate().map(|(index, commit)| (index as u64 + 1, commit)) {
             // A file document's length at a pin is read once for the whole chain: most pins stand over many commits.
+            // A pin whose version is missing (an erased operation) has no length: its path is left out, never 0.
             let mut length = |entry: &TreePath| match entry {
-                TreePath::Bytes { bytes, .. } => *bytes,
-                TreePath::Document { file, version, .. } => *lengths.entry((*file, version.clone())).or_insert_with(|| at.document_at(*file, Some(version)).map_or(0, |read| read.text.len() as u64)),
+                TreePath::Bytes { bytes, .. } => Some(*bytes),
+                TreePath::Document { file, version, .. } => *lengths.entry((*file, version.clone())).or_insert_with(|| at.document_at(*file, Some(version)).map(|read| read.text.len() as u64)),
             };
-            let bytes = at.tree(&commit.stored)?.values().map(&mut length).sum();
-            versions.push(VersionSeen { number, hash: BlobHash(commit.stored.tree_hash), bytes, before: number.checked_sub(1).filter(|before| *before > 0), made_from: None, name: name.clone(), media_type: TREE_MEDIA_TYPE.to_owned(), archived: false, writer: commit.row.stamp.who, written: commit.row.stamp.when });
+            let bytes = at.tree(&commit.stored)?.values().filter_map(&mut length).sum();
+            // The writer as code.read and code.blame name it: an erased author is not named (actor_shown).
+            let writer = at.actor_shown(commit.row.stamp.who).unwrap_or_else(writer_withheld);
+            versions.push(VersionSeen { number, hash: BlobHash(commit.stored.tree_hash), bytes, before: number.checked_sub(1).filter(|before| *before > 0), made_from: None, name: name.clone(), media_type: TREE_MEDIA_TYPE.to_owned(), archived: false, writer, written: commit.row.stamp.when });
         }
         answer(&versions)
     }
@@ -317,6 +323,14 @@ fn text_answer(commit: Id, text: &str, mode: u32, from: u64, len: u64) -> ReadAn
 pub fn text_stretch(ceiling: u64, named: u64, stored: u64) -> Option<u64> {
     (named == stored && (ceiling == 0 || stored <= ceiling)).then_some(stored)
 }
+
+/// The writer a version names where the act is not shown its recorder (an erased author): an id made from this
+/// purpose alone, which names no person. The form of `artifacts` holds a writer, not an optional one.
+pub fn writer_withheld() -> Id {
+    Id::of(WRITER_WITHHELD, &[])
+}
+
+const WRITER_WITHHELD: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("code.writer.withheld");
 
 /// The one unit of a file the grammar does not read (the semantic change list's name for it).
 pub const WHOLE_FILE_UNIT: &str = "file";

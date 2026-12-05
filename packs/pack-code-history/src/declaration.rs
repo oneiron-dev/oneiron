@@ -29,6 +29,8 @@ pub fn declared_kinds() -> Vec<KindDecl> {
     vec![
         repository,
         record(kinds::SNAPSHOT),
+        // A name row is written from its file alone: the file's erase takes it (and the repository's, through the file).
+        record(kinds::PATH_NAME),
         record(kinds::COMMIT),
         record(kinds::CHANGE),
         KindDecl::new(kinds::CONFLICT, TABLE_CLAIM, Shape::Claim),

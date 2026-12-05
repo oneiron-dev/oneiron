@@ -111,18 +111,34 @@ mod properties {
         proptest::collection::btree_map(path(), entry(), 0..12)
     }
 
+    /// A tree as its rows keep it, each file document under a name row's id made from its path.
+    fn stored(tree: &TreeMap) -> StoredTree {
+        let mut stored = StoredTree::default();
+        for (path, entry) in tree {
+            match entry {
+                TreePath::Bytes { .. } => stored.bytes.insert(path.clone(), entry.clone()),
+                TreePath::Document { .. } => stored.documents.insert(Id::of(TEST, &[path.as_bytes()]), entry.clone()),
+            };
+        }
+        stored
+    }
+
     proptest! {
         /// A tree's text reads back as the same tree, whole or cut into parts at any line, its file documents with
-        /// their pins; and that text holds a document's entity and operations by id, nothing else of it.
+        /// their pins; and that text holds a document's entity, operations and name row by id: never its path.
         #[test]
-        fn a_trees_manifest_reads_back_as_the_same_tree_in_any_parts(tree in tree(), part in 1usize..5) {
+        fn a_trees_manifest_reads_back_as_the_same_tree_in_any_parts_and_names_no_documents_path(tree in tree(), part in 1usize..5) {
             prop_assert!(check_tree(&tree).is_ok());
-            let paths: Vec<_> = tree.iter().collect();
-            let mut read = TreeMap::new();
-            for paths in paths.chunks(part) {
-                prop_assert_eq!(read_manifest(&manifest(paths.iter().copied()), &mut read), Some(()));
+            let (stored, lines) = (stored(&tree), manifest_lines(&stored(&tree)));
+            let mut read = StoredTree::default();
+            for lines in lines.chunks(part) {
+                prop_assert_eq!(read_manifest(&lines.concat(), &mut read), Some(()));
             }
-            prop_assert_eq!(read, tree);
+            prop_assert_eq!(&read, &stored);
+            for line in lines.iter().filter(|line| line.contains(" doc:")) {
+                prop_assert_eq!(line.split(' ').count(), 4, "mode, file, version, name row: {}", line);
+                prop_assert!(line.trim_end().split(' ').skip(1).all(|part| part.strip_prefix("doc:").unwrap_or(part).bytes().all(|byte| byte.is_ascii_hexdigit())), "a document's line is ids in hex: {}", line);
+            }
         }
 
         /// A commit's fields read back as the same link, with and without its optional ids.
@@ -160,8 +176,8 @@ mod properties {
         /// The tree's hash changes with the message, a path, a hash, a length and a mode.
         #[test]
         fn a_trees_hash_changes_with_every_part(tree in tree().prop_filter("a path", |tree| !tree.is_empty()), message in "[a-z ]{0,12}") {
-            let hashed = tree_hash(&message, &tree);
-            prop_assert_ne!(tree_hash(&format!("{message}!"), &tree), hashed);
+            let hashed = tree_hash(&message, &stored(&tree));
+            prop_assert_ne!(tree_hash(&format!("{message}!"), &stored(&tree)), hashed);
             let (path, entry) = tree.iter().next().map(|(path, entry)| (path.clone(), entry.clone())).expect("a path");
             let changes = match entry {
                 TreePath::Bytes { hash, bytes, mode } => vec![TreePath::Bytes { hash: hash.map(|byte| byte ^ 1), bytes, mode }, TreePath::Bytes { hash, bytes: bytes ^ 1, mode }, TreePath::Bytes { hash, bytes, mode: mode ^ 0o111 }],
@@ -174,12 +190,13 @@ mod properties {
             for changed in changes {
                 let mut other = tree.clone();
                 other.insert(path.clone(), changed);
-                prop_assert_ne!(tree_hash(&message, &other), hashed);
+                prop_assert_ne!(tree_hash(&message, &stored(&other)), hashed);
             }
             let mut renamed = tree.clone();
             let entry = renamed.remove(&path).expect("the path");
             renamed.insert(format!("{path}x"), entry);
-            prop_assert_ne!(tree_hash(&message, &renamed), hashed);
+            // A renamed document is under another name row: the hash changes with it, never with the path's text.
+            prop_assert_ne!(tree_hash(&message, &stored(&renamed)), hashed);
         }
     }
 }

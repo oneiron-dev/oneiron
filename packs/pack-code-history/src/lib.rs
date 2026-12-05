@@ -5,8 +5,10 @@
 //! Claim. Every name the pack declares is a constant here. The forms other packs build against: [`forms`].
 //! The pure parts (parsers, the fold, the claim, the locator) are the modules `PORTED.md` lists.
 //!
-//! A file as a document is begun (`kinds::FILE`, the verb `code.file.open`; the pack `documents` edits it through the
-//! Gate's door); a commit's tree is still bytes by hash, and does not yet pin a file's document version.
+//! A file as a document (`kinds::FILE`, the verb `code.file.open`; the pack `documents` edits it through the Gate's
+//! door) is pinned by a commit's tree since 0.2.0: the tree row keeps the file's entity and the ids of the version's
+//! operations, and the path the tree gives it stands in a name row written from the file (`kinds::PATH_NAME`), so
+//! the file's erase takes the name with the text.
 
 pub mod cjs_symbols;
 pub mod code_locator;
@@ -67,6 +69,9 @@ pub mod kinds {
     /// erase takes it), its label the path. The pack `documents` edits, forks and accepts it through the Gate's
     /// door (`writer_admission`); no other pack writes it. Since 0.2.0.
     pub const FILE: Name = Name::new("code.file");
+    /// The path one commit's tree gives one file document: a Record whose text is the path, written FROM the file,
+    /// so the file's erase takes it. The tree row names it by its id and holds no path. Since 0.2.0.
+    pub const PATH_NAME: Name = Name::new("code.path_name");
 }
 
 pub mod verbs {

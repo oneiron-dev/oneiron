@@ -50,7 +50,9 @@ fn an_erase_of_the_repository_takes_its_commits_trees_pointers_changes_conflicts
     vault.erase(&RowKey::by_id(TABLE_ENTITY, repository), home());
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no row of the pack's is left of the erased repository");
     for marker in markers {
-        let held = vault.tables_holding(marker.as_bytes());
+        // A conflict claim keeps its value in hex: the scan looks for the word as written and in hex.
+        let hexed: String = marker.bytes().map(|byte| format!("{byte:02x}")).collect();
+        let held = [vault.tables_holding(marker.as_bytes()), vault.tables_holding(hexed.as_bytes())].concat();
         assert!(held.is_empty(), "rows that still hold {marker:?}: {held:?}");
     }
     let bytes = vault.large_bytes_holding(b"marker_dunlin");

@@ -128,22 +128,30 @@ fn kinds_stored(rows: &[(RowKey, core_pack_api::rows::store::Row)]) -> Vec<Strin
 /// THE ERASE'S OWN COMMIT, with the body switched off: the store is scanned (every table and the
 /// large bytes) right after the tick whose receipt is the erase's, before any reopen, for a marker in the file's
 /// text, in its fork's text and in a symbol's name. Then `code.read` at the older commit answers
-/// `code.version_missing` for that path and serves the rest. The older commit's tree row keeps the path, the file's
-/// entity id and the ids of the version's operations: no word of the text (the scan proves it).
+/// `code.version_missing` for that path and serves the rest. The older commit's tree row keeps the file's entity id
+/// and the ids of the version's operations: no word of the text and no path (the scan proves it). The file's two
+/// paths (it is renamed by a second commit) hold markers too: after the erase no stored row holds them and no answer
+/// of `code.read`, `code.blame` or `code.diff` at either commit names them.
 #[test]
 fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_and_their_edges_in_the_erases_own_commit_and_an_older_commit_answers_version_missing_for_that_path_and_serves_the_rest() {
     let mut vault = vault_with_documents();
     let repository = repository(&mut vault);
-    let erased = file(&mut vault, repository, "src/erased.rs", "pub fn marker_whimbrel() { marker_turnstone(); kept(); }\npub fn marker_turnstone() {}\n");
+    let (erased_path, renamed_path) = ("src/marker_godwit.rs", "src/marker_dunlin.rs");
+    let erased = file(&mut vault, repository, erased_path, "pub fn marker_whimbrel() { marker_turnstone(); kept(); }\npub fn marker_turnstone() {}\n");
     let kept = file(&mut vault, repository, "src/kept.rs", "pub fn kept() {}\n");
     let forked: Forked = vault.owner(pack_document_editing::verbs::FORK, &ForkArgs { entity: erased.entity, at: None, proposal: None, reason: Some("a fork".into()) }, home());
     edit(&mut vault, forked.fork, 0, 0, "// marker_sandpiper\n");
-    let first = commit_documents(&mut vault, repository, None, "first", &[("src/erased.rs", erased), ("src/kept.rs", kept)]);
+    let first = commit_documents(&mut vault, repository, None, "first", &[(erased_path, erased), ("src/kept.rs", kept)]);
     advance(&mut vault, repository, POINTER_GREEN, None, first);
+    let second = commit_documents(&mut vault, repository, Some(first), "second", &[(renamed_path, erased), ("src/kept.rs", kept)]);
+    // A conflict and its resolution copy the file's paths (in hex, in a claim's value): each is written from the file.
+    let trees = ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333"].map(String::from);
+    let open: ConflictNamed = call(&mut vault, verbs::CONFLICT_RECORD, &ConflictRecordArgs { repository, branch: "feature/a".into(), trees, paths: vec![renamed_path.into(), "src/kept.rs".into()], proposals: Vec::new(), evidence: Vec::new() });
+    let _: ConflictNamed = call(&mut vault, verbs::CONFLICT_RESOLVE, &ConflictResolveArgs { repository, conflict: open.conflict, resolved_tree: "2222222222222222222222222222222222222222".into(), paths: vec![erased_path.into()] });
     vault.ticks(3);
     let (symbols, edges) = super::gate::symbols_and_edges(&mut vault);
     assert_eq!((symbols.len(), edges.len()), (3, 4), "three symbols read from the documents, two neighbours and two mentions: {symbols:?} {edges:?}");
-    let markers = ["marker_whimbrel", "marker_turnstone", "marker_sandpiper"];
+    let markers = ["marker_whimbrel", "marker_turnstone", "marker_sandpiper", "marker_godwit", "marker_dunlin"];
     for marker in markers {
         assert!(!vault.tables_holding(marker.as_bytes()).is_empty(), "{marker} is stored before the erase");
     }
@@ -151,7 +159,7 @@ fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_and_their_edges_
     let files_before = kinds_stored(&before).iter().filter(|kind| *kind == kinds::FILE.as_str()).count();
     assert_eq!(files_before, 2, "two file documents before the erase");
     // The ids that must leave Memory's index with the file: the file's entity and the symbols read from it.
-    let read_from_erased = |row: &core_pack_api::rows::store::Row| row.kind == kinds::SYMBOL && row.read::<EntityBody>().is_some_and(|body| body.fields.get("path").is_some_and(|path| path == "src/erased.rs"));
+    let read_from_erased = |row: &core_pack_api::rows::store::Row| row.kind == kinds::SYMBOL && row.read::<EntityBody>().is_some_and(|body| body.fields.get("path").is_some_and(|path| path == erased_path));
     let symbol_ids = before.iter().filter(|(_, row)| read_from_erased(row)).filter_map(|(key, _)| Id::from_stored(&key.key));
     let gone_ids: Vec<Vec<u8>> = std::iter::once(erased.entity.0).chain(symbol_ids).map(|id| id.as_bytes().to_vec()).collect();
     assert_eq!(gone_ids.len(), 3, "the file and its two symbols");
@@ -178,7 +186,9 @@ fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_and_their_edges_
     // At the erase's own commit, before any reopen: every table, then the large bytes.
     let rows = vault.stored_rows();
     for marker in markers {
-        let held: Vec<String> = rows.iter().filter(|(key, row)| holds(&row.body, marker.as_bytes()) || holds(&key.key, marker.as_bytes())).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+        let hexed: String = marker.bytes().map(|byte| format!("{byte:02x}")).collect();
+        let held_in = |bytes: &[u8]| holds(bytes, marker.as_bytes()) || holds(bytes, hexed.as_bytes());
+        let held: Vec<String> = rows.iter().filter(|(key, row)| held_in(&row.body) || held_in(&key.key)).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
         assert!(held.is_empty(), "rows that still hold {marker:?} at the erase's commit: {held:?}");
     }
     assert_eq!(indexed(&rows), Vec::<String>::new(), "no index row names the file or its symbols at the erase's commit");
@@ -194,14 +204,30 @@ fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_and_their_edges_
     vault.reopen();
     proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_ON, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_ON);
 
-    let read = ReadArgs { repository, at: At::Commit(first), what: ReadWhat::File { path: "src/erased.rs".into(), from: 0, len: u64::MAX } };
-    assert_eq!(word(asked(&mut vault, verbs::READ, &read)), words::VERSION_MISSING, "the erased file's path at the older commit is a missing version");
-    assert_eq!(text_at(&mut vault, repository, first, "src/kept.rs"), "pub fn kept() {}\n", "the rest is served");
-    let verified: Verified = call(&mut vault, verbs::VERIFY, &VerifyArgs { repository, head: first });
-    assert_eq!(verified.commits, 1, "the older commit still folds: its tree row keeps the pin, never the text");
-    // What the older commit's tree row keeps of the erased file: its path, its entity's id and its version's ids.
-    let (_, tree) = tree_at(&mut vault, repository, At::Commit(first));
-    assert!(matches!(tree.get("src/erased.rs"), Some(TreePath::Document { file, .. }) if *file == erased.entity.0), "the tree still names the path and the pin: {tree:?}");
+    for (commit, path) in [(first, erased_path), (second, renamed_path)] {
+        let read = ReadArgs { repository, at: At::Commit(commit), what: ReadWhat::File { path: path.into(), from: 0, len: u64::MAX } };
+        assert_eq!(word(asked(&mut vault, verbs::READ, &read)), words::VERSION_MISSING, "the erased file's path the caller names at a commit that pinned it is a missing version");
+        assert_eq!(text_at(&mut vault, repository, commit, "src/kept.rs"), "pub fn kept() {}\n", "the rest is served");
+    }
+    let verified: Verified = call(&mut vault, verbs::VERIFY, &VerifyArgs { repository, head: second });
+    assert_eq!(verified.commits, 2, "the older commits still fold: a tree row keeps the pin and the id of its name row, never the text or the path");
+    // What a tree row keeps of the erased file: its entity's id and its version's ids. Its name went with it.
+    let mut answers = Vec::new();
+    for commit in [first, second] {
+        let (_, tree) = tree_at(&mut vault, repository, At::Commit(commit));
+        assert_eq!(tree.keys().collect::<Vec<_>>(), vec!["src/kept.rs"], "a tree serves the paths whose names stand: {tree:?}");
+        let blames: Vec<UnitBlame> = call(&mut vault, verbs::BLAME, &BlameArgs { repository, at: commit, path: None });
+        answers.push(format!("{tree:?} {blames:?}"));
+    }
+    let conflicts = call::<_, ReadAnswer>(&mut vault, verbs::READ, &ReadArgs { repository, at: At::Commit(second), what: ReadWhat::Conflicts });
+    assert_eq!(conflicts, ReadAnswer::Conflicts(Vec::new()), "the conflict and its resolution went with the file whose paths they copied");
+    for (from, to) in [(first, second), (second, first)] {
+        let diffs: Vec<PathDiff> = call(&mut vault, verbs::DIFF, &DiffArgs { repository, from, to, path: None });
+        answers.push(format!("{diffs:?}"));
+    }
+    for marker in markers {
+        assert!(answers.iter().all(|answer| !answer.contains(marker)), "an answer of code.read, code.blame or code.diff names {marker:?}: {answers:?}");
+    }
 }
 
 fn holds(haystack: &[u8], needle: &[u8]) -> bool {
