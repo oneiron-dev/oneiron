@@ -426,7 +426,8 @@ pub struct IngestRefused {
 }
 
 /// `code.file.open`: a file of the repository made a document (`code.file`) with its first text. Since 0.2.0. A
-/// second open of one path makes a second document: nothing reads a repository's files by path yet (CODEH-N1).
+/// second open of the path a file was opened at answers that standing file for the same text and is refused for
+/// another (the text is edited with `documents.edit`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileOpenArgs {
     pub repository: Id,

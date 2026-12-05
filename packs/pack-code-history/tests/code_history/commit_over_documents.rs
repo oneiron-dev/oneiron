@@ -317,3 +317,64 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_no_word_of_a_file_docu
         assert!(!holds_a_marker(format!("{elsewhere_refused:?}").as_bytes()));
     }
 }
+
+/// The symbols of a file document, as `code.read` gives them.
+fn symbols_seen(vault: &mut Vault, repository: Id, at: Id) -> Vec<SymbolSeen> {
+    match call(vault, verbs::READ, &ReadArgs { repository, at: At::Commit(at), what: ReadWhat::Symbols { path: None } }) {
+        ReadAnswer::Symbols(seen) => seen,
+        other => panic!("symbols were asked for: {other:?}"),
+    }
+}
+
+/// FIX 7809 (old `code_symbol/keys.rs`): a symbol read from a file document takes its id from the file's entity and
+/// not from its path, so a rename keeps every symbol and its edges across the next ingest.
+#[test]
+fn a_rename_of_a_file_document_keeps_its_symbols_ids_and_their_edges_across_the_next_ingest() {
+    let mut vault = vault_with_documents();
+    let repository = repository(&mut vault);
+    let document = file(&mut vault, repository, "src/old.rs", "pub fn one() { two(); }\npub fn two() {}\n");
+    let first = commit_documents(&mut vault, repository, None, "first", &[("src/old.rs", document)]);
+    advance(&mut vault, repository, POINTER_GREEN, None, first);
+    vault.ticks(3);
+    let before = symbols_seen(&mut vault, repository, first);
+    assert_eq!(before.len(), 2, "two symbols read from the document: {before:?}");
+    assert!(before.iter().any(|symbol| !symbol.neighbours.is_empty()), "an edge between them: {before:?}");
+    let renamed = commit_documents(&mut vault, repository, Some(first), "rename", &[("src/new.rs", document)]);
+    advance(&mut vault, repository, POINTER_GREEN, Some(first), renamed);
+    vault.ticks(3);
+    let after = symbols_seen(&mut vault, repository, renamed);
+    let kept = |seen: &[SymbolSeen]| seen.iter().map(|symbol| (symbol.symbol, symbol.name.clone(), symbol.neighbours.clone())).collect::<Vec<_>>();
+    assert_eq!(kept(&after), kept(&before), "the rename kept each symbol's id and its edges");
+}
+
+/// `code.diff` leaves out a path only when its pin names the same file at the same mode with the same text: another
+/// file or another mode under one path is a change, even with the same text. One file named under two paths of one
+/// tree is refused.
+#[test]
+fn code_diff_names_a_path_whose_pin_changed_its_file_or_its_mode_with_the_same_text_and_a_tree_names_one_file_once() {
+    fn record(vault: &mut Vault, repository: Id, parent: Option<Id>, pins: &[(&str, DocumentId, u32)]) -> CallAnswer {
+        let files = pins.iter().map(|(path, document, mode)| FileNamed { path: (*path).to_owned(), file: document.entity.0, mode: *mode }).collect();
+        asked(vault, verbs::COMMIT_RECORD, &CommitRecordArgs { repository, parent, message: "pins".into(), tree: TreeHanded::Documents { files, bytes: Vec::new() }, evidence: Vec::new() })
+    }
+    fn committed(vault: &mut Vault, repository: Id, parent: Option<Id>, pins: &[(&str, DocumentId, u32)]) -> Id {
+        let (output, _) = proofs_host::done(record(vault, repository, parent, pins), &verbs::COMMIT_RECORD);
+        proofs_host::decode::<CommitRecorded>(&output).commit
+    }
+    let mut vault = vault_with_documents();
+    let repository = repository(&mut vault);
+    let text = "pub fn same() {}\n";
+    let (one, other) = (file(&mut vault, repository, "src/one.rs", text), file(&mut vault, repository, "src/other.rs", text));
+    let first = committed(&mut vault, repository, None, &[("src/x.rs", one, MODE)]);
+    let other_file = committed(&mut vault, repository, Some(first), &[("src/x.rs", other, MODE)]);
+    let other_mode = committed(&mut vault, repository, Some(other_file), &[("src/x.rs", other, 0o100_755)]);
+    let again = committed(&mut vault, repository, Some(other_mode), &[("src/x.rs", other, 0o100_755)]);
+    let changed = |vault: &mut Vault, from: Id, to: Id| -> Vec<(String, PathChange)> {
+        let diffs: Vec<PathDiff> = call(vault, verbs::DIFF, &DiffArgs { repository, from, to, path: None });
+        diffs.into_iter().map(|diff| (diff.path, diff.change)).collect()
+    };
+    assert_eq!(changed(&mut vault, first, other_file), [("src/x.rs".to_owned(), PathChange::Changed)], "another file under one path is a change");
+    assert_eq!(changed(&mut vault, other_file, other_mode), [("src/x.rs".to_owned(), PathChange::Changed)], "another mode is a change");
+    assert_eq!(changed(&mut vault, other_mode, again), [], "the same pin again is no change");
+    let twice = record(&mut vault, repository, Some(again), &[("src/a.rs", one, MODE), ("src/b.rs", one, MODE)]);
+    assert_eq!(word(twice), words::INVALID, "one file under two paths of one tree is refused");
+}
