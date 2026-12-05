@@ -161,6 +161,12 @@ pub mod words {
     pub const EPOCH_CONFLICT: Name = Name::new("fold.epoch_conflict");
     /// The writer's nested model call cannot be made from a try of the work (NOTES.md): the raw window stays.
     pub const WRITER_UNREACHABLE: Name = Name::new("fold.writer_unreachable");
+    /// A fold's words would come from a SEALED row: a sealed row is sealed from everyone else, so no packet or
+    /// summary is written from it (never a summary stamped SEALED-derived).
+    pub const SPAN_SEALED: Name = Name::new("fold.span_sealed");
+    /// The span's highest band is above PUBLIC and no route is PROVED allowed for a row's words yet (need G109; an
+    /// offer's locality is the catalogue's word): the span is not handed to the writer and stays raw.
+    pub const ROUTE_NOT_PROVED: Name = Name::new("fold.route_not_proved");
     /// The board refused the owed fold of the folded turns' frames: the epoch stands, the frames are not folded.
     pub const BOARD_NOT_FOLDED: Name = Name::new("fold.board_not_folded");
     /// No fold or mark of that handle in the caller's run.
@@ -172,7 +178,7 @@ pub mod words {
 
     pub const RECEIPTS: &[Name] = &[LANDED, KEPT_RAW];
     pub const ERRORS: &[Name] =
-        &[WINDOW_FULL, STALE_REQUEST, OVERLAP, SOURCE_GONE, ALREADY_STARTED, EPOCH_CONFLICT, WRITER_UNREACHABLE, BOARD_NOT_FOLDED, NO_SUCH_FOLD, INPUT_UNREADABLE, NO_SUCH_ENTRY];
+        &[WINDOW_FULL, STALE_REQUEST, OVERLAP, SOURCE_GONE, ALREADY_STARTED, EPOCH_CONFLICT, WRITER_UNREACHABLE, SPAN_SEALED, ROUTE_NOT_PROVED, BOARD_NOT_FOLDED, NO_SUCH_FOLD, INPUT_UNREADABLE, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].
