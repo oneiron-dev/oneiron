@@ -739,6 +739,7 @@ mod tests {
     const P: Purpose = Purpose::new("test.gate.view");
     const NOTES: Name = Name::new("notes");
     const NOTE: Name = Name::new("notes.note");
+    const PAGE: Name = Name::new("notes.page");
 
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
@@ -754,7 +755,8 @@ mod tests {
         notes.body = BodyForm::Compiled;
         let mut note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
         note.indexed = Indexed { words: true, vector: false, graph: false };
-        notes.kinds = vec![note];
+        let page = KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(core_rows::store::DocumentForm::Text) });
+        notes.kinds = vec![note, page];
         Arc::new(put_together(&core, &[notes]).expect("the test build puts together"))
     }
 
@@ -1046,5 +1048,24 @@ mod tests {
         assert!(view.get(&key).is_none(), "the note is gone from the view");
         assert!(view.sources() != core_scope::reader::Sources::Unproved, "the act's sources stay proved");
         assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::PRIVATE], "judged as it was served");
+    }
+
+    /// The third text-door run's LOW (reading 1, `handed`): the mark of a purged document row is handed to a pack's
+    /// body cut; a row there that does not read as a mark is handed with an EMPTY body, never as it is stored (the cut
+    /// fails closed). Before, it was handed as stored.
+    #[test]
+    fn a_purged_document_rows_mark_that_does_not_read_is_handed_with_an_empty_body() {
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("the page kind is declared").clone();
+        let cx = WriteContext { writer: Writer { id: id("owner"), class: WriterClass::Human }, at: Moment(50) };
+        let entity = core_memory::entity_id(&PAGE, b"origin 1");
+        let page = core_rows::memory::EntityBody::new(PAGE, "a page");
+        let batch = core_memory::put_entity(&v.store.snapshot(), &kind, &cx, entity, world("home"), &page, &[]).expect("Memory's put");
+        let purged = core_memory::shapes::document_key(entity, 1, id("owner"));
+        let mark = Draft { key: core_memory::mark_key_of(&purged), kind: core_memory::shapes::KIND_ERASE_MARK, place: world("home"), body: b"not a mark".to_vec() };
+        let stamp = Stamp { who: id("owner"), when: Moment(50), basis: id("receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(batch.put(mark.clone()), &stamp)).expect("applied");
+        let given = view(&v, owner()).get(&mark.key).expect("the mark is given where the document is");
+        assert!(given.body.is_empty(), "handed with an empty body, not as stored: {:?}", given.body);
     }
 }
