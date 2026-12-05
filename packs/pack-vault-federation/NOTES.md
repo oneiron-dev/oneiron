@@ -13,8 +13,8 @@ the real Gate (`tests/gate/sentences.rs`: the doors of the first build; `tests/g
 mend run).
 
 THE LAST MEND RUN OF THIS WAVE (after two second readings of the mend run): on the builders' machine,
-`tools/test_change.py` for the pack took 17.8 s (build 2.8 s, run 15.0 s, load 55) and 112.8 s once, right after the
-merge that rebuilt the core; 68 tests pass: 42 unit and 26 in the one binary under `tests/` (`tests/gate/fail_closed.rs`:
+`tools/test_change.py` for the pack took 4.9 s and 17.8 s in two runs (load 22 and 55) and 112.8 s once, right after
+the merge that rebuilt the core; 69 tests pass: 43 unit and 26 in the one binary under `tests/` (`tests/gate/fail_closed.rs`:
 the six doors of this run, the first four seen to FAIL on the tree as it stood). `cargo check` was not measured
 again. What it changed is in the sections below: an offer is kept only where every place it names is a project the
 act is shown; no key record is kept in any row or held call; no verb declares an undo; a malformed frame is refused

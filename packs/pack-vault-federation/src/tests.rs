@@ -223,3 +223,47 @@ fn an_ask_answered_decline_with_a_reason_is_declined_at_the_sender_and_erases_no
     assert_eq!(land_reply(Some(DeliveryState::Delivered), Choice::Decline.reply_outcome()), (Arrival::Filed, Some(DeliveryState::Declined)));
     assert_eq!(land_reply(Some(DeliveryState::Declined), Choice::Decline.reply_outcome()), (Arrival::AlreadyFiled, None), "the same reply again files nothing");
 }
+
+/// The Gate's question before a hold knows EVERY verb of the declaration (a verb with no reading of its own would be
+/// refused before every hold): each verb's form, encoded whole, reads; the same with one byte more does not; terms
+/// with a key record do not; and a name that is no verb of the pack reads as nothing.
+#[test]
+fn the_question_before_a_hold_reads_every_declared_verbs_form_and_nothing_longer() {
+    use crate::forms::{AcceptArgs, EndArgs, InviteRef, LinkArgs, OfferArgs, OfferRef, RedeemArgs};
+    use crate::verbs;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::grant::PactEndKind;
+    use core_pack_api::{ActInput, CompiledBody};
+    fn enc<T: serde::Serialize>(value: &T) -> Vec<u8> {
+        postcard::to_allocvec(value).expect("plain data")
+    }
+    let frame = |args: Vec<u8>| ActInput { args, ..ActInput::default() }.encode();
+    let terms = terms_of(1, BTreeSet::new(), BTreeSet::new());
+    let (link, invite) = (LinkArgs { here: id("here"), vault: id("vault-b"), there: id("there") }, InviteRef { link: id("link") });
+    let forms: Vec<(Name, Vec<u8>)> = vec![
+        (verbs::OFFER_MAKE, enc(&OfferArgs { terms: terms.clone() })),
+        (verbs::OFFER_WITHDRAW, enc(&OfferRef { offer: id("offer") })),
+        (verbs::INVITE_MAKE, enc(&invite)),
+        (verbs::INVITE_REVOKE, enc(&invite)),
+        (verbs::INVITE_REDEEM, enc(&RedeemArgs { link: id("link"), terms: terms.clone() })),
+        (verbs::ACCEPT, enc(&AcceptArgs { offer: id("offer") })),
+        (verbs::END, enc(&EndArgs { pact: terms.pact_id(), kind: PactEndKind::Disconnect })),
+        (verbs::LINK_PUT, enc(&link)),
+        (verbs::LINK_CONFIRM, enc(&link)),
+        (verbs::LINK_REMOVE, enc(&link)),
+        (verbs::READ, enc(&())),
+    ];
+    let declared: Vec<Name> = declaration().verbs.into_iter().map(|verb| verb.name).collect();
+    assert_eq!(forms.iter().map(|(verb, _)| verb.clone()).collect::<Vec<_>>(), declared, "every verb of the declaration, in its order");
+    let body = crate::body();
+    for (verb, args) in forms {
+        assert!(body.reads_input(&verb, &frame(args.clone())), "{verb} reads its own form");
+        let longer = [args, vec![7]].concat();
+        assert!(!body.reads_input(&verb, &frame(longer)), "{verb} with a byte past its form");
+    }
+    let mut keyed = terms;
+    keyed.parties[0].key = vec![7];
+    assert!(!body.reads_input(&verbs::OFFER_MAKE, &frame(enc(&OfferArgs { terms: keyed.clone() }))));
+    assert!(!body.reads_input(&verbs::INVITE_REDEEM, &frame(enc(&RedeemArgs { link: id("link"), terms: keyed }))));
+    assert!(!body.reads_input(&Name::new("fed.no_such_verb"), &frame(enc(&()))));
+}

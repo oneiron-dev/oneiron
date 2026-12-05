@@ -27,7 +27,8 @@ fn make_and_redeem(vault: &mut Vault, terms: &PactTerms) -> [CallAnswer; 2] {
 /// FAIL CLOSED: terms are kept only if every share names one project the act's view shows, and nothing finer. A
 /// project that was ERASED before the draft, a project that never was, a room (the relationship axis) and a facet,
 /// each also inside a project that lives: a make and a redeem of each are refused `fed.place_not_resolved`, no
-/// row of the pack stands, and no stored row of the pack holds the id that was named.
+/// row of the pack stands, and no stored row of the pack holds the id that was named (for the ids this test made
+/// up, no stored row of ANY table; the erased project's id is looked for in the pack's rows alone).
 #[test]
 fn terms_that_name_an_erased_project_a_project_that_is_not_there_a_room_or_a_facet_are_refused_and_no_row_keeps_the_id() {
     let mut vault = vault();
@@ -47,6 +48,12 @@ fn terms_that_name_an_erased_project_a_project_that_is_not_there_a_room_or_a_fac
             assert_eq!(refused(answer).word.as_str(), "fed.place_not_resolved", "{what}");
         }
         assert_eq!(fed_rows_holding(&mut vault, &kept.to_stored()), Vec::<String>::new(), "{what}: no stored row of the pack holds its id");
+        if kept != erased {
+            // An id made up for this test stands in no row of the core's either: a refused call's input is kept nowhere.
+            let anywhere = vault.tables_holding(&kept.to_stored());
+            vault.reopen();
+            assert_eq!(anywhere, Vec::<String>::new(), "{what}: no stored row of any table holds its id");
+        }
     }
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "nothing was kept");
     assert!(offer(&mut vault, &terms("opening-of-the-garden")).changed, "terms that name a project the act is shown are kept");
