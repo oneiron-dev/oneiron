@@ -82,7 +82,7 @@ fn hex(bytes: &[u8]) -> String {
 /// console and the heal's refusal as feedback, and the turn's instruction. NAMES[context-board]: no board frame
 /// rides yet (`board.frame.build` is not among the powers the dispatcher holds for its seats, DISP-N5);
 /// CHOICE[cycle-context-folding]: the log is sent unfolded (`fold.window` likewise).
-pub fn request_for(run: &SeatRun, kept: &[crate::steps::KeptStep]) -> (CallAsked, RequestMade) {
+pub fn request_for(run: &SeatRun, kept: &[crate::steps::KeptStep], language: &str) -> (CallAsked, RequestMade) {
     let past_steps = kept
         .iter()
         .filter_map(|step| step.opened.as_ref().map(|opened| (opened, step.closed.as_ref())))
@@ -101,7 +101,7 @@ pub fn request_for(run: &SeatRun, kept: &[crate::steps::KeptStep]) -> (CallAsked
     let run_hex = hex(&run.id.to_stored());
     let task = task_of(run);
     let assembled = model_request::assemble_request(RequestParts {
-        system_prompt: model_request::system_prompt(WIRE_TEACHING, "", "", ""),
+        system_prompt: model_request::system_prompt(&format!("{WIRE_TEACHING} Write the program in {language}."), "", "", ""),
         run_id_hex: &run_hex,
         task: &task,
         self_brief: None,
@@ -176,7 +176,11 @@ pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: 
         return Ok(ended(end).ending_in(word));
     }
     let step = kept.last().map_or(0, |last| last.step + 1);
-    let (call, made) = request_for(&run, &kept);
+    let language = match cx.settings.get(&keys::LANGUAGE) {
+        Some(Value::Text(language)) => language.clone(),
+        _ => crate::declaration::LANGUAGE_DEFAULT.to_owned(),
+    };
+    let (call, made) = request_for(&run, &kept, &language);
     let framed = ActInput { args: encode(&call), ..ActInput::default() }.encode();
     // NEEDS[R8-LEAVE-JUDGE]: the ONE place the assembled window leaves for a model, on whatever route model-routing
     // binds (a hosted one too). A judge of what may leave is called here when the core's rule (continuity plan R8,

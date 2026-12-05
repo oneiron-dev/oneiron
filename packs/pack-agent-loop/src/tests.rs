@@ -98,3 +98,47 @@ fn the_packs_own_grant_holds_nothing_that_deletes_another_packs_row_or_gives_a_g
     // Every write of the pack's own writes only `loop.*` rows: its effects are its own.
     assert!(d.effects.iter().all(|effect| effect.name.as_str().starts_with("loop.") && !effect.guarded));
 }
+
+mod replay_rules {
+    use crate::forms::StepEnd;
+    use crate::replay::{CallMet, call_id, replayed, speech_id};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use proptest::prelude::*;
+
+    fn run(n: u8) -> Id {
+        Id::of(Purpose::new("loop.test.run"), &[&[n]])
+    }
+
+    proptest! {
+        /// The same run, step and number give the same call id on every try; another of the three gives another.
+        #[test]
+        fn a_calls_id_is_the_same_on_every_try_and_differs_for_another_call(r in 0u8..4, step in any::<u64>(), call in any::<u32>(), other in any::<u32>()) {
+            prop_assert_eq!(call_id(&run(r), step, call), call_id(&run(r), step, call));
+            prop_assume!(other != call);
+            prop_assert_ne!(call_id(&run(r), step, call), call_id(&run(r), step, other));
+            prop_assert_ne!(call_id(&run(r), step, call), call_id(&run(r.wrapping_add(1)), step, call));
+            prop_assert_ne!(speech_id(&run(r), step), call_id(&run(r), step, call));
+        }
+
+        /// The first changed call cuts the step with exactly the acts before it; none after it counts.
+        #[test]
+        fn the_first_changed_call_cuts_the_step_with_the_acts_that_settled_before_it(before in 0usize..6, after in 0usize..6) {
+            let act = |n: usize| Id::of(Purpose::new("loop.test.act"), &[&n.to_be_bytes()]);
+            let mut met: Vec<CallMet> = (0..before).map(|n| if n % 2 == 0 { CallMet::Answered { act: act(n) } } else { CallMet::Refused { act: act(n) } }).collect();
+            met.push(CallMet::RequestChanged);
+            met.extend((100..100 + after).map(|n| CallMet::Answered { act: act(n) }));
+            let settled: Vec<Id> = (0..before).map(act).collect();
+            let replayed = replayed(&met);
+            prop_assert_eq!(&replayed.acts, &settled);
+            prop_assert_eq!(replayed.end, Some(StepEnd::Cut { settled }));
+        }
+    }
+
+    #[test]
+    fn a_program_whose_calls_all_answer_is_not_cut() {
+        let act = Id::of(Purpose::new("loop.test.act"), &[b"a"]);
+        let replayed = replayed(&[CallMet::Answered { act }, CallMet::Refused { act }]);
+        assert_eq!(replayed.acts, vec![act, act]);
+        assert_eq!(replayed.end, None);
+    }
+}
