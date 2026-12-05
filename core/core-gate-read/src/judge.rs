@@ -1569,7 +1569,8 @@ impl Judged {
         let caller = readers.next().unwrap_or_else(|| Reader::Value(ScopeValue::nothing(self.actor.holder().id, self.times.authority)));
         let mut others: Vec<Reader> = readers.collect();
         others.extend(audience.iter().cloned());
-        NarrowedView::new(read, body, caller, others).written_by(self.writer(read))
+        let judges: Vec<bool> = self.power.holders.iter().map(|holder| holder.kind != HolderKind::Pack).collect();
+        NarrowedView::new(read, body, caller, others).written_by(self.writer(read)).judging_writes_by(&judges)
     }
 
     /// Who writes in this act, as Memory's content trust reads it (persona's need W1): the proved actor's id (the id
