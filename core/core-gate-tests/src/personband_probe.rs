@@ -477,9 +477,6 @@ struct AfterB {
 }
 
 impl AfterB {
-    fn landed(&self) -> bool {
-        matches!(self.answer, CallAnswer::Done { .. })
-    }
     fn word(&self) -> Option<Name> {
         match &self.answer {
             CallAnswer::Refused { refusal, .. } => Some(refusal.word.clone()),

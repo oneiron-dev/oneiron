@@ -39,13 +39,26 @@ pub(crate) fn with_holders_at_birth(batch: Batch, kind: &KindDecl, writer: Id, k
     batch.expect(at.clone(), Expected::Absent).put(crate::stored::draft(at, KIND_HOLDERS, place, &Holders::of_writer(writer, owner)))
 }
 
-/// The holders rule beside the band, for ONE reader's own value (`scope`): true for a row that is not held, and for
-/// a held row where Scope's judge (`core_scope::reader::held_row_readable`) admits the reader at the row's place,
-/// moment and sources. It narrows what the band admits; it never widens it.
-pub(crate) fn held_admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held, holders: Option<&Holders>) -> bool {
-    let Some(holders) = holders else { return true };
+/// Every holders list on a row's way to a reader: the row's own, the subject entity's of a claim (a claim about a
+/// held entity says something of it), and each source's of its lineage (a row written from a held row carries its
+/// words). Empty for a row nothing held reaches; one more read per source only for a row with a lineage.
+pub(crate) fn on_the_way(view: &dyn View, key: &RowKey, lineage: &Held) -> Vec<Holders> {
+    let subject = core_rows::memory::claim_of_key(key).map(|(entity, _)| crate::entity_key(entity));
+    let sources = match lineage {
+        Held::Lineage(lineage) => lineage.sources.keys().cloned().collect(),
+        Held::Ground | Held::Unreadable => Vec::new(),
+    };
+    std::iter::once(key.clone()).chain(subject).chain(sources).filter_map(|on| holders_of(view, &on)).collect()
+}
+
+/// The holders rule beside the band, for ONE reader's own value (`scope`): true where every holders list on the
+/// row's way ([`on_the_way`]) admits the reader by Scope's judge (`core_scope::reader::held_row_readable`) at the
+/// row's place, moment and sources; true for a row no list reaches. It narrows what the band admits; it never
+/// widens it.
+pub(crate) fn held_admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held, on_the_way: &[Holders]) -> bool {
     let (level, sources) = band_and_sources(level, lineage);
-    core_scope::reader::held_row_readable(scope, holders, &Asked { row: shown_at(row.place, row.stamp.when, level), sources, body: () })
+    let asked = Asked { row: shown_at(row.place, row.stamp.when, level), sources, body: () };
+    on_the_way.iter().all(|holders| core_scope::reader::held_row_readable(scope, holders, &asked))
 }
 
 /// The erase of a person: every holders list that names them, written again without them, in the erase's commit.

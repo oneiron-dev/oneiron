@@ -32,9 +32,10 @@ fn shows_at(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row, ignori
 }
 
 /// THE test of one content row for a read: its table, its presence, its level, and then `admitted`, the judgement
-/// of the reader over the row's level, its lineage and, for a held row, its holders (`crate::holders`; `None`: the
-/// row is not held). Every read of Memory's ends here, and a document's read through the entity it is given.
-fn shows_by(view: &dyn View, key: &RowKey, row: &Row, ignoring_archive: bool, admitted: &dyn Fn(u8, &crate::lineage::Held, Option<&core_rows::memory::Holders>) -> bool) -> bool {
+/// of the reader over the row's level, its lineage and every holders list on the row's way (`crate::holders::on_the_way`:
+/// its own, a claim's subject's, each source's; empty for a row nothing held reaches). Every read of Memory's ends
+/// here, and a document's read through the entity it is given.
+fn shows_by(view: &dyn View, key: &RowKey, row: &Row, ignoring_archive: bool, admitted: &dyn Fn(u8, &crate::lineage::Held, &[core_rows::memory::Holders]) -> bool) -> bool {
     if !is_content_table(&key.table) || key.table == TABLE_DOCUMENT {
         return false;
     }
@@ -46,7 +47,8 @@ fn shows_by(view: &dyn View, key: &RowKey, row: &Row, ignoring_archive: bool, ad
         _ => return false,
     }
     let Some(level) = level_of(view, key, row) else { return false };
-    admitted(level, &lineage_held(view, key), crate::holders::holders_of(view, key).as_ref())
+    let lineage = lineage_held(view, key);
+    admitted(level, &lineage, &crate::holders::on_the_way(view, key, &lineage))
 }
 
 /// Reads one row by its key, through the reader's scope. `None` when it is not there and when the

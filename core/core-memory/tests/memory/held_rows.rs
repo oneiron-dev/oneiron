@@ -2,7 +2,7 @@
 //! writer alone), keeps it through the holder's rewrite, judges the row by it on every read, takes it with the row,
 //! and an erased person leaves every list; a held row enters no shared index.
 
-use super::body_moves::{Vault, id, page, page_kind, whole};
+use super::body_moves::{Vault, card_kind, id, page, page_kind, whole};
 use core_memory::*;
 use core_rows::memory::{Holder, Holders};
 use core_rows::scope::{Moment, Window, level};
@@ -82,4 +82,45 @@ fn an_erase_takes_the_holders_row_and_an_erased_person_leaves_every_list() {
     let (_, erased) = erase_taken(&v.view(), &person("owner", 50), &key).expect("the Owner erases it");
     v.apply(&person("owner", 50), erased);
     assert!(v.view().get(&holders_key(&key)).is_none(), "the erase takes the holders row");
+}
+
+/// Every holders list on a row's way is judged: a record ann writes FROM her held page, and a claim ann states ABOUT
+/// it, are of kinds that hold nothing, yet they carry its words, so only the page's holders read them.
+#[test]
+fn a_row_written_from_a_held_row_and_a_claim_about_it_are_read_by_its_holders_alone() {
+    let mut v = Vault::new();
+    let key = anns_page(&mut v, &held(OwnerReads::No));
+    let ann = person("ann", 60);
+    let record_kind = kinds().into_iter().find(|k| k.name == core_memory::shapes::KIND_RECORD).expect("Memory's record kind");
+    let summary = NewRecord { place: whole(), text: "a summary of the diary".into(), fields: Default::default(), source: Source::Inferred, level: 0, written_from: vec![key.clone()], origin: b"summary".to_vec() };
+    let (rid, batch) = put_record(&v.view(), &record_kind, &ann, summary).expect("ann writes a summary of her page");
+    v.apply(&ann, batch);
+    let claim_kind = kinds().into_iter().find(|k| k.name == core_base::register::Name::new("memory.claim")).expect("Memory's claim kind");
+    let eid = EntityId(core_base::fingerprint::Id::from_stored(&key.key).expect("an entity's key"));
+    let about = NewClaim { subject: eid, predicate: core_base::register::Name::new("test.mentions"), value: "the harbour".into(), holds: Window::ALWAYS, place: whole(), source: Source::UserStated, stake: Stake::Ordinary, level: 0, written_from: vec![], origin: b"mention".to_vec() };
+    let (cid, batch) = state_claim(&v.view(), &claim_kind, &person("ann", 70), about).expect("ann states a claim about her page");
+    v.apply(&person("ann", 70), batch);
+    let view = v.view();
+    for row in [record_key(rid), claim_key(eid, cid)] {
+        assert!(read_row(&view, &member("ann"), &row).is_some(), "ann reads {row:?}");
+        assert!(read_row(&view, &member("bo"), &row).is_none() && read_row(&view, &owner(), &row).is_none(), "neither bo nor the Owner reads {row:?}");
+        assert!(write_target(&view, &member("bo"), &row, true).is_err(), "bo cannot write {row:?}");
+    }
+    assert!(claims_about(&view, &member("bo"), eid).is_empty(), "bo is told no claim about ann's page");
+}
+
+/// A row of a plain table written from a held page (its kind read by the readers of its sources) is read by the
+/// page's holders alone: the Gate's view asks `plain_row_shown_to`, which judges the holders on the row's way.
+#[test]
+fn a_plain_row_written_from_a_held_row_is_shown_to_its_holders_alone() {
+    let mut v = Vault::new();
+    let key = anns_page(&mut v, &held(OwnerReads::No));
+    let card = RowKey::new(card_kind().table, b"a card".to_vec());
+    let draft = core_rows::store::Draft::of(card.clone(), card_kind().name, whole(), &"a card from the diary".to_string());
+    let batch = body_moves::put_table_row(&v.view(), body_moves::SideRows(&v.view()), &|_: &RowKey| true, &card_kind(), &person("ann", 80), draft, &[key]).expect("ann's card");
+    v.apply(&person("ann", 80), batch);
+    let view = v.view();
+    let row = view.get(&card).expect("the card stands");
+    assert!(plain_row_shown_to(&view, &card_kind(), &card, &row, [&member("ann")]), "ann, the page's holder, is shown the card");
+    assert!(!plain_row_shown_to(&view, &card_kind(), &card, &row, [&member("bo")]) && !plain_row_shown_to(&view, &card_kind(), &card, &row, [&owner()]), "neither bo nor the Owner is");
 }
