@@ -530,3 +530,7 @@ another hash under them is refused at install, for a removed pack too.
   the tree's row deleted by the publish of a file no longer comes back from the second machine (a body's delete
   travels, need ART-N5): after the exchange it is gone on both machines; every read the test asks after it holds as
   before. The name is kept as the rule asks.
+- pack-context-board `gate::a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only`: the rows a drop
+  changes include Replica's delete mark of the pack's own dropped row (the mark that makes a body's delete travel, need
+  ART-N5), counted with the row's lineage as the pack's own side rows; no row of another pack may change, as before.
+  The name is kept.
