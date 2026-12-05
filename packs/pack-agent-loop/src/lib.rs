@@ -64,17 +64,13 @@ pub mod words {
     /// A step was opened and closed.
     pub const STEP_CLOSED: Name = Name::new("loop.step_closed");
     pub const HEALED: Name = Name::new("loop.healed");
-    pub const CUT: Name = Name::new("loop.cut");
     pub const PARKED: Name = Name::new("loop.parked");
     pub const RESTED: Name = Name::new("loop.rested");
     pub const DECLINED: Name = Name::new("loop.declined");
-    pub const LANDED: Name = Name::new("loop.landed");
-    pub const RECEIPTS: [Name; 7] = [STEP_CLOSED, HEALED, CUT, PARKED, RESTED, DECLINED, LANDED];
-    // Error words.
-    /// The reply did not heal onto the bare wire; the refusal's text goes back to the model.
-    pub const REPLY_UNREADABLE: Name = Name::new("loop.reply_unreadable");
-    /// No offer answers the role here: the try parks.
-    pub const NO_MODEL: Name = Name::new("loop.no_model");
+    // The brief's `cut` and `landed` come with the run of a kept program (G34, G60) and a wrap time: not declared yet.
+    pub const RECEIPTS: [Name; 5] = [STEP_CLOSED, HEALED, PARKED, RESTED, DECLINED];
+    // Error words (the brief's `loop.reply_unreadable` and `loop.no_model` are not declared: an unhealed reply is a
+    // closed step whose try parks, and a model-routing refusal parks the try; neither is a refusal of this pack's).
     /// An input or a stored row does not read as its form.
     pub const UNREADABLE: Name = Name::new("loop.unreadable");
     /// The program's calls cannot go out as the agent's own acts yet (need G34): the run fails with this word and
@@ -83,7 +79,10 @@ pub mod words {
     /// The try names no row it was made from (no wake with a cause and no child's prompt): a step is written from
     /// the message it was made from, so none can be written.
     pub const NO_SOURCE: Name = Name::new("loop.no_source");
-    pub const ERRORS: [Name; 5] = [REPLY_UNREADABLE, NO_MODEL, UNREADABLE, PROGRAM_NOT_CARRIED, NO_SOURCE];
+    /// The model's call was made before (the try ran again after a stop) and its reply is kept nowhere: the call is
+    /// not made again, and the run fails.
+    pub const REPLY_NOT_KEPT: Name = Name::new("loop.reply_not_kept");
+    pub const ERRORS: [Name; 4] = [UNREADABLE, PROGRAM_NOT_CARRIED, NO_SOURCE, REPLY_NOT_KEPT];
 }
 
 pub mod effects {

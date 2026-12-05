@@ -97,7 +97,9 @@ fn a_try_made_again_after_a_close_a_reopen_and_a_tick_makes_no_second_step_and_n
     let first: SeatEnded = vault.owner(TRY, &run, home());
     vault.reopen();
     vault.ticks(2);
-    let again: SeatEnded = vault.owner(TRY, &run, home());
+    // The next try of the run, as the dispatcher hands it: one try landed before, so the request's bytes differ
+    // and the Gate's repeat of the first act cannot answer it: the entry itself finds the closed step.
+    let again: SeatEnded = vault.owner(TRY, &pack_agent_loop::forms::SeatRun { landed: 1, ..run }, home());
     assert_eq!(again.end, first.end);
     assert_eq!(requests(&mut vault), 1, "one model call in all");
     assert_eq!(step_rows(&mut vault).len(), 2, "one step in all");

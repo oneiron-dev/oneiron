@@ -192,7 +192,7 @@ pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: 
         // CHANGED-6, an inside seat); the yes runs the entry once and the run goes on with its answer.
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         // The call ran before and its answer is kept nowhere; nothing is sent again: the try ends, the run fails.
-        InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept | AnswerNotAtHand::Withheld) => return Ok(ended(SeatEnd::Failed { word: words::NO_MODEL })),
+        InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept | AnswerNotAtHand::Withheld) => return Ok(ended(SeatEnd::Failed { word: words::REPLY_NOT_KEPT })),
         // A refusal that no wait can change (a missing power, an unreadable form, the hub not installed) fails the
         // run with its own word: a park would wait for ever.
         InnerCall::Refused(refusal) if !refusal.word.as_str().starts_with(MODEL_ROUTING_WORDS) => return Ok(ended(SeatEnd::Failed { word: refusal.word })),
