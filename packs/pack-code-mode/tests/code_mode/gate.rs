@@ -22,7 +22,8 @@ fn status(vault: &mut Vault, run: Id) -> RunStatus {
     vault.owner(verbs::STATUS, &run_named(run), home())
 }
 
-/// The install is the core's verb and one tick; the Owner's program runs through the runner port to its end.
+/// The install is the core's verb and one tick; the Owner's program (handed in, with the review key off) runs through
+/// the runner port to its end.
 #[test]
 fn installed_with_no_step_by_hand_a_program_runs_through_the_runner_port_to_its_end() {
     let script = Arc::new(Script::default());
@@ -32,13 +33,13 @@ fn installed_with_no_step_by_hand_a_program_runs_through_the_runner_port_to_its_
     assert_eq!((answer.state.clone(), answer.calls), (RunState::Finished, 1));
     assert!(text(&answer).ends_with("input marker-input-kestrel"), "the guest was handed the caller's input: {}", text(&answer));
     let seen = status(&mut vault, answer.run);
-    assert_eq!((seen.state, seen.calls, seen.outside), (RunState::Finished, 1, false));
+    assert_eq!((seen.state, seen.calls, seen.outside), (RunState::Finished, 1, true), "code handed in with the call is outside code, run with the key off");
 }
 
 /// G34, measured: what the Gate of today hands the program for a read and a write the CALLER may make. Each of the
 /// four imports is a real nested act, judged at that call, under the pack's own Grant, which CHOICE[CMODE-2] leaves
 /// empty: each is refused `grant.missing_power`, the program is handed that refusal at that call and goes on, the
-/// run ends, and every call is journalled as refused. The write wrote nothing. (Sentence 1: NOT PASSED, G34.)
+/// run ends, and every call is journalled as the Gate's refusal. The write wrote nothing. (Sentence 1: NOT PASSED, G34.)
 #[test]
 fn today_each_nested_call_is_refused_at_that_call_under_the_packs_empty_grant_and_journalled() {
     let script = Arc::new(Script::default());
@@ -55,24 +56,25 @@ fn today_each_nested_call_is_refused_at_that_call_under_the_packs_empty_grant_an
     assert_eq!((answer.state, answer.calls), (RunState::Finished, 4));
     let journal = journal(&mut vault);
     assert_eq!(journal.iter().map(|e| (e.number, e.verb.clone())).collect::<Vec<_>>(), imports.iter().enumerate().map(|(n, v)| (n as u64, v.as_str().to_owned())).collect::<Vec<_>>());
-    assert!(journal.iter().all(|e| e.answer == Journalled::VerbRefused { word: "grant.missing_power".into() }), "{journal:?}");
+    assert!(journal.iter().all(|e| e.answer == Journalled::GateRefused { word: "grant.missing_power".into() }), "{journal:?}");
     let notes: Vec<NoteSeen> = vault.owner(notes::LIST, &ListArgs { count: None }, home());
     assert_eq!(notes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["a heron at the pond"], "the program's put wrote no note");
 }
 
-/// Sentence 3, its first half inside what the core keeps: a run stopped after its third call (the guest traps:
-/// the test's stand-in of a stop), the vault closed and opened again and ticked, then `codemode.resume`: the three
-/// journalled calls are answered from the journal (their rows unchanged, no fourth entry for them), the run goes on
-/// live from the first call past it, and its output is that of the same program run straight through. A program
-/// changed to make a different second call stops with `codemode.diverged`, and its journal is left as it was.
+/// Sentence 3, PART: the order of the calls after a reopen and `codemode.diverged` (NOT PASSED: a landed write is
+/// not done again after a PROCESS stop, G34 and CMODE-NESTED-ANSWER). The Owner gives the pack a Grant of the three
+/// verbs with the core's own verb, so each call is answered. A run stopped by a GUEST TRAP after its third call (the
+/// put among them), the vault closed, opened again and ticked, then `codemode.resume`: the three journalled calls
+/// are answered from the journal in their order, each with the marker that its answer is not at hand (the rows keep
+/// no answer bytes), no call is made again (one note put, not two), and the run goes on live from the first call
+/// past it. A program changed to make a different second call stops with `codemode.diverged`, writing nothing.
 #[test]
-fn sentence_3_resume_after_a_reopen_answers_the_journal_and_a_changed_second_call_stops_with_codemode_diverged() {
+fn sentence_3_part_after_a_guest_trap_and_a_reopen_resume_answers_the_journal_in_order_and_a_changed_call_stops_with_codemode_diverged() {
     let script = Arc::new(Script::default());
     let mut vault = vault_with(&script);
-    let code = "list\nfind heron\nput a heron\nstop\nlist";
     let imports = reads_and_write();
-    let straight = answer_of(vault.owner_answer(verbs::EXECUTE, &program(code, &imports), home()));
-    assert_eq!(straight.state, RunState::Finished);
+    give_the_pack(&mut vault, &imports);
+    let code = "list\nfind heron\nput a heron\nstop\nlist";
 
     script.stopping.store(true, Ordering::SeqCst);
     let stopped = answer_of(vault.owner_answer(verbs::EXECUTE, &program(code, &imports), home()));
@@ -85,13 +87,22 @@ fn sentence_3_resume_after_a_reopen_answers_the_journal_and_a_changed_second_cal
     };
     let before = rows_of_run(&mut vault, stopped.run);
     assert_eq!(before.len(), 3);
+    let herons = |vault: &mut Vault| -> usize {
+        let notes: Vec<NoteSeen> = vault.owner(notes::LIST, &ListArgs { count: None }, home());
+        notes.iter().filter(|n| n.text == "a heron").count()
+    };
+    let put_before = herons(&mut vault);
 
     vault.reopen();
     vault.ticks(1);
     script.stopping.store(false, Ordering::SeqCst);
     let resumed = answer_of(vault.owner_answer(verbs::RESUME, &run_named(stopped.run), home()));
     assert_eq!((resumed.state.clone(), resumed.calls), (RunState::Finished, 4));
-    assert_eq!(resumed.output, straight.output, "the same output as the program run straight through");
+    let lines: Vec<String> = text(&resumed).lines().map(str::to_owned).collect();
+    let withheld = runner::ANSWER_WITHHELD;
+    assert_eq!(&lines[..3], [format!("list done, not at hand: {withheld}"), format!("find done, not at hand: {withheld}"), format!("put done, not at hand: {withheld}")], "{lines:?}");
+    assert!(lines[3].starts_with("list "), "the call past the journal is live: {lines:?}");
+    assert_eq!(herons(&mut vault), put_before, "the resume made no journalled call again");
     let after = rows_of_run(&mut vault, stopped.run);
     assert_eq!(&after[..3], &before[..], "the three journalled calls' rows are as they were");
     assert_eq!(after.len(), 4, "one new entry: the call past the journal");
@@ -129,11 +140,13 @@ fn sentence_5_a_reader_who_may_not_see_a_run_gets_codemode_unknown_run_and_nothi
 
 /// Sentence 7, the half the core carries: while `codemode.outside_code.review` is on (its default), a program from
 /// outside the vault is kept and NOT run (no guest is started), its status says it waits on a review, and a resume
-/// is refused naming the key; once the Owner turns the key off, it runs. The key is declared RISKY.
+/// is refused naming the key; the Owner's key turned off releases no parked run (no reviewer's yes can be stored on
+/// it today: G171) and bears on runs opened after it. The key is declared RISKY.
 #[test]
-fn sentence_7_outside_code_does_not_run_while_the_review_key_is_on() {
+fn sentence_7_outside_code_does_not_run_while_the_review_key_is_on_and_the_key_turned_off_releases_no_parked_run() {
     let script = Arc::new(Script::default());
     let mut vault = vault_with(&script);
+    review_on(&mut vault);
     let mut outside = program("list", &[notes::LIST]);
     outside.source = CodeSource::Outside { origin: "https://pages.example.org/script".into() };
     let answer = answer_of(vault.owner_answer(verbs::EXECUTE, &outside, home()));
@@ -145,9 +158,11 @@ fn sentence_7_outside_code_does_not_run_while_the_review_key_is_on() {
     assert_eq!(script.loaded.load(Ordering::SeqCst), 0);
 
     proofs_host::done(vault.set(None, keys::OUTSIDE_CODE_REVIEW, Value::Bool(false)), &Name::new("setting.set"));
-    let resumed = answer_of(vault.owner_answer(verbs::RESUME, &run_named(answer.run), home()));
-    assert_eq!(resumed.state, RunState::Finished);
-    assert_eq!(script.loaded.load(Ordering::SeqCst), 1, "the Owner's key, turned off, lets it run");
+    assert_eq!(word(vault.owner_answer(verbs::RESUME, &run_named(answer.run), home())), words::REVIEW_NEEDED, "the key turned off releases no parked run");
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 0);
+    let opened_after = answer_of(vault.owner_answer(verbs::EXECUTE, &outside, home()));
+    assert_eq!(opened_after.state, RunState::Finished, "a run opened after the key went off runs");
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 1);
 }
 
 /// Close, reopen and tick: the run's status is the same, once. (`stored_rows` closes the vault.)

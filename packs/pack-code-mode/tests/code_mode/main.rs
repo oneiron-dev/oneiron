@@ -3,6 +3,7 @@
 //! `sandbox-runner`'s). The program's imports are verbs of the test client pack (`proofs-test-client`). ONE binary.
 
 mod gate;
+mod mend;
 
 use core_gate::types::{CallAnswer, Receipt};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -119,7 +120,9 @@ fn encode<T: serde::Serialize>(value: &T) -> Vec<u8> {
 }
 
 /// A rooted vault with the test client pack and this one, each installed with the core's verb and a tick, and the
-/// host's in-program runner handed `script`.
+/// host's in-program runner handed `script`. The Owner has turned `codemode.outside_code.review` off with the core's
+/// own `setting.set`, so the doors that run code handed in with the call open their runs after it; the doors of the
+/// review turn it on again ([`review_on`]).
 pub fn vault_with(script: &Arc<Script>) -> Vault {
     let build = Build::default()
         .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
@@ -128,10 +131,29 @@ pub fn vault_with(script: &Arc<Script>) -> Vault {
     let mut vault = Vault::open(build);
     vault.install(&proofs_test_client::declaration());
     vault.install(&pack_code_mode::declaration());
+    review(&mut vault, false);
     vault
 }
 
-/// The arguments of `codemode.execute` for the caller's own code with these imports.
+fn review(vault: &mut Vault, on: bool) {
+    let set = core_gate::core_body::part_a::setting::SET;
+    proofs_host::done(vault.set(None, pack_code_mode::keys::OUTSIDE_CODE_REVIEW, core_pack_api::decls::setting::Value::Bool(on)), &set);
+}
+
+/// The Owner turns `codemode.outside_code.review` on again (its default) with the core's own `setting.set`.
+pub fn review_on(vault: &mut Vault) {
+    review(vault, true);
+}
+
+/// The Owner gives this pack's holder a Grant of `powers` at `home()` with the core's own `grant.give` (the pack
+/// asks for none: CHOICE[CMODE-2]); a nested call is then judged under it, as the Gate grants it today.
+pub fn give_the_pack(vault: &mut Vault, powers: &[Name]) {
+    use core_pack_api::decls::grant::{Reach, pack_holder};
+    vault.give(pack_holder(&pack_code_mode::PACK), None, powers, Reach::At(home()));
+}
+
+/// The arguments of `codemode.execute` for code handed in with the call (outside code, whatever its label), with
+/// these imports.
 pub fn program(code: &str, imports: &[Name]) -> Execute {
     Execute { code: code.into(), input: b"marker-input-kestrel".to_vec(), imports: imports.to_vec(), source: CodeSource::Vault }
 }

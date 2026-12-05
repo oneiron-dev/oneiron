@@ -24,6 +24,7 @@ pub mod names {
 pub enum CodeSource {
     Vault,
     Outside { origin: String },
+    Record { record: Id },
 }
 
 /// `codemode.execute`: the program as text (no model writes or changes it: CHOICE[CMODE-1]), the input handed to

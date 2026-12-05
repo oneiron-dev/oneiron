@@ -1,0 +1,169 @@
+//! The doors of the mend run (reading of code-mode-1): who may start a run, which code runs with no review, what a
+//! call row keeps. Each test was seen to fail on the tree before its mend.
+
+use super::*;
+use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+use core_gate::core_body::part_a::setting as setting_verbs;
+use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::Source;
+use core_pack_api::rows::store::RowKey;
+use pack_code_mode::call_journal::{CallAnswer as Journalled, JournalEntry};
+use pack_code_mode::forms::RunState;
+use pack_code_mode::{keys, kinds, words};
+
+/// HIGH 2: bytes handed in with the call are outside code whatever label stands beside them. A program the caller
+/// labels as the vault's own is kept unrun while the review key is on: no guest is started.
+#[test]
+fn bytes_labelled_as_the_vaults_own_are_kept_unrun_while_the_review_key_is_on() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    review_on(&mut vault);
+    let answer = answer_of(vault.owner_answer(verbs::EXECUTE, &program("list", &[notes::LIST]), home()));
+    assert_eq!((answer.state, answer.calls), (RunState::AwaitingReview, 0), "the label buys no lane");
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 0, "no guest was started");
+}
+
+/// HIGH 2: a parked run stays parked after the Owner turns the key off: a change of the key bears on runs opened
+/// after it and releases none (no reviewer's yes can be stored today: G171). The run can still be cancelled.
+#[test]
+fn a_parked_run_stays_parked_after_the_review_key_goes_off_and_can_be_cancelled() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    review_on(&mut vault);
+    let mut outside = program("list", &[notes::LIST]);
+    outside.source = CodeSource::Outside { origin: "https://pages.example.org/script".into() };
+    let parked = answer_of(vault.owner_answer(verbs::EXECUTE, &outside, home()));
+    assert_eq!(parked.state, RunState::AwaitingReview);
+    proofs_host::done(vault.set(None, keys::OUTSIDE_CODE_REVIEW, Value::Bool(false)), &setting_verbs::SET);
+    assert_eq!(word(vault.owner_answer(verbs::RESUME, &run_named(parked.run), home())), words::REVIEW_NEEDED);
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 0, "the key turned off released no parked run");
+    let cancelled: pack_code_mode::forms::RunStatus = vault.owner(verbs::CANCEL, &run_named(parked.run), home());
+    assert_eq!(cancelled.state, RunState::Cancelled, "a parked run is not stuck: its starter cancels it");
+}
+
+/// HIGH 2: a member who holds the power of `setting.set` (given by the Owner with the core's own `grant.give`)
+/// cannot turn the RISKY review key off; the refusal names that the key is risky.
+#[test]
+fn a_members_change_of_the_risky_review_key_is_refused() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    let member = vault.let_in("member-setter-0001", Some(home()));
+    vault.give(Holder::person(member.person), None, &[setting_verbs::SET], Reach::Vault);
+    let refused = word(vault.set_signed(Some(member.key), keys::OUTSIDE_CODE_REVIEW, Value::Bool(false)));
+    assert_eq!(refused, Name::new("setting.risky_needs_owner"));
+}
+
+/// HIGH 2: code is the vault's own only when the call names a record of the vault that holds it: the body reads
+/// those bytes through the act's view, and the Owner's own record runs with no review while the key is on. A run's
+/// own record (whose text was handed in) is no such record: naming it keeps the run unrun.
+#[test]
+fn a_program_named_by_the_owners_record_runs_and_a_runs_own_record_does_not_launder_handed_code() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    review_on(&mut vault);
+    let put = PutRecordInput {
+        kind: Name::new("memory.record"),
+        text: "list".into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: core_pack_api::rows::scope::level::PRIVATE,
+        written_from: Vec::new(),
+        origin: b"codemode-test-program".to_vec(),
+    };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&put).expect("plain data"), ..Default::default() };
+    let (bytes, _) = proofs_host::done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD);
+    let key: RowKey = proofs_host::decode(&bytes);
+    let record = Id::from_stored(&key.key).expect("a record's key is its id");
+    let named = Execute { code: String::new(), input: b"marker-input-kestrel".to_vec(), imports: vec![notes::LIST], source: CodeSource::Record { record } };
+    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &named, home()));
+    assert_eq!(ran.state, RunState::Finished, "the vault's own record runs with no review");
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 1);
+
+    let parked = answer_of(vault.owner_answer(verbs::EXECUTE, &program("list", &[notes::LIST]), home()));
+    let laundered = Execute { source: CodeSource::Record { record: parked.run }, ..named.clone() };
+    let again = answer_of(vault.owner_answer(verbs::EXECUTE, &laundered, home()));
+    assert_eq!(again.state, RunState::AwaitingReview, "a run's record holds handed code: it is no record of the vault's own");
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 1, "no second guest was started");
+
+    let both = Execute { code: "list".into(), ..named };
+    assert_eq!(word(vault.owner_answer(verbs::EXECUTE, &both, home())), words::INPUT_UNREADABLE, "a named record and handed bytes at once are refused");
+}
+
+/// HIGH 1: an agent of the vault starts a run (its row's source follows the proved writer: an agent's generated
+/// work), and an agent who may not see it gets `codemode.unknown_run` (sentence 5 again for an agent).
+#[test]
+fn an_agent_starts_a_run_and_an_agent_elsewhere_is_not_shown_it() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    let agent = vault.let_in_agent("agent-runner-0001", Some(home()));
+    let held = vault.call_as(&agent.key, verbs::EXECUTE, &program("list", &[notes::LIST]), home());
+    assert!(matches!(held, CallAnswer::Held { .. }), "an agent's act waits on the Owner's yes first: {held:?}");
+    let (receipts, refused) = vault.confirm_every_open_ask();
+    assert!(refused.is_empty(), "the agent's run is not refused (memory.source_not_the_writers before the mend): {refused:?}");
+    let receipt = receipts.iter().find(|r| r.verb == verbs::EXECUTE).expect("the execute ran at the yes");
+    let record = receipt.changed.iter().find(|k| k.table == core_pack_api::rows::memory::TABLE_RECORD).expect("the run's record was put");
+    let run = Id::from_stored(&record.key).expect("a record's key is its id");
+    let (bytes, _) = proofs_host::done(vault.call_as(&agent.key, verbs::STATUS, &run_named(run), home()), &verbs::STATUS);
+    let seen: pack_code_mode::forms::RunStatus = proofs_host::decode(&bytes);
+    assert_eq!((seen.state, seen.calls), (RunState::Finished, 1));
+    let away = vault.let_in_agent("agent-away-0001", Some(elsewhere()));
+    assert_eq!(word(vault.call_as(&away.key, verbs::STATUS, &run_named(run), elsewhere())), words::UNKNOWN_RUN);
+}
+
+/// HIGH 3: a call row keeps no answer bytes of a read: the note the program read (under a Grant the Owner gave the
+/// pack with the core's own verb) is in the run's output, which goes through the reader's view, and in no call row.
+#[test]
+fn a_call_row_keeps_no_answer_bytes_of_a_read() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    let _: PutOutput = vault.owner(notes::PUT, &PutArgs { text: "marker-note-plover".into() }, home());
+    give_the_pack(&mut vault, &[notes::LIST]);
+    let answer = answer_of(vault.owner_answer(verbs::EXECUTE, &program("list", &[notes::LIST]), home()));
+    assert!(text(&answer).starts_with("list "), "the guest was handed the read's answer in the act: {}", text(&answer));
+    let rows: Vec<JournalEntry> = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::CALL).map(|(_, row)| row.read_in_form::<JournalEntry>().expect("a call row reads in its form")).collect();
+    vault.reopen();
+    let [entry] = rows.as_slice() else { panic!("one call row: {rows:?}") };
+    assert!(matches!(entry.answer, Journalled::AnswerWithheld { .. }), "the row keeps a digest and the marker, no answer bytes: {:?}", entry.answer);
+    let holding = vault.tables_holding(b"marker-note-plover");
+    assert!(!holding.iter().any(|t| t.starts_with(kinds::CALL.as_str())), "no call row holds the note: {holding:?}");
+}
+
+/// MED 5: a call the Gate refused (`grant.missing_power`: the pack holds no Grant) is journalled as the Gate's word,
+/// and a resume stops there, as the old cursor did, writing nothing; the run's starter may still cancel it.
+#[test]
+fn a_gate_refusal_is_journalled_as_the_gates_and_a_resume_stops_there() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    script.stopping.store(true, Ordering::SeqCst);
+    let stopped = answer_of(vault.owner_answer(verbs::EXECUTE, &program("list\nstop\nlist", &[notes::LIST]), home()));
+    script.stopping.store(false, Ordering::SeqCst);
+    let rows = |vault: &mut Vault| -> Vec<JournalEntry> {
+        let rows = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::CALL).map(|(_, row)| row.read_in_form::<JournalEntry>().expect("a call row reads")).collect();
+        vault.reopen();
+        rows
+    };
+    let before = rows(&mut vault);
+    assert_eq!(before.iter().map(|e| e.answer.clone()).collect::<Vec<_>>(), [Journalled::GateRefused { word: "grant.missing_power".into() }]);
+    assert_eq!(word(vault.owner_answer(verbs::RESUME, &run_named(stopped.run), home())), words::PROGRAM_FAILED, "the replay stops at the Gate's word");
+    assert_eq!(rows(&mut vault), before, "a stopped replay writes nothing");
+}
+
+/// HIGH 3, the long output: an output longer than `codemode.result.inline_bytes` is kept as large bytes the run's end
+/// row uses, and `codemode.result.read` gives a stretch of it through the READER's view: the Owner reads it, a
+/// second reader who holds the powers at another place is not shown the run and reads nothing.
+#[test]
+fn a_kept_long_output_is_read_through_the_readers_view_or_not_at_all() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    proofs_host::done(vault.set(None, keys::RESULT_INLINE_BYTES, Value::Int(8)), &setting_verbs::SET);
+    let answer = answer_of(vault.owner_answer(verbs::EXECUTE, &program("list", &[notes::LIST]), home()));
+    assert!(answer.output.len() > 8, "the output is longer than the inline bytes");
+    assert!(vault.tables_holding(b"marker-input-kestrel").iter().all(|t| !t.starts_with(kinds::RESULT.as_str())), "the end row keeps no inline copy");
+    vault.reopen();
+    let read = pack_code_mode::forms::ResultRead { run: answer.run, from: 4, len: 10 };
+    let slice: pack_code_mode::forms::ResultSlice = vault.owner(verbs::RESULT_READ, &read, home());
+    assert_eq!((slice.total, slice.bytes), (answer.output.len() as u64, answer.output[4..14].to_vec()), "the Owner reads the kept stretch");
+    let away = vault.let_in("member-away-0003", Some(elsewhere()));
+    assert_eq!(word(vault.call_as(&away.key, verbs::RESULT_READ, &read, elsewhere())), words::UNKNOWN_RUN);
+}

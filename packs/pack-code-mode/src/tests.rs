@@ -1,6 +1,9 @@
 //! The declaration and the bridge's pure parts.
 
-use crate::body::{hex, unhex};
+use crate::body::{journalled_refusal, source_of};
+use crate::call_journal::CallAnswer;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::{Source, Writer, WriterClass};
 use crate::{PACK, call_key, declaration, end_key, keys, words};
 use core_pack_api::base::Id;
 use core_pack_api::base::fingerprint::Purpose;
@@ -45,16 +48,23 @@ proptest! {
         prop_assert!(!call_key(run, a).key.starts_with(&call_key(other, 0).key[..34]));
         prop_assert_ne!(call_key(run, a).key, end_key(run).key);
     }
-
-    /// The run's input and seed are kept in the record's fields as hex, read back exactly.
-    #[test]
-    fn hex_reads_back_what_it_wrote(bytes in proptest::collection::vec(any::<u8>(), 0..256)) {
-        prop_assert_eq!(unhex(&hex(&bytes)), Some(bytes));
-    }
 }
 
+/// MED 5: a refusal in the called verb's own pack's words is the verb's; a word of the Gate's (a Grant, an ask) is
+/// journalled as the Gate's, and a replay stops on it.
 #[test]
-fn hex_of_odd_length_or_not_hex_does_not_read() {
-    assert_eq!(unhex("abc"), None);
-    assert_eq!(unhex("zz"), None);
+fn a_refusal_in_the_verbs_own_words_is_the_verbs_and_any_other_word_is_the_gates() {
+    let list = Name::new("notes.note.list");
+    assert_eq!(journalled_refusal(&list, &Name::new("notes.not_found")), CallAnswer::VerbRefused { word: "notes.not_found".into() });
+    assert_eq!(journalled_refusal(&list, &Name::new("grant.missing_power")), CallAnswer::GateRefused { word: "grant.missing_power".into() });
+    assert_eq!(journalled_refusal(&list, &Name::new("notesx.trick")), CallAnswer::GateRefused { word: "notesx.trick".into() });
+}
+
+/// HIGH 1: the run's record takes its source from the proved writer, in the classes Memory names.
+#[test]
+fn the_runs_source_follows_the_proved_writer() {
+    let writer = |class| Writer { id: Id::of(TEST, &[b"writer"]), class };
+    assert_eq!(source_of(&writer(WriterClass::Human)), Source::UserStated);
+    assert_eq!(source_of(&writer(WriterClass::Agent)), Source::Generated);
+    assert_eq!(source_of(&writer(WriterClass::Outside)), Source::ToolOutput);
 }
