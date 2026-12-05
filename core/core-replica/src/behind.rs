@@ -9,17 +9,17 @@ use crate::holding::{Carriage, follows_of};
 use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
 use crate::merge::{AnyMark, MergeRule, Merged, later, merge_rows, rule_for};
 use crate::reach::{KeptOut, MarkChain, Removal, delete_mark_here, is_mark_table, kept_out_by, kept_out_here};
-use crate::receive::{Outcome, Taken, index_marker, is_lineage_of, owes_index};
+use crate::receive::{Outcome, Taken, index_marker, owes_index, rides_beside};
 use crate::residence::{level_row, residence_level};
 use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, mark_key_in};
 use crate::{KIND_CONFLICT, KIND_PEER, PURPOSE_HOLDING_DIGEST, TABLE_CONFLICT, TABLE_DELETE_MARK, TABLE_PEER, words};
 use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart, Residence};
 use core_memory::index;
-use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
+use core_rows::memory::{TABLE_CLAIM, TABLE_HOLDERS, TABLE_RECORD};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK};
 use core_rows::memory::TABLE_ENTITY;
-use core_memory::{Mark, WayIn, lineage_key, mark_of, parts_of};
+use core_memory::{Mark, WayIn, holders_key, lineage_key, mark_of, parts_of};
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, Op, Row, RowKey, View};
@@ -174,7 +174,8 @@ fn kept_out(snapshot: &dyn WholeView, key: &RowKey, row: &Row) -> bool {
 /// every other machine above thin; the marks its Grant admits; and the rows its Grant admits and
 /// its level holds. A row of a kind that stays on one machine is never sent; a row of a kind this
 /// machine does not know is sent untouched. A row in an erase is never sent (RP-4). An eviction
-/// writes no mark, so it is never sent as a delete (RP-7).
+/// writes no mark, so it is never sent as a delete (RP-7). A row's lineage and its holders list
+/// ride beside it in its unit and are never sent as units of their own.
 ///
 /// What the peer follows (its worlds, its window, what it opened) is read from its own row
 /// ([`crate::Follows`]) and joined with what `peer` hands; the peer's word chooses only inside
@@ -217,7 +218,7 @@ pub fn row_unit_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer:
 /// The unit one row is sent as, or none when this peer is not sent it.
 fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catalogue_table: Option<&Name>, key: &RowKey, row: &Row) -> Option<Unit> {
     let kind = snapshot.kind(&row.kind);
-    if kind.is_some_and(|k| !k.travels()) || key.table == TABLE_LINEAGE {
+    if kind.is_some_and(|k| !k.travels()) || key.table == TABLE_LINEAGE || key.table == TABLE_HOLDERS {
         return None;
     }
     if key.table == TABLE_ACT {
@@ -242,19 +243,26 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
     if !peer.carriage.admits(&row.place) || kept_out(snapshot, key, row) || !level_holds(peer.level, want, key, row) {
         return None;
     }
-    let with: Vec<(RowKey, Row)> = snapshot.get(&lineage_key(key)).map(|l| (lineage_key(key), l)).into_iter().collect();
+    // A row read by its holders alone reaches a peer only with the list it is judged by (the row only named holders
+    // read, 2a "The replica"): the list rides in the row's unit, as the lineage does.
+    let with: Vec<(RowKey, Row)> = [lineage_key(key), holders_key(key)].into_iter().filter_map(|at| snapshot.get(&at).map(|row| (at, row))).collect();
     let rule = rule_for(kind, &key.table, MergeRule::LaterStamp);
     Some(Unit::Row(CarriedRow::new(key.clone(), row.clone(), rule, with)))
 }
 
 /// The digest of what a peer should hold of this machine's store: compared on both sides before
 /// either says "caught up" (RP-11). It covers each unit's key and content, not the stamps of acts
-/// (Vault stamps an act on each machine) and not lineage (sealed may differ by machine, ME-7).
+/// (Vault stamps an act on each machine) and not lineage (sealed may differ by machine, ME-7). Of a
+/// row's holders list it covers the body (who reads the row), not the stamp: each machine writes the
+/// same list under its own stamp when a person's erase arrives.
 pub fn holding_digest(units: &[Unit]) -> Id {
     let mut items: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     for u in units {
         let (k, v) = match u {
-            Unit::Row(c) => (postcard::to_allocvec(&c.key), postcard::to_allocvec(&c.row)),
+            Unit::Row(c) => (postcard::to_allocvec(&c.key), match c.with.iter().find(|(k, _)| k.table == TABLE_HOLDERS) {
+                Some((_, list)) => postcard::to_allocvec(&(&c.row, &list.body)),
+                None => postcard::to_allocvec(&c.row),
+            }),
             Unit::Act(a) => (postcard::to_allocvec(&a.id()), Ok(Vec::new())),
             Unit::DeleteMark(m) | Unit::EraseMark(m) => (postcard::to_allocvec(&m.key), postcard::to_allocvec(&m.mark)),
             Unit::Catalogue(c) => (postcard::to_allocvec(&c.key), postcard::to_allocvec(&c.row)),
@@ -388,15 +396,16 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, KeptOut) {
     let mut rows = BTreeMap::new();
     for u in units {
         match u {
-            // A lineage comes beside its row, never as a unit's own row or a catalogue unit's, as in `receive`.
-            Unit::Row(CarriedRow { key, .. }) | Unit::Catalogue(CatalogueUnit { key, .. }) if key.table == TABLE_LINEAGE => {}
+            // A lineage and a holders list come beside their row, never as a unit's own row or a catalogue unit's, as
+            // in `receive`.
+            Unit::Row(CarriedRow { key, .. }) | Unit::Catalogue(CatalogueUnit { key, .. }) if key.table == TABLE_LINEAGE || key.table == TABLE_HOLDERS => {}
             Unit::Row(c) => {
                 rows.insert(c.key.clone(), c.row.clone());
-                // Beside a row only its own lineage lands, by the judgement of `receive`. Where
+                // Beside a row only its own lineage and holders list land, by the judgement of `receive`. Where
                 // `receive` refuses the unit and seals a lineage past a removal cut, here the rest
                 // is left out and the lineage lands as it came: a fresh state is one peer's copy of
                 // the part taken whole, and no row of it is judged by a Grant or a cut.
-                for (k, r) in c.with.iter().filter(|(k, r)| is_lineage_of(c, k, r)) {
+                for (k, r) in c.with.iter().filter(|(k, r)| rides_beside(c, k, r)) {
                     rows.insert(k.clone(), r.clone());
                 }
             }

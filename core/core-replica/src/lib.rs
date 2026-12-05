@@ -318,6 +318,11 @@ pub mod words {
     /// A row that rides beside a unit's own row is not that row's lineage at that row's place (nothing
     /// else lands beside a row), or a lineage came as a unit's own row (it lands only beside its row).
     pub const NOT_ITS_LINEAGE: Name = Name::new("replica.not_its_lineage");
+    /// A holders list came as a unit's own row: it lands only beside its row, in that row's unit (the row only
+    /// named holders read).
+    pub const NOT_ITS_HOLDERS: Name = Name::new("replica.not_its_holders");
+    /// A row of a kind that its holders alone read came without its holders list: it lands only with it.
+    pub const HELD_WITHOUT_ITS_HOLDERS: Name = Name::new("replica.held_without_its_holders");
 }
 
 /// Every word of [`words`] (the whole crate's: [`notion::words`]).
@@ -353,6 +358,8 @@ pub fn words() -> Vec<Name> {
         RECORD_CONTENT_CHANGED,
         KEY_DELETED_FOR_GOOD,
         NOT_ITS_LINEAGE,
+        NOT_ITS_HOLDERS,
+        HELD_WITHOUT_ITS_HOLDERS,
     ]
 }
 

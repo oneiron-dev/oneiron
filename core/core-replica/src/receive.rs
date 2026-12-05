@@ -4,7 +4,7 @@
 //!
 //! | What arrives | What this function answers | The check it passes first |
 //! |---|---|---|
-//! | an ordinary row | the row (stamp kept) and its lineage, sealed here when a source was erased; its index entries in the same commit (Memory's `index_arrived`); a redaction seals what was derived here | its digest; the declared table; the sender may carry it and this machine may carry it now (the two [`Carriage`]s); a row of local authority is never replaced by a peer; a delete or an erase mark here keeps it out, for the row and every row that travels with it (RP-3, ME-4; Memory's `admit_way_in`, a vector entry included) |
+//! | an ordinary row | the row (stamp kept), its lineage, sealed here when a source was erased, and its holders list, without a person erased here (a row its holders alone read lands only with it); its index entries in the same commit (Memory's `index_arrived`); a redaction seals what was derived here | its digest; the declared table; the sender may carry it and this machine may carry it now (the two [`Carriage`]s); a row of local authority is never replaced by a peer; a delete or an erase mark here keeps it out, for the row and every row that travels with it (RP-3, ME-4; Memory's `admit_way_in`, a vector entry included) |
 //! | a signed act | Vault's append, and [`Then::Fold`]: the Gate runs the fold step in the same commit; the views of it are rewritten there | Vault's frame (signature, parents, sequence); a vault with no root takes nothing in (VA-12). Standing is the fold's (RP-5) |
 //! | a signed Setting whose key has a hook | the same as a signed act: the hook is data the Gate applies when the act counts | the fold |
 //! | a delete or an erase | the mark; the row's bytes, its lineage, its archive mark and every index entry removed in the same commit (ME-8), and so the rows of this machine's own reach, by Memory's own move (`erase_arrived_with`, `delete_arrived_with`: rows derived here, parts written here, and the rows written here of the kinds the row's kind declares as erased with it), each with its mark; for an erase, [`Then::RetireKeys`] and this machine's confirmation, at once when it held none of the bytes, else after its sweep (memory-20; never from a copy that has not joined) | the mark's digest and form; a row the engine protects keeps its row (the mark is kept as evidence); a replayed purge under a hold is refused; a row of local authority is never removed by a peer (#7793); a secret's custody row is not revoked by a peer's marker alone |
@@ -28,11 +28,11 @@ use core_base::fingerprint::Id;
 use core_machine::{MachineId, MachinePart};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_LINEAGE, TABLE_MARK};
 use core_memory::{Lineage, Mark, MarkLanding, SealCause, SourceMark};
-use core_memory::{Body, WayIn, index, index_arrived, lineage_key, redaction_arrived, seal_arrival};
-use core_rows::memory::KIND_LINEAGE;
+use core_memory::{Body, WayIn, holders_key, index, index_arrived, lineage_key, redaction_arrived, seal_arrival};
+use core_rows::memory::{Holder, Holders, KIND_HOLDERS, KIND_LINEAGE, TABLE_ENTITY, TABLE_HOLDERS};
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Change, Draft, Expected, KindDecl, Op, Row, RowKey, Stamp, View, core_only_table};
+use core_rows::store::{Batch, Change, Draft, Expected, KindDecl, Op, ReaderRule, Row, RowKey, Stamp, View, core_only_table};
 use core_vault::log::{Appended, Arrival, TABLE_ACT, append, log_place, may_take_in, retry};
 use core_vault::{ActId, SignedAct};
 use serde::{Deserialize, Serialize};
@@ -381,6 +381,12 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
     if c.key.table == TABLE_LINEAGE {
         return refuse(words::NOT_ITS_LINEAGE, "a lineage arrives beside its row, never as a unit's own row");
     }
+    // A holders list lands only beside its row, in that row's unit: alone it would say who reads a row that is not
+    // here, or change the list of one that is with no row of it. An older peer that sends a list alone has it
+    // refused here, and the row's next unit brings it.
+    if c.key.table == TABLE_HOLDERS {
+        return refuse(words::NOT_ITS_HOLDERS, "a holders list arrives beside its row, never as a unit's own row");
+    }
     if let Err(r) = may_land(view, &c.key, Some(&c.row), h) {
         return refuse(r.word, r.why);
     }
@@ -389,6 +395,11 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
         && k.table != c.key.table
     {
         return set_aside(view, &c.key, &c.row, words::WRONG_TABLE);
+    }
+    // A row of a kind that its holders alone read lands only with its holders list: without the list nothing here
+    // says who reads it. A kind this machine does not know yet is not asked; its list lands when it rides.
+    if kind.is_some_and(|k| matches!(k.readers, ReaderRule::Holders { .. })) && !c.with.iter().any(|(k, r)| is_holders_of(c, k, r)) {
+        return refuse(words::HELD_WITHOUT_ITS_HOLDERS, "a row its holders alone read arrives only with its holders list");
     }
     if local_authority(h.kinds, &c.key.table, Some(&c.row.kind)) {
         return refuse(words::LOCAL_AUTHORITY, "a row of local authority is never replaced by a peer");
@@ -544,17 +555,29 @@ pub(crate) fn is_lineage_of(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
     *key == lineage_key(&own.key) && row.kind == KIND_LINEAGE && row.place == own.row.place && row.read::<Lineage>().is_some()
 }
 
+/// True when `key` and `row` are the holders list of the unit's own row, as Memory writes it: the list rides beside
+/// its row ([`CarriedRow::with`]) and is never a unit of its own.
+pub(crate) fn is_holders_of(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
+    *key == holders_key(&own.key) && row.kind == KIND_HOLDERS && row.body::<Holders>().is_some()
+}
+
+/// True for a row that may ride beside the unit's own row: its lineage or its holders list.
+pub(crate) fn rides_beside(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
+    is_lineage_of(own, key, row) || is_holders_of(own, key, row)
+}
+
 /// The checks of a row that rides beside a unit's own row, before anything of the unit is written:
-/// the door ([`may_land`]); it is that row's lineage, at that row's place, and nothing else, so no
-/// unit writes a second table of this machine beside its own row; and what a mark here keeps out.
+/// the door ([`may_land`]); it is that row's lineage, at that row's place, or that row's holders
+/// list, and nothing else, so no unit writes another table of this machine beside its own row; and
+/// what a mark here keeps out.
 /// The two Grants were asked for that place with the unit's own row ([`may_carry`]); a mark sent as
 /// a row is asked by its world only and has no lineage, so nothing rides beside one. The removal
 /// cut refuses nothing here: a lineage whose writer is not believed leaves its row to land, and
 /// [`take_companion`] says what becomes of it. It reaches no table but Memory's lineage.
 fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed<'_>) -> Result<(), Refusal> {
     may_land(view, key, Some(row), h)?;
-    if is_mark_table(&c.key) || !is_lineage_of(c, key, row) {
-        return Err(Refusal::new(words::NOT_ITS_LINEAGE, format!("a row of {} rides beside a row; only the row's own lineage, at the row's place, does", key.table)));
+    if is_mark_table(&c.key) || !rides_beside(c, key, row) {
+        return Err(Refusal::new(words::NOT_ITS_LINEAGE, format!("a row of {} rides beside a row; only the row's own lineage, at the row's place, and its holders list do", key.table)));
     }
     keeps_out(view, key, &row.stamp)
 }
@@ -635,7 +658,10 @@ fn take_companions(view: &dyn View, mut taken: Taken, c: &CarriedRow, standing: 
 /// Memory's lineage, at the key the unit's own row names.
 // TRIAL[replica-17]: the lineage travels inside its row's unit; a lineage sealed on arrival is written under this machine's stamp, so lineage rows may differ by machine (ME-7).
 fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, standing: Stands, cuts: Cuts<'_>) -> Taken {
-    // `may_ride` lets nothing through beside a row but a lineage that reads.
+    if key.table == TABLE_HOLDERS {
+        return take_holders(view, taken, key, row);
+    }
+    // `may_ride` lets nothing through beside a row but a lineage that reads and a holders list.
     let Some(carried) = row.read::<Lineage>() else { return taken };
     let believed = cuts.believes(&row.stamp);
     let held_row = view.get(key);
@@ -663,6 +689,33 @@ fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, st
         taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &here));
     }
     taken
+}
+
+/// The holders list beside its row, after [`may_ride`]. A list changes only by Memory's moves (a person's erase; a
+/// give and a take-back, later), never with a write of its row, so it is merged on its own, whichever write of the
+/// row stands: the later stamp of the two lists stands. A person whose erase stands HERE is left out of a list that
+/// arrives after the erase (the erase took them off every list held here in its own commit; a list sent before it
+/// must not name them again), and that list is written as this machine's own. It reaches no table but Memory's
+/// holders list, at the key the unit's own row names.
+fn take_holders(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row) -> Taken {
+    let Some(mut carried) = row.body::<Holders>() else { return taken };
+    if view.get(key).is_some_and(|held| crate::merge::later(&held, row) != std::cmp::Ordering::Less) {
+        return taken;
+    }
+    let named = carried.named.len();
+    carried.named.retain(|holder| !erased_here(view, holder));
+    taken.batch = expect_as_now(taken.batch, view, key);
+    if carried.named.len() == named {
+        taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
+    } else {
+        taken.batch = taken.batch.put(Draft::of(key.clone(), KIND_HOLDERS, row.place, &carried));
+    }
+    taken
+}
+
+/// True for a person holder whose own row an erase here keeps out.
+fn erased_here(view: &dyn View, holder: &Holder) -> bool {
+    matches!(holder, Holder::Person(person) if matches!(core_memory::mark_of(view, &RowKey::by_id(TABLE_ENTITY, *person)), Some(Mark::Erased { .. })))
 }
 
 /// True when this machine keeps indexes: its table of kinds declares Memory's index kinds.
