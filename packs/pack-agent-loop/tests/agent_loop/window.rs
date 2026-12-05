@@ -2,8 +2,11 @@
 //! rows the act reads, and the seat sends exactly the window it builds.
 
 use crate::stand_ins::*;
-use pack_agent_loop::forms::{Part, Window, WindowAsked, WindowPartName};
-use pack_agent_loop::verbs;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use pack_agent_definitions::forms::{Definition, SaveArgs, Saved};
+use pack_agent_loop::forms::{ChildStart, Part, RunRef, SeatEnd, SeatRun, Window, WindowAsked, WindowPartName};
+use pack_agent_loop::{verbs, words};
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -45,3 +48,31 @@ fn the_window_answers_its_parts_in_order_and_the_seat_sends_its_messages() {
 }
 
 
+
+fn child_try(prompt: &core_pack_api::rows::store::RowKey, definition: Id, version: u32, n: &[u8]) -> SeatRun {
+    let child = ChildStart { definition, version, need: Name::new("loop.tests_need"), prompt: prompt.clone(), narrowing: None, parent: None };
+    let id = Id::of(Purpose::new("loop.tests"), &[b"child", n]);
+    SeatRun { run: RunRef::Child { asker: agent(), child: id }, id, child: Some(child), ..the_try(prompt) }
+}
+
+/// Part 1: a child's run carries the instructions of the version of its definition, read by `agentdef.get`, in the
+/// stable prefix (the part names that version's row); a version the view does not show makes no call.
+#[test]
+fn a_childs_window_carries_its_definitions_instructions_and_an_unseen_definition_makes_no_call() {
+    let mut vault = vault_with_definitions(|| replies("const answer = 4271;"));
+    let fields = Definition { name: "Invoice counter".into(), instructions: "Answer only with the count of the invoices of account 5521.".into(), ..Definition::default() };
+    let saved: Saved = vault.owner(pack_agent_definitions::verbs::SAVE, &SaveArgs { definition: None, after: None, fields }, home());
+    let prompt = message(&mut vault, "count them", home());
+    let run = child_try(&prompt, saved.made.definition, saved.made.version, b"one");
+    let window: Window = vault.owner(verbs::WINDOW, &WindowAsked { run: run.clone() }, home());
+    assert_eq!(window.parts[0].part, WindowPartName::Prefix);
+    assert_eq!(window.parts[0].rows, vec![pack_agent_definitions::version_key(&saved.made)]);
+    let _ = drive(&mut vault, run);
+    let sent = sent(&mut vault);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("Answer only with the count of the invoices of account 5521."), "{:?}", sent[0]);
+    let unseen = child_try(&prompt, Id::of(Purpose::new("loop.tests"), &[b"no such definition"]), 1, b"two");
+    let (ended, _) = drive(&mut vault, unseen);
+    assert_eq!(ended.end, SeatEnd::Failed { word: words::DEFINITION_NOT_SHOWN });
+    assert_eq!(requests(&mut vault), 1, "no call without the child's instructions");
+}

@@ -202,8 +202,9 @@ impl Try<'_> {
 
     /// A try with no step open commits the next step's opened part, sends nothing, and answers: go on.
     fn open(&self, step: u64, kept: &[KeptStep]) -> Result<Answer, Refusal> {
-        let Some(Built { made: request, .. }) = window::build(self.cx, self.view, self.core, &self.run, kept) else {
-            return Ok(ended(SeatEnd::Failed { word: words::CAUSE_NOT_SHOWN }));
+        let request = match window::build(self.cx, self.view, self.core, &self.run, kept) {
+            Ok(Built { made, .. }) => made,
+            Err(word) => return Ok(ended(SeatEnd::Failed { word })),
         };
         let opened = StepOpened { frame: None, fold_epoch: None, request, calls_at: self.run.landed + 1 };
         let batch = self.put(step, Half::Opened, StepPart::Opened(opened))?;
@@ -222,8 +223,9 @@ impl Try<'_> {
         if opened.calls_at < self.run.landed {
             return self.close_failed(step, StepEnd::NotConfirmed);
         }
-        let Some(Built { call, made, .. }) = window::build(self.cx, self.view, self.core, &self.run, kept) else {
-            return self.close_failed(step, StepEnd::Failed { word: words::CAUSE_NOT_SHOWN });
+        let (call, made) = match window::build(self.cx, self.view, self.core, &self.run, kept) {
+            Ok(Built { call, made, .. }) => (call, made),
+            Err(word) => return self.close_failed(step, StepEnd::Failed { word }),
         };
         if made.digest != opened.request.digest {
             // A row the request is made from changed since the step opened (a redaction, a step erased): nothing

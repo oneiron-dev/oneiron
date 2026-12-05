@@ -96,7 +96,10 @@ pub mod words {
     /// What a step closed with no request sent waits on: a row its request is made from changed after the step
     /// opened, and the next try opens the next step from the rows as they stand (a name in the stored step only).
     pub const REQUEST_CHANGED: Name = Name::new("loop.request_changed");
-    pub const ERRORS: [Name; 5] = [UNREADABLE, PROGRAM_NOT_CARRIED, NO_SOURCE, NOT_CONFIRMED, CAUSE_NOT_SHOWN];
+    /// A child's run names a version of its definition that the view does not show: its instructions cannot ride,
+    /// so the model is not called, and the run fails.
+    pub const DEFINITION_NOT_SHOWN: Name = Name::new("loop.definition_not_shown");
+    pub const ERRORS: [Name; 6] = [UNREADABLE, PROGRAM_NOT_CARRIED, NO_SOURCE, NOT_CONFIRMED, CAUSE_NOT_SHOWN, DEFINITION_NOT_SHOWN];
 }
 
 pub mod effects {
@@ -152,6 +155,8 @@ pub mod outside {
     /// model-routing's report of one healed reply (`HealReport { model, repairs }`): a seat's power, held so each
     /// heal is counted against the model that wrote the reply.
     pub const MODEL_HEAL_REPORT: Name = Name::new("model.heal.report");
+    /// agent-definitions' read of one version of a definition: a child's instructions (the window's prefix).
+    pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
     /// recall's ask: what the vault holds that bears on the new turn (the window's MEMORIES).
     pub const RECALL_ASK: Name = Name::new("recall.ask");
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.

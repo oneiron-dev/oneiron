@@ -11,9 +11,11 @@ use super::encode;
 use crate::forms::*;
 use crate::model_request::{self, PastStep, PastStepShown, PastTurn, RequestParts};
 use crate::steps::{Half, KeptStep, step_key};
-use crate::{keys, outside};
+use crate::{keys, outside, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, ActInput, CoreCalls, InnerCall};
 use std::collections::BTreeMap;
@@ -104,20 +106,42 @@ fn memories(cx: &ActContext, core: &dyn CoreCalls, task: &str, source: &RowKey) 
     (Some(format!("Memories:\n{}", lines.join("\n"))), served.into_iter().map(|row| row.key).collect())
 }
 
-/// The window of the next model call of `run`, from the rows the act's view gives. None: the view shows no text of
-/// the row the step is written from (the new turn), and no model is called.
-pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatRun, kept: &[KeptStep]) -> Option<Built> {
-    let source = source_of(run)?;
+/// The instructions of the version of the definition a child's run names, read by `agentdef.get` through the act's
+/// view, with the key of the version's entity (agent-definitions' `version_key`, Memory's entity table). Err: the
+/// view does not show that version (or agent-definitions is not installed, or a power is not held).
+fn instructions(core: &dyn CoreCalls, child: &ChildStart) -> Result<(String, RowKey), Name> {
+    let asked = DefinitionAsked { definition: child.definition, version: Some(child.version) };
+    let InnerCall::Done(bytes) = core.call_verb(&outside::AGENTDEF_GET, &ActInput { args: encode(&asked), ..ActInput::default() }.encode()) else {
+        return Err(words::DEFINITION_NOT_SHOWN);
+    };
+    let (seen, _) = postcard::take_from_bytes::<DefinitionSeenHead>(&bytes).map_err(|_| words::DEFINITION_NOT_SHOWN)?;
+    Ok((seen.instructions, RowKey::by_id(TABLE_ENTITY, seen.version_id)))
+}
+
+/// The window of the next model call of `run`, from the rows the act's view gives. Err with the pack's word: the
+/// view shows no text of the row the step is written from (the new turn), or no version of a child's definition,
+/// and no model is called.
+pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatRun, kept: &[KeptStep]) -> Result<Built, Name> {
+    let source = source_of(run).ok_or(words::NO_SOURCE)?;
     // Part 5, read first: with no new turn shown there is no window.
-    let task = shown_text(view, core, &source)?;
+    let task = shown_text(view, core, &source).ok_or(words::CAUSE_NOT_SHOWN)?;
     let mut parts = Vec::new();
-    // Part 1, the stable prefix: this pack's teaching of the wire, the language Setting, the opener's grammar.
-    // NEEDS[agent-definitions]: the definition's instructions and soul by `agentdef.get` (the run names no definition
-    // but a child's; an agent's own run reaches its definition through `agentdef.made_from`, not wired yet).
-    // NEEDS[persona.kit.compile]: persona publishes no kit compile yet (its names give `persona.standing.compile`).
-    // NEEDS[board grammar]: context-board publishes no read of its grammar.
-    let system_prompt = model_request::system_prompt(&format!("{WIRE_TEACHING} Write the program in {}.", language(cx)), WAKE_GRAMMAR, "", "");
-    parts.push(WindowPart { part: WindowPartName::Prefix, rows: Vec::new() });
+    // Part 1, the stable prefix: this pack's teaching of the wire, the language Setting, the opener's grammar, then
+    // a child's definition's instructions by `agentdef.get`. NEEDS[agent-definitions]: an agent's own run names no
+    // definition in `dispatch.seat.run` (its `agent` is a person id), and agent-definitions publishes no read from
+    // an agent to its definition; the soul is in no published field. NEEDS[persona.kit.compile]: persona publishes
+    // no kit compile yet (its names give `persona.standing.compile`). NEEDS[board grammar]: context-board publishes
+    // no read of its grammar.
+    let mut system_prompt = model_request::system_prompt(&format!("{WIRE_TEACHING} Write the program in {}.", language(cx)), WAKE_GRAMMAR, "", "");
+    let mut prefix_rows = Vec::new();
+    if let Some(child) = &run.child {
+        let (text, version) = instructions(core, child)?;
+        if !text.trim().is_empty() {
+            system_prompt = format!("{system_prompt}\n\nThe instructions of this agent:\n{text}");
+        }
+        prefix_rows.push(version);
+    }
+    parts.push(WindowPart { part: WindowPartName::Prefix, rows: prefix_rows });
     // Part 2, the epoch: NEEDS[C1]: `fold.window` folds talk's turns, and talk stores none before C1.
     // Part 3, the log.
     let (past_steps, log_rows) = log(run, kept);
@@ -169,5 +193,5 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     let call = CallAsked { bind: Bind::Role(outside::MODEL_ROLE.to_owned()), messages: messages.clone(), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
     let made = RequestMade { digest: Id::of(REQUEST_DIGEST, &[&encode(&call)]), earlier, board_rode: false, action };
     // NEEDS[C2]: the left-out counts come with the core's leave judge.
-    Some(Built { call, made, window: Window { messages, parts, left_out: Vec::new() } })
+    Ok(Built { call, made, window: Window { messages, parts, left_out: Vec::new() } })
 }

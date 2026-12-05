@@ -444,6 +444,34 @@ pub struct HealReport {
     pub repairs: u32,
 }
 
+// ---- NAMES[agent-definitions]: `agentdef.get`, spelt as its names file and its forms write them ----
+
+/// The input of `agentdef.get` (`GetArgs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefinitionAsked {
+    pub definition: Id,
+    pub version: Option<u32>,
+}
+
+/// The fields of `DefinitionSeen` up to its definition's instructions (`made`, `version_id`, `newest`, `on`,
+/// `retired`, `forked_from`, `place`, `saved_at`, `saved_by`, then the `Definition`'s `name`, `description`,
+/// `instructions`); the rest is left unread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefinitionSeenHead {
+    pub made: (Id, u32),
+    pub version_id: Id,
+    pub newest: u32,
+    pub on: bool,
+    pub retired: bool,
+    pub forked_from: Option<(Id, u32)>,
+    pub place: Place,
+    pub saved_at: Moment,
+    pub saved_by: Id,
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+}
+
 // ---- NAMES[recall-ranking]: `recall.ask`, spelt as its names file and its forms write them ----
 
 /// The input of `recall.ask` (`AskArgs`). The window asks with the new turn's words and every other field at the
