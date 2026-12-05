@@ -332,6 +332,23 @@ impl HybridSecretKey {
         key
     }
 
+    /// The private half of each of the two parts of the key kept as `seed` under `label`,
+    /// in its provider's own form, in the order a capsule of `0x0101` carries the parts
+    /// ([`crate::KEM_X25519_MLKEM1024_V1_PARTS`]): the 32 bytes of X25519, then the
+    /// 64-byte ML-KEM-1024 seed `d || z`. They are the halves [`Self::from_seed`] builds
+    /// the key from, so each part's provider opens what was sealed to that part of
+    /// [`Self::public_key`]: what a list's open takes ([`crate::PartKey`]) for a part whose
+    /// key is this seed's. An all-zero seed is refused.
+    /// The stack below it is wiped afterwards, as [`Self::from_seed`] wipes its own.
+    pub fn part_secrets_from_seed(seed: &[u8; 32], label: &[u8]) -> Result<[PartSecret; 2]> {
+        if seed == &[0u8; 32] {
+            return Err(Error::Primitive("zero seed"));
+        }
+        let secrets = part_secrets_inner(seed, label);
+        zeroize::zeroize_stack::<SEED_KEY_STACK_WIPE>();
+        secrets
+    }
+
     /// The matching public key.
     pub fn public_key(&self) -> &HybridPublicKey {
         &self.public
@@ -346,16 +363,11 @@ impl HybridSecretKey {
     }
 }
 
-/// Stack bytes wiped after a key is built from its seed, one per build, as
+/// Stack bytes wiped after a key is built from its seed, one size for every build, as
 /// `record::sign` sizes its signers' wipes. Stack painting (`keys::tests`, x86_64 Linux,
 /// rustc 1.96, 2026-10-14): the build reached 41,848 bytes below its caller in a release
-/// build and 149,032 in a dev build (this crate at opt-level 0), so about 2.3x and 1.8x
-/// that.
-const SEED_KEY_STACK_WIPE: usize = if cfg!(debug_assertions) {
-    256 * 1024
-} else {
-    96 * 1024
-};
+/// build and 149,032 in a dev build (this crate at opt-level 0), so about 1.8x the deeper.
+const SEED_KEY_STACK_WIPE: usize = 256 * 1024;
 
 /// Out of line, so the stack wipe in [`HybridSecretKey::from_seed`] covers its frames:
 /// the expanded seeds, and the copies the ML-KEM and X25519 constructors take by value
@@ -366,6 +378,16 @@ fn from_seed_inner(seed: &[u8; 32], label: &[u8]) -> Result<HybridSecretKey> {
     let mut x25519 = Zeroizing::new([0u8; 32]);
     expand_seed(seed, label, &mut mlkem_seed, &mut x25519)?;
     Ok(HybridSecretKey::from_seeds(&mlkem_seed, &x25519))
+}
+
+/// Out of line, so the stack wipe in [`HybridSecretKey::part_secrets_from_seed`] covers the
+/// expanded seeds and the HKDF state.
+#[inline(never)]
+fn part_secrets_inner(seed: &[u8; 32], label: &[u8]) -> Result<[PartSecret; 2]> {
+    let mut mlkem_seed = Zeroizing::new([0u8; 64]);
+    let mut x25519 = Zeroizing::new([0u8; 32]);
+    expand_seed(seed, label, &mut mlkem_seed, &mut x25519)?;
+    Ok([PartSecret::from_slice(&*x25519), PartSecret::from_slice(&*mlkem_seed)])
 }
 
 fn expand_seed(

@@ -1,0 +1,39 @@
+[package]
+name = "pack-crm"
+description = "The crm pack: where the vault stands with a person outside, and the campaign that works that person."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this).
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# A claim's value is JSON text, as the packs that read claims on a person write theirs.
+serde_json = { workspace = true }
+
+# The pack's tests: the declaration and the pure parts on their own (`src/tests.rs`), and the pack in a real vault
+# through the base host (`tests/`). Only the tests see these crates.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-memory = { workspace = true }
+core-pack = { workspace = true }
+core-people = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+# The landed packs this one calls or hears: their forms are compared byte for byte with this crate's copies, and
+# the doors run beside the real packs.
+pack-compliance = { path = "../pack-compliance" }
+pack-mail = { path = "../pack-mail" }
+pack-saved-query = { path = "../pack-saved-query" }
+proptest = { workspace = true }
+
+[[test]]
+name = "crm"
+path = "tests/crm/main.rs"

@@ -1,0 +1,35 @@
+[package]
+name = "import-old"
+description = "The reader of the bytes today's engine wrote: an old vault's archive comes over into a new folder, checked, its source untouched."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Outside the core (brief 25, `import/old/`): no core crate, pack or host names this crate, and it names none of them.
+# It reads old bytes and writes a new folder; it dispatches nothing it reads (it has no crate that could).
+[package.metadata.order]
+layer = "import"
+
+[dependencies]
+blake3 = { workspace = true }
+# The old signed log's Ed25519 signatures (crates/oneiron-authority/src/authority/crypto.rs: verify_strict, weak keys
+# refused), at the version and features leaf-crypto already builds.
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "fast", "zeroize"] }
+# The old signed log's P-256 keys and signatures (crates/oneiron-authority/src/authority/crypto.rs), at the version
+# the old engine's lock pins, with its feature `ecdsa` and no default (no pem, no std): its verifier exists only under
+# that feature. This crate calls the verifier alone; it never signs or makes a key. A P-256 signature is read here and
+# never accepted for anything new.
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa"] }
+# The old bodies and the old signed log are MessagePack (crates/oneiron-store/src/write_envelope/claim_body/codec.rs).
+rmpv = { workspace = true }
+# The old recipes' SHA-256 (crates/oneiron-fingerprint/Cargo.toml: sha2 0.10), at the version already in the lock.
+sha2 = "=0.10.9"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# The whole-vault archive is a ZIP of deflated members (crates/oneiron/src/batch/export/archive_project.rs), read as
+# the workspace already reads an import archive (zip 0.6.6, deflate only).
+zip = { version = "=0.6.6", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -76,7 +76,7 @@ pub fn add_contact(
     };
     // The entity is in the same batch, so the claim does not ask the view for its subject. One
     // upkeep indexes both.
-    let (_, _, claim_batch) = crate::moves::claim_batch_for_new_subject(view, &mut ix, claim_kind, cx, claim)?;
+    let (_, _, claim_batch) = crate::moves::claim_batch_for_new_subject(view, &mut ix, claim_kind, cx, claim, &crate::moves::admits_none, &std::collections::BTreeSet::new())?;
     Ok((id, entity.and(claim_batch).and(ix.finish())))
 }
 

@@ -92,8 +92,13 @@ impl TriggerRules for Trigger {
     /// Reads a cadence from a Setting's value.
     ///
     /// TRIAL[schedule-7]: `Value` has no trigger; a cadence is a map `{every_ms, first_at_ms?}`, `{at_ms}` or `{hour, minute, zone, days}`.
+    /// An Int is a period in milliseconds, one or more (a pack's key of a period: `Every { period_ms, first: None }`).
     fn from_value(value: &Value) -> Result<Trigger, Refusal> {
         let bad = |why: &str| Refusal::new(words::NOT_A_CADENCE, why.to_string());
+        if let Some(ms) = value.as_int() {
+            let period_ms = u64::try_from(ms).ok().filter(|ms| *ms > 0).ok_or_else(|| bad("a period is a whole number of milliseconds, one or more"))?;
+            return Ok(Trigger::Every { period_ms, first: None });
+        }
         let map = value.as_map().ok_or_else(|| bad("a cadence is a map with `every_ms`, `at_ms` or `zone`"))?;
         let civil = map.contains_key("zone");
         let fields: &[&str] = if civil { &["hour", "minute", "zone", "days"] } else { &["every_ms", "first_at_ms", "at_ms"] };

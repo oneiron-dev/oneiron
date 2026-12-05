@@ -1,0 +1,97 @@
+# Written by `python3 -I tools/workspace_hack.py --write`: do not edit by hand (without --write it checks this file).
+# Every outside crate that one member alone would build with other features than the whole workspace does, with the
+# workspace's features (dev-dependencies for the target, build-dependencies for the host): tools/test_change.py adds
+# this member to every test build it starts, so that no selection builds these crates again. A shipped build never sees it.
+[package]
+name = "workspace-hack"
+description = "Test equipment: names outside crates with the workspace's features so that every test build unifies them the same way. Holds no code."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "leaf"
+
+[lib]
+test = false
+doctest = false
+
+[dev-dependencies]
+allocator-api2 = { version = "0.2.21", features = ["alloc", "std"] }
+base64ct = { version = "1.8.3", default-features = false, features = ["alloc"] }
+bit-set = { version = "0.8.0", features = ["std"] }
+bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
+block-buffer = { version = "0.12.1", default-features = false, features = ["zeroize"] }
+bytecount = { version = "0.6.9", default-features = false, features = ["runtime-dispatch-simd"] }
+chacha20 = { version = "0.10.2", default-features = false, features = ["cipher", "rng", "xchacha", "zeroize"] }
+chrono = { version = "0.4.45", features = ["alloc", "clock", "iana-time-zone", "js-sys", "now", "oldtime", "std", "wasm-bindgen", "wasmbind", "winapi", "windows-link"] }
+cipher = { version = "0.5.2", default-features = false, features = ["block-buffer", "block-padding", "stream-wrapper"] }
+const-oid-0-10-2 = { package = "const-oid", version = "0.10.2", default-features = false, features = ["db"] }
+const-oid-0-9-6 = { package = "const-oid", version = "0.9.6", default-features = false, features = ["db", "std"] }
+crc32fast = { version = "1.5.6", features = ["std"] }
+crypto-common = { version = "0.2.2", default-features = false, features = ["rand_core"] }
+der = { version = "0.7.10", default-features = false, features = ["alloc", "derive", "flagset", "oid", "pem", "std", "zeroize"] }
+digest-0-10-7 = { package = "digest", version = "0.10.7", features = ["alloc", "block-buffer", "const-oid", "core-api", "mac", "oid", "std", "subtle"] }
+digest-0-11-3 = { package = "digest", version = "0.11.3", features = ["alloc", "block-api", "mac", "oid", "zeroize"] }
+dom_query = { version = "0.28.0", features = ["markdown", "mini_selector"] }
+flate2 = { version = "1.1.11", features = ["any_impl", "miniz_oxide", "runtime_detection", "rust_backend"] }
+generic-array = { version = "0.14.7", default-features = false, features = ["more_lengths", "zeroize"] }
+getrandom = { version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
+hashbrown = { version = "0.17.2", default-features = false, features = ["allocator-api2", "inline-more"] }
+hybrid-array = { version = "0.4.15", default-features = false, features = ["alloc", "ctutils", "extra-sizes", "zeroize"] }
+icu_collections = { version = "2.3.0", default-features = false, features = ["alloc"] }
+icu_locale_core = { version = "2.3.0", default-features = false, features = ["alloc", "zerovec"] }
+icu_provider = { version = "2.3.1", default-features = false, features = ["alloc", "baked"] }
+idna = { version = "1.1.0", features = ["alloc", "compiled_data", "std"] }
+inout = { version = "0.2.2", default-features = false, features = ["block-padding"] }
+libc = { version = "0.2.191", features = ["std"] }
+litemap = { version = "0.8.3", default-features = false, features = ["alloc"] }
+memchr = { version = "2.8.3", features = ["alloc", "std"] }
+num-traits = { version = "0.2.19", features = ["i128", "std"] }
+once_cell = { version = "1.21.4", features = ["alloc", "race", "std"] }
+phf = { version = "0.13.1", features = ["macros", "phf_macros", "std"] }
+phf_shared = { version = "0.13.1", features = ["std"] }
+potential_utf = { version = "0.1.6", default-features = false, features = ["alloc", "writeable", "zerovec"] }
+rand = { version = "0.10.4", features = ["alloc", "std", "std_rng", "sys_rng", "thread_rng"] }
+rmpv = { version = "1.3.1", default-features = false, features = ["serde", "serde_bytes", "with-serde"] }
+serde = { version = "1.0.229", features = ["alloc", "derive", "serde_derive", "std"] }
+serde_core = { version = "1.0.229", features = ["alloc", "result", "std"] }
+sha2 = { version = "0.11.0", features = ["alloc", "oid", "zeroize"] }
+signature = { version = "3.0.0", default-features = false, features = ["alloc", "digest", "rand_core"] }
+simd-adler32 = { version = "0.3.10", features = ["const-generics", "std"] }
+similar = { version = "2.7.0", features = ["text"] }
+smallvec = { version = "1.16.6", default-features = false, features = ["const_generics", "serde", "union"] }
+stable_deref_trait = { version = "1.2.1", features = ["alloc", "std"] }
+subtle = { version = "2.6.1", features = ["const-generics", "i128", "std"] }
+thiserror = { version = "2.0.21", features = ["std"] }
+time = { version = "0.3.55", features = ["alloc", "formatting", "parsing", "std"] }
+tinystr = { version = "0.8.4", default-features = false, features = ["alloc", "zerovec"] }
+typenum = { version = "1.20.1", default-features = false, features = ["const-generics"] }
+uuid = { version = "1.29.3", features = ["rng", "std", "v4"] }
+writeable = { version = "0.6.4", default-features = false, features = ["alloc"] }
+yoke = { version = "0.8.3", default-features = false, features = ["alloc", "derive", "zerofrom"] }
+zerocopy = { version = "0.8.57", default-features = false, features = ["derive", "simd", "zerocopy-derive"] }
+zerofrom = { version = "0.1.8", default-features = false, features = ["alloc", "derive"] }
+zeroize = { version = "1.9.0", features = ["alloc", "derive", "zeroize_derive"] }
+zerotrie = { version = "0.2.5", default-features = false, features = ["alloc", "yoke", "zerofrom"] }
+zerovec = { version = "0.11.8", default-features = false, features = ["alloc", "derive", "yoke"] }
+
+[target.aarch64-apple-darwin.dev-dependencies]
+block2 = { version = "0.6.2", features = ["alloc", "std"] }
+objc2 = { version = "0.6.4", features = ["alloc", "exception", "std"] }
+objc2-foundation = { version = "0.3.2", features = ["FoundationErrors", "FoundationLegacySwiftCompatibility", "NSAffineTransform", "NSAppleEventDescriptor", "NSAppleEventManager", "NSAppleScript", "NSArchiver", "NSArray", "NSAttributedString", "NSAutoreleasePool", "NSBackgroundActivityScheduler", "NSBundle", "NSByteCountFormatter", "NSByteOrder", "NSCache", "NSCalendar", "NSCalendarDate", "NSCharacterSet", "NSClassDescription", "NSCoder", "NSComparisonPredicate", "NSCompoundPredicate", "NSConnection", "NSData", "NSDate", "NSDateComponentsFormatter", "NSDateFormatter", "NSDateInterval", "NSDateIntervalFormatter", "NSDebug", "NSDecimal", "NSDecimalNumber", "NSDictionary", "NSDistantObject", "NSDistributedLock", "NSDistributedNotificationCenter", "NSEnergyFormatter", "NSEnumerator", "NSError", "NSException", "NSExpression", "NSExtensionContext", "NSExtensionItem", "NSExtensionRequestHandling", "NSFileCoordinator", "NSFileHandle", "NSFileManager", "NSFilePresenter", "NSFileVersion", "NSFileWrapper", "NSFormatter", "NSGarbageCollector", "NSGeometry", "NSHFSFileTypes", "NSHTTPCookie", "NSHTTPCookieStorage", "NSHashTable", "NSHost", "NSISO8601DateFormatter", "NSIndexPath", "NSIndexSet", "NSInflectionRule", "NSInvocation", "NSItemProvider", "NSJSONSerialization", "NSKeyValueCoding", "NSKeyValueObserving", "NSKeyValueSharedObservers", "NSKeyedArchiver", "NSLengthFormatter", "NSLinguisticTagger", "NSListFormatter", "NSLocale", "NSLocalizedNumberFormatRule", "NSLock", "NSMapTable", "NSMassFormatter", "NSMeasurement", "NSMeasurementFormatter", "NSMetadata", "NSMetadataAttributes", "NSMethodSignature", "NSMorphology", "NSNetServices", "NSNotification", "NSNotificationQueue", "NSNull", "NSNumberFormatter", "NSObjCRuntime", "NSObject", "NSObjectScripting", "NSOperation", "NSOrderedCollectionChange", "NSOrderedCollectionDifference", "NSOrderedSet", "NSOrthography", "NSPathUtilities", "NSPersonNameComponents", "NSPersonNameComponentsFormatter", "NSPointerArray", "NSPointerFunctions", "NSPort", "NSPortCoder", "NSPortMessage", "NSPortNameServer", "NSPredicate", "NSProcessInfo", "NSProgress", "NSPropertyList", "NSProtocolChecker", "NSProxy", "NSRange", "NSRegularExpression", "NSRelativeDateTimeFormatter", "NSRunLoop", "NSScanner", "NSScriptClassDescription", "NSScriptCoercionHandler", "NSScriptCommand", "NSScriptCommandDescription", "NSScriptExecutionContext", "NSScriptKeyValueCoding", "NSScriptObjectSpecifiers", "NSScriptStandardSuiteCommands", "NSScriptSuiteRegistry", "NSScriptWhoseTests", "NSSet", "NSSortDescriptor", "NSSpellServer", "NSStream", "NSString", "NSTask", "NSTermOfAddress", "NSTextCheckingResult", "NSThread", "NSTimeZone", "NSTimer", "NSURL", "NSURLAuthenticationChallenge", "NSURLCache", "NSURLConnection", "NSURLCredential", "NSURLCredentialStorage", "NSURLDownload", "NSURLError", "NSURLHandle", "NSURLProtectionSpace", "NSURLProtocol", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSUUID", "NSUbiquitousKeyValueStore", "NSUndoManager", "NSUnit", "NSUserActivity", "NSUserDefaults", "NSUserNotification", "NSUserScriptTask", "NSValue", "NSValueTransformer", "NSXMLDTD", "NSXMLDTDNode", "NSXMLDocument", "NSXMLElement", "NSXMLNode", "NSXMLNodeOptions", "NSXMLParser", "NSXPCConnection", "NSZone", "alloc", "bitflags", "block2", "libc", "objc2-core-foundation", "std"] }
+
+[build-dependencies]
+fastrand = { version = "2.5.0", features = ["alloc", "std"] }
+foldhash = { version = "0.2.0", features = ["std"] }
+indexmap = { version = "2.14.2", features = ["std"] }
+proc-macro2 = { version = "1.0.107", features = ["proc-macro"] }
+quote = { version = "1.0.47", features = ["proc-macro"] }
+serde_json = { version = "1.0.154", features = ["alloc", "indexmap", "preserve_order", "raw_value", "std"] }
+syn-2-0-119 = { package = "syn", version = "2.0.119", features = ["clone-impls", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit"] }
+
+[target.x86_64-unknown-linux-gnu.build-dependencies]
+syn-3-0-10 = { package = "syn", version = "3.0.10", features = ["clone-impls", "derive", "extra-traits", "fold", "full", "parsing", "printing", "proc-macro", "visit", "visit-mut"] }
+
+[target.aarch64-apple-darwin.build-dependencies]
+syn-3-0-10 = { package = "syn", version = "3.0.10", features = ["clone-impls", "derive", "extra-traits", "fold", "full", "parsing", "printing", "proc-macro", "visit"] }

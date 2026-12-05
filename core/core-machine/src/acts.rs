@@ -61,6 +61,12 @@ pub const KIND_KEY_RECORD_PUBLISHED: Name = Name::new("machine.key_record_publis
 pub const KIND_KEY_RECORD_ACTIVATED: Name = Name::new("machine.key_record_activated");
 /// A key record that no live capsule names is retired.
 pub const KIND_KEY_RECORD_RETIRED: Name = Name::new("machine.key_record_retired");
+/// A machine pins the post-quantum key its receipts are signed with ([`crate::signing_pin`]).
+pub const KIND_SIGNING_KEY_PINNED: Name = Name::new("machine.signing_key_pinned");
+/// A capsule sealed in this act's commit names key records: the inventory's answer as a value of the log.
+pub const KIND_KEY_RECORDS_NAMED: Name = Name::new("machine.key_records_named");
+/// A capsule that named key records ended (opened and adopted, taken back, wrapped again): it names none from here on.
+pub const KIND_KEY_RECORDS_RELEASED: Name = Name::new("machine.key_records_released");
 
 /// Machine's kinds of signed act.
 pub const ACT_KINDS: &[Name] = &[
@@ -78,6 +84,9 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_KEY_RECORD_PUBLISHED,
     KIND_KEY_RECORD_ACTIVATED,
     KIND_KEY_RECORD_RETIRED,
+    KIND_KEY_RECORDS_NAMED,
+    KIND_KEY_RECORDS_RELEASED,
+    KIND_SIGNING_KEY_PINNED,
 ];
 
 /// Card T2: Machine's kinds that are an END: all each does is take a machine's standing away. The
@@ -432,6 +441,12 @@ fn fold_into(p: &mut MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), 
         key_records::activated(p, act, read(act)?, h)
     } else if *k == KIND_KEY_RECORD_RETIRED {
         key_records::retired(p, act, read(act)?, h)
+    } else if *k == KIND_SIGNING_KEY_PINNED {
+        crate::signing_pin::pinned(p, act, read(act)?, h)
+    } else if *k == KIND_KEY_RECORDS_NAMED {
+        key_records::named_by_capsule(p, act, read(act)?, h)
+    } else if *k == KIND_KEY_RECORDS_RELEASED {
+        key_records::released_by_capsule(p, act, read(act)?, h)
     } else {
         refuse(words::NOT_MACHINE_KIND, "this kind of signed act is not Machine's")
     }

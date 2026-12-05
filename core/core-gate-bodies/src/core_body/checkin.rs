@@ -27,6 +27,20 @@ pub const LET_GO: Name = Name::new("checkin.let_go");
 pub const WITHDRAW: Name = Name::new("checkin.withdraw");
 pub const OPEN_ASKS: Name = Name::new("checkin.open_asks");
 pub const WRITE_MODE_ROW: Name = Name::new("checkin.write_mode_row");
+/// Card T23-FIRST-KEY: the caller opens their own sudo mode, by a fresh login our host attests (a signed moment, never
+/// the caller's word) or by a key of their own (a passkey is one).
+pub const OPEN_SUDO: Name = Name::new("checkin.open_sudo");
+/// The ruling ERASE-WAIT: the erase entries of the vault's activity, oldest first; an Owner of the vault reads them.
+pub const ERASE_ENTRIES: Name = Name::new("checkin.erase_entries");
+
+/// `checkin.open_sudo`: what opened the mode, a fresh login (`ProofKind::FreshLogin`) or a key of the caller's own
+/// (`ProofKind::HolderKey`). A fresh login carries `login`, our host's attestation of it (`Gate::attest_fresh_login`);
+/// with none it opens nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenSudoArgs {
+    pub by: core_checkin::ProofKind,
+    pub login: Option<core_people::proof::FreshLogin>,
+}
 
 /// `checkin.answer`: the reply, the proof it carries, and the exact effect it is for (CK-4).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +71,28 @@ pub struct OpenAskSeen {
     pub asker: PersonId,
     pub rung: u32,
     pub may_object: bool,
+    /// The rows the held call names among the rows its run binds (`ActInput::binds`), each with what its caller was
+    /// shown of it at the ask: the yes is a yes to the call on these rows as they stood so (need BOUND-KEYS). Filled
+    /// by the Gate's step (`call::hands`, `Step::OpenAsks`); empty for a call that names none.
+    /// It can NOT show a row's content: only its key and the version the caller's view gave.
+    pub named: Vec<NamedRowShown>,
+    /// Need ADEF-NEW-6: for a held admission of one agent inside a person's act (`pack.admit_agent_of_act`), what the
+    /// yes admits: the agent, the digest of the version, its label and its Grant. Filled by the Gate's step, as
+    /// `named` is; `None` for every other ask. It can NOT show the definition's text: only what the admission names.
+    pub admits: Option<core_pack_api::AdmitOfActArgs>,
+}
+
+/// One row a held call names, as its ask shows it ([`OpenAskSeen::named`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedRowShown {
+    pub key: core_rows::store::RowKey,
+    /// The version the caller's view gave at the ask; `None`: not there for the caller (absent, or not given), and
+    /// always for a row read through the called pack's view (`through`).
+    pub shown: Option<Id>,
+    /// The called pack, for a row of its own kind it declares nameable by its callers (`Declaration::named_by_callers`,
+    /// need MR-11): the row was frozen through that pack's view, which the caller may not read, so only its key and
+    /// this name are shown. `None`: a row read through the caller's view.
+    pub through: Option<Name>,
 }
 
 /// `checkin.write_mode_row`: put a row, or clear one.
@@ -75,6 +111,9 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: write(LET_GO, "checkin.ask_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], LET_GO), run: let_go },
         CoreVerb { decl: write(WITHDRAW, "checkin.withdraw_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], WITHDRAW), run: withdraw },
         CoreVerb { decl: read(OPEN_ASKS, "checkin.nothing", "checkin.open_asks_seen", powers::READ), run: open_asks },
+        CoreVerb { decl: read(ERASE_ENTRIES, "checkin.nothing", "checkin.erase_entries", powers::READ), run: erase_entries },
+        // The mode lapses by itself after its idle length; nothing undoes an opening.
+        CoreVerb { decl: write(OPEN_SUDO, "checkin.open_sudo_args", "checkin.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &asks, &[], OPEN_SUDO), run: open_sudo },
         // Card T15: the guarded effect is bound to the change, and `mode_change_reaches` says it for each call.
         // TRIAL[join-T15-reaches]: the verb ALSO declares "a security control switched off" for every call, so that the door that reads only declarations holds an Owner's loosening too; the declaration goes when the Gate's door asks `core_body::reaches` once per act (then a tightening row and a clear meet no guard).
         CoreVerb {
@@ -153,11 +192,48 @@ fn withdraw(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_
 }
 
 fn open_asks(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    Ok(CoreAnswer { output: output(&open_asks_seen(cx, view)?), batch: Batch::new(), acts: Vec::new() })
+}
+
+/// The caller's open asks, each with no named row: the Gate's step fills them from its held acts.
+pub fn open_asks_seen(cx: &ActContext, view: &dyn View) -> Result<Vec<OpenAskSeen>, Refusal> {
     let for_whom = person_of(cx)?;
-    let seen: Vec<OpenAskSeen> = core_checkin::open_asks(view, for_whom)
+    Ok(core_checkin::open_asks(view, for_whom)
         .into_iter()
-        .map(|a| OpenAskSeen { ask: a.id, class: a.class, effect: a.effect, asker: a.asker, rung: a.rung, may_object: a.may_object })
-        .collect();
+        .map(|a| OpenAskSeen { ask: a.id, class: a.class, effect: a.effect, asker: a.asker, rung: a.rung, may_object: a.may_object, named: Vec::new(), admits: None })
+        .collect())
+}
+
+/// `checkin.open_sudo` with the strength of the proof the Gate took from the caller (People's `Proved::strength`): the
+/// caller's own mode, on this machine alone (Check-in's `open_sudo` judges the proof kind against the strength: a
+/// holder's key proved only by a host's word opens nothing). A fresh login counts only as our host's signed
+/// attestation for the caller in this vault (People's `prove_fresh_login`); Check-in judges its moment. It reaches no
+/// guarded effect and changes no power; it can NOT open another person's mode.
+pub fn open_sudo_proved(strength: Strength, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: OpenSudoArgs = args(&OPEN_SUDO, input)?;
+    let person = person_of(cx)?;
+    let login_at = match &a.login {
+        Some(login) => Some(core_people::proof::prove_fresh_login(&facts.folded.rooting(), facts.folded.vault.vault(), facts.machine, person, login)?),
+        None => None,
+    };
+    let batch = core_checkin::open_sudo(view, person, a.by, strength, login_at, cx.at, core_vault::log::log_place())?;
+    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+}
+
+// The declared body is handed no proof: it opens with the weakest strength (a host's word), so a key's opening is
+// refused through it; the Gate's call of `checkin.open_sudo` hands the proof's strength (as for `checkin.answer`).
+fn open_sudo(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    open_sudo_proved(Strength::HostWord, cx, view, input, facts)
+}
+
+/// The erase entries (the ruling ERASE-WAIT: "written to the vault's activity log, where any owner sees it"): any
+/// Owner of the vault reads every entry; anyone else reads none, as a read answers a row its reader may not see (the
+/// Gate's read rule: the same bytes whatever the reader cannot see). It reads Check-in's table of entries alone.
+fn erase_entries(cx: &ActContext, view: &dyn View, _input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let seen = match cx.actor.person_id().is_some_and(|p| actor(PersonId(p), facts).is_owner) {
+        true => core_checkin::read_erase_entries(view),
+        false => Vec::new(),
+    };
     Ok(CoreAnswer { output: output(&seen), batch: Batch::new(), acts: Vec::new() })
 }
 

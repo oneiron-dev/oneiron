@@ -1,0 +1,211 @@
+//! The compiled body: one module per group of verbs. Every verb finds the artifact first, as this act is shown it
+//! and inside the act's place; every row it writes hangs on that row and is written at that row's place.
+
+pub(crate) mod files;
+pub(crate) mod pointers;
+pub(crate) mod threads;
+
+use crate::{PACK, fills, keys, kinds, port, tables, verbs, words};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::store::{Batch, KindDecl, Row, RowKey, View};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortCall, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+pub struct ArtifactsBody(Declaration);
+
+impl ArtifactsBody {
+    pub fn new() -> ArtifactsBody {
+        ArtifactsBody(crate::declaration())
+    }
+}
+
+impl Default for ArtifactsBody {
+    fn default() -> Self {
+        ArtifactsBody::new()
+    }
+}
+
+/// The key of a file's row: an Entity of Memory's, by its id.
+pub fn file_key(file: Id) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, file)
+}
+
+/// The key of one version of a file: the file's stored id, then `/v/` and the number as 8 bytes, big-endian.
+pub fn version_key(file: Id, number: u64) -> RowKey {
+    RowKey::new(tables::VERSION, [file.to_stored().as_slice(), b"/v/", &number.to_be_bytes()].concat())
+}
+
+/// A key of this pack's `table` under an artifact's own key: the artifact's key, then a part that begins with `/`.
+pub(crate) fn under(table: Name, artifact: &RowKey, parts: &[&[u8]]) -> RowKey {
+    RowKey::new(table, [artifact.key.as_slice(), parts.concat().as_slice()].concat())
+}
+
+pub(crate) fn refuse(word: Name, why: impl Into<String>) -> Refusal {
+    Refusal::new(word, why.into())
+}
+
+pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("a form of this pack is plain data")
+}
+
+/// A form read in exactly its bytes: a byte after the form is refused as a form that does not read.
+pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    match postcard::take_from_bytes::<T>(bytes) {
+        Ok((value, [])) => Ok(value),
+        _ => Err(refuse(words::UNREADABLE, format!("{what} does not read as its form"))),
+    }
+}
+
+pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Answer {
+    Answer { output: encode(output), batch, ..Answer::default() }
+}
+
+/// One act of this body: what every verb is handed.
+pub(crate) struct Act<'a> {
+    pub body: &'a ArtifactsBody,
+    pub cx: &'a ActContext,
+    pub view: &'a dyn View,
+    pub core: &'a dyn CoreCalls,
+}
+
+impl Act<'_> {
+    pub fn kind(&self, name: &Name) -> &KindDecl {
+        self.body.0.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+    }
+
+    /// The artifact's row, as this act is shown it and inside the act's place. A row out of reach, a row of this
+    /// pack's own tables and no row at all are one answer.
+    pub fn artifact(&self, key: &RowKey) -> Result<Row, Refusal> {
+        let shown = if key.table.is_under(&PACK) { None } else { self.view.get(key) };
+        shown.filter(|row| row.place.is_inside(&self.cx.place)).ok_or_else(|| refuse(words::NO_SUCH_ARTIFACT, "no artifact at that key is shown to this act at its place"))
+    }
+
+    /// The row a copy of one version's content hangs on (a pointer's pinned bytes, an export, the words a detached
+    /// thread keeps): for a plain file of this pack the version's own row, so that an erase of that one version
+    /// takes the copy; for another kind the artifact's row (its versions are its filler's rows, not shown here).
+    pub fn hangs_on(&self, artifact: &RowKey, row: &Row, version: u64) -> RowKey {
+        file_of(artifact).filter(|_| is_file(row)).map_or_else(|| artifact.clone(), |file| version_key(file, version))
+    }
+
+    /// The pack named to fill the port for a kind of row, in the Setting `artifacts.kind.fillers`.
+    pub fn filler_of(&self, kind: &Name) -> Result<Name, Refusal> {
+        let named = match self.cx.settings.get(&keys::KIND_FILLERS) {
+            Some(Value::Map(fillers)) => fillers.get(kind.as_str()).and_then(|pack| match pack {
+                Value::Name(pack) => Some(pack.clone()),
+                _ => None,
+            }),
+            _ => None,
+        };
+        named.ok_or_else(|| refuse(words::NO_FILLER, format!("no pack fills {} for the kind {kind}: name one in the Setting {}", port::KIND, keys::KIND_FILLERS)))
+    }
+
+    /// One operation of the port, asked of the filler of this artifact's kind. Every operation is a read: it
+    /// answers while this body runs.
+    pub fn ask<Q: Serialize, A: DeserializeOwned>(&self, artifact: &Row, operation: Name, request: &Q) -> Result<A, Refusal> {
+        let call = PortCall::new(port::KIND, operation.clone()).filled_by(self.filler_of(&artifact.kind)?);
+        let answer = self.core.call_port(&call, &encode(request), None).answered()?;
+        postcard::from_bytes(&answer).map_err(|_| refuse(words::FILLER_UNREADABLE, format!("the filler's answer to {operation} does not read as the port's form")))
+    }
+
+    /// The proved writer of this act, and the label of what it writes.
+    pub fn writer(&self) -> (WriteContext, Source) {
+        let writer = self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Human });
+        let source = match writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            _ => Source::ToolOutput,
+        };
+        (WriteContext { writer, at: self.cx.at }, source)
+    }
+
+    /// An Int key of this pack's as a count of bytes or places; a value that does not read is the default.
+    pub fn int(&self, key: &Name) -> i64 {
+        let declared = || self.body.0.keys.iter().find(|decl| &decl.name == key).and_then(|decl| decl.default.as_int()).unwrap_or(0);
+        self.cx.settings.get(key).and_then(Value::as_int).unwrap_or_else(declared)
+    }
+}
+
+impl CompiledBody for ArtifactsBody {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the artifacts pack has no entry {name}")))?;
+        let frame = read_input(verb, &cx.place, input)?;
+        let act = Act { body: self, cx, view, core };
+        let args = frame.args.as_slice();
+        if name == &verbs::LIST {
+            act.list(decode(args, "the list asked")?)
+        } else if name == &verbs::VERSIONS {
+            act.versions(decode(args, "the artifact asked")?)
+        } else if name == &verbs::READ {
+            act.read(decode(args, "the read asked")?)
+        } else if name == &verbs::UNITS {
+            act.units(decode(args, "the version asked")?)
+        } else if name == &verbs::UPLOAD {
+            act.upload(decode(args, "the upload")?)
+        } else if name == &verbs::EXPORT {
+            act.export(decode(args, "the version asked")?)
+        } else if name == &verbs::VERSION_ARCHIVE || name == &verbs::VERSION_RESTORE {
+            act.set_archived(decode(args, "the file's version")?, name == &verbs::VERSION_ARCHIVE)
+        } else if name == &fills::VERSIONS {
+            act.fill_versions(decode(args, "the port's request")?)
+        } else if name == &fills::UNITS {
+            act.fill_units(decode(args, "the port's request")?)
+        } else if name == &fills::CARRY {
+            act.fill_carry(decode(args, "the port's request")?)
+        } else if name == &fills::FILE {
+            act.fill_file(decode(args, "the port's request")?)
+        } else if name == &fills::PIN {
+            act.fill_pin(decode(args, "the port's request")?)
+        } else if name == &verbs::THREADS {
+            act.threads(decode(args, "the artifact asked")?)
+        } else if name == &verbs::THREAD_BRIEF {
+            act.brief(decode(args, "the thread named")?)
+        } else if name == &verbs::COMMENT {
+            act.comment(decode(args, "the comment")?)
+        } else if name == &verbs::COMMENT_REMOVE || name == &verbs::COMMENT_RESTORE {
+            act.set_removed(decode(args, "the comment named")?, name == &verbs::COMMENT_REMOVE)
+        } else if name == &verbs::THREAD_RESOLVE || name == &verbs::THREAD_REOPEN {
+            act.set_status(decode(args, "the thread named")?, name == &verbs::THREAD_RESOLVE)
+        } else if name == &verbs::THREAD_ASSIGN {
+            act.assign(decode(args, "the assignment")?)
+        } else if name == &verbs::THREAD_CARRY {
+            act.carry(decode(args, "the carry")?)
+        } else if name == &verbs::PUBLISH {
+            act.publish(decode(args, "the publish")?, &frame.audience)
+        } else if name == &verbs::REPOINT {
+            act.repoint(decode(args, "the repoint")?, &frame.audience)
+        } else if name == &verbs::UNPUBLISH {
+            act.unpublish(decode(args, "the pointer named")?)
+        } else if name == &verbs::SERVE {
+            act.serve(decode(args, "the serve")?)
+        } else if name == &verbs::TREE_READ {
+            act.tree_read(decode(args, "the tree read asked")?)
+        } else if name == &verbs::ADMITS {
+            act.admits(decode(args, "the pointer named")?)
+        } else {
+            Err(refuse(words::NO_SUCH_ENTRY, format!("the artifacts pack has no entry {name}")))
+        }
+    }
+
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// The file an artifact's key names, when the artifact is a row of Memory's entity table.
+pub(crate) fn file_of(artifact: &RowKey) -> Option<Id> {
+    (artifact.table == TABLE_ENTITY).then(|| Id::from_stored(&artifact.key)).flatten()
+}
+
+/// A plain file of this pack at `artifact`, for this pack's own entries of the port: any other kind of row is not
+/// theirs to answer for.
+pub(crate) fn is_file(row: &Row) -> bool {
+    row.kind == kinds::FILE
+}

@@ -1,8 +1,8 @@
 //! The compiled body of the judge pack. A read answers an empty batch; the job's verb answers counts.
 
 use crate::declaration::{DEFAULT_RUNGS, FIT_PAIRS_ENOUGH, declaration};
-use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, RungSeated, RungsSeated};
-use crate::model_forms::{self, Bind, CallKind, OffersAsked, OffersShown};
+use crate::forms::{FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, LabelsAsked, LabelsShown, RungSeated, RungsSeated};
+use crate::model_forms::{self, Bind, CallKind, OffersAsked};
 use crate::values::Rung;
 use crate::{PACK, fit, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -103,7 +103,7 @@ impl JudgeBody {
                     let asked = OffersAsked { bind: Bind::Role(role.clone()), kind: CallKind::Score };
                     let frame = ActInput { args: encode(&asked), ..ActInput::default() };
                     let seated = match core.call_verb(&model_forms::names::OFFERS, &encode(&frame)) {
-                        InnerCall::Done(bytes) => postcard::from_bytes::<OffersShown>(&bytes).is_ok_and(|s| !s.able.is_empty()),
+                        InnerCall::Done(bytes) => model_forms::able_offers(&bytes).is_some_and(|able| !able.is_empty()),
                         _ => false,
                     };
                     RungSeated { rung, role: Some(role), seated }
@@ -144,21 +144,26 @@ impl JudgeBody {
 
     /// `judge.fit.run`. The labelled answers are another pack's rows, and a pack reads another pack's rows only through
     /// a read verb that pack declares (a nested call under the caller's audience): never its table through the view.
-    // NAMES[standing-questions]: it has published no read verb for its labels yet, so a run takes in no labelled
-    // answer and fits nothing (NOT PASSED: "waits for the read verb of standing-questions"). `NOTES.md` lists the
-    // fields the fit needs from that verb; its answer is handed to [`JudgeBody::fit_from`] as it is.
-    fn fit_run(&self, cx: &ActContext, view: &dyn View) -> Result<Answer, Refusal> {
-        self.fit_from(cx, view, Vec::new())
+    /// The read is `standq.labels` of `standing-questions`, every question the caller may read, page by page; its
+    /// answer is handed to [`JudgeBody::fit_from`] as it is.
+    fn fit_run(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        self.fit_from(cx, view, LabelsRead::of(core))
     }
 
-    /// The fit of `labels`: each labelled answer with the place its label row sits at, `None` for a row that did not
-    /// read as its form. A fit is fitted from the labelled answers of ONE place and its row sits at that place. The
-    /// pack's own job, judged for the whole vault, fits every place handed in and writes each fit at the place of its
-    /// labels; a run by hand touches only the rows of the place it runs at. The row of a group that is no longer
-    /// fitted (its labels were erased, or too few stand) is deleted, except: a run that read no labelled answer
-    /// deletes nothing, and a place where a row did not read keeps its fits. A row that does not read is counted in
-    /// the answer, never left out in silence.
-    pub(crate) fn fit_from(&self, cx: &ActContext, view: &dyn View, labels: Vec<(Place, Option<LabelledAnswer>)>) -> Result<Answer, Refusal> {
+    /// The fit of `labels`, the answer of the read of the labelled answers: each labelled answer with the place its
+    /// label row sits at, `None` for a row that did not read as its form. A read NOT SERVED fits and deletes nothing,
+    /// and the run's receipt ends in `judge.labels_not_served`.
+    /// A fit is fitted from the labelled answers of ONE place and its row sits at that place. The pack's own job,
+    /// judged for the whole vault, fits every place handed in and writes each fit at the place of its labels; a run by
+    /// hand touches only the rows of the place it runs at. The row of a group that is no longer fitted (its labels were
+    /// erased, or too few stand) is deleted at every place the run reaches, also when the read answered no label at
+    /// all (an erase of every label takes every fit), except: a place where a row did not read keeps its fits, and a
+    /// read that did not answer deletes nothing. A row that does not read is counted in the answer, never left out in
+    /// silence.
+    pub(crate) fn fit_from(&self, cx: &ActContext, view: &dyn View, labels: LabelsRead) -> Result<Answer, Refusal> {
+        let LabelsRead::Served(labels) = labels else {
+            return Ok(Answer { output: encode(&FitsRun::default()), ends_in: Some(words::LABELS_NOT_SERVED), ..Answer::default() });
+        };
         if labels.len() > LABELS_READ_CEILING {
             return Err(Refusal::new(words::LABELS_OVER_CEILING, format!("{} labelled answers; one run takes in at most {LABELS_READ_CEILING}", labels.len())));
         }
@@ -191,16 +196,56 @@ impl JudgeBody {
             }
         }
         let mut removed = 0u32;
-        if !by_place.is_empty() {
-            for (key, place, _) in self.fit_rows(view, reached)? {
-                if !kept.contains(&key) && !unread_at.contains(&place) {
-                    batch = batch.delete(key);
-                    removed += 1;
-                }
+        for (key, place, _) in self.fit_rows(view, reached)? {
+            if !kept.contains(&key) && !unread_at.contains(&place) {
+                batch = batch.delete(key);
+                removed += 1;
             }
         }
         let run = FitsRun { written: u32::try_from(kept.len()).unwrap_or(u32::MAX), removed, unreadable };
         Ok(Answer { output: encode(&run), batch, ..Answer::default() })
+    }
+}
+
+/// What the read of the labelled answers gave a run of the fit. Only an answer the read verb SERVED is fitted on and
+/// deletes fits; an empty answer that was served deletes the fits it no longer holds.
+pub(crate) enum LabelsRead {
+    /// Each labelled answer with the place its label row sits at, `None` for a row that did not read as its form.
+    Served(Vec<(Place, Option<LabelledAnswer>)>),
+    /// A page of the read refused, held, done with its answer not at hand, not read as its form, or a cursor that does
+    /// not move on: nothing is fitted or deleted, and the receipt says so.
+    NotServed,
+}
+
+impl LabelsRead {
+    /// Every page of `standq.labels`, nested, under the caller's audience.
+    pub(crate) fn of(core: &dyn CoreCalls) -> LabelsRead {
+        LabelsRead::paged(|after| {
+            let frame = ActInput { args: encode(&LabelsAsked { after, ..LabelsAsked::default() }), ..ActInput::default() };
+            core.call_verb(&verbs::STANDQ_LABELS, &encode(&frame))
+        })
+    }
+
+    /// The pages `call` answers for each cursor, from the first. A page over [`LABELS_READ_CEILING`] ends the read
+    /// (`fit_from` refuses it); a cursor that does not move on ends it NOT SERVED, or the read could never end.
+    pub(crate) fn paged(mut call: impl FnMut(Option<Vec<u8>>) -> InnerCall) -> LabelsRead {
+        let mut labels = Vec::new();
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let InnerCall::Done(bytes) = call(after.clone()) else {
+                return LabelsRead::NotServed;
+            };
+            let Ok((page, [])) = postcard::take_from_bytes::<LabelsShown>(&bytes) else {
+                return LabelsRead::NotServed;
+            };
+            labels.extend(page.labels);
+            match page.next {
+                None => return LabelsRead::Served(labels),
+                Some(_) if labels.len() > LABELS_READ_CEILING => return LabelsRead::Served(labels),
+                Some(next) if after.as_ref().is_none_or(|before| next > *before) => after = Some(next),
+                Some(_) => return LabelsRead::NotServed,
+            }
+        }
     }
 }
 
@@ -216,7 +261,7 @@ impl CompiledBody for JudgeBody {
             let asked = self.args(name, cx, input)?;
             self.fit_read(cx, view, asked)
         } else if name == &verbs::FIT_RUN {
-            self.fit_run(cx, view)
+            self.fit_run(cx, view, core)
         } else {
             Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the judge pack has no entry {name}")))
         }

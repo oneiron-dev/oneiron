@@ -15,7 +15,7 @@
 use crate::rule::{self, AlgorithmFacts, AlgorithmId, PartKind, Rule, Unreadable, entries, shape};
 use crate::words;
 use core_base::register::{Name, Refusal};
-use core_decls::setting::{AbsentEnd, ChangeHook, ChangeSigner, CompareRule, KeyDecl, SuppliedRule, Value, ValueType};
+use core_decls::setting::{AbsentEnd, ChangeHook, ChangeSignature, ChangeSigner, CompareRule, KeyDecl, SuppliedRule, Value, ValueType};
 use leaf_crypto::{SuiteId, SuiteKind};
 use std::collections::BTreeMap;
 
@@ -46,6 +46,11 @@ const CLASSES: &str = "classes";
 const PAYLOAD_CIPHER: &str = "payload_cipher";
 const SIGNED_AS: &str = "signed_as";
 const CLOSES: &str = "closes";
+/// Grammar 2's one entry beyond grammar 1: the capsules a close drops, by id (hex text of the stored id).
+const DROPS: &str = "drops";
+/// The policy's grammar 2: grammar 1 and a `drops` entry. A value writes it only when it names a drop, so every value
+/// of grammar 1 keeps its bytes; a build that reads grammar 1 alone reads it as a higher grammar (revision and line).
+pub const GRAMMAR_DROPS: i64 = 2;
 const RULE: &str = "rule";
 const WRITTEN: &str = "written";
 const READ: &str = "read";
@@ -165,6 +170,9 @@ pub struct Policy {
     pub signed_as: u8,
     /// Stated only by the act that closes a window.
     pub closes: Option<Close>,
+    /// Stated only beside `closes` (grammar 2): the capsules the close drops, the Owner's screen's list, so the SIGNED
+    /// record names them. Empty in grammar 1: an old record names no drop.
+    pub drops: Vec<core_base::fingerprint::Id>,
 }
 
 fn whole(map: &BTreeMap<String, Value>, entry: &str, least: i64) -> Result<u64, Unreadable> {
@@ -174,6 +182,24 @@ fn whole(map: &BTreeMap<String, Value>, entry: &str, least: i64) -> Result<u64, 
 
 fn list<'v>(map: &'v BTreeMap<String, Value>, entry: &str) -> Result<&'v [Value], Unreadable> {
     map.get(entry).and_then(Value::as_list).ok_or_else(|| shape(format!("{entry} is a list")))
+}
+
+/// The ids of grammar 2's `drops`: a list, not empty, of the hex text of stored ids in rising order, none twice (the
+/// one way [`Policy::to_value`] writes them).
+fn dropped_ids(stored: &Value) -> Result<Vec<core_base::fingerprint::Id>, Unreadable> {
+    let texts = stored.as_list().filter(|texts| !texts.is_empty()).ok_or_else(|| shape("drops is a list of ids, not empty"))?;
+    let mut ids = Vec::with_capacity(texts.len());
+    let mut before: Option<&str> = None;
+    for text in texts {
+        let text = match text {
+            Value::Text(text) if before.is_none_or(|b| b < text.as_str()) => text.as_str(),
+            _ => return Err(shape("drops holds hex ids in rising order, none twice")),
+        };
+        let id = core_base::hex::decode_vec(text).and_then(|bytes| core_base::fingerprint::Id::from_stored(&bytes));
+        ids.push(id.ok_or_else(|| shape("drops holds stored ids"))?);
+        before = Some(text);
+    }
+    Ok(ids)
 }
 
 fn id_of(stored: &Value) -> Option<u16> {
@@ -330,6 +356,20 @@ fn refused(word: Name, why: impl Into<String>) -> Refusal {
 }
 
 impl Policy {
+    /// The next revision that changes nothing: one revision higher, no close, and every class reads its written list
+    /// at the new epoch too (the span that ended at this revision goes on, or a new one starts). What it can NOT
+    /// reach: an act or a row; it makes a value that an act may state.
+    pub fn next_revision(&self) -> Policy {
+        let mut after = Policy { revision: self.revision + 1, closes: None, drops: Vec::new(), ..self.clone() };
+        for class in &mut after.classes {
+            match class.read.iter_mut().find(|span| span.list == class.written && span.to == self.revision) {
+                Some(span) => span.to = after.revision,
+                None => class.read.push(Span { list: class.written.clone(), from: after.revision, to: after.revision }),
+            }
+        }
+        after
+    }
+
     /// Revision 1, the declared default: today's rule and today's two parts (X25519, ML-KEM-1024) in every class,
     /// today's payload cipher, today's signature format. No other algorithm of the catalogue is in it.
     pub fn default_of_the_build() -> Policy {
@@ -344,6 +384,7 @@ impl Policy {
             payload_cipher: PayloadCipher { written: REVISION_1_PAYLOAD_CIPHER, read: vec![REVISION_1_PAYLOAD_CIPHER] },
             signed_as: crate::SIGNATURE_FORMAT,
             closes: None,
+            drops: Vec::new(),
         }
     }
 
@@ -372,6 +413,13 @@ impl Policy {
         if let Some(close) = self.closes {
             map.insert(CLOSES.to_string(), Value::Name(Name::new(close.name())));
         }
+        if !self.drops.is_empty() {
+            let mut drops: Vec<String> = self.drops.iter().map(core_base::fingerprint::Id::to_hex).collect();
+            drops.sort();
+            drops.dedup();
+            map.insert(GRAMMAR.to_string(), Value::Int(GRAMMAR_DROPS));
+            map.insert(DROPS.to_string(), Value::List(drops.into_iter().map(Value::Text).collect()));
+        }
         Value::Map(map)
     }
 
@@ -381,12 +429,26 @@ impl Policy {
     /// record's own revision. `Value::Absent` is no policy: it is unreadable, which is "seal to no public key".
     pub fn read(value: &Value, catalogue: &[AlgorithmFacts]) -> Result<Policy, Unreadable> {
         let map = value.as_map().ok_or_else(|| shape("a policy is a map"))?;
-        match map.get(GRAMMAR).map(Value::as_int) {
-            Some(Some(rule::GRAMMAR_V1)) => {}
+        let grammar = match map.get(GRAMMAR).map(Value::as_int) {
+            Some(Some(version @ (rule::GRAMMAR_V1 | GRAMMAR_DROPS))) => version,
             Some(Some(other)) => return Err(Unreadable::GrammarVersion(other)),
             _ => return Err(shape("a policy states its grammar version as a whole number")),
-        }
-        let map = entries(value, &[GRAMMAR, REVISION, MARKS_SEEN, COUNTED_AS_NOTHING, WITHDRAWN, CLASSES, PAYLOAD_CIPHER, SIGNED_AS, CLOSES], "a policy")?;
+        };
+        let allowed: &[&str] = match grammar {
+            GRAMMAR_DROPS => &[GRAMMAR, REVISION, MARKS_SEEN, COUNTED_AS_NOTHING, WITHDRAWN, CLASSES, PAYLOAD_CIPHER, SIGNED_AS, CLOSES, DROPS],
+            _ => &[GRAMMAR, REVISION, MARKS_SEEN, COUNTED_AS_NOTHING, WITHDRAWN, CLASSES, PAYLOAD_CIPHER, SIGNED_AS, CLOSES],
+        };
+        // Of grammar 2 this build reads the one form it writes, grammar 1 and `drops`; a value of grammar 2 with any
+        // other entry, or with no `drops`, is of a grammar this build does not know (read as every grammar is kept).
+        let map = match entries(value, allowed, "a policy") {
+            Err(_) if grammar == GRAMMAR_DROPS => return Err(Unreadable::GrammarVersion(grammar)),
+            other => other?,
+        };
+        let drops = match (grammar, map.get(DROPS)) {
+            (GRAMMAR_DROPS, Some(stored)) => dropped_ids(stored)?,
+            (GRAMMAR_DROPS, None) => return Err(Unreadable::GrammarVersion(grammar)),
+            _ => Vec::new(),
+        };
         let names = CapsuleClass::ALL.map(CapsuleClass::name);
         let classes = entries(map.get(CLASSES).ok_or_else(|| shape("a policy states its three classes"))?, &names, "the classes")?;
         let class = |name: &str| classes.get(name).ok_or_else(|| shape(format!("a policy states the class {name}")));
@@ -402,6 +464,9 @@ impl Policy {
             Some(Some(name)) => Some([Close::Acknowledged, Close::Anyway].into_iter().find(|close| close.name() == name).ok_or_else(|| shape("a close is acknowledged or anyway"))?),
             Some(None) => return Err(shape("a close is a name")),
         };
+        if !drops.is_empty() && closes.is_none() {
+            return Err(shape("a policy names drops only beside the close that makes them"));
+        }
         // THE PREFLIGHT, on the borrowed values, in the order the faults always came: every list of the policy and
         // of all three classes is judged, and every object epoch held against the record's revision, BEFORE a
         // list of any class is collected. A fault in the last class leaves no list of an earlier one made.
@@ -425,6 +490,7 @@ impl Policy {
             payload_cipher: PayloadCipher { written: SuiteId(written), read: ciphers.iter().filter_map(id_of).map(SuiteId).collect() },
             signed_as,
             closes,
+            drops,
         })
     }
 
@@ -464,9 +530,11 @@ impl Policy {
     }
 
     /// Conditions 5 to 8 of part 8, against the head this record keeps. `heads` are all the heads the act saw (one,
-    /// or the two or more of a fork it ends): a point that any of them covers may stay.
+    /// or the two or more of a fork it ends): a point that any of them covers may stay. In the act that ends a fork,
+    /// whatever ANY head counted as nothing or withdrew and this act does not is lifted, and conditions 7 and 8 are
+    /// judged against EVERY head (the switch review's fork-end MED): keeping the looser head drops no stricter one.
     fn follows(&self, kept: &Policy, heads: &[Policy], by_owner: bool) -> Result<(), Refusal> {
-        let lifts = !is_superset(&self.counted_as_nothing, &kept.counted_as_nothing) || !is_superset(&self.withdrawn, &kept.withdrawn);
+        let lifts = heads.iter().any(|head| !is_superset(&self.counted_as_nothing, &head.counted_as_nothing) || !is_superset(&self.withdrawn, &head.withdrawn));
         for (at, class) in CapsuleClass::ALL.into_iter().enumerate() {
             let (new, old, name) = (&self.classes[at], &kept.classes[at], class.name());
             // 5. Apart from the one new point (the written list at this revision), the coverage is a subset of the
@@ -486,18 +554,20 @@ impl Policy {
             if !old.read.iter().all(stays) || (self.closes != Some(Close::Anyway) && !old.leaving.iter().all(stays)) {
                 return Err(refused(words::POLICY_LEAVES_WITHOUT_CLOSE, format!("{name}: a point leaves the coverage only from \"leaving\", in an act that closes the window; the machines' acknowledgements cannot be proved to this build yet, so the close that counts is the Owner's \"closes: anyway\"")));
             }
-            // 7. An act that lifts is made for that purpose.
-            if lifts && (new.rule != old.rule || new.written != old.written || new.leaving != old.leaving) {
+            // 7. An act that lifts is made for that purpose: against every head it saw.
+            let changes = |head: &Policy| new.rule != head.classes[at].rule || new.written != head.classes[at].written || new.leaving != head.classes[at].leaving;
+            if lifts && heads.iter().any(changes) {
                 return Err(refused(words::POLICY_LIFT_NOT_THE_OWNERS_ALONE, format!("{name}: an act that takes an algorithm off \"counted as nothing\" or \"withdrawn\" changes nothing else")));
             }
-            // 8. Under a Grant a rule only becomes stricter and a written list only gains parts.
-            if !by_owner && !(new.rule.at_least_as_strict_as(&old.rule) && is_superset(&new.written, &old.written)) {
+            // 8. Under a Grant a rule only becomes stricter and a written list only gains parts: against every head it saw.
+            let tightens = |head: &Policy| new.rule.at_least_as_strict_as(&head.classes[at].rule) && is_superset(&new.written, &head.classes[at].written);
+            if !by_owner && !heads.iter().all(tightens) {
                 return Err(refused(words::POLICY_GRANT_ONLY_TIGHTENS, format!("{name}: under a Grant a rule only becomes stricter and no part leaves a written list; the Owner's own act may do either")));
             }
         }
-        let same_lines = self.payload_cipher == kept.payload_cipher && self.signed_as == kept.signed_as;
+        let same_lines = heads.iter().all(|head| self.payload_cipher == head.payload_cipher && self.signed_as == head.signed_as);
         if lifts {
-            let only_lifts = is_superset(&kept.counted_as_nothing, &self.counted_as_nothing) && is_superset(&kept.withdrawn, &self.withdrawn) && same_lines && self.closes.is_none();
+            let only_lifts = heads.iter().all(|head| is_superset(&head.counted_as_nothing, &self.counted_as_nothing) && is_superset(&head.withdrawn, &self.withdrawn)) && same_lines && self.closes.is_none();
             if !by_owner || !only_lifts {
                 return Err(refused(words::POLICY_LIFT_NOT_THE_OWNERS_ALONE, "an algorithm leaves \"counted as nothing\" or \"withdrawn\" only in an act of the Owner alone that changes nothing else"));
             }
@@ -505,7 +575,7 @@ impl Policy {
         // A close under a Grant is one "whose conditions hold": the acknowledgements of every machine. They are acts
         // among the close's ancestors, which a function of two values is not handed (the switch's piece 9 hands
         // them). Until then no close counts under a Grant, acknowledged or anyway.
-        if !by_owner && !(self.withdrawn == kept.withdrawn && same_lines && self.closes.is_none()) {
+        if !by_owner && !(heads.iter().all(|head| self.withdrawn == head.withdrawn) && same_lines && self.closes.is_none()) {
             return Err(refused(words::POLICY_GRANT_ONLY_TIGHTENS, "under a Grant an act withdraws nothing, changes neither the payload cipher nor the signature line, and closes no window; the Owner's own act may"));
         }
         Ok(())
@@ -524,19 +594,96 @@ impl Policy {
 /// build does not make is refused, whoever signed it, because this build could sign no act after it (the second
 /// format arrives with the switch's piece 11). The refusal says which format this build makes.
 pub fn check(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
-    conditions(before, after, signer)?;
-    // Read from the fields every grammar keeps, so the line of a later build's value is held to as well.
+    conditions(before, after, signer, crate::SIGNATURE_FORMAT)?;
+    line_made(after, crate::SIGNATURE_FORMAT)
+}
+
+/// The supplied check of a Gate that judges every act on the policy by its OWN signature ([`signed_at_least`] with the
+/// verdict against the signer's pins, in the fold): the eight conditions but condition 2, which needs that verdict,
+/// and the line an act asks of the next act may be any format this build makes, 1 or 2. Handed to Setting in place
+/// of [`check`] only together with that verdict check: alone it would let an act lower the line for itself.
+pub fn check_line_by_verdict(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
+    conditions(before, after, signer, u8::MAX)?;
+    line_made(after, crate::SIGNATURE_FORMAT_DUAL)
+}
+
+/// The check Setting hands an act whose own signature the fold judged (`SuppliedRule::check_signed`): all eight
+/// conditions, condition 2 by the line the act's signature meets ([`line_met`]) against the values the act
+/// REPLACED, which Setting works out again at every fold; and the line an act asks of the next act may be any format
+/// this build makes, 1 or 2. What it can NOT reach: the act, a key or a row; it trusts the line it is handed.
+pub fn check_at_line(before: &[Value], after: Option<&Value>, signed: ChangeSignature) -> Result<(), Refusal> {
+    conditions(before, after, signed.signer, signed.format)?;
+    line_made(after, crate::SIGNATURE_FORMAT_DUAL)?;
+    line_met_by_itself(after, signed.format)
+}
+
+/// Nobody raises a line they cannot themselves meet (the switch review, its first HIGH): an act that asks the NEXT
+/// act on the policy for a signature line above the line its OWN signature meets (`met`, [`line_met`]) is refused,
+/// whoever signed it. Without it a format-1 act could ask format 2 and leave its signer, and every Owner with no
+/// pins, unable to sign any act on the policy after it. Read from the fields every grammar keeps.
+pub fn line_met_by_itself(after: Option<&Value>, met: u8) -> Result<(), Refusal> {
     match after.and_then(kept_fields) {
-        Some((_, signed_as)) if signed_as > crate::SIGNATURE_FORMAT => {
-            let why = format!("the act asks the next act for signature format {signed_as}; this build makes format {} and could sign no act after it", crate::SIGNATURE_FORMAT);
+        Some((_, asked)) if asked > met => {
+            let why = format!("the act asks the next act for signature format {asked} and its own signature meets format {met}: nobody raises a line they cannot themselves meet");
+            Err(refused(words::POLICY_LINE_ABOVE_ITS_OWN, why))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// THE GATE ON THE RAISE (the switch's join, run 10): an act whose `written` values ask the next act on the policy for
+/// a signature line above format 1 is refused while the build does not allow the raise (`allowed`, the host's option
+/// `line_raise_allowed`, off by default): a verifier needs a second key's pins through a path an attacker does not
+/// control, and those are not built yet. Read from the fields every grammar keeps, so a value of a later grammar is held
+/// to it too; a value no grammar's fields read asks no line here (Setting's check refuses it). The signer asks it before
+/// it signs and the fold asks it first for every act on the policy, wherever the act was signed and however it came.
+/// What it can NOT reach: an act, a key or a row.
+pub fn line_raise_built(written: &[Value], allowed: bool) -> Result<(), Refusal> {
+    match written.iter().filter_map(line_asked).max() {
+        Some(asked) if asked > crate::SIGNATURE_FORMAT && !allowed => {
+            let why = format!("the act asks the next act on the policy for signature format {asked}; this build allows no raise of the line above format 1: the pins of a second key are not built yet");
+            Err(refused(words::POLICY_LINE_RAISE_NOT_BUILT, why))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The revision `value` states, read from the fields every grammar keeps; `None` for a value no grammar's fields read.
+pub fn revision_of(value: &Value) -> Option<u64> {
+    kept_fields(value).map(|(revision, _)| revision)
+}
+
+/// The signature line `value` asks of the next act on the policy, read from the fields every grammar keeps; `None`
+/// for a value no grammar's fields read (a clear, the absent value, a malformed one).
+pub fn line_asked(value: &Value) -> Option<u8> {
+    kept_fields(value).map(|(_, line)| line)
+}
+
+/// The signature line an act's OWN signature meets for an act on the policy: format 2 (or above) for a dual record
+/// that meets the rule of acts on this policy ([`crate::SignatureUse::PolicyAct`]: classical and hash-based), 1 for
+/// any other signature that verifies (a legacy format-1 mark, a dual record below the rule), 0 for none.
+pub fn line_met(verdict: crate::SignatureVerdict) -> u8 {
+    match verdict.format() {
+        Some(format) if format >= crate::SIGNATURE_FORMAT_DUAL && verdict.meets(crate::rule_of(crate::SignatureUse::PolicyAct)) => format,
+        Some(_) => crate::SIGNATURE_FORMAT,
+        None => 0,
+    }
+}
+
+/// Refuses an act that asks the NEXT act for a signature format above `made`, the highest this build signs: this
+/// build could sign no act after it. Read from the fields every grammar keeps, so a later build's line is held to too.
+fn line_made(after: Option<&Value>, made: u8) -> Result<(), Refusal> {
+    match after.and_then(kept_fields) {
+        Some((_, asked)) if asked > made => {
+            let why = format!("the act asks the next act for signature format {asked}; this build makes format {made} at most and could sign no act after it");
             Err(refused(words::POLICY_SIGNATURE_FORMAT_NOT_MADE, why))
         }
         _ => Ok(()),
     }
 }
 
-/// The eight conditions of part 8 ([`check`]).
-fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
+/// The eight conditions of part 8 ([`check`]); `carried` is the signature format of the act judged.
+fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner, carried: u8) -> Result<(), Refusal> {
     let catalogue = &rule::catalogue_facts();
     let by_owner = signer == ChangeSigner::Owner;
     let Some(after) = after else {
@@ -546,7 +693,7 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
         Ok(new) => new,
         // A later build's value: only a grammar version above this build's makes it one. Every other value this
         // build cannot read is malformed, in the grammar it reads or in none, and counts for no signer.
-        Err(Unreadable::GrammarVersion(version)) if version > rule::GRAMMAR_V1 => return across_grammars(before, after, by_owner, catalogue),
+        Err(Unreadable::GrammarVersion(version)) if version > rule::GRAMMAR_V1 => return across_grammars(before, after, by_owner, carried, catalogue),
         Err(unreadable) => return Err(refused(words::POLICY_UNREADABLE, unreadable.to_string())),
     };
     new.stands_alone(catalogue)?;
@@ -558,7 +705,7 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
         // The first act on the place follows revision 1, the declared default, the Owner's as every other.
         Ok(_) => vec![default],
         // A head this build cannot read: only the Owner's act follows it, stating the whole policy at the next revision.
-        Err(_) => return across_grammars(before, after, by_owner, catalogue),
+        Err(_) => return across_grammars(before, after, by_owner, carried, catalogue),
     };
     // 1. One revision higher than the act in force; a fork is ended only by the Owner, one higher than the higher.
     let highest = heads.iter().map(|head| head.revision).max().unwrap_or(REVISION_1);
@@ -566,7 +713,7 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
         let why = format!("an act on the policy is one revision higher than the one in force ({highest}), and only an act of the Owner's ends a fork; this one states revision {}", new.revision);
         return Err(refused(words::POLICY_NOT_NEXT, why));
     }
-    signed_as_asked(heads.iter().map(|head| head.signed_as))?;
+    signed_as_asked(heads.iter().map(|head| head.signed_as), carried)?;
     // 5 to 8, against the head the act keeps: the first refusal is told when it keeps none.
     let mut first = None;
     for kept in &heads {
@@ -578,13 +725,36 @@ fn conditions(before: &[Value], after: Option<&Value>, signer: ChangeSigner) -> 
     Err(first.expect("the act saw at least one head"))
 }
 
-/// Condition 2. Signed as the revision BEFORE it asks: no act lowers the bar for itself. Every act this build proves
-/// carries the core's signature format.
-fn signed_as_asked(asked: impl Iterator<Item = u8>) -> Result<(), Refusal> {
-    match asked.max().filter(|asked| *asked > crate::SIGNATURE_FORMAT) {
-        Some(asked) => Err(refused(words::POLICY_SIGNED_BELOW, format!("the revision before asks for signature format {asked} on the next act; this act carries format {}", crate::SIGNATURE_FORMAT))),
+/// Condition 2. Signed as the revision BEFORE it asks: no act lowers the bar for itself. `carried` is the act's format.
+fn signed_as_asked(asked: impl Iterator<Item = u8>, carried: u8) -> Result<(), Refusal> {
+    match asked.max().filter(|asked| *asked > carried) {
+        Some(asked) => Err(refused(words::POLICY_SIGNED_BELOW, format!("the revision before asks for signature format {asked} on the next act; this act carries format {carried}"))),
         None => Ok(()),
     }
+}
+
+/// Condition 2 with the act's OWN signature (drill step 10 (iii)): an act on the policy is refused when the verdict
+/// of its signature is below the signature line that the revision BEFORE it states (the highest of the heads it
+/// follows; revision 1 where the place holds none), whoever signed it. A line of format 2 is met only by a dual
+/// record that meets the rule of acts on this policy ([`crate::SignatureUse::PolicyAct`]: classical and
+/// hash-based); a legacy format-1 mark never meets it. The act's own value plays no part, so an act that lowers the
+/// line is judged by the line it lowers. A head no grammar's fields read (an unreadable value, a clear, the absent
+/// value) never falls to the default format: as the key's absent end is its strictest, it asks the strictest line
+/// this build makes, format 2 of the policy's rule, so only a dual record of that rule states the policy after it.
+pub fn signed_at_least(before: &[Value], verdict: crate::SignatureVerdict) -> Result<(), Refusal> {
+    let line_of = |head: &Value| kept_fields(head).map_or(crate::SIGNATURE_FORMAT_DUAL, |(_, line)| line);
+    let asked = before.iter().map(line_of).max().unwrap_or(crate::SIGNATURE_FORMAT);
+    let rule = crate::rule_of(crate::SignatureUse::PolicyAct);
+    // A line of format 2 or above asks for a dual record of the policy's rule; a line of format 1 takes any that verifies.
+    if line_met(verdict) >= asked {
+        return Ok(());
+    }
+    let carried = match verdict {
+        crate::SignatureVerdict::Refused => "no signature that verifies".to_string(),
+        crate::SignatureVerdict::LegacyClassicalOnly => "format 1, a legacy classical-only mark".to_string(),
+        crate::SignatureVerdict::Dual(dual) => format!("format 2 under {:?}, which does not meet \"{}\"", dual, rule.says),
+    };
+    Err(refused(words::POLICY_SIGNED_BELOW, format!("the revision before asks for signature format {asked} on the next act; this act carries {carried}")))
 }
 
 /// The fields every grammar keeps, read from a value of any grammar's: the revision and the signature line.
@@ -599,7 +769,7 @@ fn kept_fields(value: &Value) -> Option<(u64, u8)> {
 /// revision 1 where there is none), signed as every head asks, a fork ended only by the Owner; and only the Owner's
 /// act follows a head this build cannot read. Such an act loosens nothing here: where the value in force is one
 /// this build cannot read, it seals to no public key and opens no capsule.
-fn across_grammars(before: &[Value], after: &Value, by_owner: bool, catalogue: &[AlgorithmFacts]) -> Result<(), Refusal> {
+fn across_grammars(before: &[Value], after: &Value, by_owner: bool, carried: u8, catalogue: &[AlgorithmFacts]) -> Result<(), Refusal> {
     let (revision, _) = kept_fields(after).ok_or_else(|| refused(words::POLICY_UNREADABLE, "the value states no revision and signature line as every grammar keeps them"))?;
     let run_a_build = || refused(words::POLICY_NOT_NEXT, "the policy in force states no revision this build can read: run a build that reads it, then state the policy");
     let heads = before.iter().map(kept_fields).collect::<Option<Vec<(u64, u8)>>>().ok_or_else(run_a_build)?;
@@ -609,7 +779,7 @@ fn across_grammars(before: &[Value], after: &Value, by_owner: bool, catalogue: &
         let why = format!("an act on the policy is one revision higher than the one in force ({highest}), and only an act of the Owner's ends a fork or follows a policy this build cannot read; this one states revision {revision}");
         return Err(refused(words::POLICY_NOT_NEXT, why));
     }
-    signed_as_asked(heads.iter().map(|head| head.1))
+    signed_as_asked(heads.iter().map(|head| head.1), carried)
 }
 
 /// The order of two values of the key (Setting's seam 1): true when `a` is at least as strict as `b`. A value that
@@ -642,7 +812,16 @@ pub const KEY_OWNER: Name = Name::new("core");
 /// table of keys beside the declarations (`core_setting::KeyTable::build_with`), which finds a rule by its owner and
 /// its name, so no key of a pack can name this one.
 pub fn supplied_rules() -> Vec<(Name, Name, SuppliedRule)> {
-    vec![(KEY_OWNER, POLICY_RULE, SuppliedRule { no_wider, check })]
+    vec![(KEY_OWNER, POLICY_RULE, SuppliedRule { no_wider, check, check_signed: None })]
+}
+
+/// [`supplied_rules`] for a Gate whose fold judges every act on the policy by its OWN signature: the same order, and
+/// [`check_line_by_verdict`] as the check, so a policy line of format 2 can be stated (the switch's piece 11). The Gate
+/// hands these in place of [`supplied_rules`] (its `tables.rs`) only in the same change that signs an act on the policy
+/// under [`crate::SignatureUse::PolicyAct`] and refuses it in the fold by [`signed_at_least`] against the heads it
+/// replaces: alone, an act could lower the line for itself. What it can NOT reach: an act, a key or a row.
+pub fn supplied_rules_by_verdict() -> Vec<(Name, Name, SuppliedRule)> {
+    vec![(KEY_OWNER, POLICY_RULE, SuppliedRule { no_wider, check: check_line_by_verdict, check_signed: Some(check_at_line) })]
 }
 
 /// The standing of the policy's slot, as Setting's read gives it (`core_setting::SlotStanding`, name for name:
@@ -708,12 +887,16 @@ pub struct PolicyRead {
     pub value: Value,
     pub standing: PolicyStanding,
     pub restored_copy: bool,
+    /// Under a Conflict, the value of every head of the policy's slot (the Gate's `ReadState::crypto_policy` hands
+    /// them; empty otherwise): a point opens only where the value in force AND every head cover it, so a point one
+    /// head closed does not open again while the fork stands (the switch review's conflict MED).
+    pub heads: Vec<Value>,
 }
 
 impl PolicyRead {
     /// The read of a vault whose policy no act ever changed: the declared default, on an empty slot.
     pub fn never_changed() -> PolicyRead {
-        PolicyRead { value: Policy::default_of_the_build().to_value(), standing: PolicyStanding::Empty, restored_copy: false }
+        PolicyRead { value: Policy::default_of_the_build().to_value(), standing: PolicyStanding::Empty, restored_copy: false, heads: Vec::new() }
     }
 
     /// True when the policy in force reads a capsule of `class` at `point`: its list at its object epoch stands
@@ -723,8 +906,36 @@ impl PolicyRead {
     /// read: this build cannot know which points left. The capsule is not consumed by the refusal; it opens once a
     /// policy that covers its point is in force.
     pub(crate) fn reads(&self, class: CapsuleClass, point: &crate::envelope::CapsulePoint) -> bool {
-        Policy::read(&self.value, &rule::catalogue_facts())
-            .is_ok_and(|policy| policy.payload_cipher.read.contains(&point.cipher) && covered(&point.list, point.epoch, point.epoch, policy.class(class).coverage()))
+        self.covers(class, point, true)
+    }
+
+    /// True when the policy in force reads the capsule `registration` stands for under "read" ALONE: its list at
+    /// its object epoch stands under a span of "read" of its class, and its payload cipher is among those read.
+    /// False for a point that stands under "leaving" only (it opens while the window is open and must be wrapped
+    /// again before the window closes), for a point under neither, and under a value that is no readable policy.
+    /// It reads the registration's stated point and nothing else: it opens nothing, needs no key, and cannot tell a
+    /// registration that lies about its capsule ([`crate::in_inventory`] checks one against its capsule's header).
+    pub fn reads_under_read_alone(&self, registration: &crate::Registration) -> bool {
+        let point = crate::envelope::CapsulePoint {
+            list: registration.list.iter().map(|algorithm| AlgorithmId(*algorithm)).collect(),
+            epoch: registration.epoch,
+            cipher: SuiteId(registration.cipher),
+        };
+        self.covers(crate::inventory::wire_class(registration.class), &point, false)
+    }
+
+    /// The one coverage check: the point under "read", or under "read" and "leaving" together, of the value in force
+    /// and of every head handed beside it ([`PolicyRead::heads`]).
+    fn covers(&self, class: CapsuleClass, point: &crate::envelope::CapsulePoint, with_leaving: bool) -> bool {
+        let catalogue = rule::catalogue_facts();
+        let one = |value: &Value| {
+            Policy::read(value, &catalogue).is_ok_and(|policy| {
+                let of_class = policy.class(class);
+                let leaving = of_class.leaving.iter().filter(|_| with_leaving);
+                policy.payload_cipher.read.contains(&point.cipher) && covered(&point.list, point.epoch, point.epoch, of_class.read.iter().chain(leaving))
+            })
+        };
+        one(&self.value) && self.heads.iter().all(one)
     }
 
     /// What a capsule of `class` is sealed under, or why the seal waits. A public key is sealed to only when the

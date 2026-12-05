@@ -107,6 +107,10 @@ pub fn first_owner_key_hosted(
     Ok(FirstOwnerKey { enrol, bind, recovery_root })
 }
 
+/// The second half of every refusal of the lock-out guard: it has no switch, and the way to end a
+/// vault is to delete it.
+pub const LOCK_OUT_WAY: &str = "no setting lets this through; to end the vault, delete the vault instead";
+
 /// People's share of the check of step 2's choice 19, run by the Gate in the commit of every
 /// change of keys, owners or recovery, over the part as it stands after the commit (VA-3).
 /// `owners` is Grant's list of the vault's Owners after the commit: People cannot tell who is one.
@@ -115,18 +119,23 @@ pub fn first_owner_key_hosted(
 /// a way to own the vault; and once an owner key stands, a recovery root stands too (PE-8).
 /// "One way to open the vault remains" is Secret's half (the data key's wraps), not checked here
 /// (TRIAL[people-14]).
+///
+/// No Setting, lever or Grant relaxes this check (the owner's ruling on the lock-out guard): a
+/// vault that is to have no Owner, or no Owner with a way back in, is deleted instead, by the
+/// ordinary vault delete. The two refusals of the guard say so ([`LOCK_OUT_WAY`]); the refusal
+/// of an owner key with no recovery root points to setting one.
 // CHOICE[C25]: the Gate checks in the commit that a way to own remains; this is People's share of that check.
 // TRIAL[people-21]: removing start A's owner key, which is the root, ends only the binding (ARCH-0043 #owner-enrol); no check here, and the lost device keeps the root.
 pub fn check_commit(after: &PeoplePart, rooting: &Rooting, owners: &[PersonId]) -> Result<(), Refusal> {
     let owners_in: Vec<&PersonId> = owners.iter().filter(|o| after.is_in(o)).collect();
     if owners_in.is_empty() {
-        return Err(Refusal::new(words::NO_OWNER_IN, "after this change no Owner would be in"));
+        return Err(Refusal::new(words::NO_OWNER_IN, format!("after this change the vault would have no Owner in; {LOCK_OUT_WAY}")));
     }
     if !owners_in.iter().any(|o| after.has_way_to_own(o, rooting)) {
-        return Err(Refusal::new(words::NO_WAY_TO_OWN, "after this change no Owner would have a way to own the vault"));
+        return Err(Refusal::new(words::NO_WAY_TO_OWN, format!("after this change no Owner of the vault would have a way back in; {LOCK_OUT_WAY}")));
     }
     if after.owner_key_required() && !owners_in.iter().any(|o| after.recovery_root_of(o).is_some()) {
-        return Err(Refusal::new(words::RECOVERY_ROOT_MISSING, "an owner key stands and no recovery root does"));
+        return Err(Refusal::new(words::RECOVERY_ROOT_MISSING, format!("an owner key stands and no recovery root does, so a lost key would leave no way back in; set a recovery root first")));
     }
     Ok(())
 }

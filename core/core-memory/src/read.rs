@@ -8,7 +8,7 @@ use crate::index::{self, Hit, Query};
 use crate::life::PresenceState;
 use crate::lineage::{admits, lineage_held};
 use crate::marks::presence;
-use crate::moves::{claim_row, document_edits, splice};
+use crate::moves::claim_row;
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::register::Name;
@@ -70,7 +70,8 @@ pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -
 /// "Would this reader be given the row but for its archive?" [`read_row`] with ONE thing ignored, the archive
 /// mark: the row is judged by the same rule (its place, moment and level, every source, a seal at the sealed
 /// band) as if it were not archived, and given as it stands. For the core's judgement of an ARCHIVED row (what a
-/// pack is told of it); no door a body is handed asks it. It can NOT reach: a row that is deleted or erased at any
+/// pack is told of it), and for a pack's archived reads and restore of a row of its own kind (`ScopedMemory`, the
+/// Gate's door), for every reader of the act. It can NOT reach: a row that is deleted or erased at any
 /// stage of its erase, an edit of a document, a side row, or a row the scope does not admit; it lifts no mark.
 pub fn read_row_ignoring_archive(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
@@ -221,8 +222,8 @@ pub fn succession(view: &dyn View, scope: &ScopeValue, subject: EntityId, from: 
 /// True when `scope` is shown one edit of a document: its entity is shown, and the edit's own sources admit
 /// the reader. The one rule of an edit, for [`read_document`] and for a body's write of the document.
 pub(crate) fn edit_shown(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> bool {
-    let Some((row, edit)) = view.get(key).and_then(|row| row.body::<crate::shapes::DocumentEdit>().map(|edit| (row, edit))) else { return false };
-    read_entity_seen(view, scope, edit.entity).is_some_and(|(_, body)| edit_admits(view, scope, key, &row, body.level))
+    let Some((row, entity)) = view.get(key).and_then(|row| crate::keys::entity_of_document_row(key, &row).map(|entity| (row, entity))) else { return false };
+    read_entity_seen(view, scope, entity).is_some_and(|(_, body)| edit_admits(view, scope, key, &row, body.level))
 }
 
 /// The rule of one edit once its entity is shown: the edit is judged at the entity's level, with its own sources.
@@ -237,18 +238,35 @@ pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> O
 }
 
 /// THE fold of a document for a read: the entity as the reader was given it (`None`: not given), then every edit
-/// in order, each judged by `admitted` at the entity's level with the edit's own lineage; one edit that is not
+/// and text operation, each judged by `admitted` at the entity's level with the edit's own lineage; one edit that is not
 /// admitted withholds the document whole.
 fn document_where(view: &dyn View, entity: EntityId, given: Option<Row>, admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool) -> Option<String> {
+    document_admitted(view, entity, given, admitted)?;
+    // An erased operation leaves the head missing: the old door answers that too, never an empty text.
+    crate::text_ops::read_at(view, core_rows::document::DocumentId::head(entity), None).map(|read| read.text)
+}
+
+/// The judgement of [`document_where`] alone, with no fold: `Some` where the entity is given and every edit and
+/// text operation of its document admits the reader.
+fn document_admitted(view: &dyn View, entity: EntityId, given: Option<Row>, admitted: &dyn Fn(&Row, u8, &crate::lineage::Held) -> bool) -> Option<()> {
     let level = given?.body::<EntityBody>()?.level;
-    let mut text = String::new();
-    for (key, edit_row, edit) in document_edits(view, entity) {
-        if !admitted(&edit_row, level, &lineage_held(view, &key)) {
-            return None;
-        }
-        text = splice(&text, edit.offset, edit.remove, &edit.insert);
-    }
-    Some(text)
+    crate::moves::document_rows(view, entity).into_iter().all(|(key, row)| admitted(&row, level, &lineage_held(view, &key))).then_some(())
+}
+
+/// Need G37: the document `document` at `at` (`None`: its line as it stands), through the reader's scope: given
+/// only where [`read_document`] gives the entity's document (every edit and operation of it admits the reader), and
+/// `None` where the version is missing (an operation of it erased, not of this entity, or not here).
+pub fn read_document_at(view: &dyn View, scope: &ScopeValue, document: core_rows::document::DocumentId, at: Option<&core_rows::document::Version>) -> Option<core_rows::document::DocumentRead> {
+    // Judged without the head's fold: a version that does not hold an erased operation reads, as through every door.
+    document_admitted(view, document.entity, read_row(view, scope, &crate::entity_key(document.entity)), &|edit, level, lineage| admits(scope, edit, level, lineage))?;
+    crate::text_ops::read_at(view, document, at)
+}
+
+/// [`read_document`] with the archive mark ignored, as [`read_row_ignoring_archive`] is to [`read_row`]: the
+/// document of an ARCHIVED entity the reader would be given but for its archive. It can NOT reach more than those
+/// two reads: one edit not shown withholds the document whole.
+pub fn read_document_ignoring_archive(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> Option<String> {
+    document_where(view, entity, read_row_ignoring_archive(view, scope, &crate::entity_key(entity)), &|edit, level, lineage| admits(scope, edit, level, lineage))
 }
 
 /// [`read_document`] for ONE reader's own value, as [`read_row_by_one_reader`] is to [`read_row`]: the document of

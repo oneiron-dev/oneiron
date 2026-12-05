@@ -4,6 +4,12 @@
 
 use super::*;
 use crate::fold::{FoldOutcome, fold_run};
+
+mod crypto_switch; // the encryption switch joined: the policy read at a seal, a seal parked, the inventory's question
+mod switch_drill; // the switch's first test, steps 0 to 2, and the three verbs of a key record
+mod switch_signatures; // the switch's piece 11: a policy act signed format 2, a receipt signed by the machine
+mod close_drops; // the close names what it drops: a close of the window that drops a live capsule needs the call to name it
+
 use crate::types::Receipt;
 use crate::verbs::VerbBody;
 use core_decls::grant::roles;

@@ -18,7 +18,7 @@ use core_pack_api::VerbDecl;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{EntityId, TABLE_RECORD};
 use core_pack_api::rows::scope::Window;
-use pack_notes::forms::{DigestArgs, FindArgs, ListArgs};
+use proofs_test_client::forms::{DigestArgs, FindArgs, ListArgs};
 use proofs_gate::scene::{ReaderOf, Scene};
 use proofs_gate::{Difference, encode, id, read_verbs, vault_place};
 use proofs_harness::twin_vaults::Twins;
@@ -36,7 +36,7 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     if [memory_verbs::READ_ROW, memory_verbs::READ_ERASE].contains(name) {
         each_key()
     } else if *name == memory_verbs::READ_BY_KIND {
-        [core_memory_kind(), pack_notes::kinds::NOTE].into_iter().flat_map(|kind| [0, 1].map(|limit| encode(&KindSelection { kind: kind.clone(), limit }))).collect()
+        [core_memory_kind(), proofs_test_client::kinds::NOTE].into_iter().flat_map(|kind| [0, 1].map(|limit| encode(&KindSelection { kind: kind.clone(), limit }))).collect()
     } else if *name == memory_verbs::READ_BY_PLACE {
         [0, 1].map(|limit| encode(&TableSelection { table: TABLE_RECORD, limit })).to_vec()
     } else if *name == memory_verbs::READ_BY_TIME {
@@ -44,21 +44,24 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     } else if *name == memory_verbs::READ_DOCUMENT {
         // The entity of the garden, the entity of the cellar that only the woven vault holds, and an id no entity has.
         scene.document.clone().ok().into_iter().chain(scene.hidden_document).chain([EntityId::of(&[b"no document of the bench"])]).map(|entity| encode(&entity)).collect()
+    } else if *name == memory_verbs::READ_DOCUMENT_AT {
+        // The same three entities as `memory.read_document`, each read at its head as it stands.
+        scene.document.clone().ok().into_iter().chain(scene.hidden_document).chain([EntityId::of(&[b"no document of the bench"])]).map(|entity| encode(&memory_verbs::DocumentAt { document: core_pack_api::document::DocumentId::head(entity), at: None })).collect()
     } else if *name == memory_verbs::SEARCH {
         ["seeds", "cellar", "sealed"].map(|words| encode(&SearchQuery { words: Some(words.into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 })).to_vec()
     } else if *name == setting_verbs::READ {
-        vec![encode(&pack_notes::keys::DEFAULT_COUNT)]
+        vec![encode(&proofs_test_client::keys::DEFAULT_COUNT)]
     } else if *name == setting_verbs::READ_ITEM {
         // The cap of the garden's line, the cap of the cellar's line that only the woven vault holds, and no item's.
-        items(scene).into_iter().map(|item| encode(&ItemKey { key: core_line::KEY_CAP, item })).chain([encode(&ItemKey { key: pack_notes::keys::DEFAULT_COUNT, item: id("no item of the bench") })]).collect()
+        items(scene).into_iter().map(|item| encode(&ItemKey { key: core_line::KEY_CAP, item })).chain([encode(&ItemKey { key: proofs_test_client::keys::DEFAULT_COUNT, item: id("no item of the bench") })]).collect()
     } else if *name == setting_verbs::READ_AT_ROW {
         // The plots pack's key at the garden's plot, at the cellar's plot that only the woven vault holds, and at
         // no plot; then a key at each row of the bench, the hidden ones too, under each kind. A row the reader is
         // not shown answers as no row does.
         use proofs_gate::plots::{KEY_WATER_DAYS, KIND_PLOT, plot_key};
         let plots = ["garden bed", "cellar bed", "no plot of the bench"].map(|plot| encode(&RowSlot { key: KEY_WATER_DAYS, kind: KIND_PLOT, row: plot_key(plot), person: None }));
-        let at = |kind: &Name| keys.iter().map(|row| encode(&RowSlot { key: pack_notes::keys::DEFAULT_COUNT, kind: kind.clone(), row: row.clone(), person: None })).collect::<Vec<_>>();
-        plots.into_iter().chain([core_memory_kind(), pack_notes::kinds::NOTE].iter().flat_map(at)).collect()
+        let at = |kind: &Name| keys.iter().map(|row| encode(&RowSlot { key: proofs_test_client::keys::DEFAULT_COUNT, kind: kind.clone(), row: row.clone(), person: None })).collect::<Vec<_>>();
+        plots.into_iter().chain([core_memory_kind(), proofs_test_client::kinds::NOTE].iter().flat_map(at)).collect()
     } else if *name == setting_verbs::LIST_ITEM {
         items(scene).iter().map(encode).collect()
     } else if *name == line_verbs::READ {
@@ -68,12 +71,14 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     } else if [project_verbs::DRAFT_REVISION, project_verbs::READ_PARENT_CHAIN, project_verbs::READ_SEATS].contains(name) {
         // The project of the garden's world, the project that only the woven vault holds, and an id no project has.
         [encode(&scene.project)].into_iter().chain(scene.hidden_project.map(|project| encode(&project))).chain([encode(&id("no project of the bench"))]).collect()
-    } else if *name == pack_notes::verbs::LIST {
+    } else if *name == proofs_test_client::verbs::LIST {
         [None, Some(1)].map(|count| encode(&ListArgs { count })).to_vec()
-    } else if *name == pack_notes::verbs::FIND {
+    } else if *name == proofs_test_client::verbs::FIND {
         ["seeds", "cellar"].map(|words| encode(&FindArgs { words: words.into(), count: None })).to_vec()
-    } else if *name == pack_notes::verbs::DIGEST_READ {
+    } else if *name == proofs_test_client::verbs::DIGEST_READ {
         vec![encode(&DigestArgs {})]
+    } else if *name == core_pack_api::AGENTS_BROUGHT {
+        vec![proofs_test_client::declaration().encode()]
     } else {
         Vec::new()
     }
@@ -241,10 +246,10 @@ fn h4_every_read_verb_answers_the_same_bytes_in_twin_vaults() {
 fn h4_the_digest_a_reader_reads_does_not_count_the_hidden_notes() {
     let scene = Scene::weave(ReaderOf::OnePlace);
     assert_eq!(scene.hidden_notes.len(), 2, "both hidden notes landed: {:?}", scene.not_woven);
-    let asked = scene.twins.ask(&pack_notes::verbs::DIGEST_READ, encode(&DigestArgs {}), scene.garden);
+    let asked = scene.twins.ask(&proofs_test_client::verbs::DIGEST_READ, encode(&DigestArgs {}), scene.garden);
     let counts = |told: &proofs_gate::Told| {
         assert!(told.applied, "the reader reads the digest of its place: {}", String::from_utf8_lossy(&told.answer));
-        let digests: Vec<pack_notes::forms::DigestSeen> = proofs_gate::decode(&told.answer[b"applied:".len()..]);
+        let digests: Vec<proofs_test_client::forms::DigestSeen> = proofs_gate::decode(&told.answer[b"applied:".len()..]);
         digests.iter().map(|d| d.count).collect::<Vec<_>>()
     };
     assert_eq!(counts(&asked.plain), [1], "the job ran and counted the reader's one note");

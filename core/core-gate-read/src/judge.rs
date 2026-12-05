@@ -465,7 +465,20 @@ pub fn firing_power(read: &ReadState, origin: &Origin, verb: &VerbDecl, place: &
     let Origin::Job { pack, job, .. } = origin else { return None };
     let decl = read.tables.jobs.get(job).filter(|_| *pack != core_pack::CORE)?;
     let reach = if decl.place == core_decls::schedule::JobPlace::Vault { Reach::Vault } else { Reach::At(*place) };
-    Some(FiringPower { power: decl.power.clone().unwrap_or_else(|| verb.power.clone()), reach })
+    Some(FiringPower { power: power_a_firing_is_judged_under(decl, Some(verb))?, reach })
+}
+
+/// Need G22: the power a firing of `job` is judged under at the door, `verb` being the verb in force it calls
+/// ([`core_decls::schedule::JobDecl::verb_called`]): a job that declares its call is judged under that verb's own power, whatever power the
+/// job names, so a job can NOT lend a power its pack holds to reach a verb whose power it lacks; a job without a
+/// declared call under the power it names, else its verb's. A person's arming is judged for this power as well as for
+/// the arming power, at the arming and at every firing: a firing acts with no more than its armer could. `None`: the
+/// verb is not in force and the job names no power.
+pub fn power_a_firing_is_judged_under(job: &core_decls::schedule::JobDecl, verb: Option<&VerbDecl>) -> Option<Name> {
+    match (&job.action, &job.power) {
+        (None, Some(power)) => Some(power.clone()),
+        _ => verb.map(|v| v.power.clone()),
+    }
 }
 
 /// [`judge_power`] under a power and a reach handed in (a pack's firing, [`firing_power`]); every
@@ -491,7 +504,10 @@ pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, on_th
 /// judgement of each, and card T13's rule for a pack's Grant, as for every act.
 fn judge_on_the_way(read: &ReadState, actor: &ProvedActor, way: &crate::types::OnTheWay, role_table: &Value, chain: &ParentChain) -> Result<Allowed, Refusal> {
     let allowed = judge_all(&way.asked, &way.power, &way.reach, &read.folded.grant, role_table, &read.folded.people, chain, read.times.authority).into_result()?;
-    packs_grants_count(read, actor, &way.asked, &way.power, &way.reach, role_table, chain, allowed)
+    let allowed = packs_grants_count(read, actor, &way.asked, &way.power, &way.reach, role_table, chain, allowed)?;
+    // The pause (S19) is asked of the Grants on the way as of the act's own.
+    not_paused(read, &allowed, chain)?;
+    Ok(allowed)
 }
 
 /// The design's A16 at a fill, for the place: the port line stands for the entry's POWER, never for a place. A
@@ -551,6 +567,7 @@ fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Re
     )
     .into_result()?;
     let allowed = packs_grants_count(read, actor, &asked, power, &reach, &role_table, &chain, allowed)?;
+    not_paused(read, &allowed, &chain)?;
     if let Some(filler) = &filler {
         packs_on_the_way_reach(read, &holders, filler, &reach, &role_table, &chain)?;
     }
@@ -656,11 +673,11 @@ pub fn setting_at_row(
     }
     let place = *row_place.place();
     let chain = match place.project {
-        Axis::One(project) => core_project::parent_chain(view.whole(), ProjectId(project))?,
+        Axis::One(project) => core_project::parent_chain(&view.whole(), ProjectId(project))?,
         Axis::Whole => ParentChain::alone(place),
     };
     let at = ReadAt { chain, person, machine: Some(machine), item: None, row: Some(row_place) };
-    Ok(value_in_force(view.whole(), keys, key, &at)?.value)
+    Ok(value_in_force(&view.whole(), keys, key, &at)?.value)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -733,6 +750,31 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
 pub fn reader_at(read: &ReadState, holder: &Holder, place: &Place) -> Option<Reader> {
     let chain = parent_chain_of(read, place).ok()?;
     Some(scope_of(read, holder, &role_table_in_force(read, &chain).ok()?))
+}
+
+/// Need G22: the scope `holder` reads with NOW in an act at `place` with no other holder on the way, the value
+/// `Judged::context` hands a body for such a call. What a person who armed a job is shown when it fires. `None`: the
+/// place's chain or its role table does not read, and the holder is shown nothing.
+pub fn scope_now(read: &ReadState, holder: &Holder, place: &Place) -> Option<ScopeValue> {
+    Some(reader_at(read, holder, place)?.value_over(&[place.world].into_iter().collect()))
+}
+
+/// Need G22, the subject a person's arming of a job names (`schedule.arm`): true when the Memory entity of that id
+/// (`memory.entity`, the id claims are stated under) stands and a reader of `scope` is shown it by Memory's rule for
+/// one reader. ONE answer for an entity that does not stand and for one the reader may not see (another project's,
+/// sealed, archived, deleted, erased). The Gate asks it with the armer's proved scope at the arming and with
+/// [`scope_now`] at every firing. It can NOT tell its caller anything of the row but that yes.
+pub fn subject_shown(view: &dyn core_rows::store::View, scope: &ScopeValue, subject: Id) -> bool {
+    core_memory::read_row_by_one_reader(view, scope, &core_rows::store::RowKey::by_id(core_rows::memory::TABLE_ENTITY, subject)).is_some()
+}
+
+/// Need G22: true while the Memory entity `subject` stands in the vault, whoever reads: false when it is absent,
+/// deleted, or at any stage of an erase. A person's arming about a subject that no longer stands ends. It tells its
+/// caller nothing of the row but that yes, and it judges no reader: what a person is shown is [`subject_shown`].
+pub fn subject_stands(view: &dyn core_rows::store::View, subject: Id) -> bool {
+    use core_memory::life::PresenceState as P;
+    let key = core_rows::store::RowKey::by_id(core_rows::memory::TABLE_ENTITY, subject);
+    matches!(core_memory::presence(view, &key), Some(P::Born | P::Shown | P::Archived | P::Sealed))
 }
 
 /// The key of a Scope row the Gate writes (a room, a thread, a contact's scope): by the id.
@@ -963,11 +1005,7 @@ fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
 /// Card T23, the owner's addition: once Setting says the actor may change a RISKY key, a person proved by a sign-in
 /// alone on a hosted vault is refused with People's word that asks for the Owner's key ([`more_than_a_sign_in`]).
 pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name) -> Result<core_setting::MayChange, Refusal> {
-    let keys = &read.tables.keys;
-    let mark = match read.folded.rooted {
-        true => read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by),
-        false => core_setting::mark_in_force(&read.snapshot, keys, key)?,
-    };
+    let mark = mark_of_key(read, key)?;
     let may = who_may_change_key(read, actor, power, key, mark)?;
     if mark == core_decls::setting::SetBy::Risky {
         more_than_a_sign_in(read, actor)?;
@@ -993,7 +1031,55 @@ pub fn more_than_a_sign_in(read: &ReadState, actor: &ProvedActor) -> Result<(), 
     if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys) {
         return Ok(());
     }
-    core_people::asks_more_than_a_sign_in(&read.folded.rooting(), how)
+    let asked = core_people::asks_more_than_a_sign_in(&read.folded.rooting(), how);
+    // Card T23-FIRST-KEY: "Fresh login enters Sudo mode you don't relogin per setting". For the one person the mode
+    // stands in for a key, its lapse is the refusal: it names what opens the mode and the Setting of its length.
+    match (asked, sudo_may_stand_in(read, actor)) {
+        (Err(_), Some(person)) => sudo_in_force_for(read, person).map(|_| ()).ok_or_else(|| {
+            Refusal::new(
+                core_checkin::words::SUDO_LAPSED,
+                "no sudo mode is in force: a fresh login (the password again, or the outside provider's login again) opens one, and so does a passkey; its length without use is the Setting checkin.sudo_idle_ms, and the Setting people.sign_in_changes_risky_settings lets a sign-in alone through",
+            )
+        }),
+        (asked, _) => asked,
+    }
+}
+
+/// Card T23-FIRST-KEY: the person whose sudo mode may stand in for a key at the door, as the fold takes its mark: an
+/// Owner proved by a sign-in alone (the call's own person, not a body's call carried through a pack) on a hosted vault,
+/// who holds no key of their own. One who holds a key, a passkey among them, uses it.
+fn sudo_may_stand_in(read: &ReadState, actor: &ProvedActor) -> Option<PersonId> {
+    let ProvedActor::Person(proved) = actor else { return None };
+    let (people, rooting) = (&read.folded.people, read.folded.rooting());
+    let stands = matches!(rooting, Rooting::Hosted { .. }) && people.keys_of(&proved.person).is_empty() && is_owner(proved.person, &read.folded.grant, people);
+    stands.then_some(proved.person)
+}
+
+/// The person's sudo mode on this machine when it is in force at the act's moment, with its idle length.
+fn sudo_in_force_for(read: &ReadState, person: PersonId) -> Option<(core_checkin::SudoRow, u64)> {
+    let idle = crate::fold::sudo_idle_ms(&read.folded.setting, &read.tables.keys);
+    core_checkin::sudo_in_force(core_checkin::read_sudo(&read.snapshot, person), read.times.authority, idle).map(|row| (row, idle))
+}
+
+/// Card T23-FIRST-KEY, for the commit of a RISKY change: the mode that let it through, when the sign-in alone did not:
+/// the person, the mode as read, and its idle length. The commit moves the mode's last use (`core_checkin::use_sudo`)
+/// and signs the mark (`core_people::acts::KIND_SUDO_MARK`) right before the change, in the same commit.
+pub fn sudo_in_place_of_a_key(read: &ReadState, actor: &ProvedActor) -> Option<(PersonId, core_checkin::SudoRow, u64)> {
+    let ProvedActor::Person(proved) = actor else { return None };
+    if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys) || core_people::asks_more_than_a_sign_in(&read.folded.rooting(), proved.how()).is_ok() {
+        return None;
+    }
+    let person = sudo_may_stand_in(read, actor)?;
+    sudo_in_force_for(read, person).map(|(row, idle)| (person, row, idle))
+}
+
+/// The mark a Setting's key carries as this read knows it: Setting's part in a rooted vault, the stored marks otherwise.
+pub fn mark_of_key(read: &ReadState, key: &Name) -> Result<core_decls::setting::SetBy, Refusal> {
+    let keys = &read.tables.keys;
+    match read.folded.rooted {
+        true => Ok(read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by)),
+        false => core_setting::mark_in_force(&read.snapshot, keys, key),
+    }
 }
 
 /// Card T23: an OWNING act outside Grant (the vault's end, the hand-over of its root) is the Owner's own, and asks
@@ -1128,6 +1214,26 @@ pub fn wait_facts_reaching(
         statutory_request: false,
     };
     WaitFacts { act, actor: checkin_actor, held, granted: BTreeSet::new(), standing_grant: false }
+}
+
+/// The pause of an unused app's or agent's Grant (the owner's ruling on handing someone access, S19): a Grant the call
+/// stands under that went unused longer than `grant.agent_access_pauses_after_unused_ms` refuses the call with
+/// `grant.paused` (Grant's `access::paused`, from the Grant's last-use row) until the Owner resumes it. A person's
+/// Grant never pauses; nothing here lets through what the judgement refused.
+fn not_paused(read: &ReadState, allowed: &Allowed, chain: &ParentChain) -> Result<(), Refusal> {
+    let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
+    // A build that declares no such key (a bench's own tables) pauses nothing; every build of the Gate declares it.
+    let after = match read.tables.keys.get(&key) {
+        Some(_) => int_in_force(read, &key, chain)?.map_or(Value::Absent, Value::Int),
+        None => Value::Absent,
+    };
+    for id in allowed.under.iter().filter_map(|u| u.basis.grant()) {
+        if let Some((grant, _)) = read.folded.grant.grant(&id) {
+            // One clock for the pause: the last use is written on the recording clock (the commit, the give, the resume).
+            core_grant::access::paused(grant, core_grant::access::last_use_of(&read.snapshot, &id), &after, &read.folded.people, read.times.recording)?;
+        }
+    }
+    Ok(())
 }
 
 fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Option<i64>, Refusal> {
@@ -1444,11 +1550,26 @@ impl Judged {
     /// The narrowed view the body reads through, over `read` (the newest snapshot): narrowed to
     /// every holder on the way, and to the audience when the verb shows to others.
     pub fn view(&self, read: &ReadState) -> NarrowedView {
+        self.view_of(read, self.body_of(), &self.audience.readers)
+    }
+
+    /// The view of the act's CALLER over `read`: the view the body of `by_pack`, the pack whose body made the call,
+    /// read in its own act: narrowed to every holder on the way (`readers`), with no audience: neither this verb's own
+    /// nor an outer act's. With no such pack, the act's own view. It can NOT give a row the calling pack's body
+    /// is not given, whatever the called verb's own body may read.
+    pub fn callers_view(&self, read: &ReadState, by_pack: Option<&Name>) -> NarrowedView {
+        match by_pack {
+            Some(pack) => self.view_of(read, BodyOf::Pack(pack.clone()), &[]),
+            None => self.view(read),
+        }
+    }
+
+    fn view_of(&self, read: &ReadState, body: BodyOf, audience: &[Reader]) -> NarrowedView {
         let mut readers = self.readers.iter().cloned();
         let caller = readers.next().unwrap_or_else(|| Reader::Value(ScopeValue::nothing(self.actor.holder().id, self.times.authority)));
         let mut others: Vec<Reader> = readers.collect();
-        others.extend(self.audience.readers.iter().cloned());
-        NarrowedView::new(read, self.body_of(), caller, others).written_by(self.writer(read))
+        others.extend(audience.iter().cloned());
+        NarrowedView::new(read, body, caller, others).written_by(self.writer(read))
     }
 
     /// Who writes in this act, as Memory's content trust reads it (persona's need W1): the proved actor's id (the id
@@ -2006,6 +2127,25 @@ mod tests {
         let served: Vec<RowKey> = view.served().into_iter().map(|s| s.key).collect();
         let expected: BTreeSet<RowKey> = [v.memo_a.clone(), v.note.clone()].into_iter().collect();
         assert_eq!(served, expected.into_iter().collect::<Vec<_>>(), "served: the memo of world a and the note, in key order");
+    }
+
+    /// Need VIEWS-N5: a range is read in windows. The promise: the cut at one row passes the withheld memo of world b,
+    /// which sorts first, so the window that held only it is followed by the next, which gives the memo of world a; a
+    /// larger limit gives that memo alone, and a page from just after it gives nothing.
+    #[test]
+    fn a_range_read_in_windows_passes_a_withheld_row_and_gives_the_next_one() {
+        let v = vault();
+        assert!(v.memo_b.key < v.memo_a.key, "the withheld memo sorts first, so the first window holds only it");
+        let mut p = People::new(&["ann", "bob"], &[]);
+        let bob = p.holder("bob");
+        p.give(bob, &[powers::READ, n("notes.list")], Reach::At(world("a")));
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let view = judged(&read, &request(&p, "bob", "notes.list", ActInput::default())).expect("bob may list").view(&read);
+        let table = &core_rows::memory::TABLE_RECORD;
+        let keys = |rows: Vec<(Vec<u8>, core_rows::store::Row)>| rows.into_iter().map(|(k, _)| RowKey::new(table.clone(), k)).collect::<Vec<_>>();
+        assert_eq!(keys(view.scan_range(table, b"", None, 1)), vec![v.memo_a.clone()], "the cut at one");
+        assert_eq!(keys(view.scan_range(table, b"", None, 5)), vec![v.memo_a.clone()], "the range ends");
+        assert!(view.scan_range(table, &[v.memo_a.key.as_slice(), &[0]].concat(), None, 1).is_empty(), "after it");
     }
 
     /// A promise (card T13): a pack's own Grant is bound to the content hash it came with. While that hash is a

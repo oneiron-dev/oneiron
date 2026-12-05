@@ -29,7 +29,7 @@ use crate::types::{ReadState, ServedRow};
 use core_base::fingerprint::{Id, Purpose};
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES};
 use core_rows::memory::{EntityBody, EntityId, RecordBody};
-use core_memory::{ClaimBody, DocumentEdit, EdgeBody, SourceMark};
+use core_memory::{ClaimBody, EdgeBody, SourceMark};
 use core_pack::Tables;
 use core_base::register::Name;
 use core_scope::audience::Shown;
@@ -112,13 +112,27 @@ impl Reader {
 
 /// The view a body reads through. It records every row it gives out; interior mutability, since
 /// `View` reads through `&self`. It is made for one body run and dropped after it.
+/// [`NarrowedView::erase_word_seen`] for the readers an act was judged with: the commit check asks it too.
+pub fn erase_word_seen(readers: &[Reader], pack: &Name, kind: Option<&Name>, place: &Place) -> bool {
+    let worlds = [place.world].into_iter().collect();
+    !readers.is_empty() && readers.iter().all(|reader| core_memory::could_see_erased(&reader.value_over(&worlds), pack, kind, place))
+}
+
 pub struct NarrowedView {
-    base: Snapshot,
+    /// The store as this act reads it: as it stood at the act's start, and after each inner act of this act committed
+    /// ([`NarrowedView::see_own_inner_commit`]).
+    base: RefCell<Snapshot>,
+    /// The stores this view read before each inner commit of this act replaced `base`, oldest first: a row served
+    /// from one of them is judged as it was served ([`NarrowedView::sources`]).
+    earlier: RefCell<Vec<Snapshot>>,
     tables: Arc<Tables>,
     body: BodyOf,
     /// The caller first, then each of the audience. Never empty.
     readers: Vec<Reader>,
     served: RefCell<BTreeMap<RowKey, ServedRow>>,
+    /// A row served again at another version than its first (its own inner act changed it): each such reading,
+    /// judged beside the first ([`NarrowedView::sources`]).
+    served_again: RefCell<Vec<ServedRow>>,
     made: RefCell<MadeByMemory>,
     /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
     writer: Option<core_rows::memory::Writer>,
@@ -134,6 +148,17 @@ pub struct NarrowedView {
 pub struct MadeByMemory {
     pub expects: Vec<Expectation>,
     pub moves: Vec<Batch>,
+    /// Every batch a body handed a move that reads its sources from it (`put_table_row_in_batch`), kept when the
+    /// move answered: the commit takes the act's batch only where it holds each of them as the move read it
+    /// ([`MadeByMemory::handed_whole`]).
+    pub handed: Vec<Batch>,
+    /// Need DOCED-KIND: the batch of every move of Memory's that wrote a row of ANOTHER pack's kind which the door
+    /// admitted for this act (`KindDecl::writer_admission`: an edit, a fork or an import of its document, a record put),
+    /// and of every `put_entity` of the pack's OWN kind, at the key Memory made from that kind and an origin: no row of
+    /// another kind rightly stands at such a key, so the pack's own move there replaces an entity put there by hand
+    /// (the third run's squat). The commit takes a step that names a row of another
+    /// pack's kind only as a step of one of these, held whole ([`MadeByMemory::admitted_step`]).
+    pub admitted: Vec<Batch>,
 }
 
 impl MadeByMemory {
@@ -142,7 +167,36 @@ impl MadeByMemory {
     /// each expectation. A move's draft taken out of its batch is no move of Memory's.
     pub fn made_whole(&self, draft: &Draft, batch: &Batch) -> bool {
         let drafted = |made: &Batch| made.wants.iter().any(|want| matches!(want, Want::Put(d) if d == draft));
-        self.moves.iter().any(|made| drafted(made) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+        self.moves.iter().any(|made| drafted(made) && Self::holds_whole(made, batch))
+    }
+
+    /// True when `batch` holds every step and every expectation of the move's batch `made` (in any order).
+    pub fn holds_whole(made: &Batch, batch: &Batch) -> bool {
+        made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e))
+    }
+
+    /// Need DOCED-KIND: true when `step` is a step of a move kept in [`MadeByMemory::admitted`] and `batch` holds that
+    /// move whole and in its order: each step and each expectation, and at each key the move writes, the batch's last
+    /// step there is the move's last step there (the Store applies steps in order; a move's own delete moved after its
+    /// put at one key would take out what it wrote). An archive mark, a seal, a level change or a delete of another
+    /// pack's row is no such move's step.
+    pub fn admitted_step(&self, step: &Want, batch: &Batch) -> bool {
+        let in_order = |made: &Batch| made.wants.iter().all(|want| key_of(want).is_none_or(|key| last_at(batch, key) == last_at(made, key)));
+        self.admitted.iter().any(|made| made.wants.contains(step) && Self::holds_whole(made, batch) && in_order(made))
+    }
+
+    /// True when `batch` holds every batch handed to a move that read its sources from it, as that move read it:
+    /// each of its steps and expectations, and at each key it puts, its put as the LAST step there (the move reads
+    /// the last put of a key). A body that handed one draft of a source and answers with another, or with none,
+    /// lands no row read from the draft it did not answer with.
+    pub fn handed_whole(&self, batch: &Batch) -> bool {
+        self.handed.iter().all(|handed| {
+            let steps = handed.wants.iter().all(|want| match want {
+                Want::Put(draft) => last_at(batch, &draft.key).as_ref() == Some(want),
+                other => batch.wants.contains(other),
+            });
+            steps && handed.expects.iter().all(|e| batch.expects.contains(e))
+        })
     }
 
     /// The first step of `batch` at a key that a move it takes wrote, which is not that move's own step: a row
@@ -150,23 +204,63 @@ impl MadeByMemory {
     /// different row at the same key. The Store applies a change's steps in order and a later step stands, so a
     /// batch that holds a move whole and adds to it at the move's keys would land something no move made. A move
     /// is taken when the batch holds the claim or the edge it drafted. Two moves that write the SAME row at one
-    /// key are no fault: each step there is the other's too.
+    /// key are no fault: each step there is the other's too. One move's own steps at one key (Memory's withdraw of a
+    /// claim indexed by words deletes and puts each posting again: need CASE-INDEX-STRIKE) are no fault either: a step
+    /// is beside a move only where some taken move wrote its key and does not hold that very step.
     pub fn touched_beside<'b>(&self, batch: &'b Batch) -> Option<&'b Want> {
-        let key_of = |want: &Want| match want {
-            Want::Put(draft) => Some(draft.key.clone()),
-            Want::Delete(key) => Some(key.clone()),
-            Want::Owe { .. } => None,
-        };
-        let taken = self.moves.iter().filter(|made| made.wants.iter().any(|want| matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key.table)) && batch.wants.contains(want)));
-        let made: Vec<(RowKey, &Want)> = taken.flat_map(|made| made.wants.iter()).filter_map(|want| key_of(want).map(|key| (key, want))).collect();
-        batch.wants.iter().find(|step| key_of(step).is_some_and(|key| made.iter().any(|(at, want)| *at == key && want != step)))
+        let taken: Vec<&Batch> = self.taken(batch).collect();
+        batch.wants.iter().find(|step| key_of(step).is_some_and(|key| taken.iter().any(|made| made.wants.iter().any(|want| key_of(want) == Some(key)) && !made.wants.contains(step))))
     }
 
-    /// True for a table whose rows enter only by a move of Memory's: a claim and an edge carry their approval,
-    /// their belief and their writer's class, which the move sets and a draft by hand would choose.
-    pub fn only_by_a_move(table: &Name) -> bool {
-        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE].contains(table)
+    /// The moves `batch` takes: those whose claim or edge, as drafted, it holds.
+    fn taken<'a>(&'a self, batch: &'a Batch) -> impl Iterator<Item = &'a Batch> {
+        self.moves.iter().filter(move |made| made.wants.iter().any(|want| (matches!(want, Want::Put(d) if Self::only_by_a_move(&d.key)) || Self::deletes(made)) && batch.wants.contains(want)))
     }
+
+    /// True when `step` is, as it stands, a step of a move `batch` takes. A side row of a claim or an edge (its
+    /// lineage row, an index entry that names it) enters only so: a move that reads such a row and writes none
+    /// there (`accept_claim`, `withdraw_claim`) leaves no key for [`Self::touched_beside`] to guard.
+    pub fn made_step(&self, step: &Want, batch: &Batch) -> bool {
+        self.taken(batch).any(|made| made.wants.contains(step))
+    }
+
+    /// True when `step` is a step of a move of Memory's that deleted a row of the pack's kind in this act
+    /// (`MemoryCalls::delete_own_kind`) and `batch` holds everything that move answered: the move judged the row and
+    /// what goes with it against the act's own view, so the commit takes its delete, marks and index upkeep as made.
+    pub fn deleted_step(&self, step: &Want, batch: &Batch) -> bool {
+        self.moves.iter().any(|made| Self::deletes(made) && made.wants.contains(step) && Self::holds_whole(made, batch))
+    }
+
+    /// True for a batch that deletes a row of Memory's content tables, or that puts a delete mark (a row of the pack's
+    /// own plain table, need FOLD-OWN-ROW-DELETE): only Memory's delete answers either to a body.
+    fn deletes(batch: &Batch) -> bool {
+        let content = [core_rows::memory::TABLE_RECORD, core_rows::memory::TABLE_ENTITY, core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE];
+        batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if content.contains(&key.table)) || matches!(want, Want::Put(d) if d.kind == core_memory::shapes::KIND_DELETE_MARK))
+    }
+
+    /// True for a key whose row enters only by a move of Memory's: a claim and an edge carry their approval,
+    /// their belief and their writer's class, which the move sets and a draft by hand would choose; an erase-only
+    /// bind (need TASK-ABOUT-READ) is judged by the move against the act's view, which a draft by hand passes by; a
+    /// text operation (need G37) and a layout operation (need G48), at an operation's key whatever kind the draft
+    /// names, are bound to their content and their cause, which a draft by hand would forge, and are judged by the move
+    /// against the document the view gives.
+    pub fn only_by_a_move(key: &RowKey) -> bool {
+        [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE, core_memory::TABLE_GOES_WITH].contains(&key.table) || core_memory::text_ops::op_of_key(key).is_some() || core_memory::layout_ops::layout_op_of_key(key).is_some()
+    }
+}
+
+/// The key a step writes at: a put's or a delete's; owed work writes no row.
+fn key_of(want: &Want) -> Option<&RowKey> {
+    match want {
+        Want::Put(draft) => Some(&draft.key),
+        Want::Delete(key) => Some(key),
+        Want::Owe { .. } => None,
+    }
+}
+
+/// The last step `batch` takes at `key` (the Store applies steps in order: the last one stands).
+fn last_at(batch: &Batch, key: &RowKey) -> Option<Want> {
+    batch.wants.iter().rev().find(|want| key_of(want) == Some(key)).cloned()
 }
 
 impl NarrowedView {
@@ -176,7 +270,9 @@ impl NarrowedView {
         let mut readers = vec![caller];
         readers.extend(audience);
         NarrowedView {
-            base: read.snapshot.clone().shown(),
+            base: RefCell::new(read.snapshot.clone().shown()),
+            earlier: RefCell::new(Vec::new()),
+            served_again: RefCell::new(Vec::new()),
             tables: read.tables.clone(),
             body,
             readers,
@@ -205,18 +301,44 @@ impl NarrowedView {
     }
 
     /// Keeps what one move of Memory's answered with. Only the act's door to Memory calls it.
+    /// Keeps a batch a body handed a move that read its sources from it ([`MadeByMemory::handed`]).
+    pub(crate) fn keep_handed(&self, batch: &Batch) {
+        self.made.borrow_mut().handed.push(batch.clone());
+    }
+
+    /// Keeps the batch of a move of Memory's that wrote a row of another pack's kind, or that put an entity of the
+    /// pack's own kind at the key made from that kind and an origin ([`MadeByMemory::admitted`]). Only the act's door
+    /// to Memory calls it: for a kind it admitted by `KindDecl::writer_admission`, and for its own `put_entity`.
+    pub(crate) fn keep_admitted(&self, batch: &Batch) {
+        self.made.borrow_mut().admitted.push(batch.clone());
+    }
+
     pub(crate) fn keep_made(&self, batch: &Batch) {
         let mut made = self.made.borrow_mut();
         made.expects.extend(batch.expects.iter().cloned());
-        if batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key.table))) {
+        // A move that drafts a claim or an edge, and a restore (it takes an archive mark back, which no body does by hand).
+        let restores = batch.wants.iter().any(|want| matches!(want, Want::Delete(key) if key.table == core_memory::shapes::TABLE_ARCHIVED));
+        if restores || MadeByMemory::deletes(batch) || batch.wants.iter().any(|want| matches!(want, Want::Put(draft) if MadeByMemory::only_by_a_move(&draft.key))) {
             made.moves.push(batch.clone());
         }
     }
 
     /// The act's whole shown view, before any narrowing: for the Gate's own judgement (Memory's side rows of a
-    /// plain row), never handed to a body.
-    pub fn whole(&self) -> &Snapshot {
-        &self.base
+    /// plain row), never handed to a body. A copy of the store as this act reads it now (its maps are shared).
+    pub fn whole(&self) -> Snapshot {
+        self.base.borrow().clone()
+    }
+
+    /// Needs BOOK-N2 and EXP-N1: an inner act of THIS act (a verb it called, a port it filled) committed, and the
+    /// store as that commit left it is `now`; from here the view reads it, so the body is shown the rows its own inner
+    /// act just wrote, through the same narrowing (the readers, the body's kinds, every reader rule). Only the Gate
+    /// calls it, right after that commit, while the act holds the Gate: no other commit lands in between.
+    /// It can NOT show a row the act's readers may not read, nor a row of a commit that is not this act's own.
+    /// The store it read before is kept: a row served from it is judged as it was served, so a row the inner act
+    /// changed or deleted since still counts, band and lineage, for what the act already read of it.
+    pub fn see_own_inner_commit(&self, now: Snapshot) {
+        let before = std::mem::replace(&mut *self.base.borrow_mut(), now.shown());
+        self.earlier.borrow_mut().push(before);
     }
 
     /// Whose body this view was made for.
@@ -253,15 +375,24 @@ impl NarrowedView {
     }
 
     fn shown_and_proof(&self) -> (Vec<Shown>, bool) {
-        let mut out: BTreeMap<Id, Shown> = BTreeMap::new();
+        let mut out: BTreeMap<(Id, Place, Moment), Shown> = BTreeMap::new();
         let mut proved = true;
-        for s in self.served.borrow().values() {
-            let row = self.base.get(&s.key);
+        let (base, earlier) = (self.base.borrow(), self.earlier.borrow());
+        let (served, again) = (self.served.borrow(), self.served_again.borrow());
+        for s in served.values().chain(again.iter()) {
+            // A served row is judged in the store it was served from: the newest store, the view as it reads now first,
+            // that holds the row at the version served (a row the act's own inner act changed or deleted since is
+            // judged as it was served); a version no store holds is judged where the row stands, as before.
+            let stores = || std::iter::once(&*base).chain(earlier.iter().rev());
+            let at = stores().find(|snapshot| snapshot.get(&s.key).is_some_and(|row| row.version() == s.version)).or_else(|| stores().find(|snapshot| snapshot.get(&s.key).is_some())).unwrap_or(&*base);
+            let row = at.get(&s.key);
             proved &= row.is_some();
-            let level = row.map_or(level::SEALED, |row| level_of(&self.base, &s.key, &row));
+            let level = row.map_or(level::SEALED, |row| level_of(at, &s.key, &row));
             let id = shown_id(&s.key);
-            out.insert(id, Shown { row: id, place: s.place, written: s.written, level });
-            if let Some(lineage) = core_memory::lineage_of(&self.base, &s.key) {
+            // A row read at two versions is judged at each place and moment it was read, at the higher band of the two.
+            let shown = Shown { row: id, place: s.place, written: s.written, level };
+            out.entry((id, s.place, s.written)).and_modify(|was| if shown.level > was.level { *was = shown }).or_insert(shown);
+            if let Some(lineage) = core_memory::lineage_of(at, &s.key) {
                 for (source, mark) in &lineage.sources {
                     let id = shown_id(source);
                     let shown = match mark {
@@ -271,7 +402,7 @@ impl NarrowedView {
                             Shown { row: id, place: s.place, written: s.written, level: level::SEALED }
                         }
                     };
-                    out.insert(id, shown);
+                    out.insert((id, shown.place, shown.written), shown);
                 }
             }
         }
@@ -279,13 +410,44 @@ impl NarrowedView {
     }
 
     fn record(&self, key: &RowKey, row: &Row) {
-        self.served.borrow_mut().entry(key.clone()).or_insert_with(|| ServedRow {
-            key: key.clone(),
-            version: row.version(),
-            place: row.place,
-            written: row.stamp.when,
-            part: None,
-        });
+        let served = ServedRow { key: key.clone(), version: row.version(), place: row.place, written: row.stamp.when, part: None };
+        let mut first = self.served.borrow_mut();
+        match first.get(key) {
+            None => {
+                first.insert(key.clone(), served);
+            }
+            Some(was) if was.version != served.version => {
+                let mut again = self.served_again.borrow_mut();
+                if !again.iter().any(|s| s.key == served.key && s.version == served.version) {
+                    again.push(served);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// The row as the body is handed it, once [`Self::gives`] said yes. The text line's pass 5 (the second reading's
+    /// MED): the mark of a document row an erase PURGED is given to a pack's body where the document is
+    /// (`memory_admits`), also to a reader from whom the erased row was withheld; it is handed with what it says of
+    /// the erase cut: an erase's `case` is the marked row's own key and its `detail` (the keys it reached, the
+    /// machines that confirmed it) is none, a delete's `parts` are empty. The text layer reads only that the key is
+    /// kept out (`Mark::keeps_out`). It can NOT tell which row the erase was asked for nor what else it reached.
+    /// Such a mark that does not read as a mark, or whose cut form does not encode, is handed with an empty body:
+    /// the cut fails closed.
+    fn handed(&self, key: &RowKey, row: Row) -> Row {
+        let purged_document_row = || core_memory::keys::row_of_side_key(key).filter(|about| about.table == core_memory::shapes::TABLE_DOCUMENT && self.base.borrow().get(about).is_none());
+        let about = match (&self.body, key.table == core_memory::shapes::TABLE_MARK) {
+            (BodyOf::Pack(_), true) => purged_document_row(),
+            _ => None,
+        };
+        let Some(about) = about else { return row };
+        let cut = match row.read::<core_memory::Mark>() {
+            Some(core_memory::Mark::Erased { at, stage, kind, .. }) => Some(core_memory::Mark::Erased { at, case: about, stage, detail: None, kind }),
+            Some(core_memory::Mark::Deleted { at, by_retention, kind, .. }) => Some(core_memory::Mark::Deleted { at, by_retention, parts: Vec::new(), kind }),
+            Some(redacted @ core_memory::Mark::Redacted { .. }) => Some(redacted),
+            None => None,
+        };
+        Row { body: cut.and_then(|cut| postcard::to_allocvec(&cut).ok()).unwrap_or_default(), ..row }
     }
 
     /// True when the body may be given this row.
@@ -301,14 +463,16 @@ impl NarrowedView {
                     // that declares no rule is given to its pack's body unnarrowed, as before the rule.
                     key.table.is_under(pack) && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers.is_undeclared() || self.plain_row_admits(kind, key, row))
                 } else {
-                    // A row of ANOTHER pack's plain table (the packs' need C-2): given only of a kind this pack
-                    // lists in `hears`, whose own pack declared "anyone in the place" as its readers, in a table of
-                    // that pack's, and where EVERY reader of this act may read the row by that rule: for the entry
-                    // that hears, the pack's own Grant must reach the row's place. A kind with any other rule, or
-                    // with none, is another pack's alone.
+                    // A row of ANOTHER pack's plain table (the packs' needs C-2, CHID-N4): given only of a kind this
+                    // pack lists in `hears`, whose own pack declared "anyone in the place" or "the readers of its
+                    // sources" as its readers, in a table of that pack's, and where EVERY reader of this act may read
+                    // the row by that rule: for the entry that hears, the pack's own Grant must reach the row's place
+                    // (and, by the second rule, every source of it). A kind with any other rule, or with none, is
+                    // another pack's alone.
                     let heard = self.tables.hears.get(pack).is_some_and(|kinds| kinds.contains(&row.kind));
                     let in_its_packs_table = self.tables.kinds.owner_of(&row.kind).is_some_and(|owner| key.table.is_under(owner));
-                    heard && in_its_packs_table && self.tables.kinds.get(&row.kind).is_some_and(|kind| kind.readers == ReaderRule::AnyoneInThePlace && self.plain_row_admits(kind, key, row))
+                    let shared = |rule: &ReaderRule| matches!(rule, ReaderRule::AnyoneInThePlace | ReaderRule::ReadersOfSources);
+                    heard && in_its_packs_table && self.tables.kinds.get(&row.kind).is_some_and(|kind| shared(&kind.readers) && self.plain_row_admits(kind, key, row))
                 }
             }
         }
@@ -317,12 +481,34 @@ impl NarrowedView {
     /// Memory's rule for a row of a plain table whose kind declares its readers (`core_memory::plain_row_shown_to`),
     /// called with each reader's own value, never one met into one.
     fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
-        core_memory::plain_row_shown_to(&self.base, kind, key, row, &self.values_for_row(key, row))
+        core_memory::plain_row_shown_to(&*self.base.borrow(), kind, key, row, &self.values_for_row(key, row))
+    }
+
+    /// The erase's word at a key an erase closed, for a row of `pack`'s: told only where EVERY reader of the act could
+    /// have been shown the erased row (`core_memory::could_see_erased`, at every moment and band its mark does not
+    /// rule out, each reader valued over the world of the place the mark keeps). No reader: the one word.
+    pub(crate) fn erase_word_seen(&self, pack: &Name, kind: Option<&Name>, place: &Place) -> bool {
+        erase_word_seen(&self.readers, pack, kind, place)
+    }
+
+    /// True when EVERY reader of the act is shown a reading written at `place`, at `at`, in the band `band`: what
+    /// `core_memory::put_table_row_in_batch_judged` asks before it hands an older reading of a rewritten source.
+    pub(crate) fn sees_reading(&self, place: &Place, at: Moment, band: u8) -> bool {
+        let worlds = [place.world].into_iter().collect();
+        !self.readers.is_empty() && self.readers.iter().all(|reader| core_scope::ScopeValueRules::admits(&reader.value_over(&worlds), place, at, band))
     }
 
     /// Each reader's own scope value for the row at `key`, the caller first: what Memory's rules for one row take.
     pub(crate) fn values_for_row(&self, key: &RowKey, row: &Row) -> Vec<ScopeValue> {
         self.readers.iter().map(|reader| reader.value_over(&self.worlds_of_row(reader, key, row))).collect()
+    }
+
+    /// A row of a document (an old-door edit, a text operation, or the key of one an erase purged) is given where
+    /// the reader is given the entity's document whole (`core_memory::read_document_by_one_reader`).
+    fn document_admits(&self, reader: &Reader, key: &RowKey) -> bool {
+        let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
+        let scope = reader.value_over(&self.worlds_of_document(reader, entity));
+        core_memory::read_document_by_one_reader(&*self.base.borrow(), &scope, entity).is_some()
     }
 
     /// Memory's read rule for one reader, called, not rewritten. Side rows (a row's lineage, its
@@ -340,20 +526,25 @@ impl NarrowedView {
         let t = &key.table;
         if CONTENT.contains(t) {
             let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
-            return core_memory::read_row(&self.base, &scope, key).is_some();
+            // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it.
+            return core_memory::read_row_by_one_reader(&*self.base.borrow(), &scope, key).is_some();
         }
         if *t == core_memory::shapes::TABLE_DOCUMENT {
-            let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
-            let scope = reader.value_over(&self.worlds_of_document(reader, entity));
-            return core_memory::read_document(&self.base, &scope, entity).is_some();
+            return self.document_admits(reader, key);
         }
         if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
             let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };
             if !(CONTENT.contains(&about.table) || about.table == core_memory::shapes::TABLE_DOCUMENT) {
                 return false;
             }
-            let Some(about_row) = self.base.get(&about) else { return false };
-            return self.memory_admits(reader, &about, &about_row);
+            let stands = self.base.borrow().get(&about);
+            return match stands {
+                Some(about_row) => self.memory_admits(reader, &about, &about_row),
+                // The text line's pass 5 (HIGH): the mark of a document row an erase PURGED is given where the
+                // document is, so the text layer reads the erase of an old-door edit and keeps the operations hung
+                // on it (`core_memory::text_ops`). A mark tells that a key was erased, never a word of its row.
+                None => *t == core_memory::shapes::TABLE_MARK && about.table == core_memory::shapes::TABLE_DOCUMENT && self.document_admits(reader, &about),
+            };
         }
         if t.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(t) {
             let worlds = match reader {
@@ -367,7 +558,7 @@ impl NarrowedView {
             // snapshot: a lineage that stopped reading leaves the row's sources unproved, the scoped read admits no
             // one to such a row, and so no entry of it is given either (the rule of Memory's scoped search).
             let lineage_reads_now = core_memory::index::entry_of(key, row)
-                .is_none_or(|of| !matches!(core_memory::lineage_held(&self.base, &of.row), core_memory::Held::Unreadable));
+                .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable));
             return lineage_reads_now && core_memory::index::entry_admitted(&reader.value_over(&worlds), key, row);
         }
         false
@@ -377,7 +568,7 @@ impl NarrowedView {
         let mut worlds = BTreeSet::new();
         if reader.over_every_world() {
             worlds.insert(row.place.world);
-            add_source_worlds(&self.base, key, &mut worlds);
+            add_source_worlds(&*self.base.borrow(), key, &mut worlds);
         }
         worlds
     }
@@ -386,13 +577,13 @@ impl NarrowedView {
         let mut worlds = BTreeSet::new();
         if reader.over_every_world() {
             let ekey = RowKey::by_id(core_rows::memory::TABLE_ENTITY, entity.0);
-            if let Some(row) = self.base.get(&ekey) {
+            if let Some(row) = self.base.borrow().get(&ekey) {
                 worlds.insert(row.place.world);
-                add_source_worlds(&self.base, &ekey, &mut worlds);
+                add_source_worlds(&*self.base.borrow(), &ekey, &mut worlds);
             }
-            for (k, edit) in self.base.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored()) {
+            for (k, edit) in self.base.borrow().scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored()) {
                 worlds.insert(edit.place.world);
-                add_source_worlds(&self.base, &RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k), &mut worlds);
+                add_source_worlds(&*self.base.borrow(), &RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k), &mut worlds);
             }
         }
         worlds
@@ -401,17 +592,18 @@ impl NarrowedView {
 
 impl View for NarrowedView {
     fn get(&self, key: &RowKey) -> Option<Row> {
-        let row = self.base.get(key)?;
+        let row = self.base.borrow().get(key)?;
         if !self.gives(key, &row) {
             return None;
         }
         self.record(key, &row);
-        Some(row)
+        Some(self.handed(key, row))
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         let out: Vec<(Vec<u8>, Row)> = self
             .base
+            .borrow()
             .scan(table, prefix)
             .into_iter()
             .filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row))
@@ -419,27 +611,36 @@ impl View for NarrowedView {
         for (k, row) in &out {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
         }
-        out
+        out.into_iter().map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row))).collect()
     }
 
-    /// The range is read whole, narrowed, and only then cut at `limit`, so a withheld row never
-    /// takes the place of a row the body may see.
+    /// The range is read in windows, each narrowed before the cut at `limit`, so a withheld row never
+    /// takes the place of a row the body may see. The first window holds `limit` rows and each next
+    /// one twice the last, from just after the last key read: a page costs the rows up to its last
+    /// given row and at most as many again, not the rest of the table (need VIEWS-N5).
     fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
-        let out: Vec<(Vec<u8>, Row)> = self
-            .base
-            .scan_range(table, from, to, usize::MAX)
-            .into_iter()
-            .filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row))
-            .take(limit)
-            .collect();
+        let (mut out, mut cursor, mut window) = (Vec::new(), from.to_vec(), limit);
+        while out.len() < limit {
+            let rows = self.base.borrow().scan_range(table, &cursor, to, window);
+            let ended = rows.len() < window;
+            if let Some((last, _)) = rows.last() {
+                cursor = [last.as_slice(), &[0]].concat();
+            }
+            out.extend(rows.into_iter().filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row)));
+            if ended {
+                break;
+            }
+            window = window.saturating_mul(2);
+        }
+        out.truncate(limit);
         for (k, row) in &out {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
         }
-        out
+        out.into_iter().map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row))).collect()
     }
 
     fn seq(&self) -> u64 {
-        self.base.seq()
+        self.base.borrow().seq()
     }
 }
 
@@ -507,10 +708,8 @@ fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
     } else if *t == core_memory::shapes::TABLE_EDGE {
         row.read::<EdgeBody>().map(|b| b.level)
     } else if *t == core_memory::shapes::TABLE_DOCUMENT {
-        row.read::<DocumentEdit>()
-            .and_then(|e| base.get(&RowKey::by_id(core_rows::memory::TABLE_ENTITY, e.entity.0)))
-            .and_then(|r| r.read::<EntityBody>())
-            .map(|b| b.level)
+        // An old-door edit and a text operation (need G37) alike: the level of the entity their KEY names.
+        core_memory::level_of(base, key, row)
     } else {
         return level::UNSTAMPED;
     };
@@ -540,6 +739,7 @@ mod tests {
     const P: Purpose = Purpose::new("test.gate.view");
     const NOTES: Name = Name::new("notes");
     const NOTE: Name = Name::new("notes.note");
+    const PAGE: Name = Name::new("notes.page");
 
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
@@ -555,7 +755,8 @@ mod tests {
         notes.body = BodyForm::Compiled;
         let mut note = KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record);
         note.indexed = Indexed { words: true, vector: false, graph: false };
-        notes.kinds = vec![note];
+        let page = KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(core_rows::store::DocumentForm::Text) });
+        notes.kinds = vec![note, page];
         Arc::new(put_together(&core, &[notes]).expect("the test build puts together"))
     }
 
@@ -745,5 +946,126 @@ mod tests {
         assert!(ann.served().iter().all(|s| s.place.world == id("a")), "everything served sits in her world");
         let owner_view = view(&v, owner());
         assert!(owner_view.get(&ix::posting_key(&ix::term_id("harbour"), &encoded)).is_some(), "the Owner is given it");
+    }
+
+    /// Needs BOOK-N2: a row the body was served, which its own inner act then rewrote to a lower band, is judged
+    /// as it was served, so the floor of what the act already read does not drop with it.
+    #[test]
+    fn a_served_row_its_own_inner_act_lowered_is_judged_as_it_was_served() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::RESTRICTED, "the harbour plans", "n1").expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let row = v.store.snapshot().get(&key).expect("the note");
+        let mut body: RecordBody = row.read().expect("a record");
+        body.level = level::PUBLIC;
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("the inner act's receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), row.place, &body)), &stamp)).expect("the inner act lowers the note's band");
+        view.see_own_inner_commit(v.store.snapshot());
+        assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::RESTRICTED], "the band it was served at");
+    }
+
+    /// The second reading of c-gate-23b (MED, view.rs record): a row the body read, its own inner act then RAISED, and
+    /// the body read AGAIN is judged at the higher band too, so the floor holds what the act read last.
+    #[test]
+    fn a_served_row_its_own_inner_act_raised_and_read_again_is_judged_at_the_higher_band() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::PUBLIC, "the harbour plans", "n1").expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let row = v.store.snapshot().get(&key).expect("the note");
+        let mut body: RecordBody = row.read().expect("a record");
+        body.level = level::RESTRICTED;
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("the inner act's receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), row.place, &body)), &stamp)).expect("the inner act raises the note's band");
+        view.see_own_inner_commit(v.store.snapshot());
+        view.get(&key).expect("the body reads the note again");
+        assert_eq!(view.shown().iter().map(|s| s.level).max(), Some(level::RESTRICTED), "the higher band it read last");
+    }
+
+    /// The reading of c-gate-24 (MED, view.rs record): a row the body read, its own inner act then MOVED to another
+    /// place at the same band, and the body read again is judged at both places, the one it read last included.
+    #[test]
+    fn a_served_row_its_own_inner_act_moved_and_read_again_is_judged_at_both_places() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::PRIVATE, "the harbour plans", "n1").expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let row = v.store.snapshot().get(&key).expect("the note");
+        let body: RecordBody = row.read().expect("a record");
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("the inner act's receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), world("b"), &body)), &stamp)).expect("the inner act moves the note");
+        view.see_own_inner_commit(v.store.snapshot());
+        view.get(&key).expect("the body reads the note again");
+        let places: BTreeSet<Place> = view.shown().iter().map(|s| s.place).collect();
+        assert_eq!(places, BTreeSet::from([world("a"), world("b")]), "judged where it was read first and where it was read last");
+    }
+
+    /// The second reading of c-gate-24b (MED, view.rs:352): a row the body read, its own inner act then wrote again at
+    /// the same place and band at a later moment, and the body read again is judged at both moments it was read, so a
+    /// reader whose sight ended between the two writings is not admitted to what the body read last.
+    #[test]
+    fn a_served_row_its_own_inner_act_wrote_again_and_read_again_is_judged_at_both_moments() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::PRIVATE, "the harbour plans", "n1").expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let row = v.store.snapshot().get(&key).expect("the note");
+        let body: RecordBody = row.read().expect("a record");
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("the inner act's receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), row.place, &body)), &stamp)).expect("the inner act writes the note again");
+        view.see_own_inner_commit(v.store.snapshot());
+        view.get(&key).expect("the body reads the note again");
+        let moments: BTreeSet<Moment> = view.shown().iter().map(|s| s.written).collect();
+        assert_eq!(moments, BTreeSet::from([row.stamp.when, Moment(60)]), "judged at the moment read first and at the moment read last");
+    }
+
+    /// The other side of an act's own inner commit (the reading of c-gate-22, MED 3): the view reads the store the inner
+    /// commit left through the same narrowing, so a row that commit wrote where the act's reader may not read stays
+    /// hidden, and one it wrote where she may is given.
+    #[test]
+    fn a_row_its_own_inner_act_wrote_where_the_reader_may_not_read_stays_hidden() {
+        let mut v = vault();
+        let ann = view(&v, person("ann", &[world("a")], level::PRIVATE));
+        let hidden = put(&mut v, owner(), world("b"), level::PRIVATE, "the harbour of world b", "b1").expect("world b");
+        let given = put(&mut v, owner(), world("a"), level::PRIVATE, "the harbour of world a", "a1").expect("world a");
+        ann.see_own_inner_commit(v.store.snapshot());
+        assert!(ann.get(&hidden).is_none(), "the row at a world she may not read stays hidden");
+        assert!(ann.get(&given).is_some(), "the row at her world is given");
+    }
+
+    /// The merge's sentence (the second reading of c-gate-23b, MED): a row the body read, which its own inner act
+    /// then DELETED, is still judged as it was served: the act's sources stay proved (no `gate.source_unproved`).
+    #[test]
+    fn a_served_row_its_own_inner_act_deleted_keeps_the_acts_sources_proved() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::PRIVATE, "the harbour plans", "n1").expect("the note lands");
+        let view = view(&v, owner());
+        view.get(&key).expect("the body reads the note");
+        let stamp = Stamp { who: id("owner"), when: Moment(60), basis: id("the inner act's receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(Batch::new().delete(key.clone()), &stamp)).expect("the inner act deletes the note");
+        view.see_own_inner_commit(v.store.snapshot());
+        assert!(view.get(&key).is_none(), "the note is gone from the view");
+        assert!(view.sources() != core_scope::reader::Sources::Unproved, "the act's sources stay proved");
+        assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::PRIVATE], "judged as it was served");
+    }
+
+    /// The third text-door run's LOW (reading 1, `handed`): the mark of a purged document row is handed to a pack's
+    /// body cut; a row there that does not read as a mark is handed with an EMPTY body, never as it is stored (the cut
+    /// fails closed). Before, it was handed as stored.
+    #[test]
+    fn a_purged_document_rows_mark_that_does_not_read_is_handed_with_an_empty_body() {
+        let mut v = vault();
+        let kind = v.tables.kinds.get(&PAGE).expect("the page kind is declared").clone();
+        let cx = WriteContext { writer: Writer { id: id("owner"), class: WriterClass::Human }, at: Moment(50) };
+        let entity = core_memory::entity_id(&PAGE, b"origin 1");
+        let page = core_rows::memory::EntityBody::new(PAGE, "a page");
+        let batch = core_memory::put_entity(&v.store.snapshot(), &kind, &cx, entity, world("home"), &page, &[]).expect("Memory's put");
+        let purged = core_memory::shapes::document_key(entity, 1, id("owner"));
+        let mark = Draft { key: core_memory::mark_key_of(&purged), kind: core_memory::shapes::KIND_ERASE_MARK, place: world("home"), body: b"not a mark".to_vec() };
+        let stamp = Stamp { who: id("owner"), when: Moment(50), basis: id("receipt"), machine: id("this machine") };
+        v.write.apply(Change::from_batch(batch.put(mark.clone()), &stamp)).expect("applied");
+        let given = view(&v, owner()).get(&mark.key).expect("the mark is given where the document is");
+        assert!(given.body.is_empty(), "handed with an empty body, not as stored: {:?}", given.body);
     }
 }

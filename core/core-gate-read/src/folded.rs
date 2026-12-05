@@ -305,9 +305,10 @@ impl Folded {
         if let Some(r) = self.vault.root().filter(|r| r.key == *key) {
             return Some(KeyStanding { since: r.since, until: None });
         }
-        if let (Some(since), until) = self.people.key_standing_acts(key) {
-            // Card T2: a proved end holds even where People's part does not show it yet.
-            let until = until.or_else(|| self.values.ends.of_key(&self.people, key).next());
+        if let (Some(since), _) = self.people.key_standing_acts(key) {
+            // The end that holds now (a lifted end does not); card T2: a proved end holds even where People's part
+            // does not show it yet.
+            let until = self.people.key_standing_end(key).or_else(|| self.values.ends.of_key(&self.people, key).find(|end| !self.people.end_lifted_now(key, end)));
             return Some(KeyStanding { since, until });
         }
         let m = self.machine.machine_of_key(key)?;
@@ -364,7 +365,7 @@ impl Folded {
     /// the first commit wrote; a lost default reads as the strictest (SG-2), and so does a stored
     /// default that does not fit the key (Setting's `value_fits`: a role's power named twice).
     // TRIAL[join-setting-default]: Setting's own reader of a fitted default (`row::read_default`) is not public; the same condition is asked here through `value_fits`.
-    pub(crate) fn refresh_role_table(&mut self, view: &dyn View, keys: &KeyTable) {
+    pub fn refresh_role_table(&mut self, view: &dyn View, keys: &KeyTable) {
         let value = match keys.get(&KEY_ROLE_TABLE) {
             None => Value::Map(BTreeMap::new()),
             Some(decl) => {

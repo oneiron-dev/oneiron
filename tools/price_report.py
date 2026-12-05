@@ -9,9 +9,25 @@ tests of the same change: median, 90th percentile), once for each reading that w
 canaries alone (the rule of `tools/test_change.py`), and every pack that depends on the change (`price_cut.py
 --every-dependent`); the core from nothing; the depth of the graph; after how many of the
 changes a pack was checked again; what a pack pays after an edit in the pack and after an edit in a core crate; the
-five slowest sets. Exit 0; 2 on bad input.
+five slowest sets; and, when `<out.json>.cargo.log` is beside it, the outside crates that `Compiling` names inside the
+test sets (0 when every selection builds with the workspace's features: `tools/workspace_hack.py`). Exit 0; 2 on bad input.
 """
-import json, sys
+import json, os, re, sys
+
+def outside_compiled(log_path):
+    """set -> the outside crates cargo compiled during that test set's runs, from price_cut.py's cargo log. A crate of
+    the workspace is named with its folder; an outside crate is not."""
+    found, current = {}, None
+    for line in open(log_path, errors="replace"):
+        m = re.match(r"==== \S+ (\S+)(?: (\S+))? ", line)
+        if m:
+            t = re.match(r"==== \S+ test (\S+) \d+", line)
+            current = t.group(1) if t and "test_change.py" in line else None
+            continue
+        c = re.match(r"\s+Compiling (\S+) v\S+\s*$", line)
+        if c and current:
+            found.setdefault(current, []).append(c.group(1))
+    return found
 
 def quantile(pairs, q):
     """pairs: (value, weight). The smallest value with at least q of the weight at or below it."""
@@ -65,6 +81,11 @@ def main():
     print("pack after an edit in: " + ", ".join(f"{k} {v[0]} s ({v[1]} crates again)" for k, v in out["pack_after_core_edit"].items()))
     slow = sorted(d["check_sets"], key=lambda s: -s["median_seconds"])[:5]
     print("slowest sets: " + ", ".join(f"{s['set']} {s['median_seconds']} s ({s['changes']})" for s in slow))
+    log = a[0] + ".cargo.log"
+    if os.path.exists(log):
+        found = outside_compiled(log)
+        print(f"outside crates compiled in the test sets: {sum(map(len, found.values()))}" +
+              "".join(f"; {k} {len(v)} ({' '.join(sorted(set(v))[:6])})" for k, v in sorted(found.items(), key=lambda kv: -len(kv[1]))[:5]))
     print(f"cargo commands that failed: {out['cargo_failures']}")
     return 0
 

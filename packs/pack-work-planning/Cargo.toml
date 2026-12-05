@@ -1,0 +1,31 @@
+[package]
+name = "pack-work-planning"
+description = "The plan of a piece of work: the cut into tasks, the shape of the team, the forecast, the launch."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. The pure rules ported from the old engine are modules
+# of their own (values in, values out); the body calls them.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+# The pack's tests: the declaration and the pure parts (`src/tests.rs`) and the pack in a real vault through the
+# Gate (`tests/plan/`, one binary), with the packs it leans on installed beside it.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-line = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+pack-agent-definitions = { path = "../pack-agent-definitions" }
+pack-tasks = { path = "../pack-tasks" }
+proofs-host = { workspace = true }
+proptest = { workspace = true }

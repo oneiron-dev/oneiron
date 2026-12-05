@@ -286,6 +286,28 @@ impl FoldRule for SettingFold {
         ACT_KINDS
     }
     fn fold_act(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>) -> Result<(), Refusal> {
+        self.fold_with_line(part, act, h, None, None)
+    }
+}
+
+impl SettingFold {
+    /// [`FoldRule::fold_act`] for an act whose OWN signature the Gate's fold judged: `line` is the line that signature
+    /// meets (Secret's `policy::line_met`), kept with each write of a key that names a supplied rule and handed to its
+    /// `check_signed` every time the slot is judged, so the act is judged against the values it replaced, alike in
+    /// every order of arrival. It can NOT widen what an act counts for: a key whose rule supplies no `check_signed`
+    /// is judged by its `check` as before.
+    pub fn fold_act_at_line(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: u8) -> Result<(), Refusal> {
+        self.fold_with_line(part, act, h, Some(line), None)
+    }
+
+    /// [`Self::fold_act_at_line`] with `asks`, the line the act's value asks of the next act on such a key (Secret's
+    /// `policy::line_asked`), kept beside `line`: an act of the slot that meets a lower line and stands apart from
+    /// this one reads as not there while they stand apart. It can NOT widen what an act counts for.
+    pub fn fold_act_at_lines(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: u8, asks: u8) -> Result<(), Refusal> {
+        self.fold_with_line(part, act, h, Some(line), Some(asks))
+    }
+
+    fn fold_with_line(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: Option<u8>, asks: Option<u8>) -> Result<(), Refusal> {
         if act.kind == ACT_MOVE_MARK {
             return fold_mark_act(part, act.id, &act.payload, h.signer_is_owner, h.ancestors);
         }
@@ -305,11 +327,15 @@ impl FoldRule for SettingFold {
             match may_change(key, mark, &caller) {
                 Ok(MayChange::Ordinary) => CountsBy::Proofs,
                 Ok(_) => CountsBy::Full,
+                // A key whose notion judges each act by its own signature (the crypto policy, whose every seal waits
+                // while its slot is Pending): a write by a signer with no power over it reads as not there, so that
+                // Pending comes only from an Owner's or a Grant holder's act (the switch review's proposal MED).
+                Err(_) if h.keys.supplied(key).is_some_and(|rule| rule.check_signed.is_some()) => CountsBy::NotHeld,
                 Err(_) => CountsBy::Proposal,
             }
         };
         let signer = if h.signer_is_owner { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
-        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload }, h.keys, &by_key, h.proofs, signer, h.ancestors, h.rootings_batch)
+        fold_act_per_key(part, &SettingAct { id: act.id, kind: &act.kind, payload: &act.payload, line, asks }, h.keys, &by_key, h.proofs, signer, h.ancestors, h.rootings_batch)
     }
 }
 
