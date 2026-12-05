@@ -32,7 +32,8 @@ fn g22_bob_without_the_paid_verbs_power_neither_arms_nor_spends_through_it() {
 }
 
 /// A pack's own job with no declared call, armed under `memory.write`, fires its verb `bell.ring` under that verb's
-/// power: a member the Owner took `bell.ring` from may not arm it, though he holds the arming power.
+/// power: a member the Owner took `bell.ring` from may not arm it, though he holds the arming power; he still ends
+/// the arming he made before.
 #[test]
 fn g22_a_write_verb_whose_power_the_armer_lacks_is_not_armed() {
     let mut rings = bell();
@@ -41,8 +42,13 @@ fn g22_a_write_verb_whose_power_the_armer_lacks_is_not_armed() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut v = installed_carrying(&dir, vec![rings, clock_with(chime())]);
     let ring = crate::core_body::part_a::schedule::ArmJob { job: RING, subject: Some(subject()), trigger: Some(Trigger::At(Moment(5_000))) };
+    // With `bell.ring` the job is armable; bob ends that arming again.
+    done(bobs_call(&mut v, "bob arms the ring", "schedule.arm", &ring, home(), 1_800));
+    let ends = crate::core_body::part_a::schedule::JobRef { job: RING, subject: Some(subject()) };
     member_without(&mut v.gate, RING, 1_900);
-    let no = refused(bobs_call(&mut v, "bob arms the ring", "schedule.arm", &ring, home(), 2_000));
+    // An end of an arming asks the arming power alone: bob, who lost the verb's power, still ends his row.
+    done(bobs_call(&mut v, "bob disarms the ring", "schedule.disarm", &ends, home(), 1_950));
+    let no = refused(bobs_call(&mut v, "bob arms the ring without its power", "schedule.arm", &ring, home(), 2_000));
     assert_eq!(no.word, core_schedule::words::NOT_ARMABLE, "{no}");
     // The declared call's target too: without `bell.ring` bob does not arm the chime.
     let no = refused(bobs_call(&mut v, "bob arms the chime", "schedule.arm", &arming(Trigger::At(Moment(5_000))), home(), 2_010));

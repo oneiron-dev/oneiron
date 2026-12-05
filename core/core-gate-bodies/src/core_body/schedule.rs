@@ -152,7 +152,9 @@ fn not_armable(job: &Name) -> Refusal {
     Refusal::new(core_schedule::words::NOT_ARMABLE, format!("no job {job} is armed by a holder of a power here"))
 }
 
-fn armable_by(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, job: &Name) -> Result<(JobDecl, Option<Id>), Refusal> {
+/// `with_firing_power`: also the power the firing is judged under, for an arming; an end of an arming (`disarm`) asks
+/// the arming power alone, so an armer who lost the target's power can still end the row that lapses.
+fn armable_by(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, job: &Name, with_firing_power: bool) -> Result<(JobDecl, Option<Id>), Refusal> {
     let no = || not_armable(job);
     let decl = facts.tables.jobs.get(job).ok_or_else(no)?;
     let core_schedule::ArmBy::Power(power) = &decl.arm_by else { return Err(no()) };
@@ -166,10 +168,12 @@ fn armable_by(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, job: &Nam
     let allowed = judged(power)?;
     // A firing acts with no more than its armer could: the person also holds the power the firing is judged under
     // (a declared call's target's own), at the same reach and on the same chain.
-    let target = facts.tables.verbs.get(decl.verb_called()).map(|entry| &entry.decl);
-    let fires_under = core_gate_read::judge::power_a_firing_is_judged_under(decl, target).ok_or_else(no)?;
-    if &fires_under != power {
-        judged(&fires_under)?;
+    if with_firing_power {
+        let target = facts.tables.verbs.get(decl.verb_called()).map(|entry| &entry.decl);
+        let fires_under = core_gate_read::judge::power_a_firing_is_judged_under(decl, target).ok_or_else(no)?;
+        if &fires_under != power {
+            judged(&fires_under)?;
+        }
     }
     let grant = allowed.under.first().and_then(|u| match u.basis {
         core_grant::Basis::Owner(g) | core_grant::Basis::Grant(g) | core_grant::Basis::OwnData(g) => Some(g.0),
@@ -188,7 +192,7 @@ fn arm(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) ->
     if cx.actor.kind != core_decls::grant::HolderKind::Person {
         return Err(not_armable(&a.job));
     }
-    let (job, grant) = armable_by(cx, view, facts, &a.job)?;
+    let (job, grant) = armable_by(cx, view, facts, &a.job, true)?;
     if a.subject.is_some_and(|subject| !core_gate_read::judge::subject_shown(view, &cx.scope, subject)) {
         return Err(not_armable(&a.job));
     }
@@ -217,7 +221,7 @@ fn arm(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) ->
 /// Ends an arming at the act's place, by a holder of the power that arms the job.
 fn disarm(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: JobRef = args(&disarm_decl(), cx, input)?;
-    armable_by(cx, view, facts, &a.job)?;
+    armable_by(cx, view, facts, &a.job, false)?;
     let key = DueKey::new(a.job.clone(), a.subject);
     if let Some(row) = view.get(&key.row_key()) {
         inside_act_place(cx, &row.place)?;
