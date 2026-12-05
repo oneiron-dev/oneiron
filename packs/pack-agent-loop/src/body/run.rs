@@ -12,25 +12,22 @@
 //! decided B; the core builds it as c-carried-1). The step is closed `NotCarried` and the run fails with
 //! `loop.program_not_carried`.
 
+use super::window::{self, Built};
 use super::{decode, encode};
 use crate::forms::*;
-use crate::model_request::{self, PastStep, PastStepShown, PastTurn, RequestParts};
 use crate::reply_heal::heal_reply;
 use crate::steps::{Half, KeptStep, kept_steps, step_key};
 use crate::{kinds, keys, outside, words};
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityBody, RecordBody, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
-use std::collections::BTreeMap;
 
 /// The teaching of the wire the model reads in its system prompt and its turn's instruction (the pack's file says
 /// the same to a reader).
 pub const WIRE_TEACHING: &str = "Send the program bare: no fences, no tags. Speech for the room follows the program. Never write a console block: only the sandbox writes the console.";
-
-const REQUEST_DIGEST: Purpose = Purpose::new("loop.request.digest");
 
 /// The row a step is written FROM, by agent-dispatch's own rule for its wake (NAMES[agent-dispatch], CHANGED-5): a
 /// child's prompt; else the row the first wake's cause gives: for a cause of kind `tasks.fact` (a plain table) the
@@ -91,57 +88,6 @@ fn retry_waits(cx: &ActContext) -> Vec<u64> {
         Some(Value::List(values)) => values.iter().filter_map(|value| if let Value::Int(ms) = value { u64::try_from(*ms).ok() } else { None }).collect(),
         _ => crate::declaration::RETRY_WAITS_MS.iter().map(|ms| *ms as u64).collect(),
     }
-}
-
-/// What the model reads for the next step: the system prompt, the run and its task (`task`: the words of the row the
-/// step is written from), each kept step's program, console and the heal's refusal as feedback, and the turn's
-/// instruction. NAMES[context-board]: no board frame rides yet (`board.frame.build` is not among the powers the
-/// dispatcher holds for its seats, DISP-N5); CHOICE[cycle-context-folding]: the log is sent unfolded.
-pub fn request_for(run: &SeatRun, kept: &[KeptStep], language: &str, task: &str) -> (CallAsked, RequestMade) {
-    let past_steps = kept
-        .iter()
-        .filter_map(|step| step.closed.as_ref().and_then(|closed| closed.replied.as_ref().map(|replied| (replied, closed))))
-        .map(|(replied, closed)| PastStep {
-            fold_tail: Vec::new(),
-            shown: PastStepShown::Turn(PastTurn {
-                program: replied.program.clone().unwrap_or_default(),
-                console: closed.console.clone(),
-                console_whole: true,
-                feedback: replied.heal.refusal.clone(),
-                ..PastTurn::default()
-            }),
-        })
-        .collect::<Vec<_>>();
-    let earlier = if past_steps.is_empty() { EarlierLines::Cold } else { EarlierLines::RetainedLog };
-    let action = if past_steps.is_empty() { RequestAction::First } else { RequestAction::Continue };
-    let assembled = model_request::assemble_request(RequestParts {
-        system_prompt: model_request::system_prompt(&format!("{WIRE_TEACHING} Write the program in {language}."), "", "", ""),
-        task,
-        self_brief: None,
-        past_steps,
-        trailing_fold_tail: Vec::new(),
-        bindings_brief: None,
-        memory_note: None,
-        continuation: None,
-        turn_interrupts: None,
-        wire: WIRE_TEACHING,
-        wake_line: None,
-    });
-    let messages = assembled
-        .messages
-        .into_iter()
-        .map(|message| Message {
-            role: match message.role {
-                model_request::Role::System => Role::System,
-                model_request::Role::User => Role::User,
-                model_request::Role::Assistant => Role::Assistant,
-            },
-            parts: message.parts.into_iter().map(|text| Part::Text { text, signature: None }).collect(),
-        })
-        .collect();
-    let call = CallAsked { bind: Bind::Role(outside::MODEL_ROLE.to_owned()), messages, tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
-    let made = RequestMade { digest: Id::of(REQUEST_DIGEST, &[&encode(&call)]), earlier, board_rode: false, action };
-    (call, made)
 }
 
 /// What the model said, healed onto the bare wire. The reply kept is the text the heal cleaned (the program, then
@@ -210,19 +156,11 @@ impl Try<'_> {
         Answer { batch, ..ended(SeatEnd::Parked { after_ms, left: encode(&(parks + 1)) }).ending_in(word) }
     }
 
-    fn language(&self) -> String {
-        match self.cx.settings.get(&keys::LANGUAGE) {
-            Some(Value::Text(language)) => language.clone(),
-            _ => crate::declaration::LANGUAGE_DEFAULT.to_owned(),
-        }
-    }
-
     /// A try with no step open commits the next step's opened part, sends nothing, and answers: go on.
     fn open(&self, step: u64, kept: &[KeptStep]) -> Result<Answer, Refusal> {
-        let Some(task) = shown_text(self.view, &self.source) else {
+        let Some(Built { made: request, .. }) = window::build(self.cx, self.view, self.core, &self.run, kept) else {
             return Ok(ended(SeatEnd::Failed { word: words::CAUSE_NOT_SHOWN }));
         };
-        let (_, request) = request_for(&self.run, kept, &self.language(), &task);
         let opened = StepOpened { frame: None, fold_epoch: None, request, calls_at: self.run.landed + 1 };
         let batch = self.put(step, Half::Opened, StepPart::Opened(opened))?;
         let left = self.run.left.clone().unwrap_or_default();
@@ -235,10 +173,9 @@ impl Try<'_> {
         if opened.calls_at != self.run.landed {
             return self.close_failed(step, StepEnd::NotConfirmed);
         }
-        let Some(task) = shown_text(self.view, &self.source) else {
+        let Some(Built { call, made, .. }) = window::build(self.cx, self.view, self.core, &self.run, kept) else {
             return self.close_failed(step, StepEnd::Failed { word: words::CAUSE_NOT_SHOWN });
         };
-        let (call, made) = request_for(&self.run, kept, &self.language(), &task);
         if made.digest != opened.request.digest {
             // A row the request is made from changed since the step opened (a redaction, a step erased): nothing
             // was sent; the step closes waiting and the next try opens the next one from the rows as they stand.

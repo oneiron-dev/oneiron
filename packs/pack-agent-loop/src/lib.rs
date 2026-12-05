@@ -34,6 +34,9 @@ pub mod kinds {
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const STEPS: Name = Name::new("loop.steps");
+    /// A read that writes nothing: the ONE builder of a person's window, called by `loop.seat.run` before every
+    /// model call (the person-window design, section b).
+    pub const WINDOW: Name = Name::new("loop.window");
     pub const MOMENT_WAKE: Name = Name::new("loop.moment.wake");
     pub const MOMENT_GENERATE: Name = Name::new("loop.moment.generate");
     pub const MOMENT_REPLY: Name = Name::new("loop.moment.reply");

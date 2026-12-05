@@ -16,6 +16,8 @@ pub mod names {
     pub const STEPS_SHOWN: Name = Name::new("loop.form.steps_shown");
     pub const MOMENT: Name = Name::new("loop.form.moment");
     pub const NOTHING: Name = Name::new("loop.form.nothing");
+    pub const WINDOW_ASKED: Name = Name::new("loop.form.window_asked");
+    pub const WINDOW: Name = Name::new("loop.form.window");
     // NAMES[agent-dispatch]: the forms of the port `dispatch.seat`.
     pub const SEAT_NOTHING: Name = Name::new("dispatch.form.seat_nothing");
     pub const SEAT_DESCRIBED: Name = Name::new("dispatch.form.seat_described");
@@ -199,6 +201,56 @@ pub enum StepShown {
 pub struct MomentAt {
     pub run: Id,
     pub step: u64,
+}
+
+/// The input of `loop.window`: the try as the dispatcher handed it to `loop.seat.run` (row keys and ids, never a
+/// text): every part of the window is read from rows the act's view gives.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowAsked {
+    pub run: SeatRun,
+}
+
+/// The parts of a person's window, in the order the messages carry them (the person-window design, section b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WindowPartName {
+    /// The definition's instructions and soul, the kit, the board's grammar: byte-stable within an epoch.
+    Prefix,
+    /// The fold's epoch keyframe.
+    Epoch,
+    /// The log along HEAD from the epoch's watermark; today the run's own kept steps.
+    Log,
+    /// The board, state only.
+    Board,
+    /// The new turn: the text of the row the step is written from.
+    NewTurn,
+    /// What recall serves for the new turn.
+    Memories,
+    /// The opener of a run an event started.
+    Opener,
+}
+
+/// One part that rode in the window, with the keys of the rows it was read from (none for a part made of this
+/// pack's own text). A part that did not ride is not listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPart {
+    pub part: WindowPartName,
+    pub rows: Vec<RowKey>,
+}
+
+/// How many rows of a part the leave judge kept out of the window (NEEDS[C2]: always empty until it is built).
+/// Never a count of rows withheld from the caller's own view.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub part: WindowPartName,
+    pub count: u32,
+}
+
+/// The answer of `loop.window`: the messages of one model call, the parts in order, and the left-out counts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    pub messages: Vec<Message>,
+    pub parts: Vec<WindowPart>,
+    pub left_out: Vec<LeftOut>,
 }
 
 // ---- NAMES[agent-dispatch]: the port `dispatch.seat` ----

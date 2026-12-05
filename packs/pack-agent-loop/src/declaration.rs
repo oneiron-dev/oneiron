@@ -1,4 +1,4 @@
-//! The declaration of the pack `loop`: data only. One kind, five verbs of its own, six keys, the port
+//! The declaration of the pack `loop`: data only. One kind, six verbs of its own (the read of steps, the window, four moments), six keys, the port
 //! `dispatch.seat` filled by three entries.
 
 use crate::forms::names as form;
@@ -66,6 +66,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let note = VerbDecl::read(verbs::SEAT_NOTE, form::SEAT_NOTE, form::SEAT_NOTED).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE);
     vec![
         VerbDecl::read(verbs::STEPS, form::STEPS_ASKED, form::STEPS_SHOWN),
+        VerbDecl::read(verbs::WINDOW, form::WINDOW_ASKED, form::WINDOW),
         moment(verbs::MOMENT_WAKE),
         moment(verbs::MOMENT_GENERATE),
         moment(verbs::MOMENT_REPLY),

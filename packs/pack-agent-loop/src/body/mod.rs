@@ -2,6 +2,7 @@
 
 pub mod run;
 mod steps;
+pub mod window;
 
 use crate::forms::*;
 use crate::{verbs, words};
@@ -45,6 +46,11 @@ impl CompiledBody for AgentLoop {
         } else if [verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST].contains(name) {
             let _: MomentAt = decode(&args, "the input of a moment")?;
             Vec::new()
+        } else if name == &verbs::WINDOW {
+            let asked: WindowAsked = decode(&args, "the input of loop.window")?;
+            let kept = crate::steps::kept_steps(view, &asked.run.id);
+            let built = window::build(cx, view, core, &asked.run, &kept).ok_or_else(|| Refusal::new(words::CAUSE_NOT_SHOWN, "the view shows no text of the row the step is written from"))?;
+            encode(&built.window)
         } else if name == &verbs::STEPS {
             steps::steps(cx, view, &args)?
         } else if name == &verbs::SEAT_RUN {
