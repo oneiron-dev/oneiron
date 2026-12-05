@@ -519,7 +519,7 @@ fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &
                 agent: people.kind(&person) == Some(core_people::PersonKind::Agent),
                 in_now: m.in_now && in_vault,
                 role: m.role.filter(|_| in_vault),
-                windows: m.stretches,
+                stretches: m.stretches,
             }
         })
         .collect();

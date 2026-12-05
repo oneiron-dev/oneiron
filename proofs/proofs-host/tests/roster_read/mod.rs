@@ -102,7 +102,7 @@ fn a_member_reads_the_room_as_far_as_their_membership_sees_and_others_read_nothi
     assert!(!cat.private_thread);
     let bob = cat.member(&r.bob.person.0).expect("Bob was in while Cat was");
     assert!(!bob.in_now && bob.role.is_none(), "Bob is out: {bob:?}");
-    let bob_until = bob.windows.last().and_then(|w| w.until).expect("his stretch ended").0;
+    let bob_until = bob.stretches.last().and_then(|w| w.until).expect("his stretch ended").0;
     assert!(r.bob_out.0 < bob_until && bob_until <= r.bob_out.1, "it ended with the put-out");
     assert!(cat.member(&r.dreamer.person.0).is_some_and(|m| m.agent && m.in_now), "the agent is told apart from a human");
     assert!(cat.member(&r.ana.person.0).is_some_and(|m| !m.agent), "a human");
@@ -129,7 +129,7 @@ fn a_join_after_the_asked_window_and_a_join_before_the_readers_sight_are_not_sho
     // Ana sees from her own add on: Bob, out before it, is not listed, and the Owner's old join is not dated.
     let ana = read(&mut vault, &r.ana, r.room, Window::ALWAYS, room_place()).expect("Ana is in the room");
     assert!(ana.member(&r.bob.person.0).is_none(), "out before Ana's sight: {ana:?}");
-    let owner_from = ana.member(&owner.0).and_then(|m| m.windows[0].from).expect("the Owner's stretch, cut").0;
+    let owner_from = ana.member(&owner.0).and_then(|m| m.stretches[0].from).expect("the Owner's stretch, cut").0;
     assert!(owner_from > r.before_ana, "the Owner's join is dated no earlier than Ana's own add");
 
     // Probing the time before her sight learns nothing: every such window answers one and the same empty roster.
