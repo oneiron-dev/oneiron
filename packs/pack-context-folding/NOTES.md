@@ -36,6 +36,40 @@ epoch's number after an erase, refused a run's writes from a caller the core doe
 closed, G82), honoured `fold.tries` 0, and turned the sentences whose tests proved less to IN PART. What it changed is
 marked "(run 8)" below.
 
+The level run (Sun 6 Dec, a short run on the landed pack; the owner's rule of that morning: a fold's text is derived
+text and carries the HIGHEST level of the span it folds) mended the level of what a fold writes. What it changed is
+marked "(level)" below and here:
+
+- (level) A packet (`fold.packet.put`) and an epoch (`fold.write`, landed by `fold.land`) carry the highest band
+  (`core_rows::scope::level`) of the rows they are written from: for a packet, the rows it names; for an epoch, every
+  turn of the span read and, when the ask's note goes to the writer, the turns that note was asked on (its row's
+  sources). A row the act is not shown, or whose band it cannot read (not one of Memory's records or entities), counts
+  as `level::UNSTAMPED`, the core's floor. Before, both were stamped PRIVATE whatever they were written from, so a
+  span with a SENSITIVE or RESTRICTED turn gave a summary stamped for a PRIVATE reader. One function does it,
+  `band_of_rows` in `src/body/mod.rs`.
+- (level) A SEALED row among those rows: a packet is refused `fold.span_sealed`, a fold ends `fold.span_sealed`, and
+  nothing is written; never a text stamped SEALED-derived.
+- (level) FAIL CLOSED BEFORE THE WRITER (need G109, as claim-extraction does): no route is PROVED allowed for a row's
+  words yet (an offer's locality is the catalogue's word), so `fold.land` hands the writer only a span whose highest
+  band is PUBLIC. Any other span is not handed to it: the work ends `fold.route_not_proved`, its ask is answered and
+  the window keeps the span raw. The place is marked `NEEDS[R8-LEAVE-JUDGE]`: the one leave judge replaces it.
+- THE COST, PLAINLY: a person's ordinary PRIVATE talk is not folded by a model until the one leave judge lands. The
+  window keeps it raw. The pressure rule does not cut it either: it asks to fold again at its next crossing (one fold
+  in flight), and each such fold ends `fold.route_not_proved`; no body of this version answers `fold.window_full` or
+  drops a turn, so the cut of a full window is its caller's (the agent loop, not built). Only a log of PUBLIC rows
+  folds today, as the tests' logs do.
+- The version rises to 0.2.0 (minor): the band a stored packet or epoch carries now means the highest band of its
+  sources. Rows of the landed form stay as written, at PRIVATE: AN OLD SUMMARY OF A HIGHER SPAN KEEPS ITS PRIVATE
+  STAMP UNTIL IT IS FOLDED AGAIN (a known gap). No cheap re-stamp on read exists in this version: the window and the
+  list render an epoch's document and do not rewrite its band; the epoch is written from its turns, so an erase of
+  one still takes it, and the core's source rule still narrows it by those sources. The install of 0.2.0 over the
+  landed 0.1.0 is NOT PASSED: CODEH-N4.
+- NOT PASSED: "a reader cleared only for PRIVATE reads neither the packet nor the summary": no such reader can be
+  made through the base host (the Gate gives every member a sight floor of RESTRICTED); the stored band is proved
+  instead. And "a summary of a PUBLIC, PRIVATE and SENSITIVE span is SENSITIVE" is not reached through the host: such
+  a span is not handed to the writer (above), so no summary of it is written; the epoch's stamp is the same
+  `band_of_rows` as the packet's, proved on the packet.
+
 Built under the chief's leave of Thu 3 Dec 02:25: the pack has no wire to a provider, no send of its own, no login,
 no money guard of its own and offers no port that other packs fill.
 
