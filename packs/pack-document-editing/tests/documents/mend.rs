@@ -266,13 +266,13 @@ fn a_rewrite_past_the_diffs_bound_that_copies_a_first_text_written_from_a_source
 }
 
 /// MARKER of need DOCED-VERSION-OF-LINE (both readings' HIGH; the core's, no mend in the pack). It pins TODAY'S
-/// answer of the two clauses that turn when the core's `read_at` refuses a version not of the named line: (1) a
-/// fork's operation whose characters were all taken out later is in no read the pack can see, so the head read at
-/// the version `documents.edit` answered for it reads the fork's text; (2) an anchor made on the head after the
-/// fork authorises an edit of the fork while its quote still matches. When the need lands, both asserts turn into
-/// refusals (`documents.not_shown` for the read, no edit for the anchor): change them then, do not delete the test.
+/// answer of the clause that turns when the core's `read_at` refuses a version not of the named line: a fork's
+/// operation whose characters were all taken out later is in no read the pack can see, so the head read at the
+/// version `documents.edit` answered for it reads the fork's text. When the need lands, the assert turns into a
+/// refusal (`documents.not_shown`): change it then, do not delete the test. (Its second clause, a head anchor made
+/// after the fork that edited the fork, is the pack's and is mended: the test after this one.)
 #[test]
-fn doced_version_of_line_marker_a_wholly_deleted_fork_version_reads_on_the_head_and_a_later_head_anchor_edits_the_fork_until_the_core_refuses() {
+fn doced_version_of_line_marker_a_wholly_deleted_fork_version_reads_on_the_head_until_the_core_refuses() {
     let mut vault = vault();
     let head = page(&mut vault, "heron", TEXT);
     let forked: Forked = by(&mut vault, None, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
@@ -281,15 +281,36 @@ fn doced_version_of_line_marker_a_wholly_deleted_fork_version_reads_on_the_head_
     let words = anchor(&mut vault, None, forked.fork, 35, 50);
     assert_eq!(words.quote, "FORK-ONLY-WORDS");
     let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(forked.fork, words, "dusk", Vec::new()));
-    // (1) Today the head, read at the fork's version, folds the fork's wholly deleted operation.
+    // Today the head, read at the fork's version, folds the fork's wholly deleted operation.
     let (read, _) = text_of(&mut vault, head, Some(on_fork.after));
     assert_eq!(read, "the heron stood in the shallows at FORK-ONLY-WORDS", "today's answer; turns into a refusal with DOCED-VERSION-OF-LINE");
-    // (2) An anchor made on the head after the fork, its quote unchanged on the fork, edits the fork today.
+}
+
+/// Reading of run 5, MED `body/edit.rs` line 184 (the pack's half of the old rule, old `entity_doc/verbs.rs` lines
+/// 438 to 474: an anchor's origin the target does not know fails closed). An anchor made on the head AFTER a fork
+/// opened names a version the fork never knew: with its quote unchanged on the fork, it authorises no edit of the
+/// fork (`documents.not_shown`, nothing written), and the fork is not read at that version either. An anchor of the
+/// fork's own line edits it, and so does one made on the head before the fork opened (a version of its base).
+#[test]
+fn a_head_anchor_taken_after_the_fork_opened_edits_no_fork_and_an_anchor_of_the_forks_own_line_does() {
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    let before_the_fork = anchor(&mut vault, None, head, 0, 3);
+    let forked: Forked = by(&mut vault, None, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
     let stood = anchor(&mut vault, None, head, 10, 15);
     let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(head, stood, "waded", Vec::new()));
     let heron = anchor(&mut vault, None, head, 4, 9);
-    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(forked.fork, heron, "egret", Vec::new()));
-    assert_eq!(text_of(&mut vault, forked.fork, None).0, "the egret stood in the shallows at dusk", "today's answer; turns into no edit with DOCED-VERSION-OF-LINE");
+    let head_after = heron.version.clone();
+    let tried = refused(vault.owner_answer(verbs::EDIT, &replace(forked.fork, heron, "egret", Vec::new()), home()));
+    assert_eq!(tried.word.as_str(), "documents.not_shown", "a head version after the fork opened is no version of the fork");
+    assert_eq!(text_of(&mut vault, forked.fork, None).0, TEXT, "nothing was written on the fork");
+    let read = refused(vault.owner_answer(verbs::READ, &ReadArgs::Text { document: forked.fork, at: Some(head_after) }, home()));
+    assert_eq!(read.word.as_str(), "documents.not_shown", "nor is the fork read at it");
+    let own = anchor(&mut vault, None, forked.fork, 4, 9);
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(forked.fork, own, "egret", Vec::new()));
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(forked.fork, before_the_fork, "a", Vec::new()));
+    assert_eq!(text_of(&mut vault, forked.fork, None).0, "a egret stood in the shallows at dawn", "the fork's own anchor and its base's both edit it");
+    assert_eq!(text_of(&mut vault, head, None).0, "the heron waded in the shallows at dawn", "the head keeps its own edit");
 }
 
 /// What ran in the ticks after an answer: of each receipt of `verb` that did not end held, its end and its word.

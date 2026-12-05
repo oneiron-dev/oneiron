@@ -33,9 +33,9 @@ fn world() -> Place {
 }
 
 /// The core a body is handed on the bench: Memory's own door for one pack's body, and nothing else.
-struct Core<'a>(ScopedMemory<'a>);
+struct Core<M: MemoryCalls>(M);
 
-impl CoreCalls for Core<'_> {
+impl<M: MemoryCalls> CoreCalls for Core<M> {
     fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
         InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core on the bench answers {verb}")))
     }
@@ -53,6 +53,36 @@ impl CoreCalls for Core<'_> {
     }
     fn memory(&self) -> &dyn MemoryCalls {
         &self.0
+    }
+}
+
+/// Memory's own door, counting each read of a fork's text it answers (a `documents.read` reaches no other call).
+struct CountsForkReads<'a> {
+    door: ScopedMemory<'a>,
+    fork_reads: std::cell::Cell<usize>,
+}
+
+impl MemoryCalls for CountsForkReads<'_> {
+    fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: core_pack_api::rows::memory::NewRecord) -> Result<(core_pack_api::rows::memory::RecordId, core_pack_api::rows::store::Batch), Refusal> {
+        self.door.put_record(view, kind, cx, new)
+    }
+    fn archive(&self, view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<core_pack_api::rows::store::Batch, Refusal> {
+        self.door.archive(view, cx, key)
+    }
+    fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<core_pack_api::rows::store::Row> {
+        self.door.read_row(view, key)
+    }
+    fn read_rows(&self, view: &dyn View, table: &Name, filter: &core_pack_api::rows::memory::Filter, limit: usize) -> Vec<core_pack_api::rows::memory::Seen> {
+        self.door.read_rows(view, table, filter, limit)
+    }
+    fn plain_search(&self, view: &dyn View, query: &core_pack_api::rows::memory::Query) -> Vec<core_pack_api::rows::memory::Found> {
+        self.door.plain_search(view, query)
+    }
+    fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<core_pack_api::document::DocumentRead> {
+        if document.fork.is_some() {
+            self.fork_reads.set(self.fork_reads.get() + 1);
+        }
+        self.door.read_at(view, document, at)
     }
 }
 
@@ -104,6 +134,20 @@ impl Bench {
         let core = Core(ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(scope), SideRows(&view), PACK));
         let answer = self.body.call(&verb, &cx, &view, &input, &core)?;
         Ok((answer, Stamp { who: actor.id, when: at, basis: cx.act, machine: id("machine") }))
+    }
+
+    /// One `documents.read` by `alder` on Memory's own door, and the number of reads of a FORK's text it made.
+    fn read_counting_fork_reads(&mut self, args: &ReadArgs) -> (Result<Answer, Refusal>, usize) {
+        self.acts += 1;
+        let (actor, at) = (Holder::person(id("alder")), Moment(1_000 + self.acts));
+        let scope = ScopeValue { reader: actor.id, at, sights: vec![Sight { place: world(), window: Window::ALWAYS, floor: level::RESTRICTED }] };
+        let cx = ActContext { actor, for_whom: actor, place: world(), settings: self.settings.clone(), at, act: id(&format!("act-{}", self.acts)), scope: scope.clone() };
+        let input = ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }.encode();
+        let view = self.store.snapshot();
+        let door = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(scope), SideRows(&view), PACK);
+        let core = Core(CountsForkReads { door, fork_reads: std::cell::Cell::new(0) });
+        let answer = self.body.call(&verbs::READ, &cx, &view, &input, &core);
+        (answer, core.0.fork_reads.get())
     }
 
     /// One call: the body runs, and its batch is applied whole as the Gate's commit will.
@@ -279,6 +323,30 @@ fn on_the_bench_a_switch_on_a_moved_head_is_base_moved_a_merge_then_works_and_an
     let moves = b.tree(head, true).3;
     assert_eq!(moves.iter().filter(|m| m.how == HeadMoveHow::Undo).count(), 1, "a second head move records the undo");
     assert_eq!(moves.iter().filter(|m| m.undone).count(), 1);
+}
+
+/// Reading run 5, MED `body/mod.rs` line 183: a versioned read of the head checks the version against the other
+/// lines, and used to read every unmerged fork whole to do it. A version every head of which the head's own live
+/// read holds names no operation of another line: with three forks open that the version does not name, NO fork is
+/// read. A version of one of them is still refused, after reading the forks (the cost that stays until the core's
+/// line check, need DOCED-VERSION-OF-LINE).
+#[test]
+fn on_the_bench_a_head_version_read_with_three_unrelated_forks_open_reads_no_fork() {
+    let mut b = Bench::new();
+    let head = b.page("page/heron", HERON);
+    let mut last = None;
+    for (who, quote, text) in [("birch", "dawn", "dusk"), ("cedar", "heron", "egret"), ("alder", "stood", "waded")] {
+        let forked = b.fork(who, head, None);
+        let on_fork = b.anchor(who, forked.fork, quote);
+        last = Some(b.edit(who, forked.fork, Placement::ReplaceQuotedSpan, &on_fork, text).unwrap().after);
+    }
+    let at = b.text(head).version;
+    let (answer, fork_reads) = b.read_counting_fork_reads(&ReadArgs::Text { document: head, at: Some(at) });
+    assert!(answer.is_ok(), "the head's own version reads: {answer:?}");
+    assert_eq!(fork_reads, 0, "a head version the head's live read holds reads no fork");
+    let (answer, fork_reads) = b.read_counting_fork_reads(&ReadArgs::Text { document: head, at: last });
+    assert_eq!(word(answer), words::NOT_SHOWN, "a fork's version is still no version of the head");
+    assert!(fork_reads > 0, "that refusal still reads the forks until the core checks the line");
 }
 
 /// Sentence 8 of the gate, on the bench, its first clause: a reject and a withdraw archive the fork and a reopen

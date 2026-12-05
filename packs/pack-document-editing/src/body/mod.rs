@@ -31,6 +31,7 @@ use core_pack_api::rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl,
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeSet;
 
 /// The purpose of a proposal's id: made from the entity and the act that started it.
 pub const PURPOSE_PROPOSAL: Purpose = Purpose::new("documents.proposal");
@@ -172,23 +173,48 @@ impl Act<'_> {
     }
 
     /// The core's read folds every head it is handed for the entity (need DOCED-VERSION-OF-LINE): a fork's version
-    /// named as a version of the head would read the fork's text there, an archived fork's too. So a version naming
-    /// an operation of ANOTHER line that was not brought into this one is not shown: an operation of a fork that is
-    /// not merged or switched (its opening, its heads and the operations of its characters, less those of its
-    /// base). What the pack cannot see (an operation of a fork whose characters were all taken out on it since) is
-    /// the core's check.
+    /// named as a version of the head would read the fork's text there, an archived fork's too, and a version of the
+    /// head named on a fork would read the head's. So a version is read on a line only when it names no operation of
+    /// another line that was not brought into this one (old `entity_doc/verbs.rs` lines 438 to 474: an origin the
+    /// line does not know fails closed):
+    /// - a version every head of which the line holds (its live read; for a fork also its opening and its base) names
+    ///   none: no other line is read;
+    /// - on a fork, a head that stands live on the head and is not of the fork's line was written on the head after
+    ///   the fork opened: not shown;
+    /// - else an operation of a fork that is not merged or switched (its opening, its heads and the operations of its
+    ///   characters, less those of its base) is not shown. That last scan reads each such fork whole; it ends with the
+    ///   core's line check.
+    ///
+    /// What the pack cannot see (an operation whose characters were all taken out on its line since) is the core's.
     pub fn version_is_of_line(&self, document: DocumentId, at: &Version) -> Result<(), Refusal> {
-        let mut foreign: std::collections::BTreeSet<OpId> = std::collections::BTreeSet::new();
-        let ops = |read: &DocumentRead| read.version.heads.iter().copied().chain(read.places.iter().map(|place| place.op)).collect::<Vec<_>>();
+        let ops = |read: Option<DocumentRead>| -> BTreeSet<OpId> { read.map(|read| read.version.heads.into_iter().chain(read.places.into_iter().map(|place| place.op)).collect()).unwrap_or_default() };
+        let head = DocumentId::head(document.entity);
+        let mut line = ops(self.memory.read_at(self.view, document, None));
+        if let Some(opened) = document.fork {
+            let row = self.fork_row(document)?;
+            line.insert(opened);
+            line.extend(ops(self.memory.read_at(self.view, head, Some(&row.base))));
+        }
+        let unknown: Vec<&OpId> = at.heads.iter().filter(|op| !line.contains(op)).collect();
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        if document.fork.is_some() {
+            let live_on_head = ops(self.memory.read_at(self.view, head, None));
+            if unknown.iter().any(|op| live_on_head.contains(op)) {
+                return Err(not_shown());
+            }
+        }
+        let mut foreign: BTreeSet<OpId> = BTreeSet::new();
         for row in self.rows_of::<ForkRow>(&kinds::FORK, document.entity) {
             if row.fork == document || matches!(row.state, ForkState::Merged | ForkState::Switched) {
                 continue;
             }
-            let base: std::collections::BTreeSet<OpId> = self.memory.read_at(self.view, DocumentId::head(document.entity), Some(&row.base)).map(|read| ops(&read).into_iter().collect()).unwrap_or_default();
-            let of_fork = self.memory.read_at(self.view, row.fork, None).map(|read| ops(&read)).unwrap_or_default();
+            let base = ops(self.memory.read_at(self.view, head, Some(&row.base)));
+            let of_fork = ops(self.memory.read_at(self.view, row.fork, None));
             foreign.extend(row.fork.fork.into_iter().chain(of_fork).filter(|op| !base.contains(op)));
         }
-        if at.heads.iter().any(|op| foreign.contains(op)) { Err(not_shown()) } else { Ok(()) }
+        if unknown.iter().any(|op| foreign.contains(op)) { Err(not_shown()) } else { Ok(()) }
     }
 
     /// The fork's row, for a line that is a fork and whose row this act is shown.
