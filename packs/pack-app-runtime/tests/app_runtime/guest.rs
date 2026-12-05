@@ -205,7 +205,8 @@ fn sentence_3_two_writers_compare_and_set_one_lands_and_after_a_reopen_the_state
 }
 
 /// Sentence 6 (PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER), its `app.state` half: a state row a guest wrote goes
-/// with the artifact's erase, with this pack's body switched off; every stored row scanned.
+/// with the artifact's erase, with this pack's body switched off; every stored row and all large bytes scanned (the
+/// handler's code staged for each request is held by nothing after it).
 #[test]
 fn sentence_6_a_state_row_a_guest_wrote_goes_with_the_artifacts_erase_with_the_body_switched_off() {
     let script = Arc::new(Script::default());
@@ -215,6 +216,7 @@ fn sentence_6_a_state_row_a_guest_wrote_goes_with_the_artifacts_erase_with_the_b
     let _: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
     let app_tables_holding = |vault: &mut Vault| vault.tables_holding(b"marker-ibis").into_iter().filter(|table| table.starts_with("app.")).collect::<Vec<_>>();
     assert!(app_tables_holding(&mut vault).iter().any(|table| table.starts_with("app.state")), "the guest's row holds the marker before the erase");
+    assert!(!vault.large_bytes_holding(b"marker-ibis").is_empty(), "the handler's code is held as large bytes before the erase");
     let before = rows_of_the_app(&mut vault);
     assert!(before.iter().any(|row| row.ends_with("(app.state)")) && before.iter().any(|row| row.ends_with("(app.backend)")), "{before:?}");
 
@@ -222,7 +224,7 @@ fn sentence_6_a_state_row_a_guest_wrote_goes_with_the_artifacts_erase_with_the_b
     vault.erase(&artifact, home());
     assert_eq!(rows_of_the_app(&mut vault), Vec::<String>::new(), "no row of the app's is left of the erased artifact");
     assert!(app_tables_holding(&mut vault).is_empty(), "no table of the app's still holds the guest's value");
-    assert!(vault.large_bytes_holding(b"marker-ibis").iter().all(|used| !used.contains("app.")), "no row of the app's uses large bytes that hold it");
+    assert!(vault.large_bytes_holding(b"marker-ibis").is_empty(), "large bytes that still hold the handler's code: {:?}", vault.large_bytes_holding(b"marker-ibis"));
 }
 
 /// Sentence 7 (PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER), as far as G39 does not stand in its way: the request's
