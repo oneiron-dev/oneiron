@@ -400,7 +400,7 @@ impl<'g> GateCalls<'g> {
         };
         let bound = above.into_iter().chain(bound).collect();
         let read = self.read_so_far(gate);
-        Ok(Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone(), bound, read })
+        Ok(Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone(), bound, read, carried: None })
     }
 
     /// Need MR-9 of the fan-out: the kept answer of the fill at `slot`, judged for the request it was started with
