@@ -313,7 +313,10 @@ impl ConsolidateBody {
             if claim.belief != BeliefState::Believed {
                 continue;
             }
-            if let Some((put, _)) = self.strength_put(cx, view, core, &s.key, &s.row, &claim, None)? {
+            // A claim restored since the last run and counted in this one starts its fresh quiet window here: the
+            // loop over the marks below leaves it to this one and deletes the mark.
+            let fresh = view.get(&restored_key(&s.key)).and_then(|mark| mark.read_in_form::<RestoredRow>().ok()).map(|mark| mark.restored_at.saturating_add(quiet_ms));
+            if let Some((put, _)) = self.strength_put(cx, view, core, &s.key, &s.row, &claim, fresh)? {
                 batch = batch.and(put);
                 run.strength_rows += 1;
             }
