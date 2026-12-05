@@ -190,6 +190,8 @@ fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_and_their_edges_
     let read = ReadArgs { repository, at: At::Commit(first), what: ReadWhat::File { path: "src/erased.rs".into(), from: 0, len: u64::MAX } };
     assert_eq!(word(asked(&mut vault, verbs::READ, &read)), words::VERSION_MISSING, "the erased file's path at the older commit is a missing version");
     assert_eq!(text_at(&mut vault, repository, first, "src/kept.rs"), "pub fn kept() {}\n", "the rest is served");
+    let verified: Verified = call(&mut vault, verbs::VERIFY, &VerifyArgs { repository, head: first });
+    assert_eq!(verified.commits, 1, "the older commit still folds: its tree row keeps the pin, never the text");
     // What the older commit's tree row keeps of the erased file: its path, its entity's id and its version's ids.
     let (_, tree) = tree_at(&mut vault, repository, At::Commit(first));
     assert!(matches!(tree.get("src/erased.rs"), Some(TreePath::Document { file, .. }) if *file == erased.entity.0), "the tree still names the path and the pin: {tree:?}");
@@ -251,4 +253,34 @@ fn code_file_open_twice_on_one_path_answers_the_one_standing_document_and_a_text
     assert_eq!(refused.word, words::INVALID);
     assert!(refused.why.contains(pack_code_history::keys::FILE_DOCUMENT_BYTES.as_str()), "the refusal names the Setting: {refused:?}");
     file(&mut vault, repository, "src/d.rs", "eight b!");
+}
+
+/// Sentence 6's twin over a file document: a member of the project reads the pinned text and the live text; a member
+/// of another place gets nothing from either, in the project (refused by the Gate) or in his own place (`code.not_there`).
+#[test]
+fn a_reader_who_may_not_read_the_repositorys_project_gets_no_word_of_a_file_document_at_a_commit_or_as_it_stands() {
+    use core_pack_api::ActInput;
+    let mut vault = vault_with_documents();
+    let repository = repository(&mut vault);
+    let document = file(&mut vault, repository, "src/a.rs", "pub fn marker_redshank() {}\n");
+    let first = commit_documents(&mut vault, repository, None, "first", &[("src/a.rs", document)]);
+    edit(&mut vault, document, 7, 22, "marker_greenshank");
+    let pinned = ReadArgs { repository, at: At::Commit(first), what: ReadWhat::File { path: "src/a.rs".into(), from: 0, len: 64 } };
+    let live = ReadArgs { repository, at: At::Commit(first), what: ReadWhat::Live { path: "src/a.rs".into() } };
+    let reads = [(postcard::to_allocvec(&pinned).unwrap(), "marker_redshank"), (postcard::to_allocvec(&live).unwrap(), "marker_greenshank")];
+    let frame = |args: &[u8], place: Place| ActInput { place: Some(place), args: args.to_vec(), ..ActInput::default() };
+    let holds_a_marker = |bytes: &[u8]| ["marker_redshank", "marker_greenshank", "src/a.rs"].iter().any(|marker| holds(bytes, marker.as_bytes()));
+    let ada = vault.let_in("Ada", Some(home()));
+    for (args, marker) in &reads {
+        let (output, _) = proofs_host::done(vault.call(Some(ada.key.clone()), verbs::READ, frame(args, home()), home()), &verbs::READ);
+        assert!(holds(&output, marker.as_bytes()), "a member reads {marker}");
+    }
+    let bo = vault.let_in("Bo", Some(elsewhere()));
+    for (args, _) in &reads {
+        let in_the_project = proofs_host::refused(vault.call(Some(bo.key.clone()), verbs::READ, frame(args, home()), home()));
+        assert!(!holds_a_marker(format!("{in_the_project:?}").as_bytes()), "a refusal says nothing of the file: {in_the_project:?}");
+        let elsewhere_refused = proofs_host::refused(vault.call(Some(bo.key.clone()), verbs::READ, frame(args, elsewhere()), elsewhere()));
+        assert_eq!(elsewhere_refused.word, words::NOT_THERE);
+        assert!(!holds_a_marker(format!("{elsewhere_refused:?}").as_bytes()));
+    }
 }
