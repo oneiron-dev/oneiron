@@ -111,6 +111,48 @@ pub trait ActiveKeyRecords {
 /// of a set: the registration then holds no record's id.
 pub const NO_KEY_RECORD_HANDED: Option<&'static dyn ActiveKeyRecords> = None;
 
+/// What a capsule's part carries to name the recipient's signed key record of its algorithm: the first 16 bytes of
+/// the record's id, which is the digest of what the record states (the switch's design, part 3). The ONE rule of the
+/// reference: the seal writes it, an open resolves it ([`KeyRecordsToOpen`]) and Machine answers it by it.
+pub fn key_record_reference(record: &Id) -> [u8; leaf_crypto::KEY_RECORD_REFERENCE_LEN] {
+    let mut first = [0u8; leaf_crypto::KEY_RECORD_REFERENCE_LEN];
+    first.copy_from_slice(&record.as_bytes()[..leaf_crypto::KEY_RECORD_REFERENCE_LEN]);
+    first
+}
+
+/// What the notion that holds key records answers for the reference a capsule's part carries ([`key_record_reference`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamedRecord<'a> {
+    /// ONE record of the recipient has these bytes, and it opens now (active, opening only, or retired while a live
+    /// capsule still names it): what it states. Its slot and algorithm are judged by the open, not by the answer.
+    Opens(HandedKeyRecord<'a>),
+    /// No record of the recipient has these bytes, or more than one has: the reference names no record of its.
+    NotTheRecipients,
+    /// The record opens nothing now: staged, retired with no live capsule naming it, or a key that travels as a
+    /// digest whose bytes this notion does not hold.
+    OpensNothing,
+}
+
+/// The notion that holds key records, as an OPEN asks it: by the 16 bytes a capsule's part carries. Machine answers
+/// it from its folded records ([`NamedRecord`]); the open never takes a capsule's word for a record. It can NOT
+/// reach a key: an answer is an id, a slot and public bytes.
+pub trait KeyRecordsToOpen {
+    fn record_named(&self, recipient: Id, reference: [u8; leaf_crypto::KEY_RECORD_REFERENCE_LEN]) -> NamedRecord<'_>;
+}
+
+/// What an open of a capsule in the list form is told besides the bytes: the class it works out
+/// ([`crate::policy::class_of`] of the recipient's role and the purpose's declaration, as the seal did), the state
+/// of key records each part's reference is resolved in, and the slot the open expects: this machine, by its id in
+/// that notion, and the purpose of its key there. A part whose record is of another recipient, purpose or
+/// algorithm, or opens nothing, is refused by name before any private key is touched.
+#[derive(Clone, Copy)]
+pub struct OpenContext<'a> {
+    pub by_role: CapsuleClass,
+    pub declared: Option<CapsuleClass>,
+    pub key_records: &'a dyn KeyRecordsToOpen,
+    pub slot: (Id, &'a str),
+}
+
 /// What a seal to a public key is told of its capsule besides the bytes: the class the recipient's role in its
 /// signed key record gives, what the purpose or a pack's declaration of the sealed format states
 /// ([`declared_class`]), what the capsule protects, and the recipient's signed key records in force.
@@ -193,37 +235,44 @@ fn ids(list: &[crate::AlgorithmId]) -> Vec<u16> {
     list.iter().map(|algorithm| algorithm.0).collect()
 }
 
-/// The ids of the recipient's key records for a capsule written under `under`, in the order of its list: none in
-/// the case [`NO_KEY_RECORD_HANDED`], or the ids of the ONE set the lookup of the slot answers
-/// ([`ActiveKeyRecords::active_set`]). Asked BEFORE the seal: an answer that is empty, partial, ambiguous or
-/// mismatched refuses it, and nothing is sealed.
-pub(crate) fn key_records_of(context: &CapsuleContext, under: &SealUnder, to: &ReceivingKey) -> Result<Vec<Id>, Refusal> {
+/// The record each part of a capsule is sealed to: its id and the public bytes it states.
+pub(crate) struct PartRecord {
+    pub(crate) id: Id,
+    pub(crate) public: Vec<u8>,
+}
+
+/// The recipient's key record of each part of `list`, in the list's order: none in the case [`NO_KEY_RECORD_HANDED`],
+/// or the records of the ONE set the lookup of the slot answers ([`ActiveKeyRecords::active_set`]): for every
+/// algorithm of the list exactly one record, all of the slot the caller meant, no id twice; where the receiving key
+/// `to` has a part of the algorithm, the record states its bytes. A record the slot answers for an algorithm the list
+/// does not name is not sealed to (the class writes a list without it). Asked BEFORE the seal: an answer that is
+/// empty, partial, ambiguous or mismatched refuses it, and nothing is sealed.
+pub(crate) fn key_records_of(context: &CapsuleContext, list: &[crate::AlgorithmId], to: &ReceivingKey) -> Result<Vec<PartRecord>, Refusal> {
     let Some(holder) = context.key_records else {
         return Ok(Vec::new());
     };
     let parts = to.parts();
-    let list = leaf_crypto::parts_of(under.exchange).expect("a seal is written in an exchange whose parts are known");
     // The slot the caller meant is looked up HERE: what the state answers for it is the active set, and each
     // record answered states that slot (a state that answers with another slot's records is refused).
     let handed = context.expected_slot.map(|(recipient, purpose)| holder.active_set(recipient, purpose)).unwrap_or_default();
-    let one_set = handed.len() == list.len() && handed.iter().all(|record| context.expected_slot == Some((record.recipient, record.purpose)));
-    // Each part of the list has its one record, which states the public bytes of that part of the key sealed to.
+    let one_slot = !handed.is_empty() && handed.iter().all(|record| context.expected_slot == Some((record.recipient, record.purpose)));
+    // Each part of the list has its one record; where the receiving key has that part, the record states its bytes.
     let record_of = |algorithm: &crate::AlgorithmId| {
         let mut stating = handed.iter().filter(|record| record.algorithm == *algorithm);
         let (record, None) = (stating.next()?, stating.next()) else { return None };
-        parts.iter().any(|(id, public)| id == algorithm && record.public == &public[..]).then_some(record.id)
+        let of_the_key = parts.iter().filter(|(id, _)| id == algorithm).all(|(_, public)| record.public == &public[..]);
+        of_the_key.then(|| PartRecord { id: record.id, public: record.public.to_vec() })
     };
     // One record's id stands for one algorithm: an id handed for two parts is no set.
-    let distinct = |ids: &Vec<Id>| ids.iter().enumerate().all(|(at, id)| !ids[..at].contains(id));
-    one_set.then(|| list.iter().map(record_of).collect::<Option<Vec<Id>>>()).flatten().filter(distinct).ok_or_else(|| {
+    let distinct = |records: &Vec<PartRecord>| records.iter().enumerate().all(|(at, record)| !records[..at].iter().any(|before| before.id == record.id));
+    one_slot.then(|| list.iter().map(record_of).collect::<Option<Vec<PartRecord>>>()).flatten().filter(distinct).ok_or_else(|| {
         Refusal::new(words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "the state of key records handed to the seal does not answer, for the recipient and the key purpose the seal was told to expect, one active record for each part of the capsule's list, each with its own id, each stating the public bytes of its part of the key sealed to; nothing was sealed. Hand the state that holds the active record of every part with the slot they are of, or none")
     })
 }
 
-/// Registers the capsule the one seal just made. `under` is what it was written under, and `key_records` what
-/// [`key_records_of`] answered before the seal.
-pub(crate) fn register(capsule: Envelope, context: &CapsuleContext, class: CapsuleClass, under: &SealUnder, key_records: Vec<Id>, to: &ReceivingKey, purpose: Purpose, binding: &[u8]) -> Registered {
-    let list = leaf_crypto::parts_of(under.exchange).expect("the seal was written in an exchange whose parts are known");
+/// Registers the capsule the one seal just made. `under` and `list` are what it was written under, and `key_records`
+/// the ids of what [`key_records_of`] answered before the seal.
+pub(crate) fn register(capsule: Envelope, context: &CapsuleContext, class: CapsuleClass, under: &SealUnder, list: &[crate::AlgorithmId], key_records: Vec<Id>, to: &ReceivingKey, purpose: Purpose, binding: &[u8]) -> Registered {
     let id = capsule_id(&capsule);
     let (key, kind) = match context.protects {
         Protects::Key(key) => (key, StoredKind::KeyWrap),
@@ -274,9 +323,9 @@ pub enum InInventory<'a> {
 
 /// Reads how `capsule` stands in the inventory, from the registration its row was found with (`None`: there is
 /// none). Refused with `secret.registration_of_another_capsule` when the registration is of other bytes, or states
-/// another list, object epoch or payload cipher than the capsule's own header, or another CLASS than the fixed one
-/// of its purpose: a registration speaks for one capsule only, and a capsule this build reads carries no class,
-/// so it is of its purpose's class and of no other ([`crate::policy::unstamped_class`]). Nothing authenticates a
+/// another list, object epoch or payload cipher than the capsule's own header, or another CLASS than the one the
+/// capsule in the list form carries, or, for a capsule of `0x0101`, which carries none, than the fixed one of its
+/// purpose ([`crate::policy::unstamped_class`]): a registration speaks for one capsule only. Nothing authenticates a
 /// registration: it is checked, never obeyed, and no open is handed one.
 pub fn in_inventory<'a>(capsule: &Envelope, registration: Option<&'a Registration>) -> Result<InInventory<'a>, Refusal> {
     let Some(registration) = registration else {
@@ -286,8 +335,11 @@ pub fn in_inventory<'a>(capsule: &Envelope, registration: Option<&'a Registratio
     if registration.capsule != capsule_id(capsule) || capsule.every_capsule_point(&agrees) != Some(true) {
         return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration is of other bytes or of another point than this capsule's header states; nothing was read from it"));
     }
-    if wire_class(registration.class) != crate::policy::unstamped_class_of(&registration.purpose) {
-        return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration states another class than the fixed class of its purpose, and this capsule carries no class of its own; nothing was read from it"));
+    // A capsule in the list form carries its class under its authentication; one of `0x0101` carries none and is of
+    // its purpose's class.
+    let class = capsule.stamped_class().ok_or_else(|| Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the capsule's parts do not carry one class; nothing was read from the registration"))?;
+    if wire_class(registration.class) != class.unwrap_or_else(|| crate::policy::unstamped_class_of(&registration.purpose)) {
+        return Err(Refusal::new(words::REGISTRATION_OF_ANOTHER_CAPSULE, "the registration states another class than the one the capsule carries, or than the fixed class of its purpose where it carries none; nothing was read from it"));
     }
     Ok(InInventory::Registered(registration))
 }

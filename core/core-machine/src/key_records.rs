@@ -270,9 +270,7 @@ impl KeyRecord {
     /// authorisation: a record is in the part only when an act on its recipient's trust path
     /// published it, and that is checked apart, in the fold.
     pub fn reference(&self) -> [u8; 16] {
-        let mut first = [0u8; 16];
-        first.copy_from_slice(&self.id.0.as_bytes()[..16]);
-        first
+        core_secret::key_record_reference(&self.id.0)
     }
     /// R3's check when a record is presented for a seal or an open: it is refused when it is of
     /// another vault, recipient, purpose or algorithm than the one asked for.
@@ -510,6 +508,24 @@ impl core_secret::ActiveKeyRecords for MachinePart {
                 Some(core_secret::HandedKeyRecord { id: active.0, recipient, purpose: stated.purpose.as_str(), algorithm: slot.algorithm, public })
             })
             .collect()
+    }
+}
+
+/// Machine's folded key records as an OPEN asks them (Secret's seam for a capsule in the list form): the ONE record
+/// of the recipient, of any kind of recipient that has this id, whose reference a capsule's part carries
+/// ([`MachinePart::key_record_by_reference`] over every kind), answered with what it states while it opens at this
+/// machine's own head ([`KeyRecord::opens`] with [`MachinePart::live_capsules_now`]). No record or two with the
+/// bytes: not the recipient's. A staged record, a retired one that no live capsule names, and one whose key travels
+/// as a digest: it opens nothing. It gives ids and public bytes and can NOT reach a private half.
+impl core_secret::KeyRecordsToOpen for MachinePart {
+    fn record_named(&self, recipient: Id, reference: [u8; 16]) -> core_secret::NamedRecord<'_> {
+        let mut named = self.key_records.slots.iter().filter(|(slot, _)| slot.recipient.id == recipient).flat_map(|(slot, facts)| facts.published.iter().map(move |(id, (stated, _))| (slot, id, stated))).filter(|(_, id, _)| core_secret::key_record_reference(&id.0) == reference);
+        let (Some((slot, id, stated)), None) = (named.next(), named.next()) else { return core_secret::NamedRecord::NotTheRecipients };
+        let opens = self.key_record(id).is_some_and(|record| record.opens(&self.live_capsules_now()));
+        match &stated.material {
+            KeyMaterial::Bytes(public) if opens => core_secret::NamedRecord::Opens(core_secret::HandedKeyRecord { id: id.0, recipient, purpose: stated.purpose.as_str(), algorithm: slot.algorithm, public }),
+            _ => core_secret::NamedRecord::OpensNothing,
+        }
     }
 }
 

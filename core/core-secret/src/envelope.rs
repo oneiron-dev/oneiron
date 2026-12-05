@@ -27,10 +27,18 @@
 //! written as revision 1 writes. An open of a capsule is handed the policy too: every part's point
 //! (its list of parts, its object epoch) must stand under the policy's "read" or "leaving" for the
 //! capsule's class ([`PolicyRead::reads`]), and is checked before any private key is derived.
+//!
+//! Two forms of capsule (the switch's design, part 3): today's pair `0x0101` (X25519, ML-KEM-1024,
+//! no class byte), which revision 1 writes; and the list form, written where the policy writes any
+//! other list of the catalogue's rows, through the leaf's one combiner, with the class byte and the
+//! reference to the recipient's signed key record of each part. The policy names a list by its ids
+//! alone, so the pair is ONE list, `0x0101`: this module never writes the pair in the list form and
+//! its reader refuses a capsule that carries it so ([`is_opened_here`]). A capsule of one form never
+//! opens as the other: each open admits the exchange of its own form alone.
 
-use crate::inventory::{self, CapsuleContext, Protects, Registered};
+use crate::inventory::{self, CapsuleContext, NamedRecord, OpenContext, Protects, Registered};
 use rand_core::TryCryptoRng;
-use crate::policy::{self, PolicyRead, WaitsFor};
+use crate::policy::{self, CapsuleClass, PolicyRead, SealUnder, WaitsFor};
 use crate::{AlgorithmId, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
@@ -94,6 +102,28 @@ impl Envelope {
         }
         any.then_some(true)
     }
+    /// The list of every part that is a capsule in the list form, in the order of the parts, each as the leaf's
+    /// parser read its header (no ciphertext is copied). `None` where a part is not a capsule in the list form.
+    pub(crate) fn capsule_lists(&self) -> Option<Vec<leaf_crypto::CapsuleList>> {
+        frames(&self.bytes)?.1.map(|frame| match leaf_crypto::Header::parse_prefix(frame?).ok()?.0.wrap_params {
+            leaf_crypto::WrapParams::Parts(list) => Some(list),
+            _ => None,
+        }).collect()
+    }
+    /// The class the capsule carries: `Some(None)` for a capsule of `0x0101` (it carries none), `Some(Some(class))`
+    /// for one in the list form whose every part is stamped with that class; `None` where the parts disagree or a
+    /// part is no capsule. It needs no key and opens nothing.
+    pub(crate) fn stamped_class(&self) -> Option<Option<CapsuleClass>> {
+        let mut stamped = None;
+        for frame in frames(&self.bytes)?.1 {
+            let seen = leaf_crypto::HeaderRef::parse_prefix(frame?).ok()?;
+            seen.exchange?;
+            if stamped.replace(seen.class()).is_some_and(|before| before != seen.class()) {
+                return None;
+            }
+        }
+        stamped
+    }
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -117,13 +147,20 @@ impl fmt::Debug for Envelope {
 }
 
 /// True when a part is one this build opens: no capsule at all (it was sealed under a key of this
-/// machine), or a capsule whose list of parts is written in the exchange this build seals and
-/// opens it in. A capsule in any other exchange, the list form among them, is refused at the
-/// reader, before a keystore is asked for anything. The list here is the first half of a capsule's
-/// point (list, object epoch): the reader takes every list this build opens at every epoch, and
-/// the open of a capsule then asks the policy for the exact point ([`PolicyRead::reads`]).
+/// machine), a capsule of the pair `0x0101`, or a capsule in the list form whose list the leaf's
+/// parser admitted (every id a row of the catalogue, rising, none twice, 1 to 8 parts, each of its
+/// row's length, a known class) and which is NOT the pair: the pair is written as `0x0101` alone, so
+/// the same two parts in the list form are refused, never read as either. A capsule in any other
+/// exchange is refused at the reader, before a keystore is asked for anything. The list here is the
+/// first half of a capsule's point (list, object epoch): the reader takes every list this build
+/// opens at every epoch, and the open of a capsule then asks the policy for the exact point
+/// ([`PolicyRead::reads`]).
 fn is_opened_here(seen: &leaf_crypto::HeaderRef<'_>) -> bool {
-    seen.exchange.is_none_or(|exchange| leaf_crypto::parts_of(exchange).is_ok_and(|parts| policy::exchange_of(parts) == Some(exchange) && seen.algorithms().eq(parts.iter().copied())))
+    let pair = || seen.algorithms().eq(leaf_crypto::KEM_X25519_MLKEM1024_V1_PARTS.iter().copied());
+    seen.exchange.is_none_or(|exchange| match exchange {
+        leaf_crypto::CapsuleList::EXCHANGE => !pair(),
+        _ => leaf_crypto::parts_of(exchange).is_ok_and(|parts| policy::exchange_of(parts) == Some(exchange)) && pair(),
+    })
 }
 
 /// The frames of a stored envelope after its format byte and its seal id, walked on the borrowed bytes: the ONE
@@ -250,22 +287,34 @@ fn seal_parts<'k>(params: &leaf_crypto::SealParams<'_>, key_of: &dyn Fn() -> lea
     Ok(Envelope { bytes })
 }
 
-/// Opens every part with the key `key_of` gives. The plain bytes stay in wiped storage on the way.
-/// BEFORE `key_of` is asked at all, the header of every part is held to what the open holds it to, by the leaf's
-/// own key-free check ([`leaf_crypto::OpenPolicy::check_header`], the one its open runs first): a sealed thing
-/// that the open would refuse for a header costs no key, so a supplier that derives its key derives none.
-fn open_parts<'k>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapType, key_of: &dyn Fn() -> Option<leaf_crypto::OpenKey<'k>>, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+/// How the leaf's open of one part is asked: the part as the leaf parsed it, what the open holds it to, and the
+/// extra associated data of its place in the seal. `None` opens nothing.
+type OpenOne<'o> = &'o dyn Fn(&leaf_crypto::Envelope, &leaf_crypto::OpenPolicy<'_>, &[u8]) -> Option<zeroize::Zeroizing<Vec<u8>>>;
+
+/// [`OpenOne`] with ONE key for every part: the key `key_of` gives, asked for each part.
+fn with_key<'k>(key_of: &'k dyn Fn() -> Option<leaf_crypto::OpenKey<'k>>) -> impl Fn(&leaf_crypto::Envelope, &leaf_crypto::OpenPolicy<'_>, &[u8]) -> Option<zeroize::Zeroizing<Vec<u8>>> + 'k {
+    move |part, policy, aad| key_of().and_then(|key| part.open_with_aad(key, policy, aad).ok())
+}
+
+/// Opens every part with `open`. The plain bytes stay in wiped storage on the way. `exchange` is the one exchange
+/// of capsule this open admits, and `class` the class a part in the list form must carry (the leaf parses such a
+/// part for an open only with its class; with `None`, a part in the list form is read for inspection and opens
+/// nothing). BEFORE `open` is asked at all, the header of every part is held to what the open holds it to, by the
+/// leaf's own key-free check ([`leaf_crypto::OpenPolicy::check_header`], the one its open runs first): a sealed
+/// thing that the open would refuse for a header costs no key, so a supplier that derives its key derives none.
+fn open_parts(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapType, exchange: leaf_crypto::SuiteId, class: Option<CapsuleClass>, open: OpenOne<'_>, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     let (of, (seal_id, parts)) = (whole_parts(sealed)?, frames(sealed)?);
-    with_open_policy(leaf_purpose, wrap, |policy| {
+    with_open_policy(leaf_purpose, wrap, exchange, |policy| {
         let stands = |part: &[u8]| leaf_crypto::Header::parse_prefix(part).is_ok_and(|(header, _)| policy.check_header(&header).is_ok());
         if !parts.clone().flatten().all(stands) {
             return None;
         }
+        let parse = |part: &[u8]| class.map_or_else(|| leaf_crypto::Envelope::parse(part), |class| leaf_crypto::Envelope::parse_as_class(part, class, &[])).ok();
         // Sized once, so it never grows: a grown buffer leaves an unwiped copy behind.
         let mut plain = Vec::with_capacity(sealed.len());
         for (i, part) in parts.flatten().enumerate() {
             let aad = associated_data(seal_id, purpose, binding, i, of);
-            let opened = key_of().and_then(|key| leaf_crypto::Envelope::parse(part).and_then(|e| e.open_with_aad(key, policy, &aad)).ok());
+            let opened = parse(part).and_then(|e| open(&e, policy, &aad));
             match opened {
                 Some(bytes) => plain.extend_from_slice(&bytes),
                 None => {
@@ -279,10 +328,8 @@ fn open_parts<'k>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapTyp
 }
 
 /// What the leaf's open of a part is held to, as ONE value: the check of every header before a key and the open
-/// itself (both in [`open_parts`]) are handed the value made here.
-/// `None` where this build knows no exchange for today's list.
-fn with_open_policy<R>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapType, then: impl FnOnce(&leaf_crypto::OpenPolicy<'_>) -> R) -> Option<R> {
-    let exchange = policy::exchange_of(&crate::rule::DEFAULT_LIST)?;
+/// itself (both in [`open_parts`]) are handed the value made here. `exchange` is the ONE exchange it admits.
+fn with_open_policy<R>(leaf_purpose: leaf_crypto::Purpose, wrap: leaf_crypto::WrapType, exchange: leaf_crypto::SuiteId, then: impl FnOnce(&leaf_crypto::OpenPolicy<'_>) -> R) -> Option<R> {
     Some(then(&leaf_crypto::OpenPolicy {
         purpose: leaf_purpose,
         vault_id: HEADER_NAME,
@@ -311,7 +358,8 @@ pub(crate) fn seal_with_from(key: &[u8; 32], purpose: Purpose, binding: &[u8], p
 /// changed, were sealed for another purpose, thing or key, or are of an unknown format.
 pub(crate) fn open_with(key: &[u8; 32], purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     let kek = leaf_crypto::Kek::from_bytes_ref(key);
-    open_parts(UNDER_A_KEY, leaf_crypto::WrapType::SymmetricKek, &|| Some(leaf_crypto::OpenKey::SymmetricKek(&kek)), purpose, binding, sealed)
+    let key_of = || Some(leaf_crypto::OpenKey::SymmetricKek(&kek));
+    open_parts(UNDER_A_KEY, leaf_crypto::WrapType::SymmetricKek, PAIR, None, &with_key(&key_of), purpose, binding, sealed)
 }
 
 /// A machine's public key to receive what is sealed for it (card T26; format 1: the docs' hybrid
@@ -445,17 +493,47 @@ fn seal_registered_from(policy: &PolicyRead, context: &CapsuleContext, to: &Rece
     }
 }
 
+/// What a seal to a public key is written under: the policy's payload cipher and revision, the form of capsule
+/// (`under.exchange`: the pair `0x0101`, or the list form) and the list of parts the policy writes for the class.
+pub(crate) struct WrittenUnder {
+    under: SealUnder,
+    list: Vec<crate::AlgorithmId>,
+}
+
+/// What a capsule of `class` is written under. Where the policy writes the pair, its own answer
+/// ([`PolicyRead::seal_under`]). That read answers `NotBuilt` for every other list, and only AFTER it found the read
+/// settled and the policy standing by itself (each written list meets its class's rule, names no withdrawn
+/// algorithm, and is read at the revision's own epoch); so on that answer alone the value is read again here, and
+/// the list the class writes is sealed in the list form where the leaf can seal it: today's payload cipher, 1 to
+/// [`leaf_crypto::MAX_PARTS`] rows of the catalogue in rising order of id. Anything else still waits (`NotBuilt`).
+fn written_under(policy: &PolicyRead, class: CapsuleClass) -> Result<WrittenUnder, WaitsFor> {
+    match policy.seal_under(class) {
+        Ok(under) => return Ok(WrittenUnder { under, list: leaf_crypto::parts_of(under.exchange).map_err(|_| WaitsFor::NotBuilt)?.to_vec() }),
+        Err(WaitsFor::NotBuilt) => {}
+        Err(why) => return Err(why),
+    }
+    let read = policy::Policy::read(&policy.value, &crate::rule::catalogue_facts()).map_err(|_| WaitsFor::Unreadable)?;
+    let list = read.class(class).written.clone();
+    let rising = list.windows(2).all(|pair| pair[0] < pair[1]);
+    let sealable = read.payload_cipher.written == policy::REVISION_1_PAYLOAD_CIPHER && (1..=leaf_crypto::MAX_PARTS).contains(&list.len()) && rising && policy::exchange_of(&list).is_none() && list.iter().all(|id| leaf_crypto::algorithm(*id).is_ok());
+    let under = SealUnder { cipher: read.payload_cipher.written, exchange: leaf_crypto::CapsuleList::EXCHANGE, epoch: read.revision };
+    sealable.then_some(WrittenUnder { under, list }).ok_or(WaitsFor::NotBuilt)
+}
+
 /// The first step of every seal to a public key, asked ONCE per seal: the capsule's class and what the policy
-/// writes for it. `Ok(Err(why))` where the seal waits; nothing was hashed, parsed or sealed for this answer.
-pub(crate) fn resolved(policy: &PolicyRead, by_role: policy::CapsuleClass, declared: Option<policy::CapsuleClass>, purpose: Purpose) -> Result<Result<(policy::CapsuleClass, policy::SealUnder), WaitsFor>, Refusal> {
+/// writes for it. `Ok(Err(why))` where the seal waits; nothing was hashed, parsed or sealed for this answer. A
+/// capsule of the pair carries no class, so the pair is written only for the class of its purpose
+/// ([`policy::unstamped_class`]); for any other class the seal waits (`NotBuilt`) until the policy writes a list
+/// in the list form, which carries its class.
+pub(crate) fn resolved(policy: &PolicyRead, by_role: CapsuleClass, declared: Option<CapsuleClass>, purpose: Purpose) -> Result<Result<(CapsuleClass, WrittenUnder), WaitsFor>, Refusal> {
     let class = policy::class_for_seal(by_role, declared).ok_or_else(|| {
         Refusal::new(words::DECLARED_CLASS_CONFLICTS, "the class declared for this sealed format is neither the class the recipient's role gives nor the raise to \"kept for years\"; nothing was sealed. Declare the role's class, \"kept for years\", or none")
     })?;
-    Ok(match policy.seal_under(class) {
-        Ok(_) if class != policy::unstamped_class(purpose) => Err(WaitsFor::NotBuilt),
-        Ok(under) => Ok((class, under)),
-        Err(why) => Err(why),
-    })
+    Ok(written_under(policy, class).and_then(|written| match written.under.exchange {
+        leaf_crypto::CapsuleList::EXCHANGE => Ok((class, written)),
+        _ if class != policy::unstamped_class(purpose) => Err(WaitsFor::NotBuilt),
+        _ => Ok((class, written)),
+    }))
 }
 
 /// The rest of every seal to a public key, after [`resolved`] answered what it is written under: the commitment
@@ -464,23 +542,87 @@ pub(crate) fn resolved(policy: &PolicyRead, by_role: policy::CapsuleClass, decla
 /// `plain_is_the_key` it is for a typed entry of this crate that made the commitment itself from the key it
 /// wraps, where the bytes sealed are a form of that key and not the key (a world key split by its pad): no caller
 /// outside the crate reaches that.
-pub(crate) fn seal_resolved((class, under): (policy::CapsuleClass, policy::SealUnder), context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
+///
+/// In the list form every part is sealed to the recipient's ACTIVE key record of its algorithm, and the capsule
+/// carries each record's reference: so a list-form seal needs the state of key records. With none handed it is
+/// refused with `secret.key_records_not_one_active_set`, and nothing is sealed.
+pub(crate) fn seal_resolved((class, written): (CapsuleClass, WrittenUnder), context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
     if plain_is_the_key {
         must_wrap_its_key(context, plain)?;
     }
-    let unreadable = |_| Refusal::new(words::RECEIVING_KEY_UNREADABLE, "the receiving key is not a whole key of the suite; nothing was sealed");
+    let unreadable = |_| Refusal::new(words::RECEIVING_KEY_UNREADABLE, "the receiving key, or the public key a key record states for a part, is not a whole key of its algorithm; nothing was sealed");
     let recipient = leaf_crypto::HybridPublicKey::from_bytes(&to.bytes).map_err(unreadable)?;
-    let key_records = inventory::key_records_of(context, &under, to)?;
-    let key = || leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: under.exchange };
-    let capsule = seal_parts(&header(FOR_A_MACHINE, under.cipher, under.epoch), &key, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN, rng).map_err(unreadable)?;
-    Ok(Sealing::Sealed(inventory::register(capsule, context, class, &under, key_records, to, purpose, binding)))
+    let WrittenUnder { under, list } = written;
+    let key_records = inventory::key_records_of(context, &list, to)?;
+    let header = header(FOR_A_MACHINE, under.cipher, under.epoch);
+    let capsule = if under.exchange == leaf_crypto::CapsuleList::EXCHANGE {
+        if key_records.is_empty() {
+            return Err(Refusal::new(words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "a capsule in the list form names the recipient's signed key record of every part, and no state of key records was handed to the seal; nothing was sealed. Hand the state that holds the active record of every part with the slot they are of"));
+        }
+        let rows = list.iter().map(|id| leaf_crypto::algorithm(*id)).collect::<Result<Vec<_>, _>>().map_err(unreadable)?;
+        let recipients: Vec<leaf_crypto::PartRecipient<'_>> = rows.iter().zip(&key_records).map(|(part, record)| leaf_crypto::PartRecipient { part, public_key: &record.public, key_record: inventory::key_record_reference(&record.id) }).collect();
+        seal_parts(&header, &|| leaf_crypto::SealKey::Parts { class, recipients: &recipients }, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN, rng)
+    } else {
+        seal_parts(&header, &|| leaf_crypto::SealKey::Hybrid { recipient: &recipient, kem_suite: under.exchange }, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN, rng)
+    }
+    .map_err(unreadable)?;
+    let ids = key_records.into_iter().map(|record| record.id).collect();
+    Ok(Sealing::Sealed(inventory::register(capsule, context, class, &under, &list, ids, to, purpose, binding)))
 }
 
 /// Opens what [`seal_for_machine`] sealed for the machine whose receiving key `key_of` gives. `key_of` is asked
 /// only after every header passed ([`open_parts`]), so a caller that derives the key there derives none for a
 /// capsule refused for its header; `None` from it opens nothing.
 pub(crate) fn open_for_machine<'k>(key_of: &dyn Fn() -> Option<&'k leaf_crypto::HybridSecretKey>, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
-    open_parts(FOR_A_MACHINE, leaf_crypto::WrapType::HybridCapsule, &|| key_of().map(leaf_crypto::OpenKey::Hybrid), purpose, binding, sealed)
+    let key_of = || key_of().map(leaf_crypto::OpenKey::Hybrid);
+    open_parts(FOR_A_MACHINE, leaf_crypto::WrapType::HybridCapsule, PAIR, None, &with_key(&key_of), purpose, binding, sealed)
+}
+
+/// The exchange of today's pair: what every open but the list form's admits.
+const PAIR: leaf_crypto::SuiteId = leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1;
+
+/// The private half of one part as an open of the list form takes it: the part's row, the key record's public bytes.
+pub(crate) struct PartToOpen {
+    pub(crate) part: &'static leaf_crypto::Algorithm<'static>,
+    pub(crate) public: Vec<u8>,
+    pub(crate) secret: leaf_crypto::PartSecret,
+}
+
+/// Resolves every part of the capsule in the list form `list` to what opens it, BEFORE any key is used: each part's
+/// reference to ONE record of the slot `context` expects ([`KeyRecordsToOpen`](crate::KeyRecordsToOpen)), of that
+/// part's algorithm, that opens now, and the private half `secret_of` holds for the record's public bytes. Each
+/// refusal names its cause; none depends on a secret.
+pub(crate) fn parts_to_open(list: &leaf_crypto::CapsuleList, context: &OpenContext<'_>, secret_of: &dyn Fn(crate::AlgorithmId, &[u8]) -> Option<leaf_crypto::PartSecret>) -> Result<Vec<PartToOpen>, Refusal> {
+    let (recipient, purpose) = context.slot;
+    let not_the_recipients = || Refusal::new(words::KEY_RECORD_NOT_THE_RECIPIENTS, format!("a part of the capsule names a key record that is not one record of this recipient for the key purpose {purpose} and the part's algorithm; nothing was opened"));
+    list.parts.iter().map(|part| {
+        let record = match context.key_records.record_named(recipient, part.key_record) {
+            NamedRecord::Opens(record) => record,
+            NamedRecord::NotTheRecipients => return Err(not_the_recipients()),
+            NamedRecord::OpensNothing => return Err(Refusal::new(words::KEY_RECORD_OPENS_NOTHING, "a part of the capsule names a key record of this recipient that opens nothing now: it is staged, or retired and no live capsule names it; nothing was opened")),
+        };
+        if (record.recipient, record.purpose, record.algorithm) != (recipient, purpose, part.algorithm) || inventory::key_record_reference(&record.id) != part.key_record {
+            return Err(not_the_recipients());
+        }
+        let row = leaf_crypto::algorithm(part.algorithm).map_err(|_| not_the_recipients())?;
+        let secret = secret_of(part.algorithm, record.public).ok_or_else(|| Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "this keystore holds no private half of a key record a part of the capsule names; nothing was opened"))?;
+        Ok(PartToOpen { part: row, public: record.public.to_vec(), secret })
+    }).collect()
+}
+
+/// Opens what [`seal_for`] sealed in the list form for the recipient whose parts `parts_of` resolves
+/// ([`parts_to_open`]), stamped with `class`. Every part of the envelope is one capsule in the list form of that
+/// class, held to the one exchange of the list form; the leaf's open runs every part's step and the combine for
+/// each, failing or not (its uniform failure work, F4 of the combiner's review): the caller learns only that it
+/// did not open. `parts_of` is asked only after every header passed.
+pub(crate) fn open_list_form(class: CapsuleClass, parts_of: &dyn Fn(&leaf_crypto::CapsuleList) -> Option<Vec<PartToOpen>>, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+    let open = |part: &leaf_crypto::Envelope, policy: &leaf_crypto::OpenPolicy<'_>, aad: &[u8]| {
+        let leaf_crypto::WrapParams::Parts(list) = &part.header().wrap_params else { return None };
+        let held = parts_of(list)?;
+        let keys: Vec<leaf_crypto::PartKey<'_>> = held.iter().map(|held| leaf_crypto::PartKey { part: held.part, secret_key: &held.secret, public_key: &held.public }).collect();
+        part.open_with_aad(leaf_crypto::OpenKey::Parts { class, keys: &keys }, policy, aad).ok()
+    };
+    open_parts(FOR_A_MACHINE, leaf_crypto::WrapType::HybridCapsule, leaf_crypto::CapsuleList::EXCHANGE, Some(class), &open, purpose, binding, sealed)
 }
 
 /// 32 fresh random bytes: a new key, or the seed of a new id. Secret is the one notion that draws
