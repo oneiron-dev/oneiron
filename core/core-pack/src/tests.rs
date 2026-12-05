@@ -1060,3 +1060,6 @@ fn pk10_two_request_shapes_that_can_match_one_request_with_two_classes_are_refus
     assert!(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/*/list", RequestClass::Read)]).is_ok());
     assert!(with(vec![shape("/v1/users/*", RequestClass::Send), shape("/v1/users/*/list", RequestClass::Read)]).is_ok());
 }
+
+#[path = "tests_job_call.rs"]
+mod job_call;

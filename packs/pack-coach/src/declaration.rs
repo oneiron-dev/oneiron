@@ -162,8 +162,9 @@ pub fn agent_powers() -> Vec<Name> {
     vec![
         // NEED[CORE-WRITES-PACK-ROWS]: the power of `memory.put_entity` and `memory.edit_document`, which write the
         // wake's `coach.note`. TODAY IT OPENS MORE, at every place the Grant reaches: every verb of the core's under
-        // it, eighteen today: Memory's six writes (a Record, a Claim or an Entity of any kind, not this pack's note
-        // alone), Scope's nine roster moves (rooms and threads) and Project's propose, dismiss and revise. The core's
+        // it, twenty today: Memory's six writes (a Record, a Claim or an Entity of any kind, not this pack's note
+        // alone), Scope's nine roster moves (rooms and threads), Project's propose, dismiss and revise, and Schedule's
+        // arm and disarm (judged again under the job's own arming power). The core's
         // writer admission for a kind will narrow it; until then only the definition holds the Coach to its note (a
         // test holds the definition to the core's list).
         powers::WORK,
