@@ -22,3 +22,4 @@ door half of DOCED-FORK-TEXT (`fork_at_and_edit`). Their lines above stay as the
 Known by their ids and not filed again (the sentences they block are in `NOTES.md`):
 - DOC-POLICY, the document policy of the core wave's plan: a caller with no power over the head is refused
   (`grant.missing_power`), never held and never turned into a fork. It blocks the first words of sentence 4.
+DOCED-OP-SOURCES | `MemoryCalls::sources_of_text(&self, view: &dyn View, document: DocumentId, places: &[CharId]) -> Option<SourcesOf>`: the rows the operations that wrote those characters were written from, the old door's edits included (an entity's first text), answered `None` only when not answered, never for "names no source" | a copy of historic words must name their sources | sentence 3 (an undo of first text)

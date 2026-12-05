@@ -35,12 +35,12 @@ rise and no install of a landed version is owed.
 |---|---|---|---|
 | 1 | Two edits at two anchors both stand; a moved span is still replaced; a gone anchor is detached with its quote | PASSED on one machine: `text_door::sentence_1_two_people_edit_at_two_anchors_a_moved_span_is_still_replaced_and_a_gone_span_is_detached_with_its_quote`; on TWO machines (brief section 9), the edits exchanged: `mend::sentence_1_on_two_machines_two_peoples_edits_meet_and_doced_cursor_marker_a_delete_just_before_a_quote_detaches_until_the_core_cursor_lands`. NOT PASSED: a replace whose quote is unchanged after the other machine deleted only the character just before it (today detached; the test pins that answer) | DOCED-CURSOR, for exactly that clause |
 | 2 | Fork, edits on both sides, merge keeps both; one head move names both versions | PASSED: `text_door::sentence_2_and_9_a_merge_keeps_both_sides_one_head_move_names_both_versions_in_the_accepts_one_commit` (the head moves FIRST, the fork opens at the saved version and reads the old base) | none |
-| 3 | A rewrite leaves the head; a switch on a moved head is `base_moved`, a merge then works; an unmoved switch moves the head and the undo puts it back once | PASSED: `text_door::sentence_3_a_rewrite_leaves_the_head_a_switch_on_a_moved_head_is_base_moved_an_unmoved_switch_is_undone_once` | none |
+| 3 | A rewrite leaves the head; a switch on a moved head is `base_moved`, a merge then works; an unmoved switch moves the head and the undo puts it back once | PASSED for words the text door wrote: `text_door::sentence_3_a_rewrite_leaves_the_head_a_switch_on_a_moved_head_is_base_moved_an_unmoved_switch_is_undone_once`. NOT PASSED: an undo that would put back the old door's text (an entity's first text, as `put_entity` wrote it) is refused `documents.restored_text_sources_not_shown`, nothing written, since the body cannot name the rows those words were written from: `mend::the_undo_that_would_restore_an_entitys_first_text_written_from_a_source_is_refused_and_an_erase_takes_the_words` | DOCED-OP-SOURCES, for exactly that clause |
 | 4 | An agent with no `documents.accept`: held, Check-in asks; the opener's own answer refused; one yes merges once; a second yes changes nothing | PART. PASSED: held, one ask, the same asker's answer refused (`checkin.own_ask`), one yes merges once, a second yes changes nothing: `gate::an_agents_accept_is_held_and_check_in_asks_the_agents_own_answer_is_refused_and_one_yes_merges_once`; the body refuses a verdict on an agent's proposal from that agent, and another agent's held accept answered by the Owner merges once: `mend::an_agent_settles_no_proposal_it_opened_another_requester_with_a_reviewers_yes_does_and_a_person_settles_his_own`. NOT PASSED: an answer from ANOTHER member of the opener's run tree; the first words (no power: refused, not held) | DOCED-OPENER-LINEAGE; DOC-POLICY |
 | 5 | Close with a fork open and its accept pending; after a reopen and a tick the fork, its text and the ask are there; the yes merges once | PASSED: `gate::close_the_vault_while_an_accept_is_pending_after_a_reopen_and_a_tick_the_fork_its_text_and_the_ask_are_there_and_the_yes_merges_once` | none |
 | 6 | A reader who may not read the entity gets nothing: no fork's text, no proposal's reason, no version tree | PASSED: `text_door::sentence_6_a_reader_not_shown_the_entity_gets_no_forks_text_no_reason_and_no_tree` | none |
 | 7 | Erase the entity: forks, their documents, proposal rows and head moves go in the erase's own commit | PASSED: `text_door::sentence_7_an_erase_with_the_body_off_takes_forks_their_text_proposals_and_head_moves_in_its_own_commit` (body switched off; the store read right after the erase's commit, every table and the large bytes, before a reopen) | none |
-| 8 | Reject and withdraw archive, reopen brings the text back; after a switch the old head is readable at its version; with `documents.diff.wait` 0 a whole text is kept as a rewrite fork | PASSED: `text_door::sentence_8_reject_and_withdraw_archive_reopen_brings_the_text_back_and_a_whole_text_with_no_wait_is_a_rewrite_fork`; the old head at its version in sentence 3's test; an archived fork's version named on the head reads, anchors and forks nothing after a reject and after a withdraw: `mend::a_version_of_another_line_is_not_read_on_the_head_after_a_reject_and_after_a_withdraw`; wait 0 takes the fork before the equal-text shortcut: `mend::with_the_wait_at_zero_a_whole_text_equal_to_its_base_is_still_a_rewrite_fork` | DOCED-VERSION-OF-LINE (the core's read folds any heads; the pack's check sees no operation whose characters were all taken out on its fork) |
+| 8 | Reject and withdraw archive, reopen brings the text back; after a switch the old head is readable at its version; with `documents.diff.wait` 0 a whole text is kept as a rewrite fork | PASSED: `text_door::sentence_8_reject_and_withdraw_archive_reopen_brings_the_text_back_and_a_whole_text_with_no_wait_is_a_rewrite_fork`; the old head at its version in sentence 3's test; an archived fork's version named on the head reads, anchors and forks nothing after a reject and after a withdraw: `mend::a_version_of_another_line_is_not_read_on_the_head_after_a_reject_and_after_a_withdraw`; wait 0 takes the fork before the equal-text shortcut: `mend::with_the_wait_at_zero_a_whole_text_equal_to_its_base_is_still_a_rewrite_fork` | NOT PASSED for one clause: a fork's version whose operation had ALL its characters taken out later still reads on the head, and an anchor made on the head after the fork authorises an edit of the fork while its quote matches; the marker `mend::doced_version_of_line_marker_a_wholly_deleted_fork_version_reads_on_the_head_and_a_later_head_anchor_edits_the_fork_until_the_core_refuses` pins today's answer and turns with the need. DOCED-VERSION-OF-LINE (the core's read folds any heads; the pack sees no wholly deleted operation, and refusing every head absent from the live read would hide a true old version of the head) |
 | 9 | One accept is one commit | PART. PASSED for an accept of one fork: the ONE receipt names the head's new operation (a head of the version after, by its key), the head move's row and the fork's row with its state, and a refused accept leaves the head and stores no head move (sentence 2's test); one answered batch is one commit by the door's own rule (G45). NOT PASSED: "with the process stopped at each step of the commit" (the proofs' host cuts no commit: a need of the proofs' host, in the lead's lines); a proposal of several forks | the proofs' host; DOCED-IMPORT-BATCH |
 
 The four every pack owes: installed and used with no step by hand PASSED (`gate::installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member_holds_no_power_to_settle`:
@@ -160,8 +160,19 @@ took out and is declared `answer_not_kept`. PROVED through the Gate (sentence 7)
 receipt lines and erase marks keep the KEYS of the erased rows (ids, no word); and the id of a
 fork's opener in the fork's and the proposal's row, and of the one who reopened it in the fork's row until its
 next settlement, after an erase of that PERSON (an id, no word; the rows go with their entity).
+A copy of historic words (the undo of an accept, a rewrite past the diff's bound) is written from the rows the
+copied words were written from, or not written at all: a restored character whose operation row the act is not
+given, or one of whose sources is not shown, refuses the write. PROVED with the store scanned at the erase's own
+commit, every table and the large bytes (`mend::the_undo_of_an_accept_copies_no_unsourced_words_...`, and for an
+entity's first text written from a source `mend::the_undo_that_would_restore_an_entitys_first_text_...` and
+`mend::a_rewrite_past_the_diffs_bound_that_copies_a_first_text_...`).
 
 ## What is NOT done, each with its reason
+- `EDITS_IN_ONE_CALL` (4,096) is a bound of THIS pack (the builders' rule: a ceiling in code on every size a caller
+  chooses), not of the old verb, which applied any count (old `entity_doc/verbs.rs` 110 to 120, FIX 9848); the
+  brief asked for none. One open line for the lead (LEAD.md): keep it, or rule it away.
+- The undo of an accept, and a rewrite past the diff's bound, that would copy words of the old door (an entity's
+  first text) are refused until DOCED-OP-SOURCES: the body cannot name that operation's sources.
 - Sentence 4's first words (DOC-POLICY) and sentence 9 for a proposal of several forks (DOCED-IMPORT-BATCH): the
   table above.
 - The choice "accept or fork" for a caller with no power over the head, and the hold of an accept by a caller with
@@ -203,7 +214,7 @@ next settlement, after an erase of that PERSON (an id, no word; the rows go with
   `Edited { document, before, after, taken_out, said_new, landed: Vec<Option<Span>> }`, `Span { start: u32, end: u32 }`
   the characters of the text at `after`), `documents.write_whole` (`WriteWholeArgs { entity, base, text, proposal,
   reason, sources }` to `WholeWritten::{SaysNothingNew, MergedIntoHead { before, after, took: Span, landed:
-  Option<Span> }, RewriteFork { fork: Forked, taken_back_by: Name }}`), `documents.fork` (`ForkArgs { entity, at,
+  Option<Span>, runs: Vec<RunWritten> }, RewriteFork { fork: Forked, taken_back_by: Name }}`), `documents.fork` (`ForkArgs { entity, at,
   proposal, reason }` to `Forked { fork, base, proposal }`), `documents.rewrite` (`RewriteArgs` to `Forked`),
   `documents.accept` (`AcceptArgs` to `Settled`), `documents.undo_accept`, `documents.reject`,
   `documents.withdraw`, `documents.reopen` (`ForkRef` to `Settled`), `documents.read` (`ReadArgs` to
@@ -219,6 +230,11 @@ next settlement, after an erase of that PERSON (an id, no word; the rows go with
   added: `documents.own_proposal`, `documents.restored_text_sources_not_shown`, `documents.undo_too_large`. The
   stored `ProposalRow` gains `opener_class: Option<WriterClass>` (default, skipped when `None`). A version named
   on a line that names an operation of an unmerged fork is `documents.not_shown`.
+- Since run 5 (still 0.2.0, one rise since the landing): `MergedIntoHead` gains `runs: Vec<RunWritten>` (the last
+  field; `RunWritten { took: Span, landed: Span }`, one per changed run, in order): the inverse is one edit per run
+  in one `documents.edit` call; the bounding `took`/`landed` is said to be no undo. A copy of historic words (the
+  undo of an accept, a rewrite past the diff's bound) whose operation row the act is not given (the old door's
+  edits: an entity's first text) is refused `documents.restored_text_sources_not_shown` (need DOCED-OP-SOURCES).
 
 ## Counted
 Files opened outside this folder: about 40 in the workspace (the contract, the rows, Memory's door and its tests,
