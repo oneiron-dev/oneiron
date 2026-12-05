@@ -34,13 +34,16 @@ fn an_erase_of_the_repository_takes_its_commits_trees_pointers_changes_conflicts
 
     // Where the words sit before the erase.
     // Since 0.2.0: a file of the repository as a document; its path and its text go with the repository.
-    let _: FileOpened = call(&mut vault, verbs::FILE_OPEN, &FileOpenArgs { repository, path: "src/marker_whimbrel.rs".into(), text: "pub fn marker_turnstone() {}\n".into() });
-    let markers = ["marker-avocet", "marker-godwit", "marker-plover", "marker_curlew", "marker-knot", "marker_sanderling", "marker_whimbrel", "marker_turnstone"];
+    let opened: FileOpened = call(&mut vault, verbs::FILE_OPEN, &FileOpenArgs { repository, path: "src/marker_whimbrel.rs".into(), text: "pub fn marker_turnstone() {}\n".into() });
+    // A commit over it at another path: its name row goes with the repository too.
+    let renamed = vec![FileNamed { path: "src/marker_stint.rs".into(), file: opened.file, mode: 0o100_644 }];
+    let _: CommitRecorded = call(&mut vault, verbs::COMMIT_RECORD, &CommitRecordArgs { repository, parent: Some(second), message: "documents".into(), tree: TreeHanded::Documents { files: renamed, bytes: Vec::new() }, evidence: Vec::new() });
+    let markers = ["marker-avocet", "marker-godwit", "marker-plover", "marker_curlew", "marker-knot", "marker_sanderling", "marker_whimbrel", "marker_turnstone", "marker_stint"];
     for marker in markers {
         assert!(!vault.tables_holding(marker.as_bytes()).is_empty(), "{marker} is stored before the erase");
     }
     let before = rows_of_the_pack(&mut vault);
-    for kind in [kinds::REPOSITORY, kinds::SNAPSHOT, kinds::COMMIT, kinds::CHANGE, kinds::CONFLICT, kinds::POINTER, kinds::INGEST, kinds::BLOB, kinds::SYMBOL, kinds::EDGE, kinds::FILE] {
+    for kind in [kinds::REPOSITORY, kinds::SNAPSHOT, kinds::COMMIT, kinds::CHANGE, kinds::CONFLICT, kinds::POINTER, kinds::INGEST, kinds::BLOB, kinds::SYMBOL, kinds::EDGE, kinds::FILE, kinds::PATH_NAME] {
         assert!(before.iter().any(|row| row.ends_with(&format!("({kind})"))), "a row of {kind} is stored before the erase: {before:?}");
     }
     assert!(!vault.large_bytes_holding(b"marker_dunlin").is_empty(), "the files' bytes are stored before the erase");

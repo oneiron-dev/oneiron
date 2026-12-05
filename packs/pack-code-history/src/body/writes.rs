@@ -173,9 +173,10 @@ impl Act<'_> {
         Ok((tree, batch))
     }
 
-    /// A tree as its rows keep it: the path of each file document goes into a name row written FROM that file (its
-    /// erase takes the name), and the tree row keeps the name row's id; a path of bytes stays in the tree row.
-    fn put_names(&self, tree: TreeMap, mut batch: Batch) -> Result<(StoredTree, Batch), Refusal> {
+    /// A tree as its rows keep it: the path of each file document goes into a name row written FROM that file and
+    /// from the repository (the erase of either takes the name), and the tree row keeps the name row's id; a path
+    /// of bytes stays in the tree row.
+    fn put_names(&self, repository: &RowKey, tree: TreeMap, mut batch: Batch) -> Result<(StoredTree, Batch), Refusal> {
         let (memory, writer, act) = (self.core.memory(), self.writer(), self.cx.act.to_stored());
         let mut stored = StoredTree::default();
         for (number, (path, entry)) in tree.into_iter().enumerate() {
@@ -185,7 +186,7 @@ impl Act<'_> {
             };
             let fields = BTreeMap::from([("file".to_owned(), id_text(*file))]);
             let origin = [&act[..], b"/name/", &(number as u64).to_le_bytes()].concat();
-            let new = NewRecord { place: self.place, text: path, fields, source: Source::UserStated, level: level::PRIVATE, written_from: vec![RowKey::by_id(TABLE_ENTITY, *file)], origin };
+            let new = NewRecord { place: self.place, text: path, fields, source: Source::UserStated, level: level::PRIVATE, written_from: vec![RowKey::by_id(TABLE_ENTITY, *file), repository.clone()], origin };
             let (RecordId(name), with) = memory.put_record(self.view, self.kind(&kinds::PATH_NAME), &writer, new)?;
             stored.documents.insert(name, entry);
             batch = batch.and(with);
@@ -218,7 +219,7 @@ impl Act<'_> {
         let (at, repository) = self.in_repository(args.repository)?;
         let parent = args.parent.map(|parent| at.commit(args.repository, parent)).transpose()?;
         let (tree, batch) = at.tree_handed(args.repository, args.tree)?;
-        let (tree, batch) = at.put_names(tree, batch)?;
+        let (tree, batch) = at.put_names(&repository, tree, batch)?;
         let tree_hash = tree_hash(&args.message, &tree);
         let fold = commit_fold(CommitKind::Commit, &tree_hash, Some(at.cx.act), parent.as_ref().map(|parent| parent.stored.fold), None);
         let stored = CommitStored { repository: args.repository, kind: CommitKind::Commit, parent: args.parent, reverted_to: None, snapshots: Vec::new(), tree_hash, fold, receipt: at.cx.act, evidence: args.evidence };

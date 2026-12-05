@@ -69,8 +69,8 @@ pub mod kinds {
     /// erase takes it), its label the path. The pack `documents` edits, forks and accepts it through the Gate's
     /// door (`writer_admission`); no other pack writes it. Since 0.2.0.
     pub const FILE: Name = Name::new("code.file");
-    /// The path one commit's tree gives one file document: a Record whose text is the path, written FROM the file,
-    /// so the file's erase takes it. The tree row names it by its id and holds no path. Since 0.2.0.
+    /// The path one commit's tree gives one file document: a Record whose text is the path, written FROM the file
+    /// and from its repository, so the erase of either takes it. The tree row names it by its id and holds no path. Since 0.2.0.
     pub const PATH_NAME: Name = Name::new("code.path_name");
 }
 

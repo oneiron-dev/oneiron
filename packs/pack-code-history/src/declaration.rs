@@ -29,7 +29,7 @@ pub fn declared_kinds() -> Vec<KindDecl> {
     vec![
         repository,
         record(kinds::SNAPSHOT),
-        // A name row is written from its file alone: the file's erase takes it (and the repository's, through the file).
+        // A name row is written from its file and its repository: the erase of either takes it.
         record(kinds::PATH_NAME),
         record(kinds::COMMIT),
         record(kinds::CHANGE),
