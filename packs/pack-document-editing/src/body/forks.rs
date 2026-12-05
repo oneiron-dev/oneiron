@@ -2,10 +2,11 @@
 //! `crates/oneiron/src/entity_doc/forks.rs`, lines 368 to 474 and 680 to 791). The rules are `fork_settlement`'s;
 //! the fork's line and the merge are the core's (`fork_at`, `import`); the fork's row holds its state.
 //!
-//! Who may settle is judged before this body runs: an accept with no power is held and Check-in asks; an answer
-//! from the opener's own run tree is refused by the core. Nothing here reads a power.
+//! Who may settle is judged before this body runs: an accept with no power is held and Check-in asks; the asker's
+//! own answer is refused by the core. Nothing here reads a power. The body refuses a verdict on a proposal an agent
+//! or a machine opened from that same actor (`verdict_is_not_the_openers`).
 
-use super::edit::{change_to, sources_fit};
+use super::edit::{changed_runs, changes_to, sources_fit};
 use super::{Act, PURPOSE_HEAD_MOVE, PURPOSE_PROPOSAL, done, head_move_key, not_shown, over_bound, proposal_key, stored};
 use crate::fork_settlement::{AcceptStep, ForkToSettle, HeadAt, HeadChange, SettleRefusal, Settlement, plan_accept, plan_fork_settlement};
 use crate::forms::{
@@ -19,7 +20,7 @@ use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::document::{DocumentId, DocumentRead, Version};
-use core_pack_api::rows::memory::EntityId;
+use core_pack_api::rows::memory::{EntityId, WriterClass, document_op_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey};
 
@@ -53,7 +54,26 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), entity: E
         return Err(over_bound("the proposal's reason"));
     }
     let writer = act.writer();
-    let (fork, mut batch) = act.memory.fork_at(act.view, kind, &writer, DocumentId::head(entity), &base.version)?;
+    let head = DocumentId::head(entity);
+    let (fork, mut batch) = match rewrite.filter(|(text, _)| whole_text_says_new(text, &base.text)) {
+        // A rewrite opens its fork WITH its whole new text, in one move of the core's: one change against the
+        // base's read, naming the rows its writer read (FIX 7790). A rewrite equal to its base says nothing new:
+        // the fork opens and no text is written on it (FIX 1227).
+        // Past the diff's bound the whole text replaces the base's changed span in one change: the base's words in
+        // that span are written again, so the change is also written from THEIR rows.
+        Some((text, sources)) => {
+            let (changes, copied) = changes_to(base, text);
+            let mut written_from = sources.to_vec();
+            if let Some((start, end)) = copied {
+                written_from.extend(sources_of_words(act, entity, &base.places[start..end])?);
+                written_from.sort();
+                written_from.dedup();
+            }
+            let (fork, _, batch) = act.memory.fork_at_and_edit(act.view, kind, &writer, head, &base.version, changes, act.source(), &written_from)?;
+            (fork, batch)
+        }
+        None => act.memory.fork_at(act.view, kind, &writer, head, &base.version)?,
+    };
     let proposal = match proposal {
         // A fork joins a proposal of its own opener's that is not closed (old lines 615 to 619): one this act is
         // shown, opened by this act's caller, with a fork of it still open. One answer for every other.
@@ -68,18 +88,12 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), entity: E
         }
         None => {
             let id = Id::of(PURPOSE_PROPOSAL, &[&entity.id().to_stored(), &act.cx.act.to_stored()]);
-            batch = batch.and(act.put_proposal(place, entity, &ProposalRow { proposal: id, opener: act.cx.actor, reason })?);
+            // The opener's proved writer class is kept: a verdict on a proposal an agent or a machine opened is not that
+            // same writer's (`verdict_is_not_the_openers`).
+            batch = batch.and(act.put_proposal(place, entity, &ProposalRow { proposal: id, opener: act.cx.actor, reason, opener_class: Some(writer.writer.class) })?);
             id
         }
     };
-    // A rewrite equal to its base says nothing new: the fork opens and no text is written on it (FIX 1227).
-    if let Some((text, sources)) = rewrite.filter(|(text, _)| whole_text_says_new(text, &base.text)) {
-        // The fork's line starts as its base reads: the whole new text is one change against that read, written on
-        // the fork at the version its opening operation makes, naming the rows its writer read (FIX 7790).
-        let opened = Version::of(fork.fork);
-        let (_, written) = act.memory.edit(act.view, kind, &writer, fork, &opened, vec![change_to(base, text)], act.source(), sources)?;
-        batch = batch.and(written);
-    }
     let row = ForkRow { fork, base: base.version.clone(), proposal, opener: act.cx.actor, rewrite: rewrite.is_some(), state: ForkState::Open, opened_at: act.cx.at, reopened: None };
     batch = batch.and(act.put_fork(place, &row)?);
     Ok((Forked { fork, base: row.base, proposal }, batch))
@@ -115,6 +129,46 @@ fn word_of(forks: &[ForkSettled]) -> Name {
     }
 }
 
+/// Nobody settles his own machine-made proposal (old `entity_doc/forks.rs` line 457): a verdict, accept or reject,
+/// on a proposal opened by a writer who is no human is refused when it comes from that same actor; a person's own
+/// fork stays his to settle. A proposal row of the landed form (0.1.0) names no class: the opener's class is
+/// unknown, and a verdict from that same actor is judged by the class Memory proves for the actor now (an actor's
+/// class is its own: an agent invited as one stays one), so the Owner settles his own old proposal and an agent
+/// does not. "Another member of the opener's run tree" needs the Gate's lineage (need DOCED-OPENER-LINEAGE).
+fn verdict_is_not_the_openers(act: &Act, entity: EntityId, proposal: Id) -> Result<(), Refusal> {
+    let opened: Option<ProposalRow> = act.view.get(&proposal_key(entity, proposal)).and_then(|row| stored(row).ok());
+    match opened {
+        Some(row) if row.opener == act.cx.actor && row.opener_class.unwrap_or(act.writer().writer.class) != WriterClass::Human => {
+            Err(Refusal::new(words::OWN_PROPOSAL, "a proposal opened by an agent or a machine is settled by another than its opener: the opener withdraws it with documents.withdraw"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The rows the words at `places` were written from: the sources of each operation that wrote one of them. A copy
+/// of those words is written from the same rows, so an erase of one reaches the copy too (no unsourced copy of
+/// historic text). Refused where an operation is not answered under the key of an operation of the text door (an
+/// entity's first text and every other edit of the old door are not: the body is handed no way to name them, need
+/// DOCED-OP-SOURCES), and where a source is not shown: the copy could not name it. `None` of `sources_of` is never
+/// read alone as "no sources": only for an operation row the act is given, where it is the trait's "names no source".
+pub(super) fn sources_of_words(act: &Act, entity: EntityId, places: &[core_pack_api::document::CharId]) -> Result<Vec<RowKey>, Refusal> {
+    let not_named = || Refusal::new(words::RESTORED_TEXT_SOURCES_NOT_SHOWN, "the words this act would write again were written by an operation, or from rows, it is not shown: their copy would not go with an erase of them; write them again with documents.edit, naming the rows they come from");
+    let ops: std::collections::BTreeSet<_> = places.iter().map(|place| place.op).collect();
+    let mut sources: Vec<RowKey> = Vec::new();
+    for op in ops {
+        let key = document_op_key(entity, op);
+        match act.memory.sources_of(act.view, &key) {
+            Some(of) if of.not_shown > 0 => return Err(not_named()),
+            Some(of) => sources.extend(of.shown),
+            None if act.view.get(&key).is_some() => {}
+            None => return Err(not_named()),
+        }
+    }
+    sources.sort();
+    sources.dedup();
+    Ok(sources)
+}
+
 pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
     let (entity, pending, how, each): (_, Vec<ForkRow>, _, BTreeMap<_, _>) = match args {
         AcceptArgs::Fork { fork, how } => (fork.entity, vec![act.fork_row(fork)?], how, BTreeMap::new()),
@@ -141,6 +195,9 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
             (entity, pending, how, each)
         }
     };
+    for proposal in pending.iter().map(|row| row.proposal).collect::<std::collections::BTreeSet<_>>() {
+        verdict_is_not_the_openers(act, entity, proposal)?;
+    }
     let (place, kind) = act.entity(entity)?;
     let head_line = DocumentId::head(entity);
     let head = act.text(head_line, None)?;
@@ -216,10 +273,17 @@ pub(super) fn undo_accept(act: &Act, args: UndoAcceptArgs) -> Result<Answer, Ref
     if head.version != moved.after {
         return Err(Refusal::new(words::BASE_MOVED, "the head moved since the accept: taking the accept back would take later edits with it"));
     }
-    // The head reads again as it read before the accept: one change of the core's, made on the accepted version.
-    // No operation is taken away: the accepted text stays readable at its version.
+    // The head reads again as it read before the accept: one operation of the core's, made on the accepted version,
+    // that changes only the runs the accept changed. No operation is taken away: the accepted text stays readable
+    // at its version. The words it puts back are a copy of older words: it is written from the rows THEY were
+    // written from, so an erase of such a row reaches the copy too (no unsourced copy of historic text).
     let before = act.text(head_line, Some(&moved.before))?;
-    let (after, mut batch) = act.memory.edit(act.view, &kind, &act.writer(), head_line, &head.version, vec![change_to(&head, &before.text)], act.source(), &[])?;
+    let runs = changed_runs(&head.text, &before.text).ok_or_else(|| Refusal::new(words::UNDO_TOO_LARGE, "the accept changed more characters than one undo puts back: accept a fork that restores the old text, or edit it back"))?;
+    let restored: Vec<_> = runs.iter().flat_map(|run| before.places[run.text.0..run.text.1].iter().copied()).collect();
+    let sources = sources_of_words(act, args.entity, &restored)?;
+    let chars: Vec<char> = before.text.chars().collect();
+    let changes = runs.iter().map(|run| core_pack_api::document::TextChange { from: head.cursor(run.base.0), to: head.cursor(run.base.1), insert: chars[run.text.0..run.text.1].iter().collect() }).collect();
+    let (after, mut batch) = act.memory.edit(act.view, &kind, &act.writer(), head_line, &head.version, changes, act.source(), &sources)?;
     let head_move = Id::of(PURPOSE_HEAD_MOVE, &[&args.entity.id().to_stored(), &moved.head_move.to_stored(), &act.cx.act.to_stored()]);
     let undo = HeadMoveRow { head_move, before: moved.after.clone(), after: after.clone(), how: HeadMoveHow::Undo, fork: moved.fork, at: act.cx.at, undone: false };
     batch = batch.and(act.put_head_move(&place, args.entity, &undo)?);
@@ -243,6 +307,9 @@ pub(super) enum Archive {
 pub(super) fn archive(act: &Act, args: ForkRef, how: Archive) -> Result<Answer, Refusal> {
     let mut row = act.fork_row(args.fork)?;
     let (place, _) = act.entity(args.fork.entity)?;
+    if how == Archive::Reject {
+        verdict_is_not_the_openers(act, args.fork.entity, row.proposal)?;
+    }
     let base = HeadAt { document: &row.fork, version: &row.base };
     plan_fork_settlement(Settlement::Reject, row.state == ForkState::Open, base, base).map_err(refusal_of)?;
     // A withdraw takes back what its caller did: the opener its fork, and the one who reopened an archived fork

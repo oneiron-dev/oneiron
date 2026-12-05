@@ -1,11 +1,7 @@
-//! The sentences of the gate (brief, section 6), each as far as it holds through the base host today.
-//!
-//! The Gate's door to the text layer of documents is not joined: through a body the core's `read_at` gives
-//! nothing, so no version is read and no fork is opened in a real vault yet. What the Gate does before a body
-//! runs holds today and is proved here: the hold of an agent's accept, Check-in's ask, who may answer it, one yes,
-//! and the ask across a close. The merge itself, and every sentence that needs a text or a fork's row, is NOT
-//! PASSED (the pack's NOTES.md, the gate's table) and has no test here; the body's rules run on the core's real
-//! text layer below the Gate in `src/bench.rs`.
+//! The sentences of the gate (brief, section 6) that turn on who may settle: the install, the hold of an agent's
+//! accept, Check-in's ask, who may answer it, one yes that MERGES once, and the ask and the fork across a close.
+//! Every text is read and written through the Gate's text door (run J3) on a page whose kind admits the documents
+//! pack's writers; the other sentences are in `text_door.rs`.
 
 use crate::{home, page, vault};
 use core_checkin::{ProofKind, Reply};
@@ -16,22 +12,39 @@ use core_grant::Reach;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::document::{DocumentId, OpId};
-use pack_document_editing::forms::{AcceptArgs, AcceptHow, ForkRef, WriteWholeArgs};
+use pack_document_editing::forms::{AcceptArgs, AcceptHow, AnchorArgs, AnchorSeen, AnchoredEdit, DocumentSeen, EditArgs, Edited, ForkArgs, ForkRef, ForkState, Forked, Placement, ReadArgs, WriteWholeArgs};
 use pack_document_editing::{declaration, verbs};
 use proofs_host::{LetIn, Vault, refused};
 
 const TEXT: &str = "the heron stood in the shallows at dawn";
 
-/// A line that names a fork of the page which no act opened (no fork can be opened through the Gate yet).
+/// A line that names a fork of the page which no act opened.
 fn a_fork_nobody_opened(head: DocumentId) -> DocumentId {
     DocumentId { entity: head.entity, fork: Some(OpId(head.entity.id())) }
 }
 
-/// An agent let in as a member, given `documents.accept` at the home place by the Owner's own Grant, calls it:
-/// the held act.
-fn an_agents_accept_is_held(vault: &mut Vault, head: DocumentId) -> (LetIn, HeldId) {
+/// A text read through the Gate by the Owner.
+fn text_of(vault: &mut Vault, document: DocumentId) -> String {
+    match vault.owner(verbs::READ, &ReadArgs::Text { document, at: None }, home()) {
+        DocumentSeen::Text(seen) => seen.text,
+        other => panic!("a text read answers a text: {other:?}"),
+    }
+}
+
+/// The Owner opens a fork of the head and edits it: "dawn" becomes "dusk" on the fork only.
+fn an_open_fork(vault: &mut Vault, head: DocumentId) -> DocumentId {
+    let forked: Forked = vault.owner(verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: Some("a calmer ending".into()) }, home());
+    let AnchorSeen::Made(anchor) = vault.owner(verbs::ANCHOR, &AnchorArgs::Make { document: forked.fork, at: None, start: 35, end: 39 }, home()) else { panic!("an anchor") };
+    let edit = EditArgs { document: forked.fork, edits: vec![AnchoredEdit { placement: Placement::ReplaceQuotedSpan, anchor, text: "dusk".into() }], sources: Vec::new() };
+    let _: Edited = vault.owner(verbs::EDIT, &edit, home());
+    forked.fork
+}
+
+/// An agent let in as a member, given `documents.accept` at the home place by the Owner's own Grant, calls it on
+/// `fork`: the held act.
+fn an_agents_accept_is_held(vault: &mut Vault, fork: DocumentId) -> (LetIn, HeldId) {
     let agent = vault.let_in_agent("an agent of the studio", Some(home()));
-    let accept = AcceptArgs::Fork { fork: a_fork_nobody_opened(head), how: AcceptHow::Merge };
+    let accept = AcceptArgs::Fork { fork, how: AcceptHow::Merge };
     // A member's role does not hold the power: a missing power is a missing verb, and nothing is asked.
     let refusal = refused(vault.call_as(&agent.key, verbs::ACCEPT, &accept, home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power");
@@ -49,11 +62,12 @@ fn ran(vault: &mut Vault, verb: &Name) -> Vec<(ReceiptEnd, Option<String>)> {
     receipts.iter().filter(|r| &r.verb == verb && r.end != ReceiptEnd::Held).map(|r| (r.end, r.word.as_ref().map(|w| w.as_str().to_string()))).collect()
 }
 
-/// The accept ran once and ended at the marked place: the body was reached after the yes and found no such fork
-/// (no fork can be opened through the Gate yet). When the Gate's door to the text layer is joined, a test opens the
-/// fork first and this end becomes the merge.
-fn the_accept_ran_once_up_to_the_merge(vault: &mut Vault) {
-    assert_eq!(ran(vault, &verbs::ACCEPT), vec![(ReceiptEnd::Refused, Some("documents.not_shown".to_string()))], "one yes runs the accept once");
+/// The accept ran once and merged: the head holds the fork's edit, the fork is merged, one head move stands.
+fn the_accept_merged_once(vault: &mut Vault, head: DocumentId, fork: DocumentId) {
+    assert_eq!(ran(vault, &verbs::ACCEPT), vec![(ReceiptEnd::Applied, Some("documents.merged".to_string()))], "one yes merges once");
+    assert_eq!(text_of(vault, head), "the heron stood in the shallows at dusk", "the head holds the fork's edit");
+    let DocumentSeen::Tree { forks, head_moves, .. } = vault.owner(verbs::READ, &ReadArgs::Tree { entity: head.entity, archived: true }, home()) else { panic!("a tree") };
+    assert_eq!((forks.iter().find(|f| f.fork == fork).map(|f| f.state), head_moves.len()), (Some(ForkState::Merged), 1), "merged, one head move");
 }
 
 /// The four every pack owes, the first: installed by the core's verb and one tick, no step by hand; the body
@@ -78,22 +92,24 @@ fn installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member
     // A whole new text of the head is not a member's by the preset (the brief's list): the Owner holds it.
     let whole = WriteWholeArgs { entity: head.entity, base: None, text: "the egret".into(), proposal: None, reason: None, sources: Vec::new() };
     assert_eq!(refused(vault.call_as(&member.key, verbs::WRITE_WHOLE, &whole, home())).word.as_str(), "grant.missing_power");
-    // The Owner's reaches the body, which reads the text through the Gate (the text door, run J3); the page's kind is
-    // the test pack `pages`'s and admits no write by documents, so the door refuses the edit.
-    assert_eq!(refused(vault.owner_answer(verbs::WRITE_WHOLE, &whole, home())).word.as_str(), "memory.wrong_shape", "the Owner's reaches the body, which reads the text; the page's kind admits no write by documents");
+    // The Owner's reaches the body, which reads the text through the Gate (the text door, run J3) and writes it: the
+    // page's kind admits the documents pack's writers. (On a kind that admits none the door refuses:
+    // `text_door::on_a_page_whose_kind_admits_no_documents_writer_the_door_refuses_every_write_and_the_text_still_reads`.)
+    let (_, receipt) = proofs_host::done(vault.owner_answer(verbs::WRITE_WHOLE, &whole, home()), &verbs::WRITE_WHOLE);
+    assert_eq!(receipt.word.as_ref().map(|w| w.as_str()), Some("documents.edited"), "the Owner's whole text lands on the head");
     assert!(vault.open_asks().is_empty(), "no refused call opened an ask");
 }
 
-/// Sentence 4, as far as the Gate goes before the merge: an agent's `documents.accept` is held and Check-in asks;
-/// an answer from the opener's own run tree is refused (`checkin.own_ask`); one yes from the Owner runs the act
-/// once; a second yes is sent and refused, and no accept runs again. (The sentence's first words, "an agent with NO
-/// `documents.accept`", are NOT PASSED: with no power the call is refused, not held (DOC-POLICY). The merge is NOT
-/// PASSED: no fork can be opened yet.)
+/// Sentence 4: an agent's `documents.accept` is held and Check-in asks; an answer from the opener's own run tree is
+/// refused (`checkin.own_ask`); one yes from the Owner MERGES the fork once; a second yes changes nothing. (The
+/// sentence's first words, "an agent with NO `documents.accept`", are NOT PASSED: with no power the call is refused,
+/// not held (DOC-POLICY).)
 #[test]
-fn an_agents_accept_is_held_and_check_in_asks_the_agents_own_answer_is_refused_and_one_yes_runs_it_once() {
+fn an_agents_accept_is_held_and_check_in_asks_the_agents_own_answer_is_refused_and_one_yes_merges_once() {
     let mut vault = vault();
     let head = page(&mut vault, "heron", TEXT);
-    let (agent, held) = an_agents_accept_is_held(&mut vault, head);
+    let fork = an_open_fork(&mut vault, head);
+    let (agent, held) = an_agents_accept_is_held(&mut vault, fork);
     let asks = vault.open_asks();
     let [ask] = asks.as_slice() else { panic!("Check-in asks once: {asks:?}") };
     assert_eq!(ask.asker, agent.person, "the ask is the agent's");
@@ -113,13 +129,14 @@ fn an_agents_accept_is_held_and_check_in_asks_the_agents_own_answer_is_refused_a
     assert!(ends(&verbs::ACCEPT).is_empty(), "nothing ran on the opener's own word");
     assert_eq!(vault.open_asks().iter().map(|a| a.ask).collect::<Vec<_>>(), vec![ask.ask], "the accept's ask still waits for a holder");
 
-    // One yes from the Owner: the held accept runs once.
+    // One yes from the Owner: the held accept merges once.
     vault.answer_the_ask_of(held);
-    the_accept_ran_once_up_to_the_merge(&mut vault);
+    the_accept_merged_once(&mut vault, head, fork);
     assert!(vault.open_asks().is_empty(), "the ask is settled");
-    // A second yes is SENT, twice over. The very same yes again is the Gate's repeat of the first call: it is
-    // answered from the kept answer and runs nothing. Another yes to the same ask (a go that would also stop the
-    // asking) is refused as settled. After each, no accept ran again.
+    // A second yes is SENT, twice over. The same yes again is a new call (the host gives each call its own id):
+    // Check-in's rule for the same answer to a settled ask (CK-10) returns the first settlement and writes nothing.
+    // Another yes to the same ask (a go that would also stop the asking) is refused as settled. After each, no
+    // accept ran again.
     let yes = |reply| AnswerArgs { ask: ask.ask, reply, proof: ProofKind::ConfirmByHand, effect: ask.effect };
     let repeated = vault.owner_answer(checkin_verbs::ANSWER, &yes(Reply::ApproveOnce), core_vault::log::log_place());
     assert!(matches!(&repeated, CallAnswer::Done { receipt, .. } if receipt.verb == checkin_verbs::ANSWER), "the same yes again is the first call's kept answer: {repeated:?}");
@@ -127,23 +144,27 @@ fn an_agents_accept_is_held_and_check_in_asks_the_agents_own_answer_is_refused_a
     assert_eq!(refused(vault.owner_answer(checkin_verbs::ANSWER, &yes(Reply::StopAsking), core_vault::log::log_place())).word.as_str(), "checkin.already_settled");
     assert!(ran(&mut vault, &verbs::ACCEPT).is_empty(), "nor on another yes");
     assert!(vault.open_asks().is_empty(), "and no second yes opened an ask");
+    assert_eq!(text_of(&mut vault, head), "the heron stood in the shallows at dusk", "the head is as the one merge left it");
 }
 
-/// Sentence 5, as far as the Gate goes before the merge, and the second of the four every pack owes: close the
-/// vault while an accept is pending; after a reopen and a tick the ask is there, and the yes runs the accept
-/// once. (The fork and its text across the close are NOT PASSED: no fork can be opened yet.)
+/// Sentence 5, and the second of the four every pack owes: close the vault while a fork is open and its accept is
+/// pending; after a reopen and a tick the fork, its text and the ask are there, and the yes merges once.
 #[test]
-fn close_the_vault_while_an_accept_is_pending_after_a_reopen_and_a_tick_the_ask_is_there_and_the_yes_runs_it_once() {
+fn close_the_vault_while_an_accept_is_pending_after_a_reopen_and_a_tick_the_fork_its_text_and_the_ask_are_there_and_the_yes_merges_once() {
     let mut vault = vault();
     let head = page(&mut vault, "heron", TEXT);
-    let (_, held) = an_agents_accept_is_held(&mut vault, head);
+    let fork = an_open_fork(&mut vault, head);
+    let (_, held) = an_agents_accept_is_held(&mut vault, fork);
     let before = vault.open_asks();
     vault.close();
     vault.reopen();
     assert!(ran(&mut vault, &verbs::ACCEPT).is_empty(), "a reopen and its ticks run no accept by themselves");
     assert_eq!(vault.open_asks(), before, "the ask is there after the reopen, the same one");
+    let DocumentSeen::Tree { forks, .. } = vault.owner(verbs::READ, &ReadArgs::Tree { entity: head.entity, archived: false }, home()) else { panic!("a tree") };
+    assert_eq!(forks.iter().find(|f| f.fork == fork).map(|f| f.state), Some(ForkState::Open), "the fork is there, open");
+    assert_eq!(text_of(&mut vault, fork), "the heron stood in the shallows at dusk", "and its text");
     vault.answer_the_ask_of(held);
-    the_accept_ran_once_up_to_the_merge(&mut vault);
+    the_accept_merged_once(&mut vault, head, fork);
     vault.close();
     vault.reopen();
     assert!(ran(&mut vault, &verbs::ACCEPT).is_empty() && vault.open_asks().is_empty(), "and not again after another reopen");
