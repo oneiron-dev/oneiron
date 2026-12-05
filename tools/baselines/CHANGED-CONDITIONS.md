@@ -508,6 +508,7 @@ another hash under them is refused at install, for a removed pack too.
 - core-grant `tests::tests_second::tests_rule::t2_each_kind_of_grant_says_which_standing_it_ends_and_agrees_with_the_act`:
   the new kind `grant.act.pact_end_v2` (need G52) ends a pact's standing, so it joins the list of ending kinds the
   test checks (with an end by this vault's Owner); before, every kind outside the list ended nothing. The name is kept.
+- `core-schedule` `tests::a_cadence_reads_back_from_its_setting_value_and_a_bad_one_is_refused` (cw/c-jobs-2, need DREAMER-PERIOD-KEY): `Value::Int(5)` was a bad cadence; an Int is now a period in milliseconds (`Every { period_ms: 5, first: None }`), so the test asserts that, and `Int(0)` and `Int(-1)` are the bad ones in its place.
 - core-gate-tests `call::fill_tests::g1_a_fill_whose_filler_changed_on_a_retry_of_the_outer_act_is_refused_and_not_done_twice`:
   a body's inner calls and fill slots are now named by the outer act's id AND its request's digest (second reading of
   the switch's join 5, HIGH), so a retry with another input is another act with fills of its own. The test changed the
