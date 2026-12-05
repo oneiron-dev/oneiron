@@ -610,7 +610,11 @@ pub(crate) fn holders_as_memory_made(here: Option<(&dyn View, Stands)>, own: &Ca
     }
     let Some((view, Stands::Same | Stands::Both)) = here else { return Ok(()) };
     let Some(held) = view.get(key) else { return Ok(()) };
-    let changed = held.body::<Holders>().map_or(true, |here| list.named.iter().filter(|holder| !erased_here(view, holder)).ne(here.named.iter()));
+    // Both lists are read without the persons an erase here took off: a list held here that still names one (its
+    // erase ran where the person's row was not held) gives way to the peer's list without them, so both sides come
+    // to the same list whichever side cleared it first.
+    let live = |named: &[Holder]| named.iter().filter(|holder| !erased_here(view, holder)).cloned().collect::<Vec<_>>();
+    let changed = held.body::<Holders>().map_or(true, |here| live(&list.named) != live(&here.named));
     if changed && crate::merge::later(&held, row) == std::cmp::Ordering::Less {
         return refused("a later holders list differs from the one held here by more than a person erased here");
     }
