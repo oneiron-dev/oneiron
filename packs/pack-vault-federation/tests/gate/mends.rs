@@ -12,23 +12,26 @@ use core_pack_api::decls::grant::{GuestPower, Holder, PactShare, PactTerms, Reac
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, read_entity};
 use core_pack_api::rows::scope::Axis;
 use core_pack_api::rows::store::{RowKey, View};
-use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, VerbDecl, Version, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, GrantAsked, HookOutcome, HookPoint, InnerCall, Pin, VerbDecl, Version, read_input};
 use pack_vault_federation::forms::{LinkAnswer, LinkArgs, LinkStateSeen, OfferAnswer, OfferArgs, OfferOrigin, OfferRef, OfferState, RedeemArgs};
 use pack_vault_federation::{PACK, body, declaration, kinds, verbs};
 use proofs_host::{Build, Vault, done, refused};
 use std::collections::BTreeSet;
 
-/// A second pack, `ear`, that HEARS `fed.person_link`. Its one read counts the links its view gives and says
-/// whether its view gives the person's row.
+/// A second pack, `ear`, that HEARS `fed.person_link` and asks for the power `fed.read` in its own Grant. Its
+/// read `ear.count` counts the links its view gives and says whether its view gives the person's row; its read
+/// `ear.ask` calls `fed.read` from its own body and answers how that inner call ended.
 const EAR: Name = Name::new("ear");
 const EAR_COUNT: Name = Name::new("ear.count");
+const EAR_ASK: Name = Name::new("ear.ask");
 const EAR_FORM: Name = Name::new("ear.form.count");
 
 fn ear_declaration() -> Declaration {
     let mut d = Declaration::new(EAR, Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.hears = vec![kinds::PERSON_LINK];
-    d.verbs = vec![VerbDecl::read(EAR_COUNT, EAR_FORM, EAR_FORM)];
+    d.verbs = vec![VerbDecl::read(EAR_COUNT, EAR_FORM, EAR_FORM), VerbDecl::read(EAR_ASK, EAR_FORM, EAR_FORM)];
+    d.grant_asked = GrantAsked { powers: [verbs::READ].into_iter().collect() };
     d
 }
 
@@ -38,9 +41,18 @@ impl CompiledBody for Ear {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).expect("the one verb of the ear");
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).expect("a verb of the ear");
         let person: Id = postcard::from_bytes(&read_input(verb, &cx.place, input)?.args).expect("the test hands a person's id");
+        if name == &EAR_ASK {
+            // `fed.read` acts at the call's place: its frame names none.
+            let inner = ActInput { args: postcard::to_allocvec(&()).expect("plain data"), ..ActInput::default() }.encode();
+            let end = match core.call_verb(&verbs::READ, &inner) {
+                InnerCall::Refused(refusal) => format!("refused {}", refusal.word),
+                other => format!("not refused: {other:?}"),
+            };
+            return Ok(Answer { output: postcard::to_allocvec(&end).expect("plain data"), ..Answer::default() });
+        }
         let links = view.scan(&kinds::PERSON_LINK, &[]).len();
         let person_shown = read_entity(view, &EntityId(person)).is_some();
         Ok(Answer { output: postcard::to_allocvec(&(links, person_shown)).expect("plain data"), ..Answer::default() })
@@ -66,6 +78,22 @@ fn a_second_pack_that_hears_the_person_link_and_whose_reader_reads_the_person_is
     let (links, person_shown): (usize, bool) = vault.owner(EAR_COUNT, &person, level());
     assert!(person_shown, "the hearing pack's reader may read the person");
     assert_eq!(links, 0, "and is handed no link of that person");
+}
+
+/// `fed.read` is the Owner's OWN call: called from another pack's body, inside an act of the Owner's and with the
+/// power `fed.read` in that pack's own Grant, it is refused by the body, `fed.owner_only`. No link, offer or
+/// invite reaches a pack by a nested call either.
+#[test]
+fn another_packs_body_that_calls_the_packs_read_inside_an_owners_act_is_refused_as_not_the_owners_own_call() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(ear_declaration(), Ear(ear_declaration())));
+    vault.install(&declaration());
+    vault.install(&ear_declaration());
+    let person = vault.let_in("person-p", Some(level())).person.0;
+    let link = LinkArgs { here: person, vault: id("vault-b"), there: id("that person there") };
+    let _: LinkAnswer = vault.owner(verbs::LINK_PUT, &link, level());
+    assert_eq!(read(&mut vault).links.len(), 1, "the Owner's own read shows the link");
+    let end: String = vault.owner(EAR_ASK, &person, level());
+    assert_eq!(end, "refused fed.owner_only", "the inner call reaches the body of `fed`, which refuses a call another body made");
 }
 
 /// Terms in which this vault shows one of its own projects.
