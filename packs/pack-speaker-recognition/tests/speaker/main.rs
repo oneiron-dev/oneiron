@@ -427,9 +427,10 @@ fn a_third_partys_voice_with_no_rule_row_is_stored_and_owes_a_release_and_where_
     assert!(owed(&mut vault).is_empty());
 }
 
-/// TODAY'S TRUTH ON TWO MACHINES, to be turned round when a body's delete travels: a print travels with its vault,
-/// a forget deletes it on the machine it is called on, and the next exchange brings it back from the other machine.
-/// Every sentence that ends in "the print is gone" is proved on one machine only.
+/// ON TWO MACHINES, turned round now that a body's delete travels (the name is the baseline's and stays): a print
+/// travels with its vault, a forget deletes it on the machine it is called on, and after the next exchange it is gone
+/// on the other machine too and no exchange brings it back. (The second machine's copy crosses the delete on the way
+/// once and is refused by the machine that forgot: `exchange_after_an_erase_with`.)
 #[test]
 fn on_two_machines_a_print_travels_and_a_forgotten_print_comes_back_at_the_next_exchange_until_a_bodys_delete_travels() {
     let mut vault = installed();
@@ -441,9 +442,9 @@ fn on_two_machines_a_print_travels_and_a_forgotten_print_comes_back_at_the_next_
     let gone: Forgotten = vault.owner(verbs::FORGET, &ForgetArgs { subject: None }, place());
     assert!(gone.deleted);
     assert!(prints(&mut vault).is_empty(), "gone on the machine that forgot");
+    vault.exchange_after_an_erase_with(&mut second);
     vault.exchange_with(&mut second);
-    vault.exchange_with(&mut second);
-    assert_eq!((prints(&mut vault).len(), prints(&mut second).len()), (1, 1), "NOT PASSED on two machines: the forgotten print is back");
+    assert_eq!((prints(&mut vault).len(), prints(&mut second).len()), (0, 0), "the forgotten print is gone on both machines, and stays gone");
 }
 
 /// One invitee is one speaker across the carried segments of a roster: two partial runs with the same one
