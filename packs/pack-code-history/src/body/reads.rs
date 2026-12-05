@@ -295,7 +295,9 @@ impl Act<'_> {
         let (mut versions, mut lengths) = (Vec::new(), HashMap::new());
         for (number, commit) in chain.iter().rev().enumerate().map(|(index, commit)| (index as u64 + 1, commit)) {
             // A file document's length at a pin is read once for the whole chain: most pins stand over many commits.
-            // A pin whose version is missing (an erased operation) has no length: its path is left out, never 0.
+            // A pin whose version is missing (an erased operation) has no length and adds nothing: the sum is the same
+            // as with 0, and the form of `artifacts` has no mark for a version that is not whole (a line for the lead).
+            // A refusal would leave every version of the repository unreadable after one erase.
             let mut length = |entry: &TreePath| match entry {
                 TreePath::Bytes { bytes, .. } => Some(*bytes),
                 TreePath::Document { file, version, .. } => *lengths.entry((*file, version.clone())).or_insert_with(|| at.document_at(*file, Some(version)).map(|read| read.text.len() as u64)),
