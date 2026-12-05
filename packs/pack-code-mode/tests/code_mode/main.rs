@@ -30,7 +30,7 @@ pub fn elsewhere() -> Place {
 
 /// The test's interpreter of a script of one call a line, run behind the contract's in-program fence:
 /// `list` (notes.note.list), `find <words>` (notes.note.find), `put <text>` (notes.note.put), `call <verb>` (that
-/// verb, empty args), `stop` (traps while `stopping` is set: the stand-in of a stop after the line before). Each
+/// verb, empty args), `framed` (notes.note.list as a whole input frame that names the place `elsewhere()`), `stop` (traps while `stopping` is set: the stand-in of a stop after the line before). Each
 /// line asks its import in order and the next line runs on its answer; the output is one line per call, made from
 /// what the answer decodes to, then the guest's input text.
 #[derive(Default)]
@@ -101,6 +101,8 @@ impl InProgramGuest for ScriptGuest {
                 "find" => (notes::FIND, encode(&FindArgs { words: rest.into(), count: None })),
                 "put" => (notes::PUT, encode(&PutArgs { text: rest.into() })),
                 "call" => (Name::parse(rest).expect("a verb's name"), Vec::new()),
+                // A whole input frame the program wrote itself: `notes.note.list` naming the place `elsewhere()`.
+                "framed" => (notes::LIST, core_pack_api::ActInput { place: Some(elsewhere()), args: encode(&ListArgs { count: None }), ..Default::default() }.encode()),
                 _ => return GuestStep::Trapped { word: Name::new("test.no_such_line") },
             };
             self.asked = Some(op.to_owned());

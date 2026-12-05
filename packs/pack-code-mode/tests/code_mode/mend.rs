@@ -167,3 +167,17 @@ fn a_kept_long_output_is_read_through_the_readers_view_or_not_at_all() {
     let away = vault.let_in("member-away-0003", Some(elsewhere()));
     assert_eq!(word(vault.call_as(&away.key, verbs::RESULT_READ, &read, elsewhere())), words::UNKNOWN_RUN);
 }
+
+/// MED 6: program bytes that read as a whole input frame go to the Gate whole and unchanged (the pack adds, strips
+/// and decides nothing in them): the Gate judges the frame the program wrote as it judges the same frame called
+/// directly, here a list that names a place while the verb acts at the call's place.
+#[test]
+fn a_whole_frame_the_program_wrote_is_judged_as_the_same_frame_called_directly() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    give_the_pack(&mut vault, &[notes::LIST]);
+    let frame = core_pack_api::ActInput { place: Some(elsewhere()), args: postcard::to_allocvec(&ListArgs { count: None }).expect("plain data"), ..Default::default() };
+    let direct = word(vault.owner_frame(notes::LIST, frame, home()));
+    let answer = answer_of(vault.owner_answer(verbs::EXECUTE, &program("framed", &[notes::LIST]), home()));
+    assert_eq!(text(&answer).lines().next(), Some(format!("framed refused {direct}").as_str()), "the same word as the direct call");
+}

@@ -233,9 +233,11 @@ impl CodeModeBody {
                 }
             } else {
                 let number = journal.len() as u64 + calls.len() as u64;
-                // The one pass-through: the program's bytes are the args of the verb's frame, at the call's place;
-                // the program names no place, payer, amount or recipient (a verb that reads one refuses its frame).
-                let frame = ActInput { args: args.clone(), ..ActInput::default() }.encode();
+                // The one pass-through: program bytes that read as a whole input frame go to the Gate whole and
+                // unchanged (this pack adds, strips and decides nothing in them: the Gate judges the frame as the
+                // same call made directly); any other bytes are the args of a frame at the call's place.
+                // NEEDS[G34]: the nested call is judged under the pack's own Grant until a carried call (c-carried-1).
+                let frame = if forms::read::<ActInput>(&args).is_some() { args.clone() } else { ActInput { args: args.clone(), ..ActInput::default() }.encode() };
                 let answer = match ImportAnswer::from_inner_call(core.call_verb(&import, &frame)) {
                     Ok(answer) => answer,
                     Err(held) => return Ok(Ran::Held(held)),
