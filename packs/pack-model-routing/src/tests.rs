@@ -1,7 +1,7 @@
 //! The declaration and the spine's own pure parts, on their own. The ported rules (`cooldown`, `call_deadline`,
 //! `quote` and the rest) carry their properties at the foot of their own files.
 
-use crate::forms::{AfterFailure, CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotRequest, SpentKind, StreamEvent, Terminal, ToolSpec, Usage};
+use crate::forms::{AfterFailure, CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotRequest, SlotRequestOnRoute, SpentKind, StreamEvent, Terminal, ToolSpec, Usage};
 use crate::{PACK, declaration, keys, port, schema_fit, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
@@ -154,8 +154,13 @@ proptest! {
             voice: Some("a-voice".to_string()),
             raw_controls: vec!["tools".to_string()],
         };
-        let read: SlotRequest = postcard::from_bytes(&postcard::to_allocvec(&request).expect("plain data")).expect("it reads back");
-        prop_assert_eq!(read, request);
+        let bytes = postcard::to_allocvec(&request).expect("plain data");
+        let read: SlotRequest = postcard::from_bytes(&bytes).expect("it reads back");
+        prop_assert_eq!(&read, &request);
+        // On its route: the request's bytes, then the name; a filler that reads a `SlotRequest` alone reads the same.
+        let on_route = postcard::to_allocvec(&SlotRequestOnRoute { request: request.clone(), route_name: "model.route.a-provider".to_string() }).expect("plain data");
+        prop_assert_eq!(&on_route[..bytes.len()], &bytes[..]);
+        prop_assert_eq!(postcard::from_bytes::<SlotRequest>(&on_route).expect("the request alone reads"), request);
         let failure = Failure { retry_after_secs: Some(secs), resets_at: vec![secs], spent: Some(SpentKind::Window), ..Failure::of(FailureClass::QuotaSpent) };
         let events = [StreamEvent::TextDelta { part_id: "p1".to_string(), text: "a".to_string() }, StreamEvent::Done { message: Message { role: Role::Assistant, parts: parts.clone() }, terminal: terminal() }, StreamEvent::Failed(failure.clone())];
         for answer in [SlotAnswer::Served { parts: parts.clone(), terminal: terminal() }, SlotAnswer::Failed(failure.clone())] {

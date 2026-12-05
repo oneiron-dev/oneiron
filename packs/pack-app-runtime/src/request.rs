@@ -7,6 +7,7 @@
 
 use crate::forms::{AppRequest, AppResponse, GuestRequest, Header};
 use core_pack_api::base::hex::nibble_any_case;
+use std::collections::BTreeSet;
 
 /// The host the guest is told it is reached at (old: `HOST: artifact.invalid`).
 pub const GUEST_HOST: &str = "artifact.invalid";
@@ -21,8 +22,13 @@ const CONTROL_QUERY_KEYS: [&str; 3] = ["channel", "forkHash", "blobVersion"];
 /// The request the guest sees: hop headers and every header a `connection` header nominates taken off; then
 /// `authorization`, `cookie`, `origin`, `referer`, `forwarded`, `x-forwarded-*` and `x-oneiron-*`; then `host`
 /// set to [`GUEST_HOST`] and `connection: close`; the query without the router's control pairs and empty parts.
-/// Header names are matched without regard to case, as the old header map did.
-pub fn guest_request(request: &AppRequest) -> GuestRequest {
+/// Header names are matched without regard to case, as the old header map did. None when the path is not
+/// app-relative ([`is_app_path`]) or a header's name or value does not read as one ([`is_header`]): the old HTTP
+/// layer let neither through.
+pub fn guest_request(request: &AppRequest) -> Option<GuestRequest> {
+    if !is_app_path(&request.path) || !request.headers.iter().all(is_header) {
+        return None;
+    }
     let mut headers = without_hop_headers(&request.headers);
     headers.retain(|header| !is_private(&header.name.to_ascii_lowercase()));
     headers.retain(|header| !header.name.eq_ignore_ascii_case("host"));
@@ -30,7 +36,28 @@ pub fn guest_request(request: &AppRequest) -> GuestRequest {
     headers.push(Header { name: "connection".to_owned(), value: b"close".to_vec() });
     let query = application_query(&request.query);
     let target = if query.is_empty() { request.path.clone() } else { format!("{}?{query}", request.path) };
-    GuestRequest { method: request.method.clone(), target, headers, body: request.body.clone() }
+    Some(GuestRequest { method: request.method.clone(), target, headers, body: request.body.clone() })
+}
+
+/// The old rule of the guest's path (old `route.rs` `ArtifactRoute::parse` and `BundlePath::parse`, old
+/// `backend.rs`'s target `/{encoded_path}` parsed as a URI): `/`, then URI path characters only (unreserved,
+/// percent-encoded, sub-delims, `:`, `@`, `/`): no query, no fragment, no scheme or host (`//` first is an
+/// authority); each segment percent-decodes to UTF-8.
+pub fn is_app_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix('/') else { return false };
+    let path_byte = |byte: u8| byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/%".contains(&byte);
+    !rest.starts_with('/') && rest.bytes().all(path_byte) && rest.split('/').all(|segment| decode_component(segment).is_some())
+}
+
+/// The old header map's rule (`HeaderName`, `HeaderValue`): a name of token characters, not empty; a value of
+/// visible ASCII, space, tab and bytes from 0x80 (no other control byte, no DEL).
+pub fn is_header(header: &Header) -> bool {
+    is_token(&header.name) && header.value.iter().all(|&byte| byte == b'\t' || (byte >= 0x20 && byte != 0x7f))
+}
+
+/// A header name of the old `HeaderName::from_bytes`: one or more token characters.
+fn is_token(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
 }
 
 /// The guest's response as the caller gets it: hop headers and `set-cookie` taken off (old `serve`).
@@ -48,15 +75,18 @@ fn is_private(lowercase: &str) -> bool {
 }
 
 /// Old `strip_hop_headers`: every header a `connection` value nominates (comma separated, trimmed), then the
-/// fixed list.
+/// fixed list. As the old code read them: a `connection` value that is not visible ASCII (old
+/// `HeaderValue::to_str`) nominates nothing, and a nominated name that is no header name is none. The nominations
+/// are a set; the headers keep their order.
 fn without_hop_headers(headers: &[Header]) -> Vec<Header> {
-    let nominated: Vec<String> = headers
+    let nominated: BTreeSet<String> = headers
         .iter()
         .filter(|header| header.name.eq_ignore_ascii_case("connection"))
+        .filter(|header| header.value.iter().all(|&byte| byte == b'\t' || (0x20..0x7f).contains(&byte)))
         .filter_map(|header| std::str::from_utf8(&header.value).ok())
         .flat_map(|value| value.split(','))
-        .map(|name| name.trim().to_ascii_lowercase())
-        .filter(|name| !name.is_empty())
+        .map(|name| name.trim_matches([' ', '\t']).to_ascii_lowercase())
+        .filter(|name| is_token(name))
         .collect();
     headers
         .iter()

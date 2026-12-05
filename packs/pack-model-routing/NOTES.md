@@ -1,4 +1,4 @@
-# The model routing pack: notes of the first build and of its mend runs (the latest: the twenty-third run, a mend of the heal report, at the end of this page)
+# The model routing pack: notes of the first build and of its mend runs (the latest: the twenty-fourth run, each route and its default leave level, at the end of this page)
 
 ## The three numbers at the twelfth run's tip (measured on the builders' machine, after the merge of landing 62)
 - Lines of Rust: 6,860 (3,129 of them tests, by `tools/check_budget.py`). The twelfth run added 123 lines of code and
@@ -1106,3 +1106,28 @@ Tests and words only; no body changed.
   stay there, holding the model's id, unread (no model in force) until the erase need MR-HEAL-ERASE or a sweep by
   the job `model.here.report` (the next run's first piece).
 - NUMBERS (on the builders' machine): code +60 -36 lines (heal.rs, catalogue.rs, declaration.rs), tests +78 -13 (a unit test at the foot of heal.rs, the declaration test, the heal doors).
+
+## The twenty-fourth run (the person-window design's row for this pack, as the chief corrected it on Sun 6 Dec: a route is an offer)
+- THE VERSION: 0.3.0. The heal report's 0.2.0 had not landed when this run began (the shared branch holds 0.1.0),
+  so this run rises to 0.3.0 over it: two answers gain a trailing part.
+- PROBE P11, turned: an offer with a host was a third party and nothing named its route. NOW A ROUTE IS AN OFFER:
+  `model.route.<offer's name>` (`forms::route_name_of`; empty when the name forms none), and `model.offers` answers
+  `OffersShownOnRoutes`: the `OffersShown` of before, then one `OfferRoute { offer, route_name, host }` per able
+  offer in the same order, `host` from its provider's row (None: a model on this machine). `OfferAble`, `Bound` and
+  every stored row are UNCHANGED (pack-persona builds an `OfferAble` by literal; it and pack-personal-asr keep copies
+  of its bytes). `leave_route::p11_turned_…`.
+- NO LEVEL ANYWHERE IN THE PACK (the chief's correction): what may leave by a route is the core's risky Setting
+  keyed by the route, set by the Owner alone, its default by host (the chief's run c-leavejudge-1). A first commit of
+  this run put a level on the provider row; the next commit took it out (a steward puts provider rows, and the
+  Owner's words ask a level per offer). `leave_route::no_form_of_the_route_carries_a_level_…`.
+- THE REQUEST NAMES THE ROUTE: the attempt hands the filler a `SlotRequestOnRoute { request, route_name }`, whose
+  bytes are the `SlotRequest`'s, then the name: model-wire and every test filler that reads a `SlotRequest` with
+  `postcard::from_bytes` read the same request; `SlotRequest` is unchanged (model-wire builds it by literal). The
+  test filler reads the new form whole and exactly and records the route it heard:
+  `leave_route::the_request_a_filler_hears_names_its_offers_route_…`. The name is the catalogue's: no row key, no
+  word of the person. How the Gate's C2 takes it from the fill is the core's (need MR-ROUTE-BIND).
+- KNOWN AND NOT MENDED: the route name follows the offer's NAME; a steward who moves the offer's provider row to
+  another host keeps the route's name, so the core's Setting for that route would follow the new host
+  (need MR-ROUTE-HOST). An offer whose name forms no route name hands the wire an empty one: the core must read it
+  as no route.
+- THE INSTALL over the landed version: NOT PASSED (CODEH-N4).

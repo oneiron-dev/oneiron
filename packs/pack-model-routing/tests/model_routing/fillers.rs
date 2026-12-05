@@ -9,7 +9,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use pack_model_routing::forms::names as form;
-use pack_model_routing::forms::{Bind, CacheWindows, CallAsked, CallKind, Failure, FailureClass, Finish, InputUsage, Locality, Message, Model, ModelHere, Offer, OutputUsage, PaidBy, Part, Prices, Provider, Role, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal, Usage};
+use pack_model_routing::forms::{Bind, CacheWindows, CallAsked, CallKind, Failure, FailureClass, Finish, InputUsage, Locality, Message, Model, ModelHere, Offer, OutputUsage, PaidBy, Part, Prices, Provider, Role, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequestOnRoute, Terminal, Usage};
 use pack_model_routing::{body, declaration, port, verbs};
 use proofs_host::{Build, Vault};
 use serde::Serialize;
@@ -117,7 +117,8 @@ impl CompiledBody for Filler {
         }
         // The request must read as the port's form, name the model this filler serves, and carry that model's
         // limits as its row in the catalogue says them (`catalogue_at`): every served call of a test proves it.
-        let request: SlotRequest = postcard::from_bytes(&request).map_err(|_| unreadable())?;
+        // The request carries its route's name after the `SlotRequest`'s bytes: read whole and exactly.
+        let SlotRequestOnRoute { request, route_name } = postcard::from_bytes::<SlotRequestOnRoute>(&request).ok().filter(|heard| postcard::to_allocvec(heard).ok().as_deref() == Some(&request[..])).ok_or_else(unreadable)?;
         if request.model != model_of(pack.as_str()) || (request.limits.context_tokens, request.limits.max_output_tokens) != (MODEL_CONTEXT_TOKENS, MODEL_MAX_OUTPUT_TOKENS) {
             return Err(unreadable());
         }
@@ -132,7 +133,7 @@ impl CompiledBody for Filler {
         let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
         let mut asked_key = postcard::to_allocvec(&cx.place).expect("plain data");
         asked_key.extend(count.to_be_bytes());
-        let asked = (request.schema.is_some(), request.params.keys().cloned().collect::<Vec<String>>(), request.voice.clone());
+        let asked = (request.schema.is_some(), request.params.keys().cloned().collect::<Vec<String>>(), request.voice.clone(), route_name);
         let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, table, cx.place, &(count + 1))).put(Draft::of(RowKey::new(table_asked(pack.as_str()), asked_key), table_asked(pack.as_str()), cx.place, &asked));
         let mut output = postcard::to_allocvec(&(self.script)(count, cx.at)).expect("plain data");
         output.extend(self.byte_after_answer.then_some(0));
@@ -315,16 +316,19 @@ pub fn kept_answer_of<O: DeserializeOwned>(vault: &mut Vault, call: core_gate::t
 
 /// What the filler `pack` was asked, request by request: whether it carried a schema, and its parameters' names.
 pub fn asked_at(vault: &mut Vault, pack: &str) -> Vec<(bool, Vec<String>)> {
-    let asked = vault.rows_of::<(bool, Vec<String>, Option<String>)>(&table_asked(pack));
+    heard_at(vault, pack).into_iter().map(|(schema, params, _, _)| (schema, params)).collect()
+}
+
+/// Each request the filler `pack` heard: its schema's presence, its parameters' names, its voice and its route's name.
+pub fn heard_at(vault: &mut Vault, pack: &str) -> Vec<(bool, Vec<String>, Option<String>, String)> {
+    let heard = vault.rows_of::<(bool, Vec<String>, Option<String>, String)>(&table_asked(pack));
     vault.reopen();
-    asked.into_iter().map(|(schema, params, _)| (schema, params)).collect()
+    heard
 }
 
 /// The voice the filler `pack` was handed, request by request.
 pub fn voices_at(vault: &mut Vault, pack: &str) -> Vec<Option<String>> {
-    let asked = vault.rows_of::<(bool, Vec<String>, Option<String>)>(&table_asked(pack));
-    vault.reopen();
-    asked.into_iter().map(|(_, _, voice)| voice).collect()
+    heard_at(vault, pack).into_iter().map(|(_, _, voice, _)| voice).collect()
 }
 
 /// The rows of one table that were written in the stored form by name, after a close; the vault is opened again.
