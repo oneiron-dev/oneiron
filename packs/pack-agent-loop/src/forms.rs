@@ -210,7 +210,8 @@ pub struct WindowAsked {
     pub run: SeatRun,
 }
 
-/// The parts of a person's window, in the order the messages carry them (the person-window design, section b).
+/// The parts of a person's window, as the person-window design (section b) names them; `Window.parts` lists those
+/// that rode in the order the messages carry them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowPartName {
     /// The definition's instructions and soul, the kit, the board's grammar: byte-stable within an epoch.
@@ -470,6 +471,62 @@ pub struct DefinitionSeenHead {
     pub name: String,
     pub description: String,
     pub instructions: String,
+}
+
+// ---- NAMES[context-board]: `board.frame.peek` (a read; `board.frame.build`'s twin that keeps no frame) ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BoardPart {
+    State,
+    Query,
+}
+
+/// The input of `board.frame.peek` (`BuildArgs`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardAsked {
+    pub run: Id,
+    pub step: Id,
+    pub turn: Option<RowKey>,
+    pub part: BoardPart,
+    pub message: Option<String>,
+    pub budget_tokens: Option<u32>,
+    pub base: Option<Id>,
+    pub filler: Option<Name>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BoardSectionView {
+    Full,
+    Counts,
+    Folded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardLine {
+    pub row: Option<RowKey>,
+    pub version: Option<Id>,
+    pub text: String,
+    pub verbs: Vec<Name>,
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardSection {
+    pub key: String,
+    pub heading: String,
+    pub part: BoardPart,
+    pub view: BoardSectionView,
+    pub lines: Vec<BoardLine>,
+    pub total: u64,
+}
+
+/// The first fields of the board's `Frame`, up to its rendered state part; the rest is left unread.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardFrameHead {
+    pub frame: Option<Id>,
+    pub none: bool,
+    pub sections: Vec<BoardSection>,
+    pub state_text: String,
 }
 
 // ---- NAMES[recall-ranking]: `recall.ask`, spelt as its names file and its forms write them ----

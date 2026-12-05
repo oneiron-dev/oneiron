@@ -106,6 +106,8 @@ pub struct RequestParts<'a> {
     pub trailing_fold_tail: Vec<RequestMessage>,
     /// [`bindings_brief`]'s text: sent only when a frame replaced turns (a swap).
     pub bindings_brief: Option<String>,
+    /// The board, state only (the person-window design, section b, part 4): after the log, before the memories.
+    pub board_state: Option<String>,
     /// [`result_memory_note`]'s text.
     pub memory_note: Option<String>,
     pub continuation: Option<ContinuationNote>,
@@ -173,6 +175,7 @@ pub fn assemble_request(parts: RequestParts<'_>) -> AssembledRequest {
         console_slot = None;
         messages.push(RequestMessage::user(brief));
     }
+    messages.extend(parts.board_state.map(RequestMessage::user));
     messages.extend(parts.memory_note.map(RequestMessage::user));
     messages.extend(continuation_turn_note(parts.continuation.as_ref(), completed_steps));
     messages.extend(parts.turn_interrupts.map(RequestMessage::user));
@@ -394,6 +397,7 @@ mod tests {
             past_steps,
             trailing_fold_tail: vec![],
             bindings_brief: Some("RESULTS".into()),
+            board_state: None,
             memory_note: None,
             continuation: Some(ContinuationNote { step: 1, prompt: "go on".into() }),
             turn_interrupts: None,

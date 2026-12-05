@@ -155,6 +155,8 @@ pub mod outside {
     /// model-routing's report of one healed reply (`HealReport { model, repairs }`): a seat's power, held so each
     /// heal is counted against the model that wrote the reply.
     pub const MODEL_HEAL_REPORT: Name = Name::new("model.heal.report");
+    /// context-board's read of a frame that keeps none: the window's board, state only.
+    pub const BOARD_FRAME_PEEK: Name = Name::new("board.frame.peek");
     /// agent-definitions' read of one version of a definition: a child's instructions (the window's prefix).
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
     /// recall's ask: what the vault holds that bears on the new turn (the window's MEMORIES).

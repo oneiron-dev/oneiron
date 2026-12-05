@@ -64,7 +64,7 @@ pub fn dispatch() -> Declaration {
     // Every holder on the way narrows the onward calls: the dispatcher holds the power of the seat's model call
     // (NAMES[agent-dispatch], "THE DISPATCHER HOLDS, FOR ITS SEATS": a line for its lead adds it).
     // The dispatcher holds every power of its seat's onward calls (every holder on the way narrows them).
-    d.grant_asked.powers = outside::MODEL_CALL_POWERS.into_iter().chain([core_pack_api::decls::grant::powers::READ, outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET]).collect();
+    d.grant_asked.powers = outside::MODEL_CALL_POWERS.into_iter().chain([core_pack_api::decls::grant::powers::READ, outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET, outside::BOARD_FRAME_PEEK]).collect();
     d
 }
 
@@ -159,44 +159,50 @@ impl CompiledBody for Wire {
 /// installed with the core's verb and a tick; the model put by the Owner through model-routing's verbs and bound to
 /// the role our own agents' turns use.
 pub fn vault(script: Script) -> Vault {
-    vault_of(script, PaidBy::Free, false, false)
+    vault_of(script, PaidBy::Free, &[])
 }
 
 /// The vault with its one offer paid as `paid`.
 pub fn vault_paid_by(script: Script, paid: PaidBy) -> Vault {
-    vault_of(script, paid, false, false)
+    vault_of(script, paid, &[])
 }
 
-/// The vault with the real `recall-ranking` installed beside the others: the window's MEMORIES are asked of it.
-pub fn vault_with_recall(script: Script) -> Vault {
-    vault_of(script, PaidBy::Free, true, false)
+/// A real pack installed beside the others, read by the window.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Beside {
+    /// `recall-ranking`: the window's MEMORIES are asked of it.
+    Recall,
+    /// `agent-definitions`: a child's instructions are read there.
+    Definitions,
+    /// `context-board`: the window's board is peeked there.
+    Board,
 }
 
-/// The vault with the real `agent-definitions` installed beside the others: a child's instructions are read there.
-pub fn vault_with_definitions(script: Script) -> Vault {
-    vault_of(script, PaidBy::Free, false, true)
+/// The vault with the real packs `beside` installed beside the others.
+pub fn vault_with(script: Script, beside: &[Beside]) -> Vault {
+    vault_of(script, PaidBy::Free, beside)
 }
 
-fn vault_of(script: Script, paid: PaidBy, recall: bool, definitions: bool) -> Vault {
+fn vault_of(script: Script, paid: PaidBy, beside: &[Beside]) -> Vault {
     let mut build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(wire(), Wire(wire(), script))
         .with_pack(dispatch(), Dispatch(dispatch()))
         .with_pack(pack_agent_loop::declaration(), pack_agent_loop::body());
-    if recall {
-        build = build.with_pack(pack_recall_ranking::declaration(), pack_recall_ranking::body());
-    }
-    if definitions {
-        build = build.with_pack(pack_agent_definitions::declaration(), pack_agent_definitions::body());
+    let mut declarations = vec![pack_model_routing::declaration(), wire(), dispatch(), pack_agent_loop::declaration()];
+    for pack in beside {
+        build = match pack {
+            Beside::Recall => build.with_pack(pack_recall_ranking::declaration(), pack_recall_ranking::body()),
+            Beside::Definitions => build.with_pack(pack_agent_definitions::declaration(), pack_agent_definitions::body()),
+            Beside::Board => build.with_pack(pack_context_board::declaration(), pack_context_board::body()),
+        };
+        declarations.push(match pack {
+            Beside::Recall => pack_recall_ranking::declaration(),
+            Beside::Definitions => pack_agent_definitions::declaration(),
+            Beside::Board => pack_context_board::declaration(),
+        });
     }
     let mut vault = Vault::open(build);
-    let mut declarations = vec![pack_model_routing::declaration(), wire(), dispatch(), pack_agent_loop::declaration()];
-    if recall {
-        declarations.push(pack_recall_ranking::declaration());
-    }
-    if definitions {
-        declarations.push(pack_agent_definitions::declaration());
-    }
     for declaration in declarations {
         vault.install(&declaration);
     }

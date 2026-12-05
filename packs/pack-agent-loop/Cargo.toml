@@ -24,5 +24,6 @@ proofs-host = { workspace = true }
 pack-model-routing = { path = "../pack-model-routing" }
 pack-recall-ranking = { path = "../pack-recall-ranking" }
 pack-agent-definitions = { path = "../pack-agent-definitions" }
+pack-context-board = { path = "../pack-context-board" }
 core-gate = { workspace = true }
 proptest = { workspace = true }

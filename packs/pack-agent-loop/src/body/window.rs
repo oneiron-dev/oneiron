@@ -3,8 +3,9 @@
 //! caller who may read it. Every part comes from rows the act's view gives (or this pack's own text and Settings),
 //! never from text a caller hands in, so the core sees each source.
 //!
-//! The parts in order: 1 the stable prefix, 2 the epoch, 3 the log, 4 the board, 5 the new turn, 6 MEMORIES, 7 the
-//! opener. A part that waits on another pack or on the core is a marked place below, never a stand-in.
+//! The design's parts: 1 the stable prefix, 2 the epoch, 3 the log, 4 the board, 5 the new turn, 6 MEMORIES, 7 the
+//! opener; today the messages carry 1, 5, 3, 4, 6, 7 (the new turn before the run's own steps, which answer it). A
+//! part that waits on another pack or on the core is a marked place below, never a stand-in.
 
 use super::run::{WIRE_TEACHING, shown_text, source_of};
 use super::encode;
@@ -21,6 +22,8 @@ use core_pack_api::{ActContext, ActInput, CoreCalls, InnerCall};
 use std::collections::BTreeMap;
 
 const REQUEST_DIGEST: Purpose = Purpose::new("loop.request.digest");
+/// The id of the step a board frame is peeked for: the run and the step's number.
+const BOARD_STEP: Purpose = Purpose::new("loop.board.step");
 
 /// The grammar of the opener, said once in the stable prefix (old `context_board/turn_opener.rs`
 /// `TURN_WAKE_GRAMMAR`, FIX 15011), without the clock: the window holds no date (the design, section b, part 7).
@@ -86,6 +89,31 @@ fn log(run: &SeatRun, kept: &[KeptStep]) -> (Vec<PastStep>, Vec<RowKey>) {
     (steps, rows)
 }
 
+/// Part 4, the board, STATE ONLY (pins, worlds, tasks, marks; never a summary): `board.frame.peek`, the read twin of
+/// `board.frame.build` that keeps no frame (the window is a read and writes nothing), for the step this window is
+/// built for, at the call's place and for the reader the act is for. Its rendered state part rides with the keys of
+/// the rows its lines name. A board with nothing to read (`none`), or a refused peek, adds no part.
+fn board(core: &dyn CoreCalls, run: &SeatRun, kept: &[KeptStep], source: &RowKey) -> (Option<String>, Vec<RowKey>) {
+    let step = match kept.last() {
+        Some(last) if last.closed.is_none() => last.step,
+        Some(last) => last.step + 1,
+        None => 0,
+    };
+    let asked = BoardAsked { run: run.id, step: Id::of(BOARD_STEP, &[&run.id.to_stored(), &step.to_be_bytes()]), turn: Some(source.clone()), part: BoardPart::State, message: None, budget_tokens: None, base: None, filler: None };
+    // The board acts at the call's place (its verbs refuse a place named in the frame).
+    let InnerCall::Done(bytes) = core.call_verb(&outside::BOARD_FRAME_PEEK, &ActInput { args: encode(&asked), ..ActInput::default() }.encode()) else {
+        return (None, Vec::new());
+    };
+    let Ok((frame, _)) = postcard::take_from_bytes::<BoardFrameHead>(&bytes) else {
+        return (None, Vec::new());
+    };
+    if frame.none || frame.state_text.trim().is_empty() {
+        return (None, Vec::new());
+    }
+    let rows = frame.sections.into_iter().filter(|section| section.part == BoardPart::State).flat_map(|section| section.lines).filter_map(|line| line.row).collect();
+    (Some(frame.state_text), rows)
+}
+
 /// Part 6, MEMORIES: what `recall.ask` serves for the new turn's words at the act's place, through the act's own view (every holder on
 /// the way narrows it), the row the step is written from left out. Only the rows SERVED reach the message, by their
 /// words: no key, no score, no count of rows a floor withheld and no key of a row cut (the reply's fields after its
@@ -142,15 +170,21 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
         prefix_rows.push(version);
     }
     parts.push(WindowPart { part: WindowPartName::Prefix, rows: prefix_rows });
+    // Part 5 rides right after the prefix today (old `engine_executor/repl/request.rs`'s order): the log is the run's
+    // own steps, which answer it. NEEDS[C1]: with the talk log along HEAD, the new turn moves after the log and board.
+    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: vec![source.clone()] });
     // Part 2, the epoch: NEEDS[C1]: `fold.window` folds talk's turns, and talk stores none before C1.
     // Part 3, the log.
     let (past_steps, log_rows) = log(run, kept);
     if !log_rows.is_empty() {
         parts.push(WindowPart { part: WindowPartName::Log, rows: log_rows });
     }
-    // Part 4, the board, state only: NAMES[context-board] `board.frame.build` is among no power the dispatcher holds
-    // for its seats (DISP-N5): it does not ride.
-    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: vec![source.clone()] });
+    // Part 4, the board, state only.
+    let (board_state, board_rows) = board(core, run, kept, &source);
+    let board_rode = board_state.is_some();
+    if board_rode {
+        parts.push(WindowPart { part: WindowPartName::Board, rows: board_rows });
+    }
     // Part 6, MEMORIES.
     let (memory_note, memory_rows) = memories(cx, core, &task, &source);
     if !memory_rows.is_empty() {
@@ -168,6 +202,7 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
         past_steps,
         trailing_fold_tail: Vec::new(),
         bindings_brief: None,
+        board_state,
         memory_note,
         continuation: None,
         turn_interrupts: None,
@@ -191,7 +226,7 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     // The request names the role it is bound to; model-routing chooses the offer and names its route in its answer.
     // This pack judges no route and no level of what leaves.
     let call = CallAsked { bind: Bind::Role(outside::MODEL_ROLE.to_owned()), messages: messages.clone(), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
-    let made = RequestMade { digest: Id::of(REQUEST_DIGEST, &[&encode(&call)]), earlier, board_rode: false, action };
+    let made = RequestMade { digest: Id::of(REQUEST_DIGEST, &[&encode(&call)]), earlier, board_rode, action };
     // NEEDS[C2]: the left-out counts come with the core's leave judge.
     Ok(Built { call, made, window: Window { messages, parts, left_out: Vec::new() } })
 }

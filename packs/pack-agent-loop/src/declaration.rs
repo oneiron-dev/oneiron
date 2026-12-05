@@ -47,7 +47,7 @@ pub fn declaration() -> Declaration {
     // decided B: a forwarded call is judged as its proved caller's own; this pack holds no power of the agent's).
     // The core's read power: the entry reads the run's kept steps and names the waking message as their source, and
     // is shown a row only where every holder on the way may read it.
-    d.grant_asked = GrantAsked { powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ].into_iter().chain(outside::MODEL_CALL_POWERS).chain([outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET]).collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ].into_iter().chain(outside::MODEL_CALL_POWERS).chain([outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET, outside::BOARD_FRAME_PEEK]).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

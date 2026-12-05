@@ -16,7 +16,7 @@ fn hex(bytes: &[u8]) -> String {
 /// step is written from is not served back to the model as a memory.
 #[test]
 fn recall_serves_the_new_turns_memories_by_their_words_and_with_no_key() {
-    let mut vault = vault_with_recall(|| replies("const answer = 4271;"));
+    let mut vault = vault_with(|| replies("const answer = 4271;"), &[Beside::Recall]);
     let memory = message_from(&mut vault, "the invoices of account 7731 are kept in the blue folder", home(), b"stand-in room message 0002");
     let cause = message(&mut vault, "where are the invoices of account 7731", home());
     let _ = drive(&mut vault, the_try(&cause));
@@ -32,7 +32,7 @@ fn recall_serves_the_new_turns_memories_by_their_words_and_with_no_key() {
 /// very words the seat sent to the model.
 #[test]
 fn the_window_answers_its_parts_in_order_and_the_seat_sends_its_messages() {
-    let mut vault = vault_with_recall(|| replies("const answer = 4271;"));
+    let mut vault = vault_with(|| replies("const answer = 4271;"), &[Beside::Recall]);
     let memory = message_from(&mut vault, "the invoices of account 7731 are kept in the blue folder", home(), b"stand-in room message 0002");
     let cause = message(&mut vault, "where are the invoices of account 7731", home());
     let run = the_try(&cause);
@@ -59,7 +59,7 @@ fn child_try(prompt: &core_pack_api::rows::store::RowKey, definition: Id, versio
 /// stable prefix (the part names that version's row); a version the view does not show makes no call.
 #[test]
 fn a_childs_window_carries_its_definitions_instructions_and_an_unseen_definition_makes_no_call() {
-    let mut vault = vault_with_definitions(|| replies("const answer = 4271;"));
+    let mut vault = vault_with(|| replies("const answer = 4271;"), &[Beside::Definitions]);
     let fields = Definition { name: "Invoice counter".into(), instructions: "Answer only with the count of the invoices of account 5521.".into(), ..Definition::default() };
     let saved: Saved = vault.owner(pack_agent_definitions::verbs::SAVE, &SaveArgs { definition: None, after: None, fields }, home());
     let prompt = message(&mut vault, "count them", home());
@@ -76,3 +76,19 @@ fn a_childs_window_carries_its_definitions_instructions_and_an_unseen_definition
     assert_eq!(ended.end, SeatEnd::Failed { word: words::DEFINITION_NOT_SHOWN });
     assert_eq!(requests(&mut vault), 1, "no call without the child's instructions");
 }
+
+
+/// Part 4: the board, state only, rides through `board.frame.peek` (a read that keeps no frame): a pin of the
+/// Owner's here shows in it, and the part names the pinned row.
+#[test]
+fn the_boards_state_rides_and_names_the_rows_its_lines_show() {
+    let mut vault = vault_with(|| replies("const answer = 4271;"), &[Beside::Board]);
+    let pinned = message_from(&mut vault, "the quarterly close is on Friday", home(), b"stand-in room message 0003");
+    let pin = pack_context_board::forms::PinArgs { row: pinned.clone(), reason: "the close".into() };
+    proofs_host::done(vault.owner_answer(pack_context_board::verbs::PIN_PUT, &pin, home()), &pack_context_board::verbs::PIN_PUT);
+    let cause = message(&mut vault, "what is due this week", home());
+    let window: Window = vault.owner(verbs::WINDOW, &WindowAsked { run: the_try(&cause) }, home());
+    let board = window.parts.iter().find(|part| part.part == WindowPartName::Board).unwrap_or_else(|| panic!("the board rides: {:?}", window.parts));
+    assert!(board.rows.contains(&pinned), "{:?}", board.rows);
+}
+

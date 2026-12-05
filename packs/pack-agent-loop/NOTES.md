@@ -51,7 +51,8 @@ open and the named try sends once; a task's wake sends its brief and a task with
 reply is counted against its model; a paid offer is never called; and the unit test `only_an_unknown_outcome_is_not_confirmed`
 (the timeout that started no request: see below). The window's doors (`tests/agent_loop/window.rs`): recall serves
 the new turn's memories by their words with no key; the window answers its parts in order and the seat sends its
-very messages; a child's window carries its definition's instructions and an unseen definition makes no call.
+very messages; a child's window carries its definition's instructions and an unseen definition makes no call; the
+board's state rides and names the rows its lines show.
 
 The stand-ins of the tests: agent-dispatch's try (`dispatch.try`, the port's forms of agent-dispatch's newest names,
 CHANGED-7), as seat-endpoint's tests build it; the model's filler of `model.slot` as model-routing's own test filler
@@ -87,14 +88,17 @@ The pure modules are in PORTED.md.
   sent are the same bytes (a door proves it). Every part is read from rows the act's view gives, or is this pack's own
   text and Settings; nothing a caller hands in becomes text. Built today: 1 the stable prefix (the wire's teaching,
   `loop.language`, the opener's grammar once, and a child's definition's instructions by `agentdef.get`; a version
-  not shown makes no call, `loop.definition_not_shown`); 3 the log as the run's own kept steps; 5 the new turn; 6
+  not shown makes no call, `loop.definition_not_shown`); 3 the log as the run's own kept steps; 4 the board, state
+  only, by `board.frame.peek` (the read twin of `board.frame.build`: the window writes nothing, so no frame is kept;
+  its rendered state part rides as the board renders it, row handles included, with the keys of the rows its lines
+  name); 5 the new turn (today right after the prefix, before the run's own steps that answer it); 6
   MEMORIES by `recall.ask` for the new turn's words at the act's place (the source row left out; the reply is read
   only up to its rows served, so recall's `withheld_by_floor` and the keys of rows cut are never read and never reach
   a message); 7 the opener `<turn wake="task|inbox|room" response="optional"/>` from the wake's class, on the opening
   request only, with no clock and no row key (old `engine_executor/repl/request.rs`, FIX 15011: the old line carried
   `now=`; a clock read would also change the request's digest between the try that opens and the try that sends).
   Marked places, never stand-ins: the kit (`NEEDS[persona.kit.compile]`: persona publishes no kit compile), the
-  board's grammar and frame (DISP-N5), the epoch and the talk log (`NEEDS[C1]`), an agent's own run's definition
+  board's grammar (no read of it is published), the epoch and the talk log (`NEEDS[C1]`), an agent's own run's definition
   (`NEEDS[agent-definitions]`: the seat's input names a person, and no read leads from it to a definition), the
   left-out counts (`NEEDS[C2]`), the agent's fold tools (after the core's G82 run, C3: none built). The one exit to a
   model stays `NEEDS[R8-LEAVE-JUDGE]`. The request names the role it is bound to; model-routing chooses the OFFER
@@ -136,15 +140,16 @@ The pure modules are in PORTED.md.
 - LOOP-I5's wrap exception (the design's part 9): a job's wake at or past `wrap_at` ends the run `Ended` with the
   receipt `loop.landed`, no new work and no model call.
 - CHOICE[LOOP-role]: our own agents' turns are bound to model-routing's role `chat` (the definition names no role).
-- CHOICE[cycle-context-folding]: the log is sent unfolded (`fold.window` is not called); NAMES[context-board]: no
-  board frame rides yet. Both are powers the dispatcher does not hold for its seats (DISP-N5).
+- CHOICE[cycle-context-folding]: the log is sent unfolded (`fold.window` is not called: it folds talk's turns, C1).
+  The board rides through `board.frame.peek`; agent-dispatch's Grant must hold it, with the window's other reads
+  (DISP-N5; a line for the lead).
 - WHAT A MODEL READS: the loop sends only what its view served it and the run's own kept steps; it chooses nothing of
   its own about which rows may leave the vault. It leans on the core's default for a hosted model reading an identity
   row (the continuity plan's R8; the owner's open card KIT-MAY-LEAVE-DEFAULT). The one place the window leaves is
   marked `NEEDS[R8-LEAVE-JUDGE]` in `body/run.rs`: no filter and no level check of the pack's own.
 - The Grant the pack asks for itself: its three entries, its four moments, the model call's three powers (the call and
   the two calls of its walk, `model.bind` and `model.attempt.free.unkept`), the window's reads (`recall.ask`,
-  `agentdef.get`), the heal report (`model.heal.report`) and the core's read (to read the run's
+  `agentdef.get`, `board.frame.peek`), the heal report (`model.heal.report`) and the core's read (to read the run's
   steps and the row a step is written from). The model powers are NEEDED TODAY: the core asks the filler's Grant for
   every onward call (`core/core-gate/src/call/nested.rs`, the nested call's narrowing); they are dropped when
   `CoreCalls::forward` exists. No further power is asked. No write beyond `loop.*` (and model-routing's own count by
