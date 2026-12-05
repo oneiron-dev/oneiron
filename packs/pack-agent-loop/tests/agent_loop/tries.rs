@@ -18,16 +18,19 @@ fn a_program() -> pack_model_routing::forms::SlotAnswer {
     replies("const answer = 4271;")
 }
 
-/// HIGH 1: the model is sent the words of the message that woke the run, and no row key of it.
+/// HIGH 1: the model is sent the words of the message that woke the run, and no row key or internal id: not the
+/// message's key, not the run's id.
 #[test]
-fn the_model_is_sent_the_waking_messages_words_and_not_its_row_key() {
+fn the_model_is_sent_the_waking_messages_words_and_no_row_key_or_run_id() {
     let mut vault = vault(a_program);
     let cause = message(&mut vault, "please count the open invoices 7731", home());
-    let _ = drive(&mut vault, the_try(&cause));
+    let run = the_try(&cause);
+    let _ = drive(&mut vault, run.clone());
     let sent = sent(&mut vault);
     assert_eq!(sent.len(), 1, "one request");
     assert!(sent[0].contains("please count the open invoices 7731"), "the waking words are sent: {:?}", sent[0]);
     assert!(!sent[0].contains(&hex(&cause.key)), "no row key is sent: {:?}", sent[0]);
+    assert!(!sent[0].contains(&hex(&run.id.to_stored())), "no run id is sent: {:?}", sent[0]);
 }
 
 /// HIGH 1: a cause the view does not show gives the model nothing to read: no call, and the try ends with the

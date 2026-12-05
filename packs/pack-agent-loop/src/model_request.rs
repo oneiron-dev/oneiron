@@ -95,7 +95,8 @@ pub struct ContinuationNote {
 pub struct RequestParts<'a> {
     /// [`system_prompt`]'s text.
     pub system_prompt: String,
-    pub run_id_hex: &'a str,
+    /// The words of the task. The old request led them with the run's id; the loop sends no row key and no internal
+    /// id to a model, so no id rides.
     pub task: &'a str,
     /// The host's self brief: right after the task, before any history, inside the cached prefix (FIX 17594).
     pub self_brief: Option<String>,
@@ -140,7 +141,7 @@ pub fn assemble_request(parts: RequestParts<'_>) -> AssembledRequest {
     let completed_steps = parts.past_steps.len() as u64;
     let mut messages = vec![
         RequestMessage { role: Role::System, parts: vec![parts.system_prompt] },
-        RequestMessage::user(format!("Run id: {}\nTask:\n{}", parts.run_id_hex, parts.task)),
+        RequestMessage::user(format!("Task:\n{}", parts.task)),
     ];
     messages.extend(parts.self_brief.map(RequestMessage::user));
     let mut console_slot = None;
@@ -388,7 +389,6 @@ mod tests {
     fn parts(past_steps: Vec<PastStep>) -> RequestParts<'static> {
         RequestParts {
             system_prompt: "SYSTEM".into(),
-            run_id_hex: "00ff",
             task: "do the thing",
             self_brief: Some("BRIEF".into()),
             past_steps,
@@ -409,7 +409,7 @@ mod tests {
     #[test]
     fn the_opening_request_keeps_the_order_and_carries_the_wake() {
         let request = assemble_request(parts(vec![]));
-        assert_eq!(texts(&request), ["SYSTEM", "Run id: 00ff\nTask:\ndo the thing", "BRIEF", "Emit the source for durable step 0.\nWIRE", "WAKE"]);
+        assert_eq!(texts(&request), ["SYSTEM", "Task:\ndo the thing", "BRIEF", "Emit the source for durable step 0.\nWIRE", "WAKE"]);
         assert!(request.console_slot.is_none());
     }
 

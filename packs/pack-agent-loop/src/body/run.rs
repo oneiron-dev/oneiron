@@ -93,10 +93,6 @@ fn retry_waits(cx: &ActContext) -> Vec<u64> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 /// What the model reads for the next step: the system prompt, the run and its task (`task`: the words of the row the
 /// step is written from), each kept step's program, console and the heal's refusal as feedback, and the turn's
 /// instruction. NAMES[context-board]: no board frame rides yet (`board.frame.build` is not among the powers the
@@ -118,11 +114,8 @@ pub fn request_for(run: &SeatRun, kept: &[KeptStep], language: &str, task: &str)
         .collect::<Vec<_>>();
     let earlier = if past_steps.is_empty() { EarlierLines::Cold } else { EarlierLines::RetainedLog };
     let action = if past_steps.is_empty() { RequestAction::First } else { RequestAction::Continue };
-    // The run's id is the label the old request carried (`run_id_hex`); it names no row of the vault.
-    let run_hex = hex(&run.id.to_stored());
     let assembled = model_request::assemble_request(RequestParts {
         system_prompt: model_request::system_prompt(&format!("{WIRE_TEACHING} Write the program in {language}."), "", "", ""),
-        run_id_hex: &run_hex,
         task,
         self_brief: None,
         past_steps,
