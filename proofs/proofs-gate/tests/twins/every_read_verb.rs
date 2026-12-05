@@ -35,6 +35,9 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     let name = &decl.name;
     if [memory_verbs::READ_ROW, memory_verbs::READ_ERASE].contains(name) {
         each_key()
+    } else if *name == memory_verbs::OWNER_ACCESS {
+        // The Owner's access log (PERSONBAND-OWNER-READ): whole, and of each row of the bench, the hidden ones too.
+        std::iter::once(encode(&None::<core_pack_api::rows::store::RowKey>)).chain(keys.iter().map(|key| encode(&Some(key.clone())))).collect()
     } else if *name == memory_verbs::READ_BY_KIND {
         [core_memory_kind(), proofs_test_client::kinds::NOTE].into_iter().flat_map(|kind| [0, 1].map(|limit| encode(&KindSelection { kind: kind.clone(), limit }))).collect()
     } else if *name == memory_verbs::READ_BY_PLACE {
