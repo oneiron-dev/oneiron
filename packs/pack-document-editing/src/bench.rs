@@ -33,9 +33,9 @@ fn world() -> Place {
 }
 
 /// The core a body is handed on the bench: Memory's own door for one pack's body, and nothing else.
-struct Core<'a>(ScopedMemory<'a>);
+struct Core<M: MemoryCalls>(M);
 
-impl CoreCalls for Core<'_> {
+impl<M: MemoryCalls> CoreCalls for Core<M> {
     fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
         InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core on the bench answers {verb}")))
     }
@@ -53,6 +53,36 @@ impl CoreCalls for Core<'_> {
     }
     fn memory(&self) -> &dyn MemoryCalls {
         &self.0
+    }
+}
+
+/// Memory's own door, counting each read of a fork's text it answers (a `documents.read` reaches no other call).
+struct CountsForkReads<'a> {
+    door: ScopedMemory<'a>,
+    fork_reads: std::cell::Cell<usize>,
+}
+
+impl MemoryCalls for CountsForkReads<'_> {
+    fn put_record(&self, view: &dyn View, kind: &KindDecl, cx: &WriteContext, new: core_pack_api::rows::memory::NewRecord) -> Result<(core_pack_api::rows::memory::RecordId, core_pack_api::rows::store::Batch), Refusal> {
+        self.door.put_record(view, kind, cx, new)
+    }
+    fn archive(&self, view: &dyn View, cx: &WriteContext, key: &RowKey) -> Result<core_pack_api::rows::store::Batch, Refusal> {
+        self.door.archive(view, cx, key)
+    }
+    fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<core_pack_api::rows::store::Row> {
+        self.door.read_row(view, key)
+    }
+    fn read_rows(&self, view: &dyn View, table: &Name, filter: &core_pack_api::rows::memory::Filter, limit: usize) -> Vec<core_pack_api::rows::memory::Seen> {
+        self.door.read_rows(view, table, filter, limit)
+    }
+    fn plain_search(&self, view: &dyn View, query: &core_pack_api::rows::memory::Query) -> Vec<core_pack_api::rows::memory::Found> {
+        self.door.plain_search(view, query)
+    }
+    fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<core_pack_api::document::DocumentRead> {
+        if document.fork.is_some() {
+            self.fork_reads.set(self.fork_reads.get() + 1);
+        }
+        self.door.read_at(view, document, at)
     }
 }
 
@@ -104,6 +134,20 @@ impl Bench {
         let core = Core(ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(scope), SideRows(&view), PACK));
         let answer = self.body.call(&verb, &cx, &view, &input, &core)?;
         Ok((answer, Stamp { who: actor.id, when: at, basis: cx.act, machine: id("machine") }))
+    }
+
+    /// One `documents.read` by `alder` on Memory's own door, and the number of reads of a FORK's text it made.
+    fn read_counting_fork_reads(&mut self, args: &ReadArgs) -> (Result<Answer, Refusal>, usize) {
+        self.acts += 1;
+        let (actor, at) = (Holder::person(id("alder")), Moment(1_000 + self.acts));
+        let scope = ScopeValue { reader: actor.id, at, sights: vec![Sight { place: world(), window: Window::ALWAYS, floor: level::RESTRICTED }] };
+        let cx = ActContext { actor, for_whom: actor, place: world(), settings: self.settings.clone(), at, act: id(&format!("act-{}", self.acts)), scope: scope.clone() };
+        let input = ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }.encode();
+        let view = self.store.snapshot();
+        let door = ScopedMemory::for_reader_with_side_rows(ReaderScope::sealed(scope), SideRows(&view), PACK);
+        let core = Core(CountsForkReads { door, fork_reads: std::cell::Cell::new(0) });
+        let answer = self.body.call(&verbs::READ, &cx, &view, &input, &core);
+        (answer, core.0.fork_reads.get())
     }
 
     /// One call: the body runs, and its batch is applied whole as the Gate's commit will.
@@ -258,10 +302,13 @@ fn on_the_bench_a_switch_on_a_moved_head_is_base_moved_a_merge_then_works_and_an
     b.call::<_, Settled>("alder", verbs::ACCEPT, &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge }).expect("a merge then works");
     assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk");
 
-    // An unmoved head: the switch moves it, and the undo puts it back once.
+    // An unmoved head: the switch moves it, and the undo puts it back once. The words the undo puts back are the
+    // text door's (an undo of the old door's first text is refused until need DOCED-OP-SOURCES).
+    let shallows = b.anchor("alder", head, "shallows");
+    b.edit("alder", head, Placement::ReplaceQuotedSpan, &shallows, "shoals").unwrap();
     let second = b.fork("birch", head, None);
     let before = b.text(head);
-    let on_fork = b.anchor("birch", second.fork, "shallows");
+    let on_fork = b.anchor("birch", second.fork, "shoals");
     b.edit("birch", second.fork, Placement::ReplaceQuotedSpan, &on_fork, "reeds").unwrap();
     let switched: Settled = b.call("alder", verbs::ACCEPT, &AcceptArgs::Fork { fork: second.fork, how: AcceptHow::Switch }).expect("the switch lands");
     assert_eq!(switched.forks[0].state, ForkState::Switched);
@@ -276,6 +323,30 @@ fn on_the_bench_a_switch_on_a_moved_head_is_base_moved_a_merge_then_works_and_an
     let moves = b.tree(head, true).3;
     assert_eq!(moves.iter().filter(|m| m.how == HeadMoveHow::Undo).count(), 1, "a second head move records the undo");
     assert_eq!(moves.iter().filter(|m| m.undone).count(), 1);
+}
+
+/// Reading run 5, MED `body/mod.rs` line 183: a versioned read of the head checks the version against the other
+/// lines, and used to read every unmerged fork whole to do it. A version every head of which the head's own live
+/// read holds names no operation of another line: with three forks open that the version does not name, NO fork is
+/// read. A version of one of them is still refused, after reading the forks (the cost that stays until the core's
+/// line check, need DOCED-VERSION-OF-LINE).
+#[test]
+fn on_the_bench_a_head_version_read_with_three_unrelated_forks_open_reads_no_fork() {
+    let mut b = Bench::new();
+    let head = b.page("page/heron", HERON);
+    let mut last = None;
+    for (who, quote, text) in [("birch", "dawn", "dusk"), ("cedar", "heron", "egret"), ("alder", "stood", "waded")] {
+        let forked = b.fork(who, head, None);
+        let on_fork = b.anchor(who, forked.fork, quote);
+        last = Some(b.edit(who, forked.fork, Placement::ReplaceQuotedSpan, &on_fork, text).unwrap().after);
+    }
+    let at = b.text(head).version;
+    let (answer, fork_reads) = b.read_counting_fork_reads(&ReadArgs::Text { document: head, at: Some(at) });
+    assert!(answer.is_ok(), "the head's own version reads: {answer:?}");
+    assert_eq!(fork_reads, 0, "a head version the head's live read holds reads no fork");
+    let (answer, fork_reads) = b.read_counting_fork_reads(&ReadArgs::Text { document: head, at: last });
+    assert_eq!(word(answer), words::NOT_SHOWN, "a fork's version is still no version of the head");
+    assert!(fork_reads > 0, "that refusal still reads the forks until the core checks the line");
 }
 
 /// Sentence 8 of the gate, on the bench, its first clause: a reject and a withdraw archive the fork and a reopen
@@ -373,29 +444,28 @@ fn on_the_bench_a_reader_the_core_does_not_show_the_entity_gets_no_text_no_tree_
     assert_eq!(b.tree(head, true).1.len(), 1, "no fork was opened by the one who is not shown");
 }
 
-/// `documents.write_whole`: the smallest change is made on the version the writer read, so an edit made on the
-/// head since stands beside it; a text equal to its base writes nothing.
+/// `documents.write_whole`: a whole text read from a version the head has left is kept as a rewrite fork, so an
+/// edit made on the head since stands and nothing it took out comes back (the lead's ruling on reading 7); a text
+/// equal to its base writes nothing; on the head as it stands only the runs that differ are changed.
 #[test]
-fn on_the_bench_a_whole_new_text_is_one_small_change_and_an_edit_made_on_the_head_since_stands_beside_it() {
+fn on_the_bench_a_whole_new_text_from_a_moved_base_is_a_rewrite_fork_and_an_edit_made_on_the_head_since_stands() {
     let mut b = Bench::new();
     let head = b.page("page/heron", HERON);
     let read = b.text(head);
     let on_head = b.anchor("alder", head, "heron");
     b.edit("alder", head, Placement::ReplaceQuotedSpan, &on_head, "grey heron").unwrap();
     let whole = WriteWholeArgs { entity: head.entity, base: Some(read.version.clone()), text: "the heron stood in the shallows at dusk".into(), proposal: None, reason: None, sources: Vec::new() };
-    let written: WholeWritten = b.call("birch", verbs::WRITE_WHOLE, &whole).expect("the whole text lands");
-    // Beside a later edit of the head the answer names what was taken out of the version read, and no place at
-    // the version after (the core's to say).
-    assert!(matches!(&written, WholeWritten::MergedIntoHead { before, took: Span { start: 36, end: 39 }, landed: None, .. } if *before == read.version), "{written:?}");
-    assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk", "the concurrent edit is not overwritten");
+    let written: WholeWritten = b.call("birch", verbs::WRITE_WHOLE, &whole).expect("the whole text is kept");
+    assert!(matches!(&written, WholeWritten::RewriteFork { fork, .. } if fork.base == read.version), "{written:?}");
+    assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dawn", "the concurrent edit stands and the head is not written");
     let same = WriteWholeArgs { entity: head.entity, base: None, text: b.text(head).text, proposal: None, reason: None, sources: Vec::new() };
     assert_eq!(b.call::<_, WholeWritten>("birch", verbs::WRITE_WHOLE, &same).unwrap(), WholeWritten::SaysNothingNew);
 
     // Written on the head as it stands, the declared undo (the inverse edit) is made from the answer alone: an
     // anchor over what landed at the version after, replaced by what the version before read there.
     let stood = b.text(head);
-    let again = WriteWholeArgs { entity: head.entity, base: None, text: "the grey heron waded through the shallows at dusk".into(), proposal: None, reason: None, sources: Vec::new() };
-    let WholeWritten::MergedIntoHead { before, after, took, landed: Some(landed) } = b.call("birch", verbs::WRITE_WHOLE, &again).expect("the whole text lands") else { panic!("written on the head as it stood") };
+    let again = WriteWholeArgs { entity: head.entity, base: None, text: "the grey heron waded through the shallows at dawn".into(), proposal: None, reason: None, sources: Vec::new() };
+    let WholeWritten::MergedIntoHead { before, after, took, landed: Some(landed), .. } = b.call("birch", verbs::WRITE_WHOLE, &again).expect("the whole text lands") else { panic!("written on the head as it stood") };
     assert_eq!((&before, b.text(head).version), (&stood.version, after.clone()));
     let taken: String = b.text_at(head, &before).chars().skip(took.start as usize).take((took.end - took.start) as usize).collect();
     let AnchorSeen::Made(over) = b.call("birch", verbs::ANCHOR, &AnchorArgs::Make { document: head, at: Some(after), start: landed.start, end: landed.end }).unwrap() else { panic!("an anchor") };
@@ -517,25 +587,30 @@ fn on_the_bench_an_accept_brings_one_fork_in_and_forks_accepted_one_by_one_chain
 
     // The undo puts back exactly one accept: the last. The first is no longer the head and stays.
     assert_eq!(word(b.call::<_, Settled>("alder", verbs::UNDO_ACCEPT, &UndoAcceptArgs { entity: head.entity, head_move: first_move.head_move })), words::BASE_MOVED);
-    b.call::<_, Settled>("alder", verbs::UNDO_ACCEPT, &UndoAcceptArgs { entity: head.entity, head_move: second_move.head_move }).expect("the last accept is taken back");
-    assert_eq!(b.text(head).text, after_one.text, "the head reads as before the second accept, the first accept's text in it");
+    // The last accept took out the first text's `heron`, the old door's: its undo cannot name the rows those words
+    // were written from, and is refused, nothing written (need DOCED-OP-SOURCES; the undo of the text door's words
+    // is the bench's switch above and the door's sentence 3).
+    assert_eq!(word(b.call::<_, Settled>("alder", verbs::UNDO_ACCEPT, &UndoAcceptArgs { entity: head.entity, head_move: second_move.head_move })), words::RESTORED_TEXT_SOURCES_NOT_SHOWN);
+    assert_eq!(b.text(head).text, "the egret stood in the shallows at dusk", "the refused undo wrote nothing");
 }
 
 /// `documents.write_whole` with `documents.diff.wait` 0 goes the way of a rewrite fork and reads the CALLER'S
-/// proposal by the rule of a join (old `verbs.rs` lines 271 to 276): another's proposal is refused. The fork's
-/// text in the act that opens it waits for the core (DOCED-FORK-TEXT): the core refuses it today and nothing
-/// lands, so that the fork joined, and the answer that names `documents.withdraw`, are NOT proved here.
+/// proposal by the rule of a join (old `verbs.rs` lines 271 to 276): another's proposal is refused. The fork opens
+/// WITH its whole text in one move of the core's (`fork_at_and_edit`), joins the caller's proposal, and the answer
+/// names `documents.withdraw` as what takes it back; the head is not written.
 #[test]
-fn on_the_bench_a_whole_text_with_no_wait_reads_the_callers_proposal_and_its_fork_waits_for_the_core() {
+fn on_the_bench_a_whole_text_with_no_wait_joins_the_callers_proposal_as_a_rewrite_fork_with_its_text() {
     let mut b = Bench::new();
     let head = b.page("page/heron", HERON);
     let first = b.fork("birch", head, None);
     b.settings.insert(keys::DIFF_WAIT, Value::Int(0));
     let whole = |text: &str, proposal| WriteWholeArgs { entity: head.entity, base: None, text: text.into(), proposal, reason: None, sources: Vec::new() };
-    let refused = b.call::<_, WholeWritten>("birch", verbs::WRITE_WHOLE, &whole("the egret stood in the shallows at dawn", Some(first.proposal))).expect_err("the fork's text in the act that opens it");
-    assert!(refused.word.as_str().starts_with("memory."), "the core's own word (DOCED-FORK-TEXT): {refused:?}");
     assert_eq!(word(b.call::<_, WholeWritten>("cedar", verbs::WRITE_WHOLE, &whole("the egret stood", Some(first.proposal)))), words::NO_SUCH_PROPOSAL, "a proposal of its own opener's only");
-    assert_eq!((b.text(head).text.as_str(), b.tree(head, true).1.len()), (HERON, 1), "nothing landed");
+    let written = b.call::<_, WholeWritten>("birch", verbs::WRITE_WHOLE, &whole("the egret stood in the shallows at dawn", Some(first.proposal))).expect("a rewrite fork with its text");
+    let WholeWritten::RewriteFork { fork, taken_back_by } = written else { panic!("a rewrite fork: {written:?}") };
+    assert_eq!((fork.proposal, taken_back_by), (first.proposal, verbs::WITHDRAW), "it joined the caller's proposal and names its true undo");
+    assert_eq!(b.text(fork.fork).text, "the egret stood in the shallows at dawn", "the fork holds the whole text");
+    assert_eq!((b.text(head).text.as_str(), b.tree(head, true).1.len()), (HERON, 2), "the head is as it was; two forks stand");
 }
 
 /// The words of a text with the place of each, in characters.

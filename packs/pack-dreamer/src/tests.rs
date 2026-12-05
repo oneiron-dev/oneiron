@@ -13,7 +13,7 @@ use proptest::prelude::*;
 use std::collections::BTreeSet;
 
 #[test]
-fn the_declaration_validates_with_no_body_pins_thirteen_files_and_its_pin_is_stable() {
+fn the_declaration_validates_with_no_body_pins_fourteen_files_and_its_pin_is_stable() {
     let d = declaration();
     assert_eq!(core_pack::validate(&d), Ok(()));
     assert_eq!(d.content_hash(), declaration().content_hash());
@@ -26,7 +26,40 @@ fn the_declaration_validates_with_no_body_pins_thirteen_files_and_its_pin_is_sta
     let pinned: Vec<_> = d.files.iter().map(|f| (f.path.clone(), f.hash, f.len)).collect();
     let table = model::table_text();
     let bytes: Vec<_> = files::ALL.iter().map(|(path, bytes)| (path.to_string(), ContentHash::of(bytes), bytes.len() as u64)).chain([(model::FILE.to_string(), ContentHash::of(table.as_bytes()), table.len() as u64)]).collect();
-    assert_eq!(pinned, bytes, "twelve files on disk and the rendered table, each pinned by the hash of its bytes");
+    assert_eq!(pinned, bytes, "thirteen files on disk and the rendered table, each pinned by the hash of its bytes");
+    assert_eq!(pinned.len(), 14);
+}
+
+/// The lead's line of 6 Dec: the pack ships the measured prompt v3 and no other. The shipped bytes' SHA-256 is the
+/// digest of the file as measured, and its length the measured 12,497 bytes; the declaration pins those bytes; the
+/// folder `prompts/` holds that one file; both positions' rows name it, the rendered table says so on each line, and
+/// the definition holds every extraction question to the prompt its position's line names. A changed byte turns
+/// the digest (shown on a copy, so the check is not blind).
+#[test]
+fn the_pack_ships_the_measured_extraction_prompt_byte_for_byte_and_both_positions_name_that_one_file() {
+    use sha2::{Digest, Sha256};
+    let sha256 = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let shipped = files::ALL.iter().find(|(path, _)| *path == files::EXTRACTION_PROMPT).expect("the prompt is a file of the pack").1;
+    assert_eq!((sha256(shipped).as_str(), shipped.len()), (model::EXTRACTION_PROMPT_SHA256, 12_497), "the shipped prompt is the measured v3, byte for byte");
+    let mut changed = shipped.to_vec();
+    changed[0] ^= 1;
+    assert_ne!(sha256(&changed), model::EXTRACTION_PROMPT_SHA256, "one changed byte turns the digest");
+    let pinned = declaration().files.into_iter().find(|f| f.path == files::EXTRACTION_PROMPT).expect("the declaration pins the prompt");
+    assert_eq!((pinned.hash, pinned.len), (ContentHash::of(shipped), 12_497));
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prompts");
+    let on_disk: Vec<String> = std::fs::read_dir(&folder).expect("the prompts folder reads").map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(on_disk, vec!["extraction_prompt.v3.json".to_string()], "one prompt in the pack's folder, no other");
+    assert_eq!(files::ALL.iter().filter(|(path, _)| path.starts_with("prompts/")).count(), 1, "one prompt among the pinned files");
+    assert!(TABLE.iter().all(|row| row.extraction_prompt == files::EXTRACTION_PROMPT), "every position names the one prompt");
+    let text = model::table_text();
+    for row in &TABLE {
+        assert!(text.lines().any(|l| l.starts_with(&format!("{} | ", row.position)) && l.ends_with(&format!(" | {}", files::EXTRACTION_PROMPT))), "{text}");
+    }
+    let definition = one_line(texts().into_iter().find(|(path, _)| *path == files::DREAMER).expect("the definition").1);
+    assert!(definition.contains("is asked with ONE prompt: the file of this pack that the line of the position in force names as its extraction prompt, the same file for every position."), "the definition follows the table");
+    let prompt = std::str::from_utf8(shipped).expect("UTF-8");
+    assert!(dotted_names(prompt).is_empty() && verbs_it_calls(prompt).is_empty() && !agent::CALLS.iter().any(|(verb, _, _)| prompt.contains(verb)), "the prompt names no verb: it is asked, never followed");
+    assert_eq!(texts().len(), files::ALL.len() - 1, "every other pinned file is one the Dreamer follows");
 }
 
 /// The owner's word on the model: ONE key selects the position, the default is the first, and every position of the
@@ -206,8 +239,10 @@ fn items(text: &str) -> Vec<String> {
     items.into_iter().map(|item| one_line(&item)).filter(|item| !item.is_empty()).collect()
 }
 
+/// The files the Dreamer follows, each with its text: every pinned file but the extraction prompt, which is the
+/// question put to the model and no file of steps (its own test holds that it names no verb).
 fn texts() -> Vec<(&'static str, &'static str)> {
-    files::ALL.iter().map(|(path, bytes)| (*path, std::str::from_utf8(bytes).expect("UTF-8"))).collect()
+    files::ALL.iter().filter(|(path, _)| *path != files::EXTRACTION_PROMPT).map(|(path, bytes)| (*path, std::str::from_utf8(bytes).expect("UTF-8"))).collect()
 }
 
 /// The keys and the kind of the care pack that the profile recipe reads.

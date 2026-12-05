@@ -240,9 +240,9 @@ pub mod jobs {
     pub const CALLS: Name = Name::new("dispatch.wake");
 }
 
-/// The files, by their paths inside the pack's folder: the Dreamer's definition, nine recipes and two programs. The
-/// table of the Dreamer's model is a thirteenth file of the declaration, rendered from the one table
-/// ([`model::FILE`], [`model::table_text`]).
+/// The files, by their paths inside the pack's folder: the Dreamer's definition, nine recipes, two programs and the
+/// extraction prompt. The table of the Dreamer's model is a fourteenth file of the declaration, rendered from the one
+/// table ([`model::FILE`], [`model::table_text`]).
 pub mod files {
     pub const DREAMER: &str = "agents/dreamer/AGENT.md";
     pub const CONTINUOUS: &str = "recipes/continuous.md";
@@ -260,9 +260,13 @@ pub mod files {
     // consolidation pack.
     pub const CLEANUP: &str = "programs/cleanup.md";
     pub const ARCHIVE: &str = "programs/archive.md";
+    /// The ONE extraction prompt: every position of the Dreamer's model names it ([`crate::model::ModelRow`]). The
+    /// measuring job's file `extraction_prompt.v3.json`, shipped byte for byte: a test holds its SHA-256 to
+    /// [`crate::model::EXTRACTION_PROMPT_SHA256`], the digest of the file as measured.
+    pub const EXTRACTION_PROMPT: &str = "prompts/extraction_prompt.v3.json";
 
     /// Every file on disk with its bytes, in the order the declaration pins them.
-    pub const ALL: [(&str, &[u8]); 12] = [
+    pub const ALL: [(&str, &[u8]); 13] = [
         (DREAMER, include_bytes!("../agents/dreamer/AGENT.md")),
         (CONTINUOUS, include_bytes!("../recipes/continuous.md")),
         (NIGHT, include_bytes!("../recipes/night.md")),
@@ -275,6 +279,7 @@ pub mod files {
         (PROFILE, include_bytes!("../recipes/profile.md")),
         (CLEANUP, include_bytes!("../programs/cleanup.md")),
         (ARCHIVE, include_bytes!("../programs/archive.md")),
+        (EXTRACTION_PROMPT, include_bytes!("../prompts/extraction_prompt.v3.json")),
     ];
 
     /// The file a job's wake is handed: the recipe or the program of that job.

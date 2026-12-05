@@ -27,3 +27,6 @@ proofs-host = { workspace = true }
 postcard = { workspace = true }
 proptest = { workspace = true }
 serde = { workspace = true }
+# The SHA-256 of the shipped extraction prompt against the digest of the file as measured (not the core's own hash):
+# the release already in the lock.
+sha2 = "=0.10.9"
