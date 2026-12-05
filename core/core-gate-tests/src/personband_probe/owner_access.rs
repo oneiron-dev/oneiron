@@ -54,6 +54,8 @@ fn bs_raw_put_or_archive_mark_over_as_held_page_is_refused_as_a_raw_draft_where_
     assert_eq!(over, absent, "the put over A's held page is told what a raw draft where no page stands is told");
     let mark = refusal(as_member(&mut gate, &b, "B's raw archive mark on A's page", &CHANGE, &("a-diary".to_string(), Move::RawArchive), 5_200));
     assert_eq!(mark.word, crate::words::NOT_YOUR_TABLE, "the raw archive mark is refused by word");
+    let mark_where_none = as_member(&mut gate, &b, "B's raw archive mark where no page stands", &CHANGE, &("never-written".to_string(), Move::RawArchive), 5_300);
+    assert_eq!(refusal_word(&mark_where_none), Some(mark.word.clone()), "a raw archive mark where no page stands is told the same word: {mark_where_none:?}");
     assert_eq!(a_reads(&mut gate, &a), as_a_wrote_it(), "A's page reads as A wrote it");
 }
 
@@ -161,6 +163,19 @@ fn a_body_in_the_owners_act_cannot_write_rewrite_or_delete_an_access_record() {
         let answer = as_owner(&mut gate, &format!("the Owner's body {step:?}"), &CHANGE, &("a-diary".to_string(), step), ms);
         assert_eq!(refusal_word(&answer), Some(crate::words::NOT_YOUR_TABLE), "{step:?}: {answer:?}");
     }
+    // Nor a core verb of the Owner's: Memory's delete, own delete, archive and erase of a record's key.
+    let record = core_memory::owner_access_key(&a_page(), read.call.0, OwnerAct::Read);
+    for (verb, ms) in [("memory.delete", 5_400), ("memory.delete_own", 5_500), ("memory.archive", 5_600)] {
+        let answer = as_owner_at(&mut gate, &format!("the Owner's {verb} of a record"), &Name::new(verb), &record, ms);
+        assert!(matches!(answer, CallAnswer::Refused { .. }), "{verb} of an access record: {answer:?}");
+    }
+    // An erase waits for the Owner's own confirm; confirmed, it takes no record either.
+    if let CallAnswer::Held { receipt, .. } = as_owner_at(&mut gate, "the Owner erases a record", &Name::new("memory.erase"), &record, 5_700) {
+        let (row, _) = crate::call::read_held(&gate.store.snapshot(), &crate::judge::held_of(receipt.call)).expect("the held erase is a row");
+        let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+        let _ = call(&mut gate, "the Owner confirms the erase of a record", "checkin.answer", &go, vault_place(), at(5_800));
+        gate.tick(at(90_000_000), crate::tick::TickBudget::default());
+    }
     assert_eq!(records(&gate), before, "the log stands as the Gate wrote it");
 }
 
@@ -242,4 +257,24 @@ fn a_kept_answer_made_over_a_held_page_is_not_served_again() {
     let (again, _) = done(as_owner_at(&mut gate, "the Owner edits A's page once", &Name::new("memory.edit_document"), &edit, 5_100));
     assert_eq!(again, Vec::<u8>::new(), "the repeat is handed no kept answer made over A's held page");
     assert_eq!(records(&gate).len(), 1, "one edit, one record");
+}
+
+/// A row that carries a held row's words is an access to that row: the Owner given A's claim about A's held page, or
+/// a record A wrote from it, leaves a record that names A's page; and his export of the vault (`replica.export`,
+/// which gives every row outside any view) leaves an export record of it.
+#[test]
+fn the_owner_given_a_claim_about_or_a_row_from_as_held_page_or_an_export_leaves_a_record_of_it() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, _b) = a_wrote_a_page(&dir);
+    let claim: RowKey = output(as_member_at(&mut gate, &a, "A states a claim about its page", &Name::new("memory.state_claim"), &claim_about(page("a-diary")), 5_000));
+    let from = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "a summary".into(), fields: Default::default(), source: Source::Inferred, level: 0, written_from: vec![a_page()], origin: b"from the page".to_vec() };
+    let record: RowKey = output(as_member_at(&mut gate, &a, "A writes a record from its page", &Name::new("memory.put_record"), &from, 5_100));
+    assert_eq!(records(&gate), Vec::new(), "A's own acts leave no record");
+    for (row, ms) in [(claim, 6_000), (record, 6_100)] {
+        let (output, receipt) = done(call(&mut gate, &format!("the Owner reads {row:?}"), "memory.read_row", &row, home(), at(ms)));
+        assert!(output.len() > 40, "the Owner is given the row");
+        assert_eq!(left_by(&gate, &receipt), the_record(OwnerAct::Read, ms, &receipt), "the row's read names A's page");
+    }
+    let (_, receipt) = done(call(&mut gate, "the Owner exports the vault", "replica.export", &(), vault_place(), at(7_000)));
+    assert_eq!(left_by(&gate, &receipt), the_record(OwnerAct::Export, 7_000, &receipt), "the export names A's page");
 }

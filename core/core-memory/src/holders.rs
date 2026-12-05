@@ -96,6 +96,24 @@ pub fn row_named_by(key: &RowKey) -> RowKey {
     crate::keys::entity_of_document_key(&about).map(crate::entity_key).unwrap_or(about)
 }
 
+/// The held rows whose words the row at `key` carries ([`is_held`] each): the row it speaks of ([`row_named_by`]), the
+/// subject of a claim, and each source of its lineage, as [`on_the_way`] judges a read. What an access record names
+/// when the Owner is given a claim about a held row or a row written from one.
+pub fn held_rows_carried_by(view: &dyn View, key: &RowKey) -> Vec<RowKey> {
+    let row = row_named_by(key);
+    let subject = core_rows::memory::claim_of_key(&row).map(|(entity, _)| crate::entity_key(entity));
+    let sources: Vec<RowKey> = match crate::lineage::lineage_held(view, &row) {
+        Held::Lineage(lineage) => lineage.sources.keys().cloned().collect(),
+        Held::Ground | Held::Unreadable => Vec::new(),
+    };
+    std::iter::once(row).chain(subject).chain(sources).filter(|on| is_held(view, on)).collect()
+}
+
+/// Every row that has a holders list here: what an export of the whole vault gives of held rows.
+pub fn rows_with_holders(view: &dyn View) -> Vec<RowKey> {
+    view.scan(&TABLE_HOLDERS, b"").into_iter().filter_map(|(key, _)| row_of_holders_key(&RowKey::new(TABLE_HOLDERS, key))).collect()
+}
+
 /// True when the one judge of a read shows `own` (one reader's own value) the row at `key`, archived or not: what a
 /// write on a held row asks of its caller (a holder, or the Owner through `core_scope::reader::owner_access`).
 pub fn shown_ignoring_archive(view: &dyn View, own: &ScopeValue, key: &RowKey) -> bool {

@@ -604,18 +604,23 @@ fn held_rows_as_memory_made(view: &dyn View, batch: &Batch, tables: &Tables, cal
 /// take_out`), and no holder is left to read one.
 pub(crate) fn owner_access_records(seen: &dyn View, readers: &[crate::view::Reader], verb: &Name, served: &[RowKey], batch: &Batch, call: Id, at: Moment) -> Batch {
     use core_rows::memory::{OwnerAccess, OwnerAct};
-    let read_word = if verb.as_str().ends_with("export") { OwnerAct::Export } else { OwnerAct::Read };
+    // An export gives every row of the vault, outside any view: each held row is given.
+    let export = verb.as_str().ends_with("export");
+    let read_word = if export { OwnerAct::Export } else { OwnerAct::Read };
     let written: std::collections::BTreeSet<(RowKey, OwnerAct)> = batch
         .wants
         .iter()
         .filter_map(|want| match want {
-            Want::Put(d) => Some((core_memory::row_named_by(&d.key), core_memory::owner_act_of_step(seen, verb, want))),
-            Want::Delete(key) => Some((core_memory::row_named_by(key), core_memory::owner_act_of_step(seen, verb, want))),
+            Want::Put(d) => Some((&d.key, want)),
+            Want::Delete(key) => Some((key, want)),
             Want::Owe { .. } => None,
         })
+        .flat_map(|(key, want)| core_memory::held_rows_carried_by(seen, key).into_iter().map(move |row| (row, core_memory::owner_act_of_step(seen, verb, want))))
         .collect();
-    // A row the act writes is recorded by its write's word alone: the move read it to write it.
-    let read = served.iter().map(|key| (core_memory::row_named_by(key), read_word)).filter(|(row, _)| !written.iter().any(|(at, _)| at == row));
+    // A row the act writes is recorded by its write's word alone: the move read it to write it. A row served carries
+    // the words of every held row on its way (itself, a claim's subject, a lineage's sources).
+    let given: Vec<RowKey> = if export { core_memory::rows_with_holders(seen) } else { served.iter().flat_map(|key| core_memory::held_rows_carried_by(seen, key)).collect() };
+    let read = given.into_iter().map(|row| (row, read_word)).filter(|(row, _)| !written.iter().any(|(at, _)| at == row));
     // A row this act takes out (a step deletes the row itself) leaves with its log: no record of it is written.
     let taken: std::collections::BTreeSet<&RowKey> = batch.wants.iter().filter_map(|want| if let Want::Delete(key) = want { Some(key) } else { None }).collect();
     let acts: std::collections::BTreeSet<(RowKey, OwnerAct)> = read.chain(written.iter().cloned()).filter(|(row, _)| !taken.contains(row)).collect();
