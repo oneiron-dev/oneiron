@@ -4,6 +4,7 @@
 
 use crate::types::{HeldId, Receipt, Times};
 use core_base::register::{Name, Refusal};
+use core_pack_api::runner::{RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
 use core_secret::custody::{NoRecipient, NoSandbox, RevealRecipient, Sandbox};
 use std::sync::Arc;
 
@@ -28,6 +29,22 @@ pub trait Clock {
 pub trait SteadyClock {
     /// Microseconds since a point of the host's own choosing; never less than an earlier answer.
     fn micros(&self) -> u64;
+}
+
+/// The local runner of the runner port (need G23, run J1; the forms are `core_pack_api::runner`): the host's
+/// in-program backend, which runs a guest one step at a time in an interpreter compiled into the host. The Gate
+/// fills the port with it: it checks the calling act, the instance, the step, the staged code and the imports on
+/// every step BEFORE it hands the runner anything, and hands each import back to the act that started the guest.
+/// `act` is the Gate's binding of that act (caller, pack, pin, place and try): opaque to the runner, which only
+/// compares it. It can NOT reach a row, a verb or a port: it is handed code, input and answers, and answers steps.
+/// A step's bounds (fuel, time) are the host's, set when it makes the runner.
+pub trait LocalRunner: Send {
+    /// The first step of a guest of `code` (the bytes `start.guest` names, which the act staged) under `instance`.
+    fn start(&mut self, act: [u8; 32], instance: RunnerInstance, start: &RunnerStart, code: &[u8]) -> RunnerStep;
+    /// The next step of the act's guest, with the answer to the import it waits on.
+    fn resume(&mut self, act: [u8; 32], resume: &RunnerResume) -> RunnerStep;
+    /// Ends the act's guest; another act's instance and one that is gone are left as they are.
+    fn drop_guest(&mut self, act: [u8; 32], drop: &RunnerDrop);
 }
 
 /// The ports the core works without (DESIGN.md 4.3 item 14; step 2, 5.2 R14), each with a
@@ -55,6 +72,8 @@ pub struct Ports {
     pub reveal_recipient: Option<Box<dyn RevealRecipient + Send>>,
     /// The clock that measures a step (empty: a length reads "not measured: not supported here").
     pub steady: Option<Arc<dyn SteadyClock + Send + Sync>>,
+    /// The runner of guests (need G23; empty: every call of `core_pack_api::runner::PORT` is refused, no guest runs).
+    pub runner: Option<Box<dyn LocalRunner>>,
 }
 
 impl Ports {

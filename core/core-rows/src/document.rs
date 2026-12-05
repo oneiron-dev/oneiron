@@ -42,6 +42,11 @@ impl DocumentId {
 /// (`core_memory::shapes::DocumentEdit`) stands in the head's line as an operation of no text of its own, caused by
 /// its writer's edit before it, so a version names the old door's edits it was read on (an erased one too). A version is a pin: the text at it
 /// never changes, and once an operation of it is erased, a read at it answers that it is missing.
+/// A link's cause is the writer's edit before it that the edit's own row names (the last one its machine held), so one
+/// writer's late edit from a second machine joins no version read before it. THE BOUND: an edit written before its row
+/// named one, or one whose row an erase emptied, is chained to the same writer's edit before it among those that stand
+/// NOW; for such an edit a late edit of the same writer can still join a pin read before it. A pin that holds an erased
+/// edit of the old door reads its text as the edits that stand fold, not the text it was read at.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Version {
     pub heads: Vec<OpId>,

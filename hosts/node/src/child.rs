@@ -26,7 +26,7 @@
 //!
 //! A child behind a fence that confines it is bounded for its whole life, not only within a step: its memory and its
 //! processes from before its program runs (the budget's `memory_bytes` of address space in each process and
-//! `processes` at once: at most their product in all), and its processor time by not running its program before its
+//! `processes` at once: at most their product in all; `descriptors` open in each process), and its processor time by not running its program before its
 //! first request (the guest waits at a gate, before its exec, until the host opens it) and by being held stopped
 //! between its steps (it runs only while a request waits).
 //!
@@ -165,7 +165,7 @@ impl Fence {
     pub fn landlock(probe: &PinnedBuild, readable: Vec<PathBuf>) -> Option<Fence> {
         let fence = Fence { name: LANDLOCK_FENCE, readable: Some(readable) };
         let supervisor = Supervisor::new(vec![probe.clone()], vec![fence.clone()]);
-        let budget = ChildBudget { step: Duration::from_secs(5), answer_bytes: 0, frame_bytes: 1, memory_bytes: 1 << 30, processes: 1, setting: LANDLOCK_FENCE };
+        let budget = ChildBudget { step: Duration::from_secs(5), answer_bytes: 0, frame_bytes: 1, memory_bytes: 1 << 30, processes: 1, descriptors: 64, setting: LANDLOCK_FENCE };
         let grant = Id::of(core_base::fingerprint::Purpose::new("host.fence_proof"), &[]);
         let spec = ChildSpec { policy: ChildPolicy::Guest, build: probe.hash, fence: LANDLOCK_FENCE, grant, budget };
         let lease = supervisor.start(&spec).ok()?;
@@ -212,7 +212,7 @@ fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &Ch
         Some(readable) => {
             let args = std::iter::once(name.as_bytes()).chain(build.args.iter().map(|a| a.as_bytes()));
             let args = args.map(|a| std::ffi::CString::new(a).map_err(std::io::Error::other)).collect::<std::io::Result<_>>()?;
-            let (confinement, gate) = Confinement::new(readable, copy.as_raw_fd(), args, budget.memory_bytes, budget.processes)?;
+            let (confinement, gate) = Confinement::new(readable, copy.as_raw_fd(), args, budget.memory_bytes, budget.processes, budget.descriptors)?;
             (Some(confinement), Some(gate))
         }
         None => (None, None),
@@ -255,6 +255,9 @@ pub struct ChildBudget {
     pub memory_bytes: u64,
     /// Behind a fence that confines it: how many processes the child may run at once, itself among them.
     pub processes: u32,
+    /// Behind a fence that confines it: how many descriptors each process of the child may hold open at once (its
+    /// descriptors' numbers stay below it), so its pipes hold no more of the kernel's memory than that.
+    pub descriptors: u32,
     /// The Setting that would let a longer or larger step through; a refusal for the budget names it.
     pub setting: Name,
 }

@@ -21,3 +21,4 @@ No new need was filed in the first build. The needs the pack's brief lists by th
 - G9 | a typed decision a pack can call (`checkin.decide`) | the typed question is a host trait, not a verb | sentence 9 (the typed judgment between the goal's preferences and the ask)
 - G2 | the body is called with what it heard | the job runs on its period only | none
 - G188 | a mark written once before a nested call | two acts and the row stand in | none
+- EXPLOOP-ROUTE-G6 (known as G6) | the Gate binds and checks the route a call that leaves would take (`Route::check_all` at the model verb) | a sealed case reaches the model's filler unchecked | sentence 7 (second half): with the route closed no case leaves; pinned as today's by `model_seat::pinned_today_owed_to_the_core_g6_...`

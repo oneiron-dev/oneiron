@@ -77,6 +77,8 @@ objc2-foundation = { version = "0.3.2", features = ["FoundationErrors", "Foundat
 fastrand = { version = "2.5.0", features = ["alloc", "std"] }
 foldhash = { version = "0.2.0", features = ["std"] }
 indexmap = { version = "2.14.2", features = ["std"] }
+proc-macro2 = { version = "1.0.107", features = ["proc-macro"] }
+quote = { version = "1.0.47", features = ["proc-macro"] }
 serde_json = { version = "1.0.154", features = ["alloc", "indexmap", "preserve_order", "raw_value", "std"] }
 syn-2-0-119 = { package = "syn", version = "2.0.119", features = ["clone-impls", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit"] }
 

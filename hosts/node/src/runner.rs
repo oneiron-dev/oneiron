@@ -11,10 +11,11 @@
 //! [`RunnerStep::OutOfBudget`] with the Setting the caller named. After `Done`, `Trapped` or `OutOfBudget` the instance is gone. Instances live in this program
 //! only: a runner made at a reopen holds none.
 //!
-//! The instance is the handle the act drew (the Gate's join draws it from the act's random bytes), so a re-run of the
-//! act draws the same one: a start on a handle of the same caller's waiting guest drops that guest first, and the
-//! re-run answers the new guest's imports again from what it journalled. A held import is no answer: the caller
-//! waits on it and resumes when it is decided, never with `Refused` (`ImportAnswer::from_inner_call`).
+//! The instance is the one the Gate made for one START (its slot, the open and that slot's generation): a re-run's
+//! START is a new instance, and the Gate ends the old guest first. The Gate holds the act, the step and the imports
+//! of each guest and checks them before it calls this runner; the runner's own checks (a caller's handle, its waiting
+//! step) are a second fence for a caller that is not the Gate, which the Gate's path never trips. A held import is no
+//! answer: the caller waits on it and resumes when it is decided, never with `Refused` (`ImportAnswer::from_inner_call`).
 //!
 //! What it can NOT do: judge an import, call a verb or reach a row (the caller answers the import inside its own act),
 //! stop an interpreter in the middle of a step (a step that returns past its time is not accepted; the interpreter
@@ -51,31 +52,8 @@ pub struct RunnerBudget {
     pub setting: Name,
 }
 
-/// What one step of a guest in an interpreter ended in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GuestStep {
-    Done { output: Vec<u8> },
-    /// It waits on the import `import` with `args`.
-    Import { import: Name, args: Vec<u8> },
-    Trapped { word: Name },
-    /// Its fuel is spent.
-    OutOfFuel,
-}
-
-/// One guest inside an interpreter. It reaches nothing outside itself (no file, socket, clock, random number or
-/// process) but by asking an import.
-pub trait InProgramGuest: Send {
-    /// Runs until the guest ends or asks an import: from its start (`answer` is `None`), else with the answer to its
-    /// last import. Spends `fuel`, and answers `OutOfFuel` when it is gone.
-    fn step(&mut self, answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep;
-}
-
-/// An interpreter compiled into this build: a fence of its own name.
-pub trait InProgramFence: Send + Sync {
-    /// A guest of `code` with `input`; the word when the code is no program of this interpreter. The load is part of
-    /// the first step: it spends `fuel` (what is left is the first step's) and counts in that step's time.
-    fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name>;
-}
+/// The interpreter's traits are the core's (`core_pack_api::runner`), so that a pack hands the host its interpreter.
+pub use core_pack_api::runner::{GuestStep, InProgramFence, InProgramGuest};
 
 /// A guest that waits on an import.
 struct Waiting {
@@ -107,10 +85,10 @@ impl Runner {
         Ok(Runner { fences: fences.into_iter().collect(), waiting: BTreeMap::new() })
     }
 
-    /// The first step of a guest under `instance`, the handle the act drew; `code` is the code the act read, and
-    /// must be the code `start.guest` names. A guest of the same caller that waits under the handle is dropped
-    /// first (a re-run of the act replays its guest); a handle another act's guest holds is refused
-    /// ([`HANDLE_NOT_YOURS`]), that guest untouched.
+    /// The first step of a guest under `instance` (through the Gate, a new instance for each START); `code` is the
+    /// code the act staged, and must be the code `start.guest` names. A guest of the same caller that waits under
+    /// the handle is dropped first; a handle another caller's guest holds is refused ([`HANDLE_NOT_YOURS`]), that
+    /// guest untouched.
     pub fn start(&mut self, caller: Caller, instance: RunnerInstance, start: &RunnerStart, code: &[u8], budget: &RunnerBudget) -> RunnerStep {
         if self.waiting.get(&instance).is_some_and(|w| w.caller != caller) {
             return RunnerStep::Trapped { word: HANDLE_NOT_YOURS };
@@ -185,5 +163,25 @@ impl Runner {
                 RunnerStep::Import { instance, step, import, args }
             }
         }
+    }
+}
+
+/// The runner the host fills the Gate's runner port with (`core_gate::types::Ports::runner`): this program's
+/// [`Runner`] and the bounds of every step, which the host sets. The Gate checks the act, the instance, the step, the
+/// code and the imports before it hands this runner anything; `act` is its binding of the act that calls.
+pub struct BoundedRunner {
+    pub runner: Runner,
+    pub budget: RunnerBudget,
+}
+
+impl core_gate::types::LocalRunner for BoundedRunner {
+    fn start(&mut self, act: [u8; 32], instance: RunnerInstance, start: &RunnerStart, code: &[u8]) -> RunnerStep {
+        self.runner.start(Caller(act), instance, start, code, &self.budget)
+    }
+    fn resume(&mut self, act: [u8; 32], resume: &RunnerResume) -> RunnerStep {
+        self.runner.resume(Caller(act), resume, &self.budget)
+    }
+    fn drop_guest(&mut self, act: [u8; 32], drop: &RunnerDrop) {
+        self.runner.drop_guest(Caller(act), drop)
     }
 }

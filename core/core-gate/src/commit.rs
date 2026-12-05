@@ -534,6 +534,13 @@ pub(crate) fn unstage_blob(gate: &mut Gate, hash: &BlobHash) {
     let _ = gate.writer.handle.unstage_blob(hash);
 }
 
+/// The bytes of a staging of [`stage_blob`] whose hold is not given back, read whole; `None` for any other hash (need
+/// G23: the code an act staged, handed to the host's runner). A read: it writes nothing, and it can NOT read bytes no
+/// staging holds, also not bytes only a row uses.
+pub(crate) fn staged_blob(gate: &Gate, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
+    gate.writer.handle.staged_blob(hash)
+}
+
 /// Need MQ-N2: Run's batch that ends a pack's OPEN work and takes the key, bytes and left-over of its ENDED work
 /// about every row whose erase mark `batch` puts or `arrived` brings from another machine
 /// (`core_run::pack_work_erased`); empty when nothing is erased.
