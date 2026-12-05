@@ -398,3 +398,30 @@ fn the_world_key_and_a_custody_deposit_seal_to_key_records_under_a_three_part_li
     assert_eq!(crate::custody::deposit_travelled(&mut keystore, &policy, &sealed_value, b"request", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE, "the old open takes no list");
     assert!(crate::custody::deposit_travelled_by_records(&mut keystore, &policy, &open, &sealed_value, b"request", None).is_ok(), "deposited on the other machine");
 }
+
+/// The second reading of the first run (MED world_key.rs:118 and custody/deposit.rs:99): the two added doors take
+/// Machine's records and the receiving slot from the caller's context and NOTHING else. A context built with another
+/// class ("kept for years", whose list here is the pair) still seals the world key's wrap and the travelling value
+/// under the class the door fixes, "between your machines" (three parts, its class stamped), and each opens by records
+/// under that class.
+#[test]
+fn the_world_key_and_a_custody_value_seal_between_machines_whatever_class_the_records_context_names() {
+    use crate::world_key::{WorldKey, WorldKeyBinding, WorldKeyPad};
+    let there = machine("the opening machine", &TRIPLE);
+    let mut moved = revision_2(&TRIPLE);
+    moved.classes[0].written = PAIR_LIST.to_vec();
+    moved.classes[0].read = vec![Span { list: PAIR_LIST.to_vec(), from: 1, to: 2 }];
+    let policy = settled(&moved);
+    let between = CapsuleContext { key_records: Some(&there.records), expected_slot: Some((there.id, RECEIVES)), ..CapsuleContext::between_machines(Protects::Payload) };
+    let elsewhere = CapsuleContext { by_role: CapsuleClass::KeptForYears, declared: Some(CapsuleClass::KeptForYears), ..between };
+    let open = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
+    let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
+    let binding = WorldKeyBinding { vault: Id::of(SEALED, &[b"vault"]), world: Id::of(SEALED, &[b"world"]), generation: 1, owner: Id::of(SEALED, &[b"owner"]), policy_revision: Id::of(SEALED, &[b"revision 2"]), commitment: key.commitment() };
+    let (wrap, registration) = crate::world_key::seal_world_key_to_records(&policy, &elsewhere, &there.receiving, &binding, &key, &pad).and_then(Sealing::sealed).expect("sealed").into_parts();
+    assert_eq!((wrap.stamped_class(), registration.list.len()), (Some(Some(BETWEEN)), 3), "the class is the door's, not the context's");
+    assert_eq!(there.keystore.open_world_key_by_records(&policy, &open, &binding, &wrap, &pad).map(|opened| opened.commitment()), Ok(key.commitment()));
+    let value = crate::SecretValue::from_text("stand-in-token-0001");
+    let (sealed_value, registration) = crate::custody::seal_value_for_custody_to_records(&policy, &elsewhere, &there.receiving, &value, b"request").and_then(Sealing::sealed).expect("sealed").into_parts();
+    assert_eq!((sealed_value.stamped_class(), registration.list.len()), (Some(Some(BETWEEN)), 3), "the class is the door's, not the context's");
+    assert_eq!(there.keystore.open_sealed_to_key_records(&policy, &open, crate::custody::PURPOSE_TRAVELLING_VALUE, b"request", &sealed_value).as_deref(), Ok(&b"stand-in-token-0001"[..]));
+}

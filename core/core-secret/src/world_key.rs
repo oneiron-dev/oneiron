@@ -112,11 +112,13 @@ pub fn seal_world_key(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKey
 /// [`seal_world_key`] to the receiving machine's signed key records (the encryption switch, design part 3): `records`
 /// is a [`CapsuleContext`] whose `key_records` and `expected_slot` name Machine's state and the receiving machine's
 /// slot. Under a list other than X25519 + ML-KEM-1024 the wrap is sealed in the list form to the ACTIVE record of
-/// every part (it waits while one is missing); under the pair its registration names the two records. What the
-/// context says it protects is not taken: the wrap is registered as a wrap of this key. It can NOT reach a private
-/// key: records are ids and public bytes.
+/// every part (it waits while one is missing); under the pair its registration names the two records. ONLY
+/// `key_records` and `expected_slot` are taken from `records`: the class is the door's ("between your machines"),
+/// whatever role or declared class the context names, and the wrap is registered as a wrap of this key. It can NOT
+/// reach a private key: records are ids and public bytes.
 pub fn seal_world_key_to_records(policy: &PolicyRead, records: &CapsuleContext, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad) -> Result<Sealing, Refusal> {
-    seal_world_key_with(policy, *records, to, binding, key, pad, &mut getrandom::SysRng)
+    let between = CapsuleContext { key_records: records.key_records, expected_slot: records.expected_slot, ..CapsuleContext::between_machines(Protects::Payload) };
+    seal_world_key_with(policy, between, to, binding, key, pad, &mut getrandom::SysRng)
 }
 
 /// [`seal_world_key`] with every random byte of the seal from the draw handed in (the host's).

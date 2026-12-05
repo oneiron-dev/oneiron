@@ -90,13 +90,14 @@ pub fn seal_value_for_custody(policy: &PolicyRead, to: &ReceivingKey, value: &Se
 /// [`seal_value_for_custody`] to the custody machine's signed key records (the encryption switch, design part 3):
 /// `records` is a [`crate::CapsuleContext`] whose `key_records` and `expected_slot` name Machine's state and that
 /// machine's slot. Under a list other than X25519 + ML-KEM-1024 the value is sealed in the list form to the ACTIVE
-/// record of every part (it waits while one is missing). It is registered as a payload whatever the context says it
-/// protects. It can NOT reach a private key: records are ids and public bytes.
+/// record of every part (it waits while one is missing). ONLY `key_records` and `expected_slot` are taken from
+/// `records`: the class is the door's ("between your machines"), whatever role or declared class the context names,
+/// and the value is registered as a payload. It can NOT reach a private key: records are ids and public bytes.
 pub fn seal_value_for_custody_to_records(policy: &PolicyRead, records: &crate::CapsuleContext, to: &ReceivingKey, value: &SecretValue, binding: &[u8]) -> Result<Sealing, Refusal> {
     if value.is_empty() {
         return Err(Refusal::new(words::EMPTY_VALUE, "an empty value cannot be kept"));
     }
-    let context = crate::CapsuleContext { protects: crate::Protects::Payload, ..*records };
+    let context = crate::CapsuleContext { key_records: records.key_records, expected_slot: records.expected_slot, ..crate::CapsuleContext::between_machines(crate::Protects::Payload) };
     crate::seal_for(policy, &context, to, PURPOSE_TRAVELLING_VALUE, binding, value.bytes())
 }
 
