@@ -178,6 +178,10 @@ pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: 
     let step = kept.last().map_or(0, |last| last.step + 1);
     let (call, made) = request_for(&run, &kept);
     let framed = ActInput { args: encode(&call), ..ActInput::default() }.encode();
+    // NEEDS[R8-LEAVE-JUDGE]: the ONE place the assembled window leaves for a model, on whatever route model-routing
+    // binds (a hosted one too). A judge of what may leave is called here when the core's rule (continuity plan R8,
+    // the owner's open card KIT-MAY-LEAVE-DEFAULT) is built; this pack builds no filter and no level check of its own,
+    // and sends only what its view served it.
     let bytes = match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &framed) {
         InnerCall::Done(bytes) => bytes,
         // A call held for an ask: the entry waits on it, and the run's tries wait on the one ask (NAMES[agent-dispatch]

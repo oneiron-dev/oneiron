@@ -3424,6 +3424,7 @@ dependencies = [
  "pack-model-routing",
  "postcard",
  "proofs-host",
+ "proptest",
  "serde",
  "serde_json",
 ]
