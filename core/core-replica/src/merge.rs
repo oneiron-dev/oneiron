@@ -154,7 +154,9 @@ impl AnyMark {
         if *table == TABLE_MARK {
             row.read::<Mark>().map(AnyMark::Memory)
         } else if *table == TABLE_DELETE_MARK {
-            row.read_in_form::<DeleteMark>().ok().map(AnyMark::Replica)
+            // The one reading of Replica's mark (`reach::delete_mark_of`): a row of its table that does not read keeps
+            // its key out for good, as its presence always did, on every path that reads a mark.
+            Some(AnyMark::Replica(crate::reach::delete_mark_of(row)))
         } else {
             None
         }
