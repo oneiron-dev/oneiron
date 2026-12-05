@@ -408,6 +408,37 @@ fn a_restore_over_a_live_vault_takes_content_keeps_live_and_never_brings_back_an
     assert_eq!(restore_over_live(&after, &image, &FileKey::generate(), &facts).unwrap_err().word, words::IMAGE_UNREADABLE);
 }
 
+/// Piece 6 of the held row's mend: a restore over live puts back no holders list that names a person whose erase
+/// stands here. The image holds two held pages' lists naming two people; one of them is erased after the image, and
+/// the erase takes them off both live lists (as the Gate's erase does, `core_memory::holders_without`). After the
+/// restore neither list names the erased person.
+#[test]
+fn a_restore_over_live_puts_back_no_holders_list_naming_a_person_erased_here() {
+    use core_rows::memory::{Holder, Holders, KIND_HOLDERS};
+    let (store, mut wh) = new_store("live");
+    let (ann, bo) = (EntityId::of(&[b"person-one"]), EntityId::of(&[b"person-two"]));
+    put(&mut wh, entity_draft(ann, place(), &EntityBody::new(KIND_CONTACT, "person one")));
+    let (page, other) = (core_memory::shapes::entity_key(EntityId::of(&[b"a-page"])), core_memory::shapes::entity_key(EntityId::of(&[b"another-page"])));
+    let both = Holders { named: vec![Holder::Person(ann.0), Holder::Person(bo.0)] };
+    for row in [&page, &other] {
+        put(&mut wh, core_memory::stored::draft(core_memory::holders_key(row), KIND_HOLDERS, place(), &both));
+    }
+    let key = FileKey::generate();
+    let image = image_of(&store, &key);
+    let cx = core_rows::memory::WriteContext { writer: writer(), at: Moment(4) };
+    let (_, erase) = core_memory::erase_begin(&store.snapshot(), &cx, &core_memory::shapes::entity_key(ann)).expect("erase begins");
+    apply(&mut wh, erase);
+    assert!(crate::receive::erased_here(&store.snapshot(), &Holder::Person(ann.0)), "the person's erase stands here");
+    apply(&mut wh, core_memory::holders_without(&store.snapshot(), ann.0));
+    let bo_alone = Holders { named: vec![Holder::Person(bo.0)] };
+    let custody = KeyCustody::default();
+    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
+    let restored = restore_over_live(&store.snapshot(), &image, &key, &facts).expect("restore");
+    apply(&mut wh, restored.batch());
+    let list = |row: &RowKey| core_memory::Body::body::<Holders>(&store.snapshot().get(&core_memory::holders_key(row)).expect("a list"));
+    assert_eq!((list(&page), list(&other)), (Some(bo_alone.clone()), Some(bo_alone)), "no restored list names the erased person");
+}
+
 #[test]
 fn a_restore_fails_closed_when_the_custody_of_a_key_is_missing() {
     let (store, mut wh) = new_store("live");
