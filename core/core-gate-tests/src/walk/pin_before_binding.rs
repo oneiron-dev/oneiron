@@ -1,4 +1,4 @@
-//! THE PIN BEFORE THE BINDING through the Gate's entries (the third reading of the switch's join, its HIGH): every
+//! THE PIN BEFORE THE BINDING through the Gate's entries (the switch review, a key bound after a raise): every
 //! flow that enrols or binds a person's device key signs the offer of that key's own post-quantum keys before the act
 //! that binds it, so a key that comes in after line 2 was raised states the policy at line 2. The pins are the flow's:
 //! the key's own proof, made where the key is kept, handed in with the verb's arguments.

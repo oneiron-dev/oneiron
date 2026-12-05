@@ -273,7 +273,7 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
             Some(fixed) => fixed,
             None => key_for(gate, read, actor, to_sign.signer)?,
         };
-        // THE PIN BEFORE THE BINDING (the third reading of the join, its HIGH): a draft that enrols, binds or holds a
+        // THE PIN BEFORE THE BINDING (the switch review, a key bound after a raise): a draft that enrols, binds or holds a
         // way back for a key with no pins is preceded by the offer of that key's own pins, made here where this
         // machine keeps the key and signed by the key that signs the draft, so the act that binds the key builds on
         // exactly these pins (Vault's `take_pins_at_binding`). Where the key is not kept here the verb hands its pins
@@ -319,7 +319,7 @@ fn key_the_draft_binds(draft: &ActDraft) -> Option<(core_people::PersonId, Publi
     }
 }
 
-/// THE GATE'S DOOR on a key that comes with no pins (the third reading of the join, its HIGH): while the policy in
+/// THE GATE'S DOOR on a key that comes with no pins (the switch review, a key bound after a raise): while the policy in
 /// force asks line 2 or above, an enrolment or a binding of a key for a person who is an Owner is refused in Vault's
 /// word `vault.pin_first` unless the key's pins were offered before it; People cannot read Secret's line, the Gate
 /// reads both. A key from a build before pins is told the same: its device hands its pins in. The start of a way back

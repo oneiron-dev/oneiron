@@ -508,8 +508,8 @@ pub fn offered_pins(act: &SignedAct) -> Option<(PublicKey, SignerPinned)> {
     }
 }
 
-/// The switch's piece 11 at a key's ENROLMENT, BOUND TO THE ENROLMENT (the third reading of the join, its HIGH and
-/// its MED on the forged first act): a key that is not the root offers its post-quantum keys by a
+/// The switch's piece 11 at a key's ENROLMENT, BOUND TO THE ENROLMENT (the switch review: a key bound after a raise,
+/// and a forged first act): a key that is not the root offers its post-quantum keys by a
 /// [`KIND_SIGNER_PINNED`] act BEFORE the act that binds it to its person, and the pins stand only where that act has
 /// the offer among its ancestors ([`take_pins_at_binding`]): its signer vouched for exactly these pins by signing over
 /// its parents. The offer's proof is the key's own dual signature over the vault and the keys. `bound`: the key's

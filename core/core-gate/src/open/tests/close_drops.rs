@@ -1,4 +1,4 @@
-//! The close names what it drops (the switch review's close MED; the chief's ruling on item 4 of c-switch-join-6):
+//! The close names what it drops (the switch review's close MED):
 //! the Owner's call of `setting.set` that closes the policy's window is refused while a live capsule stands at a
 //! point that leaves, unless the call names that capsule after the verb's arguments. The signed act carries no list:
 //! the signed record does not yet name what was dropped (a `drops` entry in grammar 2 goes with the fence).

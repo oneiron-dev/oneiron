@@ -65,7 +65,7 @@ impl crate::types::ReadState {
             read.heads = self.folded.setting.values_replaced(&slot, &self.tables.keys, &heads, &BTreeSet::new()).unwrap_or_else(|| vec![Value::Absent]);
         }
         // Every join on the Owner's word the fold holds (Replica's part: alike on every machine that folded the
-        // join act, the first reading of c-switch-join-6), with this copy's own row: a machine that came into the
+        // join act), with this copy's own row: a machine that came into the
         // vault after the join holds as the landed copy does.
         let joins = self.folded.copies.joined_on_owners_word.values().copied().chain(core_replica::copies::joined_on_owners_word(&self.snapshot));
         let restated = |join: core_vault::ActId| {
@@ -132,7 +132,7 @@ pub(crate) fn policy_values_written(kind: &Name, payload: &[u8]) -> Vec<Value> {
 /// (`pinned`, judged by the caller among the act's own ancestors), and while there is NO such key (the sequences
 /// reading's HIGH: a hosted vault's root, which is no Owner's key, raising before the Owner's first key is bound and
 /// pinned would leave that key below the line for good). A key pins itself at its enrolment (Vault's
-/// `fold_own_pins`). An act that keeps or lowers the line is not judged here. What it can NOT reach: a row, a key's
+/// `fold_pins_offered`, taken at its binding). An act that keeps or lowers the line is not judged here. What it can NOT reach: a row, a key's
 /// secret part, or any write.
 pub(crate) fn owners_pinned_for_a_raise(written: &[Value], before: &[Value], owner_keys: &[core_secret::PublicKey], pinned: impl Fn(&core_secret::PublicKey) -> bool) -> Result<(), core_base::register::Refusal> {
     use core_secret::policy::line_asked;
@@ -154,7 +154,7 @@ pub(crate) fn owners_pinned_for_a_raise(written: &[Value], before: &[Value], own
     }
 }
 
-/// THE CLOSE NAMES WHAT IT DROPS (the switch review's close MED; the chief's ruling on item 4 of c-switch-join-6): an
+/// THE CLOSE NAMES WHAT IT DROPS (the switch review's close MED): an
 /// act whose `written` values of the policy CLOSE a window (`closes` stated) is refused while a live registration
 /// stands at a point that leaves, [`not_under_read`] under the value written, unless `named` (the capsules the CALL
 /// names as dropped, the Owner's screen's list) holds each of them; a registration that does not read is named by its

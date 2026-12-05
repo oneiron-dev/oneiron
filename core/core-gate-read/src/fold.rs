@@ -1288,7 +1288,7 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
         // owner grade; a recovery root signs as the kit, which enrols a key) holds pins among the act's ancestors.
         let written = crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload);
         written.iter().try_for_each(|value| core_secret::policy::line_met_by_itself(Some(value), core_secret::policy::line_met(verdict)))?;
-        // The set of those keys is the act's OWN, candidates and all (the third reading's MED): every person a Grant of
+        // The set of those keys is the act's OWN, candidates and all (the switch review): every person a Grant of
         // the Owner's role over the vault stood for AT THE ACT (Grant's `stands_for` with the proved ends, whatever the
         // Grant's state as folded so far), and every key the roster ever held for them that was bound by an act among
         // its ancestors and stood for it ([`key_stood_for`]), so a key, or an Owner's Grant, ended or enrolled beside

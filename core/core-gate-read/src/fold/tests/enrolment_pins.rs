@@ -137,7 +137,7 @@ fn a_second_owner_enrolled_after_the_raise_is_pinned_before_his_first_act_on_the
     assert_eq!(verdict_of(&m, &act), Some(Verdict::Counted), "his first act on the policy counts at line 2");
 }
 
-/// THE FORGED FIRST ACT (the third reading of the join, its MED at part.rs:491): a key enrolled with no pin of its own,
+/// THE FORGED FIRST ACT (the switch review): a key enrolled with no pin of its own,
 /// and not yet used, is handed a `vault.signer_pinned` of number 1 by whoever holds its classical key (parents: its
 /// enrolment), beside the key's genuine first act. Before the mend the forger's pin counted in the order where it came
 /// first, and the genuine act read SEQUENCE_REUSED. Now no pin after the act that bound the key counts, in either
