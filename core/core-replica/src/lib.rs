@@ -321,8 +321,6 @@ pub mod words {
     /// A holders list came as a unit's own row: it lands only beside its row, in that row's unit (the row only
     /// named holders read).
     pub const NOT_ITS_HOLDERS: Name = Name::new("replica.not_its_holders");
-    /// A row of a kind that its holders alone read came without its holders list: it lands only with it.
-    pub const HELD_WITHOUT_ITS_HOLDERS: Name = Name::new("replica.held_without_its_holders");
     /// A holders list rode beside a row as Memory's move never makes it: beside a row of a kind that is not held, at
     /// another place than its row's, naming another than its writer, or differing from the list held here by more
     /// than a person erased here.
@@ -363,7 +361,6 @@ pub fn words() -> Vec<Name> {
         KEY_DELETED_FOR_GOOD,
         NOT_ITS_LINEAGE,
         NOT_ITS_HOLDERS,
-        HELD_WITHOUT_ITS_HOLDERS,
         HOLDERS_NOT_AS_MEMORY_MADE,
     ]
 }

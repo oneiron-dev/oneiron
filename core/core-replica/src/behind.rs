@@ -391,6 +391,20 @@ fn conflict_draft(key: &RowKey, row: &Row) -> Draft {
     crate::draft_in_form(RowKey::new(TABLE_CONFLICT, k), KIND_CONFLICT, row.place, &Conflict { key: key.clone(), row: row.clone() })
 }
 
+/// The conflict copy of a write that gave way, kept for its writer (RP-14). The copy of a row of a held kind takes
+/// the row's holders list beside it (a list of nobody where none stands here), so the one judge of a read holds the
+/// copy as it held the row: its words reach no reader the row's list did not name.
+fn keep_conflict(batch: Batch, snapshot: &dyn WholeView, key: &RowKey, row: &Row) -> Batch {
+    let copy = conflict_draft(key, row);
+    let held = snapshot.kind(&row.kind).is_some_and(|k| k.readers == core_rows::store::ReaderRule::Holders) || snapshot.get(&holders_key(key)).is_some();
+    if !held {
+        return batch.put(copy);
+    }
+    let list = snapshot.get(&holders_key(key)).and_then(|r| core_memory::Body::body::<core_rows::memory::Holders>(&r)).unwrap_or(core_rows::memory::Holders { named: Vec::new() });
+    let at = holders_key(&copy.key);
+    batch.put(core_memory::stored::draft(at, core_rows::memory::KIND_HOLDERS, row.place, &list)).put(copy)
+}
+
 /// The rows a replacement brings, by key, with the marks among them.
 fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, KeptOut) {
     let mut rows = BTreeMap::new();
@@ -522,7 +536,7 @@ fn replacement_taken(
             // Taken out above, with its mark; a write of this machine that a delete took out is
             // kept for its writer (RP-14), one an erase took out is not.
             if own_unsent && !erased_here(key) {
-                batch = batch.put(conflict_draft(key, row));
+                batch = keep_conflict(batch, snapshot, key, row);
             }
             continue;
         }
@@ -536,7 +550,7 @@ fn replacement_taken(
                     continue;
                 }
                 if own_unsent && !erased_here(key) {
-                    batch = batch.put(conflict_draft(key, row));
+                    batch = keep_conflict(batch, snapshot, key, row);
                 }
                 batch = batch.expect(key.clone(), Expected::Version(row.version()));
                 carried.push(Op::Put { key: key.clone(), row: new.clone() });
@@ -551,7 +565,7 @@ fn replacement_taken(
                     continue;
                 }
                 if own_unsent && !erased_here(key) {
-                    batch = batch.put(conflict_draft(key, row));
+                    batch = keep_conflict(batch, snapshot, key, row);
                 }
                 removed.push(key.clone());
             }

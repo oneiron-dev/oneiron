@@ -4,7 +4,7 @@
 //!
 //! | What arrives | What this function answers | The check it passes first |
 //! |---|---|---|
-//! | an ordinary row | the row (stamp kept), its lineage, sealed here when a source was erased, and its holders list, without a person erased here (a row its holders alone read lands only with it); its index entries in the same commit (Memory's `index_arrived`); a redaction seals what was derived here | its digest; the declared table; the sender may carry it and this machine may carry it now (the two [`Carriage`]s); a row of local authority is never replaced by a peer; a delete or an erase mark here keeps it out, for the row and every row that travels with it (RP-3, ME-4; Memory's `admit_way_in`, a vector entry included) |
+//! | an ordinary row | the row (stamp kept), its lineage, sealed here when a source was erased, and its holders list as Memory's move makes it, without a person erased here (a held row that comes without it is read by no member until it comes); its index entries in the same commit (Memory's `index_arrived`); a redaction seals what was derived here | its digest; the declared table; the sender may carry it and this machine may carry it now (the two [`Carriage`]s); a row of local authority is never replaced by a peer; a delete or an erase mark here keeps it out, for the row and every row that travels with it (RP-3, ME-4; Memory's `admit_way_in`, a vector entry included) |
 //! | a signed act | Vault's append, and [`Then::Fold`]: the Gate runs the fold step in the same commit; the views of it are rewritten there | Vault's frame (signature, parents, sequence); a vault with no root takes nothing in (VA-12). Standing is the fold's (RP-5) |
 //! | a signed Setting whose key has a hook | the same as a signed act: the hook is data the Gate applies when the act counts | the fold |
 //! | a delete or an erase | the mark; the row's bytes, its lineage, its archive mark and every index entry removed in the same commit (ME-8), and so the rows of this machine's own reach, by Memory's own move (`erase_arrived_with`, `delete_arrived_with`: rows derived here, parts written here, and the rows written here of the kinds the row's kind declares as erased with it), each with its mark; for an erase, [`Then::RetireKeys`] and this machine's confirmation, at once when it held none of the bytes, else after its sweep (memory-20; never from a copy that has not joined) | the mark's digest and form; a row the engine protects keeps its row (the mark is kept as evidence); a replayed purge under a hold is refused; a row of local authority is never removed by a peer (#7793); a secret's custody row is not revoked by a peer's marker alone |
@@ -396,11 +396,11 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
     {
         return set_aside(view, &c.key, &c.row, words::WRONG_TABLE);
     }
-    // A row of a kind that its holders alone read lands only with its holders list: without the list nothing here
-    // says who reads it. A kind this machine does not know yet is not asked; its list lands when it rides.
-    if kind.is_some_and(|k| matches!(k.readers, ReaderRule::Holders { .. })) && !c.with.iter().any(|(k, r)| is_holders_of(c, k, r)) {
-        return refuse(words::HELD_WITHOUT_ITS_HOLDERS, "a row its holders alone read arrives only with its holders list");
-    }
+    // A row of a held kind lands with or without its list, so no unit is refused at every exchange. The sender
+    // carries the list it holds beside the row, every time (`behind`'s units). With no list here the row is held by no
+    // member, the Owner alone (Memory's `on_the_way` reads the kind by `View::kind_of`; a kind folded later is judged
+    // so too), never open; the next exchange brings the sender's list. A sender that holds none holds the row the
+    // same way, so the two machines come to one state.
     if local_authority(h.kinds, &c.key.table, Some(&c.row.kind)) {
         return refuse(words::LOCAL_AUTHORITY, "a row of local authority is never replaced by a peer");
     }

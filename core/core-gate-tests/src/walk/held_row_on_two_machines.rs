@@ -192,26 +192,51 @@ struct TwoMachines {
     folders: Folders,
 }
 
+fn install_the_diary(one: &mut Gate, ms: u64) {
+    let frame = ActInput { args: declaration().encode(), ..ActInput::default() };
+    done(call_framed(one, "install diary", &Name::new("pack.install"), frame, vault_place(), at(ms)));
+    member_role_with_the_diary(one, ms + 20);
+    one.tick(at(ms + 50), crate::tick::TickBudget::default());
+}
+
 impl TwoMachines {
     fn new() -> TwoMachines {
+        TwoMachines::opened(true)
+    }
+
+    /// The pair with the diary installed on machine 1 only AFTER the two are in step, and machine 2 opened without the
+    /// diary's body, so machine 2 does not know the page's kind until the install's units reach it. B writes no note,
+    /// and no peek runs on machine 2 (no body of the diary is there).
+    fn with_the_kind_unknown_on_two() -> TwoMachines {
+        TwoMachines::opened(false)
+    }
+
+    fn opened(install_first: bool) -> TwoMachines {
         let folders = Folders::new();
         let mut one = opened(open_with(&folders, Start::OwnersKey, at(1_000), with_diary));
         let a = invite_member(&mut one, "member-a", 1_200);
         let b = invite_member(&mut one, "member-b", 1_300);
-        let frame = ActInput { args: declaration().encode(), ..ActInput::default() };
-        done(call_framed(&mut one, "install diary", &Name::new("pack.install"), frame, vault_place(), at(1_500)));
-        member_role_with_the_diary(&mut one, 1_520);
-        one.tick(at(1_550), crate::tick::TickBudget::default());
+        if install_first {
+            install_the_diary(&mut one, 1_500);
+        }
         let joining = Folders::new();
         let ks = Keystore::open(&joining.keys()).expect("the joining machine's keystore");
         let mut join_args = args(StoreAt::Folder(joining.store()), ks, Start::Joining, at(2_900));
-        with_diary(&mut join_args);
+        if install_first {
+            with_diary(&mut join_args);
+        }
         let mut two = Joined { gate: opened(Gate::open(join_args)), folders: joining };
         let answer = yours(&one);
         let m = pair_through_the_entries(&mut one, &mut two.gate, answer, Reach::Vault, 3_000);
         done(set_residence(&mut one, m, ResidenceLevel::FullCopy, 3_100));
         in_step(&mut one, &mut two.gate, 3_200);
         two.gate.tick(at(3_300), crate::tick::TickBudget::default());
+        if !install_first {
+            install_the_diary(&mut one, 3_400);
+            let mut both = TwoMachines { one, two, a, b, b_sees_one: Peek::default(), b_sees_two: Peek::default(), folders };
+            done(as_member(&mut both.one, &both.a, "A writes its page", &PUT, 4_000));
+            return both;
+        }
         done(as_member(&mut one, &b, "B writes its open note", &NOTE, 3_400));
         in_step(&mut one, &mut two.gate, 3_500);
         let b_sees_one = peek(&mut one, &b, "B peeks on machine 1 before the page", 3_600);
@@ -301,19 +326,59 @@ fn without_its_list(unit: Unit) -> Unit {
     }
 }
 
-/// (a) The page's unit arrives and its holders row does not: every unit of machine 1 but a holders row sent alone,
-/// and each row unit with its list taken out of what rides beside it.
+/// (a) Piece 3, a kind machine 2 knows: the page's unit arrives without its list (a sender that lost it), in both
+/// orders against the whole unit. Row first: it lands, held by no member (the Owner alone): B is given nothing of it
+/// and neither is A; the whole unit then brings the list, A reads, and the digests agree. Whole unit first: a later
+/// unit without the list leaves the list held here as it is. No unit is refused at any exchange.
 #[test]
-fn a_held_page_arriving_without_its_list_is_refused_and_b_is_given_nothing_on_machine_2() {
+fn a_held_page_arriving_without_its_list_is_held_by_no_member_until_its_list_comes() {
     let mut both = TwoMachines::new();
     let units: Vec<Unit> = both.units_for_two(5_000).into_iter().filter(|u| !is_bare_holders(u)).map(without_its_list).collect();
     let report = both.two_receives(&units, 5_010);
-    let words: Vec<Name> = report.refused.iter().map(|r| r.word.clone()).collect();
-    assert_eq!(words, [core_replica::words::HELD_WITHOUT_ITS_HOLDERS], "the page's unit without its list is refused, and nothing else");
-    assert!(both.two.gate.store.snapshot().get(&page_key()).is_none(), "the page did not land on machine 2 without its list");
+    assert!(report.refused.is_empty(), "nothing is refused: {:?}", report.refused);
+    assert!(both.two.gate.store.snapshot().get(&page_key()).is_some(), "the page landed on machine 2 without its list");
+    assert_eq!(both.lists_on_two(), Vec::new(), "no list stands for it there");
     assert_eq!(both.b_on_two(5_100), both.b_sees_two, "B is given nothing of A's page on machine 2");
+    assert_eq!(both.a_on_two(5_110).page(), (false, None), "nor is A: a held row with no list is the Owner's alone");
     in_step(&mut both.one, &mut both.two.gate, 5_200);
     assert_eq!((both.b_on_two(5_300), both.a_on_two(5_310).page()), (both.b_sees_two.clone(), (true, Some(WORDS))), "once the page's unit comes whole, A reads it there and B is given nothing");
+    assert_eq!(entity_digest(&both.one, &both.two.gate, 5_400), entity_digest(&both.two.gate, &both.one, 5_400), "the two digests agree");
+
+    let mut both = TwoMachines::new();
+    let whole = both.units_for_two(5_000);
+    let report = both.two_receives(&whole, 5_010);
+    assert!(report.refused.is_empty(), "nothing is refused: {:?}", report.refused);
+    let stripped: Vec<Unit> = whole.into_iter().map(without_its_list).collect();
+    let report = both.two_receives(&stripped, 5_020);
+    assert!(report.refused.is_empty(), "nothing is refused: {:?}", report.refused);
+    assert_eq!(both.lists_on_two(), lists_on(&both.one), "the list held on machine 2 stays as it was");
+    assert_eq!((both.b_on_two(5_100), both.a_on_two(5_110).page()), (both.b_sees_two.clone(), (true, Some(WORDS))), "A reads and B is given nothing on machine 2");
+}
+
+/// Piece 3, a kind machine 2 does not know yet (machine 2 runs without the diary's body, so the kind comes only with
+/// the install's units): A's page arrives without its list before the install and lands as a row of a kind not known
+/// here; then every other unit arrives, the kind is folded, and no list stands beside the page (Memory's judge then
+/// holds it by no member: test (a) proves that judge through the Gate for a known kind). The next exchange brings the
+/// list beside the page: the two machines hold the same lists and their digests agree. No unit is refused.
+#[test]
+fn a_held_page_landed_before_its_kind_takes_its_list_at_the_next_exchange() {
+    let mut both = TwoMachines::with_the_kind_unknown_on_two();
+    let units = both.units_for_two(5_000);
+    let page_alone: Vec<Unit> = units.iter().filter(|u| key_of(u) == Some(&page_key()) && matches!(u, Unit::Row(_))).cloned().map(without_its_list).collect();
+    assert_eq!(page_alone.len(), 1, "machine 1 sends the page as one row unit");
+    assert!(both.two.gate.tables.kinds.get(&PAGE).is_none(), "machine 2 does not know the page's kind yet");
+    let report = both.two_receives(&page_alone, 5_010);
+    assert!(report.refused.is_empty(), "the page of a kind not known here lands: {:?}", report.refused);
+    assert!(both.two.gate.store.snapshot().get(&page_key()).is_some(), "the page stands on machine 2");
+    let rest: Vec<Unit> = units.iter().filter(|u| key_of(u) != Some(&page_key())).cloned().collect();
+    let report = both.two_receives(&rest, 5_020);
+    assert!(report.refused.is_empty(), "the rest lands: {:?}", report.refused);
+    assert!(both.two.gate.tables.kinds.get(&PAGE).is_some(), "machine 2 folded the page's kind");
+    assert_eq!(both.lists_on_two(), Vec::new(), "no list stands for the page on machine 2");
+    assert!(!index_entry_of_the_page(&both.two.gate), "machine 2's shared index holds no entry of the page");
+    in_step(&mut both.one, &mut both.two.gate, 5_200);
+    assert_eq!(lists_on(&both.one), both.lists_on_two(), "the two machines hold the same lists");
+    assert_eq!(entity_digest(&both.one, &both.two.gate, 5_400), entity_digest(&both.two.gate, &both.one, 5_400), "the two digests agree");
 }
 
 /// (b) The holders row arrives alone, before its row, as its own unit (today's sender sends it so; an older peer
