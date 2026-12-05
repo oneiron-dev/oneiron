@@ -34,7 +34,8 @@ fn the_hand_overs_seal_waits_for_the_policy_and_stamps_the_revision_in_force() {
     let second = PolicyRead { value: next(&default).to_value(), standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() };
     let (at_two, registration) = seal_under(&second, &NO_RECORDS, &receives, b"this hand-over", b"the image").expect("sealed under revision 2");
     assert_eq!(registration.epoch, 2, "the revision is the object epoch");
-    let opens = |policy: &PolicyRead, sealed: &[u8]| OpenedByThisMachine(&next_home, policy).open_sealed(b"this hand-over", sealed);
+    let no_records = core_machine::MachinePart::default();
+    let opens = |policy: &PolicyRead, sealed: &[u8]| OpenedByThisMachine { keystore: &next_home, policy, machines: &no_records, this: MachineId(receives.id()) }.open_sealed(b"this hand-over", sealed);
     assert_eq!(opens(&second, &at_two).as_deref(), Some(&b"the image"[..]));
     assert_eq!(opens(&never_changed, &at_two), None, "revision 1 reads no capsule of epoch 2");
     let (at_one, _) = seal_under(&never_changed, &NO_RECORDS, &receives, b"this hand-over", b"the image").expect("sealed under revision 1");
