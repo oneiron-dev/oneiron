@@ -471,8 +471,8 @@ fn a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only() {
     let _: Pinned = vault.owner(verbs::PIN_DROP, &PinRef { row: seeds.clone() }, home());
     let after = others(&mut vault);
     // A lineage row of Memory's that names one of the pack's own rows is that row's side row, written and taken by
-    // Memory's move with it.
-    let of_the_packs_own = |key: &core_pack_api::rows::store::RowKey| key.table.as_str() == "memory.lineage" && [kinds::FRAME, kinds::PIN].iter().any(|kind| key.key.windows(kind.as_str().len()).any(|bytes| bytes == kind.as_str().as_bytes()));
+    // Memory's move with it; Replica's delete mark that names one is the mark that makes the drop travel (need ART-N5).
+    let of_the_packs_own = |key: &core_pack_api::rows::store::RowKey| ["memory.lineage", "replica.delete_mark"].contains(&key.table.as_str()) && [kinds::FRAME, kinds::PIN].iter().any(|kind| key.key.windows(kind.as_str().len()).any(|bytes| bytes == kind.as_str().as_bytes()));
     let changed: BTreeSet<String> = before.iter().filter(|row| !after.contains(row)).chain(after.iter().filter(|row| !before.contains(row))).filter(|(key, _)| !of_the_packs_own(key)).map(|(key, _)| key.table.as_str().to_string()).collect();
     // What the Gate and Memory keep of every act, whatever the act is: no row of another pack, no content.
     let record_of_acts: BTreeSet<String> = RECORD_OF_ACTS.iter().map(|table| table.to_string()).collect();
