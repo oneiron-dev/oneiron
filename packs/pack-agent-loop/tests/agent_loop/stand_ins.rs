@@ -12,7 +12,7 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::rows::memory::{EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, Source, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, RowKey, Shape, View};
+use core_pack_api::rows::store::{Batch, DocumentForm, Draft, Expected, Indexed, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version};
 use pack_agent_loop::forms::names as form;
 use pack_agent_loop::forms::{Cause, MessageClass, RunRef, SeatEnd, SeatEnded, SeatRun, WakeCarried};
@@ -48,7 +48,7 @@ pub const TASK: Name = Name::new("dispatch.tests_task");
 pub fn dispatch() -> Declaration {
     let mut d = Declaration::new(Name::new("dispatch"), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(MESSAGE, TABLE_RECORD, Shape::Record) }, KindDecl::new(TASK, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })];
+    d.kinds = vec![KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], indexed: Indexed { words: true, vector: false, graph: false }, ..KindDecl::new(MESSAGE, TABLE_RECORD, Shape::Record) }, KindDecl::new(TASK, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })];
     d.ports_offered = vec![
         PortDecl::new(outside::DISPATCH_SEAT, form::SEAT_RUN, form::SEAT_ENDED)
             .with(PortOperation::new(outside::DISPATCH_SEAT_DESCRIBE, Reach::Inside, form::SEAT_NOTHING, form::SEAT_DESCRIBED))
@@ -64,7 +64,7 @@ pub fn dispatch() -> Declaration {
     // Every holder on the way narrows the onward calls: the dispatcher holds the power of the seat's model call
     // (NAMES[agent-dispatch], "THE DISPATCHER HOLDS, FOR ITS SEATS": a line for its lead adds it).
     // The dispatcher holds every power of its seat's onward calls (every holder on the way narrows them).
-    d.grant_asked.powers = outside::MODEL_CALL_POWERS.into_iter().chain([core_pack_api::decls::grant::powers::READ, outside::MODEL_HEAL_REPORT]).collect();
+    d.grant_asked.powers = outside::MODEL_CALL_POWERS.into_iter().chain([core_pack_api::decls::grant::powers::READ, outside::MODEL_HEAL_REPORT, outside::RECALL_ASK]).collect();
     d
 }
 
@@ -159,18 +159,34 @@ impl CompiledBody for Wire {
 /// installed with the core's verb and a tick; the model put by the Owner through model-routing's verbs and bound to
 /// the role our own agents' turns use.
 pub fn vault(script: Script) -> Vault {
-    vault_paid_by(script, PaidBy::Free)
+    vault_of(script, PaidBy::Free, false)
 }
 
 /// The vault with its one offer paid as `paid`.
 pub fn vault_paid_by(script: Script, paid: PaidBy) -> Vault {
-    let build = Build::default()
+    vault_of(script, paid, false)
+}
+
+/// The vault with the real `recall-ranking` installed beside the others: the window's MEMORIES are asked of it.
+pub fn vault_with_recall(script: Script) -> Vault {
+    vault_of(script, PaidBy::Free, true)
+}
+
+fn vault_of(script: Script, paid: PaidBy, recall: bool) -> Vault {
+    let mut build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(wire(), Wire(wire(), script))
         .with_pack(dispatch(), Dispatch(dispatch()))
         .with_pack(pack_agent_loop::declaration(), pack_agent_loop::body());
+    if recall {
+        build = build.with_pack(pack_recall_ranking::declaration(), pack_recall_ranking::body());
+    }
     let mut vault = Vault::open(build);
-    for declaration in [pack_model_routing::declaration(), wire(), dispatch(), pack_agent_loop::declaration()] {
+    let mut declarations = vec![pack_model_routing::declaration(), wire(), dispatch(), pack_agent_loop::declaration()];
+    if recall {
+        declarations.push(pack_recall_ranking::declaration());
+    }
+    for declaration in declarations {
         vault.install(&declaration);
     }
     let provider = Provider {
@@ -206,7 +222,12 @@ fn put<T: serde::Serialize>(vault: &mut Vault, verb: Name, row: &T) {
 /// The message that wakes the run: a record of Memory the Owner puts at `place` with the core's own verb, its words
 /// `words`. Its key is the wake's cause.
 pub fn message(vault: &mut Vault, words: &str, place: Place) -> RowKey {
-    let input = PutRecordInput { kind: MESSAGE, text: words.to_owned(), fields: BTreeMap::new(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: b"stand-in room message 0001".to_vec() };
+    message_from(vault, words, place, b"stand-in room message 0001")
+}
+
+/// A message as [`message`] puts it, its id made from `origin` (a second message needs an origin of its own).
+pub fn message_from(vault: &mut Vault, words: &str, place: Place, origin: &[u8]) -> RowKey {
+    let input = PutRecordInput { kind: MESSAGE, text: words.to_owned(), fields: BTreeMap::new(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: origin.to_vec() };
     let frame = ActInput { place: Some(place.clone()), args: postcard::to_allocvec(&input).expect("plain data"), ..ActInput::default() };
     let answer = vault.owner_frame(PUT_RECORD, frame, place);
     postcard::from_bytes(&proofs_host::done(answer, &PUT_RECORD).0).expect("the record's key")

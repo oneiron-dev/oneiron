@@ -152,6 +152,8 @@ pub mod outside {
     /// model-routing's report of one healed reply (`HealReport { model, repairs }`): a seat's power, held so each
     /// heal is counted against the model that wrote the reply.
     pub const MODEL_HEAL_REPORT: Name = Name::new("model.heal.report");
+    /// recall's ask: what the vault holds that bears on the new turn (the window's MEMORIES).
+    pub const RECALL_ASK: Name = Name::new("recall.ask");
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.
     pub const TASKS_FACT: Name = Name::new("tasks.fact");
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names

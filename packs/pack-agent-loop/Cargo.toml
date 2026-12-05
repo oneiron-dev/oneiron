@@ -22,5 +22,6 @@ serde_json = { workspace = true }
 [dev-dependencies]
 proofs-host = { workspace = true }
 pack-model-routing = { path = "../pack-model-routing" }
+pack-recall-ranking = { path = "../pack-recall-ranking" }
 core-gate = { workspace = true }
 proptest = { workspace = true }

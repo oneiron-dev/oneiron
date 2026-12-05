@@ -444,6 +444,97 @@ pub struct HealReport {
     pub repairs: u32,
 }
 
+// ---- NAMES[recall-ranking]: `recall.ask`, spelt as its names file and its forms write them ----
+
+/// The input of `recall.ask` (`AskArgs`). The window asks with the new turn's words and every other field at the
+/// Owner's defaults, so `window` is always None (`TimeWindow` is not spelt here).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallAsked {
+    pub question: String,
+    pub vector: Option<Vec<f32>>,
+    pub vector_space: Option<Id>,
+    pub kinds: Vec<Name>,
+    pub seeds: Vec<RowKey>,
+    pub window: Option<()>,
+    pub effort: Option<String>,
+    pub rows: Option<u32>,
+    pub reader: Option<String>,
+    pub reader_tokens: Option<u64>,
+    pub deadline_ms: Option<u64>,
+    pub form: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecallMark {
+    Full,
+    Degraded,
+    Partial,
+    Abstained,
+    Skipped,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecallRead {
+    Words,
+    Vector,
+    Sounds,
+    Time,
+    Walk,
+    Sources,
+    Ladder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecallStage {
+    SecondQuestion,
+    Rerank,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecallWhy {
+    SkippedByProfile,
+    Deadline { deadline_ms: u64 },
+    ReadNotMade { read: RecallRead, need: String },
+    StageNotStarted { stage: RecallStage, why: String },
+    NoEvidence,
+    ReadCeiling { read: RecallRead, at_most: u32 },
+    RowsCeiling { at_most: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecallSignal {
+    Words,
+    Vector,
+    Fused,
+    Recency,
+    Matched,
+}
+
+/// One row recall served (`Served`): its key and its words; the scores are read past, never sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallServed {
+    pub key: RowKey,
+    pub version: Id,
+    pub kind: Name,
+    pub place: Place,
+    pub sources: Vec<RowKey>,
+    pub sources_not_shown: u32,
+    pub score: f32,
+    pub parts: Vec<(RecallSignal, f32)>,
+    pub text: String,
+}
+
+/// The first four fields of recall's `Reply`, up to the rows served; the rest (the rows cut, the count a floor
+/// withheld, the empty reply, the reads) is left unread, so none of it can reach a model's window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecallReplyHead {
+    pub mark: RecallMark,
+    pub why: Vec<RecallWhy>,
+    pub effort: String,
+    pub rows: Vec<RecallServed>,
+}
+
 /// The first fields of `CallAnswered` up to the served model (`parts`, `finish`, `usage`, `served.offer`,
 /// `served.model`); the rest of the bytes is model-routing's and is left unread. `usage` is `Option<Usage>`, whose
 /// six counts (`input.total`, `input.cache_read`, `input.cache_write`, `output.total`, `output.text`,

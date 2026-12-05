@@ -15,7 +15,7 @@ use crate::{keys, outside};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{RowKey, View};
-use core_pack_api::{ActContext, CoreCalls};
+use core_pack_api::{ActContext, ActInput, CoreCalls, InnerCall};
 use std::collections::BTreeMap;
 
 const REQUEST_DIGEST: Purpose = Purpose::new("loop.request.digest");
@@ -84,6 +84,26 @@ fn log(run: &SeatRun, kept: &[KeptStep]) -> (Vec<PastStep>, Vec<RowKey>) {
     (steps, rows)
 }
 
+/// Part 6, MEMORIES: what `recall.ask` serves for the new turn's words at the act's place, through the act's own view (every holder on
+/// the way narrows it), the row the step is written from left out. Only the rows SERVED reach the message, by their
+/// words: no key, no score, no count of rows a floor withheld and no key of a row cut (the reply's fields after its
+/// rows are never read). A refused ask (recall not installed, a power not held) adds no part.
+fn memories(cx: &ActContext, core: &dyn CoreCalls, task: &str, source: &RowKey) -> (Option<String>, Vec<RowKey>) {
+    let asked = RecallAsked { question: task.to_owned(), vector: None, vector_space: None, kinds: Vec::new(), seeds: Vec::new(), window: None, effort: None, rows: None, reader: None, reader_tokens: None, deadline_ms: None, form: None };
+    let InnerCall::Done(bytes) = core.call_verb(&outside::RECALL_ASK, &ActInput { place: Some(cx.place), args: encode(&asked), ..ActInput::default() }.encode()) else {
+        return (None, Vec::new());
+    };
+    let Ok((head, _)) = postcard::take_from_bytes::<RecallReplyHead>(&bytes) else {
+        return (None, Vec::new());
+    };
+    let served: Vec<_> = head.rows.into_iter().filter(|row| &row.key != source && !row.text.trim().is_empty()).collect();
+    if served.is_empty() {
+        return (None, Vec::new());
+    }
+    let lines: Vec<String> = served.iter().map(|row| format!("- {}", row.text.trim())).collect();
+    (Some(format!("Memories:\n{}", lines.join("\n"))), served.into_iter().map(|row| row.key).collect())
+}
+
 /// The window of the next model call of `run`, from the rows the act's view gives. None: the view shows no text of
 /// the row the step is written from (the new turn), and no model is called.
 pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatRun, kept: &[KeptStep]) -> Option<Built> {
@@ -106,9 +126,12 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     }
     // Part 4, the board, state only: NAMES[context-board] `board.frame.build` is among no power the dispatcher holds
     // for its seats (DISP-N5): it does not ride.
-    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: vec![source] });
-    // Part 6, MEMORIES: NEEDS[recall-ranking]: `recall.ask` for the new turn is not called yet; when it is, no count
-    // of rows withheld (`withheld_by_floor`) and no key of a row not served enters a message.
+    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: vec![source.clone()] });
+    // Part 6, MEMORIES.
+    let (memory_note, memory_rows) = memories(cx, core, &task, &source);
+    if !memory_rows.is_empty() {
+        parts.push(WindowPart { part: WindowPartName::Memories, rows: memory_rows });
+    }
     // Part 7, the opener.
     let opener = wake_line(run);
     if opener.is_some() && past_steps.is_empty() {
@@ -121,7 +144,7 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
         past_steps,
         trailing_fold_tail: Vec::new(),
         bindings_brief: None,
-        memory_note: None,
+        memory_note,
         continuation: None,
         turn_interrupts: None,
         wire: WIRE_TEACHING,

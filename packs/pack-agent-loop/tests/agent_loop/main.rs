@@ -3,4 +3,5 @@
 
 mod gate;
 mod tries;
+mod window;
 mod stand_ins;
