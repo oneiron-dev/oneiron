@@ -927,12 +927,13 @@ fn fold_vault(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
         .filter(|owner| f.people.signed_by_kit(&act.body) && owner_at(f, act, *owner))
         .map(|_| act.body.signer);
     let mut vault = f.vault.clone();
-    // The switch review's first HIGH: a key People's roster holds that is not the root pins its own keys at its
-    // enrolment (Vault's `fold_own_pins`: its first act only); the root's pin act stays Vault's rule of the root.
-    let own_pins = act.body.kind == core_vault::part::KIND_SIGNER_PINNED && f.vault.root().is_none_or(|r| r.key != act.body.signer) && f.people.key_record(&act.body.signer).is_some();
-    match own_pins {
-        true => core_vault::fold_own_pins(&mut vault, act)?,
-        false => core_vault::fold_act(&mut vault, act, &core_vault::Handed { ancestry: &f.values.ancestry, kit_anchor })?,
+    // The switch review's first HIGH, bound to the enrolment: every pin act but the root's own OFFERS a key's pins,
+    // which stand only at the act that binds the key when that act builds on the offer (`pins_at_binding`); the root's
+    // pin act stays Vault's rule of the root.
+    let offered = core_vault::offered_pins(act).map(|(key, _)| key).filter(|key| f.vault.root().is_none_or(|r| r.key != act.body.signer || r.key != *key));
+    match offered {
+        Some(key) => core_vault::fold_pins_offered(&mut vault, act, f.people.key_bound_by(&key).is_some())?,
+        None => core_vault::fold_act(&mut vault, act, &core_vault::Handed { ancestry: &f.values.ancestry, kit_anchor })?,
     }
     f.vault = vault;
     if act.body.kind == KIND_FIRST_ACT {
@@ -1014,7 +1015,19 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         return Err(r);
     }
     grants_end_with_a_put_out(f, act);
+    pins_at_binding(f, act);
     Ok(())
+}
+
+/// The pins a key offered stand from the act that BOUND it to its person (People's `key_bound_by`: an Owner's or the
+/// kit's enrolment, our host's key's own binding, a way back's landing) when that act has the offer among its
+/// ancestors (Vault's `take_pins_at_binding`): the signer of the binding vouched for them. Read only while an offer
+/// waits. What it can NOT reach: a key this act did not bind.
+fn pins_at_binding(f: &mut Folded, act: &SignedAct) {
+    let id = act.id();
+    for key in core_vault::keys_offered(&f.vault).into_iter().filter(|key| f.people.key_bound_by(key) == Some(id)) {
+        core_vault::take_pins_at_binding(&mut f.vault, &key, id, &f.values.ancestry);
+    }
 }
 
 /// The lead's ruling on a let-back-in, at both landings of a put-out that counted (this fold and a proved end's second

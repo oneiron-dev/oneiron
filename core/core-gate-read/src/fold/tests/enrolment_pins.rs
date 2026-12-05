@@ -1,7 +1,8 @@
-//! The switch review's first HIGH, closed at a key's enrolment (the sequences reading of the run before this one): a
-//! key People enrols for a person pins its own post-quantum keys by its first act (Vault's `fold_own_pins`), so line 2
-//! is entered in a vault whose Owner is not the root; and no root that is no Owner's key raises the line before the
-//! Owner's first key is bound and pinned. The set of Owner keys a raise asks is the act's own ancestry's.
+//! The switch review's first HIGH, closed at a key's enrolment: a key offers its post-quantum keys BEFORE the act that
+//! binds it to its person, and they stand only where that act builds on the offer (Vault's `fold_pins_offered` and
+//! `take_pins_at_binding`), so line 2 is entered in a vault whose Owner is not the root, and a pin nobody vouched
+//! counts for nothing; no root that is no Owner's key raises the line before the Owner's first key is bound and
+//! pinned. The set of Owner keys a raise asks is the act's own ancestry's.
 
 use super::policy_line::{dual_act, in_both_orders_of, policy_act, policy_tables, root_pinned};
 use super::*;
@@ -11,6 +12,12 @@ use core_secret::policy::Policy;
 fn own_pins(a: &mut StartA, m: &TestMachine, key: &KeyHandle) -> SignedAct {
     let pins = core_vault::signer_pinned(&a.s.ks, key, a.vault).expect("the key's post-quantum keys");
     a.s.next(m, key, a.vault, core_vault::part::KIND_SIGNER_PINNED, postcard::to_allocvec(&pins).expect("a pin encodes"))
+}
+
+/// The offer of `key`'s own pins (its proof, made where it is kept), signed by the key that will enrol it.
+fn offered(a: &StartA, key: &KeyHandle) -> Vec<u8> {
+    let pinned = core_vault::signer_pinned(&a.s.ks, key, a.vault).expect("the key's post-quantum keys");
+    postcard::to_allocvec(&core_vault::part::PinOffered { pinned, key: a.s.ks.public(key).expect("a key of this test") }).expect("a pin encodes")
 }
 
 fn raise() -> Policy {
@@ -91,53 +98,85 @@ fn raised_by_the_pinned_root() -> (TestMachine, StartA, SignedAct, Vec<SignedAct
     (m, a, raised, acts)
 }
 
+/// `person`, admitted, made an Owner whose kit enrols a key of owner grade on top of that key's own offer of its pins
+/// (the order every flow of the Gate signs: the pin, then the act that binds). Gives that key.
+fn an_owner_key_pinned_at_its_enrolment(a: &mut StartA, m: &mut TestMachine, person: PersonId) -> KeyHandle {
+    let admitted = Admitted { person, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
+    let admit = a.s.next(m, &a.owner, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted));
+    assert_eq!(m.take(&admit), FoldOutcome::Counted);
+    let (first, _, first_key) = enrolment(a, person);
+    let first_key = a.s.next(m, &a.owner, a.vault, KIND_KEY_ENROLLED, first_key);
+    assert_eq!(m.take(&first_key), FoldOutcome::Counted);
+    let role = Give { holder: Holder::person(person), role: Some(core_grant::roles::OWNER), powers: BTreeSet::new(), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+    let give = a.s.next(m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&role));
+    assert_eq!(m.take(&give), FoldOutcome::Counted);
+    let ((root, root_pub), (kit, kit_pub)) = (a.s.key(), a.s.key());
+    let possession = a.s.ks.sign(&root, PURPOSE_KEY_POSSESSION, &possession_message(Some(a.vault), person, root_pub, KeyClass::RecoveryRoot)).expect("sign");
+    let set = people_acts::RecoveryRootSet { person, root: root_pub, possession: Some(possession), anchor: kit_pub };
+    let set = a.s.next(m, &first, a.vault, people_acts::KIND_RECOVERY_ROOT_SET, bytes(&set));
+    assert_eq!(m.take(&set), FoldOutcome::Counted);
+    let (key, key_pub, enrol) = enrolment(a, person);
+    let offer = offered(a, &key);
+    let offer = as_a_kit(a, (&root, root_pub), &kit, core_vault::part::KIND_SIGNER_PINNED, offer, log::heads(&m.view()));
+    assert_eq!(m.take(&offer), FoldOutcome::Counted, "their kit offers the new key's pins before its enrolment");
+    let enrol = as_a_kit(a, (&root, root_pub), &kit, KIND_KEY_ENROLLED, enrol, log::heads(&m.view()));
+    assert_eq!(m.take(&enrol), FoldOutcome::Counted, "their kit enrols it on top of the offer");
+    assert!(m.folded.vault.pins_of(&key_pub).is_some(), "the pins stand from the enrolment");
+    key
+}
+
 /// A second Owner enrolled AFTER the raise pins at enrolment, before any act of his is judged: his first act on the
 /// policy counts at line 2. Before the mend his pin act was refused (only the root pinned) and every act of his on the
 /// policy counted for nothing below the line.
 #[test]
 fn a_second_owner_enrolled_after_the_raise_is_pinned_before_his_first_act_on_the_policy() {
     let (mut m, mut a, raised, _) = raised_by_the_pinned_root();
-    let person = PersonId::of(&[b"an Owner enrolled after the raise"]);
-    let admitted = Admitted { person, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
-    let admit = a.s.next(&m, &a.owner, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted));
-    assert_eq!(m.take(&admit), FoldOutcome::Counted);
-    let (key, _, _) = made_an_owner_with_an_owner_key(&mut a, &mut m, person);
-    let pinned = own_pins(&mut a, &m, &key);
-    assert_eq!(m.take(&pinned), FoldOutcome::Counted, "the new Owner key pins its keys by its first act");
+    let key = an_owner_key_pinned_at_its_enrolment(&mut a, &mut m, PersonId::of(&[b"an Owner enrolled after the raise"]));
     let act = dual_act(&mut a, &key, &raise().next_revision(), &[raised.id()], log::heads(&m.view()));
     m.take(&act);
     assert_eq!(verdict_of(&m, &act), Some(Verdict::Counted), "his first act on the policy counts at line 2");
 }
 
-/// The door of the pin at enrolment: a key that signed any act before is never pinned after it (whoever breaks its
-/// classical part later could otherwise give it pins of their own), and a pinned key is never pinned again.
+/// THE FORGED FIRST ACT (the third reading of the join, its MED at part.rs:491): a key enrolled with no pin of its own,
+/// and not yet used, is handed a `vault.signer_pinned` of number 1 by whoever holds its classical key (parents: its
+/// enrolment), beside the key's genuine first act. Before the mend the forger's pin counted in the order where it came
+/// first, and the genuine act read SEQUENCE_REUSED. Now no pin after the act that bound the key counts, in either
+/// order: the binding vouched for none. A pinned key is never pinned again.
 #[test]
-fn a_key_that_signed_before_it_pinned_is_never_pinned_after() {
-    let mut m = TestMachine::new(&policy_tables(), false);
-    let mut a = start_a(&m);
-    m.take_all(&a.acts);
-    let person = PersonId::of(&[b"an Owner whose key spoke first"]);
-    let admitted = Admitted { person, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
-    let admit = a.s.next(&m, &a.owner, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted));
-    assert_eq!(m.take(&admit), FoldOutcome::Counted);
-    let (key, _, _) = made_an_owner_with_an_owner_key(&mut a, &mut m, person);
-    let spoke = policy_act(&mut a, &key, &Policy::default_of_the_build().next_revision(), &[], log::heads(&m.view()));
-    assert_eq!(m.take(&spoke), FoldOutcome::Counted, "the key's first act, at line 1");
-    let late = own_pins(&mut a, &m, &key);
-    m.take(&late);
-    assert_eq!(verdict_of(&m, &late), Some(Verdict::CountsForNothing(core_vault::words::PIN_NOT_AT_ENROLMENT)));
-    let key_pub = a.s.ks.public(&key).expect("a key of this test");
-    assert!(m.folded.vault.pins_of(&key_pub).is_none(), "no pin stands in the fold");
-    // The log keeps the refused pin (its append reads any proved pin), so a machine signs by the FOLD's pins
-    // (core-gate call/sign.rs): by the log's, every later act of this key on the policy would be a dual record the
-    // fold refuses, at every line.
-    assert!(log::signer_pins(&m.view(), &key_pub).is_some(), "the log holds what the fold refused");
+fn a_pin_the_binding_did_not_build_on_counts_for_nothing_in_both_orders() {
+    in_both_orders_of(|| {
+        let mut m = TestMachine::new(&policy_tables(), false);
+        let mut a = start_a(&m);
+        m.take_all(&a.acts);
+        let mut base = a.acts.clone();
+        let (key, key_pub, enrol) = enrolment(&mut a, first_person());
+        let enrol = as_the_kit(&mut a, KIND_KEY_ENROLLED, enrol, log::heads(&m.view()));
+        assert_eq!(m.take(&enrol), FoldOutcome::Counted, "the kit enrols a key that offered no pins");
+        base.push(enrol.clone());
+        let forged = own_pins(&mut a, &m, &key);
+        a.s.seq.insert(key_pub, 0);
+        let genuine = policy_act(&mut a, &key, &Policy::default_of_the_build().next_revision(), &[], vec![enrol.id()]);
+        for late in [[&forged, &genuine], [&genuine, &forged]] {
+            let mut m = TestMachine::new(&policy_tables(), false);
+            m.take_all(&base);
+            // The log refuses the second number 1 (SEQUENCE_REUSED) in each order: the act that came first is kept.
+            for act in late {
+                if let Ok(step) = fold_one(&m.read(), act) {
+                    m.apply(vec![step], vec![]);
+                }
+            }
+            assert!(m.folded.vault.pins_of(&key_pub).is_none(), "no pin the binding did not build on stands");
+            assert_ne!(verdict_of(&m, &forged), Some(Verdict::Counted), "the forged pin counts in no order");
+        }
+        (forged.id(), genuine.id())
+    });
 
     let (mut m, mut a, _, _) = raised_by_the_pinned_root();
     let (fresh, _, enrol) = enrolment(&mut a, first_person());
+    let offer = offered(&a, &fresh);
+    assert_eq!(m.take(&as_the_kit(&mut a, core_vault::part::KIND_SIGNER_PINNED, offer, log::heads(&m.view()))), FoldOutcome::Counted);
     let enrol = as_the_kit(&mut a, KIND_KEY_ENROLLED, enrol, log::heads(&m.view()));
     assert_eq!(m.take(&enrol), FoldOutcome::Counted);
-    assert_eq!(m.take(&own_pins(&mut a, &m, &fresh)), FoldOutcome::Counted);
     let again = own_pins(&mut a, &m, &fresh);
     m.take(&again);
     assert_eq!(verdict_of(&m, &again), Some(Verdict::CountsForNothing(core_vault::words::SIGNER_ALREADY_PINNED)));
@@ -150,9 +189,10 @@ fn a_key_that_signed_before_it_pinned_is_never_pinned_after() {
 fn a_lost_root_device_does_not_lock_the_owner_out_of_the_policy() {
     let (mut m, mut a, raised, _) = raised_by_the_pinned_root();
     let (new_device, _, enrol) = enrolment(&mut a, first_person());
+    let offer = offered(&a, &new_device);
+    assert_eq!(m.take(&as_the_kit(&mut a, core_vault::part::KIND_SIGNER_PINNED, offer, log::heads(&m.view()))), FoldOutcome::Counted, "the kit offers the new device's pins first");
     let enrol = as_the_kit(&mut a, KIND_KEY_ENROLLED, enrol, log::heads(&m.view()));
-    assert_eq!(m.take(&enrol), FoldOutcome::Counted, "the Owner's kit enrols a new device key");
-    assert_eq!(m.take(&own_pins(&mut a, &m, &new_device)), FoldOutcome::Counted, "it pins its keys at its enrolment");
+    assert_eq!(m.take(&enrol), FoldOutcome::Counted, "the Owner's kit enrols it on top of the offer");
     let act = dual_act(&mut a, &new_device, &raise().next_revision(), &[raised.id()], log::heads(&m.view()));
     m.take(&act);
     assert_eq!(verdict_of(&m, &act), Some(Verdict::Counted), "the Owner states the policy at line 2 without the root");
