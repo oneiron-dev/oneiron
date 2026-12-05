@@ -83,7 +83,8 @@ pub struct Scene {
 pub struct Base {
     pub reader: KeyHandle,
     pub other: KeyHandle,
-    /// The person who signs with `other`.
+    /// The persons who sign with `reader` and with `other`.
+    pub reader_person: PersonId,
     pub other_person: PersonId,
     pub owner: PersonId,
     /// A key on a device of the Owner's own, which signs a project's birth.
@@ -183,7 +184,7 @@ impl Scene {
         for who in [reader, other] {
             crate::done(base.act(&devices, Who::Owner, &scope_verbs::ADD_TO_ROOM, encode(&RoomAdd { room, who: who.0, history: History::FromNow, role: None }), room_place));
         }
-        (base, devices, Base { reader: reader_key, other: other_key, other_person: other, owner, owners_device, line, project, document, readable: vec![first], room })
+        (base, devices, Base { reader: reader_key, other: other_key, reader_person: reader, other_person: other, owner, owners_device, line, project, document, readable: vec![first], room })
     }
 
     /// The garden's room: a place inside the garden, on the facet axis, so that a thread of the room can have a place
@@ -206,7 +207,7 @@ impl Scene {
         let garden = Place { world, facet: Axis::Whole, relationship: Axis::One(id("the garden's thread")), project: Axis::Whole };
         let thread = Place { world, facet: Axis::Whole, relationship: Axis::One(id("another person's own thread")), project: Axis::Whole };
         let cellar = Place::whole_world(id("the cellar's world"));
-        let (base, devices, Base { reader, other, other_person, owner, owners_device, line, project, document: page, mut readable, room }) = Scene::base(reader_of, garden, thread);
+        let (base, devices, Base { reader, other, other_person, owner, reader_person: _, owners_device, line, project, document: page, mut readable, room }) = Scene::base(reader_of, garden, thread);
         let twins = GateTwins::of(base, devices, reader, garden);
         let put = |who: Who, text: &str, origin: &str, band: u8, place: Place| key_of(twins.hidden(who, &memory_verbs::PUT_RECORD, encode(&record(text, origin, band)), place));
 
