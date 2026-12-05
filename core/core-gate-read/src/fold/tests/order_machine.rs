@@ -269,9 +269,10 @@ fn an_offer_vouched_by_another_act() -> World {
     }
 }
 
-/// S3, the first MED: the Owner's key K is bound by two acts on two branches (the kit's and the root's), and a
-/// second Owner raises the line on top of the first only. Gives the world and the two bindings.
-fn two_bindings_of_one_key() -> (World, ActId, ActId) {
+/// S3, the first MED: the Owner's key K is bound by two acts on two branches (the kit's, on its own offer of K's pins
+/// when `kit_offers`, and the root's with none), and a second Owner raises the line on top of the kit's only. Gives the
+/// world and the two bindings.
+fn two_bindings_of_one_key(kit_offers: bool) -> (World, ActId, ActId) {
     let tables = super::policy_line::policy_tables();
     let mut m = TestMachine::new(&tables, false);
     let mut a = start_a(&m);
@@ -281,8 +282,16 @@ fn two_bindings_of_one_key() -> (World, ActId, ActId) {
     let base = held_in_order(&m);
     let heads = log::heads(&m.view());
     let (k, k_pub) = a.s.key();
+    let mut steps = Vec::new();
+    let mut on = heads.clone();
+    if kit_offers {
+        let offer = offered(&a, &k);
+        let offer = as_the_kit(&mut a, KIND_SIGNER_PINNED, offer, heads.clone());
+        on = vec![offer.id()];
+        steps.push(("the kit offers K's pins", offer));
+    }
     let enrol = enrolment_of(&a, &k, first_person());
-    let by_the_kit = as_the_kit(&mut a, KIND_KEY_ENROLLED, enrol, heads.clone());
+    let by_the_kit = as_the_kit(&mut a, KIND_KEY_ENROLLED, enrol, on);
     let root = a.owner;
     let by_the_root = a.s.sign(&root, a.vault, KIND_KEY_ENROLLED, enrolment_of(&a, &k, first_person()), heads);
     let raised = dual_act(&mut a, &second, &raise(), &[], vec![by_the_kit.id()]);
@@ -291,7 +300,7 @@ fn two_bindings_of_one_key() -> (World, ActId, ActId) {
         name: "two bindings of one key",
         tables,
         base,
-        steps: vec![("the kit binds K", by_the_kit), ("the root binds K", by_the_root), ("the second Owner raises on the kit's binding", raised)],
+        steps: steps.into_iter().chain([("the kit binds K", by_the_kit), ("the root binds K", by_the_root), ("the second Owner raises on the kit's binding", raised)]).collect(),
         keys: vec![k_pub]
     };
     (world, one, two)
@@ -419,19 +428,22 @@ fn s2_only_the_offer_the_binding_vouched_for_pins_in_any_order() {
     eprintln!("the order machine, S2: {} sequences, {} states", walked.sequences, walked.states);
 }
 
-/// Vault's order breaks the tie of the two bindings by act id, new with each run: the world is walked until each has
-/// come first once.
+/// Vault's order breaks the tie of the two bindings by act id, new with each run: each world (the kit's binding on its
+/// own offer of K's pins, and with none) is walked until each binding has come first once.
 #[test]
 fn s3_a_raise_on_one_of_two_bindings_of_a_key_reads_as_on_its_own_ancestry_in_any_order() {
-    let (mut walked, mut firsts) = (Walked::default(), (false, false));
-    for _ in 0..64 {
-        let (world, one, two) = two_bindings_of_one_key();
-        walked += world.walk().unwrap_or_else(|e| panic!("{e}"));
-        firsts = (firsts.0 || one < two, firsts.1 || two < one);
-        if firsts.0 && firsts.1 {
-            eprintln!("the order machine, S3: {} sequences, {} states", walked.sequences, walked.states);
-            return;
+    let mut walked = Walked::default();
+    for kit_offers in [false, true] {
+        let mut firsts = (false, false);
+        for _ in 0..64 {
+            let (world, one, two) = two_bindings_of_one_key(kit_offers);
+            walked += world.walk().unwrap_or_else(|e| panic!("{e}"));
+            firsts = (firsts.0 || one < two, firsts.1 || two < one);
+            if firsts.0 && firsts.1 {
+                break;
+            }
         }
+        assert!(firsts.0 && firsts.1, "64 runs met only one order of the two bindings");
     }
-    panic!("64 runs met only one order of the two bindings");
+    eprintln!("the order machine, S3: {} sequences, {} states", walked.sequences, walked.states);
 }

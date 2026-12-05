@@ -939,7 +939,9 @@ fn fold_vault(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
     // pin act stays Vault's rule of the root.
     let offered = core_vault::offered_pins(act).map(|(key, _)| key).filter(|key| f.vault.root().is_none_or(|r| r.key != act.body.signer || r.key != *key));
     match offered {
-        Some(key) => core_vault::fold_pins_offered(&mut vault, act, f.people.key_bound_by(&key).is_some())?,
+        // An offer is refused once a binding of its key is among its own ancestors; one beside a binding waits for a
+        // binding on its own branch (S3 of the pin line).
+        Some(key) => core_vault::fold_pins_offered(&mut vault, act, f.people.key_bound_among(&key, |bound| f.values.ancestry.is_ancestor(bound, &act.id())))?,
         None => core_vault::fold_act(&mut vault, act, &core_vault::Handed { ancestry: &f.values.ancestry, kit_anchor })?,
     }
     f.vault = vault;
@@ -1022,7 +1024,13 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         if let Some(key) = binding.filter(|_| r.word == core_people::words::KEY_NOT_FRESH)
             && f.people.key_bound_by(&key).is_some_and(|other| f.values.ancestry.concurrent(&other, &act.id()))
         {
-            f.people.note_bound_beside(key, act.id());
+            let id = act.id();
+            f.people.note_bound_beside(key, id);
+            // Its own pins stand for the acts that descend from it.
+            if core_vault::keys_offered(&f.vault).contains(&key) {
+                core_vault::vouch_for_offer(&mut f.vault, &key, &act.body.signer, &act.body.parents, id);
+                core_vault::take_pins_beside(&mut f.vault, &key, id, &[id], &f.values.ancestry);
+            }
         }
         return Err(r);
     }
