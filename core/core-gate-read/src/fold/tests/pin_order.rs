@@ -11,7 +11,10 @@ use core_setting::{SettingActPayload, SettingPlace, SlotWrite};
 fn policy_tables() -> Arc<Tables> {
     let mut core = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
     core.keys = vec![core_secret::policy::key()];
-    Arc::new(core_pack::put_together_with(&core, &[], &core_secret::policy::supplied_rules_by_verdict()).expect("the core with the policy's key"))
+    let mut tables = core_pack::put_together_with(&core, &[], &core_secret::policy::supplied_rules_by_verdict()).expect("the core with the policy's key");
+    // The pin line's tests build what the default build keeps closed: the raise of the line is allowed here.
+    tables.line_raise_allowed = true;
+    Arc::new(tables)
 }
 
 /// The policy act's payload: `value` at the vault, replacing `seen`.

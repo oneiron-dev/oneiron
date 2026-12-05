@@ -631,6 +631,23 @@ pub fn line_met_by_itself(after: Option<&Value>, met: u8) -> Result<(), Refusal>
     }
 }
 
+/// THE GATE ON THE RAISE (the switch's join, run 10): an act whose `written` values ask the next act on the policy for
+/// a signature line above format 1 is refused while the build does not allow the raise (`allowed`, the host's option
+/// `line_raise_allowed`, off by default): a verifier needs a second key's pins through a path an attacker does not
+/// control, and those are not built yet. Read from the fields every grammar keeps, so a value of a later grammar is held
+/// to it too; a value no grammar's fields read asks no line here (Setting's check refuses it). The signer asks it before
+/// it signs and the fold asks it first for every act on the policy, wherever the act was signed and however it came.
+/// What it can NOT reach: an act, a key or a row.
+pub fn line_raise_built(written: &[Value], allowed: bool) -> Result<(), Refusal> {
+    match written.iter().filter_map(line_asked).max() {
+        Some(asked) if asked > crate::SIGNATURE_FORMAT && !allowed => {
+            let why = format!("the act asks the next act on the policy for signature format {asked}; this build allows no raise of the line above format 1: the pins of a second key are not built yet");
+            Err(refused(words::POLICY_LINE_RAISE_NOT_BUILT, why))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The revision `value` states, read from the fields every grammar keeps; `None` for a value no grammar's fields read.
 pub fn revision_of(value: &Value) -> Option<u64> {
     kept_fields(value).map(|(revision, _)| revision)

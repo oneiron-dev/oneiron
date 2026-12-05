@@ -207,9 +207,16 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     }
     // The close names what it drops: a draft that closes the policy's window is signed only when its own value names
     // every live capsule it drops (grammar 2's `drops`), on every way of signing.
+    // THE GATE ON THE RAISE, first: a build that does not allow it signs no act asking a line above 1, and no offer of
+    // a key's pins but the root's own (the pins of a second key are not built yet).
     for draft in drafts.iter().filter(|draft| core_gate_read::crypto_policy::writes_the_policy(&draft.kind, &draft.payload)) {
         let written = core_setting::SettingActPayload::values_written(&draft.kind, &draft.payload, &core_secret::policy::KEY_CRYPTO_POLICY);
+        core_secret::policy::line_raise_built(&written, read.tables.line_raise_allowed)?;
         core_gate_read::crypto_policy::close_names_its_drops(&read.snapshot, &written)?;
+    }
+    if !read.tables.line_raise_allowed && drafts.iter().any(|draft| draft.kind == core_vault::part::KIND_SIGNER_PINNED && postcard::from_bytes::<core_vault::part::PinOffered>(&draft.payload).is_ok()) {
+        let why = "the act offers a key's pins; this build allows no raise of the signature line above format 1 and signs no offer: the pins of a second key are not built yet";
+        return Err(Refusal::new(core_secret::words::POLICY_LINE_RAISE_NOT_BUILT, why));
     }
     let Some(vault) = read.folded.vault.vault() else {
         return Err(Refusal::new(crate::core_body::part_b::words::NEEDS_ROOT, "a signed act of the authority log needs a rooted vault"));
@@ -263,7 +270,7 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
         // exactly these pins (Vault's `take_pins_at_binding`). Where the key is not kept here the verb hands its pins
         // in (`EnrolPinnedKeyArgs`, `BindOwnKeyArgs`); an Owner's key that comes with none while line 2 stands is
         // refused ([`pins_or_refusal`]).
-        if let Some(bound) = key_the_draft_binds(&to_sign.draft).filter(|(_, bound)| read.folded.vault.pins_of(bound).is_none() && !offered.contains(bound)) {
+        if let Some(bound) = key_the_draft_binds(&to_sign.draft).filter(|(_, bound)| read.tables.line_raise_allowed && read.folded.vault.pins_of(bound).is_none() && !offered.contains(bound)) {
             match core_vault::signer_pinned(&gate.keystore, &KeyHandle(bound.1.id()), vault) {
                 Some(pinned) => {
                     let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));

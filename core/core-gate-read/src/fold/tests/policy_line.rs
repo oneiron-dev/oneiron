@@ -19,7 +19,10 @@ pub(super) fn policy_act(a: &mut StartA, owner: &KeyHandle, value: &Policy, seen
 pub(super) fn policy_tables() -> Arc<Tables> {
     let mut core = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
     core.keys = vec![core_secret::policy::key()];
-    Arc::new(core_pack::put_together_with(&core, &[], &core_secret::policy::supplied_rules_by_verdict()).expect("the core with the policy's key"))
+    let mut tables = core_pack::put_together_with(&core, &[], &core_secret::policy::supplied_rules_by_verdict()).expect("the core with the policy's key");
+    // The pin line's tests build what the default build keeps closed: the raise of the line is allowed here.
+    tables.line_raise_allowed = true;
+    Arc::new(tables)
 }
 
 /// After start A on [`policy_tables`]: a second person made an Owner with a key of owner grade, so two keys of Owners

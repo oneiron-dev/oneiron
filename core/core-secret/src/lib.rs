@@ -426,6 +426,9 @@ pub mod words {
     /// The act raises the signature line to format 2 while a key of an Owner holds no hash-based pins, or while no
     /// key signs as an Owner (a hosted vault before the Owner's first key is bound and pinned).
     pub const POLICY_LINE_OWNER_KEY_NOT_PINNED: Name = Name::new("secret.policy_line_owner_key_not_pinned");
+    /// The act asks the next act on the policy for a signature line above format 1 and the build allows no raise of
+    /// the line (`core_pack::Tables::line_raise_allowed`, off by default): the pins of a second key are not built yet.
+    pub const POLICY_LINE_RAISE_NOT_BUILT: Name = Name::new("secret.policy_line_raise_not_built");
     /// A close of the policy's window would drop a live capsule (or a registration that does not read) that the
     /// call does not name as dropped.
     pub const POLICY_CLOSE_DROPS_UNNAMED: Name = Name::new("secret.policy_close_drops_unnamed");

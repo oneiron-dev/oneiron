@@ -24,7 +24,10 @@ fn machine_tables() -> Arc<Tables> {
     let mut core = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
     let wait = KeyDecl::new(people_acts::RECOVERY_WAIT, Value::Int(0), Value::Int(259_200_000), CompareRule::LargerIsStricter).risky();
     core.keys = vec![core_secret::policy::key(), wait];
-    Arc::new(core_pack::put_together_with(&core, &[], &core_secret::policy::supplied_rules_by_verdict()).expect("the core with the policy's key and the wait"))
+    let mut tables = core_pack::put_together_with(&core, &[], &core_secret::policy::supplied_rules_by_verdict()).expect("the core with the policy's key and the wait");
+    // The pin line's tests build what the default build keeps closed: the raise of the line is allowed here.
+    tables.line_raise_allowed = true;
+    Arc::new(tables)
 }
 
 /// One small world: the acts every machine holds first, the steps walked in every order, the keys watched.

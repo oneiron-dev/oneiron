@@ -1026,8 +1026,8 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         {
             let id = act.id();
             f.people.note_bound_beside(key, id);
-            // Its own pins stand for the acts that descend from it.
-            if core_vault::keys_offered(&f.vault).contains(&key) {
+            // Its own pins stand for the acts that descend from it (a build that keeps the raise closed takes none).
+            if cx.tables.line_raise_allowed && core_vault::keys_offered(&f.vault).contains(&key) {
                 core_vault::vouch_for_offer(&mut f.vault, &key, &act.body.signer, &act.body.parents, id);
                 core_vault::take_pins_beside(&mut f.vault, &key, id, &[id], &f.values.ancestry);
             }
@@ -1043,7 +1043,11 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         return Err(r);
     }
     grants_end_with_a_put_out(f, act);
-    pins_at_binding(f, act);
+    // Under a build that keeps the raise closed, no key but the root takes pins: an offer is not taken, so no such key
+    // signs a dual act whose pins one copy holds and another does not (the second key's pins are not built yet).
+    if cx.tables.line_raise_allowed {
+        pins_at_binding(f, act);
+    }
     if let Some(key) = binding.filter(|key| f.people.key_bound_by(key) == Some(act.id()))
         && let Err(r) = owner_key_pinned_at_binding(f, cx, act, &key)
     {
@@ -1382,6 +1386,9 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
     // it), by the verdict of its OWN signature against its signer's pins (a vault rooted before format 2 and not
     // pinned: legacy).
     if crate::crypto_policy::writes_the_policy(&act.body.kind, &act.body.payload) {
+        // THE GATE ON THE RAISE, first: under a build that does not allow it, an act asking a line above 1 counts for
+        // nothing here, whoever signed it and however it came (another machine, a backup, a joined image).
+        core_secret::policy::line_raise_built(&crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload), cx.tables.line_raise_allowed)?;
         let before = crate::crypto_policy::policy_values_replaced(&f.setting, &cx.tables.keys, &act.body.payload, &ancestors);
         let verdict = f.vault.verdict_among(act, ancestry);
         core_secret::policy::signed_at_least(&before, verdict)?;
