@@ -240,3 +240,36 @@ fn an_agent_settles_no_proposal_it_opened_another_requester_with_a_reviewers_yes
     let mine: Forked = by(&mut vault, None, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
     let _: Settled = by(&mut vault, None, verbs::REJECT, &ForkRef { fork: mine.fork });
 }
+
+/// Reading 12, sentence 1 on TWO machines (the brief's section 9): two people edit one head at two anchors, each on
+/// a machine of their own, and the edits meet at the exchange; then the other machine deletes only the character
+/// just before a quote that does not change, and the replace on that quote's anchor is tried after the exchange.
+#[test]
+fn sentence_1_on_two_machines_two_peoples_edits_meet_at_the_exchange_and_a_delete_just_before_a_quote_is_tried() {
+    let mut first = vault();
+    let head = page(&mut first, "heron", TEXT);
+    let member = first.let_in("a member", Some(home()));
+    let mut second = first.pair_a_second_machine();
+    first.give_a_full_copy(&mut second);
+    let at = |text: &str, word: &str| text.find(word).expect("the word stands") as u32;
+    let shallows = anchor(&mut first, None, head, at(TEXT, "shallows"), at(TEXT, "shallows") + 8);
+    let heron = anchor(&mut second, Some(&member), head, at(TEXT, "heron"), at(TEXT, "heron") + 5);
+    let _: Edited = by(&mut second, Some(&member), verbs::EDIT, &replace(head, heron, "egret", Vec::new()));
+    let _: Edited = by(&mut first, None, verbs::EDIT, &replace(head, shallows, "reeds", Vec::new()));
+    first.exchange_with(&mut second);
+    let met = "the egret stood in the reeds at dawn";
+    let DocumentSeen::Text(there) = by(&mut second, Some(&member), verbs::READ, &ReadArgs::Text { document: head, at: None }) else { panic!("a text") };
+    assert_eq!((text_of(&mut first, head, None).0, there.text), (met.to_string(), met.to_string()), "both edits stand on both machines");
+    // The other machine deletes only the space just before "dawn"; the quote itself does not change.
+    let dawn = anchor(&mut first, None, head, at(met, "dawn"), at(met, "dawn") + 4);
+    let space = anchor(&mut second, Some(&member), head, at(met, "dawn") - 1, at(met, "dawn"));
+    let _: Edited = by(&mut second, Some(&member), verbs::EDIT, &replace(head, space, "", Vec::new()));
+    first.exchange_with(&mut second);
+    assert_eq!(text_of(&mut first, head, None).0, "the egret stood in the reeds atdawn");
+    let tried = first.owner_answer(verbs::EDIT, &replace(head, dawn, "dusk", Vec::new()), home());
+    // NOT PASSED with DOCED-CURSOR: the anchor's start cursor is the deleted space, which the live read no longer
+    // places, and the Gate gives no cursor carried past a deleted character (`MemoryCalls::cursor_offset` answers
+    // `None` through the act's Memory). Today's answer is pinned: the anchor is detached, nothing is written.
+    assert_eq!(refused(tried).word.as_str(), "documents.anchor_detached", "today's answer of the clause that waits for DOCED-CURSOR");
+    assert_eq!(text_of(&mut first, head, None).0, "the egret stood in the reeds atdawn", "the detached edit wrote nothing");
+}

@@ -126,14 +126,15 @@ fn sentence_2_and_9_a_merge_keeps_both_sides_one_head_move_names_both_versions_i
     let head = page(&mut vault, "heron", TEXT);
     let member = vault.let_in("a member", Some(home()));
     let at_fork = text_of(&mut vault, head, None).1;
-    let forked = fork(&mut vault, Some(&member), head, Some("a calmer ending"));
-    assert_eq!(forked.base, at_fork, "the fork is at the version read");
-    let dawn = anchor(&mut vault, Some(&member), forked.fork, 35, 39);
-    let _: Edited = by(&mut vault, Some(&member), verbs::EDIT, &one_edit(forked.fork, Placement::ReplaceQuotedSpan, dawn, "dusk"));
-    // The head keeps moving.
+    // The head moves FIRST; the fork is then opened at the version saved before it moved, and reads that old base.
     let the = anchor(&mut vault, None, head, 0, 4);
     let _: Edited = by(&mut vault, None, verbs::EDIT, &one_edit(head, Placement::InsertAfterAnchor, the, "grey "));
     let before = text_of(&mut vault, head, None).1;
+    let forked: Forked = by(&mut vault, Some(&member), verbs::FORK, &ForkArgs { entity: head.entity, at: Some(at_fork.clone()), proposal: None, reason: Some("a calmer ending".into()) });
+    assert_eq!(forked.base, at_fork, "the fork is at the version named");
+    assert_eq!(text_of(&mut vault, forked.fork, None).0, TEXT, "the fork reads the old base, not the moved head");
+    let dawn = anchor(&mut vault, Some(&member), forked.fork, 35, 39);
+    let _: Edited = by(&mut vault, Some(&member), verbs::EDIT, &one_edit(forked.fork, Placement::ReplaceQuotedSpan, dawn, "dusk"));
     assert_eq!(text_of(&mut vault, forked.fork, None).0, "the heron stood in the shallows at dusk", "the fork holds its own edit only");
     // A switch on the moved head is refused, and nothing of it is stored.
     let switch = AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Switch };
@@ -153,8 +154,16 @@ fn sentence_2_and_9_a_merge_keeps_both_sides_one_head_move_names_both_versions_i
     // commit). The refused switch above left the head's version, and stored no head move: one stands after the
     // merge (below).
     let changed: Vec<&RowKey> = receipt.changed.iter().collect();
-    assert!(changed.iter().any(|k| k.table == kinds::HEAD_MOVE), "the head move is in the accept's commit: {changed:?}");
-    assert!(changed.iter().any(|k| k.table.as_str() == "memory.document" && k.key.starts_with(&head.entity.id().to_stored())), "the head's operation is in the same commit: {changed:?}");
+    let entity = head.entity;
+    // The head's new operation is a head of the version after that the version before did not name.
+    let new_ops: Vec<_> = after.heads.iter().filter(|op| !before.heads.contains(op)).map(|op| core_pack_api::rows::memory::document_op_key(entity, *op)).collect();
+    assert!(!new_ops.is_empty(), "the merge made an operation on the head: {after:?}");
+    for key in &new_ops {
+        assert!(changed.contains(&key), "the accept's ONE receipt names the head's new operation {key:?}: {changed:?}");
+    }
+    let fork_op = forked.fork.fork.expect("a fork").id().to_stored();
+    assert!(changed.iter().any(|k| k.table == kinds::HEAD_MOVE && k.key.ends_with(&moved.head_move.to_stored())), "and the head move's row: {changed:?}");
+    assert!(changed.iter().any(|k| k.table == kinds::FORK && k.key.ends_with(&fork_op)), "and the fork's row with its state: {changed:?}");
     let stored = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::HEAD_MOVE).count();
     vault.reopen();
     assert_eq!(stored, 1, "one head move is stored, no other");

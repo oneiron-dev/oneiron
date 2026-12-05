@@ -148,8 +148,9 @@ pub enum WholeWritten {
     /// The smallest change was made on the head, on the version `before`: it took out the characters `took`
     /// of the text at `before`, and what it put in stands at `landed` of the text at `after`. No word is
     /// answered. The inverse edit (the declared undo, `documents.edit`): an anchor over `landed` at `after`,
-    /// replaced by the text of `took` read at `before`. `landed` is `None` when the head had moved since
-    /// `before`: the change stands beside the later edits, and where is the core's to say (DOCED-LANDED).
+    /// replaced by the text of `took` read at `before`. `took` and `landed` span every run the text changed
+    /// (only the runs that differ are written). A whole text is merged only on the head as it stood, so `landed`
+    /// is always given since 0.2.0 (a text read from a moved head is a rewrite fork); `None` stays in the form.
     MergedIntoHead { before: Version, after: Version, took: Span, landed: Option<Span> },
     /// The whole text is kept as a rewrite fork; the HEAD IS AS IT WAS, so no edit takes this back:
     /// `taken_back_by` names the verb that does (`documents.withdraw`, by the fork's opener, with `fork.fork`).

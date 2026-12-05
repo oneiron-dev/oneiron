@@ -174,3 +174,23 @@ proptest! {
         prop_assert_eq!(index.span(a, b).ok().map(str::to_owned), expected);
     }
 }
+
+/// The version rose (0.1.0 landed, 0.2.0 here: three error words, a stored field, the meaning of a whole text on a
+/// moved base), and a proposal row of the LANDED form reads in the new one as opened by a writer of unknown class
+/// (`opener_class: None`), whose own verdict the body refuses (`verdict_is_not_the_openers`). The install of 0.2.0
+/// OVER a vault holding 0.1.0 rows is NOT PASSED: CODEH-N4 (the core's upgrade of an installed pack) is not here.
+#[test]
+fn a_landed_proposal_row_reads_as_of_unknown_class_and_the_install_over_the_landed_version_waits_for_codeh_n4() {
+    use core_pack_api::decls::grant::Holder;
+    #[derive(serde::Serialize)]
+    struct LandedProposalRow {
+        proposal: Id,
+        opener: Holder,
+        reason: Option<String>,
+    }
+    assert!(crate::VERSION > core_pack_api::Version::new(0, 1, 0), "the declaration changed: its version rose");
+    let opener = Holder { kind: core_pack_api::decls::grant::HolderKind::Person, id: Id::of(Purpose::new("documents.test"), &[b"an opener"]) };
+    let landed = LandedProposalRow { proposal: Id::of(Purpose::new("documents.test"), &[b"a proposal"]), opener, reason: Some("a reason".into()) };
+    let read: crate::forms::ProposalRow = core_pack_api::rows::form::decode(&core_pack_api::rows::form::encode(&landed).unwrap()).expect("a landed row reads");
+    assert_eq!((read.opener, read.reason.as_deref(), read.opener_class), (opener, Some("a reason"), None));
+}
