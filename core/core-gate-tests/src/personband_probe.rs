@@ -3,11 +3,11 @@
 //! pack `diary`, B reads it by every read path this crate reaches. Each test is named `todays_limit_...` and holds
 //! what happens TODAY, one path each, so the mend turns each one (its assertion becomes "B is given nothing").
 //!
-//! Since the first build run of the row only named holders read, the page's kind declares
-//! `ReaderRule::Holders { owner: OwnerReads::No }`: Memory writes the page's holders row (its writer alone) beside it,
-//! and every read and write of Memory's judges the row by it. Each test keeps its name and holds the new condition:
-//! B is given nothing, the Owner is given nothing, B's write is refused and A's page reads as A wrote it. Before the
-//! run the page declared nothing (no rule of a Memory kind existed) and every member at the place read it.
+//! Since the first build run of the row only named holders read, the page's kind declares `ReaderRule::Holders`:
+//! Memory writes the page's holders row (its writer alone) beside it, and every read and write of Memory's judges the
+//! row by it. Each test keeps its name and holds the new condition: B is given nothing, B's write is refused and A's
+//! page reads as A wrote it. Since the owner's ruling PERSONBAND-OWNER-READ (the mend's run), the Owner is given the
+//! row and his edit lands. Before the first run the page declared nothing and every member at the place read it.
 
 use crate::g1::{at, call, call_framed, call_signed_at, done};
 use crate::open::{OpenArgs, Start, StoreAt, vault_place};
@@ -47,7 +47,7 @@ fn home() -> Place {
 fn page_kind() -> KindDecl {
     let indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
     let marked = Some(core_rows::layout::DocumentLayout::MarkedText);
-    let held = ReaderRule::Holders { owner: core_rows::store::OwnerReads::No };
+    let held = ReaderRule::Holders;
     KindDecl { indexed, writer_admission: vec![QUILL], document_layout: marked, readers: held, ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
 }
 
@@ -112,6 +112,17 @@ enum Move {
     Archive,
     /// `MemoryCalls::delete_own_kind` of the page's row.
     DeleteOwnKind,
+    /// A new page `second-` + the page's name put by the door, its holders row written again to name a second
+    /// holder (this person) beside the writer.
+    SecondHolder(Id),
+    /// A holders row put by hand over the page's standing list, naming this person beside the writer.
+    RewriteList(Id),
+    /// A bare delete of the page's holders row.
+    DeleteList,
+    /// A holders row put by hand, as Memory's move would write it, for a page no row of the batch gives birth to.
+    ListAlone,
+    /// A raw draft of a new held page `raw-` + the page's name, with no holders row.
+    RawPage,
 }
 
 struct DiaryBody(Name);
@@ -194,6 +205,33 @@ fn change(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, named: String,
         }
         Move::Archive => memory.archive(view, &writer, &asked)?,
         Move::DeleteOwnKind => memory.delete_own_kind(view, &writer, &asked)?,
+        Move::SecondHolder(second) => {
+            let new = NewEntity { origin: format!("second-{named}").into_bytes(), place: cx.place, label: "a page".into(), fields: Default::default(), level: core_rows::scope::level::PRIVATE, document: Some(WORDS.into()), source: Source::UserStated, written_from: Vec::new() };
+            let (_, mut batch) = memory.put_entity(view, &kind, &writer, new)?;
+            for want in &mut batch.wants {
+                if let core_rows::store::Want::Put(d) = want && d.key.table == core_rows::memory::TABLE_HOLDERS {
+                    let two = core_rows::memory::Holders { named: vec![core_rows::memory::Holder::Person(cx.actor.id), core_rows::memory::Holder::Person(second)] };
+                    *d = core_rows::store::Draft::of(d.key.clone(), d.kind.clone(), d.place, &two);
+                }
+            }
+            batch
+        }
+        Move::RewriteList(second) => {
+            let two = core_rows::memory::Holders { named: vec![core_rows::memory::Holder::Person(cx.actor.id), core_rows::memory::Holder::Person(second)] };
+            core_rows::store::Batch::new().put(core_rows::store::Draft::of(core_memory::holders_key(&asked), core_rows::memory::KIND_HOLDERS, cx.place, &two))
+        }
+        Move::DeleteList => core_rows::store::Batch::new().delete(core_memory::holders_key(&asked)),
+        Move::ListAlone => {
+            let at = core_memory::holders_key(&core_memory::shapes::entity_key(page(&format!("alone-{named}"))));
+            let first = core_rows::memory::Holders::of_writer(cx.actor.id);
+            core_rows::store::Batch::new().expect(at.clone(), core_rows::store::Expected::Absent).put(core_rows::store::Draft::of(at, core_rows::memory::KIND_HOLDERS, cx.place, &first))
+        }
+        Move::RawPage => {
+            let at = core_memory::shapes::entity_key(page(&format!("raw-{named}")));
+            let mut body = core_rows::memory::EntityBody::new(PAGE, "a raw page");
+            body.level = core_rows::scope::level::PRIVATE;
+            core_rows::store::Batch::new().expect(at.clone(), core_rows::store::Expected::Absent).put(core_rows::store::Draft::of(at, PAGE, cx.place, &body))
+        }
     };
     Ok(Answer { batch, ..Answer::default() })
 }
@@ -202,6 +240,7 @@ fn change(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, named: String,
 struct Member {
     device: Keystore,
     key: KeyHandle,
+    person: Id,
 }
 
 fn invite_member(gate: &mut Gate, label: &str, ms: u64) -> Member {
@@ -215,7 +254,7 @@ fn invite_member(gate: &mut Gate, label: &str, ms: u64) -> Member {
     done(crate::call::invitee::accept_on_own_proof(gate, &device, &key, invited.invitation, secret, &format!("{label} accepts"), vault_place(), at(ms + 10)).expect("the accept is prepared"));
     let role = crate::core_body::part_b::grant::RoleArgs { holder: core_decls::grant::Holder::person(invited.person), role: core_decls::grant::roles::MEMBER, reach: core_grant::Reach::At(home()) };
     done(call(gate, &format!("member role for {label}"), "grant.give_role", &role, home(), at(ms + 20)));
-    Member { device, key }
+    Member { device, key, person: core_decls::grant::Holder::person(invited.person).id }
 }
 
 /// The Owner adds the diary's two verbs to the member role (Setting's own verb), as an Owner who lets members keep
@@ -355,7 +394,7 @@ fn todays_limit_the_owner_reads_the_page_a_member_wrote() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, _b) = a_wrote_a_page(&dir);
     let text: Option<String> = output(call(&mut gate, "the Owner reads A's document", "memory.read_document", &page("a-diary"), home(), at(3_100)));
-    assert_eq!(text, None, "the Owner is given nothing of a member's held page whose kind says `owner: No`");
+    assert_eq!(text.as_deref(), Some(WORDS), "the Owner is given a member's held page (PERSONBAND-OWNER-READ)");
 }
 
 #[test]
@@ -401,7 +440,7 @@ fn todays_limit_the_owner_opens_a_page_a_member_stamped_sealed() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, _b) = a_sealed_a_page(&dir);
     let text: Option<String> = output(call(&mut gate, "the Owner reads A's sealed page", "memory.read_document", &page("sealed-a"), home(), at(4_100)));
-    assert_eq!(text, None, "the Owner is given nothing of a held page whose kind says `owner: No`, sealed or not");
+    assert_eq!(text.as_deref(), Some(WORDS), "the Owner opens a member's held page, sealed too (PERSONBAND-OWNER-READ)");
 }
 
 // The write side (the lead's answer of 02:35): what B can CHANGE of A's page. A row a caller is not shown should be
@@ -677,10 +716,10 @@ fn b_is_given_the_same_bytes_whether_or_not_as_held_pages_exist() {
     assert!(without.iter().any(|answer| answer.len() > 40), "B's own page is found: the answers are not all empty");
 }
 
-/// The erase of a held row is the Owner's too (the design, chapter 2c): he is given nothing of A's page, yet his
-/// erase reaches it, and the page's holders row goes with it.
+/// The erase of a held row is the Owner's too (the design, chapter 2c; PERSONBAND-OWNER-READ): his erase reaches A's
+/// page, and the page's holders row goes with it.
 #[test]
-fn the_owner_erases_a_held_page_he_is_not_shown_and_its_holders_row_goes_with_it() {
+fn the_owner_erases_a_held_page_and_its_holders_row_goes_with_it() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, a, _b) = a_wrote_a_page(&dir);
     let key = core_memory::shapes::entity_key(page("a-diary"));
@@ -692,4 +731,124 @@ fn the_owner_erases_a_held_page_he_is_not_shown_and_its_holders_row_goes_with_it
     gate.tick(at(90_000_000), crate::tick::TickBudget::default());
     assert_eq!(a_reads(&mut gate, &a), Peek::default(), "the page is gone from A's reads");
     assert!(gate.store.snapshot().get(&core_memory::holders_key(&key)).is_none(), "its holders row went with it");
+}
+
+// The mend of the first run (Sun 6 Dec 2026): what the readings found, each a test, and the owner's ruling
+// PERSONBAND-OWNER-READ, its first half.
+
+fn claim_about(subject: EntityId) -> crate::core_body::part_a::memory::StateClaimInput {
+    crate::core_body::part_a::memory::StateClaimInput { kind: core_memory::shapes::KIND_CLAIM, subject, predicate: Name::new("test.mentions"), value: "the harbour".into(), holds: core_rows::scope::Window::ALWAYS, source: Source::UserStated, stake: core_memory::Stake::Ordinary, level: 0, written_from: Vec::new(), origin: b"a claim of B's".to_vec() }
+}
+
+fn refusal_word(answer: &CallAnswer) -> Option<Name> {
+    match answer {
+        CallAnswer::Refused { refusal, .. } => Some(refusal.word.clone()),
+        _ => None,
+    }
+}
+
+/// A claim is a write on its subject (reading 1's HIGH): B's claim about A's held page and about A's sealed page is
+/// answered as B's claim about a page that was never written, and A's page reads as A wrote it.
+#[test]
+fn bs_claim_about_as_held_or_sealed_page_is_answered_as_for_a_page_not_there() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, b) = a_sealed_a_page(&dir);
+    let absent = refusal_word(&as_member_at(&mut gate, &b, "B claims about no page", &Name::new("memory.state_claim"), &claim_about(page("never-written")), 5_000));
+    assert_eq!(absent, Some(core_memory::words::NO_SUCH_ROW), "a claim about a page not there is refused");
+    for (named, ms) in [("a-diary", 5_100), ("sealed-a", 5_200)] {
+        let word = refusal_word(&as_member_at(&mut gate, &b, "B claims about A's page", &Name::new("memory.state_claim"), &claim_about(page(named)), ms));
+        assert_eq!(word, absent, "B's claim about {named} is answered as for a page not there");
+    }
+    assert_eq!(a_reads(&mut gate, &a), as_a_wrote_it(), "A's page reads as A wrote it");
+}
+
+/// A row written from a source is a write that hangs on it (reading 2's MED): B's record written from A's held page
+/// is refused with the word of a source not shown, the word of a source not there.
+#[test]
+fn bs_record_written_from_as_held_page_is_refused_as_one_from_a_row_not_there() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, _a, b) = a_wrote_a_page(&dir);
+    let from = |named: &str| crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "a summary".into(), fields: Default::default(), source: Source::Inferred, level: 0, written_from: vec![core_memory::shapes::entity_key(page(named))], origin: named.as_bytes().to_vec() };
+    let absent = refusal_word(&as_member_at(&mut gate, &b, "B writes from no page", &Name::new("memory.put_record"), &from("never-written"), 5_000));
+    let held = refusal_word(&as_member_at(&mut gate, &b, "B writes from A's page", &Name::new("memory.put_record"), &from("a-diary"), 5_100));
+    assert_eq!(held, Some(core_memory::words::SOURCE_NOT_SHOWN), "B's record from A's held page is refused");
+    assert_eq!(held, absent, "the same word as a source not there");
+}
+
+/// A's act, a move of the diary's body that writes a holders row or a held row by hand: refused at the commit by
+/// word, and B is given nothing of A's pages after it.
+fn as_hand_is_refused(step: Move, b_peeks_at: &str) {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, b) = a_wrote_a_page(&dir);
+    let answer = as_member(&mut gate, &a, "A's body writes by hand", &CHANGE, &("a-diary".to_string(), step), 5_000);
+    assert_eq!(refusal_word(&answer), Some(crate::words::NOT_YOUR_TABLE), "{step:?} is refused at the commit: {answer:?}");
+    for named in ["a-diary", b_peeks_at] {
+        let peek: Peek = output(as_member(&mut gate, &b, "B peeks", &PEEK, &named.to_string(), 6_000));
+        assert_eq!(peek, Peek::default(), "B is given nothing of {named} after {step:?}");
+    }
+    assert_eq!(a_reads(&mut gate, &a), as_a_wrote_it(), "A's page reads as A wrote it");
+}
+
+/// The holders row only as Memory's move made it (both readings' HIGH; the first run's NEED-NOW 1): a body that names
+/// a second holder at the write, rewrites a standing list, deletes a list bare, or writes a list with no row beside
+/// it, is refused by word.
+#[test]
+fn a_holders_row_not_made_by_memorys_move_is_refused_at_the_commit() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (_, _, b) = two_members(&dir);
+    for step in [Move::SecondHolder(b.person), Move::RewriteList(b.person), Move::DeleteList, Move::ListAlone] {
+        as_hand_is_refused(step, "second-a-diary");
+    }
+}
+
+/// A row of a `Holders` kind is born only with its list (reading 1's HIGH): a pack body's raw draft of its held kind,
+/// with no holders row, is refused by word.
+#[test]
+fn a_raw_draft_of_a_held_kind_with_no_list_is_refused_at_the_commit() {
+    as_hand_is_refused(Move::RawPage, "raw-a-diary");
+}
+
+/// PERSONBAND-OWNER-READ, its first half: the Owner's edit of a member's held page lands, and A reads it.
+#[test]
+fn the_owners_edit_of_a_members_held_page_lands() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, _b) = a_wrote_a_page(&dir);
+    let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page("a-diary"), offset: 0, remove: 0, insert: "Seen. ".into(), source: Source::UserStated, written_from: Vec::new() };
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("an edit encodes"), ..ActInput::default() };
+    done(call_framed(&mut gate, "the Owner edits A's page", &Name::new("memory.edit_document"), frame, home(), at(5_000)));
+    assert_eq!(a_reads(&mut gate, &a).read_at, Some(format!("Seen. {WORDS}")), "the Owner's edit lands on A's page");
+}
+
+/// The seam of the ruling's second half (the access record, a later run): every giving of a held row to the Owner
+/// and every write of his on one passes `core_scope::reader::owner_access`. TODAY it records nothing: the Owner reads
+/// A's held page and no row of Memory's tables is added or changed by that read.
+#[test]
+fn todays_limit_the_owner_reads_as_held_page_and_no_access_record_stands() {
+    fn memory_rows(gate: &Gate) -> Vec<(RowKey, Id)> {
+        let snapshot = gate.store.snapshot();
+        snapshot.raw_rows().filter(|(key, _)| key.table.is_under(&core_rows::memory::MEMORY)).map(|(key, row)| (key.clone(), row.version())).collect()
+    }
+    use core_rows::store::RowKey;
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, _a, _b) = a_wrote_a_page(&dir);
+    let before = memory_rows(&gate);
+    let text: Option<String> = output(call(&mut gate, "the Owner reads A's document", "memory.read_document", &page("a-diary"), home(), at(5_000)));
+    assert_eq!(text.as_deref(), Some(WORDS), "the Owner reads A's held page");
+    assert_eq!(memory_rows(&gate), before, "TODAY: no access record stands for the Owner's read");
+}
+
+/// A receipt line whose row the one judge withholds (reading 2's MED): B is handed no key of a row of A's held page
+/// in A's commit (the page, its document, its lineage, its holders row), though each line's place and band admit B.
+#[test]
+fn b_is_handed_no_receipt_line_of_as_commit_on_as_held_page() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, b) = two_members(&dir);
+    let (_, receipt) = done(as_member(&mut gate, &a, "A writes its page", &PUT, &"a-diary".to_string(), 2_000));
+    let read = gate.read_state(at(3_000));
+    let holder = |m: &Member| core_decls::grant::Holder { kind: core_decls::grant::HolderKind::Person, id: m.person };
+    let seen = |m: &Member| crate::commit::receipt_as_seen(&read.snapshot, &receipt.id, &crate::judge::reader_at(&read, &holder(m), &home()).expect("a member reads at home")).expect("the receipt's head").changed;
+    assert!(seen(&a).iter().any(|key| *key == core_memory::shapes::entity_key(page("a-diary"))), "A is handed the line of its page");
+    let memorys = |keys: Vec<core_rows::store::RowKey>| keys.into_iter().filter(|key| key.table.is_under(&core_rows::memory::MEMORY)).collect::<Vec<_>>();
+    assert!(memorys(seen(&a)).len() > 1, "A is handed the lines of its page's rows");
+    assert_eq!(memorys(seen(&b)), Vec::new(), "B is handed no key and no kind of a row of A's held page (the Gate's own rows of the call stay)");
 }

@@ -110,21 +110,20 @@ pub enum Holder {
     Power(Name),
 }
 
-/// The body of a row of [`TABLE_HOLDERS`]: who holds the row and whether the Owner reads it beside them, as the
-/// row's kind declared at the write (`ReaderRule::Holders { owner }`). The list is sorted and holds each holder once.
-/// It can NOT reach a row's words: it is judged by Scope (`core_scope::reader::held_row_readable`) with the row.
+/// The body of a row of [`TABLE_HOLDERS`]: who holds the row (`ReaderRule::Holders`; the vault's Owner reads it
+/// beside them, by Scope's one judge of his access). The list is sorted and holds each holder once. It carries no
+/// word on the Owner. It can NOT reach a row's words: it is judged by Scope (`core_scope::reader::held_row_readable`)
+/// with the row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Holders {
     /// The holders, sorted, each once.
     pub named: Vec<Holder>,
-    /// Whether the vault's Owner reads the row beside its holders, as its kind declared.
-    pub owner: crate::store::OwnerReads,
 }
 
 impl Holders {
     /// A held row's first list: its writer alone.
-    pub fn of_writer(writer: Id, owner: crate::store::OwnerReads) -> Holders {
-        Holders { named: vec![Holder::Person(writer)], owner }
+    pub fn of_writer(writer: Id) -> Holders {
+        Holders { named: vec![Holder::Person(writer)] }
     }
     /// True when `person` is a named person holder.
     pub fn names_person(&self, person: Id) -> bool {

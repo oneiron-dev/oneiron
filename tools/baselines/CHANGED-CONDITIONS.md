@@ -559,3 +559,8 @@ another hash under them is refused at install, for a removed pack too.
   a caller is not shown is a row that caller cannot write), so each test's actor is now a caller the Gate shows the
   row (the Owner); in the second, the dreamer, shown nothing, is answered `memory.no_such_row`; in the last, the Owner
   erases the row. The names are kept.
+- core-gate-bodies `core_body::part_a::memory::tests::an_own_delete_that_reaches_a_row_someone_else_wrote_is_refused_whole`
+  (the mend of the row only named holders read, its part 2.1: a claim is a write on its subject): ben, who states the
+  claim about ana's entity, must now be shown that entity, so he states it while the bench's Owner, and ana is the
+  Owner for her delete. What the test proves is unchanged: an own delete that reaches another's claim is refused
+  whole. The name is kept.

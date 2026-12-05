@@ -83,6 +83,10 @@ pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -
 pub fn write_target(view: &dyn View, own: &ScopeValue, key: &RowKey, ignoring_archive: bool) -> Result<Row, core_base::register::Refusal> {
     let absent = || core_base::register::Refusal::new(crate::words::NO_SUCH_ROW, "no such row");
     let row = view.get(key).ok_or_else(absent)?;
+    // The Owner passes the write-side judge for every write move on every row (PERSONBAND-OWNER-READ).
+    if core_scope::reader::owner_access(own, &row.place, row.stamp.when) {
+        return Ok(row);
+    }
     let shown = match key.table {
         ref table if !is_content_table(table) => true,
         ref table if *table == TABLE_DOCUMENT => edit_shown(view, own, key),
@@ -91,15 +95,13 @@ pub fn write_target(view: &dyn View, own: &ScopeValue, key: &RowKey, ignoring_ar
     shown.then_some(row).ok_or_else(absent)
 }
 
-/// The erase's read of its target: [`write_target`] with the archive mark ignored, and besides it the Owner (the one
-/// scope that reaches the sealed band of the row's place), whose erase reaches every row, a held row he does not
-/// read included. A row not there, and a row of Memory's content that no read shows any more (deleted, its erase
-/// begun), pass to the erase as before. It can NOT give the erase a row another reader is shown and this one is not.
+/// The erase's read of its target: [`write_target`] with the archive mark ignored (the Owner's erase reaches every
+/// row, a held row he does not hold included). A row not there, and a row of Memory's content that no read shows
+/// any more (deleted, its erase begun), pass to the erase as before. It can NOT give the erase a row another reader
+/// is shown and this one is not.
 pub fn erase_target(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Result<(), core_base::register::Refusal> {
-    let Some(row) = view.get(key) else { return Ok(()) };
     let readable_now = matches!(presence(view, key), Some(PresenceState::Shown | PresenceState::Archived | PresenceState::Sealed));
-    let the_owner = core_scope::ScopeValueRules::admits(own, &row.place, row.stamp.when, core_rows::scope::level::SEALED);
-    if is_content_table(&key.table) && readable_now && !the_owner { write_target(view, own, key, true).map(|_| ()) } else { Ok(()) }
+    if view.get(key).is_some() && is_content_table(&key.table) && readable_now { write_target(view, own, key, true).map(|_| ()) } else { Ok(()) }
 }
 
 /// "Would this reader be given the row but for its archive?" [`read_row`] with ONE thing ignored, the archive

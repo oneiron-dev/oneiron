@@ -8,7 +8,7 @@
 //! not a way to commit.
 
 pub mod kinds;
-pub use kinds::{CORE_PREFIXES, DocumentForm, FromOwnArchive, Indexed, KEY_PART, KindDecl, OverLive, OwnerReads, ReaderRule, Shape, Travel, core_only_table, key_in_parts, subject_of_key};
+pub use kinds::{CORE_PREFIXES, DocumentForm, FromOwnArchive, Indexed, KEY_PART, KindDecl, OverLive, ReaderRule, Shape, Travel, core_only_table, key_in_parts, subject_of_key};
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -356,6 +356,14 @@ pub trait View {
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)>;
     /// The number of the last commit this view sees.
     fn seq(&self) -> u64;
+    /// The act's CALLER alone, as this view judges the row at `key` for a read: that reader's own scope value for
+    /// the row (made over the row's worlds and its sources', as the view makes it for each reader), never one met
+    /// with another holder on the way or the audience. What a core body's write judges its target by (the row a
+    /// caller is not shown is a row that caller cannot write: `core_memory::write_target`). `None` from a view that
+    /// judges no caller (the Store's snapshot, a test bench), and for a key with no row. It can NOT give a row.
+    fn callers_value(&self, _key: &RowKey) -> Option<crate::scope::ScopeValue> {
+        None
+    }
     /// The rows of `table` with a key from `from` (included) up to `to` (left out; `None`: to
     /// the end of the table), at most `limit` of them, in key order (schedule-8: "what is due"
     /// is a range of an index keyed by time, not a prefix).

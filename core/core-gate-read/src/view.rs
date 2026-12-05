@@ -557,8 +557,9 @@ impl NarrowedView {
             // The entry carries the marks of its write. The row's lineage is read as it stands NOW, on the base
             // snapshot: a lineage that stopped reading leaves the row's sources unproved, the scoped read admits no
             // one to such a row, and so no entry of it is given either (the rule of Memory's scoped search).
+            // A held row (`ReaderRule::Holders`) has no entry in a shared index: none is given, whoever wrote one.
             let lineage_reads_now = core_memory::index::entry_of(key, row)
-                .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable));
+                .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable) && core_memory::holders_of(&*self.base.borrow(), &of.row).is_none());
             return lineage_reads_now && core_memory::index::entry_admitted(&reader.value_over(&worlds), key, row);
         }
         false
@@ -598,6 +599,11 @@ impl View for NarrowedView {
         }
         self.record(key, &row);
         Some(self.handed(key, row))
+    }
+
+    fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
+        let row = self.base.borrow().get(key)?;
+        self.values_for_row(key, &row).into_iter().next()
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
