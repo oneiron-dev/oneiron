@@ -4,6 +4,10 @@
 //! Firing is not a verb: `tick` starts a due row and claims it as a Run (Schedule's `start`, Run's
 //! claim, then `call`). A person asks for a run now with Schedule's own move; it makes the row due,
 //! and the firing that follows is judged under the armer's power as any other.
+//!
+//! Need G22: a person arms and disarms a job its pack declares `ArmBy::Power`, while they hold that power where the
+//! job fires (`schedule.arm`, `schedule.disarm`). The row keeps the armer; each firing asks again that the armer
+//! holds it, and the firing is the pack's act under the pack's own Grant, never under the armer's other powers.
 
 use super::{answer, args, inside_act_place, read_answer};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
@@ -12,6 +16,7 @@ use core_base::fingerprint::Id;
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, PlaceFrom, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
+use core_decls::schedule::{JobDecl, JobPlace};
 use core_schedule::{DueKey, ThisCopy, Verdict};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::View;
@@ -22,13 +27,37 @@ pub const EFFECT_DUE: Name = Name::new("schedule.due");
 
 pub const READ_DUE: Name = Name::new("schedule.read_due");
 pub const RUN_NOW: Name = Name::new("schedule.run_now");
+/// Need G22: a person arms a job of a pack's, under the power the job names in `ArmBy::Power`.
+pub const ARM: Name = Name::new("schedule.arm");
+/// Need G22: the holder of that same power ends an arming at the act's place.
+pub const DISARM: Name = Name::new("schedule.disarm");
+const F_ARMING: Name = Name::new("schedule.arming");
+/// The shortest period of a cadence a person arms a job with (`schedule.arm`): one second.
+pub const SHORTEST_PERIOD_A_PERSON_ARMS_MS: u64 = 1_000;
 
 const F_NOTHING: Name = Name::new("schedule.nothing");
 const F_DUE_LIST: Name = Name::new("schedule.due_list");
 const F_JOB_REF: Name = Name::new("schedule.job_ref");
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
-    vec![CoreVerb { decl: read_due_decl(), run: read_due }, CoreVerb { decl: run_now_decl(), run: run_now }]
+    vec![
+        CoreVerb { decl: read_due_decl(), run: read_due },
+        CoreVerb { decl: run_now_decl(), run: run_now },
+        CoreVerb { decl: arm_decl(), run: arm },
+        CoreVerb { decl: disarm_decl(), run: disarm },
+    ]
+}
+
+// CHOICE[G22]: the door asks for the power any member writes with; the job's own `ArmBy::Power` is judged inside, where the job is known.
+fn arm_decl() -> VerbDecl {
+    VerbDecl {
+        place: PlaceFrom::Input,
+        power: powers::WORK,
+        ..VerbDecl::write(ARM, F_ARMING, F_JOB_REF, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: DISARM }, &[EFFECT_DUE])
+    }
+}
+fn disarm_decl() -> VerbDecl {
+    VerbDecl { place: PlaceFrom::Input, power: powers::WORK, ..VerbDecl::write(DISARM, F_JOB_REF, F_JOB_REF, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_DUE]) }
 }
 
 fn read_due_decl() -> VerbDecl {
@@ -53,10 +82,20 @@ pub struct JobRef {
     pub subject: Option<Id>,
 }
 
+/// The input of `schedule.arm`: the job, the subject it is about (a job declared at its subject fires at the act's
+/// place, where the armer's power was judged), and the trigger a job armed per arming names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmJob {
+    pub job: Name,
+    pub subject: Option<Id>,
+    pub trigger: Option<core_schedule::Trigger>,
+}
+
 /// One due row as the reader is shown it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DueShown {
     pub job: Name,
+    /// What the row is about, when the reader is shown that Memory entity; `None` otherwise.
     pub subject: Option<Id>,
     pub place: Place,
     pub occurrence: Moment,
@@ -76,11 +115,13 @@ fn read_due(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_
     let Nothing = args(&read_due_decl(), cx, input)?;
     // A due job at a place beyond the caller's reach is not listed (`WithinReach`): the list is the one a vault without it gives.
     let reach = crate::core_body::within_reach(cx, view, facts, powers::READ);
+    // Need G22: a row's subject is listed only to a reader shown that entity; to any other it is `None`.
+    let shown = |subject: Option<Id>| subject.filter(|s| core_gate_read::judge::subject_shown(view, &cx.scope, *s));
     let due: Vec<DueShown> = core_schedule::due(&reach, facts.times.recording, &this_copy(facts))
         .into_iter()
         .map(|d| DueShown {
             job: d.key.job,
-            subject: d.key.subject,
+            subject: shown(d.key.subject),
             place: d.place,
             occurrence: d.occurrence,
             due_at: d.due_at,
@@ -101,6 +142,91 @@ fn run_now(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_
         inside_act_place(cx, &row.place)?;
     }
     let batch = core_schedule::ask_for_run_now(view, &key, cx.at)?;
+    Ok(answer(&a, batch))
+}
+
+/// The job, when the caller holds the power that arms it where it fires (the act's place for a job at its subject,
+/// the vault's level for one about nothing), with the Grant that gives it. A job only the core arms, a job no pack
+/// declares and a caller without the power get one word and one answer: whether the job exists is not told.
+fn not_armable(job: &Name) -> Refusal {
+    Refusal::new(core_schedule::words::NOT_ARMABLE, format!("no job {job} is armed by a holder of a power here"))
+}
+
+/// `with_firing_power`: also the power the firing is judged under, for an arming; an end of an arming (`disarm`) asks
+/// the arming power alone, so an armer who lost the target's power can still end the row that lapses.
+fn armable_by(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, job: &Name, with_firing_power: bool) -> Result<(JobDecl, Option<Id>), Refusal> {
+    let no = || not_armable(job);
+    let decl = facts.tables.jobs.get(job).ok_or_else(no)?;
+    let core_schedule::ArmBy::Power(power) = &decl.arm_by else { return Err(no()) };
+    let reach = match decl.place {
+        JobPlace::Subject => core_grant::Reach::At(cx.place),
+        JobPlace::Vault => core_grant::Reach::Vault,
+    };
+    let f = facts.folded;
+    let chain = crate::core_body::chain_at(view, &cx.place).unwrap_or_else(|_| core_scope::ParentChain::alone(cx.place));
+    let judged = |power: &Name| core_grant::judge_with(&cx.actor, power, &reach, &f.grant, f.role_table(), &f.people, &chain, facts.times.authority).into_result().map_err(|_| no());
+    let allowed = judged(power)?;
+    // A firing acts with no more than its armer could: the person also holds the power the firing is judged under
+    // (a declared call's target's own), at the same reach and on the same chain.
+    if with_firing_power {
+        let target = facts.tables.verbs.get(decl.verb_called()).map(|entry| &entry.decl);
+        let fires_under = core_gate_read::judge::power_a_firing_is_judged_under(decl, target).ok_or_else(no)?;
+        if &fires_under != power {
+            judged(&fires_under)?;
+        }
+    }
+    let grant = allowed.under.first().and_then(|u| match u.basis {
+        core_grant::Basis::Owner(g) | core_grant::Basis::Grant(g) | core_grant::Basis::OwnData(g) => Some(g.0),
+        _ => None,
+    });
+    Ok((decl.clone(), grant))
+}
+
+/// Arms the job for the caller: the row is kept at the act's place and names the caller as its armer. A subject is
+/// a Memory entity the caller is shown, judged by the caller's own proved scope (`subject_shown`); one the caller is
+/// not shown gets the word and the answer of a job they may not arm, so whether it stands is not told. The tick asks
+/// the same of the armer again at every firing.
+fn arm(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: ArmJob = args(&arm_decl(), cx, input)?;
+    // Each firing judges the armer as the person the row names; an agent or a machine would be refused at every one.
+    if cx.actor.kind != core_decls::grant::HolderKind::Person {
+        return Err(not_armable(&a.job));
+    }
+    let (job, grant) = armable_by(cx, view, facts, &a.job, true)?;
+    if a.subject.is_some_and(|subject| !core_gate_read::judge::subject_shown(view, &cx.scope, subject)) {
+        return Err(not_armable(&a.job));
+    }
+    // A paid job a person arms with a trigger of their own fires once per arming: a cadence of their choosing would
+    // hold money at the tick's rate. A paid job that repeats takes the cadence its pack declares.
+    if job.paid && a.trigger.as_ref().is_some_and(|t| !t.is_once()) {
+        return Err(Refusal::new(core_schedule::words::WRONG_TRIGGER, format!("the job {} is paid: a person arms it for one moment", a.job)));
+    }
+    // An unpaid job's cadence of a person's choosing has a floor: a shorter one would call the pack's verb at the
+    // tick's rate.
+    if a.trigger.as_ref().and_then(|t| t.period_ms()).is_some_and(|ms| ms < SHORTEST_PERIOD_A_PERSON_ARMS_MS) {
+        return Err(Refusal::new(core_schedule::words::WRONG_TRIGGER, format!("the job {}: a person arms a cadence of at least {SHORTEST_PERIOD_A_PERSON_ARMS_MS} ms", a.job)));
+    }
+    let mut in_force = core_schedule::InForce::new();
+    for key in job.keys() {
+        if facts.tables.keys.get(&key).is_some() {
+            in_force.insert(key.clone(), core_setting::value_in_force(view, &facts.tables.keys, &key, &core_setting::ReadAt::vault())?.value);
+        }
+    }
+    let armed_by = Some(core_schedule::ArmedBy { who: cx.actor.id, grant, by_arming_power: true });
+    let arming = core_schedule::Arming { now: cx.at, place: cx.place, this_copy: facts.copy.storage, armed_by };
+    let batch = core_schedule::arm(view, &job, a.subject, a.trigger, &in_force, &arming)?;
+    Ok(answer(&JobRef { job: a.job, subject: a.subject }, batch))
+}
+
+/// Ends an arming at the act's place, by a holder of the power that arms the job.
+fn disarm(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: JobRef = args(&disarm_decl(), cx, input)?;
+    armable_by(cx, view, facts, &a.job, false)?;
+    let key = DueKey::new(a.job.clone(), a.subject);
+    if let Some(row) = view.get(&key.row_key()) {
+        inside_act_place(cx, &row.place)?;
+    }
+    let batch = core_schedule::disarm(view, &key, cx.at)?;
     Ok(answer(&a, batch))
 }
 

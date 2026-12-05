@@ -183,6 +183,9 @@ pub mod words {
     pub const AGENT_NOT_TAPPED: Name = Name::new("pack.agent_not_tapped");
     /// The pack tap: the agent was admitted already; one act that named it admits it once.
     pub const AGENT_ADMITTED_ALREADY: Name = Name::new("pack.agent_admitted_already");
+    /// Need G22: a job's declared call, switch or source is not one the pack may name: a verb only the core calls, a
+    /// file, key or agent the pack does not declare itself, a risky key, or a key of a type a call cannot take.
+    pub const JOB_CALL: Name = Name::new("pack.job_call");
 
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
@@ -191,7 +194,7 @@ pub mod words {
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
-        BLOCKING_HOOK_ASKS_NO_POWER, DOCUMENT_LAYOUT_UNFIT,
+        BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT,
     ];
 }
 
