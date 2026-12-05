@@ -740,6 +740,9 @@ fn flight_of(gate: &Gate, read: &ReadState, mut req: CallReq, origin: Origin, of
         // verb today, so this is reached by no job `tick` fires.
         Origin::Job { pack, .. } if *pack == core_pack::CORE => ProvedActor::Machine(MachineId(gate.machine)),
         // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
+        // Need G34: a forward, and every act under it, keeps what the session proved: `of_first` never puts owner
+        // grade back or clears the sign-in mark on it (DESIGN-READING line 5).
+        Origin::Nested { carried: Some(_), .. } => judge::prove_actor(read, &req, &origin, &challenge).map_err(unstored)?,
         _ => judge::prove_actor(read, &req, &origin, &challenge).map_err(unstored)?.carrying(of_first),
     };
     let request = commit::request_digest(&req, &actor.holder());
@@ -935,6 +938,11 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     let verb = f.row.entry.decl.clone();
     judge::copy_may_act(read, &verb)?;
     let input = judge::read_input(&verb, &f.as_request())?;
+    // Need G34: the place a forward acts at, read from the bytes the body passed and again after a hook's rewrite
+    // (this judgement runs again then), lies inside its session's place; a forward names no payer and no amount.
+    if let Origin::Nested { carried: Some(carried), .. } = &f.origin {
+        core_gate_read::carry::input_bound(read, carried, core_run::WorkId(carried.work), &input)?;
+    }
     let firing = judge::firing_power(read, &f.origin, &verb, &input.place);
     let power = match (&firing, &f.origin) {
         (Some(fp), _) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
@@ -996,6 +1004,11 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         // past the caller's.
         if (beyond || judged.verb.name == core_pack_api::ADMIT_AGENT_OF_ACT) && matches!(wait, Waits::Ask { .. }) {
             body_would_answer(gate, read, f, &judged)?;
+        }
+        // Need G34, until the second run builds held forwards: a forward, or an act under one, that would wait for
+        // an ask is refused whole, so no frozen actor outlives its session (DESIGN-READING line 8).
+        if matches!(wait, Waits::Ask { .. }) && matches!(f.origin, Origin::Nested { carried: Some(_), .. }) {
+            return Err(Refusal::new(core_gate_read::carry::words::CARRY_WOULD_HOLD, "a forward that would wait for an ask is refused until held forwards are built: the caller calls it directly"));
         }
         wait
     } else {
@@ -1569,8 +1582,14 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
             calls.end_guests(matches!(&answer, Ok(answered) if answered.waits_on.is_none()));
+            let carried_answer = calls.read_a_carried_answer();
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;
+            // Need G34, until the answer's way back is built (run 3; DESIGN-READING lines 7 and 12): a step that was
+            // handed a forward's answer keeps nothing of it: no row, no work, no answer of its own.
+            if carried_answer && (!answer.batch.is_empty() || !answer.work.is_empty() || !answer.output.is_empty()) {
+                return Err(Refusal::new(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT, "a step that was handed a forward's answer writes no row, enqueues no work and answers nothing: the bridge keeps nothing of a carried answer"));
+            }
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             if let Some(held) = answer.waits_on {
                 return Ok(Ran::WaitsOn(HeldId(held.0), random));

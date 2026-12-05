@@ -25,6 +25,7 @@
 //! committed, receipted and found again on a repeat as every inner act is. What differs from `call_verb` is who
 //! the act is judged under ([`GateCalls::fill`]) and that only this path reaches the entry (`callers_admit`).
 
+use core_gate_read::carry;
 use super::run_nested;
 use crate::effect::{Carried, OutsideRequest};
 use crate::types::{ActHeader, CallAnswer, CallId, CallReq, HeldId, Origin, Times};
@@ -174,13 +175,16 @@ pub(crate) struct GateCalls<'g> {
     work_of_try: Option<core_run::WorkId>,
     /// Need N4: what the acts this body starts are handed when this act is a step of no try (`made_with::handed_on`).
     made_with: Option<core_rows::act::MadeWith>,
+    /// Need G34: true once a forward of this body was answered: until the answer's way back is built (run 3), the
+    /// act then writes no row, enqueues no work and answers nothing (`read_a_carried_answer`).
+    carried_answer: Cell<bool>,
 }
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, outer_request: core_base::fingerprint::Id, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, handed: Option<(HeldId, super::waiting::Handed)>, header: PortFacts<'g>) -> GateCalls<'g> {
         let started = gate.ports.steady_micros();
-        GateCalls { gate: RefCell::new(gate), outer, outer_request, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None, made_with: None }
+        GateCalls { gate: RefCell::new(gate), outer, outer_request, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None, made_with: None, carried_answer: Cell::new(false) }
     }
 
     /// Need N4: the work whose open try the act is a step of; the acts its body starts are steps of the same try.
@@ -202,6 +206,11 @@ impl<'g> GateCalls<'g> {
     /// The value after it: true when the body, or an inner act of it, read large bytes.
     /// True when the body used its act's seed: it drew random bytes, or called a verb or a port, whose acts take
     /// their seeds from it (c-gate-16b's MED 13: only then does a refusal keep the seed).
+    /// Need G34: a forward of this body was answered (see `carried_answer`).
+    pub(crate) fn read_a_carried_answer(&self) -> bool {
+        self.carried_answer.get()
+    }
+
     pub(crate) fn used_the_seed(&self) -> bool {
         self.random.1.get() > 0 || self.next.get() > 0 || !self.fill_slots.borrow().is_empty()
     }
@@ -400,7 +409,12 @@ impl<'g> GateCalls<'g> {
         };
         let bound = above.into_iter().chain(bound).collect();
         let read = self.read_so_far(gate);
-        Ok(Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone(), bound, read, carried: None })
+        // Need G34: the forward mark travels down to every act under a forward (DESIGN-READING line 1).
+        let carried = match &self.header.act.origin {
+            Origin::Nested { carried, .. } => carried.clone(),
+            _ => None,
+        };
+        Ok(Origin::Nested { outer: self.outer, chain, in_fill: if fills.is_some() { 0 } else { in_fill }, fills, audience: self.header.audience.clone(), bound, read, carried })
     }
 
     /// Need MR-9 of the fan-out: the kept answer of the fill at `slot`, judged for the request it was started with
@@ -442,10 +456,12 @@ impl<'g> GateCalls<'g> {
     /// `bound`: the row a fill is bound to, at the version this act's own view gave ([`Self::bound_row`]). The inner
     /// act carries it after every row THIS act is bound to, whether it is a fill or a verb this body called.
     /// `at`: the place the body named for it ([`Self::place_named`]); none: this act's own place.
-    fn inner_act(&self, verb: &Name, input: Vec<u8>, chain: Vec<Holder>, fills: Option<(PortCall, CallId)>, bound: Option<(RowKey, core_base::fingerprint::Id)>, at: Option<Place>) -> InnerCall {
+    #[allow(clippy::too_many_arguments)]
+    fn inner_act(&self, verb: &Name, input: Vec<u8>, chain: Vec<Holder>, fills: Option<(PortCall, CallId)>, bound: Option<(RowKey, core_base::fingerprint::Id)>, at: Option<Place>, forward: Option<(crate::types::CarriedBy, CallId)>) -> InnerCall {
         let (fills, slot) = fills.unzip();
+        let (forward, forward_call) = forward.unzip();
         let req = CallReq {
-            call: slot.unwrap_or_else(|| self.inner_call(verb, &input)),
+            call: slot.or(forward_call).unwrap_or_else(|| self.inner_call(verb, &input)),
             verb: verb.clone(),
             input,
             // Not read: a nested call is proved by the outer act's holders (`judge::prove_actor`).
@@ -468,9 +484,10 @@ impl<'g> GateCalls<'g> {
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
         // from inside one. A fill made here is one deeper; a verb called here carries the calling act's depth on.
-        let origin = match self.nested_origin(&gate, verb, chain, fills, bound) {
-            Ok(origin) => origin,
-            Err(refusal) => return InnerCall::Refused(refusal),
+        let origin = match (self.nested_origin(&gate, verb, chain, fills, bound), forward) {
+            (Ok(Origin::Nested { outer, chain, fills, in_fill, audience, bound, read, .. }), Some(carried)) => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read, carried: Some(carried) },
+            (Ok(origin), _) => origin,
+            (Err(refusal), _) => return InnerCall::Refused(refusal),
         };
         let ran = run_nested(&mut gate, req, origin, self.of_first, from_outer, self.times);
         // Needs BOOK-N2 and EXP-N1: the inner act committed, so this act's view reads the store as that commit left it
@@ -561,7 +578,7 @@ impl<'g> GateCalls<'g> {
             chain.push(filler);
         }
         let input = ActInput { args: request.to_vec(), ..ActInput::default() }.encode();
-        match self.inner_act(entry, input, chain, Some((call.line(), slot)), bound, at) {
+        match self.inner_act(entry, input, chain, Some((call.line(), slot)), bound, at, None) {
             InnerCall::Done(output) => PortAnswer::Answered(output),
             InnerCall::Held(held) => PortAnswer::Held(held),
             InnerCall::DoneNotAtHand(why) => PortAnswer::DoneNotAtHand(why),
@@ -701,6 +718,40 @@ impl CoreCalls for GateCalls<'_> {
         matches!(self.header.act.origin, Origin::Nested { .. })
     }
 
+    fn carry_session(&self) -> Option<core_pack_api::CarrySessionId> {
+        self.live_session().ok().map(|(session, _)| session.id)
+    }
+
+    // Need G34: the forward of a step of a bridge's run, for the person its session binds. The session is read in
+    // the store as it stands; the inner act's own judgement reads it again in its snapshot (`carry::prove_forwarded`).
+    fn forward(&self, verb: &Name, input: &[u8], narrowing: &core_pack_api::Narrowing) -> InnerCall {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return InnerCall::Refused(refusal);
+        }
+        let (session, work) = match self.live_session() {
+            Ok(found) => found,
+            Err(refusal) => return InnerCall::Refused(refusal),
+        };
+        if narrowing.verbs.as_ref().is_some_and(|verbs| !verbs.contains(verb)) {
+            return InnerCall::Refused(Refusal::new(carry::words::CARRY_NOT_THIS_TARGET, format!("the step narrowed its forward to verbs other than {verb}")));
+        }
+        let at = narrowing.place.unwrap_or(session.place);
+        if !at.is_inside(&session.place) {
+            return InnerCall::Refused(Refusal::new(carry::words::CARRY_OUTSIDE_PLACE, "the step names a place outside its session's place"));
+        }
+        // A forward's id is its own (the session, this step's act, the n-th call): no call of `call_verb` and no
+        // later try finds it, so a forward's answer is served to this step alone (DESIGN-READING line 9).
+        let n = self.next.get();
+        self.next.set(n.saturating_add(1));
+        let call = CallId::of(&[b"gate.forward", &session.id.0.to_stored()[..], &self.outer.0.to_stored()[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()]);
+        let carried = crate::types::CarriedBy { session: session.id, bridge: session.bridge.clone(), pin: session.pin.clone(), step: self.outer, work: work.0 };
+        let answer = self.inner_act(verb, input.to_vec(), vec![session.caller], None, None, Some(at), Some((carried, call)));
+        if matches!(answer, InnerCall::Done(_) | InnerCall::DoneNotAtHand(_)) {
+            self.carried_answer.set(true);
+        }
+        answer
+    }
+
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
         // After a port operation the verb did not declare or a request that carried a login, the act is stopped:
         // every later call of the core by this body answers that refusal and starts nothing, whatever the body did
@@ -709,7 +760,7 @@ impl CoreCalls for GateCalls<'_> {
             return InnerCall::Refused(refusal);
         }
         match self.placed(verb, input) {
-            Ok((input, at)) => self.inner_act(verb, input, self.chain.clone(), None, None, at),
+            Ok((input, at)) => self.inner_act(verb, input, self.chain.clone(), None, None, at, None),
             Err(refusal) => InnerCall::Refused(refusal),
         }
     }
@@ -888,6 +939,15 @@ impl CoreCalls for GateCalls<'_> {
 }
 
 impl GateCalls<'_> {
+    /// Need G34: the live session of the run this act is a try of; a step of no run forwards nothing.
+    fn live_session(&self) -> Result<(carry::CarrySession, core_run::WorkId), Refusal> {
+        let Origin::Work { work, .. } = &self.header.act.origin else {
+            return Err(Refusal::new(carry::words::NOT_A_CARRY_ENTRY, "only a step of a bridge's run forwards"));
+        };
+        let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        let work = core_run::WorkId(*work);
+        carry::live_session_in(&gate.store.snapshot(), &gate.tables.pins, work).map(|session| (session, work))
+    }
     /// The packs' need CHAN-R5: the row an operation inside is bound to when the body hands an envelope, read
     /// through this act's OWN view (a row the act is not shown binds nothing and answers as a row that is gone).
     /// Only the envelope's row and revision are read here: its recipients, account and attachments say nothing for

@@ -134,6 +134,8 @@ pub struct CarriedBy {
     pub pin: core_pack_api::Pin,
     /// The call id of the bridge's step that forwarded.
     pub step: CallId,
+    /// The work whose run the session lives with (`core_run::WorkId`).
+    pub work: core_base::fingerprint::Id,
 }
 
 /// A signed act that a core verb wants appended. The Gate signs it with the acting key, appends

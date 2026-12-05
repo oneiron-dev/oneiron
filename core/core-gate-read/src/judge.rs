@@ -264,6 +264,17 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
             }
             Ok(ProvedActor::Pack(pack.clone()))
         }
+        // Need G34: the forward itself is proved for the session's caller alone; an act nested under it keeps the
+        // mark: no owner grade, the session's sign-in standing, and no direct-only verb at any depth.
+        Origin::Nested { outer, carried: Some(carried), .. } if *outer == carried.step => crate::carry::prove_forwarded(read, carried, *outer, &req.verb, core_run::WorkId(carried.work)),
+        Origin::Nested { outer, chain, carried: Some(carried), .. } => {
+            let session = crate::carry::live_session(read, core_run::WorkId(carried.work))?;
+            crate::carry::direct_only_refused(read, &req.verb, &carried.bridge)?;
+            match chain.first() {
+                Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone(), owner_grade: false, sign_in_alone: session.sign_in_alone }),
+                None => refuse(words::NESTED_WITHOUT_CHAIN, "a nested call names no holder on the way"),
+            }
+        }
         Origin::Nested { outer, chain, .. } => match chain.first() {
             Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone(), owner_grade: false, sign_in_alone: false }),
             None => refuse(words::NESTED_WITHOUT_CHAIN, "a nested call names no holder on the way"),

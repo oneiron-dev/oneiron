@@ -22,6 +22,8 @@ pub struct VerbEntry {
     pub decl: VerbDecl,
     /// It names no way to be undone, or says it cannot be: on silence it holds (DESIGN.md 3.7).
     pub holds_on_silence: bool,
+    /// Need G34: no forward reaches it, nor any call nested inside one (`Declaration::is_direct_only`).
+    pub direct_only: bool,
 }
 
 /// A hook in the order the Gate runs hooks at one point: higher priority first; ties break on the
@@ -60,6 +62,8 @@ pub struct Tables {
     pub hears: BTreeMap<Name, Vec<Name>>,
     /// The kinds of work the packs in force declare (need G4), by the kind's name, each with its pack.
     pub work: BTreeMap<Name, (Name, core_pack_api::WorkDecl)>,
+    /// Need G34: the carries the packs in force declare, by their entry verb, each with its bridge pack.
+    pub carries: BTreeMap<Name, (Name, core_pack_api::CarryDecl)>,
     /// The role presets of the packs that went in (`RolePreset`), by role. Only a verb of the declaring pack's OWN
     /// that reaches no guarded effect is here: a power of the core, of another pack or of a guarded effect is held
     /// by a Grant, never by a preset. A pack of the build is in these tables whatever its state in a vault: the
@@ -374,6 +378,7 @@ struct TablesBuilder {
     pins: Vec<Pin>,
     hears: BTreeMap<Name, Vec<Name>>,
     work: BTreeMap<Name, (Name, core_pack_api::WorkDecl)>,
+    carries: BTreeMap<Name, (Name, core_pack_api::CarryDecl)>,
     /// References kept until the end, when every declaration is in: (pack, sort, name).
     references: Vec<(Name, &'static str, Name)>,
     /// The two references that may WAIT for a pack that is not here (`check_references`), each with its pack: the
@@ -435,6 +440,7 @@ impl TablesBuilder {
             pins: Vec::new(),
             hears: BTreeMap::new(),
             work: BTreeMap::new(),
+            carries: BTreeMap::new(),
             references: Vec::new(),
             may_wait: Vec::new(),
             values: Vec::new(),
@@ -466,6 +472,7 @@ impl TablesBuilder {
             pins: t.pins.iter().filter(|p| &p.name != without).cloned().collect(),
             hears: t.hears.iter().filter(|(n, _)| *n != without).map(|(n, kinds)| (n.clone(), kinds.clone())).collect(),
             work: t.work.iter().filter(|(_, (owner, _))| owner != without).map(|(n, w)| (n.clone(), w.clone())).collect(),
+            carries: t.carries.iter().filter(|(_, (owner, _))| owner != without).map(|(n, c)| (n.clone(), c.clone())).collect(),
             references: Vec::new(),
             may_wait: Vec::new(),
             values: Vec::new(),
@@ -519,7 +526,7 @@ impl TablesBuilder {
             &self.verbs,
             "verb",
             owner,
-            decl.verbs.iter().map(|v| (v.name.clone(), VerbEntry { holds_on_silence: v.holds_on_silence(), decl: v.clone() })).collect(),
+            decl.verbs.iter().map(|v| (v.name.clone(), VerbEntry { holds_on_silence: v.holds_on_silence(), direct_only: decl.is_direct_only(v), decl: v.clone() })).collect(),
             &mut verbs,
         )?;
         let mut effects = Vec::new();
@@ -612,6 +619,9 @@ impl TablesBuilder {
         }
         for work in &decl.work {
             self.work.insert(work.name.clone(), (owner.clone(), work.clone()));
+        }
+        for carry in &decl.carries {
+            self.carries.insert(carry.entry.clone(), (owner.clone(), carry.clone()));
         }
         // The ports it fills are resolved with the other names of card T15 (`resolve_names`): a port of a pack not in
         // this build waits for it.
@@ -791,6 +801,7 @@ impl TablesBuilder {
             pins,
             hears: self.hears,
             work: self.work,
+            carries: self.carries,
             role_presets,
             waiting,
             core_powers_without_verb,

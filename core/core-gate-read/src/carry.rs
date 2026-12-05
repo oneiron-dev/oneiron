@@ -1,0 +1,158 @@
+//! Need G34 (ruling G34-DECIDED-B; the design "Carried calls", parts b, c and e): the carry session's row and the
+//! ONE judgement of a forward. A session is opened by the Gate alone, in the commit of a PERSON's direct call of a
+//! bridge's declared carry entry that starts a run (`core-gate` `call/work.rs`); a forward is an act of
+//! `Origin::Nested { carried: Some(_) }` and is proved here, for the person the session's row binds and for no one
+//! else: never the step's own proved actor (a step is proved as the pack), never a body's input.
+
+use crate::judge::ProvedActor;
+use crate::types::{CallId, CarriedBy, ReadState};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
+use core_decls::grant::Holder;
+use core_pack_api::{CarrySessionId, Pin, VerbPattern};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{RowKey, View};
+use core_run::WorkId;
+use serde::{Deserialize, Serialize};
+
+/// The Gate's table of carry sessions: one row per run of a bridge's work, written only by the Gate.
+pub const TABLE_CARRY_SESSION: Name = Name::new("gate.carry_session");
+pub const KIND_CARRY_SESSION: Name = Name::new("gate.carry_session");
+const PURPOSE_SESSION: Purpose = Purpose::new("gate.carry_session");
+
+pub mod words {
+    use core_base::register::Name;
+    pub use core_pack_api::words::NOT_A_CARRY_ENTRY;
+    /// The run the session bound ended, was stopped, or another run of the same work stands; or the bridge's pin
+    /// changed since the session opened.
+    pub const CARRY_SESSION_ENDED: Name = Name::new("gate.carry_session_ended");
+    /// The verb is not among the session's targets, or outside what the step narrowed it to.
+    pub const CARRY_NOT_THIS_TARGET: Name = Name::new("gate.carry_not_this_target");
+    /// The place the forward acts at does not lie inside the session's place (also after a hook's rewrite).
+    pub const CARRY_OUTSIDE_PLACE: Name = Name::new("gate.carry_outside_place");
+    /// The verb is direct-only: the caller calls it themselves, not through a bridge (at any depth of a forward).
+    pub const DIRECT_ONLY: Name = Name::new("gate.direct_only");
+    /// A `reads_only` carry reached a verb that writes.
+    pub const CARRY_NOT_A_READ: Name = Name::new("gate.carry_not_a_read");
+    /// The forward's frame names a payer line or an amount: a forward pays from no line the session does not bind.
+    pub const CARRY_PAYER_NOT_BOUND: Name = Name::new("gate.carry_payer_not_bound");
+    /// The forward, or an act under it, would be held for an ask: refused until held forwards are built (run 2).
+    pub const CARRY_WOULD_HOLD: Name = Name::new("gate.carry_would_hold");
+    /// The step read a forward's answer and its batch writes a row: the bridge keeps nothing of a carried answer
+    /// until the answer's way back is built (run 3).
+    pub const CARRY_ANSWER_NOT_KEPT: Name = Name::new("gate.carry_answer_not_kept");
+    pub fn words() -> Vec<Name> {
+        vec![CARRY_SESSION_ENDED, CARRY_NOT_THIS_TARGET, CARRY_OUTSIDE_PLACE, DIRECT_ONLY, CARRY_NOT_A_READ, CARRY_PAYER_NOT_BOUND, CARRY_WOULD_HOLD, CARRY_ANSWER_NOT_KEPT]
+    }
+}
+
+/// One carry session, as stored (a form with names). It binds the PROVED person who called the entry, how the
+/// proof stood (a sign-in alone stays one on every forward), the bridge and its pin at opening, the run (its work
+/// and the act that started it), the place the opening act was judged at, and the targets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarrySession {
+    pub id: CarrySessionId,
+    pub caller: Holder,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_in_alone: bool,
+    pub bridge: Name,
+    pub pin: Pin,
+    pub work: Id,
+    /// The call id of the person's call of the entry that started the run.
+    pub opened_by: Id,
+    pub place: Place,
+    pub targets: Vec<VerbPattern>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_only: bool,
+    pub opened: Moment,
+}
+
+/// The key of the session row of a run of `work`: one per work; a new run of it opened by a person's call writes
+/// over the ended one.
+pub fn session_key(work: WorkId) -> RowKey {
+    RowKey::new(TABLE_CARRY_SESSION, work.0.to_stored().to_vec())
+}
+
+/// The id of the session a person's call `opened_by` opens for the run of `work`: minted from both, never taken
+/// from a body or an input.
+pub fn session_id(work: WorkId, opened_by: CallId) -> CarrySessionId {
+    CarrySessionId(Id::of(PURPOSE_SESSION, &[&work.0.to_stored(), &opened_by.0.to_stored()]))
+}
+
+/// The session the step of `work` forwards over, read in the act's own snapshot: `Err(not_a_carry_entry)` when
+/// no person's call of a carry entry ever opened one for this work; `Err(carry_session_ended)` when the run it
+/// bound is no longer the work's open run (it ended, was stopped, or another run of the same work stands: one a
+/// hook or a body enqueued opens none) or the bridge's pin in force is not the one bound.
+pub fn live_session(read: &ReadState, work: WorkId) -> Result<CarrySession, Refusal> {
+    live_session_in(&read.snapshot, &read.tables.pins, work)
+}
+
+/// [`live_session`] in `view`, with `pins` the pins in force.
+pub fn live_session_in(view: &dyn View, pins: &[Pin], work: WorkId) -> Result<CarrySession, Refusal> {
+    let Some(session) = view.get(&session_key(work)).and_then(|row| row.read_in_form::<CarrySession>().ok()) else {
+        return Err(Refusal::new(words::NOT_A_CARRY_ENTRY, "no person's call of a carry entry opened a session for this run"));
+    };
+    let run = core_run::read_work(view, work);
+    let live = run.as_ref().is_some_and(|run| run.started_under().act == session.opened_by && run.open_try().is_some());
+    if !live {
+        return Err(Refusal::new(words::CARRY_SESSION_ENDED, format!("the run of {} that the session bound has ended or was stopped", session.bridge)));
+    }
+    if !pins.contains(&session.pin) {
+        return Err(Refusal::new(words::CARRY_SESSION_ENDED, format!("the pin of {} changed since the session opened (upgrade, switch-off or removal)", session.bridge)));
+    }
+    Ok(session)
+}
+
+/// THE ONE JUDGEMENT OF A FORWARD (design part c), called by `judge::prove_actor` for an act that carries the
+/// forward mark and nowhere else: the session must live; the verb must be a target of it and not direct-only; the
+/// actor is the session's CALLER alone (the chain is the caller: the bridge adds no power and its Grant is never
+/// read), never with owner grade, a sign-in alone staying one.
+pub fn prove_forwarded(read: &ReadState, carried: &CarriedBy, outer: CallId, verb: &Name, work: WorkId) -> Result<ProvedActor, Refusal> {
+    let session = live_session(read, work)?;
+    if session.id != carried.session || session.bridge != carried.bridge || session.pin != carried.pin {
+        return Err(Refusal::new(words::CARRY_SESSION_ENDED, "the forward names a session that is not the live one of its run"));
+    }
+    target_admitted(read, &session, verb)?;
+    Ok(ProvedActor::Carried { outer, first: session.caller, chain: vec![session.caller], owner_grade: false, sign_in_alone: session.sign_in_alone })
+}
+
+/// The verb is one of the session's targets, is not direct-only, and is a read when the carry carries reads only.
+/// Asked at every forward: an upgrade after admission cannot slip a direct-only verb in.
+pub fn target_admitted(read: &ReadState, session: &CarrySession, verb: &Name) -> Result<(), Refusal> {
+    direct_only_refused(read, verb, &session.bridge)?;
+    if !session.targets.iter().any(|pattern| pattern.matches(verb)) {
+        return Err(Refusal::new(words::CARRY_NOT_THIS_TARGET, format!("{} carries no call of {verb}", session.bridge)));
+    }
+    if session.reads_only && read.verbs.get(verb).is_some_and(|row| row.entry.decl.is_write()) {
+        return Err(Refusal::new(words::CARRY_NOT_A_READ, format!("{} carries reads only, and {verb} writes", session.bridge)));
+    }
+    Ok(())
+}
+
+/// Refused `gate.direct_only` when `verb` is direct-only (`core_pack::VerbEntry::direct_only`): at a forward and at
+/// every call nested inside one. A verb not in the table is left to the door's own refusal.
+pub fn direct_only_refused(read: &ReadState, verb: &Name, bridge: &Name) -> Result<(), Refusal> {
+    match read.verbs.get(verb).is_some_and(|row| row.entry.direct_only) {
+        true => Err(Refusal::new(words::DIRECT_ONLY, format!("call {verb} yourself, not through {bridge}"))),
+        false => Ok(()),
+    }
+}
+
+/// Correction 2 of the design's reading: the place a forwarded act is judged at (the frame's, after every hook's
+/// rewrite) lies inside the session's place, and the frame names no payer and no amount. THE MONEY RULE of run 1:
+/// a forward moves no money, because a session binds no payer line and no amount (a later run may bind the line of
+/// the session's place, within the caller's own maxima, as the caller's direct call there would pay).
+/// Asked where the flight is judged, so again after a before-hook rewrote the input.
+pub fn input_bound(read: &ReadState, carried: &CarriedBy, work: WorkId, input: &core_pack_api::InputRead) -> Result<(), Refusal> {
+    let session = live_session(read, work)?;
+    if session.id != carried.session {
+        return Err(Refusal::new(words::CARRY_SESSION_ENDED, "the forward names a session that is not the live one of its run"));
+    }
+    if !input.place.is_inside(&session.place) {
+        return Err(Refusal::new(words::CARRY_OUTSIDE_PLACE, format!("the forward acts outside the place the session of {} was opened at", session.bridge)));
+    }
+    if input.money.is_some() {
+        return Err(Refusal::new(words::CARRY_PAYER_NOT_BOUND, format!("a forward through {} names no payer line and no amount: the session binds none", session.bridge)));
+    }
+    Ok(())
+}

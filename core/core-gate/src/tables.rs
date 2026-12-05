@@ -507,6 +507,7 @@ pub fn gate_word_lists() -> Vec<(&'static str, Vec<Name>)> {
         ("commit (G5)", crate::commit::words::words()),
         ("fold (G4)", crate::fold::words()),
         ("judge (G3)", crate::judge::words::words()),
+        ("carry (G34)", core_gate_read::carry::words::words()),
         ("core verbs, part A", crate::core_body::part_a::words()),
         ("core verbs, part B", crate::core_body::part_b::words()),
         ("open (G6)", crate::open::words()),
@@ -628,8 +629,18 @@ fn concat(parts: &[NotionPart]) -> Declaration {
 /// It cannot fail: a name declared twice stays in and the build refuses it ([`check_core`] names
 /// both owners).
 pub fn core_declaration(core_verbs: &[VerbDecl]) -> Declaration {
-    concat(&notion_parts(core_verbs))
+    let mut core = concat(&notion_parts(core_verbs));
+    core.direct_only = core.verbs.iter().filter(|v| v.is_write() && DIRECT_ONLY_NOTIONS.iter().any(|n| v.name.as_str().split('.').next() == Some(*n))).map(|v| v.name.clone()).collect();
+    core
 }
+
+/// Need G34 (design part e): the notions EVERY write of which is direct-only, so no forward and no call nested in
+/// one reaches it: Grant (give, take back, change), Check-in (mode rows, asks, answers), Pack (install, upgrade,
+/// switch, remove), People (invite, accept, remove, keys), Vault (the root's signed acts, the crypto policy),
+/// Machine, Secret, Replica, Setting (a risky Setting among them: until a forward reads the mark per key, every
+/// Setting write), and Line (money lines). Their reads stay forwardable; an erase anywhere is direct-only by its
+/// effect (`core_pack_api::VerbDecl::is_direct_only`).
+const DIRECT_ONLY_NOTIONS: &[&str] = &["grant", "checkin", "pack", "people", "vault", "machine", "secret", "replica", "setting", "line"];
 
 /// The names of one part, by sort. The sorts are `core_pack::validate`'s; receipt and error words
 /// are one sort.
