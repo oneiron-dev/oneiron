@@ -76,7 +76,9 @@ fn target() -> Declaration {
     let write = VerbDecl::write(of("target", "write"), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of("target", "write") }, &[of("target", "keep")]);
     // A send to people: it asks every time unless a row of the Owner's says otherwise.
     let send = VerbDecl::write(of("target", "send"), form.clone(), form.clone(), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[of("target", "keep")]);
-    d.verbs = vec![write, send, VerbDecl::read(of("target", "read"), form.clone(), form)];
+    // A write that acts where its input's frame says (`PlaceFrom::Input`): the place is in bytes a bridge passes on.
+    let write_at = VerbDecl { place: core_pack_api::PlaceFrom::Input, ..VerbDecl::write(of("target", "write_at"), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of("target", "write_at") }, &[of("target", "keep")]) };
+    d.verbs = vec![write, write_at, send, VerbDecl::read(of("target", "read"), form.clone(), form)];
     d
 }
 
@@ -88,7 +90,7 @@ fn forwarder(pack: &'static str, carries: bool) -> Declaration {
     d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
     if carries {
-        for item in ["write", "send", "read"] {
+        for item in ["write", "write_at", "send", "read"] {
             d.grant_asked.powers.insert(of("target", item));
         }
     }
@@ -274,8 +276,8 @@ fn todays_limit_a_members_forwarded_send_is_held_and_the_bridge_is_told_only_tha
 }
 
 /// TODAY: the Owner's send through a bridge lands with no ask, as the Owner's direct call of the same verb does: the
-/// first caller's proof (its owner grade) travels into every call a body makes inside the act. A forward over a carry
-/// session must NOT carry owner grade (design e.).
+/// inner act is judged as the first caller's own, with that caller's proof (`FirstProof`). This probe does not say
+/// which rule spares the ask; a forward over a carry session must carry owner grade never (the design's part c).
 #[test]
 fn todays_limit_the_owners_send_through_a_bridge_lands_with_no_ask_like_a_direct_call() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -297,8 +299,8 @@ fn todays_limit_a_caller_without_the_power_is_refused_through_a_bridge_that_hold
     assert!(receipts_of(&gate, &of("target", "write")).iter().all(|r| r.end != crate::types::ReceiptEnd::Applied), "nothing landed");
 }
 
-/// TODAY: the bridge's body is shown the WHOLE answer of the read it carried, and may keep it in its own rows.
-/// The carried call must narrow this: what the bridge holds of a carried answer is the caller's to read.
+/// TODAY: the bridge's body is shown the WHOLE answer of the read it carried (the row's bytes). What the bridge then
+/// keeps of it is not probed here (the bridge declares no kind). The carried call stamps such a row for the caller.
 #[test]
 fn todays_limit_the_bridges_body_is_shown_the_whole_answer_it_carries() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -341,4 +343,15 @@ fn todays_limit_a_forward_to_another_verb_than_the_caller_meant_lands() {
     let mut gate = installed(&dir);
     let (other_verb, _) = owner_forwards(&mut gate, "forward to another verb", "bridge", forward("target.read", "p", None), 2_000);
     assert!(matches!(other_verb, Relayed::Done(_)), "any verb the meet allows is reached: {other_verb:?}");
+}
+
+/// TODAY: a target that reads its place from the input's frame (`PlaceFrom::Input`) acts where the bridge's frame says:
+/// the caller called the bridge at home, and the forwarded act lands in another world, judged only by the meet's reach.
+/// The carried call refuses it (`gate.carry_outside_place`) unless the place lies inside the session's.
+#[test]
+fn todays_limit_a_forward_to_a_verb_placed_by_its_input_acts_where_the_bridges_frame_says() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let (elsewhere, _) = owner_forwards(&mut gate, "forward placed far by the frame", "bridge", forward("target.write_at", "q", Some(far())), 2_000);
+    assert_eq!(seen(&elsewhere).place, far(), "the caller called the bridge at home; the forwarded act lands in the far world");
 }
