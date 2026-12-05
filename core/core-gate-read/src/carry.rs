@@ -42,7 +42,7 @@ pub mod words {
     /// until the answer's way back is built (run 3).
     pub const CARRY_ANSWER_NOT_KEPT: Name = Name::new("gate.carry_answer_not_kept");
     pub fn words() -> Vec<Name> {
-        vec![CARRY_SESSION_ENDED, CARRY_NOT_THIS_TARGET, CARRY_OUTSIDE_PLACE, DIRECT_ONLY, CARRY_NOT_A_READ, CARRY_PAYER_NOT_BOUND, CARRY_WOULD_HOLD, CARRY_ANSWER_NOT_KEPT]
+        vec![NOT_A_CARRY_ENTRY, CARRY_SESSION_ENDED, CARRY_NOT_THIS_TARGET, CARRY_OUTSIDE_PLACE, DIRECT_ONLY, CARRY_NOT_A_READ, CARRY_PAYER_NOT_BOUND, CARRY_WOULD_HOLD, CARRY_ANSWER_NOT_KEPT]
     }
 }
 

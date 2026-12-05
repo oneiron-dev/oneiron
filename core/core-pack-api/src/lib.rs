@@ -96,7 +96,8 @@ pub mod words {
     pub const NO_SECRET_SCAN: Name = Name::new("pack.no_secret_scan");
     /// A body called `CoreCalls::forward` outside a step of a declared carry's live session (need G34): the core
     /// a body was handed forwards nothing (the default body, a stand-in of a test, any act that is no such step).
+    /// The Gate's own word, declared once in its list of words (`core_gate_read::carry::words`), not in [`ALL`].
     pub const NOT_A_CARRY_ENTRY: Name = Name::new("gate.not_a_carry_entry");
     /// Every word above, for the build's check that no word is declared twice.
-    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW, OWNERS_NOT_TOLD, NO_ACT_RANDOM, NO_ACT_TIME, NO_INNER_OUTCOME, NO_RECEIPT_READ, PERSONS_MODELS_NOT_SHOWN, NO_SECRET_SCAN, NOT_A_CARRY_ENTRY];
+    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW, OWNERS_NOT_TOLD, NO_ACT_RANDOM, NO_ACT_TIME, NO_INNER_OUTCOME, NO_RECEIPT_READ, PERSONS_MODELS_NOT_SHOWN, NO_SECRET_SCAN];
 }
