@@ -269,6 +269,9 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
         Origin::Nested { outer, carried: Some(carried), .. } if *outer == carried.step => crate::carry::prove_forwarded(read, carried, *outer, &req.verb, core_run::WorkId(carried.work)),
         Origin::Nested { outer, chain, carried: Some(carried), .. } => {
             let session = crate::carry::live_session(read, core_run::WorkId(carried.work))?;
+            if session.id != carried.session {
+                return refuse(crate::carry::words::CARRY_SESSION_ENDED, "the forward this act is under went over another session than the live one of its run");
+            }
             crate::carry::direct_only_refused(read, &req.verb, &carried.bridge)?;
             match chain.first() {
                 Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone(), owner_grade: false, sign_in_alone: session.sign_in_alone }),
