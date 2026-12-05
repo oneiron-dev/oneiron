@@ -407,7 +407,7 @@ pub struct ProposalRow {
     pub reason: Option<String>,
     /// The opener's proved writer class at the opening (a person, an agent, a machine): a verdict on a proposal
     /// whose opener is no human is not that same actor's. `None` in a row of the landed form (0.1.0): an opener of
-    /// unknown class, read as no human.
+    /// unknown class; a verdict from that same actor is judged by the class Memory proves for the actor now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opener_class: Option<WriterClass>,
 }

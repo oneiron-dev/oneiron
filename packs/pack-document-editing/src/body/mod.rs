@@ -19,6 +19,7 @@ pub(crate) use edit::{changed_runs, smallest_change};
 
 use crate::declaration::declaration;
 use crate::forms::{ForkRow, ForkState, HeadMoveRow, ProposalRow};
+use crate::receipt_admission::{ProcessClass, class_of_writer};
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -143,11 +144,12 @@ impl Act<'_> {
     /// Where a text this act writes comes from, by the proved writer's class (Memory's rule, the source follows the
     /// writer): a person's own statement, what a model made, or a machine's or an outside writer's tool output.
     pub fn source(&self) -> Source {
-        match self.writer().writer.class {
-            WriterClass::Human => Source::UserStated,
-            WriterClass::Agent => Source::Generated,
+        let class = self.writer().writer.class;
+        match (class_of_writer(class == WriterClass::Human), class) {
+            (ProcessClass::Stated, _) => Source::UserStated,
+            (ProcessClass::Concluded, WriterClass::Agent) => Source::Generated,
             // The core's upkeep writes no text: Memory refuses it under any label.
-            WriterClass::Machine | WriterClass::Outside | WriterClass::Core => Source::ToolOutput,
+            (ProcessClass::Concluded, _) => Source::ToolOutput,
         }
     }
 

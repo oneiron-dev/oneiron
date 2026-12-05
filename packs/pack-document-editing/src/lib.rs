@@ -54,7 +54,8 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Replace a quoted span, insert after an anchor, append to a section: on the head or on a fork.
     pub const EDIT: Name = Name::new("documents.edit");
-    /// A whole new text of the head: the smallest change is found; with `documents.diff.wait` 0 it is a rewrite fork.
+    /// A whole new text of the head: only the runs that differ are changed; from a base the head has left, or with
+    /// `documents.diff.wait` 0, it is a rewrite fork.
     pub const WRITE_WHOLE: Name = Name::new("documents.write_whole");
     /// Open a fork at a version; it joins a proposal by id or starts one.
     pub const FORK: Name = Name::new("documents.fork");
@@ -145,8 +146,8 @@ pub mod words {
     /// A verdict (accept or reject) on a proposal opened by an agent or a machine, from that same actor: the opener
     /// withdraws it, another settles it (old `entity_doc/forks.rs` line 457).
     pub const OWN_PROPOSAL: Name = Name::new("documents.own_proposal");
-    /// An undo of an accept whose words to put back were written from rows this act is not shown: a copy that
-    /// could not name them would outlive their erase.
+    /// An undo of an accept, or a rewrite past the diff's bound, whose words to write again were written from rows
+    /// this act is not shown: a copy that could not name them would outlive their erase.
     pub const RESTORED_TEXT_SOURCES_NOT_SHOWN: Name = Name::new("documents.restored_text_sources_not_shown");
     /// An undo of an accept that changed more characters than one diff of the pack's finds
     /// (`DIFF_CHANGED_CHARACTERS`): it is not made by one replacement of the whole text.

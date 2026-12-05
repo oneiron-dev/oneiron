@@ -2,8 +2,9 @@
 //! `crates/oneiron/src/entity_doc/forks.rs`, lines 368 to 474 and 680 to 791). The rules are `fork_settlement`'s;
 //! the fork's line and the merge are the core's (`fork_at`, `import`); the fork's row holds its state.
 //!
-//! Who may settle is judged before this body runs: an accept with no power is held and Check-in asks; an answer
-//! from the opener's own run tree is refused by the core. Nothing here reads a power.
+//! Who may settle is judged before this body runs: an accept with no power is held and Check-in asks; the asker's
+//! own answer is refused by the core. Nothing here reads a power. The body refuses a verdict on a proposal an agent
+//! or a machine opened from that same actor (`verdict_is_not_the_openers`).
 
 use super::edit::{changed_runs, changes_to, sources_fit};
 use super::{Act, PURPOSE_HEAD_MOVE, PURPOSE_PROPOSAL, done, head_move_key, not_shown, over_bound, proposal_key, stored};
@@ -58,8 +59,17 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), entity: E
         // A rewrite opens its fork WITH its whole new text, in one move of the core's: one change against the
         // base's read, naming the rows its writer read (FIX 7790). A rewrite equal to its base says nothing new:
         // the fork opens and no text is written on it (FIX 1227).
+        // Past the diff's bound the whole text replaces the base's changed span in one change: the base's words in
+        // that span are written again, so the change is also written from THEIR rows.
         Some((text, sources)) => {
-            let (fork, _, batch) = act.memory.fork_at_and_edit(act.view, kind, &writer, head, &base.version, changes_to(base, text), act.source(), sources)?;
+            let (changes, copied) = changes_to(base, text);
+            let mut written_from = sources.to_vec();
+            if let Some((start, end)) = copied {
+                written_from.extend(sources_of_words(act, entity, &base.places[start..end])?);
+                written_from.sort();
+                written_from.dedup();
+            }
+            let (fork, _, batch) = act.memory.fork_at_and_edit(act.view, kind, &writer, head, &base.version, changes, act.source(), &written_from)?;
             (fork, batch)
         }
         None => act.memory.fork_at(act.view, kind, &writer, head, &base.version)?,
@@ -121,17 +131,37 @@ fn word_of(forks: &[ForkSettled]) -> Name {
 
 /// Nobody settles his own machine-made proposal (old `entity_doc/forks.rs` line 457): a verdict, accept or reject,
 /// on a proposal opened by a writer who is no human is refused when it comes from that same actor; a person's own
-/// fork stays his to settle. A proposal row of the landed form names no class: its opener is of unknown class and
-/// is read as no human, so its opener's own verdict is refused too (he withdraws it; another settles it). "Another
-/// member of the opener's run tree" needs the Gate's lineage of a held answer (need DOCED-OPENER-LINEAGE).
+/// fork stays his to settle. A proposal row of the landed form (0.1.0) names no class: the opener's class is
+/// unknown, and a verdict from that same actor is judged by the class Memory proves for the actor now (an actor's
+/// class is its own: an agent invited as one stays one), so the Owner settles his own old proposal and an agent
+/// does not. "Another member of the opener's run tree" needs the Gate's lineage (need DOCED-OPENER-LINEAGE).
 fn verdict_is_not_the_openers(act: &Act, entity: EntityId, proposal: Id) -> Result<(), Refusal> {
     let opened: Option<ProposalRow> = act.view.get(&proposal_key(entity, proposal)).and_then(|row| stored(row).ok());
     match opened {
-        Some(row) if row.opener == act.cx.actor && row.opener_class != Some(WriterClass::Human) => {
+        Some(row) if row.opener == act.cx.actor && row.opener_class.unwrap_or(act.writer().writer.class) != WriterClass::Human => {
             Err(Refusal::new(words::OWN_PROPOSAL, "a proposal opened by an agent or a machine is settled by another than its opener: the opener withdraws it with documents.withdraw"))
         }
         _ => Ok(()),
     }
+}
+
+/// The rows the words at `places` were written from: the sources of each operation that wrote one of them. A copy
+/// of those words is written from the same rows, so an erase of one reaches the copy too (no unsourced copy of
+/// historic text). Refused where one is not shown to this act: the copy could not name it.
+pub(super) fn sources_of_words(act: &Act, entity: EntityId, places: &[core_pack_api::document::CharId]) -> Result<Vec<RowKey>, Refusal> {
+    let ops: std::collections::BTreeSet<_> = places.iter().map(|place| place.op).collect();
+    let mut sources: Vec<RowKey> = Vec::new();
+    for op in ops {
+        if let Some(of) = act.memory.sources_of(act.view, &document_op_key(entity, op)) {
+            if of.not_shown > 0 {
+                return Err(Refusal::new(words::RESTORED_TEXT_SOURCES_NOT_SHOWN, "the words this act would write again were written from rows it is not shown: their copy would not go with an erase of them"));
+            }
+            sources.extend(of.shown);
+        }
+    }
+    sources.sort();
+    sources.dedup();
+    Ok(sources)
 }
 
 pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
@@ -244,18 +274,8 @@ pub(super) fn undo_accept(act: &Act, args: UndoAcceptArgs) -> Result<Answer, Ref
     // written from, so an erase of such a row reaches the copy too (no unsourced copy of historic text).
     let before = act.text(head_line, Some(&moved.before))?;
     let runs = changed_runs(&head.text, &before.text).ok_or_else(|| Refusal::new(words::UNDO_TOO_LARGE, "the accept changed more characters than one undo puts back: accept a fork that restores the old text, or edit it back"))?;
-    let mut sources: Vec<RowKey> = Vec::new();
-    let ops: std::collections::BTreeSet<_> = runs.iter().flat_map(|run| before.places[run.text.0..run.text.1].iter().map(|place| place.op)).collect();
-    for op in ops {
-        if let Some(of) = act.memory.sources_of(act.view, &document_op_key(args.entity, op)) {
-            if of.not_shown > 0 {
-                return Err(Refusal::new(words::RESTORED_TEXT_SOURCES_NOT_SHOWN, "the words the undo would put back were written from rows this act is not shown: their copy would not go with an erase of them"));
-            }
-            sources.extend(of.shown);
-        }
-    }
-    sources.sort();
-    sources.dedup();
+    let restored: Vec<_> = runs.iter().flat_map(|run| before.places[run.text.0..run.text.1].iter().copied()).collect();
+    let sources = sources_of_words(act, args.entity, &restored)?;
     let chars: Vec<char> = before.text.chars().collect();
     let changes = runs.iter().map(|run| core_pack_api::document::TextChange { from: head.cursor(run.base.0), to: head.cursor(run.base.1), insert: chars[run.text.0..run.text.1].iter().collect() }).collect();
     let (after, mut batch) = act.memory.edit(act.view, &kind, &act.writer(), head_line, &head.version, changes, act.source(), &sources)?;

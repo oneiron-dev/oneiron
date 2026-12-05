@@ -106,14 +106,15 @@ pub(crate) fn changed_runs(base: &str, text: &str) -> Option<Vec<ChangedRun>> {
 
 /// The changes that turn the text of `read` into `text`, as the core takes them: one for each run that differs,
 /// between two cursors of the read, and no change where a run is unchanged. A diff that is not finished gives the
-/// one smallest change (a fresh fork's whole text, which nobody else writes yet).
-pub(super) fn changes_to(read: &DocumentRead, text: &str) -> Vec<TextChange> {
+/// one smallest change, and names the span of the read it writes again (`Some((start, end))`): its words are
+/// copied, and the caller writes the change from their rows too.
+pub(super) fn changes_to(read: &DocumentRead, text: &str) -> (Vec<TextChange>, Option<(usize, usize)>) {
     let chars: Vec<char> = text.chars().collect();
     match changed_runs(&read.text, text) {
-        Some(runs) => runs.into_iter().map(|run| TextChange { from: read.cursor(run.base.0), to: read.cursor(run.base.1), insert: chars[run.text.0..run.text.1].iter().collect() }).collect(),
+        Some(runs) => (runs.into_iter().map(|run| TextChange { from: read.cursor(run.base.0), to: read.cursor(run.base.1), insert: chars[run.text.0..run.text.1].iter().collect() }).collect(), None),
         None => {
             let (start, end, insert) = smallest_change(&read.text, text);
-            vec![TextChange { from: read.cursor(start), to: read.cursor(end), insert }]
+            (vec![TextChange { from: read.cursor(start), to: read.cursor(end), insert }], Some((start, end)))
         }
     }
 }

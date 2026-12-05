@@ -57,10 +57,13 @@ admits no writer of this pack's: `text_door::on_a_page_whose_kind_admits_no_docu
   version is checked against its line (8, the pack's half); the undo of an accept writes the words it puts back from
   their rows (`MemoryCalls::sources_of` of each restored operation; refused `documents.restored_text_sources_not_shown`
   when one is not shown) (10); a verdict on a proposal an agent or a machine opened is refused from that same actor
-  (`documents.own_proposal`) (11). The same runs serve a rewrite's fork, so no rewrite copies its unchanged text.
+  (`documents.own_proposal`) (11). The same runs serve a rewrite's fork, so no rewrite copies its unchanged text; past the diff's bound the one
+  change that writes the base's span again is written from the rows of the words it copies.
 - ROWS OF THE LANDED FORM (0.1.0): a proposal row without `opener_class` reads as opened by a writer of UNKNOWN
-  class, read as no human: a verdict on it from its own opener is refused (`documents.own_proposal`; the opener
-  withdraws it, or another settles it); every other verdict is as before. Proved on the form in
+  class. A verdict on it from another actor is as before; from its own opener it is judged by the class Memory
+  proves for that actor NOW (an actor's class is its own: an agent invited as one stays one): the Owner or a person
+  settles his own old proposal, an agent or a machine is refused `documents.own_proposal`. (Read as "no human"
+  outright, a vault of one person could never settle his own old proposal: a refusal with no way out.) Proved on the form in
   `tests::a_landed_proposal_row_reads_as_of_unknown_class_and_the_install_over_the_landed_version_waits_for_codeh_n4`;
   the install of 0.2.0 over a vault of 0.1.0 is NOT PASSED: CODEH-N4.
 - `documents.diff.wait`: 0 is read (a rewrite fork at once); every other value runs the bounded diff (a body has no
