@@ -16,3 +16,9 @@ Memory writes. Nothing is deleted.
 - `consolidate.revert`: one item of a round, or the whole round.
 
 A claim a person stated is never closed by a round: its replacement waits as proposed.
+
+What answers today: `consolidate.settle`, `consolidate.revert`, `consolidate.conflict.settle` and `consolidate.demote` are
+declared and answer `consolidate.not_built`. The round reads its sources and plans each candidate, and then waits for
+Memory's write of several derived items in one act; a revert waits for a move that takes a replacement back and keeps
+the first author. Such a call changes nothing, so it may be made again later. The reads, the archive, the restore and
+the upkeep answer now.
