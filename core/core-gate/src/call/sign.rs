@@ -237,7 +237,9 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     let mut parents = core_vault::log::heads(&read.snapshot);
     parents.sort();
     let mut out = Vec::with_capacity(drafts.len());
-    let mut offered: Vec<PublicKey> = core_vault::keys_offered(&read.folded.vault);
+    // The keys whose pins THIS run offered: an offer already in the log was vouched by nobody here, so it never
+    // spares the offer the act that binds the key must name as its parent.
+    let mut offered: Vec<PublicKey> = Vec::new();
     let mut to_sign_all: Vec<DraftToSign> = drafts.iter().map(|d| DraftToSign::of(&read.folded.people, d)).collect();
     // A body's offer of a key's pins is signed by the key that signs the act it is offered for, the next draft: that
     // act builds on it and so vouches for it.

@@ -6,7 +6,7 @@
 use super::bench::*;
 use super::crypto_policy::next_revision;
 use crate::core_body::part_a::setting::SlotValue;
-use crate::core_body::part_b::people::{EnrolKeyArgs, EnrolPinnedKeyArgs, WayBackPinnedArgs, WayBackStarted};
+use crate::core_body::part_b::people::{EnrolKeyArgs, EnrolPinnedKeyArgs, WayBackArgs, WayBackPinnedArgs, WayBackStarted};
 use crate::{CallAnswer, Gate};
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_secret::KeyHandle;
@@ -127,6 +127,28 @@ fn after_a_lost_root_device_the_way_back_pins_the_new_key_and_it_states_the_poli
     let third = next_revision(&second);
     assert!(device_states(&mut gate, &device, "the new device states the policy", &third, started.due.0 + 10).is_done());
     assert_eq!(in_force(&mut gate, started.due.0 + 20), third.to_value(), "the Owner states the policy at line 2 without the root");
+}
+
+/// The Gate's own offer: the new key is kept on THIS machine (the keystore that holds the recovery root the box
+/// released), so the way back's call hands no pins and the Gate makes them where it keeps the key, signs their offer
+/// with the recovery root before the hold, and the landing pins the key.
+#[test]
+fn a_way_back_to_a_key_this_machine_keeps_is_pinned_by_the_gates_own_offer() {
+    let f = Folders::new();
+    let mut gate = start_a(&f);
+    raised(&mut gate, 2_000);
+    let first = first_person(&gate);
+    let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");
+    let handle = gate.keystore.generate();
+    let new_key = gate.keystore.public(&handle).expect("kept here");
+    let statement = possession_message(gate.folded.vault.vault(), first, new_key, KeyClass::Device);
+    let possession = gate.keystore.sign(&handle, PURPOSE_KEY_POSSESSION, &statement).expect("the new key proves it");
+    let way = WayBackArgs { person: first, new_key, class: KeyClass::Device, possession, remove: Vec::new() };
+    let started: WayBackStarted = done_as(call(&mut gate, Caller::Key(KeyHandle(root.id())), "way back", "people.start_way_back", &way, vault_place(), at(2_100)));
+    let report = gate.tick(at(started.due.0 + 1), crate::tick::TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(gate.folded.people.person_of_key(&new_key), Some(first));
+    assert!(gate.folded.vault.pins_of(&new_key).is_some(), "the Gate's own offer pinned it at the landing");
 }
 
 fn in_force(gate: &mut Gate, t: u64) -> core_decls::setting::Value {

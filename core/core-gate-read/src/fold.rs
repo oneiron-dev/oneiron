@@ -1027,13 +1027,35 @@ fn fold_people(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
 }
 
 /// The pins a key offered stand from the act that BOUND it to its person (People's `key_bound_by`: an Owner's or the
-/// kit's enrolment, our host's key's own binding, a way back's landing) when that act has the offer among its
-/// ancestors (Vault's `take_pins_at_binding`): the signer of the binding vouched for them. Read only while an offer
-/// waits. What it can NOT reach: a key this act did not bind.
+/// kit's enrolment, our host's key's own binding, a way back's landing) when an offer that an act naming the key
+/// vouched for (the offer one of its parents, signed by its own signer: Vault's `vouch_for_offer`) is among that act's
+/// ancestors (Vault's `take_pins_at_binding`). Read only while an offer waits. What it can NOT reach: a key this act
+/// does not name or bind.
 fn pins_at_binding(f: &mut Folded, act: &SignedAct) {
+    let offered = core_vault::keys_offered(&f.vault);
+    if offered.is_empty() {
+        return;
+    }
+    if let Some(named) = key_the_act_names(act).filter(|key| offered.contains(key)) {
+        core_vault::vouch_for_offer(&mut f.vault, &named, &act.body.signer, &act.body.parents);
+    }
     let id = act.id();
-    for key in core_vault::keys_offered(&f.vault).into_iter().filter(|key| f.people.key_bound_by(key) == Some(id)) {
+    for key in offered.into_iter().filter(|key| f.people.key_bound_by(key) == Some(id)) {
         core_vault::take_pins_at_binding(&mut f.vault, &key, id, &f.values.ancestry);
+    }
+}
+
+/// The key a People act enrols, binds, or holds a way back for (the acts that may vouch for an offer of its pins).
+fn key_the_act_names(act: &SignedAct) -> Option<PublicKey> {
+    let k = &act.body.kind;
+    if *k == people_acts::KIND_KEY_ENROLLED {
+        act.read::<people_acts::KeyEnrolment>().map(|e| e.key)
+    } else if *k == people_acts::KIND_HUMAN_BINDING {
+        act.read::<people_acts::HumanBinding>().map(|b| b.key)
+    } else if *k == people_acts::KIND_WAY_BACK_HELD {
+        act.read::<people_acts::WayBackHeld>().map(|h| h.new_key)
+    } else {
+        None
     }
 }
 

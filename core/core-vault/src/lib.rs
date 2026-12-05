@@ -40,7 +40,7 @@ pub mod start;
 pub use life::INVARIANTS;
 pub use log::{Appended, Arrival, HeldAside, HeldReason, Verdict, append, append_many};
 pub use order::{Ancestry, Order, fold_order, refold_from};
-pub use part::{ACT_KINDS, Handed, RootKey, RootedBy, VaultPart, VaultRule, end_spares_root, fold_act, fold_frame, fold_pins_offered, keys_offered, offered_pins, take_pins_at_binding};
+pub use part::{ACT_KINDS, Handed, RootKey, RootedBy, VaultPart, VaultRule, end_spares_root, fold_act, fold_frame, fold_pins_offered, keys_offered, offered_pins, take_pins_at_binding, vouch_for_offer};
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
