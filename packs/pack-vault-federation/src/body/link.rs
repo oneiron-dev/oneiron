@@ -5,7 +5,7 @@
 //! who reaches its place, and a link is the Owner's to read (`fed.read`). Its kind declares no shared reader rule,
 //! so no pack that hears the kind is handed a link.
 
-use super::{Act, done, own_row, owner_decided, put_from, rows_here};
+use super::{Act, done, not_of_this_vault, own_row, owner_decided, put_from, rows_here};
 use crate::forms::{Link, LinkAnswer, LinkArgs, LinkStateSeen};
 use crate::{kinds, others, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -63,6 +63,12 @@ pub fn put(act: &Act, args: LinkArgs) -> Result<Answer, Refusal> {
     });
     if person.is_none() {
         return Err(Refusal::new(words::NO_SUCH_PERSON, "no person by that id who is in the vault at this place"));
+    }
+    // The other vault and its person are ids the Owner typed of ANOTHER vault: a `vault` that is a row of this
+    // vault, or a `there` that is a row of this vault and no person, would keep an id here no erase reaches.
+    not_of_this_vault(act, &[args.vault])?;
+    if read_entity(act.view, &EntityId(args.there)).is_some_and(|(_, entity)| entity.kind != others::PERSON) {
+        return Err(Refusal::new(words::ID_OF_THIS_VAULT, "the person there is a row of this vault that is no person; nothing was kept"));
     }
     match standing(act, &args)? {
         Some(state) => Ok(unchanged(state)),

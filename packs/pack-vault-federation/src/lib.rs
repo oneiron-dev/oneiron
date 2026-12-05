@@ -119,8 +119,9 @@ pub mod words {
     pub const KEY_RECORD_NOT_KEPT: Name = Name::new("fed.key_record_not_kept");
     /// The terms show nothing on either side: no place is named, so no erase would reach their row. Nothing kept.
     pub const TERMS_SHOW_NOTHING: Name = Name::new("fed.terms_show_nothing");
-    /// An opening, a party's vault or a link is the id of a project or a person of this vault the act is shown:
-    /// those ids name the pact and vaults, never a place or a person here. Nothing kept.
+    /// An opening, a party's vault, a link, or a person link's other vault is the id of a project or a person of
+    /// this vault the act is shown (or a link's person there is a row here that is no person): those ids name the
+    /// pact, vaults and another vault's person, never a place here. Nothing kept.
     pub const ID_OF_THIS_VAULT: Name = Name::new("fed.id_of_this_vault");
     /// The row was written from a place, and Memory gave no answer for its sources: it is not written again
     /// without its lineage. Nothing changed.

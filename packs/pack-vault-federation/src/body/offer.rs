@@ -76,7 +76,11 @@ fn put_offer(act: &Act, key: RowKey, row: &Offer, places: &[RowKey]) -> Result<B
 /// make a draft. The bound counts the open offers AT the call's place, the place this row is written to.
 fn open(act: &Act, terms: PactTerms, origin: OfferOrigin) -> Result<Answer, Refusal> {
     terms_kept(act, &terms)?;
-    let sources = sources_of_terms(act, &terms)?;
+    let mut sources = sources_of_terms(act, &terms)?;
+    // The project the offer is made AT, too: its erase takes the row that sits at its place.
+    sources.extend(sources_of_place(act)?);
+    sources.sort();
+    sources.dedup();
     let offer = offer_id(&terms);
     let key = key_here(act, &kinds::OFFER, offer);
     if let Some(stands) = own_row::<Offer>(act, &key)?.filter(|row| row.state == OfferState::Open) {
@@ -123,17 +127,17 @@ pub fn withdraw(act: &Act, args: OfferRef) -> Result<Answer, Refusal> {
     Ok(done(&offer_answer(&row, true), batch))
 }
 
-/// The rows an invite at the call's place is WRITTEN FROM. At ONE project (that project's place in its world,
-/// nothing finer) the project's row, which the act must be shown: the project's erase takes the invite. At the
-/// whole of a world (the vault's own level) nothing: the row holds the link's hash, a state and a time, and no id
-/// of a place (its key is a fingerprint of the place). Any other place (a room, a facet, a project the act is not
-/// shown) is refused, so no invite sits at a place no erase reaches.
-fn sources_of_invite(act: &Act) -> Result<Vec<RowKey>, Refusal> {
+/// The rows a row of the pack AT the call's place is written from for that place. At ONE project (that project's
+/// place in its world, nothing finer) the project's row, which the act must be shown: the project's erase takes
+/// the row that sits there. At the whole of a world (the vault's own level) nothing: the row's place names no
+/// project (an invite's key is a fingerprint of the place). Any other place (a room, a facet, a project the act
+/// is not shown) is refused, so no offer or invite sits at a place no erase reaches.
+fn sources_of_place(act: &Act) -> Result<Vec<RowKey>, Refusal> {
     let place = act.cx.place;
     if place == Place::whole_world(place.world) {
         return Ok(Vec::new());
     }
-    let not_resolved = || Refusal::new(words::PLACE_NOT_RESOLVED, "an invite is kept at the vault's own level or at one project this act is shown, nothing finer; nothing was kept");
+    let not_resolved = || Refusal::new(words::PLACE_NOT_RESOLVED, "an offer or an invite is kept at the vault's own level or at one project this act is shown, nothing finer; nothing was kept");
     let Axis::One(project) = place.project else { return Err(not_resolved()) };
     let shown = read_entity(act.view, &EntityId(project)).filter(|(row, entity)| entity.kind == others::PROJECT && row.place.world == place.world);
     if shown.is_none() || place != (Place { project: Axis::One(project), ..Place::whole_world(place.world) }) {
@@ -153,18 +157,18 @@ fn set_invite(act: &Act, link: Id, state: InviteState, stands: Option<Invite>, s
 }
 
 /// `fed.invite.make`: the Owner keeps the hash of a link's token as an open invite (a revoked one opens again),
-/// written from the place it is made at ([`sources_of_invite`]). A link that is an id of this vault is refused.
+/// written from the place it is made at ([`sources_of_place`]). A link that is an id of this vault is refused.
 pub fn invite(act: &Act, args: InviteRef) -> Result<Answer, Refusal> {
     owner_decided(act)?;
     not_of_this_vault(act, &[args.link])?;
-    let sources = sources_of_invite(act)?;
+    let sources = sources_of_place(act)?;
     let stands = own_row::<Invite>(act, &key_here(act, &kinds::INVITE, args.link))?;
     set_invite(act, args.link, InviteState::Open, stands, &sources)
 }
 
 /// `fed.invite.revoke`: the Owner revokes an invite of this place. It KEEPS THE LINEAGE THE ROW HAS, as a
-/// withdrawal does: written from the sources Memory names for the row as it stands; a row at a project whose
-/// sources Memory does not answer is refused, nothing changed.
+/// withdrawal does: written from the sources Memory names for the row as it stands (a row at a project whose
+/// sources Memory does not answer is refused, nothing changed), and from the project of its place as at the make.
 pub fn revoke(act: &Act, args: InviteRef) -> Result<Answer, Refusal> {
     owner_decided(act)?;
     let key = key_here(act, &kinds::INVITE, args.link);
@@ -172,7 +176,10 @@ pub fn revoke(act: &Act, args: InviteRef) -> Result<Answer, Refusal> {
         return Err(Refusal::new(words::NO_SUCH_INVITE, "no invite by that link at this place"));
     };
     let names_sources = act.cx.place != Place::whole_world(act.cx.place.world);
-    let kept = kept_lineage(names_sources, act.core.memory().sources_of(act.view, &key))?;
+    let mut kept = kept_lineage(names_sources, act.core.memory().sources_of(act.view, &key))?;
+    kept.extend(sources_of_place(act)?);
+    kept.sort();
+    kept.dedup();
     set_invite(act, args.link, InviteState::Revoked, Some(stands), &kept)
 }
 

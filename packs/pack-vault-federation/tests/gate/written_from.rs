@@ -9,6 +9,7 @@ use crate::sentences::{garden, garden_id, id, level, party, rows_of_the_pack, te
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::{GuestPower, PactShare, PactTerms};
 use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::scope::Axis;
 use core_pack_api::rows::store::RowKey;
 use pack_vault_federation::forms::{InviteAnswer, InviteRef, InviteState, LinkAnswer, LinkArgs, OfferAnswer, OfferArgs, RedeemArgs};
 use pack_vault_federation::{PACK, verbs};
@@ -122,4 +123,37 @@ fn a_link_that_names_a_person_of_this_vault_as_there_goes_with_that_persons_eras
     vault.erase(&RowKey::by_id(TABLE_ENTITY, erased), level());
     assert_eq!(fed_rows_holding(&mut vault, &erased.to_stored()), Vec::<String>::new(), "no stored row of the pack names the erased person");
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "both links went with the person's erase");
+}
+
+/// The twins in the person link: its other vault and its person there are ids the Owner typed of ANOTHER vault. A
+/// link put whose `vault` is a project or a person of this vault, or whose `there` is a row of this vault that is
+/// no person (a project), is refused `fed.id_of_this_vault`, and no row of the pack is written.
+#[test]
+fn a_link_whose_other_vault_is_an_id_of_this_vault_or_whose_there_is_a_project_here_is_refused() {
+    let mut vault = vault();
+    let person = vault.let_in("person-p", Some(level())).person.0;
+    for link in [
+        LinkArgs { here: person, vault: garden_id(), there: id("a person of the other vault") },
+        LinkArgs { here: person, vault: id("vault-b"), there: garden_id() },
+    ] {
+        assert_eq!(refused(vault.owner_answer(verbs::LINK_PUT, &link, level())).word.as_str(), "fed.id_of_this_vault");
+    }
+    assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "nothing was kept");
+}
+
+/// The twin in the offer: an offer made AT one project whose terms show ANOTHER project sits at the first one's
+/// place, and is written from that place's project as well: with the body switched off, the erase of the project
+/// it was made at takes the offer, and no stored row of the pack names that project.
+#[test]
+fn an_offer_made_at_one_project_that_shows_another_goes_with_the_erase_of_the_project_it_was_made_at() {
+    let mut vault = vault();
+    let orchard = vault.start_project("the orchard", level().world);
+    let Axis::One(made_at) = orchard.project else { panic!("a started project is one project") };
+    let made: OfferAnswer = vault.owner(verbs::OFFER_MAKE, &OfferArgs { terms: terms("opening-made-in-the-orchard") }, orchard);
+    assert!(made.changed);
+    assert_eq!(rows_of_the_pack(&mut vault), vec!["fed.offer (fed.offer)".to_string()]);
+    switch_off(&mut vault);
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, made_at), orchard);
+    assert_eq!(fed_rows_holding(&mut vault, &made_at.to_stored()), Vec::<String>::new(), "no stored row of the pack names the erased project");
+    assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "the erase of the project the offer was made at takes it");
 }

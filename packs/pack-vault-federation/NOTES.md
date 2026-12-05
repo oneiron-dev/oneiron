@@ -45,7 +45,7 @@ No sentence is passed whole in this build: every one of them needs a second vaul
 | 4 | NOT PASSED: G52-J6; the stale mark G59, G96, G2 | none (the rule of the mark is `received_place`, on values) | everything |
 | 5 | NOT PASSED: G59, G19 | none | everything |
 | 6 | NOT PASSED: G59, G19, G5; ON VALUES ONLY | `an_ask_answered_decline_with_a_reason_is_declined_at_the_sender_and_erases_nothing_on_values`; `a_delete_asked_by_a_peer_for_a_row_that_peer_did_not_deliver_is_refused_on_values` | no row: a row of `fed.delivered` or `fed.unsend` cannot exist truthfully before a delivery does, so neither kind is declared and neither half goes through the Gate |
-| 7 | PART: the unsigned half PASSED; the signed half NOT PASSED: G52-J6 | `a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_offer`: the Owner's offer stands and his accept and end reach the body; a member by the role alone is refused at the Grant (`grant.missing_power`) at offer, accept, end and read; a member whom the Owner gave the four powers by name is refused by the body (`fed.owner_only`); the stored rows are one offer, as the Owner left it, and no stored row of any table holds the terms a member handed in. `a_member_and_the_linked_person_read_no_offer_no_invite_and_no_link_by_the_packs_read_given_by_name`: the pack's read, given by name, is refused to a member and to the linked person by the body | that a member cannot SIGN a pact's act: accept and end are closed for everyone. AND WHAT A HELD CALL OF A MEMBER KEEPS: a member whom the Owner gave a power of the pack's by name can have a well-formed write HELD (where a policy asks) before the body refuses it `fed.owner_only`; the Gate's row of the held call keeps its whole input until the ask is answered or lapses: the terms (ids of the two vaults, of the opening and of places; never a key record, a frame with one is refused before the hold). The contract has no way to declare "the Owner's own call only" that the Gate judges before a hold: FED-N5 |
+| 7 | PART: the unsigned half PASSED; the signed half NOT PASSED: G52-J6 | `a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_offer`: the Owner's offer stands and his accept and end reach the body; a member by the role alone is refused at the Grant (`grant.missing_power`) at offer, accept, end and read; a member whom the Owner gave the four powers by name is refused by the body (`fed.owner_only`); the stored rows are one offer, as the Owner left it, and no stored row of any table holds the terms a member handed in. `a_member_and_the_linked_person_read_no_offer_no_invite_and_no_link_by_the_packs_read_given_by_name`: the pack's read, given by name, is refused to a member and to the linked person by the body | that a member cannot SIGN a pact's act: accept and end are closed for everyone. AND WHAT A HELD CALL OF A MEMBER KEEPS: a member whom the Owner gave a power of the pack's by name can have a well-formed write HELD (where a policy asks) before the body refuses it `fed.owner_only`; the Gate's row of the held call keeps its whole input until the ask is answered or lapses: the terms (ids of the two vaults, of the opening and of places; never a key record, a frame with one is refused before the hold). The contract has no way to declare "the Owner's own call only" that the Gate judges before a hold: FED-N5. A HELD make or redeem is NOT clear of an erased place until its ask ends: the Gate's row of the held call keeps its whole input, and a hold names no rows, so the id of a project erased meanwhile stays in the held frame until the ask is answered or lapses (FED-N6). |
 | 8 | PART: the first half PASSED; the second NOT PASSED: G59 | `an_erase_of_a_person_removes_their_person_link_from_every_stored_row`: the other vault's id of the person is found in the link's stored row; with the body switched off, after the erase of the person's row no stored row of any table holds it and no row of the pack's kinds stands | a received place: none exists |
 | 9 | NOT PASSED: G59, G8 | none | everything; the key `fed.received.stays_foreign` is not declared until the verb that reads it lands |
 
@@ -54,7 +54,7 @@ The four every pack owes, on the pack's own rows: installed and used with no ste
 same result once (`closed_reopened_and_ticked_the_offer_the_invite_and_the_link_read_the_same_once`); a second
 reader who must not see does not see (sentence 7's two tests: in the same place without the power, and with the
 power by name over the whole vault); an erase reaches everything with the body switched off (sentence 8's test, for
-the link, and the mend run's test for an offer; an invite holds a hash and a state and is reached by no erase, see below).
+the link, and the mend runs' tests for an offer, an invite made at a project and a link named by its person there; see below).
 
 Also proved through the Gate: the life of an offer, whose withdrawal is declared one-way with the loss of data
 with no copy (the row forgets what it showed; the same terms made again open the same offer)
@@ -120,7 +120,18 @@ value as its default:
 
 ## What stays after an erase, and why
 
-- A link (`fed.person_link`) goes with the erase of the person here: proved by the scan of every stored row.
+- A link (`fed.person_link`) goes with the erase of EITHER person: it is written from the person here and, when
+  `there` is a person of this vault the act is shown, from that person's row too (sentence 8's test;
+  `a_link_that_names_a_person_of_this_vault_as_there_goes_with_that_persons_erase_with_the_body_switched_off`). A
+  `there` that is no person the act is shown is what the Owner typed: an id of ANOTHER vault's person, not an id
+  of this vault; it stays in the row until the erase of the person here.
+  A link whose other vault is a project or a person of this vault, or whose `there` is a row of this vault that is
+  no person, is refused, `fed.id_of_this_vault`
+  (`a_link_whose_other_vault_is_an_id_of_this_vault_or_whose_there_is_a_project_here_is_refused`).
+- An offer or an invite made AT ONE PROJECT is also written from that project's row, whatever the terms show: the
+  erase of the project it sits at takes it
+  (`an_offer_made_at_one_project_that_shows_another_goes_with_the_erase_of_the_project_it_was_made_at`). One made
+  at any finer place (a room, a facet, a project the act is not shown) is refused, `fed.place_not_resolved`.
 - An offer (`fed.offer`), OPEN OR WITHDRAWN, goes with the erase of EVERY place it names. FAIL CLOSED since the
   last mend run: terms are kept only if every share, on either side, names exactly one project whose row the act's
   view shows, in that project's world and nothing finer; the offer is written from each such row with Memory's
@@ -148,9 +159,28 @@ value as its default:
   such a place); ANY place of the other vault (FED-N1: the pack is not told which party this vault is, so every
   share of both sides must resolve here, and terms in which the other vault shows something are refused); terms
   with a key record (FED-N3). What can be: terms in which the shares name projects of this vault the Owner's act
-  is shown, and terms that show nothing.
-- An invite (`fed.invite`) is reached by no erase: it holds a hash, a state and a moment, no id of a person or a
-  place. Who made it is in the Gate's receipt, not in the row.
+  is shown. NOT terms that show nothing (`fed.terms_show_nothing`, at the body and in the Gate's question before a
+  hold): they name no place, so no erase would ever reach their opening, their two vaults or a redeem's link
+  (`terms_that_show_nothing_on_either_side_are_refused_by_a_make_and_a_redeem_and_no_table_keeps_their_ids`).
+- AN ID OF THIS VAULT IS NO OPENING, PARTY OR LINK. An opening, a party's vault or a link (of a redeem or an invite)
+  that is the id of a project or a person of this vault the act is shown is REFUSED, `fed.id_of_this_vault`, not
+  written from that row: those ids name the pact and vaults, such an id is the caller's mistake, and a row written
+  from it would go with an erase by the accident of an id
+  (`an_opening_a_party_or_a_link_that_is_a_project_or_a_person_of_this_vault_is_refused_and_nothing_is_kept`). An id
+  of a row the act is NOT shown is not seen by the check: it reads as another vault's.
+- A HELD make or redeem is NOT clear of an erased place until its ask ends: the Gate's row of the held call keeps its whole input, and a hold names no rows, so the id of a project erased meanwhile stays in the held frame until the ask is answered or lapses (FED-N6).
+- An invite (`fed.invite`) made AT ONE PROJECT is written from that project's row (its kind goes with projects),
+  and a revoke keeps the lineage the row has (Memory's `sources_of`, as a withdrawal): the project's erase takes it,
+  open or revoked, with the body switched off
+  (`an_invite_made_at_a_project_goes_with_that_projects_erase_with_the_body_switched_off_open_or_revoked`). An
+  invite made at the vault's own level (the whole of a world) is written from nothing: its row holds the link's
+  hash, a state and a moment, no id of a person or a place (its key is a fingerprint of the place). An invite at
+  any finer place (a room, a facet, a project the act is not shown) is refused, `fed.place_not_resolved`. Who made
+  it is in the Gate's receipt, not in the row.
+- A WITHDRAWAL OR A REVOKE NEVER DROPS A LINEAGE IT CANNOT READ: a row written from a place whose sources Memory
+  does not answer is refused, `fed.sources_not_answered`, and nothing changes. No door of this build makes Memory
+  give no answer for a row its view gives that names a source, so this is proved on values
+  (`a_row_written_from_a_place_whose_sources_memory_does_not_answer_is_not_written_again`).
 - A removed link keeps its row (the three ids and the state `Removed`) until the person's erase: a row that a body
   deletes comes back from a second machine at the next exchange, a state does not.
 

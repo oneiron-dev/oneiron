@@ -13,3 +13,4 @@ Filed by the lead, not here: DOCED-UNDO-BY-CASE (an undo bound to the change it 
 Known by their ids in the pack's brief and not filed again: G52 (its step J6, the Gate's signed acts of a pact, with
 the scoped read of one pact), G59, G96, G8, G19, G5, G2 (hearing Grant's pact acts), G158, G200, and the brief's NEW
 (a verb's answer shown to no hook and kept in no run record).
+FED-N6 | a hold names the rows its held input names (or the core's erase reaches a held call's frame), so an erase of a place takes the held call that names it | a held make keeps an erased project's id | none of the gate's sentences; the erase owed 4: a held make or redeem is not clear of an erased place until its ask ends (filed by the lead)
