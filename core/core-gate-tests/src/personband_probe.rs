@@ -95,7 +95,9 @@ impl CompiledBody for DiaryBody {
         let entity = page(&named);
         if *name == PUT {
             let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
-            let new = NewEntity { origin: named.into_bytes(), place: cx.place, label: "a page".into(), fields: Default::default(), level: core_rows::scope::level::PRIVATE, document: Some(WORDS.into()), source: Source::UserStated, written_from: Vec::new() };
+            // A page named `sealed-...` is stamped at the sealed band, the one band whose row its writer opens.
+            let level = if named.starts_with("sealed-") { core_rows::scope::level::SEALED } else { core_rows::scope::level::PRIVATE };
+            let new = NewEntity { origin: named.into_bytes(), place: cx.place, label: "a page".into(), fields: Default::default(), level, document: Some(WORDS.into()), source: Source::UserStated, written_from: Vec::new() };
             let (_, batch) = memory.put_entity(view, &page_kind(), &writer, new)?;
             return Ok(Answer { batch, ..Answer::default() });
         }
@@ -266,4 +268,42 @@ fn todays_limit_the_narrowest_reader_rule_is_refused_at_the_open_of_a_build_that
     let dir = tempfile::tempdir().expect("a temporary folder");
     let refusal = open_carrying(&dir, &[DIARY, LEDGER]).err().expect("TODAY: a build with a SubjectAndOwner kind does not open");
     assert_eq!(refusal.word, Name::new("pack.reader_rule_unfit"), "{refusal}");
+}
+
+/// [`a_wrote_a_page`], and A's second page `sealed-a`, stamped by A's own pack act at the sealed band: the one band
+/// whose row its writer opens (`core_scope::reader::sealed_row_opened_by_its_writer`) beside the Owner.
+fn a_sealed_a_page(dir: &tempfile::TempDir) -> (Gate, Member, Member) {
+    let (mut gate, a, b) = a_wrote_a_page(dir);
+    done(as_member(&mut gate, &a, "A writes a sealed page", &PUT, &"sealed-a".to_string(), 4_000));
+    let own = output::<Peek>(as_member(&mut gate, &a, "A reads its sealed page", &PEEK, &"sealed-a".to_string(), 4_010));
+    assert_eq!(own.read_at.as_deref(), Some(WORDS), "the writer opens its own sealed page");
+    (gate, a, b)
+}
+
+/// The nearest "writer and the Owner" there is today: a sealed page is given to no other member by any door of a
+/// pack's body (B's scan and scan_range still count A's PRIVATE page, and only it).
+#[test]
+fn todays_limit_a_page_its_writer_stamps_sealed_is_withheld_from_b_by_every_body_door() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, _a, b) = a_sealed_a_page(&dir);
+    let peek: Peek = output(as_member(&mut gate, &b, "B peeks at A's sealed page", &PEEK, &"sealed-a".to_string(), 4_100));
+    assert_eq!(peek, Peek { get: false, scan: 1, scan_range: 1, read_at: None, read_many_at: None }, "TODAY: B is given none of the sealed page");
+}
+
+#[test]
+fn todays_limit_a_page_its_writer_stamps_sealed_is_not_found_by_bs_search() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, _a, b) = a_sealed_a_page(&dir);
+    let query = crate::core_body::part_a::memory::SearchQuery { words: Some("harbour".into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
+    let hits: Vec<crate::core_body::part_a::memory::SearchHit> = output(as_member(&mut gate, &b, "B searches", &Name::new("memory.search"), &query, 4_100));
+    assert_eq!(hits.len(), 1, "TODAY: B's search finds A's private page and not the sealed one");
+}
+
+/// What NOTE-N9 must turn and G82 and TALK-N1 must keep: the Owner opens a sealed page a member wrote.
+#[test]
+fn todays_limit_the_owner_opens_a_page_a_member_stamped_sealed() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, _a, _b) = a_sealed_a_page(&dir);
+    let text: Option<String> = output(call(&mut gate, "the Owner reads A's sealed page", "memory.read_document", &page("sealed-a"), home(), at(4_100)));
+    assert_eq!(text.as_deref(), Some(WORDS), "TODAY: the Owner opens it; the notes brief says nobody but its writer");
 }
