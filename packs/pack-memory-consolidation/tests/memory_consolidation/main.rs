@@ -433,6 +433,15 @@ fn a_second_reader_who_must_not_see_is_given_no_strength_row_and_no_cohort() {
     let answer = vault.call_as(&bea.key, verbs::COHORTS, &CohortsAsked { subject: subject.clone() }, elsewhere());
     let found: CohortsFound = decode(&done(answer, &verbs::COHORTS).0);
     assert!(found.cohorts.is_empty(), "{found:?}");
+    // The two other reads: no count of the Owner's claims or rows, no marker page.
+    let answer = vault.call_as(&bea.key, verbs::HEALTH, &(), elsewhere());
+    let health: Health = decode(&done(answer, &verbs::HEALTH).0);
+    assert_eq!(health, Health::default(), "she counts nothing of another world");
+    let owners: Health = vault.owner(verbs::HEALTH, &(), home());
+    assert_eq!((owners.believed, owners.strength_rows), (1, 1), "the Owner counts what she is not given");
+    let answer = vault.call_as(&bea.key, verbs::CONFLICT_PAGE, &ConflictPageAsked { subject: subject.clone(), after: None, limit: 0 }, elsewhere());
+    let markers: ConflictPage = decode(&done(answer, &verbs::CONFLICT_PAGE).0);
+    assert!(markers.markers.is_empty() && markers.next.is_none());
     let cal = vault.let_in("Cal", None);
     let refusal = refused(vault.call_as(&cal.key, verbs::COHORTS, &CohortsAsked { subject }, home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal:?}");
