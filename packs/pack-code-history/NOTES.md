@@ -95,10 +95,23 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 - After the erase of a REPOSITORY: no row and no large bytes of the pack's (the scan above), its files' documents
   (`code.file`: path and text) with them since 0.2.0. The core's own rows keep
   ids, as for every pack.
-- After the erase of ONE FILE's bytes (the row of the kind `code.blob`): the bytes, the symbols read from them and
-  the edges of those symbols are gone, and a read of that path answers `code.version_missing`. The commits that
-  named the file still name its path, the plain hash of its bytes and their length: whoever holds the same bytes
-  can tell that they were there. A symbol is written from its repository and from the bytes it was read from.
+- After the erase of ONE FILE's bytes (the row of the kind `code.blob`), since run 7 (the lead's ruling: a path is
+  a name a person chose, whatever the file holds): the bytes, the symbols read from them, the edges of those
+  symbols, EVERY PATH a commit's tree gave those bytes (their name rows, kind `code.path_name`, written from the
+  bytes and from the repository) and every conflict claim and resolution that names such a path (written from those
+  name rows: a claim's newer version may not name a plain table's row as a source, `memory.source_not_memory`) are
+  gone in the erase's own commit: every table, as written and in hex, and the large bytes
+  (`owed::an_erase_of_one_files_bytes_takes_...`). The commits that named the bytes keep their plain hash, their
+  length and the id of the name row that is gone (`<mode> blob:<hash> <bytes> <name row>`): whoever holds the same
+  bytes can tell that they were there. The tree hash binds the name row's id, so the tree still hashes to its commit.
+  Bytes are kept once by their hash for every path of the repository that holds the same content: their erase takes
+  every such path. A read of the path answers `code.version_missing`; a path never named answers the same word and
+  the same why, which names no erase. A symbol is written from its repository and from the bytes it was read from.
+- What stays of bytes named before run 7: a tree Record written before 0.2.0 named its bytes (a vault of 0.1.0)
+  keeps each path of bytes in its line (`<mode> <hash> <bytes> <path>`), read and hashed as it was written; those
+  paths go with the repository's erase, not with the bytes'. Bytes a commit names by hash before the vault holds them
+  (a repository kept by pointer, `TreeHanded::Hashes`) are no row to write a name from: their name row is written from
+  the repository alone, and a later capture cannot add the bytes as its source (need CODEH-N10).
 - After an erase of ONE COMMIT's Record: its message and its link are gone. The Records that hold its tree (paths,
   hashes, lengths) and the rows of its files' bytes stay: another commit (a revert) may name the same tree, and they
   go with the repository or with an erase of their own. `code.verify` over a chain that passed through the erased
@@ -112,14 +125,32 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   no word of its text and no path (the door's scan, as written and in hex). The tree hash binds the name row's id,
   never the path, so the tree still hashes to its commit and `code.verify` still folds. How a commit knows that an
   entry of its own lost its name: the entry stands with no name row; a path the caller names that matches no live
-  name of a commit holding such an entry answers `code.version_missing`, and the rest is served (the tree, the diff
+  name of a commit holding such an entry answers `code.version_missing` (its why names no erase), and the rest is served (the tree, the diff
   and the blame give the paths whose names stand). What `code.verify` no longer binds: the TEXT of a name row (it
   binds the row's id); a salted fingerprint that the erase makes unreadable needs a value no reader can guess, which
   a body cannot draw (need CODEH-N9), and an unsalted one would outlive the erase (the lead's ruling).
-- OPEN LINE for the lead: a path of BYTES (`TreePath::Bytes`) stays in its tree Record after the erase of its
-  bytes' row (`code.blob`): the bytes are kept once by their hash for every path and commit that names the same
-  content, so a name row written from them would go with every path of that content. The pack holds the names of
-  bytes paths as the repository's (they go with its erase); the brief does not say so in these words.
+- OPEN LINE (the reading's MED at rows.rs:184, run 7): `code.verify` binds a name row's id, never its TEXT, so a name
+  row changed below the Gate is served by `code.read` and the fold agrees. Binding the path needs a salt the erase
+  takes (need CODEH-N9): an unsalted hash of the path would outlive the erase in the tree row and give the path back to
+  whoever guesses it. No plain path is hashed into a row that outlives the erase.
+- OPEN LINE (the reading's LOW at reads.rs:60, run 7): the lead asked that only a path the commit pinned answer
+  `code.version_missing`. After the erase the commit holds no copy of that path (the erase took the name), so the
+  pinned path cannot be told from a path never there without keeping something a guesser can test; sentence 7
+  gives the erased path `code.version_missing`. Built: a path that matches no standing name of a commit with an
+  unnamed entry answers `code.version_missing` whatever it is, and the why names no erase. The lead decides whether a
+  path never there answers `code.version_missing` at EVERY commit (no answer would then change at an erase).
+- OPEN LINE (the reading's LOW at writes.rs:352, run 7): a conflict claim is written from the files its paths name
+  when it is recorded. A path no file has yet, given to a file by a later commit, is not a source of the claim: the
+  file's erase leaves the path in the claim, in hex. No call adds a source to a row already written (need CODEH-N10).
+- OPEN LINE (the reading's LOW at reads.rs:305): a version answered to `artifacts` whose commit pinned a document the
+  erase took adds nothing for it to its bytes and carries no mark that it is short; the port's form has no such mark
+  (CODEH-VERSION-WHOLE, a line for the lead: a mark on the published form of `artifacts`). Refusing would make every
+  version unreadable after one erase.
+- OPEN LINE (run 7's own reading): a symbol read from BYTES has an id made from its repository, its PATH, its kind,
+  its name and its ordinal (unsalted, so that an edit above it keeps its id: old `code_symbol/keys.rs`, FIX 7809). The
+  core keeps an erased row's key closed for good (`memory.row_erased`), so that key, a hash of the path, outlives the
+  erase of the bytes: whoever guesses a path and a symbol's name can test the guess. A symbol of a file document
+  hangs on the file's entity, not its path. Needs CODEH-N9 (a salt the erase takes).
 - After the erase of an ACTOR: the stamp of every row they wrote keeps their id (the core's; need CODEH-N2).
   `code.blame`, `code.read` and the versions answered to `artifacts` name them no more: the versions' form holds an
   id, not an optional one, so a version whose writer the act is not shown names `reads::writer_withheld()` (an id

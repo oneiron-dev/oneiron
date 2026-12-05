@@ -304,7 +304,12 @@ impl Act<'_> {
                 TreePath::Bytes { bytes, .. } => Some(*bytes),
                 TreePath::Document { file, version, .. } => *lengths.entry((*file, version.clone())).or_insert_with(|| at.document_at(*file, Some(version)).map(|read| read.text.len() as u64)),
             };
-            let bytes = at.tree(&commit.stored)?.values().filter_map(&mut length).sum();
+            // Every entry the tree row keeps, its name standing or taken: bytes keep their length after their erase
+            // took the name, so a version of bytes is as long after the erase as before it. The read by name
+            // still refuses a tree whose name does not read.
+            at.tree(&commit.stored)?;
+            let stored = at.stored_tree(&commit.stored)?;
+            let bytes = stored.bytes.values().chain(stored.named.values()).filter_map(&mut length).sum();
             // The writer as code.read and code.blame name it: an erased author is not named (actor_shown).
             let writer = at.actor_shown(commit.row.stamp.who).unwrap_or_else(writer_withheld);
             versions.push(VersionSeen { number, hash: BlobHash(commit.stored.tree_hash), bytes, before: number.checked_sub(1).filter(|before| *before > 0), made_from: None, name: name.clone(), media_type: TREE_MEDIA_TYPE.to_owned(), archived: false, writer, written: commit.row.stamp.when });
