@@ -53,7 +53,17 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), entity: E
         return Err(over_bound("the proposal's reason"));
     }
     let writer = act.writer();
-    let (fork, mut batch) = act.memory.fork_at(act.view, kind, &writer, DocumentId::head(entity), &base.version)?;
+    let head = DocumentId::head(entity);
+    let (fork, mut batch) = match rewrite.filter(|(text, _)| whole_text_says_new(text, &base.text)) {
+        // A rewrite opens its fork WITH its whole new text, in one move of the core's: one change against the
+        // base's read, naming the rows its writer read (FIX 7790). A rewrite equal to its base says nothing new:
+        // the fork opens and no text is written on it (FIX 1227).
+        Some((text, sources)) => {
+            let (fork, _, batch) = act.memory.fork_at_and_edit(act.view, kind, &writer, head, &base.version, vec![change_to(base, text)], act.source(), sources)?;
+            (fork, batch)
+        }
+        None => act.memory.fork_at(act.view, kind, &writer, head, &base.version)?,
+    };
     let proposal = match proposal {
         // A fork joins a proposal of its own opener's that is not closed (old lines 615 to 619): one this act is
         // shown, opened by this act's caller, with a fork of it still open. One answer for every other.
@@ -72,14 +82,6 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), entity: E
             id
         }
     };
-    // A rewrite equal to its base says nothing new: the fork opens and no text is written on it (FIX 1227).
-    if let Some((text, sources)) = rewrite.filter(|(text, _)| whole_text_says_new(text, &base.text)) {
-        // The fork's line starts as its base reads: the whole new text is one change against that read, written on
-        // the fork at the version its opening operation makes, naming the rows its writer read (FIX 7790).
-        let opened = Version::of(fork.fork);
-        let (_, written) = act.memory.edit(act.view, kind, &writer, fork, &opened, vec![change_to(base, text)], act.source(), sources)?;
-        batch = batch.and(written);
-    }
     let row = ForkRow { fork, base: base.version.clone(), proposal, opener: act.cx.actor, rewrite: rewrite.is_some(), state: ForkState::Open, opened_at: act.cx.at, reopened: None };
     batch = batch.and(act.put_fork(place, &row)?);
     Ok((Forked { fork, base: row.base, proposal }, batch))

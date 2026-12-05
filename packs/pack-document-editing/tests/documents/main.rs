@@ -3,6 +3,7 @@
 
 mod gate;
 mod pages;
+mod text_door;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::document::DocumentId;
@@ -25,8 +26,15 @@ pub fn vault() -> Vault {
     vault
 }
 
-/// A page with its first text, written by the Owner through the owning pack's verb.
+/// A page with its first text, written by the Owner through the owning pack's verb; its kind admits the documents
+/// pack's writers.
 pub fn page(vault: &mut Vault, name: &str, text: &str) -> DocumentId {
-    let id: Id = vault.owner(pages::WRITE, &pages::PageArgs { name: name.into(), text: text.into() }, home());
+    let id: Id = vault.owner(pages::WRITE, &pages::PageArgs { name: name.into(), text: text.into(), closed: false }, home());
+    DocumentId::head(EntityId(id))
+}
+
+/// A page of the kind that admits no writer of the documents pack's.
+pub fn closed_page(vault: &mut Vault, name: &str, text: &str) -> DocumentId {
+    let id: Id = vault.owner(pages::WRITE, &pages::PageArgs { name: name.into(), text: text.into(), closed: true }, home());
     DocumentId::head(EntityId(id))
 }

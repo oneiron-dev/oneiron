@@ -78,9 +78,11 @@ fn installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member
     // A whole new text of the head is not a member's by the preset (the brief's list): the Owner holds it.
     let whole = WriteWholeArgs { entity: head.entity, base: None, text: "the egret".into(), proposal: None, reason: None, sources: Vec::new() };
     assert_eq!(refused(vault.call_as(&member.key, verbs::WRITE_WHOLE, &whole, home())).word.as_str(), "grant.missing_power");
-    // The Owner's reaches the body, which reads the text through the Gate (the text door, run J3); the page's kind is
-    // the test pack `pages`'s and admits no write by documents, so the door refuses the edit.
-    assert_eq!(refused(vault.owner_answer(verbs::WRITE_WHOLE, &whole, home())).word.as_str(), "memory.wrong_shape", "the Owner's reaches the body, which reads the text; the page's kind admits no write by documents");
+    // The Owner's reaches the body, which reads the text through the Gate (the text door, run J3) and writes it: the
+    // page's kind admits the documents pack's writers. (On a kind that admits none the door refuses:
+    // `text_door::on_a_page_whose_kind_admits_no_documents_writer_the_door_refuses_every_write_and_the_text_still_reads`.)
+    let (_, receipt) = proofs_host::done(vault.owner_answer(verbs::WRITE_WHOLE, &whole, home()), &verbs::WRITE_WHOLE);
+    assert_eq!(receipt.word.as_ref().map(|w| w.as_str()), Some("documents.edited"), "the Owner's whole text lands on the head");
     assert!(vault.open_asks().is_empty(), "no refused call opened an ask");
 }
 
