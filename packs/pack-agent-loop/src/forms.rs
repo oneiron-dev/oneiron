@@ -28,8 +28,9 @@ pub mod names {
 // ---- this pack's own ----
 
 /// One row of `loop.step`: one of the two parts of one step of one run, each written once. The opened part is
-/// committed before anything of the step runs (LOOP-I2); the closed part after. Both are written FROM the message the
-/// step was made from, so its erase takes them with the reply they kept.
+/// committed in a try of its own before the step's request leaves (LOOP-I2, the journal of the request); the closed
+/// part, with the reply, by the one try that sends it. Both are written FROM the row the step was made from, so its
+/// erase takes them with the reply they kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepRow {
     /// The run's id (`SeatRun.id`).

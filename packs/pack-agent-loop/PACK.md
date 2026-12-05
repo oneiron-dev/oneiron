@@ -7,4 +7,4 @@ runs the reply's program call by call through the Gate as the agent, posts what 
 How a model writes its program: send the program bare, with no fences and no tags. Speech for the room follows the
 program. A console block written by the model is thrown away; only the sandbox writes the console.
 
-Each step is kept as `loop.step` (opened before anything runs, closed after) and read with `loop.steps`.
+Each step is kept as `loop.step` (opened before its request leaves, closed with the reply) and read with `loop.steps`.
