@@ -1,15 +1,16 @@
 # pack-document-editing (the pack `documents`): notes of the first build, its mend run, and the run on the text door
 
 ## The three numbers
-- Lines of Rust: 1,812 of code and 1,832 of tests (budget 40,000). The run on the text door took 132 lines of
-  code out net (the admission of a change's record, the whole anchor of a citing row and the twins: no caller)
-  and added the tests of the gate through the base host. The old code it stands for: 2,439 lines of
+- Lines of Rust: 1,835 of code and 1,854 of tests (budget 40,000). The run on the text door took 109 lines of
+  code out net (the admission of a change's record, the whole anchor of a citing row and the twins: no caller;
+  in: one walk of a read per edit call for the cursors and spans it names) and added the tests of the gate
+  through the base host. The old code it stands for: 2,439 lines of
   `crates/oneiron/src/entity_doc/{verbs,forks,pins}.rs` and 922 of `crates/oneiron/src/edit_distance/proposal_text.rs`
   and `proposal_text/receipts.rs` (their tests apart).
 - Check after a one-line edit: 3.4 s, 4.6 s, 3.0 s on the far build host of this run (load about 21); 0.42 s to
   1.40 s on the builders' machine in the first build (budget 10 s).
-- Tests by `tools/test_change.py` after a warm edit: build 2.9 s to 6.4 s, run 1.2 s to 2.5 s, 52 tests; the
-  eleven tests through the base host run in about 1 s together.
+- Tests by `tools/test_change.py` after a warm edit: build 2.9 s to 9.5 s, run 1.2 s to 15.1 s (load 9 to 182),
+  53 tests; the eleven tests through the base host run in about 1 s together when the host is quiet.
 
 ## What this build is
 Every verb is written against the core's own text layer: a line is `document::DocumentId`, a version
