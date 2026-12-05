@@ -457,7 +457,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
                     Ok(taken) => taken,
                     Err(lacks) => return waits_for_bytes(lacks, lacking),
                 };
-                let (taken, lineage_changed) = take_companions(view, taken, c, standing, cuts);
+                let (taken, lineage_changed) = take_companions(view, taken, c, kind, standing, cuts)?;
                 let taken = with_vector_node(taken, &c.key, Some(held), landed, h);
                 return Ok(with_index(view, taken, kind, &c.key, landed || lineage_changed, h));
             }
@@ -470,7 +470,7 @@ fn take_row(view: &dyn View, c: &CarriedRow, h: &Handed<'_>, cuts: Cuts<'_>, byt
         Ok(taken) => taken,
         Err(lacks) => return waits_for_bytes(lacks, lacking),
     };
-    let (mut taken, lineage_changed) = take_companions(view, taken, c, standing, cuts);
+    let (mut taken, lineage_changed) = take_companions(view, taken, c, kind, standing, cuts)?;
     if landed && c.key.table == TABLE_ERASE_CONFIRMATION
         && let Some(conf) = c.row.read_in_form::<EraseConfirmation>().ok()
     {
@@ -572,10 +572,12 @@ pub(crate) fn rides_beside(own: &CarriedRow, key: &RowKey, row: &Row) -> bool {
 /// ([`words::HOLDERS_NOT_AS_MEMORY_MADE`]) when it is not at its row's key or place, when the row's kind HERE
 /// (`kind`, `None` for a kind this machine does not know yet) is not held, when it names any holder but the person
 /// who wrote it (its stamp's actor) or, beside the row's birth write (one act), another than the row's writer, or
-/// when it is later than the list held here and differs from it by more than the persons an erase here took off.
-/// `view` is `None` on a fresh state, which replaces the part whole and holds no list to compare. A give that
+/// when the row that stands is ONE write on both sides (or merged from both: `standing`, after the merge) and the list
+/// is later than the one held here and differs from it by more than the persons an erase here took off (a list
+/// beside a write that replaces the held one is that write's own; beside one that loses, it is not taken).
+/// `here` is `None` on a fresh state, which replaces the part whole and holds no list to compare. A give that
 /// changes a list (a later run) travels with its act and is judged there, not here.
-pub(crate) fn holders_as_memory_made(view: Option<&dyn View>, own: &CarriedRow, kind: Option<&KindDecl>, key: &RowKey, row: &Row) -> Result<(), Refusal> {
+pub(crate) fn holders_as_memory_made(here: Option<(&dyn View, Stands)>, own: &CarriedRow, kind: Option<&KindDecl>, key: &RowKey, row: &Row) -> Result<(), Refusal> {
     let refused = |why: &str| Err(Refusal::new(words::HOLDERS_NOT_AS_MEMORY_MADE, why.to_string()));
     let Some(list) = row.body::<Holders>().filter(|_| is_holders_of(own, key, row)) else { return refused("a holders list rides beside its own row, at that row's key") };
     if row.place != own.row.place {
@@ -588,7 +590,7 @@ pub(crate) fn holders_as_memory_made(view: Option<&dyn View>, own: &CarriedRow, 
     if list.named.iter().any(|holder| *holder != Holder::Person(row.stamp.who) || (born_together && *holder != Holder::Person(own.row.stamp.who))) {
         return refused("a holders list names its row's writer alone");
     }
-    let Some(view) = view else { return Ok(()) };
+    let Some((view, Stands::Same | Stands::Both)) = here else { return Ok(()) };
     let Some(held) = view.get(key) else { return Ok(()) };
     let changed = held.body::<Holders>().map_or(true, |here| list.named.iter().filter(|holder| !erased_here(view, holder)).ne(here.named.iter()));
     if changed && crate::merge::later(&held, row) == std::cmp::Ordering::Less {
@@ -607,9 +609,6 @@ pub(crate) fn holders_as_memory_made(view: Option<&dyn View>, own: &CarriedRow, 
 /// [`take_companion`] says what becomes of it. It reaches no table but Memory's lineage.
 fn may_ride(view: &dyn View, c: &CarriedRow, key: &RowKey, row: &Row, h: &Handed<'_>) -> Result<(), Refusal> {
     may_land(view, key, Some(row), h)?;
-    if key.table == TABLE_HOLDERS && !is_mark_table(&c.key) {
-        holders_as_memory_made(Some(view), c, h.kinds.get(&c.row.kind), key, row)?;
-    }
     if is_mark_table(&c.key) || !rides_beside(c, key, row) {
         return Err(Refusal::new(words::NOT_ITS_LINEAGE, format!("a row of {} rides beside a row; only the row's own lineage, at the row's place, and its holders list do", key.table)));
     }
@@ -638,7 +637,7 @@ fn grown(mut held: Lineage, arriving: Lineage) -> Lineage {
 /// Which write the row that stands after a unit is: what decides the lineage beside it, on every path of a
 /// unit's row (landed, kept, merged, set aside).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stands {
+pub(crate) enum Stands {
     /// The unit's row, as it came.
     Arriving,
     /// The row held here, another write's than the unit's.
@@ -663,14 +662,19 @@ impl Stands {
 
 /// Every row that rides beside a unit's own row ([`take_companion`]), and whether any of them changes what is
 /// held (its row's index entries then follow).
-fn take_companions(view: &dyn View, mut taken: Taken, c: &CarriedRow, standing: Stands, cuts: Cuts<'_>) -> (Taken, bool) {
+fn take_companions(view: &dyn View, mut taken: Taken, c: &CarriedRow, kind: Option<&KindDecl>, standing: Stands, cuts: Cuts<'_>) -> Result<(Taken, bool), Refusal> {
     let mut changed = false;
     for (k, r) in &c.with {
         let before = taken.carried.len() + taken.batch.wants.len();
-        taken = take_companion(view, taken, k, r, standing, cuts);
+        taken = if k.table == TABLE_HOLDERS {
+            holders_as_memory_made(Some((view, standing)), c, kind, k, r)?;
+            take_holders(view, taken, k, r, standing)
+        } else {
+            take_companion(view, taken, k, r, standing, cuts)
+        };
         changed |= taken.carried.len() + taken.batch.wants.len() != before;
     }
-    (taken, changed)
+    Ok((taken, changed))
 }
 
 /// A row that travels with its row, after [`may_ride`]: its lineage. The lineage that stands beside a row is
@@ -692,10 +696,7 @@ fn take_companions(view: &dyn View, mut taken: Taken, c: &CarriedRow, standing: 
 /// Memory's lineage, at the key the unit's own row names.
 // TRIAL[replica-17]: the lineage travels inside its row's unit; a lineage sealed on arrival is written under this machine's stamp, so lineage rows may differ by machine (ME-7).
 fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, standing: Stands, cuts: Cuts<'_>) -> Taken {
-    if key.table == TABLE_HOLDERS {
-        return take_holders(view, taken, key, row);
-    }
-    // `may_ride` lets nothing through beside a row but a lineage that reads and a holders list.
+    // `may_ride` lets nothing through beside a row but a lineage that reads and a holders list (taken apart).
     let Some(carried) = row.read::<Lineage>() else { return taken };
     let believed = cuts.believes(&row.stamp);
     let held_row = view.get(key);
@@ -725,19 +726,31 @@ fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, st
     taken
 }
 
-/// The holders list beside its row, after [`may_ride`]. A list changes only by Memory's moves (a person's erase; a
-/// give and a take-back, later), never with a write of its row, so it is merged on its own, whichever write of the
-/// row stands: the later stamp of the two lists stands. A person whose erase stands HERE is left out of a list that
-/// arrives after the erase (the erase took them off every list held here in its own commit; a list sent before it
-/// must not name them again), and that list is written as this machine's own. It reaches no table but Memory's
-/// holders list, at the key the unit's own row names.
-fn take_holders(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row) -> Taken {
+/// The holders list beside its row, after its judge ([`holders_as_memory_made`]). The list that stands is the list
+/// of the WRITE that stands (`standing`), as for the lineage ([`take_companion`]), never chosen by the list's own
+/// stamp alone: the held row stays ([`Stands::Held`]): the held list stays; the unit's row replaces it
+/// ([`Stands::Arriving`]): the carried list replaces the held one; one write on both sides or a row merged from both
+/// ([`Stands::Same`], [`Stands::Both`]): the later of the two lists (which its judge let differ only by a person
+/// erased here). A person whose erase stands HERE is left out of a list that arrives after the erase (the erase took
+/// them off every list held here in its own commit; a list sent before it must not name them again), and that list
+/// is written as this machine's own. It reaches no table but Memory's holders list, at the key the unit's own row
+/// names.
+fn take_holders(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, standing: Stands) -> Taken {
     let Some(mut carried) = row.body::<Holders>() else { return taken };
-    if view.get(key).is_some_and(|held| crate::merge::later(&held, row) != std::cmp::Ordering::Less) {
+    let held = view.get(key);
+    let keeps_held = match standing {
+        Stands::Held => true,
+        Stands::Arriving => false,
+        Stands::Same | Stands::Both => held.as_ref().is_some_and(|held| crate::merge::later(held, row) != std::cmp::Ordering::Less),
+    };
+    if keeps_held && held.is_some() {
         return taken;
     }
     let named = carried.named.len();
     carried.named.retain(|holder| !erased_here(view, holder));
+    if held.as_ref().and_then(|held| held.body::<Holders>()).is_some_and(|here| here == carried) {
+        return taken;
+    }
     taken.batch = expect_as_now(taken.batch, view, key);
     if carried.named.len() == named {
         taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });

@@ -453,6 +453,26 @@ fn a_holders_list_that_memorys_move_does_not_make_is_refused_on_machine_2() {
     assert_eq!((both.b_on_two(5_400), both.a_on_two(5_410).page()), (both.b_sees_two.clone(), (true, Some(WORDS))), "B is given nothing and A reads on machine 2");
 }
 
+/// The third reading's first line (piece 2): the list that stands is the list of the write that stands. B writes a
+/// page of the same kind and origin on machine 2 before A's page arrives (row and list [B]); A rewrites its page on
+/// machine 1 (a rewrite writes no list). After every unit both machines hold A's page with A's list [A]: B is given
+/// nothing of it on either machine and A reads it on both. Before the mend each side kept the later-stamped LIST
+/// whichever row stood, so both held A's words under [B].
+#[test]
+fn the_list_that_stands_is_the_list_of_the_write_that_stands() {
+    let mut both = TwoMachines::new();
+    done(as_member(&mut both.two.gate, &both.b, "B writes a page of the same origin on machine 2", &PUT, 4_100));
+    done(as_member(&mut both.one, &both.a, "A rewrites its page on machine 1", &PUT, 4_200));
+    in_step(&mut both.one, &mut both.two.gate, 5_000);
+    let a_alone = Holders::of_writer(both.a.person.0);
+    assert_eq!((lists_on(&both.one), both.lists_on_two()), (vec![(page_key(), a_alone.clone())], vec![(page_key(), a_alone)]), "both machines hold A's page under A's list");
+    let (b_one, b_two) = (peek(&mut both.one, &both.b, "B peeks on machine 1", 5_100), both.b_on_two(5_200));
+    assert_eq!((b_one.page(), b_two.page()), ((false, None), (false, None)), "B is given nothing of A's page on either machine");
+    let reads = |p: &Peek| p.get && p.read_at.as_deref().is_some_and(|text| text.contains(WORDS));
+    let a_one = peek(&mut both.one, &both.a, "A reads on machine 1", 5_300);
+    assert!(reads(&a_one) && reads(&both.a_on_two(5_400)), "A reads its page (its two writes' words) on both machines");
+}
+
 /// Piece 1 of the mend: A archives its held page on machine 1 and restores it; the restore owes the page's index
 /// entries, and the tick drains them through Memory's `index_arrived`. Neither machine's shared index holds an entry
 /// of the page after it, and B's search, scores and counts are the bits they were before the page on both machines.
