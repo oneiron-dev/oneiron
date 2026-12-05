@@ -31,8 +31,8 @@ pub(super) fn steps(cx: &ActContext, view: &dyn View, args: &[u8]) -> Result<Vec
         Projection::Whole => page
             .iter()
             .map(|step| {
-                let opened = step.opened.clone().map(|opened| StepOpened { reply: cut_to(&opened.reply, reply_most), ..opened });
-                StepShown::Whole { step: step.step, opened, closed: step.closed.clone() }
+                let closed = step.closed.clone().map(|closed| StepClosed { replied: closed.replied.map(|replied| Replied { reply: cut_to(&replied.reply, reply_most), ..replied }), ..closed });
+                StepShown::Whole { step: step.step, opened: step.opened.clone(), closed }
             })
             .collect(),
         Projection::ConsolesOnly => page.iter().map(|step| StepShown::Console { step: step.step, console: step.closed.as_ref().map(|closed| closed.console.clone()) }).collect(),

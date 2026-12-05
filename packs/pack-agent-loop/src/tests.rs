@@ -25,14 +25,13 @@ fn a_page_is_never_above_its_most_nor_below_one() {
     assert_eq!(page_size(Some(10), 32, 0), 1);
 }
 
-use crate::body::run::{opened_from, retry_wait_ms};
-use crate::forms::{EarlierLines, RequestAction, RequestMade};
+use crate::body::run::{replied_from, retry_wait_ms};
 use crate::{outside, verbs};
 use core_pack_api::decls::grant::powers::READ;
 use proptest::prelude::*;
 
-fn made() -> RequestMade {
-    RequestMade { digest: Id::of(Purpose::new("loop.test.request"), &[b"r"]), earlier: EarlierLines::Cold, board_rode: false, action: RequestAction::First }
+fn model() -> String {
+    "family/wire".to_owned()
 }
 
 proptest! {
@@ -51,18 +50,18 @@ proptest! {
     /// LOOP-I4 as a property: a console block the model made up, inside a fence or after the speech, is in neither
     /// the program, the speech nor the reply the step keeps.
     #[test]
-    fn a_made_up_console_reaches_no_part_of_the_opened_step(made_up in "[A-Z]{6}-[0-9]{4}", n in 0u32..1000, after_speech in any::<bool>()) {
+    fn a_made_up_console_reaches_no_part_of_the_kept_reply(made_up in "[A-Z]{6}-[0-9]{4}", n in 0u32..1000, after_speech in any::<bool>()) {
         let program = format!("const answer = {n};");
         let reply = if after_speech {
             format!("```ts\n{program}\n```\nDone.\n<console>{made_up}</console>")
         } else {
             format!("```ts\n{program}\n<console>\n{made_up}\n</console>\n```")
         };
-        let opened = opened_from(&[reply.as_str()], true, made());
-        prop_assert_eq!(opened.program.as_deref(), Some(program.as_str()));
-        prop_assert_eq!(opened.heal.discarded_console_blocks, 1);
-        prop_assert!(!opened.reply.contains(&made_up), "{:?}", opened.reply);
-        prop_assert!(!opened.speech.unwrap_or_default().contains(&made_up));
+        let replied = replied_from(&[reply.as_str()], true, model());
+        prop_assert_eq!(replied.program.as_deref(), Some(program.as_str()));
+        prop_assert_eq!(replied.heal.discarded_console_blocks, 1);
+        prop_assert!(!replied.reply.contains(&made_up), "{:?}", replied.reply);
+        prop_assert!(!replied.speech.unwrap_or_default().contains(&made_up));
     }
 
     /// The keys of one run sort by step, the opened part before the closed one, whatever the numbers.
@@ -80,15 +79,16 @@ proptest! {
 /// A reply cut before its end is not a whole program: it is kept as a refused step, with no program.
 #[test]
 fn a_reply_that_did_not_finish_cleanly_keeps_no_program() {
-    let opened = opened_from(&["const answer = 1;"], false, made());
-    assert!(opened.program.is_none());
-    assert!(opened.heal.refusal.is_some());
+    let replied = replied_from(&["const answer = 1;"], false, model());
+    assert!(replied.program.is_none());
+    assert!(replied.heal.refusal.is_some());
 }
 
-/// Sentence 9's own-row half, on the declaration: the Grant the pack asks for itself holds its own entries and
-/// moments, the seat's model call and the core's read, and nothing that deletes another pack's row or gives a Grant.
+/// Sentence 9's own-row half, on the declaration only: the Grant the pack asks for itself LISTS its own entries and
+/// moments, the seat's model call (`model.bind` among them, which writes model-routing's fill rows inside the call)
+/// and the core's read, and no power that gives a Grant; the pack's own effects are `loop.*`.
 #[test]
-fn the_packs_own_grant_holds_nothing_that_deletes_another_packs_row_or_gives_a_grant() {
+fn the_packs_own_grant_lists_only_its_entries_its_moments_the_seats_model_call_and_read() {
     let d = declaration();
     let allowed: Vec<_> = [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ].into_iter().chain(outside::MODEL_CALL_POWERS).collect();
     for power in &d.grant_asked.powers {
@@ -178,4 +178,14 @@ mod the_source_of_a_step {
         // A fact's key too short to hold a task's id names no source: the run fails `loop.no_source`.
         assert_eq!(source_of(&run_woken_by("tasks.fact", RowKey::new(Name::new("tasks.fact"), vec![0; 10]))), None);
     }
+}
+
+/// The reply the step keeps is the text the heal cleaned: a console tag inside a string of the program stays alike
+/// in the kept program and the kept reply.
+#[test]
+fn a_console_tag_inside_a_string_of_the_program_stays_alike_in_the_program_and_the_reply() {
+    let program = r#"const tag = "<console>x</console>";"#;
+    let replied = replied_from(&[program], true, model());
+    assert_eq!(replied.program.as_deref(), Some(program));
+    assert!(replied.reply.contains(program), "{:?}", replied.reply);
 }

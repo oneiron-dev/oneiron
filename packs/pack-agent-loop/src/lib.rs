@@ -67,8 +67,13 @@ pub mod words {
     pub const PARKED: Name = Name::new("loop.parked");
     pub const RESTED: Name = Name::new("loop.rested");
     pub const DECLINED: Name = Name::new("loop.declined");
-    // The brief's `cut` and `landed` come with the run of a kept program (G34, G60) and a wrap time: not declared yet.
-    pub const RECEIPTS: [Name; 5] = [STEP_CLOSED, HEALED, PARKED, RESTED, DECLINED];
+    /// A step's opened part was committed: the next try sends its request.
+    pub const STEP_OPENED: Name = Name::new("loop.step_opened");
+    /// A job's wake came at or past its wrap time: the run ends with no new work and no model call (the design's
+    /// part 9; LOOP-I5's wrap exception).
+    pub const LANDED: Name = Name::new("loop.landed");
+    // The brief's `cut` comes with the run of a kept program (G34, G60): not declared yet.
+    pub const RECEIPTS: [Name; 7] = [STEP_CLOSED, HEALED, PARKED, RESTED, DECLINED, STEP_OPENED, LANDED];
     // Error words (the brief's `loop.reply_unreadable` and `loop.no_model` are not declared: an unhealed reply is a
     // closed step whose try parks, and a model-routing refusal parks the try; neither is a refusal of this pack's).
     /// An input or a stored row does not read as its form.
@@ -79,10 +84,16 @@ pub mod words {
     /// The try names no row it was made from (no wake with a cause and no child's prompt): a step is written from
     /// the message it was made from, so none can be written.
     pub const NO_SOURCE: Name = Name::new("loop.no_source");
-    /// The model's call was made before (the try ran again after a stop) and its reply is kept nowhere: the call is
-    /// not made again, and the run fails.
-    pub const REPLY_NOT_KEPT: Name = Name::new("loop.reply_not_kept");
-    pub const ERRORS: [Name; 4] = [UNREADABLE, PROGRAM_NOT_CARRIED, NO_SOURCE, REPLY_NOT_KEPT];
+    /// The step's request may have left and its end is not known (model-routing's `model.not_confirmed`, an answer
+    /// not at hand, or a try that was to send it and closed nothing): it is not sent again, and the run fails.
+    pub const NOT_CONFIRMED: Name = Name::new("loop.not_confirmed");
+    /// The view shows no text of the row the step is written from (the waking message, a task, a child's prompt):
+    /// the model is not called, and the run fails.
+    pub const CAUSE_NOT_SHOWN: Name = Name::new("loop.cause_not_shown");
+    /// What a step closed with no request sent waits on: a row its request is made from changed after the step
+    /// opened, and the next try opens the next step from the rows as they stand (a name in the stored step only).
+    pub const REQUEST_CHANGED: Name = Name::new("loop.request_changed");
+    pub const ERRORS: [Name; 5] = [UNREADABLE, PROGRAM_NOT_CARRIED, NO_SOURCE, NOT_CONFIRMED, CAUSE_NOT_SHOWN];
 }
 
 pub mod effects {
@@ -110,6 +121,21 @@ pub mod outside {
     pub const MODEL_BIND: Name = Name::new("model.bind");
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     pub const MODEL_CALL_POWERS: [Name; 3] = [MODEL_GENERATE_UNKEPT, MODEL_BIND, MODEL_ATTEMPT_FREE_UNKEPT];
+    /// model-routing's words (its names, `words` and `words::failure`) that say its call SENT NOTHING and that a
+    /// wait may change: no offer bound, every offer or the asked one resting, an offer changed while held, a limit
+    /// of the provider's, nothing left this machine, a route not admitted. Only these park a try.
+    pub const MODEL_LEFT_NOTHING: [&str; 8] = ["model.no_offer", "model.all_cooling", "model.offer_cooling", "model.offer_changed", "model.failure.rate_limited", "model.failure.quota_spent", "model.failure.not_sent", "model.failure.route_refused"];
+    /// model-routing's words whose end IS known and that no wait changes: the request itself failed (its
+    /// `AfterFailure::EndCall`), the provider answered with a failure, or the call cannot be made as asked. The step
+    /// closes failed with the word. Every other word of model-routing's (`model.not_confirmed`, a cut after the
+    /// send, a timeout, a word this build does not know) is an end NOT KNOWN: the step closes not confirmed.
+    pub const MODEL_FAILED: [&str; 22] = [
+        "model.failure.invalid_request", "model.failure.context_exceeded", "model.failure.content_filtered", "model.failure.unsupported",
+        "model.failure.server_error", "model.failure.auth", "model.failure.seat_signed_out", "model.failure.empty",
+        "model.offer_paid_by_use", "model.offer_not_paid_by_use", "model.paid_not_carried", "model.quote_below_cost", "model.unpaid",
+        "model.schema_not_met", "model.voice_not_served", "model.answer_kept", "model.offer_not_bound", "model.over_bound", "model.unreadable",
+        "model.row_invalid", "model.no_such_row", "model.no_such_verb",
+    ];
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.
     pub const TASKS_FACT: Name = Name::new("tasks.fact");
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names

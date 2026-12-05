@@ -17,7 +17,7 @@ use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCa
 use pack_agent_loop::forms::names as form;
 use pack_agent_loop::forms::{Cause, MessageClass, RunRef, SeatEnd, SeatEnded, SeatRun, WakeCarried};
 use pack_agent_loop::outside;
-use pack_model_routing::forms::{CacheWindows, CallKind, Finish, Locality, Model, ModelHere, OfferRow, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, Terminal};
+use pack_model_routing::forms::{CacheWindows, CallKind, Failure, FailureClass, Finish, Locality, Model, ModelHere, OfferRow, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal};
 use proofs_host::{Build, Vault};
 use std::collections::BTreeMap;
 
@@ -95,6 +95,8 @@ impl CompiledBody for Dispatch {
 
 pub const WIRE: &str = "wire";
 pub const REQUESTS: Name = Name::new("wire.requests");
+/// The text of every request the filler was handed, one row each: what the model was SENT, at the provider's side.
+pub const SENT: Name = Name::new("wire.sent");
 pub const SLUG: &str = "offer-wire";
 pub type Script = fn() -> SlotAnswer;
 
@@ -106,7 +108,7 @@ pub fn replies(text: &str) -> SlotAnswer {
 pub fn wire() -> Declaration {
     let mut d = Declaration::new(Name::new(WIRE), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(REQUESTS, REQUESTS, Shape::Table)];
+    d.kinds = vec![KindDecl::new(REQUESTS, REQUESTS, Shape::Table), KindDecl::new(SENT, SENT, Shape::Table)];
     d.effects = vec![EffectDecl { name: Name::new("wire.request_rows"), guarded: false }];
     let mut serve = VerbDecl::write(Name::new("wire.serve"), pack_model_routing::forms::names::SLOT_REQUEST, pack_model_routing::forms::names::SLOT_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[Name::new("wire.request_rows")])
         .filling(pack_model_routing::port::SLOT, pack_model_routing::port::SERVE);
@@ -128,7 +130,7 @@ impl CompiledBody for Wire {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let bad = || Refusal::new(Name::new("wire.unreadable"), "the request does not read as the port's form");
-        postcard::from_bytes::<ActInput>(input).map_err(|_| bad())?;
+        let args = postcard::from_bytes::<ActInput>(input).map_err(|_| bad())?.args;
         if name.as_str() == "wire.describe" {
             let here = SlotDescribed { models: vec![ModelHere { model: "wire-model".to_string(), ready: true, kinds: vec![CallKind::Generate] }], serve_keeps_no_answer: true };
             return Ok(Answer { output: postcard::to_allocvec(&here).expect("plain data"), ..Answer::default() });
@@ -138,7 +140,10 @@ impl CompiledBody for Wire {
         let before = view.get(&key);
         let count = before.as_ref().and_then(|row| row.read::<u64>()).unwrap_or(0) + 1;
         let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, REQUESTS, cx.place, &count));
+        let request = postcard::from_bytes::<SlotRequest>(&args).map_err(|_| bad())?;
+        let text: String = request.messages.iter().flat_map(|message| message.parts.iter()).filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
+        let sent = RowKey::new(SENT, count.to_be_bytes().to_vec());
+        let batch = Batch::new().expect(key.clone(), expected).put(Draft::of(key, REQUESTS, cx.place, &count)).expect(sent.clone(), Expected::Absent).put(Draft::of(sent, SENT, cx.place, &text));
         Ok(Answer { output: postcard::to_allocvec(&(self.1)()).expect("plain data"), batch, ..Answer::default() })
     }
 
@@ -210,6 +215,32 @@ pub fn requests(vault: &mut Vault) -> u64 {
     let count = vault.rows_of::<u64>(&REQUESTS).into_iter().sum();
     vault.reopen();
     count
+}
+
+/// The texts of the requests the model's filler was handed, in order; the vault is opened again.
+pub fn sent(vault: &mut Vault) -> Vec<String> {
+    let texts = vault.rows_of::<String>(&SENT);
+    vault.reopen();
+    texts
+}
+
+/// The model's filler answers with a failure of `class` (as a provider's failure reaches model-routing's walk).
+pub fn fails(class: FailureClass) -> SlotAnswer {
+    SlotAnswer::Failed(Failure { class, retry_after_secs: None, resets_at: Vec::new(), spent: None, detail: "stand-in".to_string() })
+}
+
+/// The tries of one run as the dispatcher hands them: the next try comes at once after a park with no wait
+/// (`landed` one more, handed what the try before left), and stops at any other end. The last end, and the run as
+/// its next try would be handed.
+pub fn drive(vault: &mut Vault, mut run: SeatRun) -> (SeatEnded, SeatRun) {
+    for _ in 0..6 {
+        let ended: SeatEnded = vault.owner(TRY, &run, home());
+        run = SeatRun { landed: run.landed + 1, left: if let SeatEnd::Parked { left, .. } = &ended.end { Some(left.clone()) } else { run.left.clone() }, ..run };
+        if !matches!(ended.end, SeatEnd::Parked { after_ms: 0, .. }) {
+            return (ended, run);
+        }
+    }
+    panic!("the run neither ended nor waited after six tries");
 }
 
 /// The stored rows of `loop.step`, read as their form; the vault is opened again.

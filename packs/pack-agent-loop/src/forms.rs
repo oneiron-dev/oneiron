@@ -45,7 +45,9 @@ pub enum StepPart {
     Closed(StepClosed),
 }
 
-/// What a step was made from and what the model said, before anything of it runs.
+/// What a step's request is made from and which try sends it, committed in a try of its own BEFORE the request
+/// leaves (the journal of the request): a later try that finds it with no closed part knows that a request may have
+/// left, and sends nothing again (old `models/media/calls.rs`, FIX 2245).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepOpened {
     /// The id of the context board's frame the model was sent (`board.frame.build`); None: no board rode.
@@ -53,11 +55,20 @@ pub struct StepOpened {
     /// The key of the fold's epoch the window was cut at (`fold.window`'s `EpochRef.key`); None: the log was sent
     /// unfolded (`context-folding` not installed, `CHOICE[cycle-context-folding]`).
     pub fold_epoch: Option<RowKey>,
-    /// Which model answered, as the model slot named it; None: not told.
-    pub model: Option<String>,
     /// What the request was assembled from (#9382). It records; it never picks what is sent.
     pub request: RequestMade,
-    /// The reply as it came.
+    /// The one try that sends the request: the run's `landed` count of that try. Any other try finds the step open
+    /// and closes it not confirmed.
+    pub calls_at: u32,
+}
+
+/// What the model said, as healed: kept in the closed part, which the try that called commits with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replied {
+    /// Which model answered, as model-routing's `ServedBy.model` names it.
+    pub model: String,
+    /// The reply as the heal cleaned it: the program, then the speech; empty when the reply did not heal (no word
+    /// of a reply whose blocks cannot be told apart is kept, LOOP-I4).
     pub reply: String,
     /// The heal of the reply onto the bare wire.
     pub heal: HealSeen,
@@ -109,6 +120,8 @@ pub struct HealSeen {
 /// What a step did, after it ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepClosed {
+    /// What the model said; None when no reply came back (the step closed failed, not confirmed or waiting).
+    pub replied: Option<Replied>,
     /// The sandbox's true console (never a block the model wrote).
     pub console: String,
     /// The ids of the acts the program made, in order. NEEDS[G34]: empty until a call can be carried as the agent's.
@@ -134,6 +147,11 @@ pub enum StepEnd {
     Unreadable,
     /// The program's calls could not go out as the agent's (NEEDS[G34]): nothing of the program ran.
     NotCarried,
+    /// The request may have left and its end is not known (model-routing's `model.not_confirmed`, an answer not at
+    /// hand, or a try that was to call and did not close the step): nothing is sent again, and the run fails.
+    NotConfirmed,
+    /// The request failed for good, with the word that ended it: nothing is sent again, and the run fails.
+    Failed { word: Name },
 }
 
 /// The input of `loop.steps`: the steps of one run, from a step number, paged, in one projection (#8992).
@@ -365,10 +383,15 @@ pub enum Finish {
     Incomplete,
 }
 
-/// The first two fields of `CallAnswered` (`parts`, `finish`): the loop reads no more of the answer (its usage,
-/// who served it and a partial failure are model-routing's), so it reads this head and leaves the rest of the bytes.
+/// The first fields of `CallAnswered` up to the served model (`parts`, `finish`, `usage`, `served.offer`,
+/// `served.model`); the rest of the bytes is model-routing's and is left unread. `usage` is `Option<Usage>`, whose
+/// six counts (`input.total`, `input.cache_read`, `input.cache_write`, `output.total`, `output.text`,
+/// `output.reasoning`) postcard writes as six numbers in a row.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallAnsweredHead {
     pub parts: Vec<Part>,
     pub finish: Finish,
+    pub usage: Option<[u64; 6]>,
+    pub served_offer: String,
+    pub served_model: String,
 }

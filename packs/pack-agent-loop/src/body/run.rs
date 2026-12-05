@@ -1,25 +1,29 @@
-//! The entry of `dispatch.seat.run`: one try makes ONE step of the run (a wait is a park, never a poll: LOOP-I6).
+//! The entry of `dispatch.seat.run`: one try OPENS a step or SENDS its request, never both (a wait is a park, never
+//! a poll: LOOP-I6).
 //!
 //! The order of a step (old `engine_executor/repl.rs`, `repl/turn.rs`, `driver.rs`): read the run's kept steps; a
-//! step that ended the run answers as it ended (a closed step is not run again, LOOP-I3); else build what the model
-//! reads, call the model, heal the reply onto the bare wire, keep the step, run its program, post its speech.
-//! In this issue the program and the speech do not go out: their acts must be the AGENT's own, carried with a
-//! proved caller (G34, decided B; the core builds it as c-carried-1). This pack makes none of them under its own
-//! Grant, keeps no stand-in for the carried call and no caller identity of its own: the step is closed
-//! `NotCarried` and the run fails with `loop.program_not_carried`.
+//! step that ended the run answers as it ended (a closed step is not run again, LOOP-I3); a job's wake at or past its
+//! wrap time ends landed. With no step open, the try reads the text of the row the step is written from, builds what
+//! the model reads and commits the step's opened part (the request's digest and the try that sends it): the journal
+//! of the request, in an act of its own. The next try sends the one request and commits the closed part with the
+//! reply. ONE RULE: A REQUEST THAT MAY HAVE LEFT IS NEVER SENT AGAIN BY THE LOOP (old `models/media/calls.rs`, FIX
+//! 2245): only a word of model-routing's that says nothing left parks; every other end closes the step.
+//! The program and the speech do not go out: their acts must be the AGENT's own, carried with a proved caller (G34,
+//! decided B; the core builds it as c-carried-1). The step is closed `NotCarried` and the run fails with
+//! `loop.program_not_carried`.
 
 use super::{decode, encode};
 use crate::forms::*;
 use crate::model_request::{self, PastStep, PastStepShown, PastTurn, RequestParts};
-use crate::reply_heal::{ConsoleRegion, discard_console_blocks, heal_reply};
-use crate::steps::{Half, kept_steps, step_key};
+use crate::reply_heal::heal_reply;
+use crate::steps::{Half, KeptStep, kept_steps, step_key};
 use crate::{kinds, keys, outside, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{EntityBody, RecordBody, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, AnswerNotAtHand, CoreCalls, InnerCall};
+use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use std::collections::BTreeMap;
 
 /// The teaching of the wire the model reads in its system prompt and its turn's instruction (the pack's file says
@@ -27,10 +31,6 @@ use std::collections::BTreeMap;
 pub const WIRE_TEACHING: &str = "Send the program bare: no fences, no tags. Speech for the room follows the program. Never write a console block: only the sandbox writes the console.";
 
 const REQUEST_DIGEST: Purpose = Purpose::new("loop.request.digest");
-
-/// The words of model-routing's own refusals (no offer now, an offer cooling, a provider's failure): a wait may change
-/// them, so the try parks. Every other refusal fails the run with its word.
-const MODEL_ROUTING_WORDS: &str = "model.";
 
 /// The row a step is written FROM, by agent-dispatch's own rule for its wake (NAMES[agent-dispatch], CHANGED-5): a
 /// child's prompt; else the row the first wake's cause gives: for a cause of kind `tasks.fact` (a plain table) the
@@ -48,12 +48,29 @@ pub fn source_of(run: &SeatRun) -> Option<RowKey> {
     Some(cause.row.clone())
 }
 
+/// The task the model reads: the words of the row the step is written from, as the view serves them (a message's
+/// or a prompt's text, a task's name), and nothing else: no row key and no internal id (old
+/// `engine_executor/repl/request.rs` sent the task's text). None: the view shows no text of it, and no model is called.
+pub fn shown_text(view: &dyn View, source: &RowKey) -> Option<String> {
+    let row = view.get(source)?;
+    let text = if source.table == TABLE_RECORD {
+        row.read::<RecordBody>()?.text
+    } else if source.table == TABLE_ENTITY {
+        row.read::<EntityBody>()?.label
+    } else {
+        return None;
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
 /// A step that ended the run answers as it ended, again, with its receipt word; None: the run goes on with a new step.
 fn end_of_the_run(end: &StepEnd) -> Option<(SeatEnd, Name)> {
     match end {
         StepEnd::Rested => Some((SeatEnd::Ended, words::RESTED)),
         StepEnd::Declined => Some((SeatEnd::Ended, words::DECLINED)),
         StepEnd::NotCarried => Some((SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED }, words::STEP_CLOSED)),
+        StepEnd::NotConfirmed => Some((SeatEnd::Failed { word: words::NOT_CONFIRMED }, words::STEP_CLOSED)),
+        StepEnd::Failed { word } => Some((SeatEnd::Failed { word: word.clone() }, words::STEP_CLOSED)),
         StepEnd::Ran | StepEnd::Waits { .. } | StepEnd::Cut { .. } | StepEnd::Unreadable => None,
     }
 }
@@ -62,8 +79,9 @@ fn ended(end: SeatEnd) -> Answer {
     Answer { output: encode(&SeatEnded { end, undone: Vec::new(), streams: Vec::new() }), ..Answer::default() }
 }
 
-/// The wait before the next try after the model could not be reached: the `k`-th of `loop.retry_waits`, the last
-/// one again after it (no count ends a try, LOOP-I5). An empty list waits nothing.
+/// The wait before the next try after the model could not be reached or its reply did not heal: the `k`-th of
+/// `loop.retry_waits`, the last one again after it (no count ends a try, LOOP-I5; the owner's ruling of 28 Nov: no
+/// limit on approved work). An empty list waits nothing.
 pub fn retry_wait_ms(waits: &[u64], k: usize) -> u64 {
     waits.get(k).or(waits.last()).copied().unwrap_or(0)
 }
@@ -75,45 +93,37 @@ fn retry_waits(cx: &ActContext) -> Vec<u64> {
     }
 }
 
-/// The task line: the wakes by reference only (no text of a row the view did not serve the model).
-fn task_of(run: &SeatRun) -> String {
-    let mut lines: Vec<String> = run.wakes.iter().map(|wake| format!("woken by {} {}", wake.cause.kind, hex(&wake.cause.row.key))).collect();
-    if let Some(child) = &run.child {
-        lines.push(format!("a child run for {}: its prompt {}", child.need, hex(&child.prompt.key)));
-    }
-    lines.join("\n")
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// What the model reads for step `step`: the system prompt, the run and its task, each kept step's program,
-/// console and the heal's refusal as feedback, and the turn's instruction. NAMES[context-board]: no board frame
-/// rides yet (`board.frame.build` is not among the powers the dispatcher holds for its seats, DISP-N5);
-/// CHOICE[cycle-context-folding]: the log is sent unfolded (`fold.window` likewise).
-pub fn request_for(run: &SeatRun, kept: &[crate::steps::KeptStep], language: &str) -> (CallAsked, RequestMade) {
+/// What the model reads for the next step: the system prompt, the run and its task (`task`: the words of the row the
+/// step is written from), each kept step's program, console and the heal's refusal as feedback, and the turn's
+/// instruction. NAMES[context-board]: no board frame rides yet (`board.frame.build` is not among the powers the
+/// dispatcher holds for its seats, DISP-N5); CHOICE[cycle-context-folding]: the log is sent unfolded.
+pub fn request_for(run: &SeatRun, kept: &[KeptStep], language: &str, task: &str) -> (CallAsked, RequestMade) {
     let past_steps = kept
         .iter()
-        .filter_map(|step| step.opened.as_ref().map(|opened| (opened, step.closed.as_ref())))
-        .map(|(opened, closed)| PastStep {
+        .filter_map(|step| step.closed.as_ref().and_then(|closed| closed.replied.as_ref().map(|replied| (replied, closed))))
+        .map(|(replied, closed)| PastStep {
             fold_tail: Vec::new(),
             shown: PastStepShown::Turn(PastTurn {
-                program: opened.program.clone().unwrap_or_default(),
-                console: closed.map(|closed| closed.console.clone()).unwrap_or_default(),
+                program: replied.program.clone().unwrap_or_default(),
+                console: closed.console.clone(),
                 console_whole: true,
-                feedback: opened.heal.refusal.clone(),
+                feedback: replied.heal.refusal.clone(),
                 ..PastTurn::default()
             }),
         })
         .collect::<Vec<_>>();
     let earlier = if past_steps.is_empty() { EarlierLines::Cold } else { EarlierLines::RetainedLog };
+    let action = if past_steps.is_empty() { RequestAction::First } else { RequestAction::Continue };
+    // The run's id is the label the old request carried (`run_id_hex`); it names no row of the vault.
     let run_hex = hex(&run.id.to_stored());
-    let task = task_of(run);
     let assembled = model_request::assemble_request(RequestParts {
         system_prompt: model_request::system_prompt(&format!("{WIRE_TEACHING} Write the program in {language}."), "", "", ""),
         run_id_hex: &run_hex,
-        task: &task,
+        task,
         self_brief: None,
         past_steps,
         trailing_fold_tail: Vec::new(),
@@ -137,23 +147,15 @@ pub fn request_for(run: &SeatRun, kept: &[crate::steps::KeptStep], language: &st
         })
         .collect();
     let call = CallAsked { bind: Bind::Role(outside::MODEL_ROLE.to_owned()), messages, tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
-    let made = RequestMade { digest: Id::of(REQUEST_DIGEST, &[&encode(&call)]), earlier, board_rode: false, action: if kept.is_empty() { RequestAction::First } else { RequestAction::Continue } };
+    let made = RequestMade { digest: Id::of(REQUEST_DIGEST, &[&encode(&call)]), earlier, board_rode: false, action };
     (call, made)
 }
 
-/// The reply's text parts, and whether it finished cleanly (a stop; anything else is not a whole program).
-fn reply_of(head: &CallAnsweredHead) -> (bool, Vec<&str>) {
-    let texts = head.parts.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
-    (head.finish == Finish::Stop, texts)
-}
-
-/// The opened part of a step from the model's reply: the heal, the program and the speech, and the reply kept with
-/// every console block the model wrote thrown away (LOOP-I4: such a block is in no row). A reply whose blocks
-/// cannot be told apart is kept empty: its refusal goes back to the model, and none of its words is kept.
-pub fn opened_from(reply_parts: &[&str], finished_cleanly: bool, made: RequestMade) -> StepOpened {
+/// What the model said, healed onto the bare wire. The reply kept is the text the heal cleaned (the program, then
+/// the speech), so the kept reply and the kept program never disagree; a console block the model wrote is in
+/// neither (LOOP-I4). A reply that did not heal keeps no word: its refusal goes back to the model.
+pub fn replied_from(reply_parts: &[&str], finished_cleanly: bool, model: String) -> Replied {
     let (repairs, healed) = heal_reply(finished_cleanly, reply_parts);
-    let whole = reply_parts.concat();
-    let reply = discard_console_blocks(&whole, ConsoleRegion::Trailing).map(|(kept, _)| kept).unwrap_or_default();
     let heal = HealSeen {
         trimmed_transport_whitespace: repairs.trimmed_transport_whitespace,
         stripped_code_fence: repairs.stripped_code_fence,
@@ -165,15 +167,133 @@ pub fn opened_from(reply_parts: &[&str], finished_cleanly: bool, made: RequestMa
         Ok(healed) => (Some(healed.code), healed.trailing_speak),
         Err(_) => (None, None),
     };
-    StepOpened { frame: None, fold_epoch: None, model: None, request: made, reply, heal, program, speech }
+    let reply = [program.as_deref(), speech.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("\n");
+    Replied { model, reply, heal, program, speech }
 }
 
-/// How a step ends when its program cannot go out yet. NEEDS[G34]: here the program's calls run, each as an act
-/// of the agent carried with its proved caller, their ids kept in `StepClosed.acts`, then the speech is posted
-/// under an id made from the run and the step (a18), and the opened part commits before the first of them.
-pub fn closed_after(opened: &StepOpened) -> StepClosed {
-    let end = if opened.program.is_none() { StepEnd::Unreadable } else { StepEnd::NotCarried };
-    StepClosed { console: String::new(), acts: Vec::new(), turn: None, end }
+/// How a step with a reply ends while its program cannot go out. NEEDS[G34]: here the program's calls run, each as
+/// an act of the agent carried with its proved caller, their ids kept in `StepClosed.acts`, then the speech is posted
+/// under an id made from the run and the step (a18).
+pub fn closed_after(replied: Replied) -> StepClosed {
+    let end = if replied.program.is_none() { StepEnd::Unreadable } else { StepEnd::NotCarried };
+    StepClosed { replied: Some(replied), console: String::new(), acts: Vec::new(), turn: None, end }
+}
+
+/// One try of one run, at the place and for the act the Gate judged.
+struct Try<'a> {
+    cx: &'a ActContext,
+    view: &'a dyn View,
+    core: &'a dyn CoreCalls,
+    kind: &'a KindDecl,
+    run: SeatRun,
+    source: RowKey,
+}
+
+impl Try<'_> {
+    /// One part of one step, written once FROM the row the step is written from (a part that stands refuses).
+    fn put(&self, step: u64, half: Half, part: StepPart) -> Result<Batch, Refusal> {
+        let writer = WriteContext { writer: self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside }), at: self.cx.at };
+        let key = step_key(&self.run.id, step, half);
+        let draft = Draft::in_form(key.clone(), kinds::STEP, self.cx.place, &StepRow { run: self.run.id, step, part }).map_err(|_| Refusal::new(words::UNREADABLE, "a step does not encode in its form"))?;
+        Ok(self.core.memory().put_table_row(self.view, self.kind, &writer, draft, std::slice::from_ref(&self.source))?.expect(key, Expected::Absent))
+    }
+
+    /// The step closes with no reply and the run fails (a request not confirmed, or failed for good).
+    fn close_failed(&self, step: u64, end: StepEnd) -> Result<Answer, Refusal> {
+        let (seat_end, word) = end_of_the_run(&end).expect("a failed end ends the run");
+        let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end }))?;
+        Ok(Answer { batch, ..ended(seat_end).ending_in(word) })
+    }
+
+    /// The parks this run made in a row, as the try before left them.
+    fn parks(&self) -> u32 {
+        self.run.left.as_deref().and_then(|left| postcard::from_bytes::<u32>(left).ok()).unwrap_or(0)
+    }
+
+    /// The try parks on `loop.retry_waits`; the next try opens the next step.
+    fn parked(&self, batch: Batch, word: Name) -> Answer {
+        let parks = self.parks();
+        let after_ms = retry_wait_ms(&retry_waits(self.cx), parks as usize);
+        Answer { batch, ..ended(SeatEnd::Parked { after_ms, left: encode(&(parks + 1)) }).ending_in(word) }
+    }
+
+    fn language(&self) -> String {
+        match self.cx.settings.get(&keys::LANGUAGE) {
+            Some(Value::Text(language)) => language.clone(),
+            _ => crate::declaration::LANGUAGE_DEFAULT.to_owned(),
+        }
+    }
+
+    /// A try with no step open commits the next step's opened part, sends nothing, and answers: go on.
+    fn open(&self, step: u64, kept: &[KeptStep]) -> Result<Answer, Refusal> {
+        let Some(task) = shown_text(self.view, &self.source) else {
+            return Ok(ended(SeatEnd::Failed { word: words::CAUSE_NOT_SHOWN }));
+        };
+        let (_, request) = request_for(&self.run, kept, &self.language(), &task);
+        let opened = StepOpened { frame: None, fold_epoch: None, request, calls_at: self.run.landed + 1 };
+        let batch = self.put(step, Half::Opened, StepPart::Opened(opened))?;
+        let left = self.run.left.clone().unwrap_or_default();
+        Ok(Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left }).ending_in(words::STEP_OPENED) })
+    }
+
+    /// The try the opened part names sends its request once and commits the closed part with the reply.
+    fn send(&self, step: u64, opened: &StepOpened, kept: &[KeptStep]) -> Result<Answer, Refusal> {
+        // Another try than the one named finds the step open with no closed part: its request may have left.
+        if opened.calls_at != self.run.landed {
+            return self.close_failed(step, StepEnd::NotConfirmed);
+        }
+        let Some(task) = shown_text(self.view, &self.source) else {
+            return self.close_failed(step, StepEnd::Failed { word: words::CAUSE_NOT_SHOWN });
+        };
+        let (call, made) = request_for(&self.run, kept, &self.language(), &task);
+        if made.digest != opened.request.digest {
+            // A row the request is made from changed since the step opened (a redaction, a step erased): nothing
+            // was sent; the step closes waiting and the next try opens the next one from the rows as they stand.
+            let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end: StepEnd::Waits { on: words::REQUEST_CHANGED } }))?;
+            return Ok(Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left: self.run.left.clone().unwrap_or_default() }).ending_in(words::STEP_CLOSED) });
+        }
+        let framed = ActInput { args: encode(&call), ..ActInput::default() }.encode();
+        // NEEDS[R8-LEAVE-JUDGE]: the ONE place the assembled window leaves for a model, on whatever route model-routing
+        // binds (a hosted one too). A judge of what may leave is called here when the core's rule (continuity plan R8,
+        // the owner's open card KIT-MAY-LEAVE-DEFAULT) is built; this pack builds no filter and no level check of its
+        // own, and sends only what its view served it.
+        let bytes = match self.core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &framed) {
+            InnerCall::Done(bytes) => bytes,
+            // A call held for an ask: the entry waits on it, and the run's tries wait on the one ask (NAMES[agent-dispatch]
+            // CHANGED-6, an inside seat); the yes runs the entry once and the run goes on with its answer.
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            // The call ran before and its answer is not at hand: whether it was served is not known.
+            InnerCall::DoneNotAtHand(_) => return self.close_failed(step, StepEnd::NotConfirmed),
+            InnerCall::Refused(refusal) => {
+                let word = refusal.word.as_str();
+                return if outside::MODEL_LEFT_NOTHING.contains(&word) {
+                    // Nothing left, and a wait may change it: the step closes waiting on the word, the try parks.
+                    let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end: StepEnd::Waits { on: refusal.word.clone() } }))?;
+                    Ok(self.parked(batch, words::PARKED))
+                } else if !word.starts_with("model.") || outside::MODEL_FAILED.contains(&word) {
+                    // A refusal of the core's (a missing power, the hub not installed, an answer withheld) or an end
+                    // model-routing knows: the step closes failed with its word.
+                    self.close_failed(step, StepEnd::Failed { word: refusal.word })
+                } else {
+                    self.close_failed(step, StepEnd::NotConfirmed)
+                };
+            }
+        };
+        let Ok((head, _)) = postcard::take_from_bytes::<CallAnsweredHead>(&bytes) else {
+            return self.close_failed(step, StepEnd::Failed { word: words::UNREADABLE });
+        };
+        let texts: Vec<&str> = head.parts.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
+        let replied = replied_from(&texts, head.finish == Finish::Stop, head.served_model.clone());
+        let healed = replied.heal.refusal.is_none() && (replied.heal.stripped_code_fence || replied.heal.stripped_exec_wrapper || replied.heal.trimmed_transport_whitespace || replied.heal.discarded_console_blocks != 0);
+        let closed = closed_after(replied);
+        let end = closed.end.clone();
+        let batch = self.put(step, Half::Closed, StepPart::Closed(closed))?;
+        Ok(match end {
+            // The refusal goes back to the model: that is the next step, after the wait of `loop.retry_waits`.
+            StepEnd::Unreadable => self.parked(batch, words::STEP_CLOSED),
+            _ => Answer { batch, ..ended(SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED }).ending_in(if healed { words::HEALED } else { words::STEP_CLOSED }) },
+        })
+    }
 }
 
 pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &KindDecl, args: &[u8]) -> Result<Answer, Refusal> {
@@ -185,54 +305,17 @@ pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: 
     if let Some((end, word)) = kept.last().and_then(|step| step.closed.as_ref()).and_then(|closed| end_of_the_run(&closed.end)) {
         return Ok(ended(end).ending_in(word));
     }
-    let step = kept.last().map_or(0, |last| last.step + 1);
-    let language = match cx.settings.get(&keys::LANGUAGE) {
-        Some(Value::Text(language)) => language.clone(),
-        _ => crate::declaration::LANGUAGE_DEFAULT.to_owned(),
-    };
-    let (call, made) = request_for(&run, &kept, &language);
-    let framed = ActInput { args: encode(&call), ..ActInput::default() }.encode();
-    // NEEDS[R8-LEAVE-JUDGE]: the ONE place the assembled window leaves for a model, on whatever route model-routing
-    // binds (a hosted one too). A judge of what may leave is called here when the core's rule (continuity plan R8,
-    // the owner's open card KIT-MAY-LEAVE-DEFAULT) is built; this pack builds no filter and no level check of its own,
-    // and sends only what its view served it.
-    let bytes = match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &framed) {
-        InnerCall::Done(bytes) => bytes,
-        // A call held for an ask: the entry waits on it, and the run's tries wait on the one ask (NAMES[agent-dispatch]
-        // CHANGED-6, an inside seat); the yes runs the entry once and the run goes on with its answer.
-        InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-        // The call ran before and its answer is kept nowhere; nothing is sent again: the try ends, the run fails.
-        InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept | AnswerNotAtHand::Withheld) => return Ok(ended(SeatEnd::Failed { word: words::REPLY_NOT_KEPT })),
-        // A refusal that no wait can change (a missing power, an unreadable form, the hub not installed) fails the
-        // run with its own word: a park would wait for ever.
-        InnerCall::Refused(refusal) if !refusal.word.as_str().starts_with(MODEL_ROUTING_WORDS) => return Ok(ended(SeatEnd::Failed { word: refusal.word })),
-        InnerCall::Refused(_) => {
-            // No offer answered: park, the next try after the wait the key names (the pack holds the values only).
-            let tries: usize = run.left.as_deref().and_then(|left| postcard::from_bytes::<u32>(left).ok()).map_or(0, |n| n as usize);
-            let after_ms = retry_wait_ms(&retry_waits(cx), tries);
-            let left = encode(&(tries as u32 + 1));
-            return Ok(ended(SeatEnd::Parked { after_ms, left }).ending_in(words::PARKED));
-        }
-    };
-    let (head, _) = postcard::take_from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| Refusal::new(words::UNREADABLE, "the answer of model.generate.unkept does not read as its form"))?;
-    let (finished_cleanly, parts) = reply_of(&head);
-    let opened = opened_from(&parts, finished_cleanly, made);
-    let closed = closed_after(&opened);
-    let healed = opened.heal.refusal.is_none() && (opened.heal.stripped_code_fence || opened.heal.stripped_exec_wrapper || opened.heal.trimmed_transport_whitespace || opened.heal.discarded_console_blocks != 0);
-    let end = closed.end.clone();
-    let writer = WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at };
-    let mut batch = Batch::new();
-    for (half, part) in [(Half::Opened, StepPart::Opened(opened)), (Half::Closed, StepPart::Closed(closed))] {
-        let key = step_key(&run.id, step, half);
-        let row = StepRow { run: run.id, step, part };
-        let draft = Draft::in_form(key.clone(), kinds::STEP, cx.place, &row).map_err(|_| Refusal::new(words::UNREADABLE, "a step does not encode in its form"))?;
-        // Each part is written once: a part that stands already refuses the batch.
-        batch = batch.and(core.memory().put_table_row(view, kind, &writer, draft, std::slice::from_ref(&source))?.expect(key, Expected::Absent));
+    // A job's wake at or past its wrap time: the run ends landed, with no new work and no model call (the design's
+    // part 9; LOOP-I5's wrap exception). An open step stays open: no later try of this run sends it.
+    if run.wrap_at.is_some_and(|wrap| wrap <= cx.at) {
+        return Ok(ended(SeatEnd::Ended).ending_in(words::LANDED));
     }
-    let answer = match &end {
-        // The refusal goes back to the model: that is the next step, at the next try.
-        StepEnd::Unreadable => ended(SeatEnd::Parked { after_ms: 0, left: Vec::new() }).ending_in(words::STEP_CLOSED),
-        _ => ended(SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED }).ending_in(if healed { words::HEALED } else { words::STEP_CLOSED }),
-    };
-    Ok(Answer { batch, ..answer })
+    let this = Try { cx, view, core, kind, run, source };
+    match kept.split_last() {
+        Some((last, before)) if last.closed.is_none() => match &last.opened {
+            Some(opened) => this.send(last.step, opened, before),
+            None => Err(Refusal::new(words::UNREADABLE, "a step stands with neither part")),
+        },
+        last => this.open(last.map_or(0, |(last, _)| last.step + 1), &kept),
+    }
 }

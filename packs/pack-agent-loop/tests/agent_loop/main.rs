@@ -2,4 +2,5 @@
 //! gate (the brief, part 6) that the core as it stands lets pass, named as what it proves.
 
 mod gate;
+mod tries;
 mod stand_ins;
