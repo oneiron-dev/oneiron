@@ -139,7 +139,8 @@ impl World {
         for (name, give) in self.steps.iter().filter(|(_, s)| s.body.kind == grant_kinds::GIVE && counted(&s.id())) {
             let Some(g) = give.read::<Give>() else { continue };
             let Some(person) = core_grant::HolderPerson::as_person(&g.holder).filter(|_| g.role == Some(core_grant::roles::OWNER)) else { continue };
-            let unpinned = f.people.roster_keys_of(&person).into_iter().filter(|k| f.people.key_record(k).is_some_and(|r| r.owner_grade && r.class != KeyClass::RecoveryRoot && r.state == core_people::KeyState::With));
+            let bound_before = |k: &PublicKey| f.people.key_bound_by(k).is_some_and(|b| ancestry.is_ancestor(&b, &give.id()));
+            let unpinned = f.people.roster_keys_of(&person).into_iter().filter(|k| bound_before(k) && f.people.key_record(k).is_some_and(|r| r.owner_grade && r.class != KeyClass::RecoveryRoot && r.state == core_people::KeyState::With));
             if let Some(key) = unpinned.into_iter().find(|k| !pinned_at(k, &give.id())).filter(|_| line_2(&give.id())) {
                 return Err(format!("S1: `{name}` gives the Owner's Grant to a person whose key {} holds no pins while line 2 stands, and counts", key.id()));
             }
@@ -421,7 +422,7 @@ fn s2_only_the_offer_the_binding_vouched_for_pins_in_any_order() {
 /// Vault's order breaks the tie of the two bindings by act id, new with each run: the world is walked until each has
 /// come first once.
 #[test]
-fn s3_a_raise_reads_the_same_on_every_machine_in_any_order() {
+fn s3_a_raise_on_one_of_two_bindings_of_a_key_reads_as_on_its_own_ancestry_in_any_order() {
     let (mut walked, mut firsts) = (Walked::default(), (false, false));
     for _ in 0..64 {
         let (world, one, two) = two_bindings_of_one_key();

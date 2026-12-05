@@ -1064,11 +1064,15 @@ fn owner_key_pinned_at_binding(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct
 }
 
 /// S1 of the pin line for a give of the Owner's role over the vault: while line 2 stands among the give's ancestors,
-/// every live key of owner grade of the person given it holds pins among them. What it can NOT reach: a give of any
+/// every live key of owner grade of the person given it, bound by an act among them, holds pins among them (a key
+/// bound beside the give is not asked: the verdict is the give's ancestry's). What it can NOT reach: a give of any
 /// other role, a recovery root.
 fn owner_keys_pinned_at_give(f: &Folded, cx: &FoldContext<'_>, act: &SignedAct, person: &PersonId) -> Result<(), Refusal> {
-    let id = act.id();
-    let unpinned = f.people.owner_keys_of(person).into_iter().filter(|key| f.people.key_record(key).is_some_and(|r| r.class != core_people::KeyClass::RecoveryRoot));
+    let (id, ancestry) = (act.id(), &f.values.ancestry);
+    let asked = |key: &PublicKey| {
+        f.people.key_record(key).is_some_and(|r| r.class != core_people::KeyClass::RecoveryRoot) && f.people.key_bound_among(key, |bound| ancestry.is_ancestor(bound, &id))
+    };
+    let unpinned = f.people.owner_keys_of(person).into_iter().filter(asked);
     let Some(key) = unpinned.into_iter().find(|key| f.vault.pins_among(key, &f.values.ancestry, &id).is_none()) else { return Ok(()) };
     let line = crate::crypto_policy::line_among(&f.setting, &cx.tables.keys, &f.values.ancestry, &id);
     if line < core_secret::SIGNATURE_FORMAT_DUAL {
