@@ -2,13 +2,13 @@
 
 use super::{Act, bounded_name, encode, read, read_with_last_flag, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
-use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OfferRow, OffersAsked, OffersShown, PaidBy, PassedOver, ProviderRow, RowsChanged, Season, SlotDescribed, Unable, bounds};
+use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes, PaidBy, PassedOver, ProviderRow, RowsChanged, Season, SlotDescribed, Unable, bounds};
 use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
 use crate::{PACK, keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use core_pack_api::{Answer, PortAnswer, PortCall};
 use serde::Serialize;
@@ -280,13 +280,18 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
     let binding = act.binding(&catalogue, &asked.bind, asked.kind).ok_or_else(|| no_role(&asked.bind))?;
     let able = binding.able.iter().filter_map(|name| {
         let offer = catalogue.offers.get(name)?;
-        let provider = catalogue.providers.get(&offer.provider)?;
-        let route_name = provider.route_name().map(|route| route.as_str().to_string()).unwrap_or_default();
-        Some(OfferAble { offer: name.clone(), model: offer.model.clone(), provider: offer.provider.clone(), locality: catalogue.locality(offer)?, paid: offer.paid, route_name, default_leave_level: provider.default_leave_level_or_rule() })
+        Some(OfferAble { offer: name.clone(), model: offer.model.clone(), provider: offer.provider.clone(), locality: catalogue.locality(offer)?, paid: offer.paid })
     });
     let offers = OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable };
     if act.name != &verbs::BIND {
-        return Ok(Answer { output: encode(&offers), ..Answer::default() });
+        // Each able offer's route and its default leave level, after the bytes of what was shown before 0.3.0.
+        let route = |able: &OfferAble| {
+            let provider = catalogue.providers.get(&able.provider);
+            let route_name = provider.and_then(ProviderRow::route_name).map(|route| route.as_str().to_string()).unwrap_or_default();
+            OfferRoute { offer: able.offer.clone(), route_name, default_leave_level: provider.map_or(level::PUBLIC, ProviderRow::default_leave_level_or_rule) }
+        };
+        let routes = offers.able.iter().map(route).collect();
+        return Ok(Answer { output: encode(&OffersShownOnRoutes { offers, routes }), ..Answer::default() });
     }
     // The bind's answer is kept with the act that bound: it carries the moment of that first run, and whose the role's
     // first bound offer is, whatever this machine says of that offer now. A bind also puts the place's fill turn

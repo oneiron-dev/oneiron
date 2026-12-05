@@ -755,12 +755,25 @@ pub struct OfferAble {
     pub provider: String,
     pub locality: Locality,
     pub paid: PaidBy,
-    /// The route a request of this offer leaves by ([`ProviderRow::route_name`]); empty when its provider's row
-    /// forms none.
+}
+
+/// The route an able offer's request leaves by, as `model.offers` shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferRoute {
+    pub offer: String,
+    /// [`ProviderRow::route_name`]; empty when its provider's row forms none.
     pub route_name: String,
-    /// That route's default leave level ([`ProviderRow::default_leave_level_or_rule`]): the default of the core's
-    /// Setting `leave.route.level`, which judges what leaves.
+    /// [`ProviderRow::default_leave_level_or_rule`]: the default of the core's Setting `leave.route.level`, which
+    /// judges what leaves.
     pub default_leave_level: u8,
+}
+
+/// The answer of `model.offers`: what it showed before 0.3.0, then the route of each able offer in the same order.
+/// Its bytes are the [`OffersShown`]'s with the routes after them: a reader of `OffersShown` alone reads the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffersShownOnRoutes {
+    pub offers: OffersShown,
+    pub routes: Vec<OfferRoute>,
 }
 
 /// The output of `model.offers`: for this caller and this place only.
