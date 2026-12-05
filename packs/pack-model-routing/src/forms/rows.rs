@@ -2,7 +2,7 @@
 
 use super::{CallKind, Locality, LoginHandle, ModelHere};
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, level};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -27,7 +27,8 @@ pub struct CacheWindows {
     pub blocks: u32,
 }
 
-/// A row of `model.provider`, keyed by `name` and the place that wrote it.
+/// A provider, keyed by `name` and the place that wrote it: the fields other packs write in full. A row of
+/// `model.provider` is a [`ProviderRow`], whose bytes are these when its level is the rule's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provider {
     pub name: String,
@@ -49,6 +50,71 @@ pub struct Provider {
     /// Its own ceiling of output tokens, 0 for none stated: sent also when the caller asked none (old
     /// `models/output_cap.rs`), beside the model's `max_output_tokens`.
     pub max_output_tokens: u64,
+}
+
+/// A row of `model.provider` as it is stored and as `model.provider.put` takes it: the fields of its [`Provider`],
+/// then the default leave level of its route. A row with no level set has the bytes of its `Provider`, stored and in
+/// a put: a caller that writes a `Provider` (and every row written before 0.3.0) puts a row whose level is the rule's
+/// ([`ProviderRow::leave_level_by_rule`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderRow {
+    pub name: String,
+    pub filler: Name,
+    pub locality: Locality,
+    pub host: Option<String>,
+    pub base_path: String,
+    pub login: Option<LoginHandle>,
+    pub codecs: BTreeMap<CallKind, String>,
+    pub requests_a_minute: u64,
+    pub cache: CacheWindows,
+    pub prepaid: bool,
+    pub sends_output_cap: bool,
+    pub max_output_tokens: u64,
+    /// The level up to which a row may leave by this row's route, a band of `core_rows::scope::level` (PUBLIC to
+    /// RESTRICTED; SEALED never), as the Owner set it. It is the DEFAULT of the core's Setting `leave.route.level`
+    /// for this route: the core judges what leaves, this row judges nothing. None: the rule's level. A level above
+    /// the rule's widens what leaves and is the Owner's (`model.provider.put`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_leave_level: Option<u8>,
+}
+
+/// The first segments of every route name: `model.route.<provider's name>`.
+pub const ROUTE_NAME_PREFIX: &str = "model.route.";
+
+impl ProviderRow {
+    /// The row of this provider with the rule's level.
+    pub fn of(provider: Provider) -> ProviderRow {
+        let Provider { name, filler, locality, host, base_path, login, codecs, requests_a_minute, cache, prepaid, sends_output_cap, max_output_tokens } = provider;
+        ProviderRow { name, filler, locality, host, base_path, login, codecs, requests_a_minute, cache, prepaid, sends_output_cap, max_output_tokens, default_leave_level: None }
+    }
+
+    /// The provider of this row, without its level.
+    pub fn provider(self) -> Provider {
+        let ProviderRow { name, filler, locality, host, base_path, login, codecs, requests_a_minute, cache, prepaid, sends_output_cap, max_output_tokens, .. } = self;
+        Provider { name, filler, locality, host, base_path, login, codecs, requests_a_minute, cache, prepaid, sends_output_cap, max_output_tokens }
+    }
+
+    /// The name of the route a request of this provider leaves by: `model.route.<name>`, one per provider row (the
+    /// row is keyed by its name). None when the row's name forms no name (a put refuses such a row).
+    pub fn route_name(&self) -> Option<Name> {
+        Name::parse(&format!("{ROUTE_NAME_PREFIX}{}", self.name)).ok()
+    }
+
+    /// The rule's level: a row WITH a host (a third party's or an own server: no host is attested by the Gate) PRIVATE;
+    /// a row with NO host (a model on this machine) RESTRICTED. Never SEALED.
+    pub fn leave_level_by_rule(&self) -> u8 {
+        if self.host.is_some() { level::PRIVATE } else { level::RESTRICTED }
+    }
+
+    /// The default leave level of this row's route: the Owner's, else the rule's. A stored level that is no band
+    /// (a put refuses one) falls to the staying side, PUBLIC.
+    pub fn default_leave_level_or_rule(&self) -> u8 {
+        match self.default_leave_level {
+            Some(set) if set <= level::RESTRICTED => set,
+            Some(_) => level::PUBLIC,
+            None => self.leave_level_by_rule(),
+        }
+    }
 }
 
 /// The price of each unit of a model, in [`crate::UNIT_MICRO_USD`] for a million tokens.

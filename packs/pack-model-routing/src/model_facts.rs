@@ -7,7 +7,7 @@
 //! told at the notice days, once each. Replaced: the engine's own modules; the vendor name lists are rows of
 //! `model.provider`.
 
-use crate::forms::{CallKind, Chosen, Locality, Message, Model, ModelDescribed, Offer, Part, Provider, Role, Season, bounds};
+use crate::forms::{CallKind, Chosen, Locality, Message, Model, ModelDescribed, Offer, Part, Provider, ProviderRow, Role, Season, bounds};
 use std::collections::BTreeSet;
 
 
@@ -39,6 +39,19 @@ pub fn check_provider(provider: &Provider) -> Result<(), FactFault> {
     let cache = &provider.cache;
     if cache.long_warm_secs != 0 && cache.long_warm_secs < cache.warm_secs {
         return Err(invalid("cache.long_warm_secs: shorter than warm_secs"));
+    }
+    Ok(())
+}
+
+/// A provider's row: its provider, a name that forms its route's name, and a leave level that is a band of the
+/// scope's levels (PUBLIC to RESTRICTED; SEALED travels on no route).
+pub fn check_provider_row(row: &ProviderRow) -> Result<(), FactFault> {
+    check_provider(&row.clone().provider())?;
+    if row.route_name().is_none() {
+        return Err(invalid("name: forms no route name (model.route.<name>: a-z, 0-9, '_', '-', joined by '.')"));
+    }
+    if row.default_leave_level.is_some_and(|set| set > core_pack_api::rows::scope::level::RESTRICTED) {
+        return Err(invalid("default_leave_level: a band of the scope's levels, PUBLIC to RESTRICTED; a sealed row travels on no route"));
     }
     Ok(())
 }

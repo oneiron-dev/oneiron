@@ -198,6 +198,10 @@ pub mod words {
     pub const PAID_NOT_CARRIED: Name = Name::new("model.paid_not_carried");
     /// A catalogue row contradicts itself; the sentence names the field.
     pub const ROW_INVALID: Name = Name::new("model.row_invalid");
+    /// A provider's row sets its route's default leave level above the rule's: that widens what leaves, and only
+    /// the Owner, in a call of his own, sets it (as the core marks a Setting that widens: risky). Put by anyone
+    /// else, the row at the rule's level or below passes.
+    pub const LEAVE_RAISE_NOT_THE_OWNERS: Name = Name::new("model.leave_raise_not_the_owners");
     /// A row a verb names is not there, or not shown to this caller.
     pub const NO_SUCH_ROW: Name = Name::new("model.no_such_row");
     /// A value is over a bound of the pack (a name's length, a list's count).

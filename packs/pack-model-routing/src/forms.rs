@@ -575,6 +575,17 @@ pub struct CallAsked {
     pub voice: Option<String>,
 }
 
+/// What an attempt hands the filler at `model.slot`'s `serve`: the [`SlotRequest`], then the name of the route the
+/// request leaves by ([`ProviderRow::route_name`]), so the core can bind the route it judges. Its bytes are the
+/// `SlotRequest`'s with the name after them: a filler that reads a `SlotRequest` alone reads the same request. The
+/// name is the catalogue's, never a row's key or a word of the person. NAMES[model-wire]: read this form to hear the
+/// route.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SlotRequestOnRoute {
+    pub request: SlotRequest,
+    pub route_name: String,
+}
+
 /// Where an offer's model runs (old `ModelLocality`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Locality {
@@ -583,7 +594,8 @@ pub enum Locality {
     /// outside port of its own), so it gives neither the schema re-ask nor an own-server-only parameter (need G35).
     OnDevice,
     /// The owner's own server. No rule reads it today: a provider's row with a host is a third party for every
-    /// rule until the Gate attests the route a request left by.
+    /// rule until the Gate attests the route a request left by, and its route's default leave level is a host's,
+    /// PRIVATE ([`ProviderRow::leave_level_by_rule`]).
     OwnServer,
     /// A provider's cloud.
     ThirdParty,
@@ -743,6 +755,12 @@ pub struct OfferAble {
     pub provider: String,
     pub locality: Locality,
     pub paid: PaidBy,
+    /// The route a request of this offer leaves by ([`ProviderRow::route_name`]); empty when its provider's row
+    /// forms none.
+    pub route_name: String,
+    /// That route's default leave level ([`ProviderRow::default_leave_level_or_rule`]): the default of the core's
+    /// Setting `leave.route.level`, which judges what leaves.
+    pub default_leave_level: u8,
 }
 
 /// The output of `model.offers`: for this caller and this place only.
