@@ -272,7 +272,7 @@ fn the_question_before_a_hold_reads_every_declared_verbs_form_and_nothing_longer
     assert!(!body.reads_input(&Name::new("fed.no_such_verb"), &frame(enc(&()))));
 }
 
-/// A withdrawal or a revoke writes its row again from the sources Memory names for it. A row that was written from
+/// A withdrawal writes its row again from the sources Memory names for it. A row that was written from
 /// a place (`names_sources`) for which Memory gives NO answer is refused, `fed.sources_not_answered`: never written
 /// again without its lineage. A row that names no source, and an answer with sources, shown or not, go through
 /// with exactly the sources the act is shown (Memory keeps a source it does not show, or refuses the move).

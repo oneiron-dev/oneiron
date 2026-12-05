@@ -179,7 +179,7 @@ pub(crate) fn put_from<T: Serialize>(act: &Act, key: RowKey, kind: &Name, row: &
     act.core.memory().put_table_row(act.view, decl, &WriteContext { writer, at: act.cx.at }, draft, sources)
 }
 
-/// The sources a row is written AGAIN from (a withdrawal, a revoke): those Memory names for the row as it stands,
+/// The sources a row is written AGAIN from (a withdrawal): those Memory names for the row as it stands,
 /// the ones the act is shown (a source it is not shown stays in the lineage by Memory's own rule, or Memory
 /// refuses the move). A row that was written from a place (`names_sources`) for which Memory gives no answer is
 /// REFUSED, nothing changed: an unanswered question is never read as "no source", so the row is never written

@@ -170,15 +170,17 @@ value as its default:
   of a row the act is NOT shown is not seen by the check: it reads as another vault's.
 - A HELD make or redeem is NOT clear of an erased place until its ask ends: the Gate's row of the held call keeps its whole input, and a hold names no rows, so the id of a project erased meanwhile stays in the held frame until the ask is answered or lapses (FED-N6).
 - An invite (`fed.invite`) made AT ONE PROJECT is written from that project's row (its kind goes with projects),
-  and a revoke keeps the lineage the row has (Memory's `sources_of`, as a withdrawal): the project's erase takes it,
+  and a revoke keeps the lineage the row has (Memory's `sources_of`, and always the project of its place, its one
+  source, so an invite an earlier build wrote from nothing is tied to it, never refused): the project's erase takes it,
   open or revoked, with the body switched off
   (`an_invite_made_at_a_project_goes_with_that_projects_erase_with_the_body_switched_off_open_or_revoked`). An
   invite made at the vault's own level (the whole of a world) is written from nothing: its row holds the link's
   hash, a state and a moment, no id of a person or a place (its key is a fingerprint of the place). An invite at
   any finer place (a room, a facet, a project the act is not shown) is refused, `fed.place_not_resolved`. Who made
   it is in the Gate's receipt, not in the row.
-- A WITHDRAWAL OR A REVOKE NEVER DROPS A LINEAGE IT CANNOT READ: a row written from a place whose sources Memory
-  does not answer is refused, `fed.sources_not_answered`, and nothing changes. No door of this build makes Memory
+- A WITHDRAWAL NEVER DROPS A LINEAGE IT CANNOT READ: an offer written from a place whose sources Memory does not
+  answer is refused, `fed.sources_not_answered`, and nothing changes (the Owner's way out is the erase of the
+  project). No door of this build makes Memory
   give no answer for a row its view gives that names a source, so this is proved on values
   (`a_row_written_from_a_place_whose_sources_memory_does_not_answer_is_not_written_again`).
 - A removed link keeps its row (the three ids and the state `Removed`) until the person's erase: a row that a body

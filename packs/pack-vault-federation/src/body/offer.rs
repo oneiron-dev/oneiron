@@ -166,18 +166,18 @@ pub fn invite(act: &Act, args: InviteRef) -> Result<Answer, Refusal> {
     set_invite(act, args.link, InviteState::Open, stands, &sources)
 }
 
-/// `fed.invite.revoke`: the Owner revokes an invite of this place. It KEEPS THE LINEAGE THE ROW HAS, as a
-/// withdrawal does: written from the sources Memory names for the row as it stands (a row at a project whose
-/// sources Memory does not answer is refused, nothing changed), and from the project of its place as at the make.
+/// `fed.invite.revoke`: the Owner revokes an invite of this place. It KEEPS THE LINEAGE THE ROW HAS: written from
+/// the sources Memory names for the row as it stands, AND from the project of its place, as at the make. An
+/// invite's one source is that project, named here whatever Memory answers, so no lineage is dropped; and an invite
+/// an earlier build wrote at a project from nothing is not refused for ever: its revoke ties it to the project.
 pub fn revoke(act: &Act, args: InviteRef) -> Result<Answer, Refusal> {
     owner_decided(act)?;
     let key = key_here(act, &kinds::INVITE, args.link);
     let Some(stands) = own_row::<Invite>(act, &key)? else {
         return Err(Refusal::new(words::NO_SUCH_INVITE, "no invite by that link at this place"));
     };
-    let names_sources = act.cx.place != Place::whole_world(act.cx.place.world);
-    let mut kept = kept_lineage(names_sources, act.core.memory().sources_of(act.view, &key))?;
-    kept.extend(sources_of_place(act)?);
+    let mut kept = sources_of_place(act)?;
+    kept.extend(act.core.memory().sources_of(act.view, &key).into_iter().flat_map(|sources| sources.shown));
     kept.sort();
     kept.dedup();
     set_invite(act, args.link, InviteState::Revoked, Some(stands), &kept)
