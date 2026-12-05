@@ -72,14 +72,14 @@ pub(super) fn count(act: &Act<'_>) -> Result<Answer, Refusal> {
 
 /// Adds to the remove of the model's row `removed` (id `model`, at the act's place) the heal counts that go with it:
 /// the model's counts at that place and inside it that no other row of the model stays in force for, each taken by
-/// its key (read as its form or not) and expected at the version read. The count at the act's own place, when it
+/// its key (a row that does not read is taken too; one that reads names this model) and expected at the version read. The count at the act's own place, when it
 /// goes and none was read, is expected absent: a report at that place that commits beside the remove refuses the
 /// later of the two. Answers the batch and the number of counts it removes.
 pub(super) fn counts_going_with(act: &Act<'_>, model: &str, removed: &RowKey, batch: Batch) -> (Batch, u32) {
     let others: Vec<Place> = act.view.scan(&kinds::MODEL, &[]).into_iter().filter(|(key, row)| key != &removed.key && row.read_in_form::<Model>().is_ok_and(|row| row.id == model)).map(|(_, row)| row.place).collect();
     let goes = |place: &Place| place.is_inside(&act.cx.place) && !others.iter().any(|other| place.is_inside(other));
     let prefix = [model.as_bytes(), &[0]].concat();
-    let counts: Vec<(RowKey, Id)> = act.view.scan(&kinds::HEAL, &prefix).into_iter().filter(|(_, row)| goes(&row.place)).map(|(key, row)| (RowKey::new(kinds::HEAL, key), row.version())).collect();
+    let counts: Vec<(RowKey, Id)> = act.view.scan(&kinds::HEAL, &prefix).into_iter().filter(|(_, row)| goes(&row.place) && row.read_in_form::<HealCount>().map_or(true, |count| count.model == model)).map(|(key, row)| (RowKey::new(kinds::HEAL, key), row.version())).collect();
     let own = count_key(model, &act.cx.place);
     let batch = if goes(&act.cx.place) && !counts.iter().any(|(key, _)| key == &own) { batch.expect(own, Expected::Absent) } else { batch };
     let taken = counts.len() as u32;
