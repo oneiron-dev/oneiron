@@ -105,9 +105,15 @@ pub mod words {
     pub const ACT_NOT_COUNTED: Name = Name::new("gate.act_not_counted");
     /// A pack's body put or deleted a row outside the place its act was judged at.
     pub const OUTSIDE_THE_PLACE: Name = Name::new("gate.outside_the_place");
+    /// Need G50: a put of a kind a keeper port keeps, while no pack in force fills that port: the kind stays unwritten.
+    pub const NO_KEEPER: Name = Name::new("gate.no_keeper");
+    /// Need G50: a put of a kind a keeper port keeps, by a body that is not the one pack filling that port.
+    pub const NOT_THE_KEEPER: Name = Name::new("gate.not_the_keeper");
+    /// Need G50: a put of a kind a keeper port keeps that is not the row's birth (expected absent): born once, never rewritten.
+    pub const KEPT_ROW_BORN_ONCE: Name = Name::new("gate.kept_row_born_once");
 
     pub fn words() -> Vec<Name> {
-        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED, OUTSIDE_THE_PLACE]
+        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED, OUTSIDE_THE_PLACE, NO_KEEPER, NOT_THE_KEEPER, KEPT_ROW_BORN_ONCE]
     }
 }
 

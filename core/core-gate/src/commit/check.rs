@@ -8,7 +8,7 @@
 //! its lineage row, its archive mark and its index entries, each naming that row by Memory's own
 //! keys and bodies (J7-C). Nothing else of any notion.
 
-use super::words::{KIND_NOT_DECLARED, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
+use super::words::{KEPT_ROW_BORN_ONCE, KIND_NOT_DECLARED, NO_KEEPER, NOT_THE_KEEPER, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
 use crate::words::{NOT_YOUR_TABLE, READ_WROTE};
 use core_base::fingerprint::Id;
 use core_rows::scope::Moment;
@@ -218,7 +218,7 @@ pub(crate) fn check_batch(owner: &Name, verb: &VerbDecl, batch: &Batch, tables: 
 
     for want in &batch.wants {
         match want {
-            Want::Put(d) => check_put(owner, &verb.power, core, d, tables, &side)?,
+            Want::Put(d) => check_put(owner, &verb.power, core, d, batch, tables, &side)?,
             Want::Delete(key) => {
                 if let Some(p) = NO_BODY_WRITES.iter().find(|p| key.table.is_under(p)) {
                     return refuse(NOT_YOUR_TABLE, format!("no body deletes a row of {p}'s tables"));
@@ -435,7 +435,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         // kinds (the kind its mark keeps: the shared tables do not prove it) and every reader of the act could have
         // been shown it at the place its mark keeps (`view::erase_word_seen`); else the one word.
         let could_see = |kind: Option<&Name>, place: &Place| kind.and_then(|kind| tables.kinds.owner_of(kind)) == Some(owner) && crate::view::erase_word_seen(readers, owner, kind, place);
-        if CONTENT_TABLES.contains(&d.key.table) {
+        if CONTENT_TABLES.contains(&d.key.table) || core_rows::conversation::KEPT_TABLES.contains(&d.key.table) {
             // A put over a row of another owner's kind replaces that row (commit/hook.rs `values_leaving` reads it as
             // the row leaving): taken only as a step of a move the door admitted for that row, held whole, whatever
             // kind the put names and whether or not `MemorySide` counted the put as the pack's own.
@@ -485,7 +485,31 @@ fn admitted(owner: &Name, power: &Name, kind: &core_rows::store::KindDecl, shape
     kind.shape == shape && kind.admits_writer(owner, power)
 }
 
-fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, tables: &Tables, side: &MemorySide) -> Result<(), Refusal> {
+/// Need G50: a put of a kind a keeper port keeps (`KindDecl::keeper_port`: a conversation, a session, a turn, a
+/// message), taken only from the body of the ONE pack that fills the port, at the pin in force (`Tables::keeper_of`;
+/// a body runs only at the pin in force), as the row's birth (the batch expects its key absent), whose body reads as
+/// its kind's form (`core_rows::conversation::reads_as_its_form`). The core's own
+/// bodies are refused too: no generic writer of the core's writes these kinds. Erase and receive do not pass here
+/// and stay the core's. It can NOT admit the keeper to any other kind (each kind names its port), a delete, an
+/// archive mark, a lineage row or an index entry of a kept row (`check_put` takes none of them as the keeper's own).
+fn check_kept_put(owner: &Name, port: &core_rows::store::KeeperPort, d: &Draft, batch: &Batch, tables: &Tables) -> Result<(), Refusal> {
+    let Some(keeper) = tables.keeper_of(&port.port) else {
+        return refuse(NO_KEEPER, format!("no pack in force fills the keeper port {}: the kind {} stays unwritten", port.port, d.kind));
+    };
+    if &keeper.name != owner || !tables.pins.contains(keeper) {
+        return refuse(NOT_THE_KEEPER, format!("a row of {} is written only by {}, the pack that fills {}; {owner} does not", d.kind, keeper.name, port.port));
+    }
+    let born = batch.expects.iter().any(|e| e.key == d.key && e.is == core_rows::store::Expected::Absent);
+    if port.operation != core_rows::conversation::OPERATION_CREATE_ONCE || !born {
+        return refuse(KEPT_ROW_BORN_ONCE, format!("a row of {} is born once: its put expects its key absent, and it is never rewritten", d.kind));
+    }
+    if !core_rows::conversation::reads_as_its_form(&d.key.table, &d.body) {
+        return refuse(core_memory::words::WRONG_SHAPE, format!("a row of {} is its kind's stored form with names (core_rows::conversation), and this body does not read as one", d.kind));
+    }
+    Ok(())
+}
+
+fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, batch: &Batch, tables: &Tables, side: &MemorySide) -> Result<(), Refusal> {
     let Some(kind) = tables.kinds.get(&d.kind) else {
         return refuse(KIND_NOT_DECLARED, format!("no declaration in force declares the kind {}", d.kind));
     };
@@ -494,6 +518,9 @@ fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, tables: &Tables,
     }
     if let Some(p) = NO_BODY_WRITES.iter().find(|p| d.key.table.is_under(p)) {
         return refuse(NOT_YOUR_TABLE, format!("no body writes a row of {p}'s tables"));
+    }
+    if let Some(port) = &kind.keeper_port {
+        return check_kept_put(owner, port, d, batch, tables);
     }
     if core {
         return Ok(());
