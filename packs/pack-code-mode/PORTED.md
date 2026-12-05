@@ -40,28 +40,16 @@ the old prelude and the old ask's facts were encoded with it. The cold check wit
   (PR-S1, FIX 3608); an entry cannot finish before it started; numbers contiguous from 0. Not kept: the per-verb
   coherence checks (speech, wake policy, team, spawn, rewritten request: lines 91-493), the action digest of
   `with_inputs` (receipts are the Gate's), the held-input match (FIX 22096: see "left for the spine").
-- `step_checkpoints` | `RN/replay/checkpoint.rs` (76), `RN/replay/pending_step.rs` (63), `RN/replay.rs` 31-48, the old
-  codec's checks `RN/codec/checkpoint.rs` 109-133 and `RN/codec/pending_step.rs` 175-199 | `RunStart {
-  frozen_unix_ms, seed: [u8; 32] }`; `StepCheckpoint::{new(step, label, state_digest, created_at_ms) ->
-  Result<_, StepFault>, ending_at, with_own_calls}`; `pub fn check_label(&str)`; `pub fn
-  check_checkpoints(&[StepCheckpoint], calls: u64)`; `PendingStep { step, first_call, program_calls, frontier,
-  results_frontier, program_digest, prepared_digest, interface_digest, start, stop_generation }`; `pub fn
-  check_pending_step(&PendingStep, calls: u64)`; `pub fn resumed_call_source(&PendingStep, position: u64) ->
-  CallSource` (`Journal` before the frontier, `Live` from it). Constants `MAX_LABEL_BYTES = 512`, `SEED_BYTES = 32`,
-  `MAX_STEPS = 1 << 16` (new ceiling). Kept: the clock and the seed come from the run's row (CMODE-I4); a
-  checkpoint's end inside the journal and not before an earlier step's (FIX 6354); a step's own calls never end
-  before they start (FIX 14541); a pending step's calls in order inside the journal, opened by its first program
-  call, and a stored program run again from the journal before any live call (FIX 7703). Not kept: the model's
-  fields of a pending step (request hash, model, answering rung, repairs, trailing speech): the older entry where a
-  model of the engine wrote the code is not carried (CHOICE CMODE-1).
-- `result_names` | `RN/replay.rs` 276-321, the old codec's binding checks `RN/codec.rs` 686-705 | `pub fn
-  is_result_name(&str) -> bool`; `ResultNames::{bind(name, BoundResult) -> Result<(), NameFault>, resolve(name),
-  read_back(Vec<(String, BoundResult)>, &BTreeSet<&str>) -> Result<ResultNames, NameFault>}`; `pub fn
-  bound_to_occurrence(&BoundResult, handle, occurrence) -> bool`; `MAX_NAME_BYTES = 64`, `MAX_NAMES = 1 << 16` (new
-  ceiling). Kept: `[A-Za-z_][A-Za-z0-9_]{0,63}`; a rebind replaces in place; a name resolves to its own occurrence,
-  an empty occurrence meets any with its handle (FIX 1393); read back: no name twice, each bound to a result of the
-  run, checked in one pass (FIX 16). Changed: the names are a map by name, not a list (the old list's order was
-  never read).
+- `step_checkpoints` and `result_names`: LEFT THE CRATE in the mend run code-mode-2 (LOW of the reading of code-mode-1):
+  no caller joined them to the resume path (the clock and the seed sit in the run's record fields, CMODE-I4; a resume
+  replays the call journal, not steps or named results). Port them again when a caller needs them, from
+  `RN/replay/checkpoint.rs` (76), `RN/replay/pending_step.rs` (63), `RN/replay.rs` 31-48 and 276-321, the old codec's
+  checks `RN/codec/checkpoint.rs` 109-133, `RN/codec/pending_step.rs` 175-199 and `RN/codec.rs` 686-705, keeping their
+  rules: a checkpoint's end inside the journal and not before an earlier step's (FIX 6354); a step's own calls never
+  end before they start (FIX 14541); a pending step's calls in order inside the journal, a stored program run again
+  from the journal before any live call (FIX 7703); a result name `[A-Za-z_][A-Za-z0-9_]{0,63}`, a rebind replaces in
+  place, a name resolves to its own occurrence (FIX 1393), read back with no name twice, each bound to a result of the
+  run (FIX 16). Their code is at commit 536aafdaf of this pack's branch.
 - `reach_evidence` | `RN/con[s]ent.rs` (416, whole but its `recipe` submodule) | `pub fn lane_for(GuestTier,
   SourceTrust) -> Lane`; `ReachWalk::from_touched_symbols(&SymbolGraph, &[Id]) -> Result<ReachWalk, ReachFault>`;
   `ReachWalk::to_evidence(self, reviewer_run, &[Id]) -> ReachEvidence`; `ReviewContext::new(authoring_run,
