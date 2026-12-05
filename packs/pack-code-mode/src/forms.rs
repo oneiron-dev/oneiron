@@ -17,9 +17,10 @@ pub mod names {
     pub const RESULT_SLICE: Name = Name::new("codemode.form.result_slice");
 }
 
-/// Where a program came from. `Vault`: its caller's own code. `Outside`: text that came from outside the vault (a
-/// foreign pack's script, a page, a message), named by where it came from; it runs only after a review while
-/// `codemode.outside_code.review` is on.
+/// Where a program came from, as its caller labels it. No label is a lane: `Vault` and `Outside { origin }` are bytes
+/// handed in with the call, outside code whatever the label says (`Outside` keeps where it came from on the run); they
+/// run only after a review while `codemode.outside_code.review` is on. `Record { record }` names a record the body
+/// reads itself: only a record of the Owner's own hand, written from no other row, runs with no review.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CodeSource {
     Vault,
@@ -29,13 +30,16 @@ pub enum CodeSource {
 
 /// `codemode.execute`: the program as text (no model writes or changes it: CHOICE[CMODE-1]), the input handed to
 /// it, the verbs it may call (each import is a verb of the catalogue, called by its name with the program's bytes
-/// as its args), and where it came from.
+/// as its args), and where it came from. `framed`: the imports among `imports` that the program calls with a WHOLE
+/// input frame it wrote (`core_pack_api::ActInput`), handed to the Gate unread; every other import's bytes are its
+/// args, whatever they look like.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Execute {
     pub code: String,
     pub input: Vec<u8>,
     pub imports: Vec<Name>,
     pub source: CodeSource,
+    pub framed: Vec<Name>,
 }
 
 /// `codemode.resume`, `codemode.cancel`, `codemode.status`: one run, by its id.

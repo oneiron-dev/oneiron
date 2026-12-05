@@ -75,7 +75,7 @@ fn a_program_named_by_the_owners_record_runs_and_a_runs_own_record_does_not_laun
     let (bytes, _) = proofs_host::done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD);
     let key: RowKey = proofs_host::decode(&bytes);
     let record = Id::from_stored(&key.key).expect("a record's key is its id");
-    let named = Execute { code: String::new(), input: b"marker-input-kestrel".to_vec(), imports: vec![notes::LIST], source: CodeSource::Record { record } };
+    let named = Execute { code: String::new(), input: b"marker-input-kestrel".to_vec(), imports: vec![notes::LIST], source: CodeSource::Record { record }, framed: Vec::new() };
     let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &named, home()));
     assert_eq!(ran.state, RunState::Finished, "the vault's own record runs with no review");
     assert_eq!(script.loaded.load(Ordering::SeqCst), 1);
@@ -112,9 +112,10 @@ fn an_agent_starts_a_run_and_an_agent_elsewhere_is_not_shown_it() {
 }
 
 /// HIGH 3: a call row keeps no answer bytes of a read: the read (under a Grant the Owner gave the pack with the
-/// core's own verb) is answered and handed to the guest in the act, and its call row holds `AnswerWithheld`, the
-/// digest and the marker only. (Today the pack's nested list is shown none of the Owner's notes, so the answer is an
-/// empty list; the proof is the row's stored form, which has no place for answer bytes.)
+/// core's own verb) is answered and handed to the guest in the act, and its call row holds the marker
+/// `AnswerWithheld` alone. (Today the pack's nested list is shown none of the Owner's notes, so the answer is an
+/// empty list: the note's absence from the call rows is no proof by itself; the stored form, which has no place for
+/// answer bytes or a digest, is.)
 #[test]
 fn a_call_row_keeps_no_answer_bytes_of_a_read() {
     let script = Arc::new(Script::default());
@@ -126,7 +127,7 @@ fn a_call_row_keeps_no_answer_bytes_of_a_read() {
     let rows: Vec<JournalEntry> = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::CALL).map(|(_, row)| row.read_in_form::<JournalEntry>().expect("a call row reads in its form")).collect();
     vault.reopen();
     let [entry] = rows.as_slice() else { panic!("one call row: {rows:?}") };
-    assert!(matches!(entry.answer, Journalled::AnswerWithheld { .. }), "the row keeps a digest and the marker, no answer bytes: {:?}", entry.answer);
+    assert_eq!(entry.answer, Journalled::AnswerWithheld, "the row keeps the marker alone: no answer bytes, no digest");
     let holding = vault.tables_holding(b"marker-note-plover");
     assert!(!holding.iter().any(|t| t.starts_with(kinds::CALL.as_str())), "no call row holds the note: {holding:?}");
 }
@@ -170,9 +171,9 @@ fn a_kept_long_output_is_read_through_the_readers_view_or_not_at_all() {
     assert_eq!(word(vault.call_as(&away.key, verbs::RESULT_READ, &read, elsewhere())), words::UNKNOWN_RUN);
 }
 
-/// MED 6: program bytes that read as a whole input frame go to the Gate whole and unchanged (the pack adds, strips
-/// and decides nothing in them): the Gate judges the frame the program wrote as it judges the same frame called
-/// directly, here a list that names a place while the verb acts at the call's place.
+/// MED 6 and ruling 3 of the second mend: an import the run names in `framed` hands the whole frame the program wrote
+/// to the Gate unread and unchanged: the Gate judges it as the same frame called directly (here a list that names a
+/// place while the verb acts at the call's place). The same bytes from an import NOT so named are its args.
 #[test]
 fn a_whole_frame_the_program_wrote_is_judged_as_the_same_frame_called_directly() {
     let script = Arc::new(Script::default());
@@ -180,8 +181,13 @@ fn a_whole_frame_the_program_wrote_is_judged_as_the_same_frame_called_directly()
     give_the_pack(&mut vault, &[notes::LIST]);
     let frame = core_pack_api::ActInput { place: Some(elsewhere()), args: postcard::to_allocvec(&ListArgs { count: None }).expect("plain data"), ..Default::default() };
     let direct = word(vault.owner_frame(notes::LIST, frame, home()));
-    let answer = answer_of(vault.owner_answer(verbs::EXECUTE, &program("framed", &[notes::LIST]), home()));
+    let framed = Execute { framed: vec![notes::LIST], ..program("framed", &[notes::LIST]) };
+    let answer = answer_of(vault.owner_answer(verbs::EXECUTE, &framed, home()));
     assert_eq!(text(&answer).lines().next(), Some(format!("framed refused {direct}").as_str()), "the same word as the direct call");
+    let unmarked = answer_of(vault.owner_answer(verbs::EXECUTE, &program("framed", &[notes::LIST]), home()));
+    assert_ne!(text(&unmarked).lines().next(), Some(format!("framed refused {direct}").as_str()), "unmarked bytes are args, not a frame");
+    let stray = Execute { framed: vec![notes::FIND], ..program("framed", &[notes::LIST]) };
+    assert_eq!(word(vault.owner_answer(verbs::EXECUTE, &stray, home())), words::INPUT_UNREADABLE, "a framed import must be an import");
 }
 
 /// Own reading of the mend run: a program read from a record is written from it, so an erase of that record (the
@@ -203,7 +209,7 @@ fn an_erase_of_the_program_record_reaches_the_runs_copy_of_its_text() {
     let (bytes, _) = proofs_host::done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD);
     let key: RowKey = proofs_host::decode(&bytes);
     let record = Id::from_stored(&key.key).expect("a record's key is its id");
-    let named = Execute { code: String::new(), input: b"marker-input-kestrel".to_vec(), imports: vec![notes::FIND], source: CodeSource::Record { record } };
+    let named = Execute { code: String::new(), input: b"marker-input-kestrel".to_vec(), imports: vec![notes::FIND], source: CodeSource::Record { record }, framed: Vec::new() };
     let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &named, home()));
     assert_eq!(ran.state, RunState::Finished);
     let holding = vault.tables_holding(b"marker-program-avocet");

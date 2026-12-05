@@ -4,6 +4,7 @@
 
 mod gate;
 mod mend;
+mod mend_two;
 
 use core_gate::types::{CallAnswer, Receipt};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -30,7 +31,8 @@ pub fn elsewhere() -> Place {
 
 /// The test's interpreter of a script of one call a line, run behind the contract's in-program fence:
 /// `list` (notes.note.list), `find <words>` (notes.note.find), `put <text>` (notes.note.put), `call <verb>` (that
-/// verb, empty args), `framed` (notes.note.list as a whole input frame that names the place `elsewhere()`), `stop` (traps while `stopping` is set: the stand-in of a stop after the line before). Each
+/// verb, empty args), `framed` (notes.note.list as a whole input frame that names the place `elsewhere()`), `zeros` (notes.note.list with
+/// seven zero bytes as its args), `stop` (traps while `stopping` is set: the stand-in of a stop after the line before). Each
 /// line asks its import in order and the next line runs on its answer; the output is one line per call, made from
 /// what the answer decodes to, then the guest's input text.
 #[derive(Default)]
@@ -40,6 +42,8 @@ pub struct Script {
     pub stopping: AtomicBool,
     /// While set, the program is the changed one: its second call is `list` whatever the second line says.
     pub changed: AtomicBool,
+    /// The bytes of every answer the guests were handed, in order.
+    pub handed: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
 }
 
 struct ScriptGuest {
@@ -51,6 +55,7 @@ struct ScriptGuest {
     input: String,
     stopping: bool,
     changed: bool,
+    handed: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
 }
 
 impl InProgramFence for Script {
@@ -67,6 +72,7 @@ impl InProgramFence for Script {
             input: String::from_utf8_lossy(&input.input).into_owned(),
             stopping: self.stopping.load(Ordering::SeqCst),
             changed: self.changed.load(Ordering::SeqCst),
+            handed: self.handed.clone(),
         }))
     }
 }
@@ -74,6 +80,9 @@ impl InProgramFence for Script {
 impl InProgramGuest for ScriptGuest {
     fn step(&mut self, answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
         if let (Some(answer), Some(asked)) = (answer, self.asked.take()) {
+            if let ImportAnswer::Answered { output } = &answer {
+                self.handed.lock().expect("the handed answers").push(output.clone());
+            }
             self.out.push(match answer {
                 ImportAnswer::Answered { output } => match asked.as_str() {
                     "list" => format!("list {}", decode::<Vec<NoteSeen>>(&output).map_or("unreadable".into(), |n| n.iter().map(|n| n.text.clone()).collect::<Vec<_>>().join("+"))),
@@ -103,6 +112,8 @@ impl InProgramGuest for ScriptGuest {
                 "call" => (Name::parse(rest).expect("a verb's name"), Vec::new()),
                 // A whole input frame the program wrote itself: `notes.note.list` naming the place `elsewhere()`.
                 "framed" => (notes::LIST, core_pack_api::ActInput { place: Some(elsewhere()), args: encode(&ListArgs { count: None }), ..Default::default() }.encode()),
+                // Seven zero bytes: postcard reads them as an empty input frame, so a sniffing bridge would drop them.
+                "zeros" => (notes::LIST, vec![0u8; 7]),
                 _ => return GuestStep::Trapped { word: Name::new("test.no_such_line") },
             };
             self.asked = Some(op.to_owned());
@@ -157,7 +168,7 @@ pub fn give_the_pack(vault: &mut Vault, powers: &[Name]) {
 /// The arguments of `codemode.execute` for code handed in with the call (outside code, whatever its label), with
 /// these imports.
 pub fn program(code: &str, imports: &[Name]) -> Execute {
-    Execute { code: code.into(), input: b"marker-input-kestrel".to_vec(), imports: imports.to_vec(), source: CodeSource::Vault }
+    Execute { code: code.into(), input: b"marker-input-kestrel".to_vec(), imports: imports.to_vec(), source: CodeSource::Vault, framed: Vec::new() }
 }
 
 pub fn reads_and_write() -> Vec<Name> {

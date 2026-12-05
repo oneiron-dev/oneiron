@@ -34,10 +34,11 @@ pub enum CallAnswer {
     /// The inner act is done and its answer is not at hand (not kept, or withheld from this reader, #9225), with the
     /// runner's word: replayed as that same answer, never as a refusal or an empty output.
     NotAtHand { word: String },
-    /// The verb answered, and the row keeps only the plain BLAKE3 digest of the answer: its bytes were handed to the
-    /// guest in the act that asked and are not at hand to a replay (the lead's ruling until G100). Added at the end,
-    /// so the stored forms above stay.
-    AnswerWithheld { digest: [u8; 32] },
+    /// The verb answered, and the row keeps only this marker: neither the answer's bytes nor any digest of them (a
+    /// reader of the run could test a guess against a digest). The bytes were handed to the guest in the act that
+    /// asked and are not at hand to a replay (the lead's ruling until G100). Added at the end, so the stored forms
+    /// above stay.
+    AnswerWithheld,
 }
 
 /// One settled call of a run (`codemode.call`).

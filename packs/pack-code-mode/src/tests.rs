@@ -60,6 +60,21 @@ fn a_refusal_in_the_verbs_own_words_is_the_verbs_and_any_other_word_is_the_gates
     assert_eq!(journalled_refusal(&list, &Name::new("notesx.trick")), CallAnswer::GateRefused { word: "notesx.trick".into() });
 }
 
+/// Ruling 4 of the second mend: a word under any notion of the core (`CORE_PREFIXES`) is the Gate's even when the
+/// called verb sits under the same notion: `grant.missing_power` on `grant.give`, `pack.input_frame` on
+/// `pack.switch_off`, and so for every notion.
+#[test]
+fn a_core_word_is_the_gates_whatever_verb_was_called() {
+    let gate = |word: &str| CallAnswer::GateRefused { word: word.into() };
+    assert_eq!(journalled_refusal(&Name::new("grant.give"), &Name::new("grant.missing_power")), gate("grant.missing_power"));
+    assert_eq!(journalled_refusal(&Name::new("pack.switch_off"), &Name::new("pack.input_frame")), gate("pack.input_frame"));
+    for prefix in core_pack_api::rows::store::CORE_PREFIXES {
+        let verb = Name::parse(&format!("{prefix}.some_verb")).expect("a name");
+        let word = format!("{prefix}.some_word");
+        assert_eq!(journalled_refusal(&verb, &Name::parse(&word).expect("a name")), gate(&word), "{prefix}");
+    }
+}
+
 /// HIGH 1: the run's record takes its source from the proved writer, in the classes Memory names.
 #[test]
 fn the_runs_source_follows_the_proved_writer() {
