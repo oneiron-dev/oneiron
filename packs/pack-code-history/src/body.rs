@@ -20,7 +20,7 @@ use serde::de::DeserializeOwned;
 use crate::code_refusal::CodeRefusal;
 use crate::forms::{PointerSeen, TreeMap, TreePath};
 use crate::repository_path::check_repository_path;
-use crate::rows::{CommitStored, StoredTree, id_text, read_manifest};
+use crate::rows::{CommitStored, StoredTree, hex, id_text, read_manifest};
 use crate::{declaration, keys, kinds, verbs, words};
 
 pub fn body() -> CodeBody {
@@ -202,21 +202,25 @@ impl Act<'_> {
         Ok(tree)
     }
 
-    /// A commit's tree by path, and whether an entry of it lost its name: a file document whose name row is gone
-    /// (the file's erase took it) is left out, and a path the caller names that matches no name of this tree is then
-    /// a missing version, never "not there". A name row that is not the file's, or whose path breaks the path rule
-    /// or names a path twice, does not read: the tree is a missing version.
+    /// A commit's tree by path, and whether an entry of it lost its name: a file document or bytes whose name row
+    /// is gone (the erase of the file or of the bytes took it) is left out, and a path the caller names that
+    /// matches no name of this tree is then a missing version, never "not there". A name row that is not the
+    /// entry's, or whose path breaks the path rule or names a path twice, does not read: the tree is a missing
+    /// version.
     fn tree_read(&self, commit: &CommitStored) -> Result<(TreeMap, bool), Refusal> {
         let stored = self.stored_tree(commit)?;
         let (mut tree, mut unnamed) = (stored.bytes, false);
         let does_not_read = || Refusal::new(words::VERSION_MISSING, "a name of the commit's tree does not read");
-        for (name, entry) in stored.documents {
-            let TreePath::Document { file, .. } = &entry else { return Err(does_not_read()) };
+        for (name, entry) in stored.named {
             let Some((_, body)) = self.record(name, &kinds::PATH_NAME) else {
                 unnamed = true;
                 continue;
             };
-            if body.fields.get("file") != Some(&id_text(*file)) || check_repository_path(&body.text).is_err() || tree.insert(body.text, entry).is_some() {
+            let names = match &entry {
+                TreePath::Document { file, .. } => body.fields.get("file") == Some(&id_text(*file)),
+                TreePath::Bytes { hash, .. } => body.fields.get("blob") == Some(&hex(hash)),
+            };
+            if !names || check_repository_path(&body.text).is_err() || tree.insert(body.text, entry).is_some() {
                 return Err(does_not_read());
             }
         }

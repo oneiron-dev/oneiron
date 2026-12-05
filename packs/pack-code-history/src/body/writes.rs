@@ -127,8 +127,8 @@ impl Act<'_> {
         Ok((hash, batch.put(Draft::of(key.clone(), kinds::BLOB, self.place, &(bytes.len() as u64))).use_blob(key, staged)))
     }
 
-    /// The tree a caller handed in, checked, with the rows of the bytes it brought.
-    fn tree_handed(&self, repository: Id, handed: TreeHanded) -> Result<(TreeMap, Batch), Refusal> {
+    /// The tree a caller handed in, checked, with the rows of the bytes it brought and their hashes.
+    fn tree_handed(&self, repository: Id, handed: TreeHanded) -> Result<(TreeMap, Batch, BTreeSet<[u8; 32]>), Refusal> {
         let (mut tree, mut batch, mut kept) = (TreeMap::new(), Batch::new(), BTreeSet::new());
         let named_once = || Refusal::new(words::INVALID, "a tree names a path once");
         let (bytes, named) = match handed {
@@ -170,25 +170,32 @@ impl Act<'_> {
             }
         }
         check_tree(&tree).map_err(invalid)?;
-        Ok((tree, batch))
+        Ok((tree, batch, kept))
     }
 
-    /// A tree as its rows keep it: the path of each file document goes into a name row written FROM that file and
-    /// from the repository (the erase of either takes the name), and the tree row keeps the name row's id; a path
-    /// of bytes stays in the tree row.
-    fn put_names(&self, repository: &RowKey, tree: TreeMap, mut batch: Batch) -> Result<(StoredTree, Batch), Refusal> {
+    /// A tree as its rows keep it: every path goes into a name row written FROM the file document or the bytes it
+    /// names and from the repository (the erase of either takes the name; a path is a name a person chose, whatever
+    /// the file holds), and the tree row keeps the name row's id. Bytes the vault does not hold yet (a tree by
+    /// hashes of a repository kept by pointer) are no row to write from: their name is written from the repository
+    /// alone, and a capture cannot add the bytes as its source (CODEH-N10).
+    fn put_names(&self, repository_id: Id, repository: &RowKey, tree: TreeMap, mut batch: Batch, kept: &BTreeSet<[u8; 32]>) -> Result<(StoredTree, Batch), Refusal> {
         let (memory, writer, act) = (self.core.memory(), self.writer(), self.cx.act.to_stored());
         let mut stored = StoredTree::default();
         for (number, (path, entry)) in tree.into_iter().enumerate() {
-            let TreePath::Document { file, .. } = &entry else {
-                stored.bytes.insert(path, entry);
-                continue;
+            let (field, named_from) = match &entry {
+                TreePath::Document { file, .. } => (("file", id_text(*file)), Some(RowKey::by_id(TABLE_ENTITY, *file))),
+                TreePath::Bytes { hash, .. } => {
+                    let key = Self::blob_key(repository_id, hash);
+                    let held = kept.contains(hash) || self.row(&key, &kinds::BLOB).is_some();
+                    (("blob", hex(hash)), held.then_some(key))
+                }
             };
-            let fields = BTreeMap::from([("file".to_owned(), id_text(*file))]);
+            let fields = BTreeMap::from([(field.0.to_owned(), field.1)]);
             let origin = [&act[..], b"/name/", &(number as u64).to_le_bytes()].concat();
-            let new = NewRecord { place: self.place, text: path, fields, source: Source::UserStated, level: level::PRIVATE, written_from: vec![RowKey::by_id(TABLE_ENTITY, *file), repository.clone()], origin };
-            let (RecordId(name), with) = memory.put_record(self.view, self.kind(&kinds::PATH_NAME), &writer, new)?;
-            stored.documents.insert(name, entry);
+            let written_from = named_from.into_iter().chain([repository.clone()]).collect();
+            let new = NewRecord { place: self.place, text: path, fields, source: Source::UserStated, level: level::PRIVATE, written_from, origin };
+            let (RecordId(name), with) = memory.put_record_in_batch(self.view, self.kind(&kinds::PATH_NAME), &writer, new, &batch)?;
+            stored.named.insert(name, entry);
             batch = batch.and(with);
         }
         Ok((stored, batch))
@@ -218,8 +225,8 @@ impl Act<'_> {
     pub(super) fn commit_record(&self, args: CommitRecordArgs) -> Result<Answer, Refusal> {
         let (at, repository) = self.in_repository(args.repository)?;
         let parent = args.parent.map(|parent| at.commit(args.repository, parent)).transpose()?;
-        let (tree, batch) = at.tree_handed(args.repository, args.tree)?;
-        let (tree, batch) = at.put_names(&repository, tree, batch)?;
+        let (tree, batch, kept) = at.tree_handed(args.repository, args.tree)?;
+        let (tree, batch) = at.put_names(args.repository, &repository, tree, batch, &kept)?;
         let tree_hash = tree_hash(&args.message, &tree);
         let fold = commit_fold(CommitKind::Commit, &tree_hash, Some(at.cx.act), parent.as_ref().map(|parent| parent.stored.fold), None);
         let stored = CommitStored { repository: args.repository, kind: CommitKind::Commit, parent: args.parent, reverted_to: None, snapshots: Vec::new(), tree_hash, fold, receipt: at.cx.act, evidence: args.evidence };
@@ -330,17 +337,22 @@ impl Act<'_> {
         NewClaim { subject: EntityId(repository), predicate: kinds::CONFLICT, value: hex(&value), holds: Window::ALWAYS, place: self.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from, origin: self.cx.act.to_stored().to_vec() }
     }
 
-    /// The rows of the file documents of `repository` that a path of `paths` names: the file opened at it, and every
-    /// file a commit's tree gave it (its name rows). A claim that copies such a path is written from them, so the
-    /// erase of any one of those files takes the claim and the path with it. A path of bytes is the repository's.
+    /// The rows of the files of `repository` that a path of `paths` names: the file document opened at it, and every
+    /// file document or bytes a commit's tree gave it (its name rows). A claim that copies such a path is written
+    /// from them, so the erase of any one of those files takes the claim and the path with it. A path is a name a
+    /// person chose, whatever the file holds: bytes are a source as a document is.
     fn files_named(&self, repository: Id, paths: &[String]) -> Vec<RowKey> {
         let asked: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
         let of_my_kind = Filter { kinds: vec![kinds::PATH_NAME], inside: Some(self.place), ..Filter::default() };
-        let names = self.core.memory().read_rows(self.view, &TABLE_RECORD, &of_my_kind, 0).into_iter().filter_map(|seen| seen.row.read::<RecordBody>());
-        let renamed = names.filter(|body| asked.contains(body.text.as_str())).filter_map(|body| body.fields.get("file").and_then(|file| crate::rows::text_id(file)));
+        let names: Vec<(RowKey, RecordBody)> = self.core.memory().read_rows(self.view, &TABLE_RECORD, &of_my_kind, 0).into_iter().filter_map(|seen| Some((seen.key, seen.row.read::<RecordBody>()?))).filter(|(_, body)| asked.contains(body.text.as_str())).collect();
+        let renamed = names.iter().filter_map(|(_, body)| body.fields.get("file").and_then(|file| crate::rows::text_id(file)));
         let opened = paths.iter().filter_map(|path| self.standing_file(repository, path));
         let files: BTreeSet<Id> = renamed.chain(opened).filter(|file| self.file_of(repository, *file).is_ok()).collect();
-        files.into_iter().map(|file| RowKey::by_id(TABLE_ENTITY, file)).collect()
+        // Bytes are a row of a plain table, which a claim's newer version may not name as a source: the claim is
+        // written from the bytes' name rows, each written from the bytes, and the erase of the bytes takes them all.
+        let of_this_repository = |body: &RecordBody| unhex(body.fields.get("blob")?)?.try_into().ok().filter(|hash: &[u8; 32]| self.row(&Self::blob_key(repository, hash), &kinds::BLOB).is_some());
+        let bytes: BTreeSet<RowKey> = names.iter().filter(|(_, body)| of_this_repository(body).is_some()).map(|(key, _)| key.clone()).collect();
+        files.into_iter().map(|file| RowKey::by_id(TABLE_ENTITY, file)).chain(bytes).collect()
     }
 
     /// A conflict is data: a Claim about the repository over the evidence the caller is shown, written from every

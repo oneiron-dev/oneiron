@@ -111,13 +111,14 @@ mod properties {
         proptest::collection::btree_map(path(), entry(), 0..12)
     }
 
-    /// A tree as its rows keep it, each file document under a name row's id made from its path.
+    /// A tree as its rows keep it, each path under a name row's id made from it; bytes whose hash starts with an
+    /// even byte as a tree written before 0.2.0 named its bytes keeps them, by path.
     fn stored(tree: &TreeMap) -> StoredTree {
         let mut stored = StoredTree::default();
         for (path, entry) in tree {
             match entry {
-                TreePath::Bytes { .. } => stored.bytes.insert(path.clone(), entry.clone()),
-                TreePath::Document { .. } => stored.documents.insert(Id::of(TEST, &[path.as_bytes()]), entry.clone()),
+                TreePath::Bytes { hash, .. } if hash[0] % 2 == 0 => stored.bytes.insert(path.clone(), entry.clone()),
+                _ => stored.named.insert(Id::of(TEST, &[path.as_bytes()]), entry.clone()),
             };
         }
         stored
@@ -125,9 +126,10 @@ mod properties {
 
     proptest! {
         /// A tree's text reads back as the same tree, whole or cut into parts at any line, its file documents with
-        /// their pins; and that text holds a document's entity, operations and name row by id: never its path.
+        /// their pins; and that text holds a named entry's entity or hash, operations or length and name row: never
+        /// its path. Only bytes kept as a tree written before 0.2.0 named its bytes keep their path in a line.
         #[test]
-        fn a_trees_manifest_reads_back_as_the_same_tree_in_any_parts_and_names_no_documents_path(tree in tree(), part in 1usize..5) {
+        fn a_trees_manifest_reads_back_as_the_same_tree_in_any_parts_and_names_no_path_of_a_named_entry(tree in tree(), part in 1usize..5) {
             prop_assert!(check_tree(&tree).is_ok());
             let (stored, lines) = (stored(&tree), manifest_lines(&stored(&tree)));
             let mut read = StoredTree::default();
@@ -135,10 +137,13 @@ mod properties {
                 prop_assert_eq!(read_manifest(&lines.concat(), &mut read), Some(()));
             }
             prop_assert_eq!(&read, &stored);
-            for line in lines.iter().filter(|line| line.contains(" doc:")) {
-                prop_assert_eq!(line.split(' ').count(), 4, "mode, file, version, name row: {}", line);
-                prop_assert!(line.trim_end().split(' ').skip(1).all(|part| part.strip_prefix("doc:").unwrap_or(part).bytes().all(|byte| byte.is_ascii_hexdigit())), "a document's line is ids in hex: {}", line);
+            for line in lines.iter().filter(|line| line.contains(" doc:") || line.contains(" blob:")) {
+                prop_assert_eq!(line.split(' ').count(), 4, "mode, file or hash, version or length, name row: {}", line);
+                let digits = |part: &str| part.strip_prefix("doc:").or_else(|| part.strip_prefix("blob:")).unwrap_or(part).bytes().all(|byte| byte.is_ascii_hexdigit());
+                prop_assert!(line.trim_end().split(' ').skip(1).all(digits), "a named entry's line is ids, a hash and a length: {}", line);
             }
+            let paths_kept = lines.iter().filter(|line| !line.contains(" doc:") && !line.contains(" blob:")).count();
+            prop_assert_eq!(paths_kept, stored.bytes.len(), "a path stands in a line of a tree written before 0.2.0 named its bytes alone");
         }
 
         /// A commit's fields read back as the same link, with and without its optional ids.
