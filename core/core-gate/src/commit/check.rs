@@ -12,7 +12,7 @@ use super::words::{KIND_NOT_DECLARED, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
 use crate::words::{NOT_YOUR_TABLE, READ_WROTE};
 use core_base::fingerprint::Id;
 use core_rows::scope::Moment;
-use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_INDEX_OWED, WORK_VECTOR, WordCount, decode_row_key, encode_row_key};
+use core_memory::index::{INDEX_PREFIX, INDEX_TABLES, TABLE_COUNT, WORK_INDEX_OWED, WORK_VECTOR, decode_row_key, encode_row_key};
 use core_memory::keys::{entity_of_document_key, row_of_archive_key, row_of_lineage_key};
 use core_rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, TABLE_CLAIM, TABLE_RECORD};
 use core_memory::shapes::{ClaimBody, DocumentEdit, EdgeBody, KIND_DOCUMENT_EDIT, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE};
@@ -90,19 +90,6 @@ fn indexed_row_of(table: &Name, body: &[u8]) -> Option<RowKey> {
     of.map(|of| of.row)
 }
 
-/// The content table a shared count's partition counts, from its body or, for a delete, its key
-/// (the partition key starts with the indexed table's name and a zero byte).
-fn counted_table(want: &Want) -> Option<Name> {
-    match want {
-        Want::Put(d) => postcard::from_bytes::<WordCount>(&d.body).ok().map(|c| c.table),
-        Want::Delete(key) => {
-            let zero = key.key.iter().position(|b| *b == 0)?;
-            Name::parse(std::str::from_utf8(&key.key[..zero]).ok()?).ok()
-        }
-        Want::Owe { .. } => None,
-    }
-}
-
 /// Memory's rows of a pack's batch that are not rows of the pack's own kinds, and the rows of
 /// Memory's content they hang from, by Memory's own keys (`core_memory::keys`) and its index
 /// bodies (J7-C, notes-17; gate-g5-5, gate-g5-12, gate-g5-13).
@@ -170,8 +157,10 @@ impl MemorySide {
     }
 
     /// A delete of an index entry: its key ends with the stored key of the row it indexes
-    /// (`index::encode_row_key`), which must be one of the rows this batch's side rows hang from;
-    /// a count's partition must count one of their tables.
+    /// (`index::encode_row_key`), which must be one of the rows this batch's side rows hang from.
+    /// No step in the shared counts: Memory has written none since the index's fourth pass (`index::TABLE_COUNT`),
+    /// so no move holds one, and a count every pack's rows of one table share is no pack's to write (reading 2's MED
+    /// of the third text-door run: an own record beside an admitted one moved the other pack's count).
     fn admits_index(&self, want: &Want) -> bool {
         let table = match want {
             Want::Put(d) => &d.key.table,
@@ -179,7 +168,7 @@ impl MemorySide {
             Want::Owe { .. } => return false,
         };
         if table == &TABLE_COUNT {
-            return counted_table(want).is_some_and(|t| self.rows().any(|r| r.table == t));
+            return false;
         }
         match want {
             Want::Put(d) => indexed_row_of(table, &d.body).is_some_and(|r| self.rows().any(|m| *m == r)),
@@ -402,14 +391,18 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     // entry or a count of its table, an archive mark, owed work) is a step of such a move, which the batch holds whole
     // (`MadeByMemory::admitted_step`). An archive mark, a seal, a level change or a delete of another pack's row is no
     // admitted move's step, whatever stands beside it.
-    let put_kind = |row: &RowKey| by_hand.wants.iter().rev().find_map(|w| match w {
-        Want::Put(d) if d.key == *row => Some(d.kind.clone()),
-        _ => None,
-    });
-    let kind_of = |row: &RowKey| put_kind(row).or_else(|| view.get(row).map(|r| r.kind));
-    let theirs: Vec<&RowKey> = side.rows().filter(|row| kind_of(row).as_ref().and_then(|k| tables.kinds.owner_of(k)) != Some(owner)).collect();
-    let mine: BTreeSet<&Name> = side.rows().filter(|row| !theirs.contains(row)).map(|row| &row.table).collect();
-    if let Some(step) = by_hand.wants.iter().find(|step| theirs.iter().any(|row| names_row(step, row, &mine)) && !made.admitted_step(step, batch)) {
+    // A row is another's when ANY kind at its key is not the pack's own: a kind the batch puts there or the kind of the
+    // row that stands there (the third run's HIGH). A put of the pack's own kind over another pack's row names that
+    // row, so the put itself, and its archive mark, level and seal beside it, is taken only as an admitted step.
+    let theirs: Vec<&RowKey> = side.rows().filter(|row| {
+        let put = by_hand.wants.iter().filter_map(|w| match w {
+            Want::Put(d) if d.key == **row => Some(d.kind.clone()),
+            _ => None,
+        });
+        let kinds: Vec<Name> = put.chain(view.get(row).map(|r| r.kind)).collect();
+        kinds.is_empty() || kinds.iter().any(|k| tables.kinds.owner_of(k) != Some(owner))
+    }).collect();
+    if let Some(step) = by_hand.wants.iter().find(|step| theirs.iter().any(|row| names_row(step, row)) && !made.admitted_step(step, batch)) {
         let table = match step { Want::Put(d) => &d.key.table, Want::Delete(key) => &key.table, Want::Owe { work, .. } => work };
         return refuse(NOT_YOUR_TABLE, format!("{} answered with a step in {table} about a row of another pack's kind that no move of Memory's admitted for this act made: another pack's row is written only by the move its kind admits (an edit, a fork or an import of its document, a record put), whole; its archive, seal, level and delete are that pack's", verb.name));
     }
@@ -442,6 +435,12 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         // been shown it at the place its mark keeps (`view::erase_word_seen`); else the one word.
         let could_see = |kind: Option<&Name>, place: &Place| kind.and_then(|kind| tables.kinds.owner_of(kind)) == Some(owner) && crate::view::erase_word_seen(readers, owner, kind, place);
         if CONTENT_TABLES.contains(&d.key.table) {
+            // A put over a row of another owner's kind replaces that row (commit/hook.rs `values_leaving` reads it as
+            // the row leaving): taken only as a step of a move the door admitted for that row, held whole, whatever
+            // kind the put names and whether or not `MemorySide` counted the put as the pack's own.
+            if view.get(&d.key).is_some_and(|row| tables.kinds.owner_of(&row.kind) != Some(owner)) && !made.admitted_step(want, batch) {
+                return refuse(NOT_YOUR_TABLE, format!("{} answered with a row of {} at a key where another pack's row stands: that row is written only by the move its kind admits, whole", verb.name, d.key.table));
+            }
             if let Some(closed) = core_memory::closed_by_a_mark_for(core_memory::SideRows(view), &d.key, &could_see) {
                 return Err(closed);
             }
@@ -467,15 +466,12 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
 }
 
 /// True when `step` names `row` of Memory's content: a step at its key, at its archive mark, at a row of its document
-/// (an entity's), at the lineage row of it or of such a row, an index entry of it, owed work for it, or a count of its
-/// table where the batch names no row of that table in `mine`.
-fn names_row(step: &Want, row: &RowKey, mine: &BTreeSet<&Name>) -> bool {
+/// (an entity's), at the lineage row of it or of such a row, an index entry of it, or owed work for it. (A count is no
+/// body's step at all: `MemorySide::admits_index`.)
+fn names_row(step: &Want, row: &RowKey) -> bool {
     let of_row = |key: &RowKey| key == row || entity_of_document_key(key).is_some_and(|e| RowKey::by_id(TABLE_ENTITY, e.0) == *row);
     let at = |key: &RowKey| of_row(key) || row_of_archive_key(key).as_ref() == Some(row) || row_of_lineage_key(key).is_some_and(|of| of_row(&of));
-    let counted = |step: &Want| counted_table(step).is_some_and(|t| t == row.table && !mine.contains(&row.table));
     match step {
-        Want::Put(d) if d.key.table == TABLE_COUNT => counted(step),
-        Want::Delete(key) if key.table == TABLE_COUNT => counted(step),
         Want::Put(d) => at(&d.key) || (is_index_table(&d.key.table) && indexed_row_of(&d.key.table, &d.body).as_ref() == Some(row)),
         Want::Delete(key) => at(key) || (is_index_table(&key.table) && key.key.ends_with(&encode_row_key(row))),
         Want::Owe { key, .. } => decode_row_key(key).as_ref() == Some(row),

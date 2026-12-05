@@ -22,6 +22,8 @@ const HEAD_MOVE: Name = Name::new("pages.head_move");
 const REMARK: Name = Name::new("pages.remark");
 const NOTE: Name = Name::new("pages.note");
 const SHEET: Name = Name::new("pages.sheet");
+const INK_PAGE: Name = Name::new("inks.page");
+const INK_NOTE: Name = Name::new("inks.note");
 
 /// What every verb of the two packs is handed; each reads its part.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -53,7 +55,7 @@ struct Seen {
 /// edit by its verb `inks.edit` and the verbs that try a forgery beside an edit (need DOCED-KIND).
 fn page_kind() -> KindDecl {
     let indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
-    KindDecl { indexed, writer_admission: ["inks.edit", "inks.edit_archive", "inks.edit_seal", "inks.edit_delete"].map(Name::new).to_vec(), ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
+    KindDecl { indexed, writer_admission: ["inks.edit", "inks.edit_archive", "inks.edit_seal", "inks.edit_delete", "inks.put_over_edit"].map(Name::new).to_vec(), ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
 }
 
 fn declaration(pack: Name) -> Declaration {
@@ -63,10 +65,13 @@ fn declaration(pack: Name) -> Declaration {
     if pack == PAGES {
         d.kinds = vec![page_kind(), KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table), remark_kind(), note_kind(), sheet_kind()];
     }
+    if pack == INKS {
+        d.kinds = vec![ink_page_kind(), ink_note_kind()];
+    }
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two", "keep", "edit_archive", "edit_seal", "edit_delete", "keep_alone", "keep_sealed", "fork_edit", "sheet_put", "sheet_set", "sheet_forge"].into_iter().map(write).collect();
+    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two", "keep", "edit_archive", "edit_seal", "edit_delete", "keep_alone", "keep_sealed", "fork_edit", "sheet_put", "sheet_set", "sheet_forge", "put_over", "put_over_edit", "put_over_archive", "note_over", "note_over_keep", "note_over_archive", "keep_count", "keep_beside_own"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form.clone()));
     d.verbs.push(VerbDecl::read(of("mark"), form.clone(), form.clone()));
     d.verbs.push(VerbDecl::read(of("sheet_read"), form.clone(), form));
@@ -78,12 +83,22 @@ fn declaration(pack: Name) -> Declaration {
 /// A record kind of `pages` that the pack `inks` may put by its verb `inks.keep` and the verbs that try a forgery of
 /// its record (need DOCED-KIND).
 fn note_kind() -> KindDecl {
-    KindDecl { writer_admission: ["inks.keep", "inks.keep_alone", "inks.keep_sealed"].map(Name::new).to_vec(), ..KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record) }
+    KindDecl { writer_admission: ["inks.keep", "inks.keep_alone", "inks.keep_sealed", "inks.note_over_keep", "inks.keep_count", "inks.keep_beside_own"].map(Name::new).to_vec(), ..KindDecl::new(NOTE, core_rows::memory::TABLE_RECORD, Shape::Record) }
 }
 
 /// A sheet of `pages`: an entity with a text document laid out as a map (need G48). No other pack is admitted.
 fn sheet_kind() -> KindDecl {
     KindDecl::new(SHEET, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }).laid_out_as(core_rows::layout::DocumentLayout::Map)
+}
+
+/// The pack `inks`'s own page: an entity kind with a text document, which no other pack is admitted to write.
+fn ink_page_kind() -> KindDecl {
+    KindDecl::new(INK_PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })
+}
+
+/// The pack `inks`'s own note: a record kind in the record table that every pack's records share.
+fn ink_note_kind() -> KindDecl {
+    KindDecl::new(INK_NOTE, core_rows::memory::TABLE_RECORD, Shape::Record)
 }
 
 fn sheet(name: &str) -> EntityId {
@@ -286,6 +301,57 @@ impl CompiledBody for PagesBody {
                 };
                 answer(encode(&key), forged)
             }
+            // Need DOCED-KIND at the root (the third run's HIGH): a row of the pack's OWN kind, as Memory's move drafts
+            // it, put again by hand at the key where another pack's row stands: a page of `inks` over the page
+            // `ask.name` of `pages`, alone, beside an admitted edit of that page, or beside the page's archive mark; a
+            // note of `inks` over the note of `pages` at `ask.key`, alone, beside an admitted note, or beside that
+            // note's archive mark.
+            "put_over" | "put_over_edit" | "put_over_archive" | "note_over" | "note_over_keep" | "note_over_archive" => {
+                let verb = name.as_str().rsplit('.').next().unwrap_or_default();
+                let (target, own, made) = if verb.starts_with("put_over") {
+                    let new = NewEntity { origin: b"origin 7".to_vec(), place: cx.place, label: "a page".into(), fields: Default::default(), level: core_rows::scope::level::PRIVATE, document: Some("inked words".into()), source: Source::UserStated, written_from: Vec::new() };
+                    let (id, made) = memory.put_entity(view, &ink_page_kind(), &writer(cx), new)?;
+                    (core_memory::entity_key(head.entity), core_memory::entity_key(id), made)
+                } else {
+                    let new = core_rows::memory::NewRecord { place: cx.place, text: "a note of ink".into(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"origin 8".to_vec() };
+                    let (id, made) = memory.put_record(view, &ink_note_kind(), &writer(cx), new)?;
+                    (ask.key.clone().ok_or_else(bad)?, core_rows::memory::record_key(id), made)
+                };
+                let drafted = made.wants.iter().find_map(|w| match w {
+                    Want::Put(d) if d.key == own => Some(d.clone()),
+                    _ => None,
+                }).ok_or_else(bad)?;
+                let over = Batch::new().put(Draft { key: target.clone(), ..drafted });
+                let beside = match verb {
+                    "put_over_edit" => self.edit(cx, view, core, &Ask { text: "inked ".into(), ..ask.clone() })?.1,
+                    "note_over_keep" => {
+                        let new = core_rows::memory::NewRecord { place: cx.place, text: "a note in ink".into(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"kept beside".to_vec() };
+                        memory.put_record(view, &note_kind(), &writer(cx), new)?.1
+                    }
+                    "put_over_archive" | "note_over_archive" => {
+                        let archive = memory.archive(view, &writer(cx), &target)?;
+                        Batch { wants: archive.wants.into_iter().filter(|w| matches!(w, Want::Put(d) if d.key.table == core_memory::shapes::TABLE_ARCHIVED)).collect(), ..Batch::new() }
+                    }
+                    _ => Batch::new(),
+                };
+                answer(Vec::new(), beside.and(over))
+            }
+            // The count MED (reading 2): an admitted note of `pages` and a note of `inks`'s own kind in one batch (both
+            // in the record table every pack shares), and beside them a count of that table drafted by hand
+            // (`keep_count`); `keep_beside_own` answers the two notes alone.
+            "keep_count" | "keep_beside_own" => {
+                let note = |origin: &str| core_rows::memory::NewRecord { place: cx.place, text: "a note".into(), fields: Default::default(), source: Source::UserStated, level: core_rows::scope::level::PRIVATE, written_from: Vec::new(), origin: origin.as_bytes().to_vec() };
+                let (_, admitted) = memory.put_record(view, &note_kind(), &writer(cx), note(&format!("{} admitted", ask.name)))?;
+                let (_, own) = memory.put_record(view, &ink_note_kind(), &writer(cx), note(&format!("{} own", ask.name)))?;
+                let batch = admitted.and(own);
+                if name.as_str().ends_with("count") {
+                    use core_memory::index as ix;
+                    let count = ix::WordCount { table: core_rows::memory::TABLE_RECORD, place: cx.place, level: core_rows::scope::level::PRIVATE, sources: Vec::new(), documents: 99, length: 99 };
+                    let key = RowKey::new(ix::TABLE_COUNT, ix::partition_key(&core_rows::memory::TABLE_RECORD, &cx.place, count.level));
+                    return answer(Vec::new(), batch.put(Draft::of(key, ix::TABLE_COUNT, cx.place, &count)));
+                }
+                answer(Vec::new(), batch)
+            }
             // Memory's own edit, and beside it a text operation drafted by hand: the made one's row with other words,
             // under another key.
             "forge_beside" => {
@@ -456,6 +522,66 @@ fn j3_an_admitted_editor_lands_no_archive_seal_or_delete_of_another_packs_page_b
     let note: RowKey = done_as(ask(&mut gate, "inks.keep", "inks.keep", &Ask { text: "a note in ink".into(), ..named("n") }, 4_500));
     let body: core_rows::memory::RecordBody = gate.store.snapshot().get(&note).and_then(|row| postcard::from_bytes(&row.body).ok()).expect("the note landed");
     assert_eq!(body.level, core_rows::scope::level::PRIVATE, "the note stands at the level Memory's move gave it");
+}
+
+/// Need DOCED-KIND at the root (the third run; both readings' HIGH): a row of a pack's OWN kind put by hand at the key
+/// where another pack's row stands writes that other pack's row: `inks` puts a page of its own kind over a page of
+/// `pages` alone, beside an admitted edit of that page and beside the page's archive mark, and a note of its own kind
+/// over a note of `pages` alone, beside an admitted note and beside that note's archive mark. Each is refused
+/// `gate.not_your_table`; each page and each note reads back as it was, and none is archived. On the base each landed:
+/// the commit read the row's kind from the put alone and took the row as the pack's own.
+#[test]
+fn j3_a_packs_own_kind_put_over_another_packs_row_is_refused_alone_and_beside_an_admitted_move() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    let over_pages = ["inks.put_over", "inks.put_over_edit", "inks.put_over_archive"];
+    let over_notes = ["inks.note_over", "inks.note_over_keep", "inks.note_over_archive"];
+    let mut pages = Vec::new();
+    let mut notes = Vec::new();
+    for n in 0..3 {
+        let name = format!("p{n}");
+        done(ask(&mut gate, &format!("put {name}"), "pages.put", &Ask { text: "grey cat".into(), ..named(&name) }, 4_000 + n * 10));
+        let seen = read(&mut gate, &format!("read {name}"), "pages.read", &named(&name), 4_005 + n * 10).expect("the page reads");
+        let note: RowKey = done_as(ask(&mut gate, &format!("keep n{n}"), "pages.keep", &Ask { text: "a note of pages".into(), ..named(&format!("n{n}")) }, 4_100 + n * 10));
+        let row = gate.store.snapshot().get(&note).map(|row| (row.kind, row.body)).expect("the note stands");
+        pages.push((name, seen));
+        notes.push((note, row));
+    }
+    let word = |answer: crate::types::CallAnswer| match answer {
+        crate::types::CallAnswer::Refused { refusal, .. } => refusal.word.to_string(),
+        _ => "landed".to_string(),
+    };
+    let page_words: Vec<String> = over_pages.iter().zip(&pages).enumerate().map(|(n, (verb, (name, _)))| word(ask(&mut gate, verb, verb, &named(name), 4_200 + n as u64 * 10))).collect();
+    let note_words: Vec<String> = over_notes.iter().zip(&notes).enumerate().map(|(n, (verb, (key, _)))| word(ask(&mut gate, verb, verb, &Ask { key: Some(key.clone()), ..named(&format!("n{n}")) }, 4_300 + n as u64 * 10))).collect();
+    let not_yours = vec![core_gate_read::words::NOT_YOUR_TABLE.to_string(); 3];
+    assert_eq!((page_words, note_words), (not_yours.clone(), not_yours), "a page and a note of inks over pages' rows: alone, beside an admitted move, beside the archive mark");
+    for (n, (name, seen)) in pages.iter().enumerate() {
+        let key = core_memory::entity_key(page(name));
+        assert_eq!(gate.store.snapshot().get(&key).map(|row| row.kind), Some(PAGE), "{name} stands as a page of pages");
+        assert!(!core_memory::is_archived(&gate.store.snapshot(), &key), "{name} is not archived");
+        assert_eq!(read(&mut gate, &format!("read {name} again"), "pages.read", &named(name), 4_400 + n as u64 * 10).as_ref(), Some(seen), "{name} reads as before");
+    }
+    for (key, row) in &notes {
+        assert_eq!(gate.store.snapshot().get(key).map(|row| (row.kind, row.body)).as_ref(), Some(row), "the note stands as pages wrote it");
+        assert!(!core_memory::is_archived(&gate.store.snapshot(), key), "the note is not archived");
+    }
+}
+
+/// The count MED of reading 2 (the third run): Memory writes no row of the shared word counts since the index's fourth
+/// pass, so no move holds a count step and a pack's body writes none: a count of the record table drafted by hand
+/// beside an admitted note of `pages` and a note of `inks`'s own kind is refused, and no count row stands. The two
+/// notes alone land. On the base the count landed: the batch named a row of its own in that table.
+#[test]
+fn j3_a_count_step_by_hand_beside_an_admitted_record_and_an_own_record_is_refused() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    let (refusal, _) = refused(ask(&mut gate, "keep with a count", "inks.keep_count", &named("c"), 4_000));
+    assert_eq!(refusal.word, core_gate_read::words::NOT_YOUR_TABLE, "{refusal:?}");
+    assert!(gate.store.snapshot().scan(&core_memory::index::TABLE_COUNT, b"").is_empty(), "no count row stands");
+    done(ask(&mut gate, "keep beside an own note", "inks.keep_beside_own", &named("d"), 4_100));
+    let records = gate.store.snapshot().scan(&core_rows::memory::TABLE_RECORD, b"");
+    let kinds: Vec<Name> = records.into_iter().map(|(_, row)| row.kind).collect();
+    assert!(kinds.contains(&NOTE) && kinds.contains(&INK_NOTE), "both notes landed: {kinds:?}");
 }
 
 /// Need DOCED-FORK-TEXT's door half and need G48's door (run J3): a fork opened with its first change in ONE batch
