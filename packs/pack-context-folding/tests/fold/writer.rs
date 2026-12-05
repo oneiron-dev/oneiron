@@ -80,9 +80,8 @@ impl CompiledBody for Writer {
         let request: SlotRequest = postcard::from_bytes(&args).map_err(|_| unreadable())?;
         let asked = request.messages.last().and_then(|message| message.parts.iter().find_map(|part| if let Part::Text { text, .. } = part { Some(text.clone()) } else { None })).ok_or_else(unreadable)?;
         let asked: serde_json::Value = serde_json::from_str(&asked).map_err(|_| unreadable())?;
-        // The agent's note reaches the writer; a request with no note (a fold whose note is no longer shown to its
-        // work) is answered as a writer answers one, and is heard as its whole text.
-        let note = asked["note"].as_str().map_or_else(|| asked.to_string(), str::to_owned);
+        // The writer hears the request's whole text: a test scans it for a marker of any row's words.
+        let note = asked.to_string();
         if let Some(forged) = (self.1 == Replies::CallsFoldLand).then(|| FORGED.lock().unwrap().take()).flatten() {
             let answered = match core.call_verb(&verbs::LAND, &ActInput { args: forged, ..ActInput::default() }.encode()) {
                 core_pack_api::InnerCall::Refused(refusal) => refusal.word.as_str().to_owned(),
@@ -315,9 +314,9 @@ fn after_an_erase_of_an_asked_on_turn_in_the_hot_tail_no_request_carries_the_not
 }
 
 /// An ask made while a fold is in flight is not lost: the landing deletes only the asks its span answered, and the
-/// longer span is folded next, with the later ask's own note (the order of the fold in flight holds the first note).
+/// longer span is folded next; neither ask's note goes to the writer (the lead's rule A of 6 Dec 2026).
 #[test]
-fn an_ask_made_while_a_fold_is_in_flight_is_folded_next_with_its_own_note() {
+fn an_ask_made_while_a_fold_is_in_flight_is_folded_next_and_no_note_goes_to_the_writer() {
     const OTHER: &str = "and the hardening dates";
     let (mut vault, heard) = vault_with_a_writer_heard(Replies::Summary);
     let mut turns = log(&mut vault, &TEXTS, home());
@@ -326,7 +325,8 @@ fn an_ask_made_while_a_fold_is_in_flight_is_folded_next_with_its_own_note() {
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(OTHER.into()) }, home());
     vault.ticks(12);
     assert_eq!(epoch_spans(&mut vault), vec![(1, 0, 2), (2, 3, 7)], "the first span, then the longer one");
-    assert_eq!(*heard.lock().unwrap(), vec![NOTE.to_string(), OTHER.to_string()], "one writer's call each, each with its own ask's note");
+    assert_eq!(heard.lock().unwrap().len(), 2, "one writer's call each");
+    assert!(heard.lock().unwrap().iter().all(|request| !request.contains(NOTE) && !request.contains(OTHER)), "no request carries an ask's note (the lead's rule A): {:?}", heard.lock().unwrap());
     assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "both asks were answered");
 }
 
@@ -549,7 +549,7 @@ fn a_step_whose_failure_line_overflows_the_summarys_budget_ends_the_span_before_
 /// of the asked span past the cut is owed as the next fold under the same ask, as old `compaction_host/pending.rs`
 /// left it for the next pass; it does not wait for another `fold.compact`.
 #[test]
-fn after_a_cut_lands_the_rest_of_the_asked_span_is_folded_next_with_no_second_ask() {
+fn after_a_cut_lands_the_rest_of_the_asked_span_is_folded_next_with_no_second_ask_and_no_note() {
     let (mut vault, heard) = vault_with_a_writer_heard(Replies::Summary);
     let silent: Vec<String> = (1..=60).map(|probe| format!("probe{probe}")).collect();
     let failed = format!("{}\nHost bridge call failed: no answer from {}\nretried the reading by hand and wrote the moisture down", TEXTS[2], silent.join(" "));
@@ -559,7 +559,7 @@ fn after_a_cut_lands_the_rest_of_the_asked_span_is_folded_next_with_no_second_as
     vault.ticks(16);
     let spans = epoch_spans(&mut vault);
     assert_eq!(spans.get(..2), Some(&[(1, 0, 4), (2, 5, 5)][..]), "the rest past the cut folded next from the one ask: {spans:?}");
-    assert!(heard.lock().unwrap().iter().all(|note| note == NOTE), "every fold of the rest carries the ask's note");
+    assert!(heard.lock().unwrap().iter().all(|request| !request.contains(NOTE)), "no fold of the rest carries the ask's note (the lead's rule A)");
     assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "no ask stays in flight once the span is folded or given up");
 }
 

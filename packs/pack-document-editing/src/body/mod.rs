@@ -15,22 +15,23 @@ mod forks;
 mod read;
 
 #[cfg(test)]
-pub(crate) use edit::smallest_change;
+pub(crate) use edit::{changed_runs, smallest_change};
 
 use crate::declaration::declaration;
-use crate::forms::{ForkRow, HeadMoveRow, ProposalRow};
+use crate::forms::{ForkRow, ForkState, HeadMoveRow, ProposalRow};
 use crate::receipt_admission::{ProcessClass, class_of_writer};
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::document::{DocumentId, DocumentRead, Version};
+use core_pack_api::document::{CharId, DocumentId, DocumentRead, OpId, TextCursor, Version};
 use core_pack_api::rows::memory::{EntityId, MemoryCalls, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeSet;
 
 /// The purpose of a proposal's id: made from the entity and the act that started it.
 pub const PURPOSE_PROPOSAL: Purpose = Purpose::new("documents.proposal");
@@ -127,21 +128,29 @@ pub(crate) struct Act<'a> {
 }
 
 impl Act<'_> {
-    /// The writer of this act: the proved caller, by its kind.
+    /// The writer of this act: the proved writer as the Gate gives it to Memory (an agent invited as a person writes
+    /// as an agent). A Memory made for no act (a stand-in of a test) gives none: the caller's kind then.
     pub fn writer(&self) -> WriteContext {
-        let class = match self.cx.actor.kind {
-            HolderKind::Person => WriterClass::Human,
-            HolderKind::Machine => WriterClass::Machine,
-            HolderKind::Pack => WriterClass::Agent,
+        let by_kind = || {
+            let class = match self.cx.actor.kind {
+                HolderKind::Person => WriterClass::Human,
+                HolderKind::Machine => WriterClass::Machine,
+                HolderKind::Pack => WriterClass::Agent,
+            };
+            Writer { id: self.cx.actor.id, class }
         };
-        WriteContext { writer: Writer { id: self.cx.actor.id, class }, at: self.cx.at }
+        WriteContext { writer: self.memory.writer().unwrap_or_else(by_kind), at: self.cx.at }
     }
 
-    /// Where a text this act writes comes from: a person's own statement, or what a model made.
+    /// Where a text this act writes comes from, by the proved writer's class (Memory's rule, the source follows the
+    /// writer): a person's own statement, what a model made, or a machine's or an outside writer's tool output.
     pub fn source(&self) -> Source {
-        match class_of_writer(self.cx.actor.kind == HolderKind::Person) {
-            ProcessClass::Stated => Source::UserStated,
-            ProcessClass::Concluded => Source::Generated,
+        let class = self.writer().writer.class;
+        match (class_of_writer(class == WriterClass::Human), class) {
+            (ProcessClass::Stated, _) => Source::UserStated,
+            (ProcessClass::Concluded, WriterClass::Agent) => Source::Generated,
+            // The core's upkeep writes no text: Memory refuses it under any label.
+            (ProcessClass::Concluded, _) => Source::ToolOutput,
         }
     }
 
@@ -154,9 +163,58 @@ impl Act<'_> {
         Ok((row.place, kind))
     }
 
-    /// A read of the core's text layer; one answer where it gives nothing.
+    /// A read of the core's text layer; one answer where it gives nothing. A version named is read only on its own
+    /// line ([`Act::version_is_of_line`]).
     pub fn text(&self, document: DocumentId, at: Option<&Version>) -> Result<DocumentRead, Refusal> {
+        if let Some(at) = at {
+            self.version_is_of_line(document, at)?;
+        }
         self.memory.read_at(self.view, document, at).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "the core's text layer gives this act no read of that document at that version"))
+    }
+
+    /// The core's read folds every head it is handed for the entity (need DOCED-VERSION-OF-LINE): a fork's version
+    /// named as a version of the head would read the fork's text there, an archived fork's too, and a version of the
+    /// head named on a fork would read the head's. So a version is read on a line only when it names no operation of
+    /// another line that was not brought into this one (old `entity_doc/verbs.rs` lines 438 to 474: an origin the
+    /// line does not know fails closed):
+    /// - a version every head of which the line holds (its live read; for a fork also its opening and its base) names
+    ///   none: no other line is read;
+    /// - on a fork, a head that stands live on the head and is not of the fork's line was written on the head after
+    ///   the fork opened: not shown;
+    /// - else an operation of a fork that is not merged or switched (its opening, its heads and the operations of its
+    ///   characters, less those of its base) is not shown. That last scan reads each such fork whole; it ends with the
+    ///   core's line check.
+    ///
+    /// What the pack cannot see (an operation whose characters were all taken out on its line since) is the core's.
+    pub fn version_is_of_line(&self, document: DocumentId, at: &Version) -> Result<(), Refusal> {
+        let ops = |read: Option<DocumentRead>| -> BTreeSet<OpId> { read.map(|read| read.version.heads.into_iter().chain(read.places.into_iter().map(|place| place.op)).collect()).unwrap_or_default() };
+        let head = DocumentId::head(document.entity);
+        let mut line = ops(self.memory.read_at(self.view, document, None));
+        if let Some(opened) = document.fork {
+            let row = self.fork_row(document)?;
+            line.insert(opened);
+            line.extend(ops(self.memory.read_at(self.view, head, Some(&row.base))));
+        }
+        let unknown: Vec<&OpId> = at.heads.iter().filter(|op| !line.contains(op)).collect();
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        if document.fork.is_some() {
+            let live_on_head = ops(self.memory.read_at(self.view, head, None));
+            if unknown.iter().any(|op| live_on_head.contains(op)) {
+                return Err(Refusal::new(words::NOT_SHOWN, "the version is the head's, written after the fork opened: make the anchor on the fork with documents.anchor"));
+            }
+        }
+        let mut foreign: BTreeSet<OpId> = BTreeSet::new();
+        for row in self.rows_of::<ForkRow>(&kinds::FORK, document.entity) {
+            if row.fork == document || matches!(row.state, ForkState::Merged | ForkState::Switched) {
+                continue;
+            }
+            let base = ops(self.memory.read_at(self.view, head, Some(&row.base)));
+            let of_fork = ops(self.memory.read_at(self.view, row.fork, None));
+            foreign.extend(row.fork.fork.into_iter().chain(of_fork).filter(|op| !base.contains(op)));
+        }
+        if unknown.iter().any(|op| foreign.contains(op)) { Err(not_shown()) } else { Ok(()) }
     }
 
     /// The fork's row, for a line that is a fork and whose row this act is shown.
@@ -203,6 +261,36 @@ impl Act<'_> {
 
     pub fn put_head_move(&self, place: &Place, entity: EntityId, row: &HeadMoveRow) -> Result<Batch, Refusal> {
         self.put(&kinds::HEAD_MOVE, head_move_key(entity, row.head_move), place, entity, row)
+    }
+}
+
+/// The offsets of the cursors one call names, found in ONE walk of the read's places (`DocumentRead::offset` walks
+/// them for each cursor): its size is the number of cursors named, never the text's. It answers as that offset does.
+pub(crate) struct OffsetsOfARead(std::collections::BTreeMap<CharId, usize>);
+
+impl OffsetsOfARead {
+    pub fn of<'c>(read: &DocumentRead, cursors: impl IntoIterator<Item = &'c TextCursor>) -> OffsetsOfARead {
+        let mut wanted: std::collections::BTreeMap<CharId, Option<usize>> = cursors.into_iter().filter_map(|cursor| cursor.after).map(|at| (at, None)).collect();
+        let mut left = wanted.len();
+        for (at, place) in read.places.iter().enumerate() {
+            if left == 0 {
+                break;
+            }
+            // The first place that is the cursor's character holds, as `DocumentRead::offset` finds it.
+            if let Some(slot @ None) = wanted.get_mut(place) {
+                *slot = Some(at + 1);
+                left -= 1;
+            }
+        }
+        OffsetsOfARead(wanted.into_iter().filter_map(|(place, offset)| Some((place, offset?))).collect())
+    }
+
+    /// The offset of `cursor`, one of those named; `None` when its character is not one of the read's.
+    pub fn of_cursor(&self, cursor: &TextCursor) -> Option<usize> {
+        match cursor.after {
+            None => Some(0),
+            Some(at) => self.0.get(&at).copied(),
+        }
     }
 }
 

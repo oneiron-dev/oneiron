@@ -556,3 +556,16 @@ another hash under them is refused at install, for a removed pack too.
   changes include Replica's delete mark of the pack's own dropped row (the mark that makes a body's delete travel, need
   ART-N5), counted with the row's lineage as the pack's own side rows; no row of another pack may change, as before.
   The name is kept.
+- core-gate-bodies `core_body::part_a::memory::tests::{a_newer_claim_stands_beside_the_old_one_which_is_closed,
+  archive_restore_and_delete_move_a_row_as_memory_says, a_move_on_a_row_outside_the_acts_place_is_refused,
+  an_own_delete_that_reaches_a_row_someone_else_wrote_is_refused_whole, erase_gives_the_first_commit_and_the_statement,
+  a_redaction_replaces_the_words_in_place, an_erase_out_of_reach_is_reported_exactly_as_one_never_asked}`: a write verb
+  of Memory's reads its target through the caller's own reader first (the row only named holders read, piece 0: a row
+  a caller is not shown is a row that caller cannot write), so each test's actor is now a caller the Gate shows the
+  row (the Owner); in the second, the dreamer, shown nothing, is answered `memory.no_such_row`; in the last, the Owner
+  erases the row. The names are kept.
+- core-gate-bodies `core_body::part_a::memory::tests::an_own_delete_that_reaches_a_row_someone_else_wrote_is_refused_whole`
+  (the mend of the row only named holders read, its part 2.1: a claim is a write on its subject): ben, who states the
+  claim about ana's entity, must now be shown that entity, so he states it while the bench's Owner, and ana is the
+  Owner for her delete. What the test proves is unchanged: an own delete that reaches another's claim is refused
+  whole. The name is kept.

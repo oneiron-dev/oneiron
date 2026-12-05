@@ -25,6 +25,7 @@ mod fourth_pass;
 mod fourth_reading;
 mod goes_with;
 mod goes_with_row;
+mod held_rows;
 mod import_admission;
 mod import_source;
 mod index_one_step_per_key;

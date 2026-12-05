@@ -3682,6 +3682,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "pack-artifacts",
+ "pack-document-editing",
  "postcard",
  "proofs-host",
  "proptest",
@@ -3950,6 +3951,7 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+ "sha2 0.10.9",
 ]
 
 [[package]]

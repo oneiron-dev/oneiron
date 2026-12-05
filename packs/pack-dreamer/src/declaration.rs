@@ -1,6 +1,6 @@
 //! The declaration of the dreamer pack: a name, no body, three kinds of Memory's rows, the keys a wake reads and
-//! thirteen files pinned by hash (the Dreamer's definition, nine recipes, two programs and the table of the
-//! Dreamer's model). No verb, no hook, nothing heard, no port offered, no role preset, no words of its own, no
+//! fourteen files pinned by hash (the Dreamer's definition, nine recipes, two programs, the extraction prompt and the
+//! table of the Dreamer's model). No verb, no hook, nothing heard, no port offered, no role preset, no words of its own, no
 //! outside request. The ten jobs with the keys they alone read wait for need G22
 //! ([`jobs_when_a_job_names_its_verb`]); the Dreamer as a brought agent waits for TWO needs, G30 and the core's
 //! narrowing of a write power to a kind ([`agent_when_a_bodyless_pack_brings_one`]).
@@ -18,7 +18,10 @@ use std::collections::BTreeMap;
 /// The version of this pack's declaration.
 /// 0.2.0: the table of the Dreamer's model carries measured values (a position means another configuration), so
 /// the minor number rose; a stored value of `dreamer.model` is read as before (the positions keep their names).
-pub const VERSION: Version = Version::new(0, 2, 0);
+/// 0.3.0: both positions name ONE extraction prompt, the measured v3 (a fourteenth file), so a file that stood, the
+/// table `model/positions.md`, changes meaning (a position now carries its prompt) and the Dreamer's definition
+/// gains the rule of which prompt an extraction uses: the minor number rose. No row of the landed form changes.
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;

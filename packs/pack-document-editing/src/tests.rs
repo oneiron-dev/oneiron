@@ -1,12 +1,12 @@
 //! The declaration and the pure parts on their own. The ported rules are tested beside their code
 //! (`anchored_edit`, `anchor_resolution`, `fork_settlement`, `receipt_admission`).
 
-use crate::body::{entity_key, fork_key, head_move_key, proposal_key, smallest_change, strict_decode};
+use crate::body::{OffsetsOfARead, changed_runs, entity_key, fork_key, head_move_key, proposal_key, smallest_change, strict_decode};
 use crate::forms::{AcceptArgs, AcceptHow, Anchor, EditArgs, ForkRef, ForkState};
 use crate::{body, declaration, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::document::{CharId, DocumentId, OpId, TextCursor, Version};
+use core_pack_api::document::{CharId, DocumentId, DocumentRead, OpId, TextCursor, Version};
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::store::ReaderRule;
 use core_pack_api::{Access, CompiledBody, Undo};
@@ -109,4 +109,89 @@ proptest! {
         }
         prop_assert_eq!(smallest_change(&base, &base), (chars.len(), chars.len(), String::new()));
     }
+}
+
+proptest! {
+    /// Reading 7 as a property: the runs a whole text changes, made on its base, give the text; the runs are in
+    /// order and apart (an unchanged character stands between two), so every character outside them keeps its place
+    /// and its id; and no more characters change than the shortest edit script needs (at most what one smallest
+    /// change takes out and puts in).
+    #[test]
+    fn the_runs_of_a_whole_text_give_the_text_and_leave_every_unchanged_run_alone(base in text(), new in text()) {
+        let runs = changed_runs(&base, &new).expect("a short text's diff finishes");
+        let (a, b): (Vec<char>, Vec<char>) = (base.chars().collect(), new.chars().collect());
+        let (mut made, mut at) = (Vec::new(), 0);
+        for (i, run) in runs.iter().enumerate() {
+            prop_assert!(run.base.0 >= at && run.base.0 <= run.base.1 && run.text.0 <= run.text.1);
+            prop_assert!(i == 0 || run.base.0 > at, "two runs touch: an unchanged character stands between them");
+            prop_assert!(run.base.0 < run.base.1 || run.text.0 < run.text.1, "a run changes something");
+            made.extend_from_slice(&a[at..run.base.0]);
+            made.extend_from_slice(&b[run.text.0..run.text.1]);
+            at = run.base.1;
+        }
+        made.extend_from_slice(&a[at..]);
+        prop_assert_eq!(made.into_iter().collect::<String>(), new.clone());
+        let changed: usize = runs.iter().map(|r| (r.base.1 - r.base.0) + (r.text.1 - r.text.0)).sum();
+        let (start, end, insert) = smallest_change(&base, &new);
+        prop_assert!(changed <= (end - start) + insert.chars().count());
+        prop_assert!(changed_runs(&base, &base).expect("finishes").is_empty());
+    }
+}
+
+proptest! {
+    /// The index an edit call builds once, for the cursors it names, answers as the read's own `offset`, for every
+    /// cursor of the read (a text whose places come from several operations, in any order) and for a place the read
+    /// does not hold.
+    #[test]
+    fn the_offsets_of_a_read_answer_as_its_own_offset_for_every_cursor_and_none_for_a_place_it_lacks(ops in proptest::collection::vec((0u8..4, 0u32..64), 0..40)) {
+        let mut places: Vec<CharId> = ops.iter().map(|(op, index)| CharId { op: OpId(Id::of(TEST, &[&[*op]])), index: *index }).collect();
+        places.dedup();
+        let unique: std::collections::BTreeSet<_> = places.iter().collect();
+        prop_assume!(unique.len() == places.len());
+        let read = DocumentRead { text: "x".repeat(places.len()), places, ..DocumentRead::default() };
+        let lacking = TextCursor { after: Some(CharId { op: OpId(Id::of(TEST, &[b"no such operation"])), index: 0 }) };
+        let cursors: Vec<TextCursor> = (0..=read.places.len() + 1).map(|at| read.cursor(at)).chain([lacking]).collect();
+        let offsets = OffsetsOfARead::of(&read, &cursors);
+        for cursor in &cursors {
+            prop_assert_eq!(offsets.of_cursor(cursor), read.offset(cursor));
+        }
+        prop_assert_eq!((offsets.of_cursor(&lacking), read.offset(&lacking)), (None, None));
+        // Named alone, each cursor reads the same: the index holds what the call names, nothing it does not.
+        for cursor in &cursors {
+            prop_assert_eq!(OffsetsOfARead::of(&read, [cursor]).of_cursor(cursor), read.offset(cursor));
+        }
+    }
+}
+
+proptest! {
+    /// A span read through the index of the offsets a call names is the span the characters give, and one past the
+    /// text is out of bounds, as `quote_of_span` was before the index.
+    #[test]
+    fn a_span_read_through_the_index_of_the_named_offsets_is_the_span_of_the_characters(text in "[a-zé😀 ]{0,24}", a in 0usize..30, b in 0usize..30) {
+        let chars: Vec<char> = text.chars().collect();
+        let index = crate::anchored_edit::CharIndex::at(&text, [a, b]);
+        let expected = (a <= b && b <= chars.len()).then(|| chars[a..b].iter().collect::<String>());
+        prop_assert_eq!(index.span(a, b).ok().map(str::to_owned), expected);
+    }
+}
+
+/// The version rose (0.1.0 landed, 0.2.0 here: three error words, a stored field, the meaning of a whole text on a
+/// moved base), and a proposal row of the LANDED form reads in the new one as opened by a writer of unknown class
+/// (`opener_class: None`); a verdict from that same actor is judged by the class Memory proves for it now
+/// (`verdict_is_not_the_openers`). The install of 0.2.0
+/// OVER a vault holding 0.1.0 rows is NOT PASSED: CODEH-N4 (the core's upgrade of an installed pack) is not here.
+#[test]
+fn a_landed_proposal_row_reads_as_of_unknown_class_and_the_install_over_the_landed_version_waits_for_codeh_n4() {
+    use core_pack_api::decls::grant::Holder;
+    #[derive(serde::Serialize)]
+    struct LandedProposalRow {
+        proposal: Id,
+        opener: Holder,
+        reason: Option<String>,
+    }
+    assert!(crate::VERSION > core_pack_api::Version::new(0, 1, 0), "the declaration changed: its version rose");
+    let opener = Holder { kind: core_pack_api::decls::grant::HolderKind::Person, id: Id::of(Purpose::new("documents.test"), &[b"an opener"]) };
+    let landed = LandedProposalRow { proposal: Id::of(Purpose::new("documents.test"), &[b"a proposal"]), opener, reason: Some("a reason".into()) };
+    let read: crate::forms::ProposalRow = core_pack_api::rows::form::decode(&core_pack_api::rows::form::encode(&landed).unwrap()).expect("a landed row reads");
+    assert_eq!((read.opener, read.reason.as_deref(), read.opener_class), (opener, Some("a reason"), None));
 }

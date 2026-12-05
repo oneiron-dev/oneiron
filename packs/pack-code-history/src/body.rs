@@ -6,12 +6,11 @@
 pub mod reads;
 mod writes;
 
-use std::collections::BTreeMap;
-
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{RecordBody, RecordId, TABLE_ENTITY, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::document::{DocumentId, DocumentRead, Version};
+use core_pack_api::rows::memory::{EntityBody, EntityId, RecordBody, RecordId, TABLE_ENTITY, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
@@ -19,8 +18,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::code_refusal::CodeRefusal;
-use crate::forms::{PointerSeen, TreeMap};
-use crate::rows::{CommitStored, read_manifest};
+use crate::forms::{PointerSeen, TreeMap, TreePath};
+use crate::repository_path::check_repository_path;
+use crate::rows::{CommitStored, StoredTree, hex, id_text, read_manifest};
 use crate::{declaration, keys, kinds, verbs, words};
 
 pub fn body() -> CodeBody {
@@ -46,6 +46,7 @@ impl CompiledBody for CodeBody {
             _ if name == &verbs::REPO_CAPTURE => act.capture(read(&args)?),
             _ if name == &verbs::REPO_ARCHIVE => act.archive(read(&args)?, true),
             _ if name == &verbs::REPO_RESTORE => act.archive(read(&args)?, false),
+            _ if name == &verbs::FILE_OPEN => act.file_open(read(&args)?),
             _ if name == &verbs::CHANGE_OPEN => act.change_open(read(&args)?),
             _ if name == &verbs::CHANGE_WITHDRAW => act.change_withdraw(read(&args)?),
             _ if name == &verbs::COMMIT_RECORD => act.commit_record(read(&args)?),
@@ -190,14 +191,45 @@ impl Act<'_> {
         self.commit_of_any(id).filter(|commit| commit.stored.repository == repository).ok_or_else(|| not_there("the commit"))
     }
 
-    /// The tree map of a commit, read from its snapshot Records; `code.version_missing` where one is gone.
-    fn tree(&self, commit: &CommitStored) -> Result<TreeMap, Refusal> {
-        let mut tree = BTreeMap::new();
+    /// A commit's tree as its snapshot Records keep it (what its hash is computed from); `code.version_missing`
+    /// where one is gone.
+    fn stored_tree(&self, commit: &CommitStored) -> Result<StoredTree, Refusal> {
+        let mut tree = StoredTree::default();
         for snapshot in &commit.snapshots {
             let read = self.record(*snapshot, &kinds::SNAPSHOT).and_then(|(_, body)| read_manifest(&body.text, &mut tree));
             read.ok_or_else(|| Refusal::new(words::VERSION_MISSING, "a part of the commit's tree is not there"))?;
         }
         Ok(tree)
+    }
+
+    /// A commit's tree by path, and whether an entry of it lost its name: a file document or bytes whose name row
+    /// is gone (the erase of the file or of the bytes took it) is left out, and a path the caller names that
+    /// matches no name of this tree is then a missing version, never "not there". A name row that is not the
+    /// entry's, or whose path breaks the path rule or names a path twice, does not read: the tree is a missing
+    /// version.
+    fn tree_read(&self, commit: &CommitStored) -> Result<(TreeMap, bool), Refusal> {
+        let stored = self.stored_tree(commit)?;
+        let (mut tree, mut unnamed) = (stored.bytes, false);
+        let does_not_read = || Refusal::new(words::VERSION_MISSING, "a name of the commit's tree does not read");
+        for (name, entry) in stored.named {
+            let Some((_, body)) = self.record(name, &kinds::PATH_NAME) else {
+                unnamed = true;
+                continue;
+            };
+            let names = match &entry {
+                TreePath::Document { file, .. } => body.fields.get("file") == Some(&id_text(*file)),
+                TreePath::Bytes { hash, .. } => body.fields.get("blob") == Some(&hex(hash)),
+            };
+            if !names || check_repository_path(&body.text).is_err() || tree.insert(body.text, entry).is_some() {
+                return Err(does_not_read());
+            }
+        }
+        Ok((tree, unnamed))
+    }
+
+    /// The paths of a commit's tree whose names stand.
+    fn tree(&self, commit: &CommitStored) -> Result<TreeMap, Refusal> {
+        Ok(self.tree_read(commit)?.0)
     }
 
     fn pointer_key(repository: Id, pointer: &str) -> RowKey {
@@ -208,6 +240,18 @@ impl Act<'_> {
         let row = self.row(&Self::pointer_key(repository, pointer), &kinds::POINTER)?;
         let seen = row.read_in_form::<PointerSeen>().ok()?;
         Some((row, seen))
+    }
+
+    /// The file document `file` of `repository` (`code.file`), or `code.not_there`.
+    fn file_of(&self, repository: Id, file: Id) -> Result<(), Refusal> {
+        let body = self.row(&RowKey::by_id(TABLE_ENTITY, file), &kinds::FILE).and_then(|row| row.read::<EntityBody>());
+        body.filter(|body| body.fields.get("repository") == Some(&id_text(repository))).map(drop).ok_or_else(|| not_there("the file of the repository"))
+    }
+
+    /// A file's document read through the door at `version` (`None`: as it stands); `None` where the act is not
+    /// shown it or an operation of the version is erased.
+    fn document_at(&self, file: Id, version: Option<&Version>) -> Option<DocumentRead> {
+        self.core.memory().read_at(self.view, DocumentId::head(EntityId(file)), version)
     }
 
     /// The key of the row that holds one file content of a repository.
