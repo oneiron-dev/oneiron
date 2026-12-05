@@ -606,6 +606,10 @@ impl View for NarrowedView {
         self.values_for_row(key, &row).into_iter().next()
     }
 
+    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
+        self.tables.kinds.get(kind).map(|kind| kind.readers)
+    }
+
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         let out: Vec<(Vec<u8>, Row)> = self
             .base

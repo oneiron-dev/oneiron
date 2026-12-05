@@ -364,6 +364,12 @@ pub trait View {
     fn callers_value(&self, _key: &RowKey) -> Option<crate::scope::ScopeValue> {
         None
     }
+    /// The reader rule the kind named declares, as the kinds in force here say (`None`: a view that knows no
+    /// kinds, or a kind not in force). What Memory's one judge reads to hold a row of a `ReaderRule::Holders` kind
+    /// that has no holders row by NO member (the Owner alone), never open. It can NOT give a row.
+    fn kind_of(&self, _kind: &Name) -> Option<ReaderRule> {
+        None
+    }
     /// The rows of `table` with a key from `from` (included) up to `to` (left out; `None`: to
     /// the end of the table), at most `limit` of them, in key order (schedule-8: "what is due"
     /// is a range of an index keyed by time, not a prefix).

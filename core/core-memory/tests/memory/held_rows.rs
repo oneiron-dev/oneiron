@@ -125,3 +125,23 @@ fn a_plain_row_written_from_a_held_row_is_shown_to_its_holders_alone() {
     assert!(plain_row_shown_to(&view, &card_kind(), &card, &row, [&member("ann")]), "ann, the page's holder, is shown the card");
     assert!(!plain_row_shown_to(&view, &card_kind(), &card, &row, [&member("bo")]), "bo is not");
 }
+
+/// A row of a `Holders` kind whose holders row is not there (written before its kind's upgrade, or its list taken out
+/// of the store directly, as here) is held by NO member: the one judge reads the kind in force (`View::kind_of`), and
+/// the row is given to the Owner alone, never open to every reader its band admits.
+#[test]
+fn a_held_kinds_row_with_no_list_is_read_by_the_owner_alone() {
+    let mut v = Vault::new();
+    let mut kinds = core_base::register::RegisterBuilder::new("kind");
+    kinds.declare(&core_base::register::Name::new("test"), held().name.clone(), held()).expect("one kind");
+    v.handle.set_kinds(&kinds.close()).expect("the store takes the kinds in force");
+    let key = anns_page(&mut v, &held());
+    v.apply(&person("owner", 90), core_rows::store::Batch::new().delete(holders_key(&key)));
+    let view = v.view();
+    assert!(holders_of(&view, &key).is_none(), "the list is gone");
+    for who in ["ann", "bo"] {
+        assert!(read_row(&view, &member(who), &key).is_none() && read_row_by_one_reader(&view, &member(who), &key).is_none(), "{who} is given nothing of a held row no list names");
+        assert!(write_target(&view, &member(who), &key, true).is_err(), "{who} cannot write it");
+    }
+    assert!(read_row_by_one_reader(&view, &owner(), &key).is_some(), "the Owner reads it");
+}

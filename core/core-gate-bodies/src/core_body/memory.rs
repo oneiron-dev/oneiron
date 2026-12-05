@@ -472,6 +472,9 @@ impl View for ClaimsShownToCaller<'_> {
     fn callers_value(&self, key: &RowKey) -> Option<core_rows::scope::ScopeValue> {
         self.view.callers_value(key)
     }
+    fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+        self.view.kind_of(kind)
+    }
 }
 
 /// [`row_inside`]; with `ignoring_archive`, an archived row its reader would be shown but for its archive passes too

@@ -48,7 +48,9 @@ pub(crate) fn on_the_way(view: &dyn View, key: &RowKey, lineage: &Held) -> Vec<H
         Held::Lineage(lineage) => lineage.sources.keys().cloned().collect(),
         Held::Ground | Held::Unreadable => Vec::new(),
     };
-    std::iter::once(key.clone()).chain(subject).chain(sources).filter_map(|on| holders_of(view, &on)).collect()
+    // A row of a kind that declares `Holders` with no list stands held by no member (the Owner alone), never open.
+    let held_by_its_kind = |on: &RowKey| view.get(on).filter(|row| view.kind_of(&row.kind) == Some(ReaderRule::Holders)).map(|_| Holders { named: Vec::new() });
+    std::iter::once(key.clone()).chain(subject).chain(sources).filter_map(|on| holders_of(view, &on).or_else(|| held_by_its_kind(&on))).collect()
 }
 
 /// The holders rule beside the band, for ONE reader's own value (`scope`): true where every holders list on the
