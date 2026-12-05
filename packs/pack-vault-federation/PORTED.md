@@ -183,6 +183,15 @@ gave them (not opened again in the mend run), so that the run which writes the c
 - `person_link`. First caller: `fed.link.share` (G52-J6, G59). Open against OLD: the rule of a LINKED PAIR, written
   at `forms::LinkStateSeen::is_linked_pair` (missing or non-person ends refused on both sides, two different
   authors, both Owners' yes to this exact pair).
+  The second reading of the mend run names the old lines: `crates/oneiron/src/federation/coreference.rs` 78-96,
+  331-339 (both endpoints checked) and `crates/oneiron/src/note/coreference/access.rs` 30-45, 72-90 (live grants of
+  two distinct authors for the exact pair). The live body checks this vault's endpoint alone, and `shares_with`
+  takes a pact id it is handed, no live pact and no proof of either author.
+- `unsend`, its wire. Open against OLD (the second reading of the mend run): old
+  `crates/oneiron-store/src/deletion/coop_request.rs` 144-184 validates the local worlds and sorts and deduplicates
+  them in ONE canonical encoding, and `coop_reply.rs` 80-104 encodes the reply likewise; the forms here
+  (`unsend.rs` about 493-550) change those signed bytes and keep the old signing domains. Owed before anything is
+  signed or sent: one agreed, versioned wire with typed places, and a new domain or version where the bytes differ.
 
 ## Left for the spine
 

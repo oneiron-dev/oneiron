@@ -1,4 +1,4 @@
-# pack-vault-federation (`fed`): notes of the first build and of its mend run
+# pack-vault-federation (`fed`): notes of the first build and of its mend runs
 
 Three numbers, on the builders' machine, at the mend run: 2,109 lines of Rust, tests apart (2,056 at the first
 build; the mend run added 53: the declaration, the forms and the body; the rest are the pure rules ported ahead,
@@ -11,6 +11,15 @@ to 20), and 118.9 s once, right after a merge that rebuilt the core. 62 tests pa
 properties) and 20 in the one binary under `tests/`, each of which opens rooted vaults through the base host and
 the real Gate (`tests/gate/sentences.rs`: the doors of the first build; `tests/gate/mends.rs`: the doors of the
 mend run).
+
+THE LAST MEND RUN OF THIS WAVE (after two second readings of the mend run): on the builders' machine,
+`tools/test_change.py` for the pack took 17.8 s (build 2.8 s, run 15.0 s, load 55) and 112.8 s once, right after the
+merge that rebuilt the core; 68 tests pass: 42 unit and 26 in the one binary under `tests/` (`tests/gate/fail_closed.rs`:
+the six doors of this run, the first four seen to FAIL on the tree as it stood). `cargo check` was not measured
+again. What it changed is in the sections below: an offer is kept only where every place it names is a project the
+act is shown; no key record is kept in any row or held call; no verb declares an undo; a malformed frame is refused
+before a hold; a withdrawal keeps the row's lineage; the bound of 64 is per place; a redeem finds the vault's own
+invite at any place the act is shown. What it left open is said where it belongs, and in `PORTED.md`.
 
 THE PACK PREPARES AND SHOWS; IT AUTHORIZES NOTHING. A pact with another vault is Grant's: its terms, its id, its
 state and how it ends are the core's own forms (`core_pack_api::decls::grant`), both Owners sign them in Grant's own
@@ -36,7 +45,7 @@ No sentence is passed whole in this build: every one of them needs a second vaul
 | 4 | NOT PASSED: G52-J6; the stale mark G59, G96, G2 | none (the rule of the mark is `received_place`, on values) | everything |
 | 5 | NOT PASSED: G59, G19 | none | everything |
 | 6 | NOT PASSED: G59, G19, G5; ON VALUES ONLY | `an_ask_answered_decline_with_a_reason_is_declined_at_the_sender_and_erases_nothing_on_values`; `a_delete_asked_by_a_peer_for_a_row_that_peer_did_not_deliver_is_refused_on_values` | no row: a row of `fed.delivered` or `fed.unsend` cannot exist truthfully before a delivery does, so neither kind is declared and neither half goes through the Gate |
-| 7 | PART: the unsigned half PASSED; the signed half NOT PASSED: G52-J6 | `a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_offer`: the Owner's offer stands and his accept and end reach the body; a member by the role alone is refused at the Grant (`grant.missing_power`) at offer, accept, end and read; a member whom the Owner gave the four powers by name is refused by the body (`fed.owner_only`); the stored rows are one offer, as the Owner left it, and no stored row of any table holds the terms a member handed in. `a_member_and_the_linked_person_read_no_offer_no_invite_and_no_link_by_the_packs_read_given_by_name`: neither member is given the offer by the core's own reads | that a member cannot SIGN a pact's act: accept and end are closed for everyone |
+| 7 | PART: the unsigned half PASSED; the signed half NOT PASSED: G52-J6 | `a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_offer`: the Owner's offer stands and his accept and end reach the body; a member by the role alone is refused at the Grant (`grant.missing_power`) at offer, accept, end and read; a member whom the Owner gave the four powers by name is refused by the body (`fed.owner_only`); the stored rows are one offer, as the Owner left it, and no stored row of any table holds the terms a member handed in. `a_member_and_the_linked_person_read_no_offer_no_invite_and_no_link_by_the_packs_read_given_by_name`: the pack's read, given by name, is refused to a member and to the linked person by the body | that a member cannot SIGN a pact's act: accept and end are closed for everyone. AND WHAT A HELD CALL OF A MEMBER KEEPS: a member whom the Owner gave a power of the pack's by name can have a well-formed write HELD (where a policy asks) before the body refuses it `fed.owner_only`; the Gate's row of the held call keeps its whole input until the ask is answered or lapses: the terms (ids of the two vaults, of the opening and of places; never a key record, a frame with one is refused before the hold). The contract has no way to declare "the Owner's own call only" that the Gate judges before a hold: FED-N5 |
 | 8 | PART: the first half PASSED; the second NOT PASSED: G59 | `an_erase_of_a_person_removes_their_person_link_from_every_stored_row`: the other vault's id of the person is found in the link's stored row; with the body switched off, after the erase of the person's row no stored row of any table holds it and no row of the pack's kinds stands | a received place: none exists |
 | 9 | NOT PASSED: G59, G8 | none | everything; the key `fed.received.stays_foreign` is not declared until the verb that reads it lands |
 
@@ -112,25 +121,34 @@ value as its default:
 ## What stays after an erase, and why
 
 - A link (`fed.person_link`) goes with the erase of the person here: proved by the scan of every stored row.
-- An offer (`fed.offer`), OPEN OR WITHDRAWN, goes with the erase of each PROJECT of this vault its shares name: it
-  is written from that project's row with Memory's move (a project the act is shown here; the pack is not told
-  which party this vault is, so it looks on both sides). Proved with the body switched off: after the erase no
-  stored row of the pack holds the project's id, and no stored row of any table holds the offer's opening or a
-  party's key record. A withdrawn row drops what each side shows and both key records from its own bytes and KEEPS
-  its lineage (a body can drop no row of lineage; the Gate refuses it): the erase of the project takes it too.
-- LIMITS OF THAT, each kept until its need lands:
-  - A share that names NO project of this vault (a room on the relationship axis, a facet, a whole world, or a
-    project of the other vault) gives the offer no source: no row of Memory's stands for such a place that a body
-    can write from (FED-N4). Its ids stay in the OPEN row until the Owner withdraws it.
-  - A project that stops standing WITHOUT an erase, while every other project of the offer does too, leaves a
-    withdrawal or a second make with no source to write from, and the Gate refuses the put that would drop the
-    lineage (`gate.not_your_table`). Not met in a test; the erase of the project, which takes the row, is the way out.
-  - STORED UNVERIFIED: a party's key record. It is bytes of the core's own form (`PactParty.key`) that a caller
-    chooses, up to 65,536 for each party. The contract offers no decoder that takes bytes as a public key record
-    (looked for in `core-pack-api`, the contract's declarations and rows, and the news of the encryption switch:
-    the decoder is the core's own and not offered to a pack), and the pack writes no parser of its own: FED-N3
-    stays the need. An open offer's row holds them as they were handed in; the withdrawal and the erase of a
-    shown project drop them.
+- An offer (`fed.offer`), OPEN OR WITHDRAWN, goes with the erase of EVERY place it names. FAIL CLOSED since the
+  last mend run: terms are kept only if every share, on either side, names exactly one project whose row the act's
+  view shows, in that project's world and nothing finer; the offer is written from each such row with Memory's
+  move. A project erased BEFORE the draft, a project that is not there, a room and a facet are refused
+  (`fed.place_not_resolved`), for `fed.offer.make` and `fed.invite.redeem` alike, and nothing is stored
+  (`terms_that_name_an_erased_project_a_project_that_is_not_there_a_room_or_a_facet_are_refused_and_no_row_keeps_the_id`).
+  The erase is proved with the body switched off: after it no stored row of the pack holds the project's id and no
+  stored row of any table holds the offer's opening.
+- A WITHDRAWAL KEEPS THE LINEAGE THE ROW HAS. The withdrawn row drops what each side shows and is written from the
+  sources Memory names for the row as it stands (`sources_of`), not from what the terms resolve to now. A source the
+  withdrawing act is not shown is not named by the body and is not dropped: Memory's put again keeps the old lineage
+  standing where the write adds nothing to it, or refuses the move before the commit (its own word). Proved for a
+  project the act is shown (`a_withdrawn_offer_names_its_project_in_its_own_row_no_more_and_still_goes_with_the_projects_erase`);
+  NOT met in a test for a source the act is not shown: the Owner, who alone withdraws, is shown his projects, and
+  no door of this build makes a project he is not shown.
+- NO KEY RECORD IS KEPT, in no row and in no held call. A party's key record is bytes a caller chooses, and the
+  contract offers no check that bytes are a public key (FED-N3). Terms that carry one are refused by the body
+  (`fed.key_record_not_kept`), and the pack's `reads_input` says no to them, so where a policy would hold the write
+  the Gate refuses the frame first (`gate.input_unreadable`) and holds nothing
+  (`terms_that_carry_a_key_record_are_refused_and_no_stored_row_and_no_held_call_keeps_its_bytes`: marker bytes in
+  a key, a scan of every stored row). The way taken is narrower than leaving the keys out of the stored draft: a
+  draft stored without its keys would still leave them in a held call's input. Terms are prepared with both key
+  records empty; the key records join at the signed act (G52-J6), checked by the core.
+- WHAT CANNOT BE OFFERED until the needs land: a room or a facet (FED-N4: no row a body can write from stands for
+  such a place); ANY place of the other vault (FED-N1: the pack is not told which party this vault is, so every
+  share of both sides must resolve here, and terms in which the other vault shows something are refused); terms
+  with a key record (FED-N3). What can be: terms in which the shares name projects of this vault the Owner's act
+  is shown, and terms that show nothing.
 - An invite (`fed.invite`) is reached by no erase: it holds a hash, a state and a moment, no id of a person or a
   place. Who made it is in the Gate's receipt, not in the row.
 - A removed link keeps its row (the three ids and the state `Removed`) until the person's erase: a row that a body
@@ -138,25 +156,34 @@ value as its default:
 
 ## The bounds of this pack (ceilings in code, on what a caller chooses)
 
-These three are bounds of THIS pack, not rules of the old route: 4,096 shares for each side of the terms
-(`fed.too_large`), 65,536 bytes for a party's key record (`fed.too_large`; it bounds the bytes, it does not show
-that they are a key), and 64 open offers at one place (`fed.too_many_open_offers`; the next is taken after one
-withdrawal; terms that stand open are answered, not counted again). Withdrawn rows are not counted and not bounded.
+These two are bounds of THIS pack, not rules of the old route: 4,096 shares for each side of the terms
+(`fed.too_large`), and 64 open offers PER PLACE (`fed.too_many_open_offers`; the next is taken after one
+withdrawal; terms that stand open are answered, not counted again). The 64 are counted among the rows AT the place
+the make writes to, the call's place: offers at a place inside it or above it have their own count
+(`the_bound_on_open_offers_counts_the_rows_at_the_place_of_the_make_alone`). The bound on a key record is gone with
+the key record. NOT DONE: withdrawn rows are not counted, not bounded and never dropped, and a make still reads and
+decodes every offer the act's view gives to count the open ones at its place (the key of a row is a fingerprint of
+its place and id, so no prefix names a place); a count kept in a row, or a key that starts with the place, is owed.
 
 ## What the mend run changed in what a caller sees
 
-- AN UNDO APPLIES ONLY TO AN ACT THAT WROTE. Every write answers the member `changed`. A call that found the row
-  standing (a put of a link that stands, a confirm of a link this side confirmed, a make of an open offer or an
-  open invite, a revoke of a revoked invite, a withdrawal of a withdrawn offer, a redeem of terms that stand open)
-  writes nothing and answers `changed: false`: "nothing changed". The verb's declared undo would then take back
-  ANOTHER call's act, so a caller reads `changed` before it offers an undo. The declaration can say this only in
-  words: a verb names one undo for all its cases (the need DOCED-UNDO-BY-CASE, filed by the lead).
+- NO VERB DECLARES AN UNDO (the last mend run). Every write answers the member `changed`; a call that found the row
+  standing writes nothing and answers `changed: false`. The core reads a verb's declared undo before the body ran,
+  one undo for all the verb's cases, so the undo of a call that wrote nothing took the row an EARLIER act wrote:
+  seen in `the_declared_undo_of_a_make_that_changed_nothing_does_not_take_the_offer_an_earlier_act_made` before the
+  mend (the first act's offer read withdrawn). Every write but the withdrawal (one-way) now declares
+  `Undo::Unstated`, which holds on silence, until an undo can be bound to the change it undoes (the need
+  DOCED-UNDO-BY-CASE, filed by the lead). BY HAND, the Owner takes back: an offer or a draft with
+  `fed.offer.withdraw` (one-way: the same terms made again open it again); an invite with `fed.invite.revoke`
+  (and `fed.invite.make` opens it again); a link with `fed.link.remove`.
 - `fed.invite.redeem` IS THE PREPARATION OF A LOCAL DRAFT from a link the Owner was handed. NOTHING IS VERIFIED
   before the way in for another vault's rows (G59): not where the link came from, not that its invite lives. The
-  one check is local: the link is not an invite this vault holds as its own. The draft's origin says so
+  one check is local: the link is not an invite this vault holds as its own, at ANY place the act's view gives
+  (`a_link_this_vault_made_at_another_place_than_the_redeems_is_refused_as_the_vaults_own`: an invite's key holds
+  its place, so the link is looked for among the invites, each decoded). The draft's origin says so
   (`OfferOrigin::UnverifiedLink`). On terms that stand open already, in either order, the row is left as it
-  stands and the answer gives its own origin: a redeem never takes over an offer the Owner made, so its undo
-  (a withdrawal) reaches only a draft the redeem opened.
+  stands and the answer gives its own origin: a redeem never takes over an offer the Owner made. A draft is
+  kept under the same rules as an offer (every place a shown project, no key record).
 - `slate.draft` of `grant-slate` IS ANOTHER DRAFT, and the call is not made: it drafts a slate of modes for ONE
   ACTOR's tools and powers (`DraftArgs { description: Description }`: a tool server, an agent or a pack, with its
   things and their data classes), not the terms of a pact between two vaults (two parties, places, a guest's
@@ -169,7 +196,10 @@ withdrawal; terms that stand open are answered, not counted again). Withdrawn ro
   (`fed.owner_only`). Where deleting never asks, the body refuses at once.
 - A LINK STAYS PROVISIONAL. The far end is an id the caller hands in. `fed.link.confirm` records the yes of
   THIS vault's Owner alone (`ConfirmedHere`); no verb of this build writes a state that is a linked pair, and
-  `LinkStateSeen::is_linked_pair` is false for every state. What the run that joins the peer's verified yes
+  `LinkStateSeen::is_linked_pair` is false for EVERY state of this build, so the door
+  `a_link_confirmed_by_this_side_alone_reads_confirmed_here_and_no_state_of_this_build_is_a_linked_pair` proves the
+  states a link passes through, not a cut: its assertion on `is_linked_pair` cannot fail before a state of two
+  proofs exists. What the run that joins the peer's verified yes
   (G59) owes is written there: both ends proved persons, two different authors, both Owners' yes to the exact
   pair (old `crates/oneiron/src/federation/coreference.rs` and `crates/oneiron/src/note/coreference/access.rs`).
 
@@ -188,6 +218,9 @@ withdrawal; terms that stand open are answered, not counted again). Withdrawn ro
 - `fed.offer.make` from another pack's body (the pack `build-cache`): refused `fed.owner_only`. It opens in the run
   that proves it with a calling pack beside it.
 - That THIS vault is a party of the terms it prepares: not checked; a body is not told its vault's id (FED-N1).
+  Until then every share of both sides must be a project this act is shown, so no place of the other vault is offered.
+- A malformed frame is refused before a hold: one pure decoder reads a verb's arguments for the Gate's question
+  (`reads_input`) and for the body (`a_write_whose_arguments_do_not_read_as_the_verbs_form_is_refused_before_a_hold`).
 - "One live pact per peer" (old FIX 3016, `require_one_connect_per_peer`): not held by the pack, which reads no
   pact. It is Grant's to hold.
 - `fed.link.put` by anyone but the Owner (the proposals of a consolidation run, old
