@@ -200,7 +200,7 @@ fn not_shown() -> Refusal {
 
 /// The caller is one the artifact admits: `artifacts.admits` of its published pointer, asked inside this act, whose
 /// proved actor is the caller. Anyone else gets what a caller gets who is not shown the artifact, before any row of
-/// the app is read: no word tells him an app is there (old: 404). A link's holder and a visitor are no caller here
+/// the app is read: no word tells the caller an app is there (old: 404). A link's holder and a visitor are no caller here
 /// (G16, G8): `artifacts` stores no such tier.
 fn admitted(core: &dyn CoreCalls, artifact: &RowKey) -> Result<(), Refusal> {
     let named = artifacts::PointerNamed { artifact: artifact.clone(), pointer: Pointer::Published };

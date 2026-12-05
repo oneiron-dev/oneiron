@@ -94,7 +94,7 @@ pub mod words {
     /// The guest asked for a verb while the app holds no Grant of its own (need G39).
     pub const NO_APP_GRANT: Name = Name::new("app.no_app_grant");
     /// The artifact named is not shown to the act at the call's place, or (for `app.handle`) its published pointer
-    /// does not admit the caller: one answer, so no word tells him an app is there.
+    /// does not admit the caller: one answer, so no word tells the caller an app is there.
     pub const NO_SUCH_ARTIFACT: Name = Name::new("app.no_such_artifact");
     /// The arguments do not read as the verb's input form, an answer of `artifacts` does not read as its form, the
     /// request's path is not app-relative (`/` then URI path characters: no query, fragment, scheme or host), or a

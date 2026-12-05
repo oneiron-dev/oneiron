@@ -12,6 +12,9 @@ use pack_artifacts::forms::Serve;
 /// (`guest.rs`).
 const NO_RUNNER_HERE: Name = Name::new("gate.not_available_here");
 
+/// The Gate's word for a caller whose Grants name no power of the verb.
+const NO_POWER: Name = Name::new("grant.missing_power");
+
 /// `app.enable` while the server side is on is refused; `app.disable` keeps the row and its pin; a disable of a
 /// server side that is off writes nothing and says so (`changed: false`); an enable turns it on again.
 #[test]
@@ -88,16 +91,18 @@ fn turning_the_server_side_on_widened_no_audience() {
 }
 
 /// Sentence 5, its first half, and the second reader every pack owes: a member with the role preset gets nothing
-/// of the app from `app.state.read`, and the core's own read by kind gives him none of its rows.
+/// of the app from `app.state.read`, and the core's own read by kind gives the member none of its rows.
 #[test]
 fn a_reader_with_no_app_admin_gets_nothing_from_app_state_read() {
-    let mut vault = vault();
-    let artifact = artifact(&mut vault, "write marker-wren 1");
-    enable(&mut vault, &artifact);
+    let script = std::sync::Arc::new(super::guest::Script::default());
+    let mut vault = super::guest::vault_running(&script);
+    let artifact = super::guest::artifact_with(&mut vault, "write marker-wren 1");
+    let _: pack_app_runtime::forms::AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
     let member = vault.let_in("a member", Some(home()));
     let answer = vault.call_as(&member.key, verbs::STATE_READ, &AppNamed { artifact: artifact.clone() }, home());
     let CallAnswer::Refused { refusal, .. } = answer else { panic!("a member with no app.admin is refused: {answer:?}") };
-    assert!(!format!("{refusal:?}").contains("marker-wren"), "the refusal carries nothing of the app");
+    assert_eq!(refusal.word, NO_POWER, "the Gate's own refusal: no Grant of the member's names app.enable");
+    assert!(!format!("{refusal:?}").contains("marker-wren"), "the refusal carries nothing of the app's state");
     // The core's own read of a declared kind (`memory.read_by_kind`, its form `KindSelection { kind, limit }`): a
     // member holds its power and is answered, with no row of the app. (The Owner is answered no row of a pack's own
     // table by it either: NOTES.md, sentence 5; APP-N1 stands as filed.)
@@ -108,7 +113,8 @@ fn a_reader_with_no_app_admin_gets_nothing_from_app_state_read() {
     }
     let elsewhere_read = vault.owner_answer(verbs::STATE_READ, &AppNamed { artifact: artifact.clone() }, elsewhere());
     assert_eq!(word(elsewhere_read), words::NO_SUCH_ARTIFACT);
-    assert!(state(&mut vault, &artifact).is_empty(), "the Owner reads the app's state at home");
+    let seen = state(&mut vault, &artifact);
+    assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.value.as_slice())).collect::<Vec<_>>(), [("marker-wren", b"1".as_slice())], "the Owner reads the app's state at home");
 }
 
 /// Sentence 6, its `app.backend` half, and the erase every pack owes: with this pack's body switched off, the store
