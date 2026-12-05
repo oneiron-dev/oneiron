@@ -182,7 +182,7 @@ gave them (not opened again in the mend run), so that the run which writes the c
   from a label.
 - `person_link`. First caller: `fed.link.share` (G52-J6, G59). Open against OLD: the rule of a LINKED PAIR, written
   at `forms::LinkStateSeen::is_linked_pair` (missing or non-person ends refused on both sides, two different
-  authors, both Owners' consent to this exact pair).
+  authors, both Owners' yes to this exact pair).
 
 ## Left for the spine
 

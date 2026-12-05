@@ -160,7 +160,7 @@ pub struct LinkAnswer {
 
 /// A link's state. EVERY state of this build is PROVISIONAL: the far end (the other vault's person) is proved by
 /// nothing, so no state here says the two are a linked pair that may be used. `Proposed`: put. `ConfirmedHere`:
-/// the Owner of THIS vault consented; it records this side's consent alone. A link is shared with no vault in
+/// the Owner of THIS vault said yes; it records this side's yes alone. A link is shared with no vault in
 /// this build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkStateSeen {
@@ -173,8 +173,8 @@ impl LinkStateSeen {
     /// Whether a link in this state is a LINKED PAIR, usable across a pact: never, in this build. OWED BY THE RUN
     /// THAT JOINS G59 (the old `crates/oneiron/src/federation/coreference.rs`, lines 78 to 96 and 331 to 339, and
     /// `crates/oneiron/src/note/coreference/access.rs`, lines 30 to 45 and 72 to 89): a missing endpoint or one
-    /// that is no person is refused on BOTH sides; the two consents have distinct authors; both Owners consent to
-    /// this exact pair. Only a state written with the peer's VERIFIED consent may answer true here, and no verb of
+    /// that is no person is refused on BOTH sides; the two who say yes are distinct authors; both Owners say yes to
+    /// this exact pair. Only a state written with the peer's VERIFIED yes may answer true here, and no verb of
     /// this build writes one.
     #[must_use]
     pub const fn is_linked_pair(self) -> bool {

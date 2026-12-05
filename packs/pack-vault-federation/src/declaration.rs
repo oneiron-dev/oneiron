@@ -60,7 +60,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::ACCEPT, form::ACCEPT_ARGS, form::NOTHING),
         VerbDecl::read(verbs::END, form::END_ARGS, form::NOTHING),
         write(verbs::LINK_PUT, form::LINK_ARGS, form::LINK_ANSWER, verbs::LINK_REMOVE),
-        // No verb takes this side's consent back to proposed, and a removed link put again is proposed, not what it
+        // No verb takes this side's yes back to proposed, and a removed link put again is proposed, not what it
         // was: neither names an undo.
         VerbDecl::write(verbs::LINK_CONFIRM, form::LINK_ARGS, form::LINK_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]),
         VerbDecl::write(verbs::LINK_REMOVE, form::LINK_ARGS, form::LINK_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS]),

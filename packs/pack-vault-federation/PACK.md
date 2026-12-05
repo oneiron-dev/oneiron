@@ -8,7 +8,7 @@ the person of another vault they are.
 
 Nothing about the other vault is verified in this build. A draft prepared from a link names that link as
 unverified: nothing shows where the link came from or that its invite lives. A link between two persons is
-provisional: the other vault's person is an id the Owner typed in, and his confirm records this vault's consent
+provisional: the other vault's person is an id the Owner typed in, and his confirm records this vault's yes
 alone. A withdrawn offer forgets what it showed: withdrawing deletes the only copy of its shares and key records,
 and the vault's policy on deleting items governs it. An open offer keeps the key records as they were handed in,
 unchecked, and goes with the erase of a project of this vault that it shows.

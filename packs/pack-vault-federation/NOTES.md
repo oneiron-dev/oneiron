@@ -167,10 +167,10 @@ withdrawal; terms that stand open are answered, not counted again). Withdrawn ro
   of the pack's, the Grant (`grant.missing_power`); with the power by name, the CLASS (held where the policy on
   deleting items asks, whatever the policy on reversible work says), and only after the Owner's yes the body
   (`fed.owner_only`). Where deleting never asks, the body refuses at once.
-- A LINK STAYS PROVISIONAL. The far end is an id the caller hands in. `fed.link.confirm` records the consent of
+- A LINK STAYS PROVISIONAL. The far end is an id the caller hands in. `fed.link.confirm` records the yes of
   THIS vault's Owner alone (`ConfirmedHere`); no verb of this build writes a state that is a linked pair, and
-  `LinkStateSeen::is_linked_pair` is false for every state. What the run that joins the peer's verified consent
-  (G59) owes is written there: both ends proved persons, two different authors, both Owners' consent to the exact
+  `LinkStateSeen::is_linked_pair` is false for every state. What the run that joins the peer's verified yes
+  (G59) owes is written there: both ends proved persons, two different authors, both Owners' yes to the exact
   pair (old `crates/oneiron/src/federation/coreference.rs` and `crates/oneiron/src/note/coreference/access.rs`).
 
 ## What is NOT done, each with its reason

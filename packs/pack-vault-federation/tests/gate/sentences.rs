@@ -269,7 +269,7 @@ fn a_member_who_is_not_an_owner_can_neither_offer_accept_nor_end_and_reads_no_of
     assert_eq!(rows_of_the_pack(&mut vault), vec!["fed.offer (fed.offer)".to_string()], "no member's call left a row");
 }
 
-/// A link's life: put, it is proposed; the Owner of this vault consents and nothing else does; put again while it stands,
+/// A link's life: put, it is proposed; the Owner of this vault says yes and nothing else does; put again while it stands,
 /// nothing changes; removed, it reads removed and can be neither removed nor confirmed; put again it is proposed
 /// again. A person who is not in the vault is no person to link.
 #[test]

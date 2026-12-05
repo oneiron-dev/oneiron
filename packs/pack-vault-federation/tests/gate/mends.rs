@@ -212,7 +212,7 @@ fn a_redeem_of_terms_that_stand_open_leaves_the_row_and_says_that_nothing_change
 }
 
 /// A link whose far end nothing proves stays PROVISIONAL: put and then confirmed by the Owner of this vault, it
-/// reads `ConfirmedHere` (this side's consent alone), and neither the verbs' answers nor `fed.read` give it, in
+/// reads `ConfirmedHere` (this side's yes alone), and neither the verbs' answers nor `fed.read` give it, in
 /// any state it passes through, as a linked pair.
 #[test]
 fn a_link_confirmed_by_this_side_alone_is_provisional_and_no_read_gives_it_as_a_linked_pair() {

@@ -64,10 +64,10 @@ pub fn put(act: &Act, args: LinkArgs) -> Result<Answer, Refusal> {
     }
 }
 
-/// `fed.link.confirm`: the Owner of THIS vault consents to a link that stands; nothing else does (old lines 44 to
-/// 75). It records this side's consent alone, and the link stays PROVISIONAL: the far end is proved by nothing
+/// `fed.link.confirm`: the Owner of THIS vault says yes to a link that stands; nothing else does (old lines 44 to
+/// 75). It records this side's yes alone, and the link stays PROVISIONAL: the far end is proved by nothing
 /// here (`there` is an id the caller handed in), so the state it writes is `ConfirmedHere`, never a linked pair
-/// (`LinkStateSeen::is_linked_pair` says what the run that joins the peer's verified consent owes).
+/// (`LinkStateSeen::is_linked_pair` says what the run that joins the peer's verified yes owes).
 pub fn confirm(act: &Act, args: LinkArgs) -> Result<Answer, Refusal> {
     owner_decided(act)?;
     match standing(act, &args)?.ok_or_else(no_such_link)? {
