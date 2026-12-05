@@ -258,10 +258,13 @@ fn on_the_bench_a_switch_on_a_moved_head_is_base_moved_a_merge_then_works_and_an
     b.call::<_, Settled>("alder", verbs::ACCEPT, &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge }).expect("a merge then works");
     assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk");
 
-    // An unmoved head: the switch moves it, and the undo puts it back once.
+    // An unmoved head: the switch moves it, and the undo puts it back once. The words the undo puts back are the
+    // text door's (an undo of the old door's first text is refused until need DOCED-OP-SOURCES).
+    let shallows = b.anchor("alder", head, "shallows");
+    b.edit("alder", head, Placement::ReplaceQuotedSpan, &shallows, "shoals").unwrap();
     let second = b.fork("birch", head, None);
     let before = b.text(head);
-    let on_fork = b.anchor("birch", second.fork, "shallows");
+    let on_fork = b.anchor("birch", second.fork, "shoals");
     b.edit("birch", second.fork, Placement::ReplaceQuotedSpan, &on_fork, "reeds").unwrap();
     let switched: Settled = b.call("alder", verbs::ACCEPT, &AcceptArgs::Fork { fork: second.fork, how: AcceptHow::Switch }).expect("the switch lands");
     assert_eq!(switched.forks[0].state, ForkState::Switched);
@@ -516,8 +519,11 @@ fn on_the_bench_an_accept_brings_one_fork_in_and_forks_accepted_one_by_one_chain
 
     // The undo puts back exactly one accept: the last. The first is no longer the head and stays.
     assert_eq!(word(b.call::<_, Settled>("alder", verbs::UNDO_ACCEPT, &UndoAcceptArgs { entity: head.entity, head_move: first_move.head_move })), words::BASE_MOVED);
-    b.call::<_, Settled>("alder", verbs::UNDO_ACCEPT, &UndoAcceptArgs { entity: head.entity, head_move: second_move.head_move }).expect("the last accept is taken back");
-    assert_eq!(b.text(head).text, after_one.text, "the head reads as before the second accept, the first accept's text in it");
+    // The last accept took out the first text's `heron`, the old door's: its undo cannot name the rows those words
+    // were written from, and is refused, nothing written (need DOCED-OP-SOURCES; the undo of the text door's words
+    // is the bench's switch above and the door's sentence 3).
+    assert_eq!(word(b.call::<_, Settled>("alder", verbs::UNDO_ACCEPT, &UndoAcceptArgs { entity: head.entity, head_move: second_move.head_move })), words::RESTORED_TEXT_SOURCES_NOT_SHOWN);
+    assert_eq!(b.text(head).text, "the egret stood in the shallows at dusk", "the refused undo wrote nothing");
 }
 
 /// `documents.write_whole` with `documents.diff.wait` 0 goes the way of a rewrite fork and reads the CALLER'S

@@ -265,6 +265,33 @@ fn a_rewrite_past_the_diffs_bound_that_copies_a_first_text_written_from_a_source
     assert_eq!(refused(answer).word.as_str(), "documents.restored_text_sources_not_shown", "the rewrite names no row the copied words were written from: it is refused");
 }
 
+/// MARKER of need DOCED-VERSION-OF-LINE (both readings' HIGH; the core's, no mend in the pack). It pins TODAY'S
+/// answer of the two clauses that turn when the core's `read_at` refuses a version not of the named line: (1) a
+/// fork's operation whose characters were all taken out later is in no read the pack can see, so the head read at
+/// the version `documents.edit` answered for it reads the fork's text; (2) an anchor made on the head after the
+/// fork authorises an edit of the fork while its quote still matches. When the need lands, both asserts turn into
+/// refusals (`documents.not_shown` for the read, no edit for the anchor): change them then, do not delete the test.
+#[test]
+fn doced_version_of_line_marker_a_wholly_deleted_fork_version_reads_on_the_head_and_a_later_head_anchor_edits_the_fork_until_the_core_refuses() {
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    let forked: Forked = by(&mut vault, None, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
+    let dawn = anchor(&mut vault, None, forked.fork, 35, 39);
+    let on_fork: Edited = by(&mut vault, None, verbs::EDIT, &replace(forked.fork, dawn, "FORK-ONLY-WORDS", Vec::new()));
+    let words = anchor(&mut vault, None, forked.fork, 35, 50);
+    assert_eq!(words.quote, "FORK-ONLY-WORDS");
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(forked.fork, words, "dusk", Vec::new()));
+    // (1) Today the head, read at the fork's version, folds the fork's wholly deleted operation.
+    let (read, _) = text_of(&mut vault, head, Some(on_fork.after));
+    assert_eq!(read, "the heron stood in the shallows at FORK-ONLY-WORDS", "today's answer; turns into a refusal with DOCED-VERSION-OF-LINE");
+    // (2) An anchor made on the head after the fork, its quote unchanged on the fork, edits the fork today.
+    let stood = anchor(&mut vault, None, head, 10, 15);
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(head, stood, "waded", Vec::new()));
+    let heron = anchor(&mut vault, None, head, 4, 9);
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(forked.fork, heron, "egret", Vec::new()));
+    assert_eq!(text_of(&mut vault, forked.fork, None).0, "the egret stood in the shallows at dusk", "today's answer; turns into no edit with DOCED-VERSION-OF-LINE");
+}
+
 /// What ran in the ticks after an answer: of each receipt of `verb` that did not end held, its end and its word.
 fn ran(vault: &mut Vault, verb: &Name) -> Vec<(ReceiptEnd, Option<String>)> {
     let (receipts, _) = vault.ticks_and_refusals(8);
@@ -320,7 +347,7 @@ fn an_agent_settles_no_proposal_it_opened_another_requester_with_a_reviewers_yes
 /// a machine of their own, and the edits meet at the exchange; then the other machine deletes only the character
 /// just before a quote that does not change, and the replace on that quote's anchor is tried after the exchange.
 #[test]
-fn sentence_1_on_two_machines_two_peoples_edits_meet_at_the_exchange_and_a_delete_just_before_a_quote_is_tried() {
+fn sentence_1_on_two_machines_two_peoples_edits_meet_and_doced_cursor_marker_a_delete_just_before_a_quote_detaches_until_the_core_cursor_lands() {
     let mut first = vault();
     let head = page(&mut first, "heron", TEXT);
     let member = first.let_in("a member", Some(home()));

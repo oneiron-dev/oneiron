@@ -250,10 +250,9 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
     // CHOICE[DOCED-8]: a body has no clock. Of the wait, 0 is read; any other value runs the diff, bounded by the
     // characters it may change (`DIFF_CHANGED_CHARACTERS`): past them it is not finished.
     let runs = changed_runs(&base.text, &args.text);
-    // The writer's power over the head was judged before this body ran (the verb's own name). The choice of a fork
-    // for a caller with no power over the head is the core's document policy, not built: such a caller is refused
-    // or held at the Gate.
-    match route_whole_text(wait, |_| if runs.is_some() { DiffRun::Finished } else { DiffRun::RanOut }, true) {
+    // The writer's power over the head was judged before this body ran (the verb's own name): a caller with no
+    // power over the head is refused or held at the Gate, so no route here proposes a fork for want of it.
+    match route_whole_text(wait, |_| if runs.is_some() { DiffRun::Finished } else { DiffRun::RanOut }) {
         WholeTextRoute::MergeIntoHead => {
             let runs = runs.unwrap_or_default();
             // Each run that differs is its own change; every unchanged run between them keeps its characters, so an
@@ -268,6 +267,6 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
             let (after, batch) = act.memory.edit(act.view, &kind, &act.writer(), head, &base.version, changes, act.source(), &args.sources)?;
             done(&WholeWritten::MergedIntoHead { before: base.version, after, took, landed: Some(landed), runs: written }, batch, Some(receipts::EDITED))
         }
-        WholeTextRoute::ProposedFork | WholeTextRoute::RewriteFork => rewrite_fork(),
+        WholeTextRoute::RewriteFork => rewrite_fork(),
     }
 }

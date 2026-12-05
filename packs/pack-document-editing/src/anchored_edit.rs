@@ -205,27 +205,16 @@ pub enum DiffRun {
 pub enum WholeTextRoute {
     /// The diff's small operations merge into the head; no concurrent edit is overwritten.
     MergeIntoHead,
-    /// The diff finished, but the writer may not write the head: its operations wait as a fork.
-    ProposedFork,
     /// The whole text is kept, complete, as a rewrite fork, and never a partly found diff (DOCED-I4). It
     /// does not go to the head without a switch, whatever the writer's power (old line 186).
     RewriteFork,
 }
 
-/// Routes a whole new text (old lines 243 to 320), in the old order: the wait, then the diff, then the
-/// writer's power. A wait of 0 takes the rewrite fork at once and the diff is not run (old line 243).
-pub fn route_whole_text(
-    diff_wait_ms: u32,
-    run_diff: impl FnOnce(u32) -> DiffRun,
-    may_write_head: bool,
-) -> WholeTextRoute {
-    if diff_wait_ms == 0 || run_diff(diff_wait_ms) == DiffRun::RanOut {
-        WholeTextRoute::RewriteFork
-    } else if may_write_head {
-        WholeTextRoute::MergeIntoHead
-    } else {
-        WholeTextRoute::ProposedFork
-    }
+/// Routes a whole new text (old lines 243 to 320), in the old order: the wait, then the diff (the writer's power
+/// over the head is the Gate's, judged before the body runs). A wait of 0 takes the rewrite fork at once and the
+/// diff is not run (old line 243).
+pub fn route_whole_text(diff_wait_ms: u32, run_diff: impl FnOnce(u32) -> DiffRun) -> WholeTextRoute {
+    if diff_wait_ms == 0 || run_diff(diff_wait_ms) == DiffRun::RanOut { WholeTextRoute::RewriteFork } else { WholeTextRoute::MergeIntoHead }
 }
 
 /// Whether a whole new text says anything its base did not: a text equal to its base is no prose of its
@@ -357,11 +346,9 @@ mod tests {
     #[test]
     fn a_whole_text_past_the_wait_is_a_rewrite_fork_whatever_the_power() {
         let mut ran = false;
-        assert_eq!(route_whole_text(0, |_| { ran = true; DiffRun::Finished }, true), WholeTextRoute::RewriteFork);
+        assert_eq!(route_whole_text(0, |_| { ran = true; DiffRun::Finished }), WholeTextRoute::RewriteFork);
         assert!(!ran, "a wait of 0 runs no diff");
-        assert_eq!(route_whole_text(2000, |_| DiffRun::RanOut, true), WholeTextRoute::RewriteFork);
-        assert_eq!(route_whole_text(2000, |_| DiffRun::RanOut, false), WholeTextRoute::RewriteFork);
-        assert_eq!(route_whole_text(2000, |wait| { assert_eq!(wait, 2000); DiffRun::Finished }, true), WholeTextRoute::MergeIntoHead);
-        assert_eq!(route_whole_text(2000, |_| DiffRun::Finished, false), WholeTextRoute::ProposedFork);
+        assert_eq!(route_whole_text(2000, |_| DiffRun::RanOut), WholeTextRoute::RewriteFork);
+        assert_eq!(route_whole_text(2000, |wait| { assert_eq!(wait, 2000); DiffRun::Finished }), WholeTextRoute::MergeIntoHead);
     }
 }
