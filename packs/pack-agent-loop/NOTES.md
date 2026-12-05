@@ -121,6 +121,12 @@ The pure modules are in PORTED.md.
 - What the view served the step (the board's frame, other messages) is not a source yet: NEED-NOW record_served.
 
 ## What is NOT done, each with its reason
+- A STOP OF THE SENDING TRY ITSELF: when the try that sends is handed again with the SAME bytes (its entry's commit
+  lost after the model answered), the pack cannot tell it from the first: the opened part names it as the sender.
+  On the builders' bench the same try handed again sent a second request (the outer act is new each time there, and
+  the Gate's record of the inner off-the-record call did not answer it as made before). What closes it: a mark
+  committed before the send in an act of its own that the same try's rerun sees (NEED-NOW journal-before-send),
+  or the Gate answering the rerun's inner call as not at hand (then it closes not confirmed, as the body reads it).
 - The program's calls and the speech's post (G34, c-carried-1); the step's `acts` and `turn` stay empty.
 - A note to a parked run, and a steer or an interrupt between steps (G162: `CoreCalls` has no note-to-try):
   `loop.seat.note` answers `taken: false`; `step_signals` is ported and not applied.
