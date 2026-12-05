@@ -202,7 +202,7 @@ impl Act<'_> {
         if document.fork.is_some() {
             let live_on_head = ops(self.memory.read_at(self.view, head, None));
             if unknown.iter().any(|op| live_on_head.contains(op)) {
-                return Err(not_shown());
+                return Err(Refusal::new(words::NOT_SHOWN, "the version is the head's, written after the fork opened: make the anchor on the fork with documents.anchor"));
             }
         }
         let mut foreign: BTreeSet<OpId> = BTreeSet::new();
