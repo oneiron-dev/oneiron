@@ -1,4 +1,4 @@
-# pack-document-editing (the pack `documents`): notes of the first build, its mend run, and the run on the text door
+# pack-document-editing (the pack `documents`): notes of the first build, its mend run, the run on the text door and the mend of its reading
 
 ## The three numbers
 - Lines of Rust: 1,835 of code and 1,854 of tests (budget 40,000). The run on the text door took 109 lines of
@@ -33,21 +33,54 @@ rise and no install of a landed version is owed.
 ## The gate, sentence by sentence (the brief, section 6), through the base host
 | # | Sentence | Through the base host | Need |
 |---|---|---|---|
-| 1 | Two edits at two anchors both stand; a moved span is still replaced; a gone anchor is detached with its quote | PASSED: `text_door::sentence_1_two_people_edit_at_two_anchors_a_moved_span_is_still_replaced_and_a_gone_span_is_detached_with_its_quote` | DOCED-CURSOR stops none of the three clauses; it stops an insert after an anchor whose last character went (detached today) |
-| 2 | Fork, edits on both sides, merge keeps both; one head move names both versions | PASSED: `text_door::sentence_2_and_9_a_merge_keeps_both_sides_one_head_move_names_both_versions_in_the_accepts_one_commit` | none |
+| 1 | Two edits at two anchors both stand; a moved span is still replaced; a gone anchor is detached with its quote | PASSED on one machine: `text_door::sentence_1_two_people_edit_at_two_anchors_a_moved_span_is_still_replaced_and_a_gone_span_is_detached_with_its_quote`; on TWO machines (brief section 9), the edits exchanged: `mend::sentence_1_on_two_machines_two_peoples_edits_meet_at_the_exchange_and_a_delete_just_before_a_quote_is_tried`. NOT PASSED: a replace whose quote is unchanged after the other machine deleted only the character just before it (today detached; the test pins that answer) | DOCED-CURSOR, for exactly that clause |
+| 2 | Fork, edits on both sides, merge keeps both; one head move names both versions | PASSED: `text_door::sentence_2_and_9_a_merge_keeps_both_sides_one_head_move_names_both_versions_in_the_accepts_one_commit` (the head moves FIRST, the fork opens at the saved version and reads the old base) | none |
 | 3 | A rewrite leaves the head; a switch on a moved head is `base_moved`, a merge then works; an unmoved switch moves the head and the undo puts it back once | PASSED: `text_door::sentence_3_a_rewrite_leaves_the_head_a_switch_on_a_moved_head_is_base_moved_an_unmoved_switch_is_undone_once` | none |
-| 4 | An agent with no `documents.accept`: held, Check-in asks; the opener's own answer refused; one yes merges once; a second yes changes nothing | PASSED but the first words: `gate::an_agents_accept_is_held_and_check_in_asks_the_agents_own_answer_is_refused_and_one_yes_merges_once` | the first words: DOC-POLICY (with NO power the call is refused `grant.missing_power`, not held; the test gives the agent the power, and an agent's write is held) |
+| 4 | An agent with no `documents.accept`: held, Check-in asks; the opener's own answer refused; one yes merges once; a second yes changes nothing | PART. PASSED: held, one ask, the same asker's answer refused (`checkin.own_ask`), one yes merges once, a second yes changes nothing: `gate::an_agents_accept_is_held_and_check_in_asks_the_agents_own_answer_is_refused_and_one_yes_merges_once`; the body refuses a verdict on an agent's proposal from that agent, and another agent's held accept answered by the Owner merges once: `mend::an_agent_settles_no_proposal_it_opened_another_requester_with_a_reviewers_yes_does_and_a_person_settles_his_own`. NOT PASSED: an answer from ANOTHER member of the opener's run tree; the first words (no power: refused, not held) | DOCED-OPENER-LINEAGE; DOC-POLICY |
 | 5 | Close with a fork open and its accept pending; after a reopen and a tick the fork, its text and the ask are there; the yes merges once | PASSED: `gate::close_the_vault_while_an_accept_is_pending_after_a_reopen_and_a_tick_the_fork_its_text_and_the_ask_are_there_and_the_yes_merges_once` | none |
 | 6 | A reader who may not read the entity gets nothing: no fork's text, no proposal's reason, no version tree | PASSED: `text_door::sentence_6_a_reader_not_shown_the_entity_gets_no_forks_text_no_reason_and_no_tree` | none |
 | 7 | Erase the entity: forks, their documents, proposal rows and head moves go in the erase's own commit | PASSED: `text_door::sentence_7_an_erase_with_the_body_off_takes_forks_their_text_proposals_and_head_moves_in_its_own_commit` (body switched off; the store read right after the erase's commit, every table and the large bytes, before a reopen) | none |
-| 8 | Reject and withdraw archive, reopen brings the text back; after a switch the old head is readable at its version; with `documents.diff.wait` 0 a whole text is kept as a rewrite fork | PASSED: `text_door::sentence_8_reject_and_withdraw_archive_reopen_brings_the_text_back_and_a_whole_text_with_no_wait_is_a_rewrite_fork`; the old head at its version in sentence 3's test | none |
-| 9 | One accept is one commit | PASSED for an accept of one fork as far as the proofs' host can stop a commit: the ONE receipt of the accept names the head's new operation and the head move together, and a refused accept leaves the head and stores no head move (sentence 2's test). The host cannot stop a process at a step INSIDE a commit: what stands on that is the door's own rule, one answered batch is one commit (G45). NOT PASSED for a proposal of several forks | DOCED-IMPORT-BATCH |
+| 8 | Reject and withdraw archive, reopen brings the text back; after a switch the old head is readable at its version; with `documents.diff.wait` 0 a whole text is kept as a rewrite fork | PASSED: `text_door::sentence_8_reject_and_withdraw_archive_reopen_brings_the_text_back_and_a_whole_text_with_no_wait_is_a_rewrite_fork`; the old head at its version in sentence 3's test; an archived fork's version named on the head reads, anchors and forks nothing after a reject and after a withdraw: `mend::a_version_of_another_line_is_not_read_on_the_head_after_a_reject_and_after_a_withdraw`; wait 0 takes the fork before the equal-text shortcut: `mend::with_the_wait_at_zero_a_whole_text_equal_to_its_base_is_still_a_rewrite_fork` | DOCED-VERSION-OF-LINE (the core's read folds any heads; the pack's check sees no operation whose characters were all taken out on its fork) |
+| 9 | One accept is one commit | PART. PASSED for an accept of one fork: the ONE receipt names the head's new operation (a head of the version after, by its key), the head move's row and the fork's row with its state, and a refused accept leaves the head and stores no head move (sentence 2's test); one answered batch is one commit by the door's own rule (G45). NOT PASSED: "with the process stopped at each step of the commit" (the proofs' host cuts no commit: a need of the proofs' host, in the lead's lines); a proposal of several forks | the proofs' host; DOCED-IMPORT-BATCH |
 
 The four every pack owes: installed and used with no step by hand PASSED (`gate::installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member_holds_no_power_to_settle`:
 the Owner's whole text lands); close, reopen and tick with the same result once PASSED (sentence 5); a second reader
 who must not see PASSED (sentence 6, the powers in another place; a member without them in the same place, the
 install test); an erase reaches everything with the body switched off PASSED (sentence 7). The door on a kind that
 admits no writer of this pack's: `text_door::on_a_page_whose_kind_admits_no_documents_writer_the_door_refuses_every_write_and_the_text_still_reads`.
+
+## The mend of the first reading of the door run (run 4, declaration 0.2.0)
+- Mended, each with a door test seen to fail first (`tests/documents/mend.rs`): a whole text changes only the runs
+  that differ (a shortest edit script bounded at `DIFF_CHANGED_CHARACTERS` changed characters; past it a rewrite
+  fork) and a whole text read from a version the head has left is a rewrite fork (reading 7); the zero wait first
+  (20, its zero branch); the writer is Memory's proved writer and the source label follows its class (9); a named
+  version is checked against its line (8, the pack's half); the undo of an accept writes the words it puts back from
+  their rows (`MemoryCalls::sources_of` of each restored operation; refused `documents.restored_text_sources_not_shown`
+  when one is not shown) (10); a verdict on a proposal an agent or a machine opened is refused from that same actor
+  (`documents.own_proposal`) (11). The same runs serve a rewrite's fork, so no rewrite copies its unchanged text.
+- ROWS OF THE LANDED FORM (0.1.0): a proposal row without `opener_class` reads as opened by a writer of UNKNOWN
+  class, read as no human: a verdict on it from its own opener is refused (`documents.own_proposal`; the opener
+  withdraws it, or another settles it); every other verdict is as before. Proved on the form in
+  `tests::a_landed_proposal_row_reads_as_of_unknown_class_and_the_install_over_the_landed_version_waits_for_codeh_n4`;
+  the install of 0.2.0 over a vault of 0.1.0 is NOT PASSED: CODEH-N4.
+- `documents.diff.wait`: 0 is read (a rewrite fork at once); every other value runs the bounded diff (a body has no
+  clock, CHOICE[DOCED-8]); the key's milliseconds are not a budget here.
+- 21 (the declared undos that are untrue: an all-reject accept, a mixed accept, `write_whole`'s fork) is NOT mended:
+  `Undo::Unstated` holds on silence (the guide), so every accept and every whole text would wait for a yes; the
+  brief's `ByVerb` stays until DOCED-UNDO-BY-CASE. The true take-backs: a merge or switch, `documents.undo_accept`
+  of its head move; a reject verdict, `documents.reopen`; a whole text's fork, `documents.withdraw` (named in its
+  answer); a whole text on the head, the inverse edit from its answer.
+- 22: the brief carries `documents.withdraw` undone by `documents.reopen` and a Member preset without
+  `documents.reopen`: the opener's own take-back of a withdraw is the Admin's or the Owner's. A reopen scoped to the
+  opener's own withdrawal needs a power the Gate scopes to a row (need DOCED-OWN-REOPEN); not built.
+- 18 (an anchor's frontier known to the target line and above its floor before it authorises an edit, old
+  `entity_doc/verbs.rs` 438 to 474): NOT DONE in this run.
+- OPEN, written down with their old lines, no mend: 16 (the old proposal held forks of several entities and settled
+  the set, old `entity_doc/forks.rs` 438 to 466, 512 to 522, 610 to 645); 17 (a cursor carried past a deleted
+  character, old `entity_doc/verbs.rs` 460 to 474: DOCED-CURSOR); 19 (operations arriving on a settled fork, and the
+  pack's own `documents.fork` Grant for stranded operations: the heard kinds of the brief's "Also declared"); 23
+  (the anchor's resolve when the origin is lost answers `not_shown`, old `entity_doc/pins.rs` 341 to 367 answered
+  the original anchor).
 
 ## The old code, row by row (lines, tests apart)
 | Row of the brief | Old | New |
@@ -173,6 +206,11 @@ next settlement, after an erase of that PERSON (an id, no word; the rows go with
   `documents.write_whole` (`WriteWholeArgs`). This pack declares no hook.
 - No outside service, no request, no port, no job: no stand-in of a provider. The test pack `pages` owns an
   entity with a text document, as the pack of notes does.
+- Since 0.2.0 (run 4): `documents.write_whole` with a `base` the head has left answers `RewriteFork` (never a merge
+  by replacement); `MergedIntoHead.landed` is always given; `took` and `landed` span every changed run. Error words
+  added: `documents.own_proposal`, `documents.restored_text_sources_not_shown`, `documents.undo_too_large`. The
+  stored `ProposalRow` gains `opener_class: Option<WriterClass>` (default, skipped when `None`). A version named
+  on a line that names an operation of an unmerged fork is `documents.not_shown`.
 
 ## Counted
 Files opened outside this folder: about 40 in the workspace (the contract, the rows, Memory's door and its tests,
