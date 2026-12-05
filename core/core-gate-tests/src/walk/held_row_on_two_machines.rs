@@ -2,8 +2,11 @@
 //! 2c "A second machine learns the holders row with the row"): machine 1 holds member A's diary page, of a kind that
 //! declares `ReaderRule::Holders { owner: OwnerReads::No }`; machine 2 holds a full copy of the vault and receives
 //! the units of machine 1 in an order each test chooses. B reads on machine 2 through the real Gate, by B's own
-//! signed act. Each test is named `todays_limit_...` and holds what happened before the mend, one order of arrival
-//! each, so the mend turns it.
+//! signed act. Each test is named `todays_limit_...` and held what happened before the mend, one order of arrival
+//! each; since the mend (a row's unit carries its holders list beside it, the list never travels alone, a row its
+//! holders alone read lands only with its list, an arriving person erase takes the person off every list here) each
+//! keeps its name and holds the new condition. Before it, (a) gave B A's words on machine 2, (b) landed a list with no
+//! row, and (c) left the erased person on machine 2's lists; (d) and (e) held then as now.
 
 use super::bench::{Folders, args, home, open_with, opened};
 use super::item_04_machines::bench_b::{Joined, in_step, pair_through_the_entries, set_residence, yours};
@@ -261,9 +264,12 @@ fn todays_limit_a_held_page_arriving_without_its_list_gives_b_as_words_on_machin
     let mut both = TwoMachines::new();
     let units: Vec<Unit> = both.units_for_two(5_000).into_iter().filter(|u| !is_bare_holders(u)).map(without_its_list).collect();
     let report = both.two_receives(&units, 5_010);
-    assert!(report.refused.is_empty(), "today nothing of it is refused: {:?}", report.refused);
-    assert!(both.two.gate.store.snapshot().get(&page_key()).is_some(), "the page landed on machine 2 without its list");
-    assert_eq!(both.b_on_two(5_100), Peek { get: true, read_at: Some(WORDS.into()) }, "today B is given A's page and words on machine 2");
+    let words: Vec<Name> = report.refused.iter().map(|r| r.word.clone()).collect();
+    assert_eq!(words, [core_replica::words::HELD_WITHOUT_ITS_HOLDERS], "the page's unit without its list is refused, and nothing else");
+    assert!(both.two.gate.store.snapshot().get(&page_key()).is_none(), "the page did not land on machine 2 without its list");
+    assert_eq!(both.b_on_two(5_100), Peek::default(), "B is given nothing of A's page on machine 2");
+    in_step(&mut both.one, &mut both.two.gate, 5_200);
+    assert_eq!((both.b_on_two(5_300), both.a_on_two(5_310)), (Peek::default(), Peek { get: true, read_at: Some(WORDS.into()) }), "once the page's unit comes whole, A reads it there and B is given nothing");
 }
 
 /// (b) The holders row arrives alone, before its row, as its own unit (today's sender sends it so; an older peer
@@ -275,11 +281,14 @@ fn todays_limit_a_holders_row_sent_alone_lands_on_machine_2_before_its_row() {
     let list = both.one.store.snapshot().get(&key).expect("machine 1 holds the page's holders row");
     let bare = Unit::Row(CarriedRow::new(key.clone(), list, MergeRule::LaterStamp, Vec::new()));
     let report = both.two_receives(&[bare], 5_000);
-    assert_eq!((report.taken, report.refused.len()), (1, 0), "today a bare holders row is taken in: {:?}", report.refused);
-    assert!(both.two.gate.store.snapshot().get(&key).is_some(), "the list stands on machine 2 with no row beside it");
+    let words: Vec<Name> = report.refused.iter().map(|r| r.word.clone()).collect();
+    assert_eq!((report.taken, words), (0, vec![core_replica::words::NOT_ITS_HOLDERS]), "a holders list sent alone is refused");
+    assert!(both.two.gate.store.snapshot().get(&key).is_none(), "no list stands on machine 2 with no row beside it");
+    assert!(!both.units_for_two(5_050).iter().any(is_bare_holders), "machine 1 sends no holders list as a unit of its own");
     assert_eq!(both.b_on_two(5_100), Peek::default(), "B is given nothing: the page is not there");
     in_step(&mut both.one, &mut both.two.gate, 5_200);
     assert_eq!(both.b_on_two(5_300), Peek::default(), "after every unit B is given nothing on machine 2");
+    assert!(both.two.gate.store.snapshot().get(&key).is_some(), "the list came beside its row");
 }
 
 /// (c) A person's erase arrives on machine 2 alone (the erase's marks, no other unit): does the erased person leave
@@ -297,7 +306,12 @@ fn todays_limit_an_arriving_person_erase_leaves_the_person_on_machine_2s_lists()
     assert!(!marks.is_empty(), "machine 1 sends the erase's marks");
     let report = both.two_receives(&marks, 90_010_100);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
-    assert_eq!(names_a(&both.lists_on_two()), 1, "today the erased person stays on machine 2's list after the erase arrived");
+    assert_eq!(names_a(&both.lists_on_two()), 0, "the erased person left every list on machine 2 in the commit that took the erase in");
+    // A list sent BEFORE the erase, arriving after it, does not name the erased person again.
+    let stale = both.lists_on_two().len();
+    in_step(&mut both.one, &mut both.two.gate, 90_020_000);
+    assert_eq!((names_a(&both.lists_on_two()), both.lists_on_two().len()), (0, stale), "after every unit no list on machine 2 names A");
+    assert_eq!(lists_on(&both.one), both.lists_on_two(), "the two machines hold the same lists");
 }
 
 /// (d) A delete of the held page by its writer, then an erase of it by the Owner, each arriving on machine 2 alone:
@@ -332,4 +346,37 @@ fn todays_limit_after_every_unit_b_is_given_nothing_on_either_machine_and_a_read
     assert_eq!(both.b_on_two(5_200), Peek::default(), "B is given nothing on machine 2");
     assert_eq!(both.a_on_two(5_300), Peek { get: true, read_at: Some(WORDS.into()) }, "A reads its page on machine 2");
     assert_eq!(lists_on(&both.one), both.lists_on_two(), "the two machines hold the same lists");
+}
+
+/// The digest of what each machine would send the other of Memory's entities, a row's holders list included (its
+/// body, not its stamp).
+fn entity_digest(from: &Gate, to: &Gate, ms: u64) -> core_base::fingerprint::Id {
+    let units: Vec<Unit> = from.units_for(MachineId(to.machine), at(ms)).iter().map(|u| core_replica::decode(u).expect("a unit decodes")).collect();
+    let entities: Vec<Unit> = units.into_iter().filter(|u| matches!(u, Unit::Row(c) if c.key.table == core_rows::memory::TABLE_ENTITY)).collect();
+    core_replica::holding_digest(&entities)
+}
+
+/// Piece 4: in no order of arrival is B given the held page on machine 2. Machine 1's units arrive one by one, each
+/// in its own commit, forward and backward; B peeks on machine 2 after each. After every unit A reads on both
+/// machines and the digests of the two machines' entities, holders lists included, agree.
+#[test]
+fn in_no_order_of_arrival_is_b_given_the_held_page_on_machine_2_and_the_digests_agree() {
+    for backward in [false, true] {
+        let mut both = TwoMachines::new();
+        let mut units = both.units_for_two(5_000);
+        if backward {
+            units.reverse();
+        }
+        let mut ms = 5_100;
+        for unit in &units {
+            both.two_receives(std::slice::from_ref(unit), ms);
+            assert_eq!(both.b_on_two(ms + 1), Peek::default(), "B is given nothing on machine 2 (backward: {backward})");
+            ms += 10;
+        }
+        in_step(&mut both.one, &mut both.two.gate, ms);
+        assert_eq!(both.b_on_two(ms + 100), Peek::default(), "B is given nothing on machine 2 after every unit (backward: {backward})");
+        assert_eq!(both.a_on_two(ms + 110).read_at.as_deref(), Some(WORDS), "A reads on machine 2 (backward: {backward})");
+        in_step(&mut both.one, &mut both.two.gate, ms + 200);
+        assert_eq!(entity_digest(&both.one, &both.two.gate, ms + 300), entity_digest(&both.two.gate, &both.one, ms + 300), "the two digests agree (backward: {backward})");
+    }
 }
