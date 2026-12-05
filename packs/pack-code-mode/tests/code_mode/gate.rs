@@ -92,6 +92,7 @@ fn sentence_3_part_after_a_guest_trap_and_a_reopen_resume_answers_the_journal_in
         notes.iter().filter(|n| n.text == "a heron").count()
     };
     let put_before = herons(&mut vault);
+    assert_eq!(put_before, 1, "the trapped run's put landed, as its own nested act");
 
     vault.reopen();
     vault.ticks(1);

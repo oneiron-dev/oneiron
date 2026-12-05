@@ -111,8 +111,10 @@ fn an_agent_starts_a_run_and_an_agent_elsewhere_is_not_shown_it() {
     assert_eq!(word(vault.call_as(&away.key, verbs::STATUS, &run_named(run), elsewhere())), words::UNKNOWN_RUN);
 }
 
-/// HIGH 3: a call row keeps no answer bytes of a read: the note the program read (under a Grant the Owner gave the
-/// pack with the core's own verb) is in the run's output, which goes through the reader's view, and in no call row.
+/// HIGH 3: a call row keeps no answer bytes of a read: the read (under a Grant the Owner gave the pack with the
+/// core's own verb) is answered and handed to the guest in the act, and its call row holds `AnswerWithheld`, the
+/// digest and the marker only. (Today the pack's nested list is shown none of the Owner's notes, so the answer is an
+/// empty list; the proof is the row's stored form, which has no place for answer bytes.)
 #[test]
 fn a_call_row_keeps_no_answer_bytes_of_a_read() {
     let script = Arc::new(Script::default());
@@ -180,4 +182,35 @@ fn a_whole_frame_the_program_wrote_is_judged_as_the_same_frame_called_directly()
     let direct = word(vault.owner_frame(notes::LIST, frame, home()));
     let answer = answer_of(vault.owner_answer(verbs::EXECUTE, &program("framed", &[notes::LIST]), home()));
     assert_eq!(text(&answer).lines().next(), Some(format!("framed refused {direct}").as_str()), "the same word as the direct call");
+}
+
+/// Own reading of the mend run: a program read from a record is written from it, so an erase of that record (the
+/// Owner's, confirmed, with this pack's body switched off) takes the program's words from the run's copy as well.
+#[test]
+fn an_erase_of_the_program_record_reaches_the_runs_copy_of_its_text() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_with(&script);
+    let put = PutRecordInput {
+        kind: Name::new("memory.record"),
+        text: "find marker-program-avocet".into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: core_pack_api::rows::scope::level::PRIVATE,
+        written_from: Vec::new(),
+        origin: b"codemode-test-erased-program".to_vec(),
+    };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&put).expect("plain data"), ..Default::default() };
+    let (bytes, _) = proofs_host::done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD);
+    let key: RowKey = proofs_host::decode(&bytes);
+    let record = Id::from_stored(&key.key).expect("a record's key is its id");
+    let named = Execute { code: String::new(), input: b"marker-input-kestrel".to_vec(), imports: vec![notes::FIND], source: CodeSource::Record { record } };
+    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &named, home()));
+    assert_eq!(ran.state, RunState::Finished);
+    let holding = vault.tables_holding(b"marker-program-avocet");
+    assert!(holding.len() >= 2, "the record and the run's copy hold the words: {holding:?}");
+    vault.reopen();
+    let off = core_pack::verbs::SWITCH_OFF;
+    proofs_host::done(vault.owner_answer(off.clone(), &pack_code_mode::PACK, core_vault::log::log_place()), &off);
+    vault.erase(&key, home());
+    assert!(vault.tables_holding(b"marker-program-avocet").is_empty(), "{:?}", vault.tables_holding(b"marker-program-avocet"));
 }

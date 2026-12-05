@@ -62,7 +62,10 @@ the pure parts | 1,005 | `PORTED.md`
 An erase of the run's record (Memory's) takes its call rows and its end row (declared `erased_with`, and each names
 the record as its source) and their large bytes; the test scans every stored row for the program's words, its input
 (raw and as hex) and its output after the erase with the body switched off: none stays. The execute answer is not
-kept by the Gate (`answer_not_kept`). The staged guest code is bound to no row.
+kept by the Gate (`answer_not_kept`). The staged guest code is bound to no row. A run whose program was read from a record (`CodeSource::Record`) is
+written from that record: an erase of the record takes the program's words from the run's copy too
+(`an_erase_of_the_program_record_reaches_the_runs_copy_of_its_text`). A call row keeps a digest of its answer, never
+its bytes.
 
 ## Choices and departures, marked in the code
 - CHOICE[CMODE-1]: execute and resume run the caller's own code; no model writes it.

@@ -89,14 +89,15 @@ impl CodeModeBody {
     /// vault's that the body reads itself through the act's view; bytes handed in with the call are outside code,
     /// whatever label stands beside them (the lead's ruling on HIGH 2 of the reading of code-mode-1).
     fn execute(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: Execute) -> Result<Answer, Refusal> {
-        let (code, lane, origin) = match &args.source {
+        // A program read from a record is written FROM that record: an erase of the record reaches the run's copy.
+        let (code, lane, origin, written_from) = match &args.source {
             CodeSource::Record { record } if args.code.is_empty() => {
                 let (code, lane) = program_of_record(cx, view, core, *record)?;
-                (code, lane, format!("record {}", hex::encode(&record.to_stored())))
+                (code, lane, format!("record {}", hex::encode(&record.to_stored())), vec![record_key(RecordId(*record))])
             }
             CodeSource::Record { .. } => return Err(Refusal::new(words::INPUT_UNREADABLE, "a program named by its record carries no handed bytes")),
-            CodeSource::Vault => (args.code.clone(), Lane::Review, String::new()),
-            CodeSource::Outside { origin } => (args.code.clone(), Lane::Review, origin.clone()),
+            CodeSource::Vault => (args.code.clone(), Lane::Review, String::new(), Vec::new()),
+            CodeSource::Outside { origin } => (args.code.clone(), Lane::Review, origin.clone(), Vec::new()),
         };
         // FIX 8276: the authored program is text.
         crate::script_program::authored_script(code.as_bytes()).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the program is no text"))?;
@@ -117,7 +118,7 @@ impl CodeModeBody {
             fields,
             source: source_of(&wcx.writer),
             level: level::PRIVATE,
-            written_from: Vec::new(),
+            written_from,
             origin: cx.act.to_stored().to_vec(),
         };
         let (RecordId(run), batch) = core.memory().put_record(view, self.kind(&kinds::RUN), &wcx, new)?;
