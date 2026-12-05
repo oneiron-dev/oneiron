@@ -71,9 +71,9 @@ fn page(name: &str) -> EntityId {
 struct Peek {
     /// `View::get` of the page's entity row: whether it was given.
     get: bool,
-    /// `View::scan` of the entity table: how many rows of the page's kind.
+    /// `View::scan` of the entity table: how many rows at the asked page's key (0 or 1).
     scan: usize,
-    /// `View::scan_range` of the entity table: how many rows of the page's kind.
+    /// `View::scan_range` of the entity table: how many rows at the asked page's key (0 or 1).
     scan_range: usize,
     /// `MemoryCalls::read_at` of the page's head: its text.
     read_at: Option<String>,
@@ -101,10 +101,11 @@ impl CompiledBody for DiaryBody {
             let (_, batch) = memory.put_entity(view, &page_kind(), &writer, new)?;
             return Ok(Answer { batch, ..Answer::default() });
         }
-        let of_page = |rows: Vec<(Vec<u8>, core_rows::store::Row)>| rows.into_iter().filter(|(_, row)| row.kind == PAGE).count();
+        let asked = core_memory::shapes::entity_key(entity);
+        let of_page = |rows: Vec<(Vec<u8>, core_rows::store::Row)>| rows.into_iter().filter(|(key, _)| *key == asked.key).count();
         let head = DocumentId::head(entity);
         let peek = Peek {
-            get: view.get(&core_memory::shapes::entity_key(entity)).is_some(),
+            get: view.get(&asked).is_some(),
             scan: of_page(view.scan(&core_rows::memory::TABLE_ENTITY, b"")),
             scan_range: of_page(view.scan_range(&core_rows::memory::TABLE_ENTITY, b"", None, 1_000)),
             read_at: memory.read_at(view, head, None).map(|read| read.text),
@@ -280,14 +281,14 @@ fn a_sealed_a_page(dir: &tempfile::TempDir) -> (Gate, Member, Member) {
     (gate, a, b)
 }
 
-/// The nearest "writer and the Owner" there is today: a sealed page is given to no other member by any door of a
-/// pack's body (B's scan and scan_range still count A's PRIVATE page, and only it).
+/// The nearest "writer and the Owner" there is today: a sealed page is given to no other member by the five doors of
+/// a pack's body this file reaches (a hook's view and a hearing are not probed here).
 #[test]
-fn todays_limit_a_page_its_writer_stamps_sealed_is_withheld_from_b_by_every_body_door() {
+fn todays_limit_a_page_its_writer_stamps_sealed_is_withheld_from_b_by_get_scan_and_the_text_door() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, b) = a_sealed_a_page(&dir);
     let peek: Peek = output(as_member(&mut gate, &b, "B peeks at A's sealed page", &PEEK, &"sealed-a".to_string(), 4_100));
-    assert_eq!(peek, Peek { get: false, scan: 1, scan_range: 1, read_at: None, read_many_at: None }, "TODAY: B is given none of the sealed page");
+    assert_eq!(peek, Peek::default(), "TODAY: B is given none of the sealed page");
 }
 
 #[test]
@@ -296,7 +297,8 @@ fn todays_limit_a_page_its_writer_stamps_sealed_is_not_found_by_bs_search() {
     let (mut gate, _a, b) = a_sealed_a_page(&dir);
     let query = crate::core_body::part_a::memory::SearchQuery { words: Some("harbour".into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
     let hits: Vec<crate::core_body::part_a::memory::SearchHit> = output(as_member(&mut gate, &b, "B searches", &Name::new("memory.search"), &query, 4_100));
-    assert_eq!(hits.len(), 1, "TODAY: B's search finds A's private page and not the sealed one");
+    let sealed = core_memory::shapes::entity_key(page("sealed-a"));
+    assert!(hits.len() == 1 && hits.iter().all(|hit| hit.key != sealed), "TODAY: B's search finds A's private page and not the sealed one: {hits:?}");
 }
 
 /// What NOTE-N9 must turn and G82 and TALK-N1 must keep: the Owner opens a sealed page a member wrote.
