@@ -87,7 +87,7 @@ impl ActMemory<'_> {
     /// source of: a kind the calling pack declared, never one read by its subject and the Owner (a source's reading
     /// carries no subject, so a row written from it would be read more widely); and need G45, a text operation, so a
     /// row cites the revision this act's edit, fork or import just wrote in the same batch. Such an operation is of an
-    /// entity whose document this door let the pack write (`Self::writable_kind`), and the commit takes it only as
+    /// entity whose document this door lets the act write ([`Self::ops_writable`]), and the commit takes it only as
     /// Memory's move made it in this act (`MadeByMemory::only_by_a_move`), with the handed batch whole.
     fn source_kind_in_batch(&self, name: &Name) -> bool {
         let kinds = &self.0.tables().kinds;
@@ -103,6 +103,27 @@ impl ActMemory<'_> {
             Some(kind) if kind.admits_writer(pack, &facts.judged) => Ok(kind),
             _ => self.own_kind(handed),
         }
+    }
+
+    /// Need G45 (the third run, reading 2's LOW): every text operation `batch` puts, which a move reading its sources
+    /// from the batch may take as a source ([`Self::source_kind_in_batch`]), is one of an entity whose document this
+    /// door lets the act write: the entity's kind, as the batch puts it or as it stands, is the calling pack's own or
+    /// admits the act ([`Self::writable_kind`]). The door asks it itself and does not rest on the commit's rule alone.
+    fn ops_writable(&self, batch: &Batch) -> Result<(), Refusal> {
+        let kinds = &self.0.tables().kinds;
+        let kind_of = |entity: EntityId| {
+            let key = core_memory::entity_key(entity);
+            let put = batch.wants.iter().rev().find_map(|want| match want {
+                core_rows::store::Want::Put(d) if d.key == key => Some(d.kind.clone()),
+                _ => None,
+            });
+            put.or_else(|| self.0.whole().get(&key).map(|row| row.kind))
+        };
+        let writable = |draft: &Draft| core_memory::text_ops::op_of_key(&draft.key).is_none_or(|(entity, _)| kind_of(entity).and_then(|name| kinds.get(&name)).is_some_and(|kind| self.writable_kind(kind).is_ok()));
+        if batch.wants.iter().all(|want| !matches!(want, core_rows::store::Want::Put(d) if !writable(d))) {
+            return Ok(());
+        }
+        Err(Refusal::new(words::SOURCE_NOT_SHOWN, "a text operation of the batch is of a document this act does not write"))
     }
 
     /// True when the calling pack declared the kind of this name.
@@ -261,6 +282,7 @@ impl MemoryCalls for ActMemory<'_> {
     /// answer: the commit takes the act's batch only where it holds the handed one as the move read it, and reads
     /// every source the batch puts at the moment the Gate stamps (`core_memory::sources_read_as_the_batch_writes`).
     fn put_table_row_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, row: Draft, written_from: &[RowKey], batch: &Batch) -> Result<Batch, Refusal> {
+        self.ops_writable(batch)?;
         let own = |name: &Name| self.source_kind_in_batch(name);
         // An older reading of a source written again in place since is handed only to readers shown it as written.
         let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
@@ -273,6 +295,7 @@ impl MemoryCalls for ActMemory<'_> {
     /// Over the act's own view, with the sources read as [`Self::put_table_row_in_batch`] reads them; the handed batch
     /// is kept beside the answer the same way.
     fn put_record_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewRecord, batch: &Batch) -> Result<(RecordId, Batch), Refusal> {
+        self.ops_writable(batch)?;
         let own = |name: &Name| self.source_kind_in_batch(name);
         let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
         let answered = core_memory::put_record_in_batch(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), new, batch);
@@ -284,6 +307,7 @@ impl MemoryCalls for ActMemory<'_> {
     /// Need SI-EDGE: over the act's own view, the ends read as [`Self::put_table_row_in_batch`] reads a source; the
     /// handed batch is kept beside the answer the same way.
     fn put_edge_in_batch(&self, _handed: &dyn View, kind: &KindDecl, cx: &WriteContext, new: NewEdge, batch: &Batch) -> Result<Batch, Refusal> {
+        self.ops_writable(batch)?;
         let own = |name: &Name| self.source_kind_in_batch(name);
         let sees_reading = |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
         let answered = core_memory::put_edge_in_batch(self.0, SideRows(&self.0.whole()), &|key| self.shown(key), &sees_reading, &own, self.own_kind(kind)?, &self.proved(cx), new, batch);
@@ -383,6 +407,7 @@ impl MemoryCalls for ActMemory<'_> {
     }
     /// Need G48: Memory's `read_layout` over the act's own view, under the layout the REGISTERED kind declares (never
     /// the one a body hands in), only where the view gives the document whole (one withheld row withholds it all).
+    /// Memory's read refuses an entity stored as another kind (`memory.layout_mismatch`).
     fn read_layout(&self, _handed: &dyn View, kind: &KindDecl, document: DocumentId, at: Option<&Version>, text_at: Option<&Version>) -> Result<core_rows::layout::LayoutRead, Refusal> {
         let registered = self.0.tables().kinds.get(&kind.name).filter(|_| self.document_given(document.entity));
         let registered = registered.ok_or_else(|| Refusal::new(words::NOT_SHOWN, "no document this reader is given whole"))?;

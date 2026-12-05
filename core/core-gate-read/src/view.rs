@@ -165,7 +165,12 @@ impl MadeByMemory {
     /// each expectation. A move's draft taken out of its batch is no move of Memory's.
     pub fn made_whole(&self, draft: &Draft, batch: &Batch) -> bool {
         let drafted = |made: &Batch| made.wants.iter().any(|want| matches!(want, Want::Put(d) if d == draft));
-        self.moves.iter().any(|made| drafted(made) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+        self.moves.iter().any(|made| drafted(made) && Self::holds_whole(made, batch))
+    }
+
+    /// True when `batch` holds every step and every expectation of the move's batch `made` (in any order).
+    pub fn holds_whole(made: &Batch, batch: &Batch) -> bool {
+        made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e))
     }
 
     /// Need DOCED-KIND: true when `step` is a step of a move kept in [`MadeByMemory::admitted`] and `batch` holds that
@@ -174,14 +179,8 @@ impl MadeByMemory {
     /// put at one key would take out what it wrote). An archive mark, a seal, a level change or a delete of another
     /// pack's row is no such move's step.
     pub fn admitted_step(&self, step: &Want, batch: &Batch) -> bool {
-        let key_of = |want: &Want| match want {
-            Want::Put(draft) => Some(draft.key.clone()),
-            Want::Delete(key) => Some(key.clone()),
-            Want::Owe { .. } => None,
-        };
-        let last_at = |of: &Batch, key: &RowKey| of.wants.iter().rev().find(|want| key_of(want).as_ref() == Some(key)).cloned();
-        let in_order = |made: &Batch| made.wants.iter().all(|want| batch.wants.contains(want) && key_of(want).is_none_or(|key| last_at(batch, &key) == last_at(made, &key)));
-        self.admitted.iter().any(|made| made.wants.contains(step) && in_order(made) && made.expects.iter().all(|e| batch.expects.contains(e)))
+        let in_order = |made: &Batch| made.wants.iter().all(|want| key_of(want).is_none_or(|key| last_at(batch, key) == last_at(made, key)));
+        self.admitted.iter().any(|made| made.wants.contains(step) && Self::holds_whole(made, batch) && in_order(made))
     }
 
     /// True when `batch` holds every batch handed to a move that read its sources from it, as that move read it:
@@ -189,10 +188,9 @@ impl MadeByMemory {
     /// the last put of a key). A body that handed one draft of a source and answers with another, or with none,
     /// lands no row read from the draft it did not answer with.
     pub fn handed_whole(&self, batch: &Batch) -> bool {
-        let last_at = |key: &RowKey| batch.wants.iter().rev().find(|want| matches!(want, Want::Put(d) if d.key == *key) || matches!(want, Want::Delete(k) if k == key));
         self.handed.iter().all(|handed| {
             let steps = handed.wants.iter().all(|want| match want {
-                Want::Put(draft) => last_at(&draft.key) == Some(want),
+                Want::Put(draft) => last_at(batch, &draft.key).as_ref() == Some(want),
                 other => batch.wants.contains(other),
             });
             steps && handed.expects.iter().all(|e| batch.expects.contains(e))
@@ -208,13 +206,8 @@ impl MadeByMemory {
     /// claim indexed by words deletes and puts each posting again: need CASE-INDEX-STRIKE) are no fault either: a step
     /// is beside a move only where some taken move wrote its key and does not hold that very step.
     pub fn touched_beside<'b>(&self, batch: &'b Batch) -> Option<&'b Want> {
-        let key_of = |want: &Want| match want {
-            Want::Put(draft) => Some(draft.key.clone()),
-            Want::Delete(key) => Some(key.clone()),
-            Want::Owe { .. } => None,
-        };
         let taken: Vec<&Batch> = self.taken(batch).collect();
-        batch.wants.iter().find(|step| key_of(step).is_some_and(|key| taken.iter().any(|made| made.wants.iter().any(|want| key_of(want).as_ref() == Some(&key)) && !made.wants.contains(step))))
+        batch.wants.iter().find(|step| key_of(step).is_some_and(|key| taken.iter().any(|made| made.wants.iter().any(|want| key_of(want) == Some(key)) && !made.wants.contains(step))))
     }
 
     /// The moves `batch` takes: those whose claim or edge, as drafted, it holds.
@@ -233,7 +226,7 @@ impl MadeByMemory {
     /// (`MemoryCalls::delete_own_kind`) and `batch` holds everything that move answered: the move judged the row and
     /// what goes with it against the act's own view, so the commit takes its delete, marks and index upkeep as made.
     pub fn deleted_step(&self, step: &Want, batch: &Batch) -> bool {
-        self.moves.iter().any(|made| Self::deletes(made) && made.wants.contains(step) && made.wants.iter().all(|want| batch.wants.contains(want)) && made.expects.iter().all(|e| batch.expects.contains(e)))
+        self.moves.iter().any(|made| Self::deletes(made) && made.wants.contains(step) && Self::holds_whole(made, batch))
     }
 
     /// True for a batch that deletes a row of Memory's content tables, or that puts a delete mark (a row of the pack's
@@ -252,6 +245,20 @@ impl MadeByMemory {
     pub fn only_by_a_move(key: &RowKey) -> bool {
         [core_rows::memory::TABLE_CLAIM, core_rows::memory::TABLE_EDGE, core_memory::TABLE_GOES_WITH].contains(&key.table) || core_memory::text_ops::op_of_key(key).is_some() || core_memory::layout_ops::layout_op_of_key(key).is_some()
     }
+}
+
+/// The key a step writes at: a put's or a delete's; owed work writes no row.
+fn key_of(want: &Want) -> Option<&RowKey> {
+    match want {
+        Want::Put(draft) => Some(&draft.key),
+        Want::Delete(key) => Some(key),
+        Want::Owe { .. } => None,
+    }
+}
+
+/// The last step `batch` takes at `key` (the Store applies steps in order: the last one stands).
+fn last_at(batch: &Batch, key: &RowKey) -> Option<Want> {
+    batch.wants.iter().rev().find(|want| key_of(want) == Some(key)).cloned()
 }
 
 impl NarrowedView {
@@ -422,6 +429,8 @@ impl NarrowedView {
     /// the erase cut: an erase's `case` is the marked row's own key and its `detail` (the keys it reached, the
     /// machines that confirmed it) is none, a delete's `parts` are empty. The text layer reads only that the key is
     /// kept out (`Mark::keeps_out`). It can NOT tell which row the erase was asked for nor what else it reached.
+    /// Such a mark that does not read as a mark, or whose cut form does not encode, is handed with an empty body:
+    /// the cut fails closed.
     fn handed(&self, key: &RowKey, row: Row) -> Row {
         let purged_document_row = || core_memory::keys::row_of_side_key(key).filter(|about| about.table == core_memory::shapes::TABLE_DOCUMENT && self.base.borrow().get(about).is_none());
         let about = match (&self.body, key.table == core_memory::shapes::TABLE_MARK) {
@@ -430,14 +439,12 @@ impl NarrowedView {
         };
         let Some(about) = about else { return row };
         let cut = match row.read::<core_memory::Mark>() {
-            Some(core_memory::Mark::Erased { at, stage, kind, .. }) => core_memory::Mark::Erased { at, case: about, stage, detail: None, kind },
-            Some(core_memory::Mark::Deleted { at, by_retention, kind, .. }) => core_memory::Mark::Deleted { at, by_retention, parts: Vec::new(), kind },
-            _ => return row,
+            Some(core_memory::Mark::Erased { at, stage, kind, .. }) => Some(core_memory::Mark::Erased { at, case: about, stage, detail: None, kind }),
+            Some(core_memory::Mark::Deleted { at, by_retention, kind, .. }) => Some(core_memory::Mark::Deleted { at, by_retention, parts: Vec::new(), kind }),
+            Some(redacted @ core_memory::Mark::Redacted { .. }) => Some(redacted),
+            None => None,
         };
-        match postcard::to_allocvec(&cut) {
-            Ok(body) => Row { body, ..row },
-            Err(_) => row,
-        }
+        Row { body: cut.and_then(|cut| postcard::to_allocvec(&cut).ok()).unwrap_or_default(), ..row }
     }
 
     /// True when the body may be given this row.

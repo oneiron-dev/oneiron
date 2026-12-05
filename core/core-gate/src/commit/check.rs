@@ -422,7 +422,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         if let Want::Delete(key) = want {
             core_memory::delete_of_table_row(core_memory::SideRows(view), given, &tables.kinds, key)?;
             // An archive mark is taken back only by Memory's restore kept in this act (it judged every reader), whole.
-            let restored = made.moves.iter().any(|m| m.wants.contains(want) && m.wants.iter().all(|w| batch.wants.contains(w)) && m.expects.iter().all(|e| batch.expects.contains(e)));
+            let restored = made.moves.iter().any(|m| m.wants.contains(want) && MadeByMemory::holds_whole(m, batch));
             if key.table == TABLE_ARCHIVED && !restored {
                 return refuse(NOT_YOUR_TABLE, format!("{} takes an archive mark back by hand: only Memory's restore does", verb.name));
             }

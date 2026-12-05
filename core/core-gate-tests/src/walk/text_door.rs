@@ -24,6 +24,7 @@ const NOTE: Name = Name::new("pages.note");
 const SHEET: Name = Name::new("pages.sheet");
 const INK_PAGE: Name = Name::new("inks.page");
 const INK_NOTE: Name = Name::new("inks.note");
+const INK_MOVE: Name = Name::new("inks.head_move");
 
 /// What every verb of the two packs is handed; each reads its part.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -55,7 +56,7 @@ struct Seen {
 /// edit by its verb `inks.edit` and the verbs that try a forgery beside an edit (need DOCED-KIND).
 fn page_kind() -> KindDecl {
     let indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
-    KindDecl { indexed, writer_admission: ["inks.edit", "inks.edit_archive", "inks.edit_seal", "inks.edit_delete", "inks.put_over_edit"].map(Name::new).to_vec(), ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
+    KindDecl { indexed, writer_admission: ["inks.edit", "inks.edit_archive", "inks.edit_seal", "inks.edit_delete", "inks.put_over_edit", "inks.edit_two"].map(Name::new).to_vec(), ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
 }
 
 fn declaration(pack: Name) -> Declaration {
@@ -66,12 +67,12 @@ fn declaration(pack: Name) -> Declaration {
         d.kinds = vec![page_kind(), KindDecl::new(HEAD_MOVE, HEAD_MOVE, Shape::Table), remark_kind(), note_kind(), sheet_kind()];
     }
     if pack == INKS {
-        d.kinds = vec![ink_page_kind(), ink_note_kind()];
+        d.kinds = vec![ink_page_kind(), ink_note_kind(), KindDecl::new(INK_MOVE, INK_MOVE, Shape::Table)];
     }
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two", "keep", "edit_archive", "edit_seal", "edit_delete", "keep_alone", "keep_sealed", "fork_edit", "sheet_put", "sheet_set", "sheet_forge", "put_over", "put_over_edit", "put_over_archive", "note_over", "note_over_keep", "note_over_archive", "keep_count", "keep_beside_own"].into_iter().map(write).collect();
+    d.verbs = ["put", "edit", "fork", "import", "forge_beside", "forge_alone", "accept", "accept_half", "cite_none", "remark", "unsay", "edit_two", "keep", "edit_archive", "edit_seal", "edit_delete", "keep_alone", "keep_sealed", "fork_edit", "sheet_put", "sheet_set", "sheet_forge", "put_over", "put_over_edit", "put_over_archive", "note_over", "note_over_keep", "note_over_archive", "keep_count", "keep_beside_own", "sheet_read_page", "cite_forged"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form.clone()));
     d.verbs.push(VerbDecl::read(of("mark"), form.clone(), form.clone()));
     d.verbs.push(VerbDecl::read(of("sheet_read"), form.clone(), form));
@@ -241,6 +242,20 @@ impl CompiledBody for PagesBody {
                     return answer(Vec::new(), batch.put(Draft { key, ..made }));
                 }
                 answer(Vec::new(), batch)
+            }
+            // The layout of a PAGE read under the sheet's kind (whose layout is a map): the door reads a layout only
+            // under the kind the entity is stored as.
+            "sheet_read_page" => answer(Vec::new(), memory.read_layout(view, &sheet_kind(), head, None, None).map(|_| Batch::new())?),
+            // A text operation of the page `ask.name` (of `pages`) put again by hand in `inks`'s own batch, handed as
+            // the source of a row of `inks`'s plain table: the door takes an operation from a handed batch only of a
+            // document the act may write.
+            "cite_forged" => {
+                let op = view.scan(&core_memory::shapes::TABLE_DOCUMENT, &head.entity.0.to_stored()).into_iter().map(|(key, row)| (RowKey::new(core_memory::shapes::TABLE_DOCUMENT, key), row)).find(|(key, _)| core_memory::text_ops::op_of_key(key).is_some()).ok_or_else(not_given)?;
+                let forged = Batch::new().put(Draft { key: op.0.clone(), kind: op.1.kind, place: op.1.place, body: op.1.body });
+                let row = Draft::of(RowKey::new(INK_MOVE, ask.name.clone().into_bytes()), INK_MOVE, cx.place, &"a move cited from a forged revision");
+                let kind = KindDecl::new(INK_MOVE, INK_MOVE, Shape::Table);
+                let row = memory.put_table_row_in_batch(view, &kind, &writer(cx), row, &[op.0], &forged)?;
+                answer(Vec::new(), forged.and(row))
             }
             "sheet_read" => {
                 let document = DocumentId::head(sheet(&ask.name));
@@ -762,6 +777,29 @@ fn j3_an_admitted_moves_steps_are_taken_only_in_the_moves_own_order() {
     let reordered = Batch::new().put(op.clone()).put(again.clone()).delete(posting);
     assert!(!memory.admitted_step(&Want::Put(again), &reordered), "its delete moved after its put");
     assert!(!memory.admitted_step(&Want::Put(op.clone()), &Batch::new().put(op)), "the move not held whole");
+}
+
+/// The third run's LOWs at the door (reading 2): a layout is read only under the kind its entity is stored as (a page
+/// read under the sheet's kind: Memory's read refuses it), and a text operation of another pack's page that a body
+/// puts again by hand in its own batch is no source the door takes for a row of its own (refused at the door, before
+/// the commit's rule); an admitted act of TWO moves (`inks.edit_two`, an edit of each of two pages of `pages`) lands
+/// both edits in one commit.
+#[test]
+fn j3_the_door_reads_a_layout_only_under_the_stored_kind_and_takes_a_cited_operation_only_of_a_writable_document() {
+    let f = Folders::new();
+    let mut gate = with_pages(&f);
+    done(ask(&mut gate, "put p", "pages.put", &Ask { text: "grey cat".into(), ..named("p") }, 4_000));
+    done(ask(&mut gate, "put q", "pages.put", &Ask { text: "grey dog".into(), ..named("q") }, 4_010));
+    let _: DocVersion = done_as(ask(&mut gate, "edit p", "pages.edit", &Ask { text: "big ".into(), ..named("p") }, 4_020));
+    let (refusal, _) = refused(ask(&mut gate, "a page under the sheet's kind", "pages.sheet_read_page", &named("p"), 4_100));
+    assert_eq!(refusal.word, core_memory::words::LAYOUT_MISMATCH, "{refusal:?}");
+    let (refusal, _) = refused(ask(&mut gate, "cite a forged revision", "inks.cite_forged", &named("p"), 4_200));
+    assert_eq!(refusal.word, core_memory::words::SOURCE_NOT_SHOWN, "{refusal:?}");
+    assert!(gate.store.snapshot().scan(&INK_MOVE, b"").is_empty(), "no row cited the forged revision");
+    let (_, receipt) = done(ask(&mut gate, "inks edits both", "inks.edit_two", &Ask { text: "q".into(), ..named("p") }, 4_300));
+    assert_eq!(receipt.changed.iter().filter(|key| core_memory::text_ops::op_of_key(key).is_some()).count(), 2, "both admitted moves land in the one commit");
+    assert_eq!(read(&mut gate, "read p", "pages.read", &named("p"), 4_400).map(|seen| seen.text), Some("one big grey cat".to_string()));
+    assert_eq!(read(&mut gate, "read q", "pages.read", &named("q"), 4_500).map(|seen| seen.text), Some("two grey dog".to_string()));
 }
 
 /// Need G45: one act edits two pages and both edits land in ONE commit, each page indexed with its new words.
