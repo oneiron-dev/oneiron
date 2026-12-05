@@ -588,14 +588,14 @@ pub(crate) struct PartToOpen {
     pub(crate) secret: leaf_crypto::PartSecret,
 }
 
-/// Resolves every part of the capsule in the list form `list` to what opens it, BEFORE any key is used: each part's
-/// reference to ONE record of the slot `context` expects ([`KeyRecordsToOpen`](crate::KeyRecordsToOpen)), of that
-/// part's algorithm, that opens now, and the private half `secret_of` holds for the record's public bytes. Each
-/// refusal names its cause; none depends on a secret.
+/// Resolves every part of the capsule in the list form `list` to what opens it. FIRST every part's reference is
+/// judged, with no key: it names ONE record of the slot `context` expects ([`KeyRecordsToOpen`](crate::KeyRecordsToOpen)),
+/// of that part's algorithm, that opens now. Only then is `secret_of` asked for the private half of each record's
+/// public bytes. Each refusal names its cause; none depends on a secret.
 pub(crate) fn parts_to_open(list: &leaf_crypto::CapsuleList, context: &OpenContext<'_>, secret_of: &dyn Fn(crate::AlgorithmId, &[u8]) -> Option<leaf_crypto::PartSecret>) -> Result<Vec<PartToOpen>, Refusal> {
     let (recipient, purpose) = context.slot;
     let not_the_recipients = || Refusal::new(words::KEY_RECORD_NOT_THE_RECIPIENTS, format!("a part of the capsule names a key record that is not one record of this recipient for the key purpose {purpose} and the part's algorithm; nothing was opened"));
-    list.parts.iter().map(|part| {
+    let judged = list.parts.iter().map(|part| {
         let record = match context.key_records.record_named(recipient, part.key_record) {
             NamedRecord::Opens(record) => record,
             NamedRecord::NotTheRecipients => return Err(not_the_recipients()),
@@ -604,9 +604,12 @@ pub(crate) fn parts_to_open(list: &leaf_crypto::CapsuleList, context: &OpenConte
         if (record.recipient, record.purpose, record.algorithm) != (recipient, purpose, part.algorithm) || inventory::key_record_reference(&record.id) != part.key_record {
             return Err(not_the_recipients());
         }
-        let row = leaf_crypto::algorithm(part.algorithm).map_err(|_| not_the_recipients())?;
-        let secret = secret_of(part.algorithm, record.public).ok_or_else(|| Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "this keystore holds no private half of a key record a part of the capsule names; nothing was opened"))?;
-        Ok(PartToOpen { part: row, public: record.public.to_vec(), secret })
+        Ok((leaf_crypto::algorithm(part.algorithm).map_err(|_| not_the_recipients())?, record.public))
+    });
+    let judged = judged.collect::<Result<Vec<_>, Refusal>>()?;
+    judged.into_iter().map(|(part, public)| {
+        let secret = secret_of(part.facts.id, public).ok_or_else(|| Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "this keystore holds no private half of a key record a part of the capsule names; nothing was opened"))?;
+        Ok(PartToOpen { part, public: public.to_vec(), secret })
     }).collect()
 }
 
@@ -686,6 +689,10 @@ impl Drop for Secret32 {
         wipe(&mut self.0);
     }
 }
+
+/// The list form between two machines: the seal that reads the list, the open by key records, the downgrades.
+#[cfg(test)]
+mod list_form_tests;
 
 #[cfg(test)]
 mod tests {

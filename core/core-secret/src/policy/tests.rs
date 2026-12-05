@@ -295,7 +295,8 @@ fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed(
         (with(Value::Absent), WaitsFor::Unreadable),
         (with(later_grammar()), WaitsFor::Unreadable),
         (with(fails_its_rule.to_value()), WaitsFor::Unreadable),
-        (with(window().to_value()), WaitsFor::NotBuilt),
+        // The pair carries no class byte: "kept for years" is never written as `0x0101`.
+        (at(PolicyStanding::Settled), WaitsFor::NotBuilt),
         (with(other_cipher.to_value()), WaitsFor::NotBuilt),
     ];
     for (read, why) in waits {
@@ -304,6 +305,10 @@ fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed(
         let refusal = seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload, key_records: None, expected_slot: None }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap_err();
         assert!(refusal.word == words::SEAL_WAITS_FOR_POLICY && refusal.why.contains("vault.crypto_policy"), "a caller that cannot wait is told the key");
     }
+    // The window's list F is sealed in the list form, which names the recipient's key record of every part: with no
+    // state of key records handed the seal is refused by name, and nothing is sealed.
+    let years = CapsuleContext { by_role: CapsuleClass::KeptForYears, declared: Some(CapsuleClass::KeptForYears), protects: Protects::Payload, key_records: None, expected_slot: None };
+    assert_eq!(seal_for(&with(window().to_value()), &years, &to, T, b"thing", b"plain").unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET);
     // The window is open in "kept for years" only: between machines today's list is still written, at epoch 2.
     assert!(matches!(seal_for_machine(&with(window().to_value()), &to, T, b"thing", b"plain").unwrap(), Sealing::Sealed(_)));
     // Every entry of Secret that seals to a public key goes through the one read.
@@ -610,13 +615,29 @@ fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_be
 /// X25519 alone among them. Such a hand-made capsule is refused at this crate's reader whatever its roster (X25519
 /// alone, today's two parts, the two with a third part), so no permission is ever inferred from its header: the
 /// roster, exchange and epoch a capsule is opened under come from the policy read alone.
+///
+/// Since the list form opens (the switch's pieces 2 and 3 in the core): the reader refuses the pair in the list form
+/// (the policy names the pair as `0x0101` alone), and admits any other well-formed list; such a capsule is then
+/// refused at the open by the policy's read of its point, BEFORE a key record is asked or a key is touched. So
+/// still no permission is inferred from a header.
 #[test]
 fn a_hand_made_list_capsule_over_any_roster_is_refused_at_the_reader() {
+    struct NeverAsked;
+    impl crate::KeyRecordsToOpen for NeverAsked {
+        fn record_named(&self, _recipient: Id, _reference: [u8; 16]) -> crate::NamedRecord<'_> {
+            panic!("a key record was asked before the policy read the capsule's point")
+        }
+    }
+    let keystore = Keystore::in_memory();
+    let context = crate::OpenContext { by_role: CapsuleClass::BetweenYourMachines, declared: None, key_records: &NeverAsked, slot: (id("this machine"), "test.receives_sealed") };
     for roster in [&[X25519][..], A, F] {
         let part = hand_made_list_part(roster);
         let parsed = leaf_crypto::Envelope::parse(&part).expect("the leaf reads the list form");
         assert_eq!(parsed.header().wrap_params.exchange(), Some(SuiteId(0x0110)), "{roster:?}");
-        assert!(crate::Envelope::from_bytes(framed(&part)).is_none(), "{roster:?}: no envelope is made of it");
+        match crate::Envelope::from_bytes(framed(&part)) {
+            None => assert_eq!(roster, A, "only the pair is refused at the reader"),
+            Some(read) => assert_eq!(keystore.open_sealed_to_key_records(&PolicyRead::never_changed(), &context, T, b"thing", &read).unwrap_err().word, words::CAPSULE_POINT_NOT_READ, "{roster:?}"),
+        }
     }
 }
 
