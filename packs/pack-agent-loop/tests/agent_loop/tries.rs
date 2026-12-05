@@ -135,7 +135,8 @@ fn the_opening_try_handed_again_leaves_the_step_open_and_the_named_try_sends_onc
     let opened: SeatEnded = vault.owner(TRY, &run, home());
     assert!(matches!(opened.end, SeatEnd::Parked { after_ms: 0, .. }), "{:?}", opened.end);
     let again: SeatEnded = vault.owner(TRY, &run, home());
-    assert!(matches!(again.end, SeatEnd::Parked { .. }), "the step stays open: {:?}", again.end);
+    assert!(matches!(again.end, SeatEnd::Parked { after_ms: 0, .. }), "the try parks with no wait: {:?}", again.end);
+    assert_eq!(step_rows(&mut vault).len(), 1, "the step stays open: its opened part alone stands");
     let (ended, _) = drive(&mut vault, SeatRun { landed: 1, ..run });
     assert_eq!(ended.end, SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED });
     assert_eq!(requests(&mut vault), 1, "the request is sent once");
@@ -158,7 +159,8 @@ fn a_tasks_wake_sends_its_brief_and_a_task_with_no_brief_makes_no_call() {
 }
 
 /// The chief's order B1: until a request is journalled before its send (the core's c-sendmark-1), the seat asks
-/// no route paid by use: its Grant holds neither paid attempt, and with only a paid offer no request leaves.
+/// no route paid by use: its Grant holds neither paid attempt (red if it asked one), and with only a paid offer no
+/// request leaves (today model-routing's walk passes such an offer over as well; the Grant holds when it opens).
 #[test]
 fn a_paid_offer_is_never_called_and_the_seat_holds_no_paid_power() {
     let powers = pack_agent_loop::declaration().grant_asked.powers;

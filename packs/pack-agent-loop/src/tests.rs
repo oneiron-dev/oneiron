@@ -86,11 +86,12 @@ fn a_reply_that_did_not_finish_cleanly_keeps_no_program() {
 
 /// Sentence 9's own-row half, on the declaration only: the Grant the pack asks for itself LISTS its own entries and
 /// moments, the seat's model call (`model.bind` among them, which writes model-routing's fill rows inside the call),
-/// the report of a heal, and the core's read, and no power that gives a Grant; the pack's own effects are `loop.*`.
+/// the window's two reads, the report of a heal, and the core's read, and no power that gives a Grant; the pack's own
+/// effects are `loop.*`.
 #[test]
-fn the_packs_own_grant_lists_only_its_entries_its_moments_the_seats_model_call_the_heal_report_and_read() {
+fn the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_windows_reads_the_heal_report_and_read() {
     let d = declaration();
-    let allowed: Vec<_> = [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ, outside::MODEL_HEAL_REPORT].into_iter().chain(outside::MODEL_CALL_POWERS).collect();
+    let allowed: Vec<_> = [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ, outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET].into_iter().chain(outside::MODEL_CALL_POWERS).collect();
     for power in &d.grant_asked.powers {
         assert!(allowed.contains(power), "{power} is not a power the pack needs");
         assert!(!power.as_str().starts_with("grant."), "{power} gives a Grant");

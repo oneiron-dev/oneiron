@@ -1,4 +1,4 @@
-# pack-agent-loop: notes of the first build and its first mend
+# pack-agent-loop: notes of the first build, its two mends and the first parts of its window
 
 The pack `loop` is our own seat: it fills `dispatch.seat` of agent-dispatch. A step takes two tries: the first reads
 the run's kept steps and the words of the row the step is written from, builds what the model reads and commits the
@@ -27,12 +27,12 @@ with `loop.program_not_carried`. Every place the next run fills is marked `NEEDS
 | 1 | NOT PASSED | G34 (c-carried-1): the program's two calls cannot be made as the agent's acts. The step row under the pack's own Grant is written (sentence 4's and 6's doors write it) |
 | 2 | NOT PASSED | G60 (a call's stable id across tries) and G34. The pure rule is built: `replay::{call_id, replayed}` (properties `a_calls_id_is_the_same_on_every_try_...`, `the_first_changed_call_cuts_the_step_...`) |
 | 3 | NOT PASSED | G40 (a parked try woken with the held act's answer) and G34 |
-| 4 | PART | `a_reply_inside_one_fence_with_a_made_up_console_block_keeps_its_program_and_the_block_is_in_no_row` proves the heal and that the block is in no row. NOT PASSED: the program runs (G34); one heal reported to model-routing (L1: model-routing publishes no verb for it) |
+| 4 | PART | `a_reply_inside_one_fence_with_a_made_up_console_block_keeps_its_program_and_the_block_is_in_no_row` proves the heal and that the block is in no row; `a_healed_reply_is_counted_against_its_model` proves the heal reported to model-routing 0.2.0 (`model.heal.report`). NOT PASSED: the program runs (G34) |
 | 5 | NOT PASSED | G60 and G34. The pure post id is built: `replay::speech_id` |
 | 6 | PASSED | `a_second_reader_with_no_grant_at_the_runs_place_gets_no_step_and_a_reader_at_that_place_gets_them` |
 | 7 | PASSED as far as the sources are known | `erasing_the_message_a_step_was_made_from_erases_the_step_rows_with_the_reply_they_kept`. NOT PASSED: the erase of what the view served the step (NEED-NOW record_served) |
 | 8 | NOT PASSED | G83 (the run's line and its holds); G34 for a paid act of the program |
-| 9 | PART | Secret, step half: `a_reply_that_repeats_a_planted_secret_meets_the_cores_write_time_scan_at_loop_step`. Own-row half, on the declaration only: `the_packs_own_grant_lists_only_its_entries_its_moments_the_seats_model_call_and_read` (it lists powers; no own act of the pack exists yet to try through the base host). NOT PASSED: the turn's half and the actor half (G34) |
+| 9 | PART | Secret, step half: `a_reply_that_repeats_a_planted_secret_meets_the_cores_write_time_scan_at_loop_step`. Own-row half, on the declaration only: `the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_windows_reads_the_heal_report_and_read` (it lists powers; no own act of the pack exists yet to try through the base host). NOT PASSED: the turn's half and the actor half (G34) |
 
 The doors every pack owes: installed and used with no step by hand (every door: install and a tick); close, reopen and
 tick (`a_try_made_again_after_a_close_a_reopen_and_a_tick_makes_no_second_step_and_no_second_model_call`); a second
@@ -42,8 +42,16 @@ tried in this run). And: `a_reply_that_does_not_heal_is_kept_as_a_step_and_the_t
 The mend's doors (`tests/agent_loop/tries.rs`, each failed on the unmended tip): the model is sent the waking
 message's words and no row key or run id; a cause the view does not show makes no model call; a request not
 confirmed is sent once over a close, a reopen and three ticks; a conclusive failure ends the run after one call; a
-wake past its wrap time ends landed with no call; a rate limit parks on the first retry wait; a stop after the answer
-and before the commit sends nothing again (the core's write-time scan refuses the closed part: the bench's stop).
+wake past its wrap time ends landed with no call; a rate limit parks on the first retry wait; a reply the core's
+write-time scan refuses is not sent again by a later try.
+
+The second mend's doors (each red on the unmended tip first: `before-mend.log` in the builder's job folder): an
+outage or a sign-in the provider answered parks on the first retry wait; the opening try handed again leaves the step
+open and the named try sends once; a task's wake sends its brief and a task with no brief makes no call; a healed
+reply is counted against its model; a paid offer is never called; and the unit test `only_an_unknown_outcome_is_not_confirmed`
+(the timeout that started no request: see below). The window's doors (`tests/agent_loop/window.rs`): recall serves
+the new turn's memories by their words with no key; the window answers its parts in order and the seat sends its
+very messages; a child's window carries its definition's instructions and an unseen definition makes no call.
 
 The stand-ins of the tests: agent-dispatch's try (`dispatch.try`, the port's forms of agent-dispatch's newest names,
 CHANGED-7), as seat-endpoint's tests build it; the model's filler of `model.slot` as model-routing's own test filler
@@ -69,9 +77,29 @@ The pure modules are in PORTED.md.
   opens the next step from the rows as they stand. When G34 lands the program's acts run after the closed part's
   reply is kept (marked in `closed_after`).
 - THE TASK the model reads is the words of the row the step is written from, as the view serves them: a message's or
-  a child's prompt's text (a Memory record), a task's name (its entity's label). No row key and no internal id is
-  sent (the old request led with the run's id; it is dropped). A row the view does not show, or shows with no
-  words: no model call; the run fails `loop.cause_not_shown`.
+  a child's prompt's text (a Memory record); for a task (an entity) its DOCUMENT, its brief, under its name, read with
+  Memory's own read of a document (`CoreCalls::memory().read_document`: the view gives every edit or none; no power
+  of the tasks pack's). No row key and no internal id is sent (the old request led with the run's id; it is
+  dropped). A row the view does not show, a task with no brief shown, or a row with no words: no model call; the run
+  fails `loop.cause_not_shown`.
+- THE WINDOW (the person-window design, section b): `loop.window` is a read and the ONE builder of a person's window;
+  `loop.seat.run` builds every request through it in the same act (`body/window.rs`), so the verb's answer and what is
+  sent are the same bytes (a door proves it). Every part is read from rows the act's view gives, or is this pack's own
+  text and Settings; nothing a caller hands in becomes text. Built today: 1 the stable prefix (the wire's teaching,
+  `loop.language`, the opener's grammar once, and a child's definition's instructions by `agentdef.get`; a version
+  not shown makes no call, `loop.definition_not_shown`); 3 the log as the run's own kept steps; 5 the new turn; 6
+  MEMORIES by `recall.ask` for the new turn's words at the act's place (the source row left out; the reply is read
+  only up to its rows served, so recall's `withheld_by_floor` and the keys of rows cut are never read and never reach
+  a message); 7 the opener `<turn wake="task|inbox|room" response="optional"/>` from the wake's class, on the opening
+  request only, with no clock and no row key (old `engine_executor/repl/request.rs`, FIX 15011: the old line carried
+  `now=`; a clock read would also change the request's digest between the try that opens and the try that sends).
+  Marked places, never stand-ins: the kit (`NEEDS[persona.kit.compile]`: persona publishes no kit compile), the
+  board's grammar and frame (DISP-N5), the epoch and the talk log (`NEEDS[C1]`), an agent's own run's definition
+  (`NEEDS[agent-definitions]`: the seat's input names a person, and no read leads from it to a definition), the
+  left-out counts (`NEEDS[C2]`), the agent's fold tools (after the core's G82 run, C3: none built). The one exit to a
+  model stays `NEEDS[R8-LEAVE-JUDGE]`. The request names the role it is bound to; model-routing chooses the OFFER
+  and names its route in its answer; this pack judges no route and no level. A window whose MEMORIES change between
+  the try that opens and the try that sends closes the step `Waits { on: loop.request_changed }` with nothing sent.
 - The source of a step is the row agent-dispatch writes its wake from (its names, CHANGED-5): a child's prompt; for
   a cause of kind `tasks.fact` the task's entity (the first 33 bytes of the fact's key); else the cause row itself.
 - LOOP-I3: a closed step is not run again: a try that finds the run's last step ended (`Rested`, `Declined`,
@@ -81,17 +109,28 @@ The pure modules are in PORTED.md.
   and its refusal goes back to the model. The closed part keeps the model model-routing says served
   (`ServedBy.model`, read from the answer's head). The model is called with `model.generate.unkept`, so the Gate keeps
   no copy of the reply either.
-- LOOP-I5 and LOOP-I6: no count of steps ends a try; a try opens a step or sends it, then parks. What the sending
-  try does with model-routing's end (the words of its names, `outside::MODEL_LEFT_NOTHING` and `MODEL_FAILED`):
-  ONLY a word that says nothing left (no offer, all cooling, the offer cooling, the offer changed, rate limited,
-  quota spent, not sent, route refused) closes the step waiting and parks on `loop.retry_waits`; a word whose end is
-  known (the request itself failed: invalid request, context exceeded, content filtered, unsupported; the provider
-  failed: server error, auth, signed out, empty; the call cannot be made as asked: paid by use, unpaid, schema not
-  met, ...) closes the step `Failed` with the word; a refusal of the core's (a missing power, the hub not installed,
-  an answer withheld) likewise; every other word (`model.not_confirmed`, a cut after the send, a timeout, a word
-  this build does not know) and an answer not at hand close it `NotConfirmed`. A closed `Failed` or `NotConfirmed`
-  step ends the run: no later try sends its request. A model-routing timeout is read as not known: the word does not
-  tell a rest past the deadline from a provider's own timeout.
+- LOOP-I5 and LOOP-I6: no count of steps ends a try; a try opens a step or sends it, then parks. THE STRICT RULE IS
+  FOR AN UNKNOWN OUTCOME ONLY (the lead's rulings A1 to A3 of the second mend; one function, `run::after_refusal`):
+  a word that says nothing left (no offer, all cooling, the offer cooling, the offer changed, rate limited, quota
+  spent, not sent, route refused) AND a failure the provider ANSWERED that a wait may change (an outage:
+  `server_error`, `empty`; a sign-in: `auth`, `seat_signed_out`; `outside::MODEL_WAITED_OUT`) close the step waiting
+  and park on `loop.retry_waits`; a `model.failure.timeout` whose sentence says it STARTED NO REQUEST (model-routing's
+  `walk.rs` and `attempt.rs`: the deadline had passed at the bind or the attempt, or every offer rests past it;
+  `outside::MODEL_TIMEOUT_SENT_NOTHING`) ends the run landed under a wrap (the call's deadline is the wrap) and parks
+  with none; a word whose end is known and that no wait changes (invalid request, context exceeded, content filtered,
+  unsupported; paid by use, unpaid, schema not met, ...) closes the step `Failed` with the word, as does a refusal
+  of the core's; every other word (`model.not_confirmed`, a cut after the send, a timeout after a send, a word this
+  build does not know) and an answer not at hand close it `NotConfirmed`, never sent again. On this bench the
+  no-request timeout is not reached through the walk (the seat's own wrap check runs at the same moment and lands
+  first), so it is proved on the rule itself. The opening try handed again (an earlier `landed` than `calls_at`) has
+  sent nothing: the step stays open and the try parks; only a LATER try closes it not confirmed.
+- PAID ROUTES (the chief's order B1): until a request is journalled before its send (the core's c-sendmark-1,
+  LOOP-JOURNAL-BEFORE-SEND), this seat admits FREE AND PLAN ROUTES ONLY: its Grant asks neither
+  `model.attempt.paid` nor `model.attempt.paid.unkept`, so no paid attempt runs in its call, and a door with only an
+  offer paid by use proves no request leaves.
+- THE HEAL REPORT (the chief's order B2): each healed reply is reported with `model.heal.report { model, repairs }`
+  (model-routing 0.2.0; a seat's power) against the model that served it; `repairs` counts each cleaning once and
+  each console block thrown away. A report refused leaves the step as it is.
 - THE OWNER'S RULING OF 28 NOV (no limit on approved work): the last of `loop.retry_waits` repeats with no count that
   ends the run; a reply that does not heal parks on the same waits (never at once).
 - LOOP-I5's wrap exception (the design's part 9): a job's wake at or past `wrap_at` ends the run `Ended` with the
@@ -104,11 +143,12 @@ The pure modules are in PORTED.md.
   row (the continuity plan's R8; the owner's open card KIT-MAY-LEAVE-DEFAULT). The one place the window leaves is
   marked `NEEDS[R8-LEAVE-JUDGE]` in `body/run.rs`: no filter and no level check of the pack's own.
 - The Grant the pack asks for itself: its three entries, its four moments, the model call's three powers (the call and
-  the two calls of its walk, `model.bind` and `model.attempt.free.unkept`) and the core's read (to read the run's
+  the two calls of its walk, `model.bind` and `model.attempt.free.unkept`), the window's reads (`recall.ask`,
+  `agentdef.get`), the heal report (`model.heal.report`) and the core's read (to read the run's
   steps and the row a step is written from). The model powers are NEEDED TODAY: the core asks the filler's Grant for
   every onward call (`core/core-gate/src/call/nested.rs`, the nested call's narrowing); they are dropped when
-  `CoreCalls::forward` exists. No further power is asked. No write beyond `loop.*`. agent-dispatch's Grant must hold
-  the same four (NAMES.md; a line for the lead).
+  `CoreCalls::forward` exists. No further power is asked. No write beyond `loop.*` (and model-routing's own count by
+  its verb). agent-dispatch's Grant must hold the same (a line for the lead).
 - `loop.step` is a pack TABLE written FROM its source, not a Memory record as the brief's section 2 wrote: a step is
   the run's journal (which request was sent by which try, and what came back), not the vault's knowledge, so search
   owes it nothing; the erase of its source still takes it (the reader rule ReadersOfSources and the source named at
@@ -134,8 +174,8 @@ The pure modules are in PORTED.md.
   dispatcher holds no power for them: L2 in the first build's lines for the lead).
 - The ported `model_request::resumed_reply_text` names a wait's id in hex; it is not called today (it comes with G40
   and G34): when it is, the id must not ride to the model.
-- The heal's report to model-routing (L1: no verb published).
-- `loop.console.inline_bytes` is declared and read nowhere yet: the console is the sandbox's, after G34.
+- `loop.console.inline_bytes` bounds the console a page of `loop.steps` shows; the console itself is the
+  sandbox's and stays empty until G34.
 - The board's frame, the fold's window, the self brief, signals and interrupts (`step_signals`), continuations: the
   pure parts are ported (PORTED.md); the reads behind them are other packs' verbs the dispatcher does not hold for its
   seats yet (DISP-N5).
