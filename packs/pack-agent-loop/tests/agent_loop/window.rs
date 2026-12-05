@@ -90,5 +90,8 @@ fn the_boards_state_rides_and_names_the_rows_its_lines_show() {
     let window: Window = vault.owner(verbs::WINDOW, &WindowAsked { run: the_try(&cause) }, home());
     let board = window.parts.iter().find(|part| part.part == WindowPartName::Board).unwrap_or_else(|| panic!("the board rides: {:?}", window.parts));
     assert!(board.rows.contains(&pinned), "{:?}", board.rows);
+    let words: Vec<&str> = window.messages.iter().flat_map(|message| message.parts.iter()).filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
+    assert!(words.iter().any(|text| text.contains("part=\"state\"") && text.contains("reason=\"the close\"")), "the board's state part is in the messages: {words:?}");
+    assert!(!words.iter().any(|text| text.contains("part=\"query\"")), "the board rides its state part only");
 }
 
