@@ -11,8 +11,10 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::runner;
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
-/// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+/// The version of this pack's declaration. 0.2.0 (the minor number, after the landing of 0.1.0): `app.enable` lost
+/// its handler, `app.handle`, `app.enable` and `app.disable` their undos, and the stored `app.backend` row its form
+/// (NOTES.md, "A backend row of the landed form").
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -61,14 +63,9 @@ fn admin(mut verb: VerbDecl) -> VerbDecl {
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let fx = [EFFECT_APP_ROWS];
-    let mut handle = VerbDecl::write(
-        verbs::HANDLE,
-        form::REQUEST,
-        form::RESPONSE,
-        REVERSIBLE_WORK,
-        Undo::ByVerb { verb: verbs::STATE_CLEAR },
-        &fx,
-    )
+    // The guide's part 3 over the brief's line: a request declares NO undo. `app.state.clear` would take the state
+    // other requests wrote and bring no overwritten value back; it stays a verb of its own.
+    let mut handle = VerbDecl::write(verbs::HANDLE, form::REQUEST, form::RESPONSE, REVERSIBLE_WORK, Undo::Unstated, &fx)
     .calling(runner::PORT, runner::START)
     .calling(runner::PORT, runner::RESUME)
     .calling(runner::PORT, runner::DROP);
@@ -76,9 +73,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // answered done with empty output and the handler does not run again; a new request is a new call.
     handle.answer_not_kept = true;
     vec![
-        // CHOICE[APP-5]: a server side is off for each artifact until a person turns it on.
-        admin(VerbDecl::write(verbs::ENABLE, form::ENABLE, form::BACKEND_STATE, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::DISABLE }, &fx)),
-        admin(VerbDecl::write(verbs::DISABLE, form::APP_NAMED, form::BACKEND_STATE, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ENABLE }, &fx)),
+        // CHOICE[APP-5]: a server side is off for each artifact until a person turns it on. Neither verb declares an
+        // undo: an enable over an off row pins the tree published NOW (not the pin the row held), and a disable's
+        // reverse would pin it again the same way; neither restores the row as it stood.
+        admin(VerbDecl::write(verbs::ENABLE, form::ENABLE, form::BACKEND_STATE, REVERSIBLE_WORK, Undo::Unstated, &fx)),
+        admin(VerbDecl::write(verbs::DISABLE, form::APP_NAMED, form::BACKEND_STATE, REVERSIBLE_WORK, Undo::Unstated, &fx)),
         handle,
         admin(VerbDecl::read(verbs::STATE_READ, form::APP_NAMED, form::STATES)),
         admin(VerbDecl::write(verbs::STATE_CLEAR, form::APP_NAMED, form::STATE_CLEARED, REVERSIBLE_WORK, Undo::OneWay, &fx)),

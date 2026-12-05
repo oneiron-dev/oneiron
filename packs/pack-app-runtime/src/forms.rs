@@ -3,7 +3,7 @@
 //! An artifact is named by the key of its row, as `artifacts` names it.
 
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{BlobHash, RowKey};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -31,20 +31,27 @@ pub struct AppNamed {
     pub artifact: RowKey,
 }
 
-/// The answer of `app.enable` and `app.disable`: on or off, and the version of the artifact's tree it runs.
+/// The answer of `app.enable` and `app.disable`: on or off, the version of the artifact's tree it pins (0: none),
+/// and whether this act changed the stored row (a disable of a server side that is off writes nothing: `false`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendState {
     pub artifact: RowKey,
     pub on: bool,
     pub version: u64,
+    pub changed: bool,
 }
 
-/// The stored form of an `app.backend` row (written by name): on or off, and the version of the artifact's pinned
-/// tree the enable pinned. No handler: its bytes are read from that tree at each request.
+/// The stored form of an `app.backend` row (written by name; 0.2.0): on or off, and the PIN the enable took of the
+/// tree the artifact's published pointer pinned: its version, the content hash of its manifest and the content hash
+/// of the handler that manifest names. No handler of its own: its bytes are read from the published tree at each
+/// request, and run only while all three still match. A row of the landed 0.1.0 form does not read as this one
+/// (it has no `version`) and reads as OFF (NOTES.md, "A backend row of the landed form").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendRow {
     pub on: bool,
     pub version: u64,
+    pub manifest: BlobHash,
+    pub handler: BlobHash,
 }
 
 /// The manifest of an app's pinned tree, at [`crate::MANIFEST_PATH`], JSON: the path of the handler in the same

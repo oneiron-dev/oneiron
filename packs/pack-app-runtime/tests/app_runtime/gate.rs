@@ -12,15 +12,8 @@ use pack_artifacts::forms::Serve;
 /// (`guest.rs`).
 const NO_RUNNER_HERE: Name = Name::new("gate.not_available_here");
 
-fn rows_of_the_app(vault: &mut Vault) -> Vec<String> {
-    let rows = vault.stored_rows().into_iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK));
-    let named = rows.map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
-    vault.reopen();
-    named
-}
-
-/// `app.enable` and its undo: an enable while the server side is on is refused, so `app.disable` turns off only
-/// what an enable turned on; off keeps the row and its pinned version, and an enable turns it on again.
+/// `app.enable` while the server side is on is refused; `app.disable` keeps the row and its pin; a disable of a
+/// server side that is off writes nothing and says so (`changed: false`); an enable turns it on again.
 #[test]
 fn app_enable_while_the_server_side_is_on_is_refused_and_app_disable_keeps_the_row_an_enable_turns_on_again() {
     let mut vault = vault();
@@ -30,10 +23,14 @@ fn app_enable_while_the_server_side_is_on_is_refused_and_app_disable_keeps_the_r
     assert_eq!(word(vault.owner_answer(verbs::ENABLE, &Enable { artifact: artifact.clone() }, home())), words::BACKEND_ON);
 
     let off: BackendState = vault.owner(verbs::DISABLE, &AppNamed { artifact: artifact.clone() }, home());
-    assert_eq!((off.on, off.version), (false, 1), "off keeps the pinned version");
+    assert_eq!((off.on, off.version, off.changed), (false, 1, true), "off keeps the pinned version");
     assert_eq!(word(vault.owner_answer(verbs::HANDLE, &request(&artifact), home())), words::NO_BACKEND);
-    assert_eq!(stored_backend(&mut vault, &artifact), Some(BackendRow { on: false, version: 1 }));
-    assert_eq!(enable(&mut vault, &artifact), on, "enable is the undo of disable: the same server side, on");
+    assert_eq!(stored_backend(&mut vault, &artifact).map(|row| (row.on, row.version)), Some((false, 1)));
+    let rows = rows_of_the_app(&mut vault);
+    let again: BackendState = vault.owner(verbs::DISABLE, &AppNamed { artifact: artifact.clone() }, home());
+    assert_eq!((again.on, again.version, again.changed), (false, 1, false), "a disable of an off server side changes nothing and says so");
+    assert_eq!(rows_of_the_app(&mut vault), rows, "and writes nothing");
+    assert_eq!(enable(&mut vault, &artifact), on, "an enable turns the same tree on again");
 }
 
 /// Sentence 3, its last clause, with no guest: the STORED rows are read after the close, the reopen and the tick,
@@ -50,7 +47,7 @@ fn after_a_close_a_reopen_and_a_tick_the_stored_app_backend_row_is_still_on() {
     vault.close();
     vault.reopen();
     vault.ticks(1);
-    assert_eq!(stored_backend(&mut vault, &on), Some(BackendRow { on: true, version: 1 }), "the backend is still on");
+    assert_eq!(stored_backend(&mut vault, &on).map(|row| (row.on, row.version)), Some((true, 1)), "the backend is still on");
     assert_eq!(stored_backend(&mut vault, &off).map(|row| row.on), Some(false), "the one turned off is still off: the bit is read, not set");
     let rows = rows_of_the_app(&mut vault);
     assert_eq!(word(vault.owner_answer(verbs::HANDLE, &request(&on), home())), NO_RUNNER_HERE, "after the reopen a request reaches the runner port");
@@ -68,24 +65,24 @@ fn a_request_to_an_artifact_with_no_server_side_ends_in_no_backend() {
 
 /// Sentence 4, as far as `artifacts` decides it today (the link tier waits on G16 and G8): turning the server side
 /// on widened no audience. A member the private app's pointer does not admit, holding `app.handle` by the role
-/// preset, gets the word of a caller not shown the artifact before and after `app.enable`, as he is not served
+/// preset, gets the word of a caller not shown the artifact before and after `app.enable`, as they are not served
 /// the page; the owner reaches the runner port.
 #[test]
 fn turning_the_server_side_on_widened_no_audience() {
     let mut vault = vault();
     let artifact = artifact(&mut vault, "write count 1");
-    let ben = vault.let_in("Ben", Some(home()));
+    let member = vault.let_in("a member", Some(home()));
     let serve = Serve { artifact: artifact.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None };
-    let served_before = word(vault.call_as(&ben.key, pack_artifacts::verbs::SERVE, &serve, home()));
+    let served_before = word(vault.call_as(&member.key, pack_artifacts::verbs::SERVE, &serve, home()));
     assert_eq!(served_before, pack_artifacts::words::NOT_PUBLISHED, "a private page is not served to a member");
-    let handled_before = word(vault.call_as(&ben.key, verbs::HANDLE, &request(&artifact), home()));
+    let handled_before = word(vault.call_as(&member.key, verbs::HANDLE, &request(&artifact), home()));
     assert_eq!(handled_before, words::NO_SUCH_ARTIFACT);
 
     enable(&mut vault, &artifact);
     let rows = rows_of_the_app(&mut vault);
-    assert_eq!(word(vault.call_as(&ben.key, verbs::HANDLE, &request(&artifact), home())), handled_before, "the same word with the server side on");
-    assert_eq!(rows_of_the_app(&mut vault), rows, "his refused request wrote nothing");
-    assert_eq!(word(vault.call_as(&ben.key, pack_artifacts::verbs::SERVE, &serve, home())), served_before);
+    assert_eq!(word(vault.call_as(&member.key, verbs::HANDLE, &request(&artifact), home())), handled_before, "the same word with the server side on");
+    assert_eq!(rows_of_the_app(&mut vault), rows, "the member's refused request wrote nothing");
+    assert_eq!(word(vault.call_as(&member.key, pack_artifacts::verbs::SERVE, &serve, home())), served_before);
     assert_eq!(word(vault.owner_answer(verbs::HANDLE, &request(&artifact), home())), NO_RUNNER_HERE, "the owner reaches the runner port");
     assert_eq!(rows_of_the_app(&mut vault), rows, "the owner's refused request wrote nothing");
 }
@@ -97,8 +94,8 @@ fn a_reader_with_no_app_admin_gets_nothing_from_app_state_read() {
     let mut vault = vault();
     let artifact = artifact(&mut vault, "write marker-wren 1");
     enable(&mut vault, &artifact);
-    let ben = vault.let_in("Ben", Some(home()));
-    let answer = vault.call_as(&ben.key, verbs::STATE_READ, &AppNamed { artifact: artifact.clone() }, home());
+    let member = vault.let_in("a member", Some(home()));
+    let answer = vault.call_as(&member.key, verbs::STATE_READ, &AppNamed { artifact: artifact.clone() }, home());
     let CallAnswer::Refused { refusal, .. } = answer else { panic!("a member with no app.admin is refused: {answer:?}") };
     assert!(!format!("{refusal:?}").contains("marker-wren"), "the refusal carries nothing of the app");
     // The core's own read of a declared kind (`memory.read_by_kind`, its form `KindSelection { kind, limit }`): a
@@ -106,7 +103,7 @@ fn a_reader_with_no_app_admin_gets_nothing_from_app_state_read() {
     // table by it either: NOTES.md, sentence 5; APP-N1 stands as filed.)
     let read_by_kind = Name::new("memory.read_by_kind");
     for kind in [kinds::STATE, kinds::BACKEND] {
-        let (output, _) = done(vault.call_as(&ben.key, read_by_kind.clone(), &(kind.clone(), 0u32), home()), &read_by_kind);
+        let (output, _) = done(vault.call_as(&member.key, read_by_kind.clone(), &(kind.clone(), 0u32), home()), &read_by_kind);
         assert_eq!(output, vec![0], "{kind}: a member is given no row at all");
     }
     let elsewhere_read = vault.owner_answer(verbs::STATE_READ, &AppNamed { artifact: artifact.clone() }, elsewhere());
@@ -114,16 +111,20 @@ fn a_reader_with_no_app_admin_gets_nothing_from_app_state_read() {
     assert!(state(&mut vault, &artifact).is_empty(), "the Owner reads the app's state at home");
 }
 
-/// Sentence 6, its `app.backend` half, and the erase every pack owes: with this pack's body switched off.
+/// Sentence 6, its `app.backend` half, and the erase every pack owes: with this pack's body switched off, the store
+/// is looked at AT THE ERASE'S OWN COMMIT (the tick whose receipts hold it applied, before any later tick and before
+/// any reopen): no row of the app's, no row of ANY table holding the tree's marker, no large bytes holding it.
 #[test]
 fn erase_the_artifact_its_app_backend_row_is_gone_in_the_erases_commit() {
     let mut vault = vault();
-    let artifact = artifact(&mut vault, "write count 1");
+    let artifact = artifact(&mut vault, "write count marker-heron");
     enable(&mut vault, &artifact);
     let before = rows_of_the_app(&mut vault);
-    assert_eq!(before.iter().filter(|row| row.ends_with("(app.backend)")).count(), 1, "{before:?}");
+    assert_eq!(before.iter().filter(|(_, row)| row.kind == kinds::BACKEND).count(), 1, "{before:?}");
 
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&artifact, home());
-    assert_eq!(rows_of_the_app(&mut vault), Vec::<String>::new(), "no row of the app's is left of the erased artifact");
+    let at = erased_at_its_commit(&mut vault, &artifact, b"marker-heron");
+    assert_eq!(at.app_rows, Vec::new(), "no row of the app's is left of the erased artifact at the erase's commit");
+    assert_eq!(at.rows_holding, Vec::<String>::new(), "no row of any table holds the tree's words at the erase's commit");
+    assert_eq!(at.large_bytes, Vec::<String>::new(), "no large bytes hold them, scanned before any reopen");
 }

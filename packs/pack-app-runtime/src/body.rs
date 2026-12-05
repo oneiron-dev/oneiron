@@ -9,7 +9,7 @@ use crate::{MANIFEST_PATH, PACK, declaration, imports, kinds, request, verbs, wo
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::declaration::ContentHash;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, Row, RowKey, View};
 use core_pack_api::runner::{self, RunnerDrop, RunnerStart, RunnerStep};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, read_input};
 use std::collections::BTreeMap;
@@ -52,49 +52,62 @@ impl AppBody {
         core.memory().put_table_row(view, self.kind(kind), &write_context(cx, core), draft, std::slice::from_ref(artifact))
     }
 
-    /// Pins the version of the tree the artifact's published pointer pins now, once its manifest names a handler
-    /// that stands in that tree; stores no handler of its own. Refused `app.backend_on` while the server side is on:
-    /// its undo `app.disable` turns off only what this enable turned on.
+    /// Pins the tree the artifact's published pointer pins now (its version, the hash of its manifest and of the
+    /// handler that manifest names, which must stand in that tree); stores no handler of its own. Over an off row or
+    /// a row of the landed form it writes this version's form afresh. Refused `app.backend_on` while it is on.
     fn enable(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: Enable) -> Result<Answer, Refusal> {
         let artifact_row = shown(cx, view, &args.artifact)?;
-        if backend(cx, view, &args.artifact).is_ok_and(|(_, row)| row.on) {
+        if backend(cx, view, &args.artifact).on().is_some() {
             return Err(Refusal::new(words::BACKEND_ON, "the server side is on: app.disable it first"));
         }
-        // CHOICE[APP-PIN]: a request runs the tree this enable pinned, not the one the pointer pins at the request.
-        let (version, _) = handler_of(core, &args.artifact, TreeAt::Pointer(Pointer::Published))?;
-        let row = BackendRow { on: true, version };
+        // CHOICE[APP-PIN]: a request runs the tree this enable pinned, and only while the published pointer pins it.
+        let published = published_handler(core, &args.artifact)?;
+        let row = BackendRow { on: true, version: published.version, manifest: published.manifest, handler: published.handler };
         let draft = Draft::in_form(backend_key(&args.artifact), kinds::BACKEND, artifact_row.place, &row).map_err(unwritable)?;
         let batch = self.put(view, core, cx, &kinds::BACKEND, draft, &args.artifact)?;
-        let state = BackendState { artifact: args.artifact, on: true, version };
+        let state = BackendState { artifact: args.artifact, on: true, version: row.version, changed: true };
         Ok(Answer { output: forms::encode(&state), batch, ..Answer::default() })
     }
 
+    /// Turns the server side off, its pin kept. One that is off already (or a row of the landed form, which reads as
+    /// off) is answered `changed: false` and nothing is written; none at all is `app.no_backend`.
     fn disable(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AppNamed) -> Result<Answer, Refusal> {
         let artifact_row = shown(cx, view, &args.artifact)?;
-        let (_, row) = backend(cx, view, &args.artifact)?;
-        let row = BackendRow { on: false, ..row };
-        let draft = Draft::in_form(backend_key(&args.artifact), kinds::BACKEND, artifact_row.place, &row).map_err(unwritable)?;
+        let row = match backend(cx, view, &args.artifact) {
+            BackendRead::Absent => return Err(no_backend()),
+            BackendRead::OtherForm => None,
+            BackendRead::Read(row) => Some(row),
+        };
+        let Some(on) = row.clone().filter(|row| row.on) else {
+            let state = BackendState { artifact: args.artifact, on: false, version: row.map_or(0, |row| row.version), changed: false };
+            return Ok(Answer { output: forms::encode(&state), ..Answer::default() });
+        };
+        let off = BackendRow { on: false, ..on };
+        let draft = Draft::in_form(backend_key(&args.artifact), kinds::BACKEND, artifact_row.place, &off).map_err(unwritable)?;
         let batch = self.put(view, core, cx, &kinds::BACKEND, draft, &args.artifact)?;
-        let state = BackendState { artifact: args.artifact, on: false, version: row.version };
+        let state = BackendState { artifact: args.artifact, on: false, version: off.version, changed: true };
         Ok(Answer { output: forms::encode(&state), batch, ..Answer::default() })
     }
 
     /// One request: the caller admitted by the artifact's published pointer (`artifacts.admits`), the handler's bytes
-    /// read from the tree the enable pinned at the path its manifest names and staged in this act, started through
+    /// read at the PUBLISHED pointer only and run only while its tree is the one the enable pinned (version, manifest
+    /// hash and handler hash; else `app.pin_not_published`), staged in this act, started through
     /// the runner port with the request the guest may see, each import answered here (a key of the state read when
     /// the guest names it), the state it wrote put in this act's batch, every key it read or wrote guarded by the
     /// version it was read at.
     fn handle(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AppRequest) -> Result<Answer, Refusal> {
         let artifact_row = shown(cx, view, &args.artifact)?;
         admitted(core, &args.artifact)?;
-        let (_, backend) = backend(cx, view, &args.artifact)?;
-        if !backend.on {
-            return Err(no_backend());
+        let pin = backend(cx, view, &args.artifact).on().ok_or_else(no_backend)?;
+        let guest_request = request::guest_request(&args)
+            .ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "the request's path is not app-relative, or a header does not read as one"))?;
+        let published = published_handler(core, &args.artifact)?;
+        if (published.version, &published.manifest, &published.handler) != (pin.version, &pin.manifest, &pin.handler) {
+            return Err(Refusal::new(words::PIN_NOT_PUBLISHED, "the published tree is not the one the enable pinned: app.disable and app.enable again"));
         }
-        let (_, code) = handler_of(core, &args.artifact, TreeAt::Version(backend.version))?;
-        let guest = ContentHash(core.stage_blob(&code)?.0);
+        let guest = ContentHash(core.stage_blob(&published.bytes)?.0);
         // The call names no filler and no place (J1): the runner is the host's, behind the contract's fence.
-        let start = RunnerStart::new(guest, forms::encode(&request::guest_request(&args)), runner::FENCE_IN_PROGRAM, imports::ALL.to_vec());
+        let start = RunnerStart::new(guest, forms::encode(&guest_request), runner::FENCE_IN_PROGRAM, imports::ALL.to_vec());
         // A runner's entry that is held is no refusal: the act waits on it, and its re-run replays the guest.
         let call = |operation: Name, bytes: Vec<u8>| -> Result<Result<Vec<u8>, HeldAct>, Refusal> {
             match core.call_port(&PortCall::new(runner::PORT, operation), &bytes, None) {
@@ -106,7 +119,7 @@ impl AppBody {
         // Each key the guest names: read once, cut to the call's place, its version kept for the commit's guard.
         let mut versions: BTreeMap<String, Expected> = BTreeMap::new();
         let mut load = |name: &str| -> Option<StateRow> {
-            let row = view.get(&state_key(&args.artifact, name)).filter(|row| row.place.is_inside(&cx.place));
+            let row = view.get(&state_key(&args.artifact, name)).filter(|row| row.kind == kinds::STATE && row.place.is_inside(&cx.place));
             versions.insert(name.to_owned(), row.as_ref().map_or(Expected::Absent, |row| Expected::Version(row.version())));
             row.and_then(|row| row.read_in_form::<StateRow>().ok())
         };
@@ -153,9 +166,7 @@ impl AppBody {
 
     fn state_read(&self, cx: &ActContext, view: &dyn View, args: AppNamed) -> Result<Answer, Refusal> {
         shown(cx, view, &args.artifact)?;
-        let seen: Vec<StateSeen> =
-            state_rows(view, &args.artifact).into_iter().map(|(key, row)| StateSeen { key, revision: row.revision, value: row.value }).collect();
-        Ok(Answer { output: forms::encode(&seen), ..Answer::default() })
+        Ok(Answer { output: forms::encode(&state_rows(cx, view, &args.artifact)), ..Answer::default() })
     }
 
     fn state_clear(&self, cx: &ActContext, view: &dyn View, args: AppNamed) -> Result<Answer, Refusal> {
@@ -199,19 +210,32 @@ fn admitted(core: &dyn CoreCalls, artifact: &RowKey) -> Result<(), Refusal> {
     }
 }
 
-/// The handler of the artifact's tree at `at`: the version read, and the bytes of the entry at the path the tree's
-/// manifest ([`MANIFEST_PATH`]) names, read at that same version. Read through `artifacts.tree.read`, under the
-/// pointer's tier for the proved caller: its refusals are the caller's answer as they stand. A manifest that does
-/// not read or names no handler is `app.manifest_unreadable`.
-fn handler_of(core: &dyn CoreCalls, artifact: &RowKey, at: TreeAt) -> Result<(u64, Vec<u8>), Refusal> {
-    let entry = |at: TreeAt, path: String| artifacts::TreeReadAsked { artifact: artifact.clone(), at, path, from: 0, len: None };
-    let manifest: artifacts::EntryRead = ask(core, &artifacts::TREE_READ, &entry(at, MANIFEST_PATH.to_owned()))?;
+/// The handler of the tree the artifact's PUBLISHED pointer pins, both entries read at that pointer (never at a
+/// version, which another pointer could serve): the tree's version, the content hash of its manifest
+/// ([`MANIFEST_PATH`]), and the hash and bytes of the entry at the path the manifest names. Read through
+/// `artifacts.tree.read` under the pointer's tier for the proved caller: its refusals are the caller's answer as they
+/// stand. A manifest that does not read or names no handler is `app.manifest_unreadable`; two reads that meet two
+/// versions are `app.pin_not_published`.
+fn published_handler(core: &dyn CoreCalls, artifact: &RowKey) -> Result<PublishedHandler, Refusal> {
+    let entry = |path: String| artifacts::TreeReadAsked { artifact: artifact.clone(), at: TreeAt::Pointer(Pointer::Published), path, from: 0, len: None };
+    let manifest: artifacts::EntryRead = ask(core, &artifacts::TREE_READ, &entry(MANIFEST_PATH.to_owned()))?;
     let named = serde_json::from_slice::<Manifest>(&manifest.bytes)
         .ok()
         .filter(|named| !named.handler.is_empty())
         .ok_or_else(|| Refusal::new(words::MANIFEST_UNREADABLE, format!("{MANIFEST_PATH} does not read as a manifest that names a handler")))?;
-    let handler: artifacts::EntryRead = ask(core, &artifacts::TREE_READ, &entry(TreeAt::Version(manifest.version), named.handler))?;
-    Ok((manifest.version, handler.bytes))
+    let handler: artifacts::EntryRead = ask(core, &artifacts::TREE_READ, &entry(named.handler))?;
+    if handler.version != manifest.version {
+        return Err(Refusal::new(words::PIN_NOT_PUBLISHED, "the published pointer moved between the manifest and the handler"));
+    }
+    Ok(PublishedHandler { version: manifest.version, manifest: manifest.hash, handler: handler.hash, bytes: handler.bytes })
+}
+
+/// What [`published_handler`] read: the pin's three parts and the handler's bytes.
+struct PublishedHandler {
+    version: u64,
+    manifest: BlobHash,
+    handler: BlobHash,
+    bytes: Vec<u8>,
 }
 
 /// One read verb of `artifacts`, called inside this act (its proved actor is this act's caller); its answer read in
@@ -225,24 +249,47 @@ fn ask<T: serde::de::DeserializeOwned>(core: &dyn CoreCalls, verb: &Name, args: 
     }
 }
 
-/// The app's backend row; `app.no_backend` when there is none here.
-fn backend(cx: &ActContext, view: &dyn View, artifact: &RowKey) -> Result<(RowKey, BackendRow), Refusal> {
-    let key = backend_key(artifact);
-    let row = view.get(&key).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(no_backend)?;
-    Ok((key, row.read_in_form::<BackendRow>().map_err(unwritable)?))
+/// An app's `app.backend` row as it reads in the call's place.
+enum BackendRead {
+    /// No row here: no server side.
+    Absent,
+    /// A row that does not read in this version's form: the landed 0.1.0 form (it held a handler of the caller's)
+    /// is the only other form ever written. It reads as OFF: it never runs and is not migrated; an `app.enable`
+    /// writes this version's form from the tree's manifest (NOTES.md, "A backend row of the landed form").
+    OtherForm,
+    Read(BackendRow),
 }
 
-/// Every key of the app's state shown here (`app.state.read`).
-fn state_rows(view: &dyn View, artifact: &RowKey) -> BTreeMap<String, StateRow> {
-    let prefix = state_prefix(artifact);
-    let mut rows = BTreeMap::new();
-    for (key, row) in view.scan(&kinds::STATE, &prefix) {
-        let (Some(name), Ok(state)) = (key.strip_prefix(prefix.as_slice()).and_then(|k| String::from_utf8(k.to_vec()).ok()), row.read_in_form::<StateRow>()) else {
-            continue;
-        };
-        rows.insert(name, state);
+impl BackendRead {
+    /// The row, when it reads in this version's form and is on.
+    fn on(self) -> Option<BackendRow> {
+        match self {
+            BackendRead::Read(row) if row.on => Some(row),
+            _ => None,
+        }
     }
-    rows
+}
+
+fn backend(cx: &ActContext, view: &dyn View, artifact: &RowKey) -> BackendRead {
+    match view.get(&backend_key(artifact)).filter(|row| row.kind == kinds::BACKEND && row.place.is_inside(&cx.place)) {
+        None => BackendRead::Absent,
+        Some(row) => row.read_in_form::<BackendRow>().map_or(BackendRead::OtherForm, BackendRead::Read),
+    }
+}
+
+/// Every key of the app's state shown here (`app.state.read`): each row of the kind, in the call's place, as the
+/// clear checks it; in the order of their keys.
+fn state_rows(cx: &ActContext, view: &dyn View, artifact: &RowKey) -> Vec<StateSeen> {
+    let prefix = state_prefix(artifact);
+    view.scan(&kinds::STATE, &prefix)
+        .into_iter()
+        .filter(|(_, row)| row.kind == kinds::STATE && row.place.is_inside(&cx.place))
+        .filter_map(|(key, row)| {
+            let name = String::from_utf8(key.strip_prefix(prefix.as_slice())?.to_vec()).ok()?;
+            let state = row.read_in_form::<StateRow>().ok()?;
+            Some(StateSeen { key: name, revision: state.revision, value: state.value })
+        })
+        .collect()
 }
 
 fn read_step(bytes: &[u8]) -> Result<RunnerStep, Refusal> {

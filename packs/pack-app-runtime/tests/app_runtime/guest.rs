@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The test's interpreter, handed to the host under the contract's in-program fence. A guest runs the handler's
 /// code it was loaded with: commands split by `;` (`read K`, `write K V`, `swap K EXPECTED V`, `ask IMPORT`), each
-/// one import; any other word is no command. It then answers the target it was handed, what each import answered
+/// one import; any other word is no command. `{path}` in the code stands for the request's path without its first
+/// `/` (a key named by the request). It then answers the target it was handed, what each import answered
 /// and the names of the headers it was handed, with a `set-cookie` of its own.
 #[derive(Default)]
 pub struct Script {
@@ -40,6 +41,8 @@ impl InProgramFence for Script {
     fn load(&self, code: &[u8], input: &[u8], _fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
         let request = forms::read::<GuestRequest>(input).ok_or(Name::new("test.not_a_request"))?;
         let code = String::from_utf8(code.to_vec()).map_err(|_| Name::new("test.not_text"))?;
+        let path = request.target.split('?').next().unwrap_or_default().trim_start_matches('/').to_owned();
+        let code = code.replace("{path}", &path);
         self.loaded.fetch_add(1, Ordering::SeqCst);
         self.alive.fetch_add(1, Ordering::SeqCst);
         let commands = code.split(';').map(|command| command.trim().to_owned()).filter(|command| !command.is_empty()).collect();
@@ -90,18 +93,16 @@ fn seen(command: &str, answer: ImportAnswer) -> String {
 
 /// A rooted vault whose host hands it the base host's in-program runner with `script` behind the contract's fence.
 pub fn vault_running(script: &Arc<Script>) -> Vault {
-    vault_of(build().with_in_program_runner(runner::FENCE_IN_PROGRAM, script.clone()))
+    vault_running_build(build(), script)
+}
+
+/// A rooted vault of `build`, its host handing it the in-program runner with `script` behind the contract's fence.
+pub fn vault_running_build(build: Build, script: &Arc<Script>) -> Vault {
+    vault_of(build.with_in_program_runner(runner::FENCE_IN_PROGRAM, script.clone()))
 }
 
 fn body_of(response: AppResponse) -> String {
     String::from_utf8(response.body).expect("the guest's text")
-}
-
-fn rows_of_the_app(vault: &mut Vault) -> Vec<String> {
-    let rows = vault.stored_rows().into_iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK));
-    let named = rows.map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
-    vault.reopen();
-    named
 }
 
 /// Sentence 1 (PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER): the owner's request to an app that is on reaches ONE
@@ -116,8 +117,14 @@ fn sentence_1_a_request_is_handled_by_the_guest_of_the_pinned_handler_and_answer
     let artifact = artifact(&mut vault, "write count 1; read count");
     enable(&mut vault, &artifact);
 
+    let before = every_stored_row(&mut vault);
     let response: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
+    let changed = rows_changed(&before, &every_stored_row(&mut vault));
     assert_eq!(script.loaded.load(Ordering::SeqCst), 1, "one guest was started");
+    let count = [app_prefix(&artifact), b"/s/count".to_vec()].concat();
+    let app_changed: Vec<_> = changed.iter().filter(|(_, kind, _)| !is_gate_bookkeeping(kind) && kind != LINEAGE).collect();
+    assert_eq!(app_changed, [&(kinds::STATE.to_string(), kinds::STATE.to_string(), count)], "only the state row the guest wrote changed, besides its lineage and the Gate's own bookkeeping: {changed:?}");
+    assert_eq!(changed.iter().filter(|(_, kind, _)| kind == LINEAGE).count(), 1, "the state row's lineage (written from the artifact's row): one row");
     assert_eq!(response.status, 200);
     assert!(response.headers.iter().all(|header| !header.name.eq_ignore_ascii_case("set-cookie")), "the guest sets no cookie on the host");
     let body = body_of(response);
@@ -126,17 +133,40 @@ fn sentence_1_a_request_is_handled_by_the_guest_of_the_pinned_handler_and_answer
     assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.revision, s.value.as_slice())).collect::<Vec<_>>(), [("count", 1, b"1".as_slice())], "the guest's write landed");
 
     let asks_more = artifact_with(&mut vault, "write other 1; ask net.fetch");
-    let rows = rows_of_the_app(&mut vault);
+    let before = every_stored_row(&mut vault);
     let answer = vault.owner_answer(verbs::HANDLE, &request(&asks_more), home());
     let CallAnswer::Refused { refusal, .. } = answer else { panic!("an import not named ends the act: {answer:?}") };
     assert_eq!(refusal.word, words::HANDLER_FAILED);
     assert!(refusal.why.contains(IMPORT_NOT_NAMED.as_str()), "the runner's word is carried: {refusal:?}");
-    assert_eq!(rows_of_the_app(&mut vault), rows, "nothing of the stopped guest was written");
+    let changed = rows_changed(&before, &every_stored_row(&mut vault));
+    assert!(changed.iter().all(|(_, kind, _)| is_gate_bookkeeping(kind)), "nothing of the stopped guest was written, only the Gate's bookkeeping: {changed:?}");
     assert!(state(&mut vault, &asks_more).is_empty());
 }
 
+/// The Gate's own bookkeeping of an act, by the kind of its rows: what may change beside a pack's rows in a call.
+fn is_gate_bookkeeping(kind: &str) -> bool {
+    GATE_BOOKKEEPING.contains(&kind)
+}
+
+/// The kinds of the Gate's own rows a call writes, each named: the seed of a refused act, the call's row, its
+/// receipts, the receipt line and its local copy, the receipt's place opening and signature, and the nonce of the
+/// signed call.
+const GATE_BOOKKEEPING: [&str; 8] = [
+    "gate.act_seed",
+    "gate.call",
+    "gate.receipt",
+    "gate.receipt_line",
+    "gate.receipt_line_here",
+    "gate.receipt_place_opening",
+    "gate.receipt_signature",
+    "grant.nonce",
+];
+
+/// Memory's lineage of a row written from a source.
+const LINEAGE: &str = "memory.lineage";
+
 /// A tree of the Owner's, published privately, with its server side on.
-fn artifact_with(vault: &mut Vault, code: &str) -> RowKey {
+pub fn artifact_with(vault: &mut Vault, code: &str) -> RowKey {
     let artifact = artifact(vault, code);
     enable(vault, &artifact);
     artifact
@@ -162,7 +192,7 @@ fn an_enable_with_a_handler_of_the_callers_while_the_server_side_is_off_is_refus
     let again = enable(&mut vault, &artifact);
     assert_eq!(again, on, "on again, pinned to the same version of the tree");
     let stored = stored_backend(&mut vault, &artifact).expect("the app.backend row");
-    assert_eq!(stored, BackendRow { on: true, version: 1 }, "the stored row holds no handler");
+    assert_eq!((stored.on, stored.version), (true, 1), "the stored row holds the pin and no handler");
     let _: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
     let seen = state(&mut vault, &artifact);
     assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.value.as_slice())).collect::<Vec<_>>(), [("from", b"tree".as_slice())], "the tree's handler ran");
@@ -196,7 +226,7 @@ fn sentence_3_two_writers_compare_and_set_one_lands_and_after_a_reopen_the_state
     vault.reopen();
     vault.ticks(1);
     assert_eq!(script.alive.load(Ordering::SeqCst), 0, "no guest outlives the reopen");
-    assert_eq!(stored_backend(&mut vault, &artifact), Some(BackendRow { on: true, version: 1 }), "the backend is still on");
+    assert_eq!(stored_backend(&mut vault, &artifact).map(|row| (row.on, row.version)), Some((true, 1)), "the backend is still on");
     let seen = state(&mut vault, &artifact);
     assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.revision, s.value.as_slice())).collect::<Vec<_>>(), [("count", 1, b"first".as_slice())]);
     let third = body_of(vault.owner(verbs::HANDLE, &request(&artifact), home()));
@@ -214,17 +244,19 @@ fn sentence_6_a_state_row_a_guest_wrote_goes_with_the_artifacts_erase_with_the_b
     let artifact = artifact(&mut vault, "write note marker-ibis");
     enable(&mut vault, &artifact);
     let _: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
-    let app_tables_holding = |vault: &mut Vault| vault.tables_holding(b"marker-ibis").into_iter().filter(|table| table.starts_with("app.")).collect::<Vec<_>>();
-    assert!(app_tables_holding(&mut vault).iter().any(|table| table.starts_with("app.state")), "the guest's row holds the marker before the erase");
+    let holding = vault.tables_holding(b"marker-ibis");
+    vault.reopen();
+    assert!(holding.iter().any(|table| table.starts_with("app.state")), "the guest's row holds the marker before the erase: {holding:?}");
     assert!(!vault.large_bytes_holding(b"marker-ibis").is_empty(), "the handler's code is held as large bytes before the erase");
+    vault.reopen();
     let before = rows_of_the_app(&mut vault);
-    assert!(before.iter().any(|row| row.ends_with("(app.state)")) && before.iter().any(|row| row.ends_with("(app.backend)")), "{before:?}");
+    assert!(before.iter().any(|(_, row)| row.kind == kinds::STATE) && before.iter().any(|(_, row)| row.kind == kinds::BACKEND), "{before:?}");
 
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&artifact, home());
-    assert_eq!(rows_of_the_app(&mut vault), Vec::<String>::new(), "no row of the app's is left of the erased artifact");
-    assert!(app_tables_holding(&mut vault).is_empty(), "no table of the app's still holds the guest's value");
-    assert!(vault.large_bytes_holding(b"marker-ibis").is_empty(), "large bytes that still hold the handler's code: {:?}", vault.large_bytes_holding(b"marker-ibis"));
+    let at = erased_at_its_commit(&mut vault, &artifact, b"marker-ibis");
+    assert_eq!(at.app_rows, Vec::new(), "no row of the app's is left of the erased artifact at the erase's commit");
+    assert_eq!(at.rows_holding, Vec::<String>::new(), "no row of ANY table holds the guest's value or the handler's code at the erase's commit");
+    assert_eq!(at.large_bytes, Vec::<String>::new(), "no large bytes hold the handler's code at the erase's commit, scanned before any reopen");
 }
 
 /// Sentence 7 (PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER), as far as G39 does not stand in its way: the request's
@@ -250,7 +282,7 @@ fn sentence_7_the_headers_the_guest_is_handed_carry_no_credential_or_cookie_and_
 }
 
 /// Who may run a handler is the artifact's admission (`artifacts.admits` of its published pointer): a member it
-/// admits (the place's members' tier) runs it; a member it does not admit (a named tier that does not name her), a
+/// admits (the place's members' tier) runs it; a member it does not admit (a named tier that does not name them), a
 /// member of another place who is not shown the artifact, and a member at a private app (the old door: a member who
 /// is not the owner cannot run a private app's handler) all get the one word of a caller not shown the artifact,
 /// and no guest is started for any of them.
@@ -258,27 +290,27 @@ fn sentence_7_the_headers_the_guest_is_handed_carry_no_credential_or_cookie_and_
 fn who_may_run_a_handler_is_the_artifacts_admission_and_a_caller_it_does_not_admit_is_answered_as_one_not_shown_it() {
     let script = Arc::new(Script::default());
     let mut vault = vault_running(&script);
-    let (ben, ned, ula, mia) = (vault.let_in("Ben", Some(home())), vault.let_in("Ned", Some(home())), vault.let_in("Ula", Some(home())), vault.let_in("Mia", Some(elsewhere())));
+    let (member, named_member, unnamed_member, member_elsewhere) = (vault.let_in("a member", Some(home())), vault.let_in("the member a named tier names", Some(home())), vault.let_in("a member no tier names", Some(home())), vault.let_in("a member elsewhere", Some(elsewhere())));
     let members = published(&mut vault, "write by member", Tier::PlaceMembers, Vec::new());
-    let named = published(&mut vault, "write by named", Tier::Named, vec![Audience::Person(ned.person.0)]);
+    let named = published(&mut vault, "write by named", Tier::Named, vec![Audience::Person(named_member.person.0)]);
     let private = artifact(&mut vault, "write by owner");
     for artifact in [&members, &named, &private] {
         enable(&mut vault, artifact);
     }
 
-    let by_ben: AppResponse = done_as(&mut vault, &ben, &members);
-    assert_eq!(by_ben.status, 200, "a member the artifact admits runs its handler");
-    let by_ned: AppResponse = done_as(&mut vault, &ned, &named);
-    assert_eq!(by_ned.status, 200, "the person a named tier names runs its handler");
+    let by_member: AppResponse = done_as(&mut vault, &member, &members);
+    assert_eq!(by_member.status, 200, "a member the artifact admits runs its handler");
+    let by_named_member: AppResponse = done_as(&mut vault, &named_member, &named);
+    assert_eq!(by_named_member.status, 200, "the person a named tier names runs its handler");
     let started = script.loaded.load(Ordering::SeqCst);
 
-    let not_shown = word(vault.call_as(&mia.key, verbs::HANDLE, &request(&members), elsewhere()));
+    let not_shown = word(vault.call_as(&member_elsewhere.key, verbs::HANDLE, &request(&members), elsewhere()));
     assert_eq!(not_shown, words::NO_SUCH_ARTIFACT, "a member of another place is not shown the artifact");
-    assert_eq!(word(vault.call_as(&ula.key, verbs::HANDLE, &request(&named), home())), not_shown, "a member the artifact does not admit");
-    assert_eq!(word(vault.call_as(&ben.key, verbs::HANDLE, &request(&private), home())), not_shown, "a member at a private app");
+    assert_eq!(word(vault.call_as(&unnamed_member.key, verbs::HANDLE, &request(&named), home())), not_shown, "a member the artifact does not admit");
+    assert_eq!(word(vault.call_as(&member.key, verbs::HANDLE, &request(&private), home())), not_shown, "a member at a private app");
     assert_eq!(script.loaded.load(Ordering::SeqCst), started, "no guest was started for a caller not admitted");
     let owners: AppResponse = vault.owner(verbs::HANDLE, &request(&private), home());
-    assert_eq!(owners.status, 200, "the owner runs his private app's handler");
+    assert_eq!(owners.status, 200, "the owner runs the private app's handler");
 }
 
 fn done_as(vault: &mut Vault, who: &proofs_host::LetIn, artifact: &RowKey) -> AppResponse {
@@ -286,15 +318,20 @@ fn done_as(vault: &mut Vault, who: &proofs_host::LetIn, artifact: &RowKey) -> Ap
     forms::read(&output).expect("the app's response")
 }
 
-/// CHOICE[APP-PIN]: a request runs the tree the enable pinned, never the one the pointer was moved to. After the
-/// published pointer moves to version 2, a request starts no guest and writes nothing (`artifacts` serves version 1
-/// to nobody: `artifacts.no_tree_entry`); a disable and an enable pin version 2, whose handler then runs.
+/// CHOICE[APP-PIN]: a request runs the tree the enable pinned, read at the PUBLISHED pointer only, never the one the
+/// pointer was moved to nor a version another pointer still pins. With the preview pointer at version 1 and the
+/// published pointer moved to version 2, a request starts no guest and writes nothing; a disable and an enable pin
+/// version 2, whose handler then runs.
 #[test]
 fn choice_app_pin_a_request_runs_the_tree_the_enable_pinned_and_after_a_repoint_none_until_enabled_again() {
     use pack_artifacts::forms::Repoint;
     let script = Arc::new(Script::default());
     let mut vault = vault_running(&script);
     let artifact = artifact(&mut vault, &format!("write ran one{}write ran two", trees::THEN));
+    let preview = Publish { artifact: artifact.clone(), version: 1, pointer: Pointer::Preview, tier: Some(Tier::Private) };
+    let binds = vec![artifact.clone(), pack_artifacts::pointer_key(&artifact, Pointer::Preview)];
+    let previewed = vault.owner_frame(pack_artifacts::verbs::PUBLISH, ActInput { binds, args: postcard::to_allocvec(&preview).expect("plain data"), ..ActInput::default() }, home());
+    vault.done_or_confirmed(previewed, &pack_artifacts::verbs::PUBLISH);
     assert_eq!(enable(&mut vault, &artifact).version, 1);
     let repoint = Repoint { artifact: artifact.clone(), pointer: Pointer::Published, expected: 1, version: 2 };
     let binds = vec![artifact.clone(), pack_artifacts::pointer_key(&artifact, Pointer::Published)];
@@ -302,8 +339,9 @@ fn choice_app_pin_a_request_runs_the_tree_the_enable_pinned_and_after_a_repoint_
     vault.done_or_confirmed(moved, &pack_artifacts::verbs::REPOINT);
 
     let rows = rows_of_the_app(&mut vault);
-    assert_eq!(word(vault.owner_answer(verbs::HANDLE, &request(&artifact), home())), pack_artifacts::words::NO_TREE_ENTRY);
-    assert_eq!(script.loaded.load(Ordering::SeqCst), 0, "no guest of version 2's handler was started");
+    let moved = vault.owner_answer(verbs::HANDLE, &request(&artifact), home());
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 0, "no guest was started: not version 1's through the preview pointer, not version 2's");
+    assert_eq!(word(moved), words::PIN_NOT_PUBLISHED, "the published tree is not the pinned one");
     assert_eq!(rows_of_the_app(&mut vault), rows, "the refused request wrote nothing");
 
     let _: BackendState = vault.owner(verbs::DISABLE, &AppNamed { artifact: artifact.clone() }, home());
@@ -311,4 +349,26 @@ fn choice_app_pin_a_request_runs_the_tree_the_enable_pinned_and_after_a_repoint_
     let _: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
     let seen = state(&mut vault, &artifact);
     assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.value.as_slice())).collect::<Vec<_>>(), [("ran", b"two".as_slice())], "version 2's handler ran");
+}
+
+/// HIGH 4 of the reading, the guide's part 3 over the brief's line: `app.handle` declares NO undo. Request 1 writes
+/// one key, request 2 another; the undo request 2 declares (if it declares one, called as declared) leaves request
+/// 1's key standing: a request's undo that takes the state other requests wrote is no undo.
+#[test]
+fn the_undo_a_request_declares_never_takes_the_state_another_request_wrote() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_running(&script);
+    let artifact = artifact_with(&mut vault, "write {path} written");
+    for path in ["/first", "/second"] {
+        let _: AppResponse = vault.owner(verbs::HANDLE, &AppRequest { path: path.into(), ..request(&artifact) }, home());
+    }
+    let handle = pack_app_runtime::declaration().verbs.into_iter().find(|verb| verb.name == verbs::HANDLE).expect("app.handle is declared");
+    let core_pack_api::Access::Write { undo, .. } = handle.access else { panic!("app.handle writes") };
+    if let core_pack_api::Undo::ByVerb { verb } = &undo {
+        let undone = vault.owner_answer(verb.clone(), &AppNamed { artifact: artifact.clone() }, home());
+        vault.done_or_confirmed(undone, verb);
+    }
+    let keys: Vec<String> = state(&mut vault, &artifact).into_iter().map(|seen| seen.key).collect();
+    assert!(keys.contains(&"first".to_owned()), "request 1's key stands after request 2's declared undo: {keys:?}");
+    assert_eq!(undo, core_pack_api::Undo::Unstated, "app.handle declares no undo");
 }
