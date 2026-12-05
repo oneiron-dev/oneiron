@@ -257,7 +257,8 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
 /// any caller holding its power may call. The install refuses a job whose own entry (or declared call) is a verb of
 /// the pack's own that only the core calls, except the job that hears; a call of another's verb is judged at the
 /// firing, where an entry only the core calls is refused `gate.no_such_verb`. Its switch is a Bool key of the pack's
-/// own; each source names the pack's own file, NORMAL key of a plain type, or agent.
+/// own; each source names the pack's own file, NORMAL key of a plain type, or agent. A declared call a person arms
+/// (`ArmBy::Power(p)`) declares `under_power(p)` with the same `p`, and `p` is the power of a target of the pack's own.
 fn check_job_call(decl: &Declaration, job: &core_decls::schedule::JobDecl) -> Result<(), Refusal> {
     use core_decls::schedule::{ArgSource, JobAction};
     use core_decls::setting::{SetBy, ValueType};
@@ -280,6 +281,17 @@ fn check_job_call(decl: &Declaration, job: &core_decls::schedule::JobDecl) -> Re
     let Some(JobAction::Call { verb, args }) = &job.action else { return Ok(()) };
     if job.hears() {
         return bad("the job that hears is its pack's own entry and declares no call".into());
+    }
+    // A firing acts with no more than its armer could: a call a person arms under a power is declared under that
+    // same power (`under_power`), and the firing refuses a declared power that is not its target's own; a target of
+    // the pack's own is checked here.
+    if let core_decls::schedule::ArmBy::Power(arming) = &job.arm_by {
+        if job.power.as_ref() != Some(arming) {
+            return bad(format!("a person arms its call to {verb} under {arming}, and the job does not declare its call under that power"));
+        }
+        if let Some(own) = decl.verbs.iter().find(|v| &v.name == verb).filter(|v| &v.power != arming) {
+            return bad(format!("a person arms it under {arming}, and its call to {verb} is judged under {}", own.power));
+        }
     }
     if verb == &job.name || (under_own(&own_prefixes(decl), verb) && !decl.verbs.iter().any(|v| &v.name == verb)) {
         return bad(format!("it calls {verb}, which no verb of the pack declares"));

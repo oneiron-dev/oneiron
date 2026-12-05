@@ -55,3 +55,19 @@ fn a_job_whose_entry_only_the_core_calls_is_refused_at_the_install() {
     d.jobs = vec![JobDecl::new(WATCH, When::PerArming)];
     refused_with(validate(&d), words::JOB_CALL);
 }
+
+/// Need G22, "a firing acts with no more than its armer could": a call a person arms is declared under the power it is
+/// armed under, so the firing (which refuses a declared power that is not its target's own) never runs it under a
+/// stronger one; a target of the pack's own is checked here against its power.
+#[test]
+fn a_call_a_person_arms_is_declared_under_its_arming_power() {
+    let armed = |job: JobDecl| validate(&bodyless_with(job)).map_err(|r| r.word);
+    assert_eq!(armed(declared(vec![]).under_power(WAKE).armed_under(WAKE)), Ok(()), "armed under the power it declares");
+    assert_eq!(armed(declared(vec![]).armed_under(n("memory.write"))), Err(words::JOB_CALL), "no declared power: the target's is not known here");
+    assert_eq!(armed(declared(vec![]).under_power(WAKE).armed_under(n("memory.write"))), Err(words::JOB_CALL), "armed under another power");
+    let mut d = notes_with_code();
+    d.effects.push(EffectDecl { name: n("notes.keep"), guarded: false });
+    d.verbs.push(VerbDecl::write(n("notes.ping"), n("notes.query"), n("notes.list"), core_decls::checkin::classes::REVERSIBLE_WORK, Undo::Unstated, &[n("notes.keep")]));
+    d.jobs = vec![JobDecl::new(WATCH, When::PerArming).under_power(WAKE).armed_under(WAKE).calls(n("notes.ping"), vec![])];
+    refused_with(validate(&d), words::JOB_CALL);
+}

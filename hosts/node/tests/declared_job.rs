@@ -8,7 +8,6 @@ use core_gate::core_body::part_a::memory::PutEntityInput;
 use core_gate::core_body::part_a::schedule::ArmJob;
 use core_gate::tick::TickBudget;
 use core_gate::types::{CallAnswer, CallId};
-use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::schedule::{ArgSource, JobDecl, LapseAfter, Trigger, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, SlotValue, Value};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
@@ -38,7 +37,7 @@ fn bell() -> Declaration {
 }
 
 /// The pack with no body: one job that calls `bell.ring` with the arming's subject, switched by its own Bool key,
-/// armed by a holder of `memory.write` at its subject, lapsing after one cadence.
+/// armed by a holder of `bell.ring` (its call's own power) at its subject, lapsing after one cadence.
 fn clock() -> Declaration {
     let mut d = Declaration::new(CLOCK, Version::new(1, 0, 0));
     d.body = BodyForm::None;
@@ -47,7 +46,7 @@ fn clock() -> Declaration {
     d.jobs = vec![
         JobDecl::new(CHIME, When::PerArming)
             .at_its_subject()
-            .armed_under(powers::WORK)
+            .under_power(RING).armed_under(RING)
             .may_be_taken_again()
             .calls(RING, vec![ArgSource::Subject])
             .switched_by(ON)
