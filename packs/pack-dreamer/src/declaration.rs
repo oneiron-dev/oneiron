@@ -16,7 +16,9 @@ use core_pack_api::{BodyForm, Declaration, FileDecl, GrantAsked, Version};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+/// 0.2.0: the table of the Dreamer's model carries measured values (a position means another configuration), so
+/// the minor number rose; a stored value of `dreamer.model` is read as before (the positions keep their names).
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;

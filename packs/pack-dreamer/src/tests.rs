@@ -60,6 +60,22 @@ fn every_position_of_the_models_switch_has_one_row_of_the_table_and_the_default_
     assert!(d.keys.iter().all(|k| k.name == model_switch::KEY || !k.name.as_str().starts_with("dreamer.model")), "no second key of the model: the effort is a field of the table");
 }
 
+/// The table as the measuring job's first version gives it (the chief's line of 6 Dec 02:21), every value exactly:
+/// both positions hold the schema, the second through `answer_schema`, and the second runs ONE request in flight.
+#[test]
+fn the_table_holds_the_measured_values_and_the_second_position_runs_one_request_in_flight() {
+    let first = model::row(&model_switch::FIRST).expect("the first row");
+    let second = model::row(&model_switch::SECOND).expect("the second row");
+    let sampler = |s: model::Sampler| (s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty, s.frequency_penalty, s.repetition_penalty);
+    assert_eq!((first.effort, first.thought_budget_tokens, first.schema_held, first.schema_held_through, first.requests_in_flight), ("low", 4_096, true, "response_format json_schema", None));
+    assert_eq!(sampler(first.sampler), (1_000, 950, 20, 0, 0, 0, 1_000));
+    assert_eq!((second.effort, second.thought_budget_tokens, second.schema_held, second.schema_held_through, second.requests_in_flight), ("medium", 4_096, true, "answer_schema", Some(1)));
+    assert_eq!(sampler(second.sampler), (700, 800, 20, 0, 1_500, 0, 1_000));
+    let text = model::table_text();
+    assert!(!text.contains("no schema") && !text.contains("not held"), "both lines of the file say the schema is held: {text}");
+    assert!(text.lines().any(|l| l.starts_with(&format!("{} | ", model_switch::SECOND)) && l.contains("| schema held (answer_schema) | 1 |")), "{text}");
+}
+
 proptest! {
     /// A value of the switch that names no position, or is no name at all, reads as the default's row: the core takes
     /// no list of the values a key may hold.
