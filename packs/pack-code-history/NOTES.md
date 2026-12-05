@@ -171,7 +171,9 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   hashes may name another length, and such a file is then never read as text (a line for the lead).
 - `code.change.open` with an id of the caller's (so that an inner call repeated after a failed outer batch opens the
   SAME change): NOT built. The body would have to find the change by its origin before the put, and the rule by which
-  Memory makes a record's id from its origin is not offered to packs (it is for an entity: `entity_id`): need CODEH-N5.
+  Memory makes a record's id from its origin is not offered to packs (it is for an entity: `entity_id`), and it is
+  not copied: need CODEH-N5. What the core gives today is pinned: the same open asked twice opens a second change
+  (`workspace_reads::codeh_n5_stands_...`, red the day it opens the same one).
 - A stranded advance does not become a change by itself: the caller that was answered `code.pointer_moved` opens one.
 - An ingest that Memory refuses for one repository leaves that repository as it was and is not tried again until its
   green pointer moves again (one refusal would stop the stretch for every other repository). Since 0.2.0 its word is
@@ -203,8 +205,9 @@ alone, no tree) and `ReadWhat::Change { change }` -> `ReadAnswer::Change(ChangeS
 Proved by `upgrade::a_vault_holding_the_landed_version_is_offered_the_new_one_by_upgrade_runs_its_test_and_every_stored_row_of_the_old_form_reads_by_the_said_rule`
 (the landed declaration rebuilt field for field in the test, its body today's code under the landed pin, so the
 rows of the old form are written by today's writers, which this version did not change; the
-vault reopened under a build of 0.2.0, then `pack.upgrade` and its test run). NOT PASSED in it: the candidate
-coming INTO FORCE. No step of the Gate calls `accept_upgrade` yet (the core's own TRIAL[join-T17-upgrade]), so the
+vault reopened under a build of 0.2.0, then `pack.upgrade` and its test run). NOT PASSED in it: a vault
+holding 0.1.0 run INTO 0.2.0's declaration (the candidate coming into force), need CODEH-N4; no upgrade step of the
+pack's own is built. No step of the Gate calls `accept_upgrade` yet (the core's own TRIAL[join-T17-upgrade]), so the
 pin in force stays 0.1.0's; a verb of 0.2.0 is still dispatched (the build's verb table) and its act is refused only
 at its receipt word, `gate.receipt_word_not_declared`. Need CODEH-N4.
 

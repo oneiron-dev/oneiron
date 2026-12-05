@@ -27,3 +27,18 @@ fn a_commit_is_read_alone_with_no_tree_and_a_change_is_read_with_its_base_its_in
     let elsewhere = ReadArgs { repository: other.repository, at: At::Commit(first), what: ReadWhat::Change { change } };
     assert_eq!(word(asked(&mut vault, verbs::READ, &elsewhere)), words::NOT_THERE, "another repository's change is not there");
 }
+
+/// CODEH-N5 stands: `code.change.open` takes no id of the caller's (the rule by which Memory makes a record's id from
+/// its origin is not offered to packs, and is not copied here), so the same open asked twice, as an inner call
+/// repeated after a failed outer batch would ask it, opens a SECOND change. This test turns red the day it opens the
+/// same one; then CODEH-N5 is met and withdrawn.
+#[test]
+fn codeh_n5_stands_the_same_change_open_asked_twice_opens_a_second_change_and_not_the_same_one() {
+    let mut vault = vault();
+    let repository = repository(&mut vault);
+    let first = commit(&mut vault, repository, None, "first", &[("src/lib.rs", "pub fn one() {}\n")]);
+    let open = ChangeOpenArgs { repository, base: first, intent: "rename one".into() };
+    let ChangeNamed { change: once } = call(&mut vault, verbs::CHANGE_OPEN, &open);
+    let ChangeNamed { change: again } = call(&mut vault, verbs::CHANGE_OPEN, &open);
+    assert_ne!(once, again, "today a repeated open is a second change");
+}
