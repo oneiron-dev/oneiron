@@ -40,6 +40,8 @@ pub(crate) struct Ask {
     pub keep: bool,
     /// The step leaves the answer for its next try instead.
     pub leave: bool,
+    /// The step fails before it forwards: its run stands failed until it is asked again.
+    pub fail: bool,
     pub payer: Option<Id>,
     pub amount: Option<u64>,
 }
@@ -145,6 +147,9 @@ impl CompiledBody for Relay {
         }
         let tr = WorkTry::read(input)?;
         let ask: Ask = postcard::from_bytes(&tr.bytes).map_err(|_| bad())?;
+        if ask.fail {
+            return Err(Refusal::new(Name::new("relay.failed"), "asked to fail"));
+        }
         let inner = ActInput { args: ask.args, place: ask.place, payer: ask.payer, amount: ask.amount, ..ActInput::default() };
         let session = core.carry_session().is_some();
         let note = |text: String| Batch::new().put(Draft::of(RowKey::new(of("relay", "seen"), tr.key.clone()), of("relay", "seen"), cx.place, &text));
@@ -256,6 +261,22 @@ fn a_forward_over_a_session_lands_as_the_callers_act_and_ends_with_its_run() {
     assert_eq!(ended.word, core_gate_read::carry::words::CARRY_SESSION_ENDED, "{ended:?}");
     owner_runs(&mut gate, "start", b"two", ask("grant.give", b""), 3_000);
     assert_eq!(noted(&gate, b"two").as_deref(), Some("gate.direct_only|true"), "a forward to grant.give is refused direct-only, inside a live session");
+}
+
+/// THE SAME FORWARD AFTER THE RUN ENDED: the Owner's run fails before its step forwards; a call of a verb that is
+/// no carry entry asks the failed work again under the same key with a new forward. The run now stands under that
+/// later call, so the session its opening call bound is ended: the forward is refused `gate.carry_session_ended`.
+#[test]
+fn a_forward_after_its_sessions_run_ended_is_refused_session_ended() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    owner_runs(&mut gate, "start", b"failed", Ask { fail: true, ..ask("target.write", b"first") }, 2_000);
+    assert_eq!(written(&gate, b"first"), None);
+    owner_runs(&mut gate, "again", b"failed", ask("target.write", b"after"), 3_000);
+    // The try asked for runs once the failed try's wait is over.
+    let _ = gate.tick(at(600_000), crate::tick::TickBudget::default());
+    assert_eq!(noted(&gate, b"failed").as_deref(), Some("gate.carry_session_ended|false"));
+    assert_eq!(written(&gate, b"after"), None, "nothing landed for the Owner after the session's run ended");
 }
 
 /// A forward to a verb outside the session's targets is refused by its word, and a step of a run that no person's
