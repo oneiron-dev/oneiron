@@ -604,14 +604,14 @@ pub(crate) struct PartToOpen {
     pub(crate) secret: leaf_crypto::PartSecret,
 }
 
-/// Resolves every part of the capsule in the list form `list` to what opens it. FIRST every part's reference is
-/// judged, with no key: it names ONE record of the slot `context` expects ([`KeyRecordsToOpen`](crate::KeyRecordsToOpen)),
-/// of that part's algorithm, that opens now. Only then is `secret_of` asked for the private half of each record's
-/// public bytes. Each refusal names its cause; none depends on a secret.
-pub(crate) fn parts_to_open(list: &leaf_crypto::CapsuleList, context: &OpenContext<'_>, secret_of: &dyn Fn(crate::AlgorithmId, &[u8]) -> Option<leaf_crypto::PartSecret>) -> Result<Vec<PartToOpen>, Refusal> {
+/// Judges every part of the capsule in the list form `list` with NO key: its reference names ONE record of the slot
+/// `context` expects ([`KeyRecordsToOpen`](crate::KeyRecordsToOpen)), of that part's algorithm, that opens now.
+/// Gives each part's row and the record's public bytes, in the list's order. Each refusal names its cause; none
+/// depends on a secret, and no private half is asked here.
+pub(crate) fn records_to_open(list: &leaf_crypto::CapsuleList, context: &OpenContext<'_>) -> Result<Vec<(&'static leaf_crypto::Algorithm<'static>, Vec<u8>)>, Refusal> {
     let (recipient, purpose) = context.slot;
     let not_the_recipients = || Refusal::new(words::KEY_RECORD_NOT_THE_RECIPIENTS, format!("a part of the capsule names a key record that is not one record of this recipient for the key purpose {purpose} and the part's algorithm; nothing was opened"));
-    let judged = list.parts.iter().map(|part| {
+    list.parts.iter().map(|part| {
         let record = match context.key_records.record_named(recipient, part.key_record) {
             NamedRecord::Opens(record) => record,
             NamedRecord::NotTheRecipients => return Err(not_the_recipients()),
@@ -620,20 +620,15 @@ pub(crate) fn parts_to_open(list: &leaf_crypto::CapsuleList, context: &OpenConte
         if (record.recipient, record.purpose, record.algorithm) != (recipient, purpose, part.algorithm) || inventory::key_record_reference(&record.id) != part.key_record {
             return Err(not_the_recipients());
         }
-        Ok((leaf_crypto::algorithm(part.algorithm).map_err(|_| not_the_recipients())?, record.public))
-    });
-    let judged = judged.collect::<Result<Vec<_>, Refusal>>()?;
-    judged.into_iter().map(|(part, public)| {
-        let secret = secret_of(part.facts.id, public).ok_or_else(|| Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "this keystore holds no private half of a key record a part of the capsule names; nothing was opened"))?;
-        Ok(PartToOpen { part, public: public.to_vec(), secret })
+        Ok((leaf_crypto::algorithm(part.algorithm).map_err(|_| not_the_recipients())?, record.public.to_vec()))
     }).collect()
 }
 
-/// Opens what [`seal_for`] sealed in the list form for the recipient whose parts `parts_of` resolves
-/// ([`parts_to_open`]), stamped with `class`. Every part of the envelope is one capsule in the list form of that
+/// Opens what [`seal_for`] sealed in the list form for the recipient whose parts `parts_of` resolves (its records
+/// judged by [`records_to_open`], then the private half of each), stamped with `class`. Every part of the envelope is one capsule in the list form of that
 /// class, held to the one exchange of the list form; the leaf's open runs every part's step and the combine for
 /// each, failing or not (its uniform failure work, F4 of the combiner's review): the caller learns only that it
-/// did not open. `parts_of` is asked only after every header passed.
+/// did not open. `parts_of`, which asks for the private halves, is asked only after every header passed.
 pub(crate) fn open_list_form(class: CapsuleClass, parts_of: &dyn Fn(&leaf_crypto::CapsuleList) -> Option<Vec<PartToOpen>>, purpose: Purpose, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     let open = |part: &leaf_crypto::Envelope, policy: &leaf_crypto::OpenPolicy<'_>, aad: &[u8]| {
         let leaf_crypto::WrapParams::Parts(list) = &part.header().wrap_params else { return None };

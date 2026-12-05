@@ -379,8 +379,9 @@ impl Keystore {
     /// out from `context` ([`crate::policy::class_of`]), else `secret.capsule_class_differs`; its point must stand
     /// under the policy's "read" or "leaving" for that class, else `secret.capsule_point_not_read`; each part's
     /// reference must name ONE record of the slot `context.slot`, of that part's algorithm
-    /// (`secret.key_record_not_the_recipients`), that opens now (`secret.key_record_opens_nothing`), and whose
-    /// private half this keystore holds (`secret.not_sealed_for_this_machine`). Then every part is opened by the
+    /// (`secret.key_record_not_the_recipients`), and that opens now (`secret.key_record_opens_nothing`). Only after
+    /// every header passed the leaf's own check is the private half of each record asked (none held:
+    /// `secret.not_sealed_for_this_machine`). Then every part is opened by the
     /// leaf's one combiner, which runs every part's step whether one fails or not; a capsule that does not open is
     /// `secret.not_sealed_for_this_machine`, whichever part failed. A capsule of one form never opens as the other,
     /// and nothing refused is consumed. It can NOT reach a private key of another keystore, nor a record the state
@@ -399,12 +400,15 @@ impl Keystore {
             let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
             return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
         }
-        // Every part of every frame is resolved by name before the leaf is asked for anything.
-        let secret_of = |algorithm: crate::AlgorithmId, public: &[u8]| self.part_secret(algorithm, public);
+        // Every part of every frame is judged by name, with no key, before the leaf is asked for anything. The private
+        // halves are asked only inside the open, after every header passed what the leaf's open holds it to.
         for list in sealed.capsule_lists().ok_or_else(not_for_this_machine)? {
-            crate::envelope::parts_to_open(&list, context, &secret_of)?;
+            crate::envelope::records_to_open(&list, context)?;
         }
-        let parts_of = |list: &leaf_crypto::CapsuleList| crate::envelope::parts_to_open(list, context, &secret_of).ok();
+        let parts_of = |list: &leaf_crypto::CapsuleList| {
+            let judged = crate::envelope::records_to_open(list, context).ok()?;
+            judged.into_iter().map(|(part, public)| Some(crate::envelope::PartToOpen { secret: self.part_secret(part.facts.id, &public)?, part, public })).collect()
+        };
         crate::envelope::open_list_form(class, &parts_of, purpose, binding, sealed.as_bytes()).ok_or_else(not_for_this_machine)
     }
 

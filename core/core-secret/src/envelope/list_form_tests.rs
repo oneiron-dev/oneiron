@@ -343,3 +343,28 @@ fn a_list_form_capsule_with_any_header_byte_changed_reads_and_opens_without_a_pa
         }
     }
 }
+
+/// Piece 2, the order of the open (found in this run's own reading): the private halves of a capsule in the list form
+/// are asked only after every header passed what the leaf's open holds it to. A capsule sealed to the right records
+/// under a payload cipher this build does not open (the policy reads it) is refused, and the supplier of the private
+/// halves was never asked; the same capsule under today's cipher asks it once per part of the envelope. The
+/// keystore's door judges the records before the open with `records_to_open`, which is handed no keystore and no
+/// supplier, so by its type it cannot ask for a private half; this test proves the order inside the open.
+#[test]
+fn a_list_form_capsule_whose_header_the_leafs_open_refuses_asks_for_no_private_half() {
+    let there = machine("the opening machine", &TRIPLE);
+    let rows: Vec<_> = TRIPLE.iter().map(|id| leaf_crypto::algorithm(*id).unwrap()).collect();
+    let recipients: Vec<leaf_crypto::PartRecipient<'_>> = rows.iter().zip(&there.records.0).map(|(part, record)| leaf_crypto::PartRecipient { part, public_key: &record.public, key_record: key_record_reference(&record.id) }).collect();
+    let sealed_in = |cipher| seal_parts(&header(FOR_A_MACHINE, cipher, 2), &|| leaf_crypto::SealKey::Parts { class: BETWEEN, recipients: &recipients }, SEALED, b"bound", b"plain", leaf_crypto::MAX_PLAINTEXT_LEN, &mut getrandom::SysRng).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let context = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
+    let parts_of = |list: &leaf_crypto::CapsuleList| {
+        asked.set(asked.get() + 1);
+        let judged = records_to_open(list, &context).ok()?;
+        judged.into_iter().map(|(part, public)| Some(PartToOpen { secret: there.keystore.part_secret(part.facts.id, &public)?, part, public })).collect()
+    };
+    let other = sealed_in(leaf_crypto::SuiteId::AES256GCM_V1);
+    assert_eq!((open_list_form(BETWEEN, &parts_of, SEALED, b"bound", other.as_bytes()), asked.get()), (None, 0), "no private half was asked");
+    let ours = sealed_in(policy::REVISION_1_PAYLOAD_CIPHER);
+    assert_eq!((open_list_form(BETWEEN, &parts_of, SEALED, b"bound", ours.as_bytes()).as_deref(), asked.get()), (Some(&b"plain"[..]), 1));
+}
