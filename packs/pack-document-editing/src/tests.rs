@@ -1,7 +1,7 @@
 //! The declaration and the pure parts on their own. The ported rules are tested beside their code
 //! (`anchored_edit`, `anchor_resolution`, `fork_settlement`, `receipt_admission`).
 
-use crate::body::{OffsetsOfARead, entity_key, fork_key, head_move_key, proposal_key, smallest_change, strict_decode};
+use crate::body::{OffsetsOfARead, changed_runs, entity_key, fork_key, head_move_key, proposal_key, smallest_change, strict_decode};
 use crate::forms::{AcceptArgs, AcceptHow, Anchor, EditArgs, ForkRef, ForkState};
 use crate::{body, declaration, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -108,6 +108,33 @@ proptest! {
             prop_assert_ne!(a, b, "a shared last character would be taken out and put in again");
         }
         prop_assert_eq!(smallest_change(&base, &base), (chars.len(), chars.len(), String::new()));
+    }
+}
+
+proptest! {
+    /// Reading 7 as a property: the runs a whole text changes, made on its base, give the text; the runs are in
+    /// order and apart (an unchanged character stands between two), so every character outside them keeps its place
+    /// and its id; and no more characters change than the shortest edit script needs (at most what one smallest
+    /// change takes out and puts in).
+    #[test]
+    fn the_runs_of_a_whole_text_give_the_text_and_leave_every_unchanged_run_alone(base in text(), new in text()) {
+        let runs = changed_runs(&base, &new).expect("a short text's diff finishes");
+        let (a, b): (Vec<char>, Vec<char>) = (base.chars().collect(), new.chars().collect());
+        let (mut made, mut at) = (Vec::new(), 0);
+        for (i, run) in runs.iter().enumerate() {
+            prop_assert!(run.base.0 >= at && run.base.0 <= run.base.1 && run.text.0 <= run.text.1);
+            prop_assert!(i == 0 || run.base.0 > at, "two runs touch: an unchanged character stands between them");
+            prop_assert!(run.base.0 < run.base.1 || run.text.0 < run.text.1, "a run changes something");
+            made.extend_from_slice(&a[at..run.base.0]);
+            made.extend_from_slice(&b[run.text.0..run.text.1]);
+            at = run.base.1;
+        }
+        made.extend_from_slice(&a[at..]);
+        prop_assert_eq!(made.into_iter().collect::<String>(), new.clone());
+        let changed: usize = runs.iter().map(|r| (r.base.1 - r.base.0) + (r.text.1 - r.text.0)).sum();
+        let (start, end, insert) = smallest_change(&base, &new);
+        prop_assert!(changed <= (end - start) + insert.chars().count());
+        prop_assert!(changed_runs(&base, &base).expect("finishes").is_empty());
     }
 }
 

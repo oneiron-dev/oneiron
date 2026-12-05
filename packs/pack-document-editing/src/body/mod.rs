@@ -15,7 +15,7 @@ mod forks;
 mod read;
 
 #[cfg(test)]
-pub(crate) use edit::smallest_change;
+pub(crate) use edit::{changed_runs, smallest_change};
 
 use crate::declaration::declaration;
 use crate::forms::{ForkRow, ForkState, HeadMoveRow, ProposalRow};

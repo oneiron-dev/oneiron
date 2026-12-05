@@ -373,28 +373,27 @@ fn on_the_bench_a_reader_the_core_does_not_show_the_entity_gets_no_text_no_tree_
     assert_eq!(b.tree(head, true).1.len(), 1, "no fork was opened by the one who is not shown");
 }
 
-/// `documents.write_whole`: the smallest change is made on the version the writer read, so an edit made on the
-/// head since stands beside it; a text equal to its base writes nothing.
+/// `documents.write_whole`: a whole text read from a version the head has left is kept as a rewrite fork, so an
+/// edit made on the head since stands and nothing it took out comes back (the lead's ruling on reading 7); a text
+/// equal to its base writes nothing; on the head as it stands only the runs that differ are changed.
 #[test]
-fn on_the_bench_a_whole_new_text_is_one_small_change_and_an_edit_made_on_the_head_since_stands_beside_it() {
+fn on_the_bench_a_whole_new_text_from_a_moved_base_is_a_rewrite_fork_and_an_edit_made_on_the_head_since_stands() {
     let mut b = Bench::new();
     let head = b.page("page/heron", HERON);
     let read = b.text(head);
     let on_head = b.anchor("alder", head, "heron");
     b.edit("alder", head, Placement::ReplaceQuotedSpan, &on_head, "grey heron").unwrap();
     let whole = WriteWholeArgs { entity: head.entity, base: Some(read.version.clone()), text: "the heron stood in the shallows at dusk".into(), proposal: None, reason: None, sources: Vec::new() };
-    let written: WholeWritten = b.call("birch", verbs::WRITE_WHOLE, &whole).expect("the whole text lands");
-    // Beside a later edit of the head the answer names what was taken out of the version read, and no place at
-    // the version after (the core's to say).
-    assert!(matches!(&written, WholeWritten::MergedIntoHead { before, took: Span { start: 36, end: 39 }, landed: None, .. } if *before == read.version), "{written:?}");
-    assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dusk", "the concurrent edit is not overwritten");
+    let written: WholeWritten = b.call("birch", verbs::WRITE_WHOLE, &whole).expect("the whole text is kept");
+    assert!(matches!(&written, WholeWritten::RewriteFork { fork, .. } if fork.base == read.version), "{written:?}");
+    assert_eq!(b.text(head).text, "the grey heron stood in the shallows at dawn", "the concurrent edit stands and the head is not written");
     let same = WriteWholeArgs { entity: head.entity, base: None, text: b.text(head).text, proposal: None, reason: None, sources: Vec::new() };
     assert_eq!(b.call::<_, WholeWritten>("birch", verbs::WRITE_WHOLE, &same).unwrap(), WholeWritten::SaysNothingNew);
 
     // Written on the head as it stands, the declared undo (the inverse edit) is made from the answer alone: an
     // anchor over what landed at the version after, replaced by what the version before read there.
     let stood = b.text(head);
-    let again = WriteWholeArgs { entity: head.entity, base: None, text: "the grey heron waded through the shallows at dusk".into(), proposal: None, reason: None, sources: Vec::new() };
+    let again = WriteWholeArgs { entity: head.entity, base: None, text: "the grey heron waded through the shallows at dawn".into(), proposal: None, reason: None, sources: Vec::new() };
     let WholeWritten::MergedIntoHead { before, after, took, landed: Some(landed) } = b.call("birch", verbs::WRITE_WHOLE, &again).expect("the whole text lands") else { panic!("written on the head as it stood") };
     assert_eq!((&before, b.text(head).version), (&stood.version, after.clone()));
     let taken: String = b.text_at(head, &before).chars().skip(took.start as usize).take((took.end - took.start) as usize).collect();
