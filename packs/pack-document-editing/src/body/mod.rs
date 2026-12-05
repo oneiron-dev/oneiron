@@ -18,13 +18,12 @@ mod read;
 pub(crate) use edit::smallest_change;
 
 use crate::declaration::declaration;
-use crate::forms::{ForkRow, HeadMoveRow, ProposalRow};
-use crate::receipt_admission::{ProcessClass, class_of_writer};
+use crate::forms::{ForkRow, ForkState, HeadMoveRow, ProposalRow};
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::document::{CharId, DocumentId, DocumentRead, TextCursor, Version};
+use core_pack_api::document::{CharId, DocumentId, DocumentRead, OpId, TextCursor, Version};
 use core_pack_api::rows::memory::{EntityId, MemoryCalls, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
@@ -127,21 +126,28 @@ pub(crate) struct Act<'a> {
 }
 
 impl Act<'_> {
-    /// The writer of this act: the proved caller, by its kind.
+    /// The writer of this act: the proved writer as the Gate gives it to Memory (an agent invited as a person writes
+    /// as an agent). A Memory made for no act (a stand-in of a test) gives none: the caller's kind then.
     pub fn writer(&self) -> WriteContext {
-        let class = match self.cx.actor.kind {
-            HolderKind::Person => WriterClass::Human,
-            HolderKind::Machine => WriterClass::Machine,
-            HolderKind::Pack => WriterClass::Agent,
+        let by_kind = || {
+            let class = match self.cx.actor.kind {
+                HolderKind::Person => WriterClass::Human,
+                HolderKind::Machine => WriterClass::Machine,
+                HolderKind::Pack => WriterClass::Agent,
+            };
+            Writer { id: self.cx.actor.id, class }
         };
-        WriteContext { writer: Writer { id: self.cx.actor.id, class }, at: self.cx.at }
+        WriteContext { writer: self.memory.writer().unwrap_or_else(by_kind), at: self.cx.at }
     }
 
-    /// Where a text this act writes comes from: a person's own statement, or what a model made.
+    /// Where a text this act writes comes from, by the proved writer's class (Memory's rule, the source follows the
+    /// writer): a person's own statement, what a model made, or a machine's or an outside writer's tool output.
     pub fn source(&self) -> Source {
-        match class_of_writer(self.cx.actor.kind == HolderKind::Person) {
-            ProcessClass::Stated => Source::UserStated,
-            ProcessClass::Concluded => Source::Generated,
+        match self.writer().writer.class {
+            WriterClass::Human => Source::UserStated,
+            WriterClass::Agent => Source::Generated,
+            // The core's upkeep writes no text: Memory refuses it under any label.
+            WriterClass::Machine | WriterClass::Outside | WriterClass::Core => Source::ToolOutput,
         }
     }
 
@@ -154,9 +160,33 @@ impl Act<'_> {
         Ok((row.place, kind))
     }
 
-    /// A read of the core's text layer; one answer where it gives nothing.
+    /// A read of the core's text layer; one answer where it gives nothing. A version named is read only on its own
+    /// line ([`Act::version_is_of_line`]).
     pub fn text(&self, document: DocumentId, at: Option<&Version>) -> Result<DocumentRead, Refusal> {
+        if let Some(at) = at {
+            self.version_is_of_line(document, at)?;
+        }
         self.memory.read_at(self.view, document, at).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "the core's text layer gives this act no read of that document at that version"))
+    }
+
+    /// The core's read folds every head it is handed for the entity (need DOCED-VERSION-OF-LINE): a fork's version
+    /// named as a version of the head would read the fork's text there, an archived fork's too. So a version naming
+    /// an operation of ANOTHER line that was not brought into this one is not shown: an operation of a fork that is
+    /// not merged or switched (its opening, its heads and the operations of its characters, less those of its
+    /// base). What the pack cannot see (an operation of a fork whose characters were all taken out on it since) is
+    /// the core's check.
+    pub fn version_is_of_line(&self, document: DocumentId, at: &Version) -> Result<(), Refusal> {
+        let mut foreign: std::collections::BTreeSet<OpId> = std::collections::BTreeSet::new();
+        let ops = |read: &DocumentRead| read.version.heads.iter().copied().chain(read.places.iter().map(|place| place.op)).collect::<Vec<_>>();
+        for row in self.rows_of::<ForkRow>(&kinds::FORK, document.entity) {
+            if row.fork == document || matches!(row.state, ForkState::Merged | ForkState::Switched) {
+                continue;
+            }
+            let base: std::collections::BTreeSet<OpId> = self.memory.read_at(self.view, DocumentId::head(document.entity), Some(&row.base)).map(|read| ops(&read).into_iter().collect()).unwrap_or_default();
+            let of_fork = self.memory.read_at(self.view, row.fork, None).map(|read| ops(&read)).unwrap_or_default();
+            foreign.extend(row.fork.fork.into_iter().chain(of_fork).filter(|op| !base.contains(op)));
+        }
+        if at.heads.iter().any(|op| foreign.contains(op)) { Err(not_shown()) } else { Ok(()) }
     }
 
     /// The fork's row, for a line that is a fork and whose row this act is shown.

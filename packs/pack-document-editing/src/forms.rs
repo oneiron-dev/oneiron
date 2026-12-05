@@ -9,7 +9,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::document::{DocumentId, TextCursor, Version};
-use core_pack_api::rows::memory::EntityId;
+use core_pack_api::rows::memory::{EntityId, WriterClass};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
@@ -404,6 +404,11 @@ pub struct ProposalRow {
     pub proposal: Id,
     pub opener: Holder,
     pub reason: Option<String>,
+    /// The opener's proved writer class at the opening (a person, an agent, a machine): a verdict on a proposal
+    /// whose opener is no human is not that same actor's. `None` in a row of the landed form (0.1.0): an opener of
+    /// unknown class, read as no human.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opener_class: Option<WriterClass>,
 }
 
 /// The row of `documents.head_move`, at the key `<entity id>/<head move id>`, written with the entity as its

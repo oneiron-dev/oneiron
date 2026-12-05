@@ -32,10 +32,90 @@ pub(crate) fn smallest_change(base: &str, text: &str) -> (usize, usize, String) 
     (prefix, base.len() - suffix, text[prefix..text.len() - suffix].iter().collect())
 }
 
-/// The change of a whole text, as the core takes it: between two cursors of the read it was found against.
-pub(super) fn change_to(read: &DocumentRead, text: &str) -> TextChange {
-    let (start, end, insert) = smallest_change(&read.text, text);
-    TextChange { from: read.cursor(start), to: read.cursor(end), insert }
+/// The most characters a whole text's diff takes out and puts in together; past it the diff is not finished and
+/// the whole text is kept as a rewrite fork, never a partly found diff (DOCED-I4). Its trace holds about the square
+/// of this many numbers.
+pub(crate) const DIFF_CHANGED_CHARACTERS: usize = 2048;
+
+/// One run a whole text changed: the characters `base.0..base.1` of the base are replaced by the characters
+/// `text.0..text.1` of the new text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChangedRun {
+    pub base: (usize, usize),
+    pub text: (usize, usize),
+}
+
+/// The runs that differ between `base` and `text` (Unicode scalars), each its own change, with every unchanged run
+/// between them left as it is (the shortest edit script, Myers 1986, after the common ends are cut). `None` when
+/// more than [`DIFF_CHANGED_CHARACTERS`] would change: the diff is not finished.
+pub(crate) fn changed_runs(base: &str, text: &str) -> Option<Vec<ChangedRun>> {
+    let (a, b): (Vec<char>, Vec<char>) = (base.chars().collect(), text.chars().collect());
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
+    let (n, m) = (a.len() as isize, b.len() as isize);
+    let bound = (a.len() + b.len()).min(DIFF_CHANGED_CHARACTERS) as isize;
+    let off = bound + 1;
+    let mut v = vec![0isize; 2 * bound as usize + 3];
+    // `trace[d]`: the furthest x of each diagonal -d-1..=d+1 before round d.
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+    let mut found = None;
+    'rounds: for d in 0..=bound {
+        trace.push(v[(off - d - 1) as usize..=(off + d + 1) as usize].to_vec());
+        for k in (-d..=d).step_by(2) {
+            let down = k == -d || (k != d && v[(off + k - 1) as usize] < v[(off + k + 1) as usize]);
+            let mut x = if down { v[(off + k + 1) as usize] } else { v[(off + k - 1) as usize] + 1 };
+            let mut y = x - k;
+            while x < n && y < m && a[x as usize] == b[y as usize] {
+                (x, y) = (x + 1, y + 1);
+            }
+            v[(off + k) as usize] = x;
+            if x >= n && y >= m {
+                found = Some(d);
+                break 'rounds;
+            }
+        }
+    }
+    found?;
+    // Back from the end: each round is one character taken out (a step right) or put in (a step down).
+    let (mut x, mut y, mut steps) = (n, m, Vec::new());
+    for d in (1..trace.len() as isize).rev() {
+        let at = |k: isize| trace[d as usize][(k + d + 1) as usize];
+        let k = x - y;
+        let prev_k = if k == -d || (k != d && at(k - 1) < at(k + 1)) { k + 1 } else { k - 1 };
+        let prev_x = at(prev_k);
+        let prev_y = prev_x - prev_k;
+        while x > prev_x && y > prev_y {
+            (x, y) = (x - 1, y - 1);
+        }
+        steps.push((prev_x as usize, prev_y as usize, x == prev_x));
+        (x, y) = (prev_x, prev_y);
+    }
+    // Each step taken out or put in joins the run it touches: a run is closed by an unchanged character.
+    let mut runs: Vec<ChangedRun> = Vec::new();
+    for (x, y, put_in) in steps.into_iter().rev() {
+        let (x, y) = (x + prefix, y + prefix);
+        let (base_end, text_end) = if put_in { (x, y + 1) } else { (x + 1, y) };
+        match runs.last_mut() {
+            Some(run) if run.base.1 == x && run.text.1 == y => (run.base.1, run.text.1) = (base_end, text_end),
+            _ => runs.push(ChangedRun { base: (x, base_end), text: (y, text_end) }),
+        }
+    }
+    Some(runs)
+}
+
+/// The changes that turn the text of `read` into `text`, as the core takes them: one for each run that differs,
+/// between two cursors of the read, and no change where a run is unchanged. A diff that is not finished gives the
+/// one smallest change (a fresh fork's whole text, which nobody else writes yet).
+pub(super) fn changes_to(read: &DocumentRead, text: &str) -> Vec<TextChange> {
+    let chars: Vec<char> = text.chars().collect();
+    match changed_runs(&read.text, text) {
+        Some(runs) => runs.into_iter().map(|run| TextChange { from: read.cursor(run.base.0), to: read.cursor(run.base.1), insert: chars[run.text.0..run.text.1].iter().collect() }).collect(),
+        None => {
+            let (start, end, insert) = smallest_change(&read.text, text);
+            vec![TextChange { from: read.cursor(start), to: read.cursor(end), insert }]
+        }
+    }
 }
 
 /// A span of a text at a version, as a form names it. A text past the form's count of characters is refused.
@@ -138,33 +218,46 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
     let head = DocumentId::head(args.entity);
     let (place, kind) = act.entity(args.entity)?;
     let base = act.text(head, args.base.as_ref())?;
+    let wait = act.body.setting(act.cx, &keys::DIFF_WAIT).as_int().unwrap_or(0).clamp(0, i64::from(u32::MAX)) as u32;
+    let rewrite_fork = || -> Result<Answer, Refusal> {
+        // The whole text joins the caller's proposal as a rewrite fork (old lines 271 to 276). The head is not
+        // written: the answer names the verb that takes the fork back.
+        let (fork, batch) = open_fork(act, (&place, &kind), args.entity, &base, args.proposal, args.reason.clone(), Some((&args.text, &args.sources)))?;
+        done(&WholeWritten::RewriteFork { fork, taken_back_by: verbs::WITHDRAW }, batch, Some(receipts::REWRITE_FORKED))
+    };
+    // The old order (old line 243): a wait of 0 keeps the whole text as a rewrite fork at once, before the text is
+    // compared with its base (a text equal to its base opens the fork and writes nothing on it, FIX 1227).
+    if wait == 0 {
+        return rewrite_fork();
+    }
     if !whole_text_says_new(&args.text, &base.text) {
         return done(&WholeWritten::SaysNothingNew, Batch::new(), None);
     }
-    let wait = act.body.setting(act.cx, &keys::DIFF_WAIT).as_int().unwrap_or(0).clamp(0, i64::from(u32::MAX)) as u32;
-    // CHOICE[DOCED-8]: a body has no clock. The one change found here is two passes over the text and always
-    // finishes, so of the wait only 0 is read: the whole text is kept as a rewrite fork at once.
+    // A whole text never rewrites text it did not change. One read from a version the head has left cannot be
+    // merged by replacement: what another writer took out since would come back. It is kept as a rewrite fork,
+    // whose accept is the core's merge (the brief's branch for a write that is not merged at once).
+    if act.text(head, None)?.version != base.version {
+        return rewrite_fork();
+    }
+    // CHOICE[DOCED-8]: a body has no clock. Of the wait, 0 is read; any other value runs the diff, bounded by the
+    // characters it may change (`DIFF_CHANGED_CHARACTERS`): past them it is not finished.
+    let runs = changed_runs(&base.text, &args.text);
     // The writer's power over the head was judged before this body ran (the verb's own name). The choice of a fork
     // for a caller with no power over the head is the core's document policy, not built: such a caller is refused
     // or held at the Gate.
-    match route_whole_text(wait, |_| DiffRun::Finished, true) {
+    match route_whole_text(wait, |_| if runs.is_some() { DiffRun::Finished } else { DiffRun::RanOut }, true) {
         WholeTextRoute::MergeIntoHead => {
-            // The change is made on the version the writer read: an edit made on the head since stands beside it.
-            let (start, end, insert) = smallest_change(&base.text, &args.text);
-            let put_in = insert.chars().count();
-            // Where the text stands at the version after is known here only when it was written on the head as it
-            // stood: beside later edits its place is the core's to say (need DOCED-LANDED).
-            let on_the_head_as_it_stood = args.base.is_none() || act.text(head, None)?.version == base.version;
-            let landed = if on_the_head_as_it_stood { Some(span((start, start + put_in))?) } else { None };
-            let change = TextChange { from: base.cursor(start), to: base.cursor(end), insert };
-            let (after, batch) = act.memory.edit(act.view, &kind, &act.writer(), head, &base.version, vec![change], act.source(), &args.sources)?;
-            done(&WholeWritten::MergedIntoHead { before: base.version, after, took: span((start, end))?, landed }, batch, Some(receipts::EDITED))
+            let runs = runs.unwrap_or_default();
+            // Each run that differs is its own change; every unchanged run between them keeps its characters, so an
+            // edit made beside it, or an anchor in it, still finds it. All are ONE operation of the core's.
+            let chars: Vec<char> = args.text.chars().collect();
+            let changes = runs.iter().map(|run| TextChange { from: base.cursor(run.base.0), to: base.cursor(run.base.1), insert: chars[run.text.0..run.text.1].iter().collect() }).collect();
+            let (first, last) = (runs.first().expect("a text that says something new differs in a run"), runs.last().expect("one run at least"));
+            // `took`: the span of the base that holds every change; `landed`: where it stands in the text after.
+            let (took, landed) = (span((first.base.0, last.base.1))?, span((first.text.0, last.text.1))?);
+            let (after, batch) = act.memory.edit(act.view, &kind, &act.writer(), head, &base.version, changes, act.source(), &args.sources)?;
+            done(&WholeWritten::MergedIntoHead { before: base.version, after, took, landed: Some(landed) }, batch, Some(receipts::EDITED))
         }
-        WholeTextRoute::ProposedFork | WholeTextRoute::RewriteFork => {
-            // The whole text that is not turned into a small change in time joins the caller's proposal (old
-            // lines 271 to 276). The head is not written: the answer names the verb that takes the fork back.
-            let (fork, batch) = open_fork(act, (&place, &kind), args.entity, &base, args.proposal, args.reason, Some((&args.text, &args.sources)))?;
-            done(&WholeWritten::RewriteFork { fork, taken_back_by: verbs::WITHDRAW }, batch, Some(receipts::REWRITE_FORKED))
-        }
+        WholeTextRoute::ProposedFork | WholeTextRoute::RewriteFork => rewrite_fork(),
     }
 }

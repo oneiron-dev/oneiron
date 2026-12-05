@@ -142,6 +142,15 @@ pub mod words {
     pub const ONE_FORK_IN_AN_ACCEPT: Name = Name::new("documents.one_fork_in_an_accept");
     /// The head move named is not there, or it was undone already (the head goes back once).
     pub const NO_SUCH_HEAD_MOVE: Name = Name::new("documents.no_such_head_move");
+    /// A verdict (accept or reject) on a proposal opened by an agent or a machine, from that same actor: the opener
+    /// withdraws it, another settles it (old `entity_doc/forks.rs` line 457).
+    pub const OWN_PROPOSAL: Name = Name::new("documents.own_proposal");
+    /// An undo of an accept whose words to put back were written from rows this act is not shown: a copy that
+    /// could not name them would outlive their erase.
+    pub const RESTORED_TEXT_SOURCES_NOT_SHOWN: Name = Name::new("documents.restored_text_sources_not_shown");
+    /// An undo of an accept that changed more characters than one diff of the pack's finds
+    /// (`DIFF_CHANGED_CHARACTERS`): it is not made by one replacement of the whole text.
+    pub const UNDO_TOO_LARGE: Name = Name::new("documents.undo_too_large");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("documents.no_such_entry");
     pub const ALL: &[Name] = &[
@@ -160,6 +169,9 @@ pub mod words {
         VERDICT_FOR_EACH_FORK,
         ONE_FORK_IN_AN_ACCEPT,
         NO_SUCH_HEAD_MOVE,
+        OWN_PROPOSAL,
+        RESTORED_TEXT_SOURCES_NOT_SHOWN,
+        UNDO_TOO_LARGE,
         NO_SUCH_ENTRY,
     ];
 }

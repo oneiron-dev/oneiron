@@ -1,0 +1,242 @@
+//! The mends of the door run's first reading (its HIGH lines 7 to 11), each proved through the base host and the
+//! real Gate: a whole text that rewrites no text it did not change, an agent that writes text with a source that
+//! fits it, a version that is read only on its own line, an undo that copies no unsourced words, and a proposal an
+//! agent opened that the same agent does not settle.
+
+use crate::{home, page, vault};
+use core_gate::ReceiptEnd;
+use core_grant::Reach;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::Value as SettingValue;
+use core_pack_api::document::{DocumentId, Version};
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::store::RowKey;
+use pack_document_editing::forms::{
+    AcceptArgs, AcceptHow, Anchor, AnchorArgs, AnchorSeen, AnchoredEdit, DocumentSeen, EditArgs, Edited, ForkArgs, ForkRef, Forked, Placement, ReadArgs, RewriteArgs, Settled, UndoAcceptArgs, WholeWritten,
+    WriteWholeArgs,
+};
+use pack_document_editing::{PACK, keys, verbs};
+use proofs_host::{LetIn, Vault, decode, done, refused};
+
+const TEXT: &str = "the heron stood in the shallows at dawn";
+
+fn by<T: serde::Serialize, O: serde::de::DeserializeOwned>(vault: &mut Vault, who: Option<&LetIn>, verb: Name, args: &T) -> O {
+    match who {
+        None => vault.owner(verb, args, home()),
+        Some(person) => {
+            let answer = vault.call_as(&person.key, verb.clone(), args, home());
+            decode(&done(answer, &verb).0)
+        }
+    }
+}
+
+fn text_of(vault: &mut Vault, document: DocumentId, at: Option<Version>) -> (String, Version) {
+    match by(vault, None, verbs::READ, &ReadArgs::Text { document, at }) {
+        DocumentSeen::Text(seen) => (seen.text, seen.version),
+        other => panic!("a text read answers a text: {other:?}"),
+    }
+}
+
+fn anchor(vault: &mut Vault, who: Option<&LetIn>, document: DocumentId, start: u32, end: u32) -> Anchor {
+    match by(vault, who, verbs::ANCHOR, &AnchorArgs::Make { document, at: None, start, end }) {
+        AnchorSeen::Made(anchor) => anchor,
+        other => panic!("an anchor is made: {other:?}"),
+    }
+}
+
+fn replace(document: DocumentId, anchor: Anchor, text: &str, sources: Vec<RowKey>) -> EditArgs {
+    EditArgs { document, edits: vec![AnchoredEdit { placement: Placement::ReplaceQuotedSpan, anchor, text: text.into() }], sources }
+}
+
+fn whole(head: DocumentId, base: Option<Version>, text: &str) -> WriteWholeArgs {
+    WriteWholeArgs { entity: head.entity, base, text: text.into(), proposal: None, reason: None, sources: Vec::new() }
+}
+
+/// Reading 7: a whole text never rewrites text it did not change. Base `the heron stood in ...`; another writer
+/// deletes `stood ` (the X); the whole writer changes only the two ends of the text it read. In the first order the
+/// whole text comes from the OLD base: it is kept as a rewrite fork and the head keeps the delete. In the second
+/// order the whole text lands first on the head as it stood: its two changes are two runs and `stood ` keeps its
+/// characters, so the other writer's delete, made on an anchor of the old read, still takes it out.
+#[test]
+fn a_whole_text_never_brings_back_text_another_writer_deleted_in_either_order() {
+    let mut vault = vault();
+    let changed_ends = "The heron stood in the shallows at Dawn";
+    // First order: the delete, then the whole text from the old base.
+    let head = page(&mut vault, "heron", TEXT);
+    let (_, base) = text_of(&mut vault, head, None);
+    let stood = anchor(&mut vault, None, head, 10, 16);
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(head, stood, "", Vec::new()));
+    assert_eq!(text_of(&mut vault, head, None).0, "the heron in the shallows at dawn");
+    let written: WholeWritten = by(&mut vault, None, verbs::WRITE_WHOLE, &whole(head, Some(base), changed_ends));
+    assert!(matches!(written, WholeWritten::RewriteFork { .. }), "a whole text from a base the head left is kept as a rewrite fork: {written:?}");
+    assert_eq!(text_of(&mut vault, head, None).0, "the heron in the shallows at dawn", "the deleted text stays deleted on the head");
+    // Second order: the whole text first, on the head as it stood; then the delete made on the old read.
+    let head = page(&mut vault, "egret", TEXT);
+    let stood = anchor(&mut vault, None, head, 10, 16);
+    let written: WholeWritten = by(&mut vault, None, verbs::WRITE_WHOLE, &whole(head, None, changed_ends));
+    assert!(matches!(written, WholeWritten::MergedIntoHead { .. }), "{written:?}");
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(head, stood, "", Vec::new()));
+    assert_eq!(text_of(&mut vault, head, None).0, "The heron in the shallows at Dawn", "the unchanged run kept its characters, so the delete took it out");
+}
+
+/// Reading 20 (its zero branch): with `documents.diff.wait` 0 the whole text is a rewrite fork BEFORE the shortcut
+/// for a text equal to its base, as the old verb chose it (old `entity_doc/verbs.rs` lines 231 to 274).
+#[test]
+fn with_the_wait_at_zero_a_whole_text_equal_to_its_base_is_still_a_rewrite_fork() {
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    done(vault.set(None, keys::DIFF_WAIT, SettingValue::Int(0)), &core_gate::core_body::part_a::setting::SET);
+    let written: WholeWritten = by(&mut vault, None, verbs::WRITE_WHOLE, &whole(head, None, TEXT));
+    let WholeWritten::RewriteFork { fork, .. } = written else { panic!("the zero branch first: {written:?}") };
+    assert_eq!(text_of(&mut vault, fork.fork, None).0, TEXT, "the fork reads as its base: no text was written on it");
+}
+
+/// A write of an agent's: done at once, or held for a person's yes, answered by the Owner and then applied once.
+fn agent_writes<T: serde::Serialize>(vault: &mut Vault, agent: &LetIn, verb: Name, args: &T) {
+    match vault.call_as(&agent.key, verb.clone(), args, home()) {
+        core_gate::CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            assert_eq!(ran(vault, &verb).into_iter().map(|(end, _)| end).collect::<Vec<_>>(), vec![ReceiptEnd::Applied], "the agent's {verb} runs once on a person's yes");
+        }
+        other => drop(done(other, &verb)),
+    }
+}
+
+/// The fork of `head` an agent opened last: its write may be held, so its answer is read from the tree.
+fn forked_by(vault: &mut Vault, agent: &LetIn, head: DocumentId, verb: Name, args: &impl serde::Serialize) -> DocumentId {
+    let open = |vault: &mut Vault| match by(vault, None, verbs::READ, &ReadArgs::Tree { entity: head.entity, archived: true }) {
+        DocumentSeen::Tree { forks, .. } => forks.into_iter().map(|f| f.fork).collect::<Vec<_>>(),
+        other => panic!("a tree: {other:?}"),
+    };
+    let before = open(vault);
+    agent_writes(vault, agent, verb, args);
+    let after = open(vault);
+    let new: Vec<_> = after.into_iter().filter(|f| !before.contains(f)).collect();
+    let [fork] = new.as_slice() else { panic!("one fork opened: {new:?}") };
+    *fork
+}
+
+/// Reading 9: an agent invited as one edits, forks and rewrites through the Gate. Its text is labelled as a model's
+/// output, the one label Memory takes from an agent (before, every text was a person's statement and Memory refused
+/// it).
+#[test]
+fn an_invited_agent_edits_forks_and_rewrites_through_the_gate() {
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    let agent = vault.let_in_agent("an agent of the studio", Some(home()));
+    let dawn = anchor(&mut vault, Some(&agent), head, 35, 39);
+    agent_writes(&mut vault, &agent, verbs::EDIT, &replace(head, dawn, "dusk", Vec::new()));
+    assert_eq!(text_of(&mut vault, head, None).0, "the heron stood in the shallows at dusk", "the agent's edit stands");
+    let fork = forked_by(&mut vault, &agent, head, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
+    let heron = anchor(&mut vault, Some(&agent), fork, 4, 9);
+    agent_writes(&mut vault, &agent, verbs::EDIT, &replace(fork, heron, "egret", Vec::new()));
+    assert_eq!(text_of(&mut vault, fork, None).0, "the egret stood in the shallows at dusk", "the agent's edit on its fork stands");
+    let rewrite = RewriteArgs { entity: head.entity, at: None, text: "a crane waded".into(), proposal: None, reason: None, sources: Vec::new() };
+    let rewritten = forked_by(&mut vault, &agent, head, verbs::REWRITE, &rewrite);
+    assert_eq!(text_of(&mut vault, rewritten, None).0, "a crane waded", "the agent's rewrite holds its text");
+}
+
+/// Reading 8: the version of an archived fork named as a version of the HEAD reads nothing and anchors nothing,
+/// after a reject and after a withdraw; the head's own older version still reads.
+#[test]
+fn a_version_of_another_line_is_not_read_on_the_head_after_a_reject_and_after_a_withdraw() {
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    let member = vault.let_in("a member", Some(home()));
+    let (_, old_head) = text_of(&mut vault, head, None);
+    for how in [verbs::REJECT, verbs::WITHDRAW] {
+        let forked: Forked = by(&mut vault, Some(&member), verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
+        let dawn = anchor(&mut vault, Some(&member), forked.fork, 35, 39);
+        let _: Edited = by(&mut vault, Some(&member), verbs::EDIT, &replace(forked.fork, dawn, "FORK-MARKER-8", Vec::new()));
+        let (_, fork_version) = text_of(&mut vault, forked.fork, None);
+        let who = if how == verbs::REJECT { None } else { Some(&member) };
+        let _: Settled = by(&mut vault, who, how.clone(), &ForkRef { fork: forked.fork });
+        let read = refused(vault.owner_answer(verbs::READ, &ReadArgs::Text { document: head, at: Some(fork_version.clone()) }, home()));
+        assert_eq!(read.word.as_str(), "documents.not_shown", "{how}: the fork's version is no version of the head");
+        assert!(!format!("{read:?}").contains("MARKER"), "{read:?}");
+        let made = refused(vault.owner_answer(verbs::ANCHOR, &AnchorArgs::Make { document: head, at: Some(fork_version.clone()), start: 0, end: 3 }, home()));
+        assert_eq!(made.word.as_str(), "documents.not_shown", "{how}: no anchor on it");
+        let forked_there = refused(vault.owner_answer(verbs::FORK, &ForkArgs { entity: head.entity, at: Some(fork_version), proposal: None, reason: None }, home()));
+        assert_eq!(forked_there.word.as_str(), "documents.not_shown", "{how}: no fork of the head at it");
+    }
+    assert_eq!(text_of(&mut vault, head, Some(old_head)).0, TEXT, "the head's own older version still reads");
+}
+
+/// Reading 10: an edit cites a source row, an accept changes those words, the undo puts them back; then the source
+/// is erased with the body switched off. At the erase's own commit no table holds the words: the undo wrote them
+/// with the sources of the text it restores.
+#[test]
+fn the_undo_of_an_accept_copies_no_unsourced_words_an_erase_of_their_source_takes_them() {
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    let source = page(&mut vault, "source", "a note");
+    let source_key = RowKey::by_id(TABLE_ENTITY, source.entity.id());
+    let dawn = anchor(&mut vault, None, head, 35, 39);
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(head, dawn, "SOURCED-MARKER-10", vec![source_key.clone()]));
+    let forked: Forked = by(&mut vault, None, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
+    let marker = anchor(&mut vault, None, forked.fork, 35, 52);
+    assert_eq!(marker.quote, "SOURCED-MARKER-10");
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(forked.fork, marker, "dusk", Vec::new()));
+    let merged: Settled = by(&mut vault, None, verbs::ACCEPT, &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge });
+    let undo = UndoAcceptArgs { entity: head.entity, head_move: merged.forks[0].head_move.expect("a merge moves the head") };
+    let _: Settled = by(&mut vault, None, verbs::UNDO_ACCEPT, &undo);
+    assert_eq!(text_of(&mut vault, head, None).0, "the heron stood in the shallows at SOURCED-MARKER-10", "the undo put the words back");
+    vault.reopen();
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase_confirmed(&source_key, home());
+    (0..8).find_map(|_| vault.ticks(1).into_iter().find(|receipt| receipt.changed.contains(&source_key))).expect("the erase is committed within eight ticks");
+    assert_eq!(vault.tables_holding(b"SOURCED-MARKER-10"), Vec::<String>::new(), "no table holds the sourced words after the erase of their source");
+    assert_eq!(vault.large_bytes_holding(b"SOURCED-MARKER-10"), Vec::<String>::new(), "no large bytes hold them");
+}
+
+/// What ran in the ticks after an answer: of each receipt of `verb` that did not end held, its end and its word.
+fn ran(vault: &mut Vault, verb: &Name) -> Vec<(ReceiptEnd, Option<String>)> {
+    let (receipts, _) = vault.ticks_and_refusals(8);
+    receipts.iter().filter(|r| &r.verb == verb && r.end != ReceiptEnd::Held).map(|r| (r.end, r.word.as_ref().map(|w| w.as_str().to_string()))).collect()
+}
+
+/// Reading 11 (the old `entity_doc/forks.rs` line 457): a proposal an AGENT opened is not settled by that same
+/// agent, by an accept (held, answered yes, then refused by the body) or by a reject; another agent's held accept
+/// of it, answered by the Owner, merges once (three actors: opener, requester, reviewer). A person's own fork stays
+/// his to settle.
+#[test]
+fn an_agent_settles_no_proposal_it_opened_another_requester_with_a_reviewers_yes_does_and_a_person_settles_his_own() {
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    let opener = vault.let_in_agent("the opening agent", Some(home()));
+    let fork = forked_by(&mut vault, &opener, head, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
+    let dawn = anchor(&mut vault, Some(&opener), fork, 35, 39);
+    agent_writes(&mut vault, &opener, verbs::EDIT, &replace(fork, dawn, "dusk", Vec::new()));
+    let requester = vault.let_in_agent("the requesting agent", Some(home()));
+    for agent in [&opener, &requester] {
+        vault.give(Holder::person(agent.person), None, &[verbs::ACCEPT, verbs::REJECT], Reach::At(home()));
+    }
+    let own_reject = match vault.call_as(&opener.key, verbs::REJECT, &ForkRef { fork }, home()) {
+        core_gate::CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            ran(&mut vault, &verbs::REJECT)
+        }
+        other => vec![(ReceiptEnd::Refused, Some(refused(other).word.as_str().to_string()))],
+    };
+    assert_eq!(own_reject, vec![(ReceiptEnd::Refused, Some("documents.own_proposal".to_string()))], "the opening agent rejects nothing it opened: it withdraws");
+    let accept = AcceptArgs::Fork { fork, how: AcceptHow::Merge };
+    let own = vault.call_as(&opener.key, verbs::ACCEPT, &accept, home());
+    let ends = match own {
+        core_gate::CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            ran(&mut vault, &verbs::ACCEPT)
+        }
+        other => vec![(ReceiptEnd::Refused, Some(refused(other).word.as_str().to_string()))],
+    };
+    assert_eq!(ends, vec![(ReceiptEnd::Refused, Some("documents.own_proposal".to_string()))], "the opener's own accept is refused, even after a person's yes");
+    assert_eq!(text_of(&mut vault, head, None).0, TEXT, "the head is as it was");
+    let held = vault.call_as(&requester.key, verbs::ACCEPT, &accept, home());
+    let core_gate::CallAnswer::Held { held, .. } = held else { panic!("another agent's accept waits for a person's yes: {held:?}") };
+    vault.answer_the_ask_of(held);
+    assert_eq!(ran(&mut vault, &verbs::ACCEPT), vec![(ReceiptEnd::Applied, Some("documents.merged".to_string()))], "the reviewer's yes merges once");
+    assert_eq!(text_of(&mut vault, head, None).0, "the heron stood in the shallows at dusk");
+    // A person's own fork stays his to settle.
+    let mine: Forked = by(&mut vault, None, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
+    let _: Settled = by(&mut vault, None, verbs::REJECT, &ForkRef { fork: mine.fork });
+}

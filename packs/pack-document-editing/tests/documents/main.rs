@@ -2,6 +2,7 @@
 //! today. The entity with a text document is another pack's: a small test pack (`pages`) owns it here.
 
 mod gate;
+mod mend;
 mod pages;
 mod text_door;
 

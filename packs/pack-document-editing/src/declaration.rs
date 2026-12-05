@@ -9,7 +9,7 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Today's wait for the small change of a whole new text, in milliseconds (old `WHOLE_TEXT_TIMEOUT_MS`,
 /// `crates/oneiron/src/note/folder_source/reconcile.rs` line 25; `timeout_ms` of
