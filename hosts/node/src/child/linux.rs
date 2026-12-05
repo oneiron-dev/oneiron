@@ -148,6 +148,7 @@ const MS_REC_PRIVATE: usize = 16384 | (1 << 18);
 const MNT_DETACH: usize = 2;
 const EXISTS: i32 = 17;
 const RLIMIT_NPROC: usize = 6;
+const RLIMIT_NOFILE: usize = 7;
 const RLIMIT_AS: usize = 9;
 const O_PATH: i32 = 0o10_000_000;
 /// `close_range`'s flag: mark the range close-on-exec rather than close it now.
@@ -338,7 +339,7 @@ pub(super) struct Confinement {
     folders: Vec<CString>,
     binds: Vec<(CString, CString)>,
     links: Vec<(CString, CString)>,
-    limits: [(usize, u64); 2],
+    limits: [(usize, u64); 3],
     program: RawFd,
     _args: Vec<CString>,
     /// The addresses of `_args`, then 0: the exec's argument list.
@@ -358,7 +359,7 @@ impl Confinement {
     /// returns) with `args` (the first is its name), beneath `readable`, with at most `memory_bytes` of address space
     /// in each process and `processes` at once; and the write end of its gate, which the host keeps: one byte written
     /// into it runs the guest's program, and the gate closed without one ends the guest before its program runs.
-    pub(super) fn new(readable: &[PathBuf], program: RawFd, args: Vec<CString>, memory_bytes: u64, processes: u32) -> io::Result<(Confinement, File)> {
+    pub(super) fn new(readable: &[PathBuf], program: RawFd, args: Vec<CString>, memory_bytes: u64, processes: u32, descriptors: u32) -> io::Result<(Confinement, File)> {
         let mut roots: Vec<PathBuf> = readable.iter().map(std::fs::canonicalize).collect::<io::Result<_>>()?;
         roots.sort();
         let mut folders = Vec::new();
@@ -384,7 +385,7 @@ impl Confinement {
         ];
         let argv = args.iter().map(|a| a.as_ptr() as usize).chain([0]).collect();
         // The process that waits on the guest is counted in the guest's user namespace too: one more than the budget.
-        let limits = [(RLIMIT_AS, memory_bytes), (RLIMIT_NPROC, u64::from(processes) + 1)];
+        let limits = [(RLIMIT_AS, memory_bytes), (RLIMIT_NPROC, u64::from(processes) + 1), (RLIMIT_NOFILE, u64::from(descriptors))];
         let mut ends = [0i32; 2];
         call(PIPE2, [ends.as_mut_ptr() as usize, O_CLOEXEC, 0, 0, 0])?;
         #[allow(unsafe_code)] // the two descriptors the kernel just made, owned here alone

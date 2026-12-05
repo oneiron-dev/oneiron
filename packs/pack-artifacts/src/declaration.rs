@@ -45,7 +45,7 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     let mut file = KindDecl::new(kinds::FILE, TABLE_ENTITY, Shape::Entity { document: None });
     file.indexed.words = true;
-    file.erased_with = vec![kinds::VERSION, kinds::NUMBERING, kinds::THREAD, kinds::COMMENT, kinds::POINTER, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    file.erased_with = vec![kinds::VERSION, kinds::NUMBERING, kinds::THREAD, kinds::COMMENT, kinds::POINTER, kinds::POINTER_TREE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let derived = |kind, table| KindDecl::new(kind, table, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![
         file,
@@ -56,6 +56,8 @@ fn declared_kinds() -> Vec<KindDecl> {
         // A pointer is given to the artifact's readers; the body judges its tier at every serve (a private pointer
         // is served to its publisher alone).
         derived(kinds::POINTER, tables::POINTER),
+        // A pointer's tree: read only through its pointer, after the tier let the reader through.
+        derived(kinds::POINTER_TREE, tables::POINTER),
     ]
 }
 
@@ -70,8 +72,11 @@ fn fill_entries() -> Vec<(core_pack_api::base::register::Name, core_pack_api::ba
     ]
 }
 
+/// The port: the five operations this pack fills for plain files, and the entry of a tree, which a kind that pins a
+/// tree fills (a plain file pins none).
 fn declared_port() -> PortDecl {
-    fill_entries().into_iter().fold(PortDecl::new(port::KIND, form::VERSION_ASKED, form::FILE_MADE), |port, (_, operation, request, answer)| port.with(PortOperation::new(operation, Reach::Inside, request, answer)))
+    let operations = fill_entries().into_iter().map(|(_, operation, request, answer)| (operation, request, answer)).chain([(port::ENTRY, form::ENTRY_ASKED, form::ENTRY_MADE)]);
+    operations.fold(PortDecl::new(port::KIND, form::VERSION_ASKED, form::FILE_MADE), |port, (operation, request, answer)| port.with(PortOperation::new(operation, Reach::Inside, request, answer)))
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -106,10 +111,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
         work(verbs::THREAD_ASSIGN, form::ASSIGN, form::ASSIGNED, by(verbs::THREAD_ASSIGN)),
         // CHOICE[ART-6]: a thread is carried by this verb when a reader asks, by no job.
         work(verbs::THREAD_CARRY, form::CARRY_THREAD, form::THREAD_CARRIED, by(verbs::THREAD_CARRY)).calling(port::KIND, port::VERSIONS).calling(port::KIND, port::CARRY),
-        send(verbs::PUBLISH, form::PUBLISH, by(verbs::UNPUBLISH)).calling(port::KIND, port::PIN).calling(port::KIND, port::FILE),
-        send(verbs::REPOINT, form::REPOINT, by(verbs::REPOINT)).calling(port::KIND, port::PIN).calling(port::KIND, port::FILE),
+        // A pointer to a tree pins each entry's bytes, asked of the filler one by one.
+        send(verbs::PUBLISH, form::PUBLISH, by(verbs::UNPUBLISH)).calling(port::KIND, port::PIN).calling(port::KIND, port::FILE).calling(port::KIND, port::ENTRY),
+        send(verbs::REPOINT, form::REPOINT, by(verbs::REPOINT)).calling(port::KIND, port::PIN).calling(port::KIND, port::FILE).calling(port::KIND, port::ENTRY),
         VerbDecl::write(verbs::UNPUBLISH, form::POINTER_NAMED, form::POINTED, REVERSIBLE_WORK, by(verbs::PUBLISH), &[EFFECT_ROWS]),
+        // NEED[ART-N1]: both reads hand out pinned bytes (a secret leaving), and a core read takes no loss today.
         VerbDecl::read(verbs::SERVE, form::SERVE, form::BYTES_READ),
+        // A tree is read from the bytes its pointer pinned, never from the filler: the tier judges every read.
+        VerbDecl::read(verbs::TREE_READ, form::TREE_READ_ASKED, form::ENTRY_READ),
+        VerbDecl::read(verbs::ADMITS, form::POINTER_NAMED, form::ADMISSION),
     ];
     // This pack's own entries for the port: reads, each filling one operation for a plain file.
     verbs.extend(fill_entries().into_iter().map(|(entry, operation, request, answer)| VerbDecl::read(entry, request, answer).filling(port::KIND, operation)));
@@ -137,7 +147,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 /// A member reads, writes and reviews; a guest reads. The publish, the repoint and the unpublish are given by name.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::LIST, verbs::VERSIONS, verbs::READ, verbs::UNITS, verbs::THREADS, verbs::THREAD_BRIEF, verbs::SERVE];
+    let reads = [verbs::LIST, verbs::VERSIONS, verbs::READ, verbs::UNITS, verbs::THREADS, verbs::THREAD_BRIEF, verbs::SERVE, verbs::TREE_READ, verbs::ADMITS];
     let writes = [verbs::UPLOAD, verbs::EXPORT, verbs::VERSION_ARCHIVE, verbs::VERSION_RESTORE, verbs::COMMENT, verbs::COMMENT_REMOVE, verbs::COMMENT_RESTORE, verbs::THREAD_RESOLVE, verbs::THREAD_REOPEN, verbs::THREAD_ASSIGN, verbs::THREAD_CARRY];
     vec![RolePreset { role: MEMBER, powers: reads.iter().cloned().chain(writes).collect() }, RolePreset { role: GUEST, powers: reads.to_vec() }]
 }
