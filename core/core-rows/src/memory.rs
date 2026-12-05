@@ -121,7 +121,8 @@ pub struct Holders {
 }
 
 impl Holders {
-    /// A held row's first list: its writer alone.
+    /// A held row's first list: it names its writer (the vault's Owner reads the row beside its holders, and his
+    /// access is logged: [`TABLE_OWNER_ACCESS`]).
     pub fn of_writer(writer: Id) -> Holders {
         Holders { named: vec![Holder::Person(writer)] }
     }
@@ -129,6 +130,53 @@ impl Holders {
     pub fn names_person(&self, person: Id) -> bool {
         self.named.iter().any(|holder| *holder == Holder::Person(person))
     }
+}
+
+/// The Owner's access log (the owner's ruling PERSONBAND-OWNER-READ, its second half: "you can open and read but
+/// access gets logged"): one row for each act whose reader is the vault's Owner and that was GIVEN a held row
+/// (`ReaderRule::Holders`) the Owner does not hold himself, or WROTE one. Keyed by the row's key as its holders row
+/// is keyed, then the act's call and its word, so one row's records are one prefix. The Gate writes it, in the act's
+/// own commit, after the check of the act's batch; no body writes, rewrites or deletes one. It goes with its row at
+/// an erase, as the holders row does. Its holders and the Owner read it (`memory.owner_access`); no one else is
+/// told that a record, or its row, exists.
+pub const TABLE_OWNER_ACCESS: Name = Name::new("memory.owner_access");
+
+/// The kind of a row of [`TABLE_OWNER_ACCESS`].
+pub const KIND_OWNER_ACCESS: Name = Name::new("memory.owner_access");
+
+/// What the Owner did with a held row he does not hold, as his access record names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum OwnerAct {
+    /// He was given its words (a read, a hit of a search, a row of a list).
+    Read,
+    /// He changed its words or fields.
+    Edit,
+    /// He archived it, or brought it back.
+    Archive,
+    /// He sealed it.
+    Seal,
+    /// He changed its band.
+    Level,
+    /// He deleted it.
+    Delete,
+    /// He erased it.
+    Erase,
+    /// It left the vault in an export of his.
+    Export,
+}
+
+/// One record of [`TABLE_OWNER_ACCESS`]: which row, what was done, when, and the act (its receipt names who acted).
+/// It can NOT carry a word, a title or a field of the row, nor any person's name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerAccess {
+    /// The held row.
+    pub row: RowKey,
+    /// What was done with it.
+    pub act: OwnerAct,
+    /// When: the act's recording moment.
+    pub at: Moment,
+    /// The act's call, by id: its receipt says who acted and for whom.
+    pub call: Id,
 }
 
 /// Who wrote a row, as far as content trust needs it (DESIGN.md 3.5: "who wrote it"). The Gate
