@@ -1,14 +1,14 @@
 //! The doors of the mend run: who is handed a link, what an erase of a shared place takes, which class governs a
 //! withdrawal, what a redeem leaves alone, the bound on open offers, and that a link stays provisional.
 
-use crate::sentences::{end_word, id, level, offer, offers, party, read, refusal_word, rows_of_the_pack, terms, vault, withdraw};
+use crate::sentences::{end_word, id, level, offer, offers, read, refusal_word, rows_of_the_pack, terms, terms_showing, vault, withdraw};
 use core_checkin::{Author, Mode, ModeRow, Subject, Whom, mode_row_id};
 use core_gate::core_body::part_b::checkin::{self, ModeChange};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::{GuestPower, Holder, PactShare, PactTerms, Reach};
+use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, read_entity};
 use core_pack_api::rows::scope::Axis;
 use core_pack_api::rows::store::{RowKey, View};
@@ -16,7 +16,6 @@ use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCa
 use pack_vault_federation::forms::{LinkAnswer, LinkArgs, LinkStateSeen, OfferAnswer, OfferArgs, OfferOrigin, OfferRef, OfferState, RedeemArgs};
 use pack_vault_federation::{PACK, body, declaration, kinds, verbs};
 use proofs_host::{Build, Vault, done, refused};
-use std::collections::BTreeSet;
 
 /// A second pack, `ear`, that HEARS `fed.person_link` and asks for the power `fed.read` in its own Grant. Its
 /// read `ear.count` counts the links its view gives and says whether its view gives the person's row; its read
@@ -96,23 +95,17 @@ fn another_packs_body_that_calls_the_packs_read_inside_an_owners_act_is_refused_
     assert_eq!(end, "refused fed.owner_only", "the inner call reaches the body of `fed`, which refuses a call another body made");
 }
 
-/// Terms in which this vault shows one of its own projects.
-fn terms_showing(place: core_pack_api::rows::scope::Place, opening: &str) -> PactTerms {
-    let shown: BTreeSet<PactShare> = [PactShare { place, powers: [GuestPower::Read].into() }].into();
-    PactTerms::new(id(opening), 1, (party("vault-a"), shown), (party("vault-b"), BTreeSet::new()))
-}
-
 /// The stored rows of the pack's tables or kinds that hold `value`, as "table (kind)".
-fn fed_rows_holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
+pub(crate) fn fed_rows_holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
     let holding = vault.tables_holding(value).into_iter().filter(|row| row.contains("fed.")).collect();
     vault.reopen();
     holding
 }
 
 /// An open offer goes with the local places its shares name: with the pack's body SWITCHED OFF, the Owner's erase
-/// of a project the offer shows takes the offer's row. Before the erase the project's id, the opening and a
-/// party's key record sit in the offer's stored row; after it no stored row of the pack holds the project's id,
-/// no stored row of ANY table holds the offer's opening or its key record, and no row of the pack stands.
+/// of a project the offer shows takes the offer's row. Before the erase the project's id and the opening sit in
+/// the offer's stored row; after it no stored row of the pack holds the project's id, no stored row of ANY table
+/// holds the offer's opening, and no row of the pack stands.
 #[test]
 fn an_erase_of_a_project_an_open_offer_shows_takes_the_offer_with_the_packs_body_switched_off() {
     let mut vault = vault();
@@ -120,17 +113,15 @@ fn an_erase_of_a_project_an_open_offer_shows_takes_the_offer_with_the_packs_body
     let Axis::One(project) = garden.project else { panic!("a started project is one project") };
     let made = offer(&mut vault, &terms_showing(garden, "opening-of-the-garden"));
     assert_eq!((made.state, made.changed), (OfferState::Open, true));
-    let (place_id, opening, key_record) = (project.to_stored(), id("opening-of-the-garden").to_stored(), b"stand-in-key-record-of-vault-b");
+    let (place_id, opening) = (project.to_stored(), id("opening-of-the-garden").to_stored());
     assert_eq!(fed_rows_holding(&mut vault, &place_id), vec!["fed.offer (fed.offer)".to_string()], "the project's id sits in the open offer");
-    assert!(!fed_rows_holding(&mut vault, &opening).is_empty() && !fed_rows_holding(&mut vault, key_record).is_empty());
+    assert!(!fed_rows_holding(&mut vault, &opening).is_empty());
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, level()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, project), garden);
     assert_eq!(fed_rows_holding(&mut vault, &place_id), Vec::<String>::new(), "no stored row of the pack names the erased project");
-    for (what, bytes) in [("opening", &opening[..]), ("key record", &key_record[..])] {
-        let left = vault.tables_holding(bytes);
-        vault.reopen();
-        assert_eq!(left, Vec::<String>::new(), "no stored row of any table holds the offer's {what} after the erase");
-    }
+    let left = vault.tables_holding(&opening);
+    vault.reopen();
+    assert_eq!(left, Vec::<String>::new(), "no stored row of any table holds the offer's opening after the erase");
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no row of the pack stands after the erase of the project");
 }
 
@@ -184,7 +175,7 @@ fn a_place_keeps_sixty_four_open_offers_and_the_next_is_refused_until_one_is_wit
 }
 
 /// The Owner's row of the mode of a class, for everyone, at the vault.
-fn mode_of_class(vault: &mut Vault, class: Name, mode: Mode) {
+pub(crate) fn mode_of_class(vault: &mut Vault, class: Name, mode: Mode) {
     let (about, whom, author) = (Subject::Class(class), Whom::Everyone, Author::PolicyHolder(vault.owner_person()));
     let row = ModeRow { id: mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode, author };
     let written = vault.owner_answer(checkin::WRITE_MODE_ROW, &ModeChange::Put(row), level());
@@ -235,15 +226,20 @@ fn a_redeem_of_terms_that_stand_open_leaves_the_row_and_says_that_nothing_change
     for answer in [made_after, redeemed_again] {
         assert_eq!(answer, OfferAnswer { changed: false, ..drafted.clone() }, "the draft is answered as it stands, under its first link");
     }
-    let stand: BTreeSet<_> = offers(&mut vault).into_iter().collect::<Vec<_>>().into_iter().map(|(offer, origin, state)| (offer, format!("{origin:?}"), state == OfferState::Open)).collect();
-    assert_eq!(stand, [(made.offer, format!("{:?}", OfferOrigin::MadeHere), true), (drafted.offer, format!("{:?}", OfferOrigin::UnverifiedLink(link)), true)].into());
+    // As a LIST, in one order: a second row of the same terms would show (a set would hide it).
+    let mut stand = offers(&mut vault);
+    stand.sort_by_key(|(offer, _, _)| *offer);
+    let mut owed = vec![(made.offer, OfferOrigin::MadeHere, OfferState::Open), (drafted.offer, OfferOrigin::UnverifiedLink(link), OfferState::Open)];
+    owed.sort_by_key(|(offer, _, _)| *offer);
+    assert_eq!(stand, owed, "one row for each terms, and no other row");
 }
 
 /// A link whose far end nothing proves stays PROVISIONAL: put and then confirmed by the Owner of this vault, it
-/// reads `ConfirmedHere` (this side's yes alone), and neither the verbs' answers nor `fed.read` give it, in
-/// any state it passes through, as a linked pair.
+/// reads `ConfirmedHere` (this side's yes alone). This door proves the STATES a link passes through, not a cut:
+/// `is_linked_pair` is false for EVERY state of this build (no state says that both sides proved the link), so
+/// its assertion here cannot fail before a state of two proofs exists.
 #[test]
-fn a_link_confirmed_by_this_side_alone_is_provisional_and_no_read_gives_it_as_a_linked_pair() {
+fn a_link_confirmed_by_this_side_alone_reads_confirmed_here_and_no_state_of_this_build_is_a_linked_pair() {
     let mut vault = vault();
     let person = vault.let_in("person-p", Some(level())).person.0;
     let link = LinkArgs { here: person, vault: id("vault-b"), there: id("a person nothing proves") };

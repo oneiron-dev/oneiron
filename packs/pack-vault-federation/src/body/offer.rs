@@ -3,7 +3,7 @@
 //! proposal the same way: data until both Owners signed). An invite is the hash of a link's token and its state.
 //! Every row sits at the call's place and is keyed under it: an act reads and writes where it was judged.
 
-use super::{Act, done, own_row, owner_decided, put_from, rows_here};
+use super::{Act, done, own_row, owner_decided, put_from, rows_here, rows_where};
 use crate::forms::{Invite, InviteAnswer, InviteRef, InviteState, Offer, OfferAnswer, OfferArgs, OfferOrigin, OfferRef, OfferState, RedeemArgs};
 use crate::pact_terms::{OPEN_OFFERS_MAX, TermsFault, check_terms, offer_id};
 use crate::{kinds, others, words};
@@ -11,7 +11,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::PactTerms;
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, read_entity};
-use core_pack_api::rows::scope::Axis;
+use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::Answer;
 use std::collections::BTreeSet;
@@ -29,6 +29,7 @@ fn terms_kept(terms: &PactTerms) -> Result<(), Refusal> {
     check_terms(terms).map_err(|fault| match fault {
         TermsFault::Malformed(why) => Refusal::new(words::TERMS_MALFORMED, why),
         TermsFault::TooLarge(why) => Refusal::new(words::TOO_LARGE, why),
+        TermsFault::KeyRecord => Refusal::new(words::KEY_RECORD_NOT_KEPT, "the terms carry a party's key record, and this build keeps no key bytes before the core checks a public-key record; prepare the terms with both key records empty"),
     })
 }
 
@@ -36,35 +37,50 @@ fn offer_answer(row: &Offer, changed: bool) -> OfferAnswer {
     OfferAnswer { offer: row.offer, pact: row.terms.pact_id(), epoch: row.terms.epoch, state: row.state, origin: row.origin, changed }
 }
 
-/// The rows of the projects of THIS vault that the shares of `terms` name, on either side (the pack is not told
-/// which party this vault is: a project the act is shown here is a local place, any other id is the other
-/// vault's). An offer is written from them, so an erase of one takes the offer's row.
-fn local_places(act: &Act, terms: &PactTerms) -> Vec<RowKey> {
-    let named: BTreeSet<Id> = terms.shows.iter().flatten().filter_map(|share| if let Axis::One(project) = share.place.project { Some(project) } else { None }).collect();
-    let stands = |project: &Id| read_entity(act.view, &EntityId(*project)).is_some_and(|(_, entity)| entity.kind == others::PROJECT);
-    named.into_iter().filter(stands).map(|project| RowKey::by_id(TABLE_ENTITY, project)).collect()
+/// The rows the offer of `terms` is WRITTEN FROM: the row of each project its shares name. FAIL CLOSED: every
+/// share, on either side (the pack is not told which party this vault is), must name exactly one project whose row
+/// the act's view shows, in that project's world, and nothing finer. A share that names a room or a facet (no
+/// lineage reaches those yet), a project the view does not show and a project that is not there (erased, or the
+/// other vault's) are refused, so no id of a place is kept in a row that no erase reaches.
+fn sources_of_terms(act: &Act, terms: &PactTerms) -> Result<Vec<RowKey>, Refusal> {
+    let not_resolved = || Refusal::new(words::PLACE_NOT_RESOLVED, "a share names a place that is not one project this act is shown (a room, a facet, a project that is not here or not shown); this build keeps only terms whose every place is such a project, and nothing was kept");
+    let mut sources = BTreeSet::new();
+    for share in terms.shows.iter().flatten() {
+        let Axis::One(project) = share.place.project else { return Err(not_resolved()) };
+        let shown = read_entity(act.view, &EntityId(project)).filter(|(_, entity)| entity.kind == others::PROJECT);
+        let Some((row, _)) = shown else { return Err(not_resolved()) };
+        if share.place != (Place { project: Axis::One(project), ..Place::whole_world(row.place.world) }) {
+            return Err(not_resolved());
+        }
+        sources.insert(RowKey::by_id(TABLE_ENTITY, project));
+    }
+    Ok(sources.into_iter().collect())
 }
 
-/// Writes the offer's row from `places`, the local places its terms name.
+/// Writes the offer's row from `places`, the rows of the projects it goes with.
 fn put_offer(act: &Act, key: RowKey, row: &Offer, places: &[RowKey]) -> Result<Batch, Refusal> {
     put_from(act, key, &kinds::OFFER, row, places)
 }
 
-/// Keeps `terms` as an open offer at the call's place. Withdrawn terms are opened again. Terms that stand open
-/// are LEFT AS THEY STAND, whoever asks: the answer gives the row's own origin and says that nothing changed, so
-/// a redeem never takes over an offer the Owner made (its undo would withdraw his terms), nor a make a draft.
+/// Keeps `terms` as an open offer at the call's place, written from the projects its shares name; terms with a
+/// place that does not resolve, or with a key record, are refused before anything is read of the pack's rows.
+/// Withdrawn terms are opened again. Terms that stand open are LEFT AS THEY STAND, whoever asks: the answer gives
+/// the row's own origin and says that nothing changed, so a redeem never takes over an offer the Owner made, nor a
+/// make a draft. The bound counts the open offers AT the call's place, the place this row is written to.
 fn open(act: &Act, terms: PactTerms, origin: OfferOrigin) -> Result<Answer, Refusal> {
     terms_kept(&terms)?;
+    let sources = sources_of_terms(act, &terms)?;
     let offer = offer_id(&terms);
     let key = key_here(act, &kinds::OFFER, offer);
     if let Some(stands) = own_row::<Offer>(act, &key)?.filter(|row| row.state == OfferState::Open) {
         return Ok(done(&offer_answer(&stands, false), Batch::new()));
     }
-    if offers(act)?.iter().filter(|row| row.state == OfferState::Open).count() >= OPEN_OFFERS_MAX {
+    let at_this_place: Vec<Offer> = rows_where(act, &kinds::OFFER, |place| *place == act.cx.place)?;
+    if at_this_place.iter().filter(|row| row.state == OfferState::Open).count() >= OPEN_OFFERS_MAX {
         return Err(Refusal::new(words::TOO_MANY_OPEN_OFFERS, "this place holds 64 open offers, the most this build keeps at one place; withdraw one first"));
     }
     let row = Offer { offer, terms, origin, state: OfferState::Open, changed_at: act.cx.at };
-    let batch = put_offer(act, key, &row, &local_places(act, &row.terms))?;
+    let batch = put_offer(act, key, &row, &sources)?;
     Ok(done(&offer_answer(&row, true), batch))
 }
 
@@ -75,10 +91,11 @@ pub fn make(act: &Act, args: OfferArgs) -> Result<Answer, Refusal> {
 }
 
 /// `fed.offer.withdraw`: the Owner withdraws an offer of this place; withdrawing again writes nothing. The
-/// withdrawn row drops what each side shows and both key records: it keeps the offer's id, the two vaults' ids,
-/// the opening and the epoch, and names no place and holds no bytes of a caller's choosing any more. It is written
-/// from the same local places as the open row was (read before the shares go): the core's lineage beside it stays,
-/// so an erase of such a place takes the withdrawn row too (a body drops no row of lineage; the Gate refuses it).
+/// withdrawn row drops what each side shows: it keeps the offer's id, the two vaults' ids, the opening and the
+/// epoch, and names no place any more (no row of this build holds a key record). It KEEPS THE LINEAGE THE ROW HAS:
+/// it is written from the sources Memory names for the row as it stands, not from what the terms would resolve to
+/// now; a source this act is not shown stays in the lineage by Memory's own rule (or Memory refuses the move). So
+/// an erase of a project the offer showed takes the withdrawn row too, whoever withdrew it.
 pub fn withdraw(act: &Act, args: OfferRef) -> Result<Answer, Refusal> {
     owner_decided(act)?;
     let key = key_here(act, &kinds::OFFER, args.offer);
@@ -88,11 +105,11 @@ pub fn withdraw(act: &Act, args: OfferRef) -> Result<Answer, Refusal> {
     if row.state == OfferState::Withdrawn {
         return Ok(done(&offer_answer(&row, false), Batch::new()));
     }
-    let places = local_places(act, &row.terms);
+    let kept = act.core.memory().sources_of(act.view, &key).map(|sources| sources.shown).unwrap_or_default();
     (row.state, row.changed_at, row.terms.shows) = (OfferState::Withdrawn, act.cx.at, Default::default());
-    // A key record is bytes a caller chose (the pack cannot tell a key from any other bytes): it goes too.
+    // A row written before this build kept no key record may hold one: it goes with the shares.
     row.terms.parties.iter_mut().for_each(|party| party.key.clear());
-    let batch = put_offer(act, key, &row, &places)?;
+    let batch = put_offer(act, key, &row, &kept)?;
     Ok(done(&offer_answer(&row, true), batch))
 }
 
@@ -125,11 +142,12 @@ pub fn revoke(act: &Act, args: InviteRef) -> Result<Answer, Refusal> {
 /// `fed.invite.redeem`: the PREPARATION of a local draft. The Owner who was handed a link prepares terms in
 /// answer: an open offer whose origin names the link, UNVERIFIED. This build verifies neither where the link came
 /// from nor that its invite lives in the other vault (no row of another vault arrives before the brief's need
-/// G59): the only check is local, that the link is not an invite this vault holds as its own, open or revoked.
-/// Terms that stand open already are left as they stand, and the answer says so.
+/// G59): the only check is local, that the link is not an invite this vault holds as its own, open or revoked, AT
+/// ANY PLACE the act's view gives (an invite's key holds its place, so the link is looked for among the rows, not by
+/// one key). Terms that stand open already are left as they stand, and the answer says so.
 pub fn redeem(act: &Act, args: RedeemArgs) -> Result<Answer, Refusal> {
     owner_decided(act)?;
-    if own_row::<Invite>(act, &key_here(act, &kinds::INVITE, args.link))?.is_some() {
+    if rows_where::<Invite>(act, &kinds::INVITE, |_| true)?.iter().any(|invite| invite.link == args.link) {
         return Err(Refusal::new(words::INVITE_NOT_REDEEMABLE, "this link is an invite this vault made; the other vault redeems it"));
     }
     // NAMES[grant-slate]: the pack brief has a redeem also call `slate.draft`. That verb drafts ANOTHER thing: a

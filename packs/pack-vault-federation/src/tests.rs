@@ -26,7 +26,7 @@ fn place(facet: u8, project: Option<u8>) -> Place {
 }
 
 fn party(name: &str) -> PactParty {
-    PactParty { vault: id(name), key: format!("stand-in-key-record-of-{name}").into_bytes() }
+    PactParty { vault: id(name), key: Vec::new() }
 }
 
 fn terms_of(epoch: u64, a: BTreeSet<PactShare>, b: BTreeSet<PactShare>) -> PactTerms {
@@ -175,21 +175,20 @@ fn a_power_more_the_place_above_another_project_or_the_other_side_is_no_narrowin
     assert!(!asked(&[], &[read(place(0, Some(0)))]), "a share moved to the other side");
 }
 
-/// The two ceilings on what a caller hands in, each refused with its own fault: a key record over 65,536 bytes and a
-/// side of more than 4,096 shares. At the ceiling the terms are kept.
+/// The ceiling on what a caller hands in: a side of more than 4,096 shares is too large, and at the ceiling the
+/// terms hold. A key record of ANY length, one byte included, is its own fault: no key bytes are kept.
 #[test]
 fn terms_over_a_ceiling_are_too_large_and_terms_at_the_ceiling_are_kept() {
-    use crate::pact_terms::{KEY_RECORD_MAX_BYTES, SHARES_MAX};
+    use crate::pact_terms::SHARES_MAX;
     let many = |n: usize| -> BTreeSet<PactShare> {
         (0..n).map(|i| PactShare { place: Place { project: Axis::One(id(&format!("project-{i}"))), ..place(0, None) }, powers: [GuestPower::Read].into() }).collect()
     };
     assert_eq!(check_terms(&terms_of(1, many(SHARES_MAX), BTreeSet::new())), Ok(()));
     assert!(matches!(check_terms(&terms_of(1, BTreeSet::new(), many(SHARES_MAX + 1))), Err(TermsFault::TooLarge(_))));
-    let mut long_key = terms_of(1, BTreeSet::new(), BTreeSet::new());
-    long_key.parties[1].key = vec![7; KEY_RECORD_MAX_BYTES];
-    assert_eq!(check_terms(&long_key), Ok(()));
-    long_key.parties[1].key.push(7);
-    assert!(matches!(check_terms(&long_key), Err(TermsFault::TooLarge(_))));
+    let mut keyed = terms_of(1, BTreeSet::new(), BTreeSet::new());
+    assert_eq!(check_terms(&keyed), Ok(()), "terms with both key records empty hold");
+    keyed.parties[1].key.push(7);
+    assert_eq!(check_terms(&keyed), Err(TermsFault::KeyRecord));
 }
 
 fn delivered(record: u32, sender: u8, grant: u8) -> Delivery<u8, u32, u8> {

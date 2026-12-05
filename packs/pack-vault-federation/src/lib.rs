@@ -41,7 +41,7 @@ pub const PACK: Name = Name::new("fed");
 /// Its kinds.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// Terms prepared here for another vault, not signed by anyone: ids, key records, places and powers. A table of
+    /// Terms prepared here for another vault, not signed by anyone: ids, places and powers, no key record. A table of
     /// the pack's, written from the row of each project of this vault its shares name, so an erase of one takes the
     /// offer. Read by `fed`'s own verbs alone; it grants nothing.
     pub const OFFER: Name = Name::new("fed.offer");
@@ -113,7 +113,11 @@ pub mod words {
     pub const PACT_ACT_NOT_JOINED: Name = Name::new("fed.pact_act_not_joined");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("fed.no_such_entry");
-    pub const ALL: &[Name] = &[UNREADABLE, OWNER_ONLY, TERMS_MALFORMED, TOO_LARGE, TOO_MANY_OPEN_OFFERS, NO_SUCH_OFFER, NO_SUCH_INVITE, INVITE_NOT_REDEEMABLE, NO_SUCH_PERSON, NO_SUCH_LINK, PACT_ACT_NOT_JOINED, NO_SUCH_ENTRY];
+    /// A share names a place that is not one project the act is shown: nothing of the terms is kept.
+    pub const PLACE_NOT_RESOLVED: Name = Name::new("fed.place_not_resolved");
+    /// The terms carry a party's key record: this build keeps no key bytes a caller chose.
+    pub const KEY_RECORD_NOT_KEPT: Name = Name::new("fed.key_record_not_kept");
+    pub const ALL: &[Name] = &[UNREADABLE, OWNER_ONLY, TERMS_MALFORMED, TOO_LARGE, PLACE_NOT_RESOLVED, KEY_RECORD_NOT_KEPT, TOO_MANY_OPEN_OFFERS, NO_SUCH_OFFER, NO_SUCH_INVITE, INVITE_NOT_REDEEMABLE, NO_SUCH_PERSON, NO_SUCH_LINK, PACT_ACT_NOT_JOINED, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

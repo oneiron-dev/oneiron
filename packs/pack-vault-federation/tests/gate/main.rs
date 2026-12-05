@@ -3,5 +3,6 @@
 //! sentences of the gate that need Grant's signed acts of a pact or a way in for another vault's rows are NOT
 //! PASSED in `NOTES.md`, with their needs; no test here stands in for them.
 
+mod fail_closed;
 mod mends;
 mod sentences;

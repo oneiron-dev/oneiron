@@ -49,7 +49,7 @@ pub struct OfferAnswer {
     /// had: the row is left as it was.
     pub origin: OfferOrigin,
     /// False: nothing changed. The row stood so already and this call wrote nothing, so there is nothing of this
-    /// call to undo (the verb's declared undo applies only to a call that answers true).
+    /// call to undo (no verb declares an undo; the Owner takes a row back by hand, and only a call that answers true wrote one).
     pub changed: bool,
 }
 
@@ -71,14 +71,14 @@ pub enum OfferOrigin {
     UnverifiedLink(Id),
 }
 
-/// The stored row of `fed.offer`. Ids, key records, places, powers, a state and a moment: no word of content and
-/// no person's id (who prepared it is in the Gate's receipt of the act), so no erase of a person leaves a mark here.
+/// The stored row of `fed.offer`. Ids, places, powers, a state and a moment (both key records empty): no word of
+/// content and no person's id (who prepared it is in the Gate's receipt of the act), so no erase of a person leaves a mark here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     /// The offer's id: the fingerprint of the terms as they were prepared.
     pub offer: Id,
     /// The terms. A WITHDRAWN offer keeps the pact's opening, its epoch and the two vaults' ids and drops what each
-    /// side shows and both key records: no id of a place and no bytes a caller chose stay in a withdrawn offer's row.
+    /// side shows: no id of a place stays in a withdrawn offer's row.
     pub terms: PactTerms,
     pub origin: OfferOrigin,
     pub state: OfferState,

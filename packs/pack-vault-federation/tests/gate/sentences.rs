@@ -10,6 +10,7 @@ use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_vault_federation::forms::{AcceptArgs, EndArgs, InviteAnswer, InviteRef, InviteState, LinkAnswer, LinkArgs, LinkStateSeen, OfferAnswer, OfferArgs, OfferOrigin, OfferRef, OfferState, ReadAnswer, RedeemArgs};
 use pack_vault_federation::{PACK, body, declaration, verbs};
+use crate::mends::fed_rows_holding;
 use proofs_host::{Build, LetIn, Vault, done, refused};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -25,15 +26,34 @@ pub(crate) fn level() -> Place {
     core_vault::log::log_place()
 }
 
-/// A rooted vault with the pack installed by the core's verb, on the shipped defaults.
+std::thread_local! {
+    /// The project the vault of this test started for its offers (a test runs on its own thread).
+    static GARDEN: std::cell::Cell<Option<Place>> = const { std::cell::Cell::new(None) };
+}
+
+/// A rooted vault with the pack installed by the core's verb, on the shipped defaults, and one started project of
+/// its own, [`garden`]: an offer is kept only where each place it names is a project the act is shown.
 pub(crate) fn vault() -> Vault {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
     vault.install(&declaration());
+    GARDEN.set(Some(vault.start_project("the shared garden", level().world)));
     vault
 }
 
+/// The place of the project the vault of this test started.
+pub(crate) fn garden() -> Place {
+    GARDEN.get().expect("the test opened its vault first")
+}
+
+/// The id of that project.
+pub(crate) fn garden_id() -> Id {
+    let Axis::One(project) = garden().project else { panic!("a started project is one project") };
+    project
+}
+
+/// A party of the terms: a vault's id and NO key record (this build keeps no key bytes a caller chose).
 pub(crate) fn party(name: &str) -> PactParty {
-    PactParty { vault: id(name), key: format!("stand-in-key-record-of-{name}").into_bytes() }
+    PactParty { vault: id(name), key: Vec::new() }
 }
 
 /// A named place of a vault: one project of its world, never the whole world.
@@ -41,10 +61,15 @@ pub(crate) fn project(world: &str, name: &str) -> Place {
     Place { project: Axis::One(id(name)), ..Place::whole_world(id(world)) }
 }
 
-/// Terms of epoch 1: this vault shows one project to read, the other vault shows nothing (one place, one way).
-pub(crate) fn terms(opening: &str) -> PactTerms {
-    let shown: BTreeSet<PactShare> = [PactShare { place: project("world-a", "garden"), powers: [GuestPower::Read].into() }].into();
+/// Terms of epoch 1 in which the first party shows `place` to read and the other shows nothing.
+pub(crate) fn terms_showing(place: Place, opening: &str) -> PactTerms {
+    let shown: BTreeSet<PactShare> = [PactShare { place, powers: [GuestPower::Read].into() }].into();
     PactTerms::new(id(opening), 1, (party("vault-a"), shown), (party("vault-b"), BTreeSet::new()))
+}
+
+/// Terms of epoch 1: this vault shows its started project to read, the other vault shows nothing.
+pub(crate) fn terms(opening: &str) -> PactTerms {
+    terms_showing(garden(), opening)
 }
 
 pub(crate) fn offer(vault: &mut Vault, terms: &PactTerms) -> OfferAnswer {
@@ -116,25 +141,19 @@ fn installed_with_no_step_by_hand_the_owner_prepares_an_offer_and_reads_it_open(
 }
 
 /// The offer's life: withdrawn (one-way: the row forgets what it showed), the offer reads withdrawn and its stored row names
-/// no place and holds no key record any more (the id of the shared project and a party's key record are found in
-/// the offer's stored row first, and in no stored row after); made again by the same terms it is the SAME offer, open again, in one row; an id that names no offer
+/// no place any more (the id of the shared project is found in the offer's stored row first, and in no stored row
+/// of the pack after; that NO row ever holds a key record is the door of `fail_closed.rs`); made again by the same terms it is the SAME offer, open again, in one row; an id that names no offer
 /// here is refused.
 #[test]
 fn an_offer_withdrawn_keeps_no_place_and_no_key_record_and_the_same_terms_made_again_open_it_again() {
     let mut vault = vault();
     let terms = terms("opening-1");
-    let garden = id("garden").to_stored();
+    let garden = garden_id().to_stored();
     let made = offer(&mut vault, &terms);
-    let key_record = b"stand-in-key-record-of-vault-b";
-    let (before, key_before) = (vault.tables_holding(&garden), vault.tables_holding(key_record));
-    vault.reopen();
-    assert!(before.contains(&"fed.offer (fed.offer)".to_string()), "the shared project's id sits in the open offer: {before:?}");
-    assert!(key_before.contains(&"fed.offer (fed.offer)".to_string()), "a party's key record sits in the open offer: {key_before:?}");
+    assert_eq!(fed_rows_holding(&mut vault, &garden), vec!["fed.offer (fed.offer)".to_string()], "the shared project's id sits in the open offer");
     withdraw(&mut vault, made.offer);
     assert_eq!(offers(&mut vault), vec![(made.offer, OfferOrigin::MadeHere, OfferState::Withdrawn)]);
-    assert_eq!(vault.tables_holding(&garden), Vec::<String>::new(), "no stored row names the project after the withdrawal");
-    assert_eq!(vault.tables_holding(key_record), Vec::<String>::new(), "no stored row holds a party's key record after the withdrawal");
-    vault.reopen();
+    assert_eq!(fed_rows_holding(&mut vault, &garden), Vec::<String>::new(), "no stored row of the pack names the project after the withdrawal");
     let again = offer(&mut vault, &terms);
     assert_eq!((again.offer, again.state), (made.offer, OfferState::Open));
     let shown = read(&mut vault).offers;

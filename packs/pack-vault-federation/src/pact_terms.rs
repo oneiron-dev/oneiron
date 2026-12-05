@@ -15,10 +15,8 @@ use std::collections::BTreeSet;
 
 /// The most shares one side of the terms may name: a ceiling in code on what a caller hands in.
 pub const SHARES_MAX: usize = 4_096;
-/// The longest key record of a party, in bytes: a ceiling in code on what a caller hands in.
-pub const KEY_RECORD_MAX_BYTES: usize = 65_536;
-/// The most open offers the pack keeps at one place: a ceiling in code (the pack is not told which vault this is,
-/// so terms between any two vaults are kept as an open row; this bounds how many).
+/// The most open offers the pack keeps at one place, counted among the rows AT that place alone (the place the
+/// make writes to; offers at places inside it or above it are not counted): a ceiling in code.
 pub const OPEN_OFFERS_MAX: usize = 64;
 
 /// An offer's id: a fingerprint of the bytes both Owners would sign.
@@ -37,11 +35,22 @@ pub enum TermsFault {
     Malformed(&'static str),
     /// They pass a ceiling of this module.
     TooLarge(&'static str),
+    /// A party carries a key record ([`carries_key_record`]).
+    KeyRecord,
+}
+
+/// Whether a party of `terms` carries a key record. A key record is bytes a caller chose: nothing here can tell a
+/// public key from any other bytes, so this build keeps NONE, in no row and in no held call, until the core gives
+/// a checked public-key record. Terms are prepared with both key records empty.
+#[must_use]
+pub fn carries_key_record(terms: &PactTerms) -> bool {
+    terms.parties.iter().any(|party| !party.key.is_empty())
 }
 
 /// What terms hold on their own: two different vaults, the lower id first, so never a vault with itself (FIX
 /// 3016); an epoch from 1; no side shows a whole world, its base place (FIX 3016: a guest is given named places,
-/// never base); and the two ceilings. The first three are the rules Grant's fold asks of every move of a pact.
+/// never base); no key record ([`carries_key_record`]); and the ceiling on shares. The first three are the rules
+/// Grant's fold asks of every move of a pact.
 ///
 /// # Errors
 /// The rule that refuses.
@@ -52,8 +61,8 @@ pub fn check_terms(terms: &PactTerms) -> Result<(), TermsFault> {
     if terms.epoch == 0 {
         return Err(TermsFault::Malformed("an epoch counts from 1"));
     }
-    if terms.parties.iter().any(|party| party.key.len() > KEY_RECORD_MAX_BYTES) {
-        return Err(TermsFault::TooLarge("a party's key record is longer than 65,536 bytes"));
+    if carries_key_record(terms) {
+        return Err(TermsFault::KeyRecord);
     }
     if terms.shows.iter().any(|side| side.len() > SHARES_MAX) {
         return Err(TermsFault::TooLarge("a side names more than 4,096 shares"));
