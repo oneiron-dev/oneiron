@@ -1,7 +1,7 @@
 //! The declaration of the persona pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_PERSONA_ROWS, PACK, board_port, keys, kinds, verbs, words};
+use crate::{EFFECT_PERSONA_ROWS, PACK, board_port, experiment, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers::READ;
@@ -32,6 +32,9 @@ pub const KIT_EXCHANGES: i64 = 20;
 pub const ACCEPT_BY_PERSON: &str = "person";
 pub const ACCEPT_BY_OWNER: &str = "owner";
 
+/// The one value of `persona.seat.unadmitted_answer` that is built: mark the answer and tell the Owner.
+pub const UNADMITTED_TELL: &str = "tell";
+
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
@@ -43,11 +46,13 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_PERSONA_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.ports_filled = vec![board_port::PORT];
+    d.ports_filled = vec![board_port::PORT, experiment::TARGET];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     // The filler's entry reads the room's expression claims, rows of Memory's, under the pack's own power narrowed
     // by the caller's audience (the board hands a filler no row): it asks the core's read power beside its entry.
-    d.grant_asked = GrantAsked { powers: [verbs::BOARD_SECTION, READ].into_iter().collect() };
+    // The three entries of the target's port run under the pack's own Grant, and so do the calls of other packs a
+    // body of this pack makes: the verdict an admit reads, the offers and the attempt a probe's run asks.
+    d.grant_asked = GrantAsked { powers: [verbs::BOARD_SECTION, READ, verbs::SEAT_MAKE, verbs::SEAT_RUN, verbs::SEAT_COMPARE, experiment::VERDICT_GET, crate::model_forms::OFFERS, crate::model_forms::ATTEMPT_FREE_UNKEPT].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
@@ -59,7 +64,9 @@ fn declared_kinds() -> Vec<KindDecl> {
     let subject = KindDecl::new(kinds::SUBJECT, TABLE_ENTITY, Shape::Entity { document: None });
     // An exchange and a ruling are records written from the document their turns sit in; a case is a claim.
     let record = |name: Name| KindDecl { erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK], ..KindDecl::new(name, TABLE_RECORD, Shape::Record) };
-    vec![claim(kinds::STANDING), claim(kinds::EXPRESSION), snapshot, subject, record(kinds::EXCHANGE), claim(kinds::CASE), record(kinds::RULING)]
+    // A seat, a seat's candidate version, a probe, a probe's answer and the mark of an unadmitted answer are records.
+    let seat_kinds = [kinds::SEAT, kinds::SEAT_VERSION, kinds::PROBE, kinds::PROBE_ANSWER, kinds::UNADMITTED].map(record);
+    [claim(kinds::STANDING), claim(kinds::EXPRESSION), snapshot, subject, record(kinds::EXCHANGE), claim(kinds::CASE), record(kinds::RULING)].into_iter().chain(seat_kinds).collect()
 }
 
 /// The verbs. A write acts at the place its input's frame names (the world, the person's place).
@@ -98,6 +105,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::RULING_ADD, form::RULING_ARGS, form::RULING_WRITTEN, Undo::Unstated),
         read(verbs::RULING_LIST, form::OF_PERSON, form::RULINGS),
         read(verbs::KIT_COMPILE, form::KIT_COMPILE_ARGS, form::KIT),
+        // No verb takes a seat back: the core's delete and erase do.
+        write(verbs::SEAT_ADMIT, form::SEAT_ADMIT_ARGS, form::SEAT_WRITTEN, Undo::Unstated),
+        read(verbs::SEAT_LIST, form::OF_PERSON, form::SEATS),
+        write(verbs::SEAT_PROPOSE, form::SEAT_PROPOSE_ARGS, form::SEAT_PROPOSED, Undo::Unstated),
+        read(verbs::SEAT_THING, form::OF_PERSON, form::SEAT_THING),
+        write(verbs::PROBE_ADD, form::PROBE_ARGS, form::PROBE_WRITTEN, Undo::Unstated),
+        read(verbs::PROBE_LIST, form::OF_PERSON, form::PROBES),
+        write(verbs::ANSWER_CHECK, form::ANSWER_CHECK_ARGS, form::ANSWER_CHECKED, Undo::Unstated),
+        read(verbs::UNADMITTED_LIST, form::OF_PERSON, form::UNADMITTED),
+        // The experiment loop calls the three at the campaign's place: the place is the call's.
+        VerbDecl::write(verbs::SEAT_MAKE, experiment::MAKE_REQUEST, experiment::MADE, REVERSIBLE_WORK, Undo::Unstated, &fx).filling(experiment::TARGET, experiment::MAKE),
+        VerbDecl::write(verbs::SEAT_RUN, experiment::RUN_REQUEST, experiment::RAN, REVERSIBLE_WORK, Undo::Unstated, &fx).filling(experiment::TARGET, experiment::RUN),
+        VerbDecl::read(verbs::SEAT_COMPARE, experiment::COMPARE_REQUEST, experiment::COMPARE_BYTES).filling(experiment::TARGET, experiment::COMPARE),
     ]
 }
 
@@ -127,6 +147,10 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::KIT_EXCHANGES, KIT_EXCHANGES),
         // The person's book is the person's and the Owner's: this key names the other readers, and only he sets it.
         KeyDecl::new(keys::BOOKS_READERS, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).risky(),
+        // The one way past the probe verdict: off, and the Owner's alone to turn on (the continuity plan, N5).
+        off(keys::SEAT_ADMIT_WITHOUT_VERDICT).risky(),
+        // The owner's card UNADMITTED-MODEL-ANSWERS: its recommended A is this default; his answer changes the value.
+        KeyDecl::new(keys::UNADMITTED_ANSWER, Value::Text(UNADMITTED_TELL.into()), Value::Text(UNADMITTED_TELL.into()), CompareRule::NotComparable),
     ]
 }
 
@@ -134,14 +158,16 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// preferences (states, accepts a proposed one, retracts); an admin also sets and accepts standing claims. The Owner
 /// holds every power by his own proof.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET, verbs::TURN_LIST, verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST, verbs::KIT_COMPILE];
+    let reads = [verbs::STANDING_COMPILE, verbs::EXPRESSION_GET, verbs::SNAPSHOT_PREVIEW, verbs::SNAPSHOT_GET, verbs::TURN_LIST, verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST, verbs::KIT_COMPILE, verbs::SEAT_LIST, verbs::SEAT_THING, verbs::UNADMITTED_LIST];
     // An agent keeps its own exchanges and cases, and accepts a case where the Setting lets it; whose book a write
     // lands in is the body's rule (`own_book`). `ruling.add` stays in the preset so that an agent's add is refused by
     // the body with the word that says why (`persona.ruling_is_the_owners`): a ruling is an Owner's alone. The Owner
     // holds every power by his own proof.
     // The strike is the undo `case.propose` names: the proposer takes back its own case while it waits (the body
     // refuses every other strike of an agent's).
-    let keeps = [verbs::EXCHANGE_ADD, verbs::EXCHANGE_ADD_ALL, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD];
+    let keeps = [verbs::EXCHANGE_ADD, verbs::EXCHANGE_ADD_ALL, verbs::CASE_PROPOSE, verbs::CASE_ACCEPT, verbs::CASE_STRIKE, verbs::RULING_ADD, verbs::SEAT_PROPOSE];
+    // `answer.check` is in no preset: until the core-side reader of receipts writes the mark (need
+    // PERSONA-N5-RECEIPT-READ), the receipt is the caller's word, so the person checks their own or an Owner does.
     // `expression.propose` is in no preset: the pack that measures corrections calls it under its own Grant.
     let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_ACCEPT, verbs::EXPRESSION_RETRACT, verbs::SNAPSHOT_EXPORT];
     vec![

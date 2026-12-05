@@ -194,6 +194,34 @@ fn a_sealer_that_names_its_capsule_again_still_ends_it_with_its_own_release() {
     fold_by_the_log(&mut w, &retire).unwrap();
 }
 
+/// The promise (the second reading of the switch's join 5, MED key_records.rs:727-733): a sealer that names its
+/// capsule again AFTER its own release names it anew. The capsule is live again, a retirement that saw the second
+/// naming is refused, and the sealer's next release ends it again.
+#[test]
+fn a_sealer_that_names_its_capsule_again_after_its_own_release_guards_the_record_again() {
+    let mut w = World::start_a();
+    let owner = w.owner_key.clone();
+    let (_, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let one = stated(&w, escrow(), THIRD_PART, 1, b"key one");
+    for draft in [key_record_draft(&one), key_activation_draft(one.id())] {
+        let act = w.sign_next(&owner, draft);
+        w.fold(&act, PLAIN).unwrap();
+    }
+    let sealed = capsule(b"sealed by the laptop, released, named again");
+    for draft in [key_records_named_draft(sealed, &[one.id().0]), key_records_released_draft(sealed), key_records_named_draft(sealed, &[one.id().0])] {
+        let act = w.sign_next(&laptop_key, draft);
+        w.fold(&act, PLAIN).unwrap();
+    }
+    assert_eq!(w.part.live_capsules_now().records, [one.id()].into(), "named again after its release: live again");
+    let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
+    assert_eq!(word(fold_by_the_log(&mut w, &retire)), words::KEY_RECORD_NAMED_BY_LIVE_CAPSULE);
+    let release = w.sign_next(&laptop_key, key_records_released_draft(sealed));
+    w.fold(&release, PLAIN).unwrap();
+    assert!(w.part.live_capsules_now().records.is_empty(), "the sealer's next release ends the naming anew");
+    let retire = w.sign_next(&owner, key_retirement_draft(one.id()));
+    fold_by_the_log(&mut w, &retire).unwrap();
+}
+
 /// The promise (the same readings, LOW key_records.rs:742): a machine's release proves "it opens the capsule" only by
 /// key records stated among the release's OWN ancestors, so the answer does not hang on whether the statement of its
 /// records happened to be folded first. A release that did not see the statement is refused; one that saw it counts.

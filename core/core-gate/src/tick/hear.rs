@@ -59,7 +59,9 @@ struct Stretch {
 /// change as it stands (its key, how it is told, and the version of the row told), not by the whole stretch: a
 /// firing tried again after a refusal is the same act however far its stretch grew since, and a firing after a
 /// stretch landed is another act (the cursor moved; or, for a stretch cut inside one commit, the marks pass what it
-/// told, so the next one starts at another change or another version). The place is the vault's own level.
+/// told, so the next one starts at another change or another version). The inner calls of its body are named by
+/// the request as well (`call::nested`'s `slot_base`): a try with the same stretch finds the inner acts an earlier
+/// try made, and a try with a grown stretch runs them anew. The place is the vault's own level.
 fn request(gate: &Gate, pack: &Name, job: &JobDecl, work: WorkId, changes: HeardChanges) -> (CallReq, Origin) {
     let from = gate.store.cursor(&reader(pack)).map_or(0, |c| c.through);
     let first = changes.changes.first().map(|c| (c, gate.store.snapshot().get(&c.key).map(|row| row.stamp.basis)));

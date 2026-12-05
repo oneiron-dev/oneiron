@@ -508,3 +508,19 @@ another hash under them is refused at install, for a removed pack too.
 - core-grant `tests::tests_second::tests_rule::t2_each_kind_of_grant_says_which_standing_it_ends_and_agrees_with_the_act`:
   the new kind `grant.act.pact_end_v2` (need G52) ends a pact's standing, so it joins the list of ending kinds the
   test checks (with an end by this vault's Owner); before, every kind outside the list ended nothing. The name is kept.
+- core-gate-tests `call::fill_tests::g1_a_fill_whose_filler_changed_on_a_retry_of_the_outer_act_is_refused_and_not_done_twice`:
+  a body's inner calls and fill slots are now named by the outer act's id AND its request's digest (second reading of
+  the switch's join 5, HIGH), so a retry with another input is another act with fills of its own. The test changed the
+  filler through the outer INPUT; it now keeps the input and changes the filler through a note of the board's own, as
+  its comment says a pack does. Same promise (FILL_CHANGED, no second fill, the first filler found done). The name is kept.
+- core-gate-tests `tick::hear_tests::retry::g2_a_firing_tried_again_after_a_refusal_is_the_same_act_though_its_stretch_grew`:
+  `every_receipt` lists receipts by id; the test took the first applied receipt as the earlier act, which held only by
+  the ids' order. It now asks that the applied acts CONTAIN the refused one. The name is kept.
+
+## The text door reads a document through the Gate (run J3, the third text-door run, Dec 2026)
+
+- pack-document-editing `gate::installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member_holds_no_power_to_settle`:
+  the Owner's `documents.write_whole` was pinned at `documents.not_shown` while no text was read through the Gate. The
+  door now reads the text, so the body goes on to `memory.edit` of the page, whose kind is the test pack `pages`'s and
+  admits no write by documents (`KindDecl::writer_admission`): the door answers `memory.wrong_shape`. Its other
+  assertions are as they were. The name is kept as the rule asks.

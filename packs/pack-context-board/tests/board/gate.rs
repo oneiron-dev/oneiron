@@ -485,4 +485,4 @@ fn a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only() {
 }
 
 /// The tables in which the core records an act of any verb (its receipt, its ask, the log).
-const RECORD_OF_ACTS: &[&str] = &["gate.call", "gate.measurement", "gate.receipt", "gate.receipt_line", "gate.receipt_line_here", "gate.receipt_signature", "grant.nonce"];
+const RECORD_OF_ACTS: &[&str] = &["gate.call", "gate.measurement", "gate.receipt", "gate.receipt_line", "gate.receipt_line_here", "gate.receipt_place_opening", "gate.receipt_signature", "grant.nonce"];
