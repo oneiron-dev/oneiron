@@ -148,7 +148,7 @@ impl RoomRoster {
         &self.log
     }
 
-    fn fold(&self) -> BTreeMap<Id, MemberFold> {
+    pub(crate) fn fold(&self) -> BTreeMap<Id, MemberFold> {
         self.log.fold(&self.roles)
     }
 

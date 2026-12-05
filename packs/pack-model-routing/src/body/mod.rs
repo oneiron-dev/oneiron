@@ -2,10 +2,11 @@
 //!
 //! `catalogue.rs`: the rows of the catalogue, the read of offers and the two jobs. `attempt.rs`: one attempt at one
 //! offer through the filler of the port. `walk.rs`: the kinds of call, which bind and then walk with the attempt
-//! verbs, and the choice.
+//! verbs, and the choice. `heal.rs`: the heal counts a caller's loop reports.
 
 mod attempt;
 mod catalogue;
+mod heal;
 mod walk;
 
 use crate::forms::bounds;
@@ -152,6 +153,8 @@ impl CompiledBody for ModelBody {
             n if n == &verbs::CHOOSE => walk::choose(&act),
             n if n == &verbs::COOLDOWN_CLEAR => catalogue::cooldown_clear(&act),
             n if n == &verbs::HERE_REPORT => catalogue::here_report(&act),
+            n if n == &verbs::HEAL_REPORT => heal::report(&act),
+            n if n == &verbs::HEAL_COUNT => heal::count(&act),
             _ => catalogue::put_or_remove(&act),
         }
     }

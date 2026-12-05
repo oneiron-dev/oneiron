@@ -1,7 +1,8 @@
 //! Blame by unit: for each unit of code at a commit, the commit that last changed it. Values in, values out.
 //!
 //! The plain definition: walk back from the tip while the parent holds the unit, at the same path, with the same
-//! text; the last commit of that walk is the unit's.
+//! text; the last commit of that walk is the unit's. A file document is followed by its entity, not its path: a
+//! rename is one document at a new path (since 0.2.0), so its units keep their history across it.
 
 use std::collections::BTreeMap;
 
@@ -24,13 +25,24 @@ pub type Units = BTreeMap<String, [u8; 32]>;
 pub fn blame_units<'t>(tip: Id, followed: impl IntoIterator<Item = (&'t String, &'t TreePath)>, mut older: impl FnMut() -> Option<(Id, BTreeMap<String, TreePath>)>, mut units: impl FnMut(&str, &TreePath) -> Units) -> Vec<(String, String, Id)> {
     // Each path still followed: its entry at the newest commit walked, and its units that are not blamed yet.
     // A path that holds no unit is followed by nobody: it would keep the walk going to the root for nothing.
-    let mut open: BTreeMap<&String, (TreePath, Units)> = followed.into_iter().map(|(path, entry)| (path, (*entry, units(path, entry)))).filter(|(_, (_, units))| !units.is_empty()).collect();
+    let mut open: BTreeMap<&String, (TreePath, Units)> = followed.into_iter().map(|(path, entry)| (path, (entry.clone(), units(path, entry)))).filter(|(_, (_, units))| !units.is_empty()).collect();
     let (mut blamed, mut newest) = (Vec::new(), tip);
     while !open.is_empty() {
         let Some((commit, tree)) = older() else { break };
-        let changed: Vec<&String> = open.iter().filter(|(path, (entry, _))| tree.get(**path) != Some(entry)).map(|(path, _)| *path).collect();
+        // Each file document of the older tree by its entity, once a step: a path is never looked for path by path.
+        let documents: BTreeMap<Id, &TreePath> = tree.values().filter_map(|entry| match entry {
+            TreePath::Document { file, .. } => Some((*file, entry)),
+            TreePath::Bytes { .. } => None,
+        }).collect();
+        let held_before = |path: &str, entry: &TreePath| match entry {
+            TreePath::Document { file, .. } => tree.get(path).filter(|held| matches!(held, TreePath::Document { file: older, .. } if older == file)).or_else(|| documents.get(file).copied()),
+            TreePath::Bytes { .. } => tree.get(path),
+        };
+        let changed: Vec<&String> = open.iter().filter(|(path, (entry, _))| held_before(path, entry) != Some(entry)).map(|(path, _)| *path).collect();
         for path in changed {
-            let (at, held) = (tree.get(path), tree.get(path).map(|entry| units(path, entry)).unwrap_or_default());
+            // The older side is read under the followed path: a unit's name is its definition's, never its path.
+            let at = held_before(path, &open[path].0);
+            let held = at.map(|entry| units(path, entry)).unwrap_or_default();
             let (entry, units_followed) = open.get_mut(path).expect("a followed path");
             // A unit the older commit holds otherwise, or not at all, was last changed by the newer one.
             units_followed.retain(|unit, hash| held.get(unit) == Some(hash) || {
@@ -38,7 +50,7 @@ pub fn blame_units<'t>(tip: Id, followed: impl IntoIterator<Item = (&'t String, 
                 false
             });
             match at.filter(|_| !units_followed.is_empty()) {
-                Some(at) => *entry = *at,
+                Some(at) => *entry = at.clone(),
                 None => drop(open.remove(path)),
             }
         }
@@ -64,7 +76,7 @@ mod tests {
     }
 
     fn units_of(entry: &TreePath) -> Units {
-        let TreePath::Bytes { hash, .. } = entry;
+        let TreePath::Bytes { hash, .. } = entry else { unreachable!("the tests build trees of bytes") };
         (0..3u8).filter(|unit| hash[0] >> unit & 1 == 1).map(|unit| (format!("unit{unit}"), [hash[0] >> (3 + unit) & 1; 32])).collect()
     }
 

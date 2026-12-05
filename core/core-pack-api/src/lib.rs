@@ -24,6 +24,7 @@ pub mod agents;
 pub mod body;
 pub mod declaration;
 pub mod outside;
+pub mod roster;
 pub mod runner;
 pub mod setting_read;
 
@@ -43,6 +44,7 @@ pub use body::{
     RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input, ModelOfAct, MODELS_OF_ACTS_PAGE, READ_MODELS_OF_ACTS,
 };
 pub use agents::{ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, AdmitAgentArgs, AdmitOfActArgs, AgentBrought, AgentOnScreen};
+pub use roster::{READ_ROSTER, ScopeRoster, ScopeRosterMember, ScopeRosterQuery};
 pub use setting_read::{SettingOrigin, SigningAct};
 pub use runner::{GuestStep, ImportAnswer, InProgramFence, InProgramGuest, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
