@@ -1,4 +1,4 @@
-# The model routing pack: notes of the first build and of its mend runs (the latest: the seventeenth run, at the end of this page)
+# The model routing pack: notes of the first build and of its mend runs (the latest: the twenty-second run, the heal report, at the end of this page)
 
 ## The three numbers at the twelfth run's tip (measured on the builders' machine, after the merge of landing 62)
 - Lines of Rust: 6,860 (3,129 of them tests, by `tools/check_budget.py`). The twelfth run added 123 lines of code and
@@ -653,6 +653,10 @@ of a request or an answer, no address, no person's name. No erase reaches them a
 answer are kept by the Gate for a repeat of `model.generate` (G115); `model.generate.unkept` and its two attempt
 twins keep none. A FILLER must say `answer_not_kept` on its entry for `model.slot.serve`: otherwise its own kept
 answer holds the model's words.
+SINCE THE TWENTY-SECOND RUN one kind holds a model's id beside counts: `model.heal` (replies healed, repairs, the
+moment of the last; never a word of a reply). The remove of the model's row takes it (`model.model.remove`); the
+CORE'S ERASE of the model's row leaves it today, holding the model's id, until need MR-HEAL-ERASE
+(`heals::today_the_cores_erase_of_a_models_row_leaves_its_heal_count_…`).
 
 ## Not done, each with its reason
 - Of the ported rules, the spine does not call yet: the cache warmth hint, the model pack's reader, the hours of an
@@ -690,6 +694,11 @@ answer holds the model's words.
   over a bound is refused with `model.over_bound`, which names the number.
 
 ## The names other packs lean on
+- SINCE THE TWENTY-SECOND RUN (version 0.2.0): `model.heal.report` (a write; `forms::HealReport { model: String,
+  repairs: u32 }` in, `forms::HealCount { model, replies: u64, repairs: u64, last_at: Option<Moment> }` out) and
+  `model.heal.count` (a read; `forms::Named` in, `HealCount` out), both in the MEMBER preset; the power a seat's Grant
+  needs is the verb's own name. Refusals: `model.no_such_row` (no model of the id in force here, or not shown),
+  `model.no_repair`, `model.over_bound`, `model.unreadable`. The kind `model.heal`.
 - SINCE THE TWELFTH RUN: the kind `model.fill` (the fill turn of a place, key = the place's postcard bytes), which a
   caller that can be held first names in `ActInput::binds`; `forms::Offer` with six fields and `forms::AttemptAsked`
   with four, as landed, which other packs write in full; `forms::OfferRow` and `forms::RungAsked`, the two forms
@@ -1031,3 +1040,43 @@ Tests and words only; no body changed.
   The twentieth run's "cannot pass in the pack" held on the kept `model.generate` alone.
 - WORDS: src/tests.rs names the real doors; the old served.rs receipt rule is NOT PASSED until MR-SAID-DROP (above);
   MR-SAID-DROP's blocked line names the kept path.
+
+## The twenty-second run (the heal report, after landing of the twenty-first run's tip): what changed and why
+- WHY. The pack agent-loop heals a model's reply (one wrapping fence stripped, a made-up console block thrown away)
+  and reports each heal here: the agent-loop design ("Heals are reported to model-routing and not counted here") and
+  this pack's design (scores are written by whoever measures, agent-loop for its heals). The design named a
+  steward's whole-row put, `model.model.put`: too broad for a loop's Grant. One narrow verb instead.
+- `model.heal.report` (`src/body/heal.rs`): adds one reply and its repairs (at least 1, else `model.no_repair`) to
+  the model's count at the act's OWN place, the kind `model.heal` (one row a model and place, keyed as every row of
+  the pack: the model's id, then the place). The model is the id of a `model.model` row in force for the act (at its
+  place or above it); else `model.no_such_row`, one word for "not there" and "not shown". The row is read and put in
+  one commit that expects the row as read: two reports at once on one machine lose nothing (the later is refused by
+  the core and may be sent again). The moment of the last never goes back. Its class is reversible work, its undo
+  is NOT STATED (a count has no earlier value to give back; one-way would ask a person at every heal), no loss, no
+  hold, no money, no request; effect `model.rows`.
+- `model.heal.count`: the read of one model's count at the caller's place (zero and no moment where none was
+  reported). THE STEER IS NOT BUILT: the order of offers is not changed by the count. It waits for a ruling on how
+  much a heal weighs.
+- `model.model.remove` takes the removed model's counts at its place and inside it that no other row of the model
+  stays in force for (its answer counts them as removed). A delete travels since landing 127.
+- The version is 0.2.0 (a new verb, a read, a kind, a word). NO STORED ROW CHANGES: no form of a row that stood
+  before this run has a new field. THE INSTALL OVER THE LANDED VERSION is NOT PASSED: CODEH-N4 (no page of
+  c-upgrade-1 says otherwise).
+- WHAT DOES NOT HOLD, each said plainly:
+  (1) THE CORE'S ERASE of the model's row leaves its count (need MR-HEAL-ERASE): `goes_with` reaches a plain row
+  only under a key that starts with a stored id, and a model's row is keyed by its name and place. The kind declares
+  `goes_with(model.model)` so that it is taken once the core reaches such a key; the door is pinned as today's.
+  (2) TWO MACHINES: a count is one row a model and place, and it travels. Reports of one model at one place made on
+  two machines before an exchange: the later write stands and the other machine's reports since the last exchange
+  are lost from the count. A count of one machine per row would need the machine's id in the act (none is handed).
+  Nothing decides by the count yet.
+- THE GATE OF THIS RUN (the lead's four sentences):
+  | sentence | result |
+  |---|---|
+  | two reports for one model give a count of 2 replies and the summed repairs | PASSED `heals::two_heal_reports_for_one_model_give_a_count_of_two_replies_and_the_summed_repairs_…` |
+  | a report on a model the caller is not shown is refused and changes nothing | PASSED `heals::a_heal_report_on_a_model_the_caller_is_not_shown_or_on_no_such_model_or_of_no_repair_is_refused_and_changes_nothing` |
+  | the erase of the model's row takes its count | PART: the remove PASSED `heals::the_remove_of_a_models_row_takes_its_heal_count_and_leaves_another_models`; the core's erase NOT PASSED: MR-HEAL-ERASE (pinned `heals::today_the_cores_erase_…`) |
+  | no stored byte holds a reply's text (the report has none) | PASSED `heals::no_stored_row_of_the_pack_holds_a_word_of_a_healed_reply_and_the_count_is_exactly_its_form` |
+- NUMBERS (on the builders' machine): 134 lines of Rust added to code and 11 taken out (the new file 67), 108 of
+  tests; no old line is ported (the old engine had no heal report). `cargo test -p pack-model-routing`: 175 tests
+  (90 of the crate, 85 through the base host), all pass.
