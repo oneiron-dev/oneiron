@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::document::Version;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
@@ -22,11 +23,33 @@ pub const POINTER_HEAD: &str = "head";
 /// The pointer that names the newest commit whose tree was tested.
 pub const POINTER_GREEN: &str = "green";
 
-/// One path of a tree, held as bytes by their hash (the core's plain file hash), with their length and git mode.
-// NEED[G37]: a path that is a document at a version joins as the second variant, `Document { file, version, mode }`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One path of a tree: bytes by their hash (the core's plain file hash) with their length and git mode, or a file
+/// of the repository as a document pinned at a version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TreePath {
     Bytes { hash: [u8; 32], bytes: u64, mode: u32 },
+    /// A file's document (`code.file`, its entity `file`) at the version `code.commit.record` read at its head: the
+    /// commit's text of the path is the document read at `version`. It holds the entity's id and the ids of the
+    /// version's operations, never a word of the text: once an operation of the version is erased, the path reads
+    /// `code.version_missing`. Since 0.2.0.
+    Document { file: Id, version: Version, mode: u32 },
+}
+
+impl TreePath {
+    pub fn mode(&self) -> u32 {
+        match self {
+            TreePath::Bytes { mode, .. } | TreePath::Document { mode, .. } => *mode,
+        }
+    }
+}
+
+/// A path of a tree handed as a file document of the repository (`code.file.open`): `code.commit.record` reads it at
+/// its head and pins the version it read. Since 0.2.0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileNamed {
+    pub path: String,
+    pub file: Id,
+    pub mode: u32,
 }
 
 /// The tree map of a commit: every path (checked by `repository_path::check_repository_path`) to what it holds.
@@ -90,8 +113,13 @@ pub struct Captured {
 pub enum TreeHanded {
     /// Every path with its bytes: they are kept in the vault.
     Files(Vec<FileBytes>),
-    /// Every path by hash only: the bytes stay in the folder outside (a repository kept by pointer).
+    /// Every path by hash only: the bytes stay in the folder outside (a repository kept by pointer). A path handed
+    /// here as a document is refused: a version is pinned by the read of `Documents`, never named by a caller.
     Hashes(TreeMap),
+    /// The paths `files` file documents of this repository, each read at its head in the act's one view and pinned at
+    /// the version read (`TreePath::Document`), and the paths `bytes` with their bytes, kept in the vault as `Files`'
+    /// are. A path is named once across both. Since 0.2.0.
+    Documents { files: Vec<FileNamed>, bytes: Vec<FileBytes> },
 }
 
 /// `code.commit.record`. `evidence` is what the caller hands in to say the tree was tested (ids of its own rows,
@@ -221,6 +249,13 @@ pub enum ReadWhat {
     /// The symbols the ingest made for the tree green names (of one path, or of every path), each with the
     /// symbols it is related to. `at` is not read.
     Symbols { path: Option<String> },
+    /// The commit `at` names, alone: no tree is read. Since 0.2.0.
+    Commit,
+    /// A change of the repository and its state; `at` is not read. Since 0.2.0.
+    Change { change: Id },
+    /// The file document the tree at `at` names for `path`, as it stands now (its head), answered as
+    /// `ReadAnswer::File` whole; a path of bytes is refused `code.invalid`. Since 0.2.0.
+    Live { path: String },
 }
 
 /// `code.read`.
@@ -267,11 +302,25 @@ pub enum ConflictClaim {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadAnswer {
     Tree { commit: CommitSeen, tree: TreeMap },
-    /// `total` is the file's whole length. Bytes that are not in the vault are refused `code.version_missing`.
+    /// `total` is the file's whole length. Bytes that are not in the vault, and a document whose pinned version is
+    /// erased, are refused `code.version_missing`. A document's `hash` is the core's plain hash of its text as read.
     File { commit: Id, hash: [u8; 32], mode: u32, total: u64, bytes: Vec<u8> },
     Conflicts(Vec<ConflictSeen>),
     /// In the order of path, lines and name.
     Symbols(Vec<SymbolSeen>),
+    /// `ReadWhat::Commit`. Since 0.2.0.
+    Commit(CommitSeen),
+    /// `ReadWhat::Change`. Since 0.2.0.
+    Change(ChangeSeen),
+}
+
+/// A change as `code.read` gives it: its base commit, its intent, and whether it was withdrawn (archived). Since 0.2.0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeSeen {
+    pub change: Id,
+    pub base: Id,
+    pub intent: String,
+    pub withdrawn: bool,
 }
 
 /// A symbol as a reader sees it: the id of its Entity, its name, its kind (`function`, `struct`, `module`, ...),
@@ -366,3 +415,29 @@ pub struct Ingested {
     pub files: u64,
     pub symbols: u64,
 }
+
+/// A refused run of the ingest for a repository (`code.ingest`, keyed `<the repository's stored id>/refused`, beside
+/// its row `Ingested`): the green commit it could not make symbols for and the word it was refused with; never a
+/// path or a word of a file. The run that next lands for the repository takes it out. Since 0.2.0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestRefused {
+    pub commit: Id,
+    pub word: core_pack_api::base::register::Name,
+}
+
+/// `code.file.open`: a file of the repository made a document (`code.file`) with its first text. Since 0.2.0. A
+/// second open of the path a file was opened at answers that standing file for the same text and is refused for
+/// another (the text is edited with `documents.edit`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileOpenArgs {
+    pub repository: Id,
+    pub path: String,
+    pub text: String,
+}
+
+/// The answer of `code.file.open`: the file's entity; its document is `DocumentId::head(EntityId(file))`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileOpened {
+    pub file: Id,
+}
+

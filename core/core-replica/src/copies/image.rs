@@ -236,9 +236,17 @@ pub struct RestoreReport {
     /// Marks of the image that were stronger than the mark here, or that this vault lacked, joined
     /// in (a mark never weakens; RP-3).
     pub marks_joined: u64,
+    /// The highest revision of the policy of encryption that an act of the image's log states, with the moment of
+    /// that act (the switch's design, part 15, R7): what the Owner is shown before he states the policy again on a
+    /// copy that joins on his word. `None`: no act of the image states one (revision 1, the build's default, stood).
+    pub backup_policy: Option<(u64, Moment)>,
 }
 
-/// A restore: its report and its batches in order. The Gate joins them, in order, into one commit.
+/// A restore: its report and its batches in order. The Gate joins them, in order, into one commit: the change of
+/// [`Restored::into_change`], never [`Restored::batch`] under one stamp. A row taken from the image keeps the stamp
+/// it had there, the stamp it was judged by (need ART-N5): stamped by the restoring act, a row of an image that
+/// predates a delete would outlive the delete's mark (ordered by stamps) on a machine the mark has not reached yet,
+/// and be served again on every machine.
 #[derive(Debug)]
 pub struct Restored {
     pub report: RestoreReport,
@@ -248,7 +256,8 @@ pub struct Restored {
 }
 
 impl Restored {
-    /// Every step's batch, joined in order. Its rows take the stamp of the act that restores.
+    /// Every step's batch, joined in order, for a caller that reads it. Applied under one stamp, its rows would
+    /// lose their first stamps: apply [`Restored::into_change`].
     pub fn batch(&self) -> Batch {
         self.steps.iter().fold(Batch::new(), |b, (_, s)| b.and(s.clone()))
     }
@@ -352,7 +361,7 @@ pub(crate) fn restore_opened(
     // marks are joined with this vault's by strength, never taken over them. A delete of this
     // vault since the image was taken: the reading of replica-19.
     let kept_by_image = kept_out_by(imaged.iter());
-    let kept = |key: &RowKey| kept_out_of_restore(view, key, reading).is_err() || kept_by_image.contains(key);
+    let kept = |key: &RowKey, stamp: &Stamp| kept_out_of_restore(view, key, stamp, reading).is_err() || kept_by_image.keeps_out(key, stamp);
     let mut report = RestoreReport::default();
     let mut puts = Vec::new();
     let mut marks = Vec::new();
@@ -377,7 +386,7 @@ pub(crate) fn restore_opened(
         match decl.map(|d| d.over_live).unwrap_or(OverLive::Refuse) {
             OverLive::Refuse => {
                 // A row a delete keeps out is no difference that refuses: the delete stands.
-                if differs(i, l) && !kept(key) {
+                if differs(i, l) && !i.or(l).is_some_and(|r| kept(key, &r.stamp)) {
                     return Err(refuse(words::RESTORE_REFUSED, format!("a row of {} differs from the image", key.table)));
                 }
             }
@@ -391,7 +400,7 @@ pub(crate) fn restore_opened(
                     count(&mut report.install_choices_left_out, &kind);
                 } else if core_memory::admit_way_in(view, key, WayIn::RestoreFromBackup).is_err() {
                     count(&mut report.erased_since, &kind);
-                } else if kept(key) {
+                } else if kept(key, &i.stamp) {
                     count(&mut report.deleted_since, &kind);
                 } else if key.table == TABLE_CUSTODY && !custody_allows(i, facts.custody)? {
                     report.custody_retired += 1;
@@ -428,6 +437,9 @@ pub(crate) fn restore_opened(
     for (key, _) in &marks {
         chain.given(key);
     }
+    for (key, _) in &landed {
+        chain.lands(key);
+    }
     for (key, row) in &marks {
         let (next, written) = take_mark_of_copy(view, b, &mut chain, key, row)?;
         b = next;
@@ -442,6 +454,12 @@ pub(crate) fn restore_opened(
     let draft = brought_back_draft(&rec);
     steps.push((RestoreStep::Record, p.take(Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft))));
     Ok(Restored { report, steps, first_stamps })
+}
+
+/// The highest revision of the policy of encryption an act states ([`RestoreReport::backup_policy`]).
+fn policy_revision_stated(act: &SignedAct) -> Option<u64> {
+    let values = core_setting::SettingActPayload::values_written(&act.body.kind, &act.body.payload, &core_secret::policy::KEY_CRYPTO_POLICY);
+    values.iter().filter_map(core_secret::policy::revision_of).max()
 }
 
 /// Lands a saved image into an empty place (step 3, 1.13, the second row): the image's rows
@@ -465,7 +483,7 @@ pub fn land_into_empty(view: &dyn WholeView, image: &SavedImage, key: &FileKey, 
             acts.push((key.clone(), row.clone()));
             continue;
         }
-        if kept_by_image.contains(key) {
+        if kept_by_image.keeps_out(key, &row.stamp) {
             count(&mut report.deleted_since, &row.kind);
             continue;
         }
@@ -488,6 +506,7 @@ pub fn land_into_empty(view: &dyn WholeView, image: &SavedImage, key: &FileKey, 
     let mut steps = Vec::new();
     let ordered = acts_of(&acts);
     report.acts_taken_in = ordered.len() as u64;
+    report.backup_policy = ordered.iter().filter_map(|act| Some((policy_revision_stated(act)?, act.body.at))).max();
     let (log, _) = core_vault::log::append_many(&p, &ordered)?;
     steps.push((RestoreStep::AuthorityLog, p.take(log)));
     let mut b = Batch::new();

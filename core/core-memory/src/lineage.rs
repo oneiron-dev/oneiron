@@ -305,7 +305,7 @@ pub(crate) fn canonical_marks(marks: impl IntoIterator<Item = SourceMark>) -> Ve
 /// Memory keeps of a source hold none: every `Shown` made here carries this one.
 pub(crate) static UNNAMED: std::sync::LazyLock<Id> = std::sync::LazyLock::new(|| Id::of(crate::index::PURPOSE_SOURCES, &[]));
 
-fn shown(place: Place, written: Moment, level: u8) -> Shown {
+pub(crate) fn shown(place: Place, written: Moment, level: u8) -> Shown {
     Shown { row: *UNNAMED, place, written, level }
 }
 
@@ -374,11 +374,16 @@ pub fn band_and_sources(level: u8, lineage: &Held) -> (u8, Sources) {
 /// judged alone by Scope's `plain_row_readable` (hand in the caller's value and each other reader's, never one met
 /// into one). A kind with no rule and a row with no lineage answers true for any reader: as before the rule.
 /// With NO reader handed in the answer is false, under every rule: a row is shown to someone or to no one.
+/// Beside its rule, every holders list on the row's way (each source's, and the entity's its key names first) must
+/// admit each reader (`crate::holders`): a row that hangs on a held row is read by its holders alone.
 pub fn plain_row_shown_to<'a>(view: &dyn View, kind: &KindDecl, key: &RowKey, row: &Row, readers: impl IntoIterator<Item = &'a ScopeValue>) -> bool {
-    let (band, sources) = band_and_sources(level::UNSTAMPED, &lineage_held(view, key));
+    let lineage = lineage_held(view, key);
+    let (band, sources) = band_and_sources(level::UNSTAMPED, &lineage);
     let asked = PlainRow { row: shown(row.place, row.stamp.when, band), subject: subject_of_key(&key.key), sources };
+    let mut on_the_way = crate::holders::on_the_way(view, key, &lineage);
+    on_the_way.extend(asked.subject.and_then(|subject| crate::holders::holders_of(view, &crate::entity_key(crate::EntityId(subject)))));
     let mut readers = readers.into_iter().peekable();
-    readers.peek().is_some() && readers.all(|reader| plain_row_readable(kind.readers, reader, &asked))
+    readers.peek().is_some() && readers.all(|reader| plain_row_readable(kind.readers, reader, &asked) && crate::holders::held_admits(reader, row, level::UNSTAMPED, &lineage, &on_the_way))
 }
 
 /// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,

@@ -86,6 +86,15 @@ pub struct ArmedBy {
     pub who: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<Id>,
+    /// Need G22: armed by a person through `schedule.arm`, under the job's `ArmBy::Power`. Such an arming ends when
+    /// the job no longer declares that a holder of a power arms it (a pack's upgrade made it the core's alone); a row
+    /// the core armed under a person's Grant (SC-7) has it false and keeps the Grant's own check.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_arming_power: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// The stored form of an optional run of bytes: absent when none, else one binary (`core_rows::form::bytes`).

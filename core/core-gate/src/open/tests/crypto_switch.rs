@@ -97,7 +97,7 @@ fn the_gates_read_of_the_encryption_policy_is_settings_read_of_the_key() {
     assert_eq!(gate.read_state(at(1_050)).crypto_policy(), PolicyRead { standing: PolicyStanding::Settled, ..PolicyRead::never_changed() });
     let second = next_revision(&Policy::default_of_the_build());
     owner_states(&mut gate, b"the Owner states revision 2", &second, 1_100).expect("the Owner's act counts");
-    assert_eq!(gate.read_state(at(1_150)).crypto_policy(), PolicyRead { value: second.to_value(), standing: PolicyStanding::Settled, restored_copy: false });
+    assert_eq!(gate.read_state(at(1_150)).crypto_policy(), PolicyRead { value: second.to_value(), standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() });
     // A copy that has not joined a live machine is never sealed under: the read says so, whatever the slot holds.
     gate.copy.joined = false;
     assert!(gate.read_state(at(1_200)).crypto_policy().restored_copy);
@@ -157,9 +157,9 @@ fn a_seal_that_waits_for_the_policy_is_parked_and_runs_again_when_the_policy_cha
     // read today's list at epoch 3, exactly that row is answered; under a value that is no policy, every row.
     let view = gate.store.snapshot();
     assert!(not_under_read(&view, &gate.read_state(at(1_700)).crypto_policy()).is_none());
-    let at_second = PolicyRead { value: second.to_value(), standing: PolicyStanding::Settled, restored_copy: false };
+    let at_second = PolicyRead { value: second.to_value(), standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() };
     assert_eq!(not_under_read(&view, &at_second).live.iter().map(|registration| registration.epoch).collect::<Vec<_>>(), vec![3]);
-    let no_policy = PolicyRead { value: Value::Absent, standing: PolicyStanding::Unreadable, restored_copy: false };
+    let no_policy = PolicyRead { value: Value::Absent, standing: PolicyStanding::Unreadable, restored_copy: false, heads: Vec::new() };
     assert_eq!(not_under_read(&view, &no_policy).live.len(), 2);
 
     // A registration is retired with its capsule: its row leaves, and the inventory no longer holds it.

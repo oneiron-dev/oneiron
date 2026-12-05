@@ -29,8 +29,9 @@ pub(crate) fn indexes_anything(indexed: &Indexed) -> bool {
 }
 
 /// Joins one row onto the batch's upkeep when its kind declares something indexed.
+// CHOICE[cw-c-personband-1]: a held row (`ReaderRule::Holders`) enters no shared index: an entry is judged by the marks it carries, which name no holder, and its words would move every other reader's counts and scores.
 pub(crate) fn index_into(ix: &mut Upkeep<'_>, kind: &KindDecl, doc: &IndexDoc) {
-    if indexes_anything(&kind.indexed) {
+    if indexes_anything(&kind.indexed) && !matches!(kind.readers, core_rows::store::ReaderRule::Holders) {
         ix.index(doc, &kind.indexed);
     }
 }

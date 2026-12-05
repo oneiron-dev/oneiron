@@ -91,6 +91,46 @@ pub const KIND_LINEAGE: Name = Name::new("memory.lineage");
 
 pub const KIND_ARCHIVE_MARK: Name = Name::new("memory.archive_mark");
 
+/// The side table of a held row's holders: one row per row whose kind declares
+/// `ReaderRule::Holders`, keyed as the lineage of the row it is about, written by Memory's move only (never by a
+/// body's put), carried and erased with its row.
+pub const TABLE_HOLDERS: Name = Name::new("memory.holders");
+
+/// The kind of a row of [`TABLE_HOLDERS`].
+pub const KIND_HOLDERS: Name = Name::new("memory.holders");
+
+/// One holder of a held row (`ReaderRule::Holders`): a person by their id, or every holder of a power at the row's
+/// place. Memory's move names the writer at the write; no body names a holder.
+// TRIAL[cw-c-personband-1]: a `Power` holder reads nothing until the run that judges powers (the design's run 3).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Holder {
+    /// A person, by their id.
+    Person(Id),
+    /// Every holder of this power at the row's place.
+    Power(Name),
+}
+
+/// The body of a row of [`TABLE_HOLDERS`]: who holds the row (`ReaderRule::Holders`; the vault's Owner reads it
+/// beside them, by Scope's one judge of his access). The list is sorted and holds each holder once. It carries no
+/// word on the Owner. It can NOT reach a row's words: it is judged by Scope (`core_scope::reader::held_row_readable`)
+/// with the row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holders {
+    /// The holders, sorted, each once.
+    pub named: Vec<Holder>,
+}
+
+impl Holders {
+    /// A held row's first list: its writer alone.
+    pub fn of_writer(writer: Id) -> Holders {
+        Holders { named: vec![Holder::Person(writer)] }
+    }
+    /// True when `person` is a named person holder.
+    pub fn names_person(&self, person: Id) -> bool {
+        self.named.iter().any(|holder| *holder == Holder::Person(person))
+    }
+}
+
 /// Who wrote a row, as far as content trust needs it (DESIGN.md 3.5: "who wrote it"). The Gate
 /// makes it from the proved caller; a body never hands one in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -276,6 +316,17 @@ impl ClaimBody {
     pub fn holds_at(&self, at: Moment) -> bool {
         self.holds.contains(at)
     }
+}
+
+/// Need G45: the key of the row of the text operation `op` of `entity`'s document (an operation of any line of it),
+/// to name a revision among the sources (`written_from`) of a row, a record or an edge: one that stands, or one this
+/// act's edit, fork or import just put in the batch the row joins (`MemoryCalls::put_table_row_in_batch` and its
+/// kin). The key Memory writes the operation under (`core_memory::text_ops::op_key`). It can NOT reach anything: a
+/// key is a name, and a source the act's reader is not given refuses the move that names it.
+pub fn document_op_key(entity: EntityId, op: crate::document::OpId) -> RowKey {
+    let mut k = entity.0.to_stored().to_vec();
+    k.extend_from_slice(&op.0.to_stored());
+    RowKey::new(Name::new("memory.document"), k)
 }
 
 /// The key of a claim: its subject first, so the claims about an entity are one prefix.
@@ -562,6 +613,9 @@ pub trait MemoryCalls {
     /// with no edit). `None` when the entity is not there, withheld or not shown, the same as a read of the
     /// entity, and when the document has an edit this reader is not shown. It reaches no entity and no edit
     /// beyond the view of the act, and gives the text only: no edit row, no writer, no source of an edit.
+    /// Need G37: the text leaves out, WITHOUT SAYING SO, an operation that waits for a cause not here and one that
+    /// could not be placed; a body that must know (before it writes the document whole again) asks
+    /// [`MemoryCalls::read_at`] at `DocumentId::head(entity)`, whose `waiting` and `skipped` name them.
     /// A Memory that reads no document (a stand-in of a test) answers `None`.
     fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
         None

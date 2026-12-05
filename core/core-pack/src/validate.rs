@@ -71,6 +71,10 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         if !kind.reader_rule_fits() {
             return Err(Refusal::new(words::READER_RULE_UNFIT, format!("the pack {pack} declares the kind {} with the reader rule {:?}, which does not fit its shape {:?}", kind.name, kind.readers, kind.shape)));
         }
+        // Need G48: ONE layout per kind, pinned with the declaration, and only on an entity whose document is text.
+        if !kind.document_layout_fits() {
+            return Err(Refusal::new(words::DOCUMENT_LAYOUT_UNFIT, format!("the pack {pack} declares the kind {} with the layout {:?}, which does not fit its shape {:?}", kind.name, kind.document_layout, kind.shape)));
+        }
     }
     for verb in &decl.verbs {
         if !under_own(&prefixes, &verb.name) {
@@ -238,12 +242,71 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             }
         }
     }
-    // DESIGN.md 4.1: "A body: the code behind its verbs, jobs and hooks. A pack may have none."
-    if decl.body == BodyForm::None && (!decl.verbs.is_empty() || !decl.jobs.is_empty() || !decl.hooks.is_empty()) {
+    // DESIGN.md 4.1: "A body: the code behind its verbs, jobs and hooks. A pack may have none." Need G22: a job that
+    // declares the call it makes is run by the core, so a pack with no body may declare it, and only it.
+    if decl.body == BodyForm::None && (!decl.verbs.is_empty() || decl.jobs.iter().any(|j| j.action.is_none()) || !decl.hooks.is_empty()) {
         return Err(Refusal::new(
             words::NOTHING_RUNS_IT,
-            format!("the pack {pack} has no body and declares verbs, jobs or hooks that nothing would run"),
+            format!("the pack {pack} has no body and declares verbs, hooks or jobs without a declared call that nothing would run"),
         ));
+    }
+    decl.jobs.iter().try_for_each(|job| check_job_call(decl, job))
+}
+
+/// Need G22 and the lead's line on an armed job whose verb only the core calls: what a job's firing calls is a verb
+/// any caller holding its power may call. The install refuses a job whose own entry (or declared call) is a verb of
+/// the pack's own that only the core calls, except the job that hears; a call of another's verb is judged at the
+/// firing, where an entry only the core calls is refused `gate.no_such_verb`. Its switch is a Bool key of the pack's
+/// own; each source names the pack's own file, NORMAL key of a plain type, or agent. A declared call a person arms
+/// (`ArmBy::Power(p)`) declares `under_power(p)` with the same `p`, and `p` is the power of a target of the pack's own.
+fn check_job_call(decl: &Declaration, job: &core_decls::schedule::JobDecl) -> Result<(), Refusal> {
+    use core_decls::schedule::{ArgSource, JobAction};
+    use core_decls::setting::{SetBy, ValueType};
+    let bad = |why: String| Err(Refusal::new(words::JOB_CALL, format!("the job {} of {}: {why}", job.name, decl.name)));
+    let own_key = |key: &Name| decl.keys.iter().find(|k| &k.name == key);
+    if let Some(key) = &job.switch {
+        match own_key(key) {
+            Some(k) if k.value_type == ValueType::Bool => {}
+            _ => return bad(format!("its switch {key} is not a Bool key the pack declares")),
+        }
+    }
+    let target = job.verb_called();
+    if !job.hears() {
+        if let Some(v) = decl.verbs.iter().find(|v| &v.name == target) {
+            if v.callers == Callers::CoreOnly || v.fills.is_some() {
+                return bad(format!("it calls {target}, an entry only the core calls; a job calls a verb its power reaches"));
+            }
+        }
+    }
+    let Some(JobAction::Call { verb, args }) = &job.action else { return Ok(()) };
+    if job.hears() {
+        return bad("the job that hears is its pack's own entry and declares no call".into());
+    }
+    // A firing acts with no more than its armer could: a call a person arms under a power is declared under that
+    // same power (`under_power`), and the firing refuses a declared power that is not its target's own; a target of
+    // the pack's own is checked here.
+    if let core_decls::schedule::ArmBy::Power(arming) = &job.arm_by {
+        if job.power.as_ref() != Some(arming) {
+            return bad(format!("a person arms its call to {verb} under {arming}, and the job does not declare its call under that power"));
+        }
+        if let Some(own) = decl.verbs.iter().find(|v| &v.name == verb).filter(|v| &v.power != arming) {
+            return bad(format!("a person arms it under {arming}, and its call to {verb} is judged under {}", own.power));
+        }
+    }
+    if verb == &job.name || (under_own(&own_prefixes(decl), verb) && !decl.verbs.iter().any(|v| &v.name == verb)) {
+        return bad(format!("it calls {verb}, which no verb of the pack declares"));
+    }
+    for arg in args {
+        match arg {
+            ArgSource::FilePin(path) if !decl.files.iter().any(|f| &f.path == path) => return bad(format!("its call names the file {path}, which the pack does not declare")),
+            ArgSource::Setting(key) => match own_key(key) {
+                Some(k) if k.set_by != SetBy::Normal => return bad(format!("its call reads the risky key {key}")),
+                Some(k) if matches!(k.value_type, ValueType::Bool | ValueType::Int | ValueType::Text | ValueType::Name) => {}
+                _ => return bad(format!("its call reads {key}, which is not a Bool, Int, Text or Name key the pack declares")),
+            },
+            ArgSource::Agent(name) if !decl.agents.iter().any(|a| &a.name == name) => return bad(format!("its call names the agent {name}, which the pack does not bring")),
+            _ => {}
+        }
     }
     Ok(())
 }

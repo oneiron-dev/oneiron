@@ -2,7 +2,9 @@
 //! today. The entity with a text document is another pack's: a small test pack (`pages`) owns it here.
 
 mod gate;
+mod mend;
 mod pages;
+mod text_door;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::document::DocumentId;
@@ -25,8 +27,21 @@ pub fn vault() -> Vault {
     vault
 }
 
-/// A page with its first text, written by the Owner through the owning pack's verb.
+/// A page with its first text, written by the Owner through the owning pack's verb; its kind admits the documents
+/// pack's writers.
 pub fn page(vault: &mut Vault, name: &str, text: &str) -> DocumentId {
-    let id: Id = vault.owner(pages::WRITE, &pages::PageArgs { name: name.into(), text: text.into() }, home());
+    let id: Id = vault.owner(pages::WRITE, &pages::PageArgs { name: name.into(), text: text.into(), closed: false, sources: Vec::new() }, home());
+    DocumentId::head(EntityId(id))
+}
+
+/// A page whose first text is written from `sources` (its create cites them), as the page's own pack makes one.
+pub fn page_from(vault: &mut Vault, name: &str, text: &str, sources: Vec<core_pack_api::rows::store::RowKey>) -> DocumentId {
+    let id: Id = vault.owner(pages::WRITE, &pages::PageArgs { name: name.into(), text: text.into(), closed: false, sources }, home());
+    DocumentId::head(EntityId(id))
+}
+
+/// A page of the kind that admits no writer of the documents pack's.
+pub fn closed_page(vault: &mut Vault, name: &str, text: &str) -> DocumentId {
+    let id: Id = vault.owner(pages::WRITE, &pages::PageArgs { name: name.into(), text: text.into(), closed: true, sources: Vec::new() }, home());
     DocumentId::head(EntityId(id))
 }

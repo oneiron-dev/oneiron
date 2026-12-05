@@ -55,13 +55,19 @@ struct Stretch {
     room: bool,
 }
 
-/// The firing of `job` as a request: the call is named by the pack, the cursor's place and the stretch, so one
-/// stretch is one act, and a firing after the stretch landed is another act. The place is the vault's own level.
+/// The firing of `job` as a request. The call is named by the pack, the cursor's place and the stretch's FIRST
+/// change as it stands (its key, how it is told, and the version of the row told), not by the whole stretch: a
+/// firing tried again after a refusal is the same act however far its stretch grew since, and a firing after a
+/// stretch landed is another act (the cursor moved; or, for a stretch cut inside one commit, the marks pass what it
+/// told, so the next one starts at another change or another version). The inner calls of its body are named by
+/// the request as well (`call::nested`'s `slot_base`): a try with the same stretch finds the inner acts an earlier
+/// try made, and a try with a grown stretch runs them anew. The place is the vault's own level.
 fn request(gate: &Gate, pack: &Name, job: &JobDecl, work: WorkId, changes: HeardChanges) -> (CallReq, Origin) {
     let from = gate.store.cursor(&reader(pack)).map_or(0, |c| c.through);
+    let first = changes.changes.first().map(|c| (c, gate.store.snapshot().get(&c.key).map(|row| row.stamp.basis)));
+    let first = postcard::to_allocvec(&first).expect("a change and a version encode: plain data");
     let args = postcard::to_allocvec(&changes).expect("a stretch encodes: plain data");
-    // Named by the pack, the cursor's place and the stretch itself: a stretch cut inside one commit leaves the cursor where it was, and the stretch after it is another act.
-    let call = CallId::of(&[b"gate.heard".as_slice(), pack.as_str().as_bytes(), &from.to_be_bytes(), &args]);
+    let call = CallId::of(&[b"gate.heard".as_slice(), pack.as_str().as_bytes(), &from.to_be_bytes(), &first]);
     super::due::job_call(gate, job, pack.clone(), crate::open::vault_place(), call, args, work)
 }
 
@@ -99,7 +105,9 @@ pub(crate) fn untold_marks_of_an_erase(gate: &Gate, batch: &Batch, times: crate:
 ///
 /// Changes that wait together are told together, up to the job's bound: a full page whose stretch holds a change
 /// and has room reads on (to [`FEED_READ_ON`] entries), so where a page ends does not split them, however many of
-/// the Gate's own entries (each commit's receipt and its signature) stand between them. The arming step and the
+/// the Gate's own entries (each commit's receipt and its signature) stand between them. That is a BOUND: past
+/// [`FEED_READ_ON`] entries, and wherever the job's own bound or a tick falls, a stretch ends between two commits
+/// that belong together, and the entry that hears is told the second in a later stretch. The arming step and the
 /// firing read the same stretch.
 fn stretch(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl) -> Result<Stretch, Refusal> {
     let mut limit = FEED_PAGE;

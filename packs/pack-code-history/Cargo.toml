@@ -36,3 +36,5 @@ core-secret = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 pack-artifacts = { path = "../pack-artifacts" }
+# The real pack `documents`: it edits a file's document through the Gate's door (`code.file` admits it).
+pack-document-editing = { path = "../pack-document-editing" }

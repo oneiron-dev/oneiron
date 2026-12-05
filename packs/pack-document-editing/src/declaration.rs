@@ -9,7 +9,7 @@ use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Today's wait for the small change of a whole new text, in milliseconds (old `WHOLE_TEXT_TIMEOUT_MS`,
 /// `crates/oneiron/src/note/folder_source/reconcile.rs` line 25; `timeout_ms` of
@@ -62,8 +62,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
     edit.answer_not_kept = true;
     vec![
         edit,
-        // The declared undo is of the branch that writes the head: the small change is undone by the inverse edit,
-        // made from the answer's two spans. The other branch (a rewrite fork, with `documents.diff.wait` 0) writes
+        // The declared undo is of the branch that writes the head: it is undone by ONE inverse edit per run the
+        // answer names (`WholeWritten::MergedIntoHead::runs`, each run's `took` and `landed`). The bounding span
+        // (`took`/`landed` of the whole answer) is no undo: a replace of it would drop a later edit of its interior.
+        // The other branch (a rewrite fork, with `documents.diff.wait` 0) writes
         // no head: one declaration names one undo, so that answer itself names the verb that takes the fork back
         // (`WholeWritten::RewriteFork::taken_back_by`, `documents.withdraw`).
         write(verbs::WRITE_WHOLE, form::WRITE_WHOLE_ARGS, form::WHOLE_WRITTEN, verbs::EDIT),

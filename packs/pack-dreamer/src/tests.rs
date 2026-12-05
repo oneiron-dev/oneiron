@@ -13,7 +13,7 @@ use proptest::prelude::*;
 use std::collections::BTreeSet;
 
 #[test]
-fn the_declaration_validates_with_no_body_pins_thirteen_files_and_its_pin_is_stable() {
+fn the_declaration_validates_with_no_body_pins_fourteen_files_and_its_pin_is_stable() {
     let d = declaration();
     assert_eq!(core_pack::validate(&d), Ok(()));
     assert_eq!(d.content_hash(), declaration().content_hash());
@@ -26,7 +26,40 @@ fn the_declaration_validates_with_no_body_pins_thirteen_files_and_its_pin_is_sta
     let pinned: Vec<_> = d.files.iter().map(|f| (f.path.clone(), f.hash, f.len)).collect();
     let table = model::table_text();
     let bytes: Vec<_> = files::ALL.iter().map(|(path, bytes)| (path.to_string(), ContentHash::of(bytes), bytes.len() as u64)).chain([(model::FILE.to_string(), ContentHash::of(table.as_bytes()), table.len() as u64)]).collect();
-    assert_eq!(pinned, bytes, "twelve files on disk and the rendered table, each pinned by the hash of its bytes");
+    assert_eq!(pinned, bytes, "thirteen files on disk and the rendered table, each pinned by the hash of its bytes");
+    assert_eq!(pinned.len(), 14);
+}
+
+/// The lead's line of 6 Dec: the pack ships the measured prompt v3 and no other. The shipped bytes' SHA-256 is the
+/// digest of the file as measured, and its length the measured 12,497 bytes; the declaration pins those bytes; the
+/// folder `prompts/` holds that one file; both positions' rows name it, the rendered table says so on each line, and
+/// the definition holds every extraction question to the prompt its position's line names. A changed byte turns
+/// the digest (shown on a copy, so the check is not blind).
+#[test]
+fn the_pack_ships_the_measured_extraction_prompt_byte_for_byte_and_both_positions_name_that_one_file() {
+    use sha2::{Digest, Sha256};
+    let sha256 = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let shipped = files::ALL.iter().find(|(path, _)| *path == files::EXTRACTION_PROMPT).expect("the prompt is a file of the pack").1;
+    assert_eq!((sha256(shipped).as_str(), shipped.len()), (model::EXTRACTION_PROMPT_SHA256, 12_497), "the shipped prompt is the measured v3, byte for byte");
+    let mut changed = shipped.to_vec();
+    changed[0] ^= 1;
+    assert_ne!(sha256(&changed), model::EXTRACTION_PROMPT_SHA256, "one changed byte turns the digest");
+    let pinned = declaration().files.into_iter().find(|f| f.path == files::EXTRACTION_PROMPT).expect("the declaration pins the prompt");
+    assert_eq!((pinned.hash, pinned.len), (ContentHash::of(shipped), 12_497));
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prompts");
+    let on_disk: Vec<String> = std::fs::read_dir(&folder).expect("the prompts folder reads").map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(on_disk, vec!["extraction_prompt.v3.json".to_string()], "one prompt in the pack's folder, no other");
+    assert_eq!(files::ALL.iter().filter(|(path, _)| path.starts_with("prompts/")).count(), 1, "one prompt among the pinned files");
+    assert!(TABLE.iter().all(|row| row.extraction_prompt == files::EXTRACTION_PROMPT), "every position names the one prompt");
+    let text = model::table_text();
+    for row in &TABLE {
+        assert!(text.lines().any(|l| l.starts_with(&format!("{} | ", row.position)) && l.ends_with(&format!(" | {}", files::EXTRACTION_PROMPT))), "{text}");
+    }
+    let definition = one_line(texts().into_iter().find(|(path, _)| *path == files::DREAMER).expect("the definition").1);
+    assert!(definition.contains("is asked with ONE prompt: the file of this pack that the line of the position in force names as its extraction prompt, the same file for every position."), "the definition follows the table");
+    let prompt = std::str::from_utf8(shipped).expect("UTF-8");
+    assert!(dotted_names(prompt).is_empty() && verbs_it_calls(prompt).is_empty() && !agent::CALLS.iter().any(|(verb, _, _)| prompt.contains(verb)), "the prompt names no verb: it is asked, never followed");
+    assert_eq!(texts().len(), files::ALL.len() - 1, "every other pinned file is one the Dreamer follows");
 }
 
 /// The owner's word on the model: ONE key selects the position, the default is the first, and every position of the
@@ -60,6 +93,32 @@ fn every_position_of_the_models_switch_has_one_row_of_the_table_and_the_default_
     assert!(d.keys.iter().all(|k| k.name == model_switch::KEY || !k.name.as_str().starts_with("dreamer.model")), "no second key of the model: the effort is a field of the table");
 }
 
+/// The table as the measuring job's first version gives it (the chief's line of 6 Dec 02:21), every value exactly:
+/// both positions hold the schema, the second through `answer_schema`, and the second runs ONE request in flight.
+#[test]
+fn the_table_holds_the_measured_values_and_the_second_position_runs_one_request_in_flight() {
+    let first = model::row(&model_switch::FIRST).expect("the first row");
+    let second = model::row(&model_switch::SECOND).expect("the second row");
+    let sampler = |s: model::Sampler| (s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty, s.frequency_penalty, s.repetition_penalty);
+    assert_eq!((first.effort, first.thought_budget_tokens, first.schema_held, first.schema_held_through, first.requests_in_flight), ("low", 4_096, true, "response_format json_schema", None));
+    assert_eq!(sampler(first.sampler), (1_000, 950, 20, 0, 0, 0, 1_000));
+    assert_eq!((second.effort, second.thought_budget_tokens, second.schema_held, second.schema_held_through, second.requests_in_flight), ("medium", 4_096, true, "answer_schema", Some(1)));
+    assert_eq!(sampler(second.sampler), (700, 800, 20, 0, 1_500, 0, 1_000));
+    let text = model::table_text();
+    assert!(!text.contains("no schema") && !text.contains("not held"), "both lines of the file say the schema is held: {text}");
+    assert!(text.lines().any(|l| l.starts_with(&format!("{} | ", model_switch::SECOND)) && l.contains("| schema held (answer_schema) | 1 |")), "{text}");
+}
+
+/// Need DREAM-JOB-WAKE-FORM, proved on the two forms: a Setting's Int reaches a call as an `i64` (the core's firing
+/// encodes it so and converts nothing), and `JobWake::planned_share` is a `u32`, so 400 thousandths of a line set in
+/// a key would be read as 800. (The pin against `JobWake::recipe`, a `RowKey`, is a difference of types: the notes.)
+#[test]
+fn a_settings_int_read_as_the_u32_share_of_a_job_wake_is_another_number_need_dream_job_wake_form() {
+    let as_the_firing_writes_it = postcard::to_allocvec(&400_i64).expect("an i64");
+    let read: u32 = postcard::from_bytes(&as_the_firing_writes_it).expect("a u32 reads it");
+    assert_ne!(read, 400, "the share would reach dispatch.wake as another number");
+}
+
 proptest! {
     /// A value of the switch that names no position, or is no name at all, reads as the default's row: the core takes
     /// no list of the values a key may hold.
@@ -74,9 +133,9 @@ proptest! {
     }
 }
 
-/// The ten jobs kept ready for G22 are the brief's: eight at their cadence key and the weave at its own trigger (the
-/// default of the Int key `dreamer.weave.longest_ms`), all nine on the home machine, taken again, late once then on
-/// from now; the resident's per arming at its subject under the power of its own name; each has its
+/// The ten jobs kept ready are the brief's: eight at their cadence key and the weave at the period of its Int key
+/// `dreamer.weave.longest_ms`, all nine on the home machine, taken again, late once then on from now; the
+/// resident's per arming at its subject, declared and armed under `dispatch.wake`; each calls `dispatch.wake`; each has its
 /// file; the keys they alone read are declared with them and not before.
 #[test]
 fn the_ten_jobs_kept_ready_fire_at_their_cadence_keys_on_the_home_machine_and_the_residents_is_armed_for_one_resident() {
@@ -85,20 +144,22 @@ fn the_ten_jobs_kept_ready_fire_at_their_cadence_keys_on_the_home_machine_and_th
     for job in &ready {
         assert!(files::of_job(&job.name).is_some_and(|path| files::ALL.iter().any(|(p, _)| *p == path)), "{} has its file", job.name);
         if job.name == jobs::RESIDENT {
-            assert_eq!((job.when.clone(), job.arm_by.clone(), job.place.clone()), (When::PerArming, ArmBy::Power(jobs::RESIDENT), JobPlace::Subject));
+            assert_eq!((job.when.clone(), job.arm_by.clone(), job.place.clone()), (When::PerArming, ArmBy::Power(jobs::CALLS), JobPlace::Subject));
+            assert_eq!(job.power, Some(jobs::CALLS), "declared under the power its call is judged under, the one it is armed under");
             assert_ne!(job.runs_on, RunsOn::HomeMachine, "it fires on the machine where it was armed");
         } else {
             match &job.when {
-                When::Setting(cadence) => assert!(their_keys.iter().any(|k| k.name == *cadence), "{cadence} is declared with its job"),
-                When::Every { period_ms } => {
+                When::Setting(key) if job.name == jobs::WEAVE => {
                     let longest = declaration().keys.into_iter().find(|k| k.name == keys::WEAVE_LONGEST_MS).expect("the weave's longest wait is declared today");
-                    assert_eq!((job.name.clone(), Value::Int(i64::try_from(*period_ms).expect("a day fits"))), (jobs::WEAVE, longest.default), "the weave alone has its own trigger, at the default of its Int key");
+                    assert_eq!((key.clone(), longest.default), (keys::WEAVE_LONGEST_MS, Value::Int(86_400_000)), "the weave's period is its Int key of milliseconds");
                 }
+                When::Setting(cadence) => assert!(their_keys.iter().any(|k| k.name == *cadence), "{cadence} is declared with its job"),
                 other => panic!("{} fires at {other:?}", job.name),
             }
             assert_eq!((job.runs_on, job.may_be_taken_again, job.late.clone()), (RunsOn::HomeMachine, true, Late::Run), "{}", job.name);
         }
         assert!(!job.wakes_stopped_vault, "no job wakes a stopped vault");
+        assert_eq!(job.verb_called(), &jobs::CALLS, "{} calls dispatch.wake", job.name);
     }
     assert_eq!(their_keys.len(), 11, "nine cadences and the two digest keys");
     assert!(their_keys.iter().all(|k| k.name != keys::WEAVE_LONGEST_MS), "the weave's longest wait is an Int declared today, not a cadence");
@@ -106,8 +167,21 @@ fn the_ten_jobs_kept_ready_fire_at_their_cadence_keys_on_the_home_machine_and_th
     assert!(their_keys.iter().all(|k| k.name.is_under(&PACK) && k.set_by.is_normal() && !declared.keys.iter().any(|d| d.name == k.name)), "not declared before G22");
     let mut with_jobs = declaration();
     with_jobs.keys.extend(their_keys);
-    with_jobs.jobs = ready;
-    assert_eq!(core_pack::validate(&with_jobs).map_err(|r| r.word), Err(core_pack::words::NOTHING_RUNS_IT), "today's build refuses a bodyless pack's job");
+    with_jobs.jobs = ready.clone();
+    with_jobs.grant_asked.powers.insert(jobs::CALLS);
+    let refusal = core_pack::validate(&with_jobs).expect_err("today's build refuses the Dreamer's jobs");
+    assert_eq!(refusal.word, core_pack::words::JOB_CALL, "{refusal}");
+    assert!(refusal.to_string().contains(agent::DREAMER.as_str()), "refused for the agent the pack does not bring (G30): {refusal}");
+    // The resident's job alone names no agent of the pack's: the install takes it under dispatch.wake's power, and
+    // refuses it armed under any other power (the chief's line: whoever arms it holds the power its call is judged under).
+    let resident = ready.iter().find(|j| j.name == jobs::RESIDENT).expect("the resident's job").clone();
+    let mut alone = declaration();
+    alone.grant_asked.powers.insert(jobs::CALLS);
+    alone.keys.extend(jobs_when_a_job_names_its_verb().1);
+    alone.jobs = vec![resident.clone()];
+    assert_eq!(core_pack::validate(&alone).map_err(|r| r.word), Ok(()), "the resident's job under dispatch.wake installs");
+    alone.jobs = vec![resident.armed_under(jobs::RESIDENT)];
+    assert_eq!(core_pack::validate(&alone).map_err(|r| r.word), Err(core_pack::words::JOB_CALL), "armed under the job's own name: refused");
     assert_eq!(jobs::CALLS.as_str(), "dispatch.wake");
 }
 
@@ -165,8 +239,10 @@ fn items(text: &str) -> Vec<String> {
     items.into_iter().map(|item| one_line(&item)).filter(|item| !item.is_empty()).collect()
 }
 
+/// The files the Dreamer follows, each with its text: every pinned file but the extraction prompt, which is the
+/// question put to the model and no file of steps (its own test holds that it names no verb).
 fn texts() -> Vec<(&'static str, &'static str)> {
-    files::ALL.iter().map(|(path, bytes)| (*path, std::str::from_utf8(bytes).expect("UTF-8"))).collect()
+    files::ALL.iter().filter(|(path, _)| *path != files::EXTRACTION_PROMPT).map(|(path, bytes)| (*path, std::str::from_utf8(bytes).expect("UTF-8"))).collect()
 }
 
 /// The keys and the kind of the care pack that the profile recipe reads.

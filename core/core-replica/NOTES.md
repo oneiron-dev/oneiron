@@ -5,6 +5,48 @@ file's parts below "Second pass") and the copies part (`src/copies/NOTES.md`). S
 `build/w4/replica-2/core`): the halves joined; the part "Second pass" covers the whole crate. Third pass (wave 6, one
 builder, copy `build/w6/replica-3/core`): what the builders above and beside Replica asked for; the part "Third pass".
 
+## The core wave of 4 Dec, run "a delete that travels" (need ART-N5: an unpublish brought back by the exchange)
+
+check_s: 0.53 | test_s: 3.20 | rust_lines: 14872 (from `tools/crate_seconds.sh core-replica`, run on the builders' host beside
+other builds, not on the measuring machine; workspace_s 2.13)
+
+- cdt-1 | FAULT | heavy | mended in this crate; the Gate's half is a patch of the run's lead (`call.rs`, `write`): A BODY'S
+  PLAIN DELETE TRAVELS. The first join of Replica's delete mark to a body's batch was taken out because the mark kept its
+  key out for good and took a row written again LATER at the key away on every machine. The kept replica line's first
+  commit (fo-replica-21) is ported: a mark of a row whose kind is KNOWN here to be joined by its later stamp is ordered by
+  stamps (`DeleteMark::by_stamp`, `DeleteMark::keeps_out`): a row stamped at or before the mark's moment is gone on every
+  machine, a row written after it stands on every machine, a tie goes to the delete; two marks of one key join to one.
+  `deletes_that_travel(view, kinds, batch, at)` is the door's one call: the batch to apply and `stamp_from`, the least
+  moment of the commit (one past a mark ordered by stamps, and one past the row held, at a key the batch puts under).
+  A record's key (joined by identity) and a kind not known here stay out for good; a put under such a key is refused
+  `replica.key_deleted_for_good`. Proved through two paired machines (proofs-host `delete_that_travels.rs`: the three
+  orders) and here (`delete_order_tests`, every order of every subset; `delete_reach_tests`).
+- cdt-2 | FAULT | medium | mended (the kept line's mends, written by hand: its later commits conflict with today's
+  receive code): one removal for both sides (`Removal::remove_beside`: the writer takes out the row's lineage, archive
+  mark and index entries as a peer's `Removal::remove` does); no second mark beside Memory's own delete or Replica's own
+  move; no mark for a row of a table only the core's own moves take out (every peer refuses such a mark at every
+  exchange).
+- cdt-3 | FAULT | medium | mended: a delete mark keeps its row's KEY; once Memory's erase of the row stands the mark orders
+  nothing and kept that key where no erase reaches it. The erase takes it with it (`reach::delete_mark_an_erase_takes`:
+  at the door and where an erase mark arrives), and a delete mark that arrives where the row's erase stands is not
+  landed. So do the delete marks of the rows Memory's erase reaches with it (one helper,
+  `reach::delete_marks_erases_take`, at the door, on an arriving unit and in `MarkChain::take`). Tests:
+  `a_rows_erase_takes_its_delete_mark_with_it_on_the_writer_and_on_a_peer`,
+  `an_erase_that_reaches_a_derived_row_takes_that_rows_delete_mark_on_both_machines`.
+- cdt-4 | CONTRACT-GAP | medium | mended for the ways in over a live vault: `MarkChain::take` takes the delete mark held
+  here out with an erase mark it is handed; a fresh state (`behind::replacement_taken`), an image over a live vault and
+  an approval of retained rows (`copies::archive::take_mark_of_copy`) do not land a copy's own delete mark of a row whose
+  erase stands. Open: an archive brought in and an image landed into an empty place land a copy's delete mark beside
+  its erase where the copy holds both (a copy made before this run). Tests:
+  `a_fresh_state_that_holds_a_rows_erase_takes_its_delete_mark_with_it`,
+  `an_image_that_holds_a_rows_erase_takes_the_delete_mark_held_here_with_it`.
+- cdt-5 | CONTRACT-GAP | medium | open (fo-replica-24 stands): the delete mark of a row never written again is never
+  dropped, so its row's key stays in `replica.delete_mark` for good; Memory's erase is not asked of a key whose row is
+  gone. A pack whose key is made of a person's words keeps those words there.
+- cdt-6 | SILENT | light | open, the shape of fo-replica-3 and 4 now for a delete too: the mark sits at the whole world of
+  its row; a machine whose carriage admits the row's room but not its whole world takes the row and never the mark: it
+  keeps the row, and its copy is refused (`memory.row_deleted`) by the deleter at every exchange.
+
 ## The fan-out (three findings of the read of the whole core: a row beside a unit, a redaction that arrives, a mark and a narrowed Grant; then a mend run on their second reading)
 
 check_s: 1.05 | test_s: 3.01 | rust_lines: 13525 (from `tools/crate_seconds.sh core-replica`, run on the builders' host
@@ -121,7 +163,7 @@ cw5-1 | CROSS-NOTION | heavy | A vector entry that lands (`receive::take_row`, b
 cw5-2 | CONTRACT-GAP | medium | `receive::roster_made_here` is the one list of rosters: the receive's door refuses them and the point, the compare and the hand-over leave them out, though Scope declares their kinds to travel. Test: `the_compare_leaves_out_the_rosters_each_machine_makes_from_counted_acts`.
 cw5-3 | CONTRACT-GAP | medium | A pick made while the old home is away carries the picked machine's signed word on its id (two machines, moment) and its compare (`HandOverRecord::picked_by_to`, `PURPOSE_PICKED`); an arriving pick is taken only with it. Machine's part keeps no moment of its pick, so the pick's moment is the picked machine's word, not the counted act's. Test: `a_pick_that_arrives_is_taken_only_with_the_picked_machines_word_on_its_moment_and_compare`.
 cw5-4 | CONTRACT-GAP | light | `copies::arriving_handover_holds` takes the held record as a value; the receive reads it.
-cw5-5 | CROSS-NOTION | medium | `with_delete_marks(view, kinds, batch, at)` joins Replica's delete mark to every plain delete of a travelling row in a body's batch (Memory's tables and marks left to their own moves). Until the Gate's commit door calls it, a body's delete (Run's owed outcome among them) does not travel; TRIAL[replica-5] stays for that. Tests: `delete_marks_tests.rs`.
+cw5-5 | CROSS-NOTION | medium | `with_delete_marks(view, kinds, batch, at)` joins Replica's delete mark to every plain delete of a travelling row in a body's batch (Memory's tables and marks left to their own moves). Until the Gate's commit door calls it, a body's delete (Run's owed outcome among them) does not travel (the door's call is `deletes_that_travel` since cdt-1). Tests: `delete_marks_tests.rs`.
 
 ## Core wave, run 4 (a record of a hand-over lands only as its next proved state; one door for every way in)
 

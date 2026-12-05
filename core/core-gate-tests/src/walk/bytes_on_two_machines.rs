@@ -91,12 +91,11 @@ fn g3_a_row_that_uses_large_bytes_reaches_a_second_machine_with_them() {
     assert_eq!(files_of_bytes(b.folders.store()), 1, "one file of them there");
 }
 
-/// NOT SO TODAY (the reason of the ignore): the delete of the row by its pack's body on the first machine should take
-/// the row from both machines and leave no file of the bytes on either. It needs Replica's delete mark joined to a
-/// body's batch (`call.rs`, `write`), and that mark, as it is, takes away a row written again later under the same
-/// key (the last test of this file). An ERASE travels and frees the bytes on both machines (the next test).
+/// The delete of the row by its pack's body on the first machine takes the row from both machines and leaves no file
+/// of the bytes on either: the commit door joins Replica's delete mark to a body's batch (`call.rs`, `write`), and the
+/// mark of a plain row is ordered by stamps, so it does not take away a row written again later under the same key
+/// (the last test of this file). It was ignored until that order was built. An ERASE travels too (the next test).
 #[test]
-#[ignore = "a body's plain delete does not travel yet: Replica's delete mark would take away a row written again later under its key"]
 fn g3_the_delete_of_a_row_frees_its_large_bytes_on_both_machines() {
     let f = Folders::new();
     let (mut a, mut b) = two_with_shelf(&f);

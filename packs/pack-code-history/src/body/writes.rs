@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityBody, EntityId, Filter, NewClaim, NewEdge, NewEntity, NewRecord, RecordId, Source, Stake, TABLE_EDGE, TABLE_ENTITY, claim_key, edge_key, record_key};
+use core_pack_api::document::DocumentId;
+use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityBody, EntityId, Filter, NewClaim, NewEdge, NewEntity, NewRecord, RecordBody, RecordId, Source, Stake, TABLE_EDGE, TABLE_ENTITY, TABLE_RECORD, claim_key, edge_key, record_key};
 use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, RowKey};
 use core_pack_api::{Answer, HeardChanges};
@@ -16,7 +17,7 @@ use crate::conflict_claim::{ConflictResolution, OpenConflict, check_branch_label
 use crate::file_mode::validate_code_file_mode;
 use crate::forms::*;
 use crate::repository_path::{check_repository_path, check_text_field};
-use crate::rows::{CommitStored, check_tree, hex, id_text, manifest, tree_hash, unhex};
+use crate::rows::{CommitStored, StoredTree, check_tree, hex, id_text, manifest_lines, tree_hash, unhex};
 use crate::cjs_symbols::{CjsRelationKind, import_pairs, is_cjs_source_path, parse_cjs_file};
 use crate::rust_symbols::{ADJACENT_EDGE_WEIGHT, DefinitionsByName, MENTIONS_EDGE_WEIGHT, adjacent_definition_pairs, is_rust_source_path, parse_rust_definitions};
 use crate::{SYMBOL_ID, keys, kinds, relations, words};
@@ -78,6 +79,29 @@ impl Act<'_> {
         done(&RepositoryNamed { repository }, batch, words::REGISTERED)
     }
 
+    /// A file of a repository made a document with its first text, at the repository's own place and written from
+    /// it. Its key is made from the act, as a repository's: Memory makes no id from a row's content (the path).
+    /// One document for each file: a path that stands answers its file again for the same text, and is refused for
+    /// another (the document is edited with `documents.edit`). A text past `code.file.document_bytes` stays bytes.
+    pub(super) fn file_open(&self, args: FileOpenArgs) -> Result<Answer, Refusal> {
+        check_repository_path(&args.path).map_err(invalid)?;
+        let (at, repository) = self.in_repository(args.repository)?;
+        let ceiling = at.text_ceiling();
+        if ceiling > 0 && args.text.len() as u64 > ceiling {
+            return Err(Refusal::new(words::INVALID, format!("the text is longer than the Setting {} lets a file document be: it is committed as bytes; a larger value, or 0 for no ceiling, would let it through", keys::FILE_DOCUMENT_BYTES)));
+        }
+        if let Some(file) = at.standing_file(args.repository, &args.path) {
+            return match at.document_at(file, None) {
+                Some(read) if read.text == args.text => done(&FileOpened { file }, Batch::new(), words::FILE_OPENED),
+                _ => Err(Refusal::new(words::INVALID, format!("the path is the file document {} already: its text is edited with documents.edit", id_text(file)))),
+            };
+        }
+        let fields = BTreeMap::from([("repository".to_owned(), id_text(args.repository)), ("path".to_owned(), args.path.clone())]);
+        let new = NewEntity { origin: at.cx.act.to_stored().to_vec(), place: at.place, label: args.path, fields, level: level::PRIVATE, document: Some(args.text), source: Source::UserStated, written_from: vec![repository] };
+        let (EntityId(file), batch) = at.core.memory().put_entity(at.view, at.kind(&kinds::FILE), &at.writer(), new)?;
+        done(&FileOpened { file }, batch, words::FILE_OPENED)
+    }
+
     /// The archive of a repository (nothing is deleted), and its restore.
     pub(super) fn archive(&self, named: RepositoryNamed, archive: bool) -> Result<Answer, Refusal> {
         let key = Self::repository_key(named.repository);
@@ -103,40 +127,93 @@ impl Act<'_> {
         Ok((hash, batch.put(Draft::of(key.clone(), kinds::BLOB, self.place, &(bytes.len() as u64))).use_blob(key, staged)))
     }
 
-    /// The tree a caller handed in, checked, with the rows of the bytes it brought.
-    fn tree_handed(&self, repository: Id, handed: TreeHanded) -> Result<(TreeMap, Batch), Refusal> {
+    /// The tree a caller handed in, checked, with the rows of the bytes it brought and their hashes.
+    fn tree_handed(&self, repository: Id, handed: TreeHanded) -> Result<(TreeMap, Batch, BTreeSet<[u8; 32]>), Refusal> {
         let (mut tree, mut batch, mut kept) = (TreeMap::new(), Batch::new(), BTreeSet::new());
-        match handed {
-            TreeHanded::Hashes(hashes) => tree = hashes,
-            TreeHanded::Files(files) => {
-                for file in files {
-                    check_repository_path(&file.path).map_err(invalid)?;
-                    validate_code_file_mode(file.mode).map_err(invalid)?;
-                    let (hash, with) = self.keep_bytes(repository, &file.bytes, &mut kept, batch)?;
-                    batch = with;
-                    if tree.insert(file.path, TreePath::Bytes { hash: hash.0, bytes: file.bytes.len() as u64, mode: file.mode }).is_some() {
-                        return Err(Refusal::new(words::INVALID, "a tree names a path once"));
-                    }
+        let named_once = || Refusal::new(words::INVALID, "a tree names a path once");
+        let (bytes, named) = match handed {
+            TreeHanded::Hashes(hashes) => {
+                // A version is pinned by this pack's own read of the file's head, never named by a caller.
+                if hashes.values().any(|entry| matches!(entry, TreePath::Document { .. })) {
+                    return Err(Refusal::new(words::INVALID, "a tree by hashes names bytes only: a file document is handed by its entity and read here"));
                 }
+                tree = hashes;
+                (Vec::new(), Vec::new())
+            }
+            TreeHanded::Files(files) => (files, Vec::new()),
+            TreeHanded::Documents { files, bytes } => (bytes, files),
+        };
+        for file in bytes {
+            check_repository_path(&file.path).map_err(invalid)?;
+            validate_code_file_mode(file.mode).map_err(invalid)?;
+            let (hash, with) = self.keep_bytes(repository, &file.bytes, &mut kept, batch)?;
+            batch = with;
+            if tree.insert(file.path, TreePath::Bytes { hash: hash.0, bytes: file.bytes.len() as u64, mode: file.mode }).is_some() {
+                return Err(named_once());
+            }
+        }
+        for file in &named {
+            check_repository_path(&file.path).map_err(invalid)?;
+            validate_code_file_mode(file.mode).map_err(invalid)?;
+            self.file_of(repository, file.file)?;
+        }
+        // One file is named under one path: a second name would be a second history of one file.
+        if named.iter().map(|file| file.file).collect::<BTreeSet<_>>().len() != named.len() {
+            return Err(Refusal::new(words::INVALID, "a tree names one file document under one path"));
+        }
+        // Every file read in the act's ONE view: the pins are of one moment.
+        let asked: Vec<_> = named.iter().map(|file| (DocumentId::head(EntityId(file.file)), None)).collect();
+        for (file, read) in named.into_iter().zip(self.core.memory().read_many_at(self.view, &asked)) {
+            let read = read.ok_or_else(|| not_there("the file's document"))?;
+            if tree.insert(file.path, TreePath::Document { file: file.file, version: read.version, mode: file.mode }).is_some() {
+                return Err(named_once());
             }
         }
         check_tree(&tree).map_err(invalid)?;
-        Ok((tree, batch))
+        Ok((tree, batch, kept))
+    }
+
+    /// A tree as its rows keep it: every path goes into a name row written FROM the file document or the bytes it
+    /// names and from the repository (the erase of either takes the name; a path is a name a person chose, whatever
+    /// the file holds), and the tree row keeps the name row's id. Bytes the vault does not hold yet (a tree by
+    /// hashes of a repository kept by pointer) are no row to write from: their name is written from the repository
+    /// alone, and a capture cannot add the bytes as its source (CODEH-N10).
+    fn put_names(&self, repository_id: Id, repository: &RowKey, tree: TreeMap, mut batch: Batch, kept: &BTreeSet<[u8; 32]>) -> Result<(StoredTree, Batch), Refusal> {
+        let (memory, writer, act) = (self.core.memory(), self.writer(), self.cx.act.to_stored());
+        let mut stored = StoredTree::default();
+        for (number, (path, entry)) in tree.into_iter().enumerate() {
+            let (field, named_from) = match &entry {
+                TreePath::Document { file, .. } => (("file", id_text(*file)), Some(RowKey::by_id(TABLE_ENTITY, *file))),
+                TreePath::Bytes { hash, .. } => {
+                    let key = Self::blob_key(repository_id, hash);
+                    let held = kept.contains(hash) || self.row(&key, &kinds::BLOB).is_some();
+                    (("blob", hex(hash)), held.then_some(key))
+                }
+            };
+            let fields = BTreeMap::from([(field.0.to_owned(), field.1)]);
+            let origin = [&act[..], b"/name/", &(number as u64).to_le_bytes()].concat();
+            let written_from = named_from.into_iter().chain([repository.clone()]).collect();
+            let new = NewRecord { place: self.place, text: path, fields, source: Source::UserStated, level: level::PRIVATE, written_from, origin };
+            let (RecordId(name), with) = memory.put_record_in_batch(self.view, self.kind(&kinds::PATH_NAME), &writer, new, &batch)?;
+            stored.named.insert(name, entry);
+            batch = batch.and(with);
+        }
+        Ok((stored, batch))
     }
 
     /// The commit's Record and, for a new tree, its snapshot Records, in one batch.
-    fn put_commit(&self, repository: &RowKey, message: String, mut stored: CommitStored, tree: Option<&TreeMap>, mut batch: Batch) -> Result<(Id, Batch), Refusal> {
+    fn put_commit(&self, repository: &RowKey, message: String, mut stored: CommitStored, tree: Option<&StoredTree>, mut batch: Batch) -> Result<(Id, Batch), Refusal> {
         let (memory, writer) = (self.core.memory(), self.writer());
         let act = self.cx.act.to_stored();
         let record = |text: String, fields: BTreeMap<String, String>, origin: Vec<u8>| NewRecord { place: self.place, text, fields, source: Source::UserStated, level: level::PRIVATE, written_from: vec![repository.clone()], origin };
         if let Some(tree) = tree {
             // The key's value is the size of one part: a larger tree is kept in more Records and is not refused.
             let part = self.cx.settings.get(&keys::SNAPSHOT_FILES).and_then(Value::as_int).unwrap_or(keys::SNAPSHOT_FILES_DEFAULT).max(1) as usize;
-            let paths: Vec<_> = tree.iter().collect();
-            for (number, paths) in paths.chunks(part).enumerate() {
+            let lines = manifest_lines(tree);
+            for (number, lines) in lines.chunks(part).enumerate() {
                 let fields = BTreeMap::from([("repository".to_owned(), id_text(stored.repository))]);
                 let origin = [&act[..], b"/tree/", &(number as u64).to_le_bytes()].concat();
-                let (RecordId(snapshot), with) = memory.put_record(self.view, self.kind(&kinds::SNAPSHOT), &writer, record(manifest(paths.iter().copied()), fields, origin))?;
+                let (RecordId(snapshot), with) = memory.put_record(self.view, self.kind(&kinds::SNAPSHOT), &writer, record(lines.concat(), fields, origin))?;
                 stored.snapshots.push(snapshot);
                 batch = batch.and(with);
             }
@@ -148,7 +225,8 @@ impl Act<'_> {
     pub(super) fn commit_record(&self, args: CommitRecordArgs) -> Result<Answer, Refusal> {
         let (at, repository) = self.in_repository(args.repository)?;
         let parent = args.parent.map(|parent| at.commit(args.repository, parent)).transpose()?;
-        let (tree, batch) = at.tree_handed(args.repository, args.tree)?;
+        let (tree, batch, kept) = at.tree_handed(args.repository, args.tree)?;
+        let (tree, batch) = at.put_names(args.repository, &repository, tree, batch, &kept)?;
         let tree_hash = tree_hash(&args.message, &tree);
         let fold = commit_fold(CommitKind::Commit, &tree_hash, Some(at.cx.act), parent.as_ref().map(|parent| parent.stored.fold), None);
         let stored = CommitStored { repository: args.repository, kind: CommitKind::Commit, parent: args.parent, reverted_to: None, snapshots: Vec::new(), tree_hash, fold, receipt: at.cx.act, evidence: args.evidence };
@@ -176,7 +254,7 @@ impl Act<'_> {
             return Err(Refusal::new(words::INVALID, "a revert names its parent or an ancestor of it"));
         }
         let message = format!("revert to {}", to.id.to_hex());
-        let tree_hash = tree_hash(&message, &at.tree(&to.stored)?);
+        let tree_hash = tree_hash(&message, &at.stored_tree(&to.stored)?);
         let fold = commit_fold(CommitKind::Revert, &tree_hash, Some(at.cx.act), Some(parent.stored.fold), Some(to.stored.fold));
         // The tree is the older commit's own: the same snapshot Records, no second copy.
         let stored = CommitStored { repository: args.repository, kind: CommitKind::Revert, parent: Some(parent.id), reverted_to: Some(to.id), snapshots: to.stored.snapshots.clone(), tree_hash, fold, receipt: at.cx.act, evidence: Vec::new() };
@@ -187,7 +265,7 @@ impl Act<'_> {
     /// One link of the chain computed again: the commit's tree hash from its snapshot, its fold from its parent's.
     fn link_folds(&self, commit: &Commit) -> Result<(), Refusal> {
         let differs = |what: &str| Refusal::new(words::FOLD_DIFFERS, format!("{what} of the commit {} differs from the stored one", commit.id.short()));
-        if tree_hash(&commit.message, &self.tree(&commit.stored)?) != commit.stored.tree_hash {
+        if tree_hash(&commit.message, &self.stored_tree(&commit.stored)?) != commit.stored.tree_hash {
             return Err(differs("the tree's hash"));
         }
         // A link whose other end is not there (or is another repository's) does not fold.
@@ -259,11 +337,31 @@ impl Act<'_> {
         NewClaim { subject: EntityId(repository), predicate: kinds::CONFLICT, value: hex(&value), holds: Window::ALWAYS, place: self.place, source: Source::UserStated, stake: Stake::Ordinary, level: level::PRIVATE, written_from, origin: self.cx.act.to_stored().to_vec() }
     }
 
-    /// A conflict is data: a Claim about the repository over the evidence the caller is shown.
+    /// The rows of the files of `repository` that a path of `paths` names: the file document opened at it, and every
+    /// file document or bytes a commit's tree gave it (its name rows). A claim that copies such a path is written
+    /// from them, so the erase of any one of those files takes the claim and the path with it. A path is a name a
+    /// person chose, whatever the file holds: bytes are a source as a document is.
+    fn files_named(&self, repository: Id, paths: &[String]) -> Vec<RowKey> {
+        let asked: BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+        let of_my_kind = Filter { kinds: vec![kinds::PATH_NAME], inside: Some(self.place), ..Filter::default() };
+        let names: Vec<(RowKey, RecordBody)> = self.core.memory().read_rows(self.view, &TABLE_RECORD, &of_my_kind, 0).into_iter().filter_map(|seen| Some((seen.key, seen.row.read::<RecordBody>()?))).filter(|(_, body)| asked.contains(body.text.as_str())).collect();
+        let renamed = names.iter().filter_map(|(_, body)| body.fields.get("file").and_then(|file| crate::rows::text_id(file)));
+        let opened = paths.iter().filter_map(|path| self.standing_file(repository, path));
+        let files: BTreeSet<Id> = renamed.chain(opened).filter(|file| self.file_of(repository, *file).is_ok()).collect();
+        // Bytes are a row of a plain table, which a claim's newer version may not name as a source: the claim is
+        // written from the bytes' name rows, each written from the bytes, and the erase of the bytes takes them all.
+        let of_this_repository = |body: &RecordBody| unhex(body.fields.get("blob")?)?.try_into().ok().filter(|hash: &[u8; 32]| self.row(&Self::blob_key(repository, hash), &kinds::BLOB).is_some());
+        let bytes: BTreeSet<RowKey> = names.iter().filter(|(_, body)| of_this_repository(body).is_some()).map(|(key, _)| key.clone()).collect();
+        files.into_iter().map(|file| RowKey::by_id(TABLE_ENTITY, file)).chain(bytes).collect()
+    }
+
+    /// A conflict is data: a Claim about the repository over the evidence the caller is shown, written from every
+    /// file document its paths name.
     pub(super) fn conflict_record(&self, args: ConflictRecordArgs) -> Result<Answer, Refusal> {
         let (at, _) = self.in_repository(args.repository)?;
+        let files = at.files_named(args.repository, &args.paths);
         let open = OpenConflict::new(id_text(args.repository), args.branch, args.trees, args.paths, args.proposals).map_err(invalid)?;
-        let new = at.conflict_claim(args.repository, open.to_bytes(), args.evidence);
+        let new = at.conflict_claim(args.repository, open.to_bytes(), args.evidence.into_iter().chain(files).collect());
         let (ClaimId(conflict), batch) = at.core.memory().state_claim(at.view, at.kind(&kinds::CONFLICT), &at.writer(), new)?;
         done(&ConflictNamed { conflict }, batch, words::CONFLICT_RECORDED)
     }
@@ -274,8 +372,9 @@ impl Act<'_> {
         let key = claim_key(EntityId(args.repository), ClaimId(args.conflict));
         let claim = at.core.memory().read_row(at.view, &key).and_then(|row| row.read::<ClaimBody>());
         let open = claim.and_then(|claim| OpenConflict::from_bytes(&unhex(&claim.value)?).ok()).ok_or_else(|| not_there("the open conflict"))?;
+        let files = at.files_named(args.repository, &args.paths);
         let resolution = ConflictResolution::new(open.repository(), open.branch(), args.conflict, args.resolved_tree, args.paths).map_err(invalid)?;
-        let new = at.conflict_claim(args.repository, resolution.to_bytes(), Vec::new());
+        let new = at.conflict_claim(args.repository, resolution.to_bytes(), files);
         let (ClaimId(conflict), batch) = at.core.supersede_own_claim(at.view, at.kind(&kinds::CONFLICT), &at.writer(), &key, new)?;
         done(&ConflictNamed { conflict }, batch, words::RESOLVED)
     }
@@ -287,14 +386,16 @@ impl Act<'_> {
         let (mut batch, mut kept, mut files) = (Batch::new(), BTreeSet::new(), 0);
         for file in &args.files {
             let hash = BlobHash::of(&file.bytes).0;
-            if tree.get(&file.path).is_none_or(|TreePath::Bytes { hash: named, .. }| *named != hash) {
+            if !matches!(tree.get(&file.path), Some(TreePath::Bytes { hash: named, .. }) if *named == hash) {
                 return Err(Refusal::new(words::INVALID, "a captured file's bytes are not the bytes the commit's tree names for its path"));
             }
             let before = kept.len();
             batch = at.keep_bytes(args.repository, &file.bytes, &mut kept, batch)?.1;
             files += (kept.len() - before) as u64;
         }
-        let left_outside = tree.values().filter(|TreePath::Bytes { hash, .. }| !kept.contains(hash) && at.row(&Self::blob_key(args.repository, hash), &kinds::BLOB).is_none()).count() as u64;
+        // A file document is in the vault by its kind: only bytes can be outside.
+        let outside = |entry: &TreePath| matches!(entry, TreePath::Bytes { hash, .. } if !kept.contains(hash) && at.row(&Self::blob_key(args.repository, hash), &kinds::BLOB).is_none());
+        let left_outside = tree.values().filter(|entry| outside(entry)).count() as u64;
         done(&Captured { commit: args.commit, files, left_outside }, batch, words::CAPTURED)
     }
 
@@ -316,6 +417,7 @@ impl Act<'_> {
             // A repository this act is not shown (archived, or gone) is skipped: nothing of the stretch is refused.
             let Some((_, green)) = at.pointer(repository, POINTER_GREEN).filter(|_| at.repository(repository).is_ok()) else { continue };
             let key = RowKey::new(kinds::INGEST, [&repository.to_stored()[..], b"/ingest"].concat());
+            let refused_key = RowKey::new(kinds::INGEST, [&repository.to_stored()[..], b"/refused"].concat());
             let before = at.row(&key, &kinds::INGEST).and_then(|row| row.read_in_form::<Ingested>().ok());
             if before.is_some_and(|before| before.commit == green.to) {
                 continue;
@@ -333,11 +435,25 @@ impl Act<'_> {
                         stood.len() - 1
                     });
                     let of_repository = stood[place].1.get(&id_text(repository)).map_or(&[][..], Vec::as_slice);
-                    let Ok((symbols, with)) = at.symbols(repository, &tree, of_repository) else { continue };
-                    batch = batch.and(with);
-                    symbols
+                    match at.symbols(repository, &tree, of_repository) {
+                        Ok((symbols, with)) => {
+                            batch = batch.and(with);
+                            symbols
+                        }
+                        // The repository's symbols stay as they were and the stretch goes on; the word is kept
+                        // beside the ingest's row, so a reader sees why its commit did not move.
+                        Err(refused) => {
+                            let kept = IngestRefused { commit: green.to, word: refused.word };
+                            let draft = Draft::in_form(refused_key, kinds::INGEST, row.place, &kept).map_err(|_| Refusal::new(words::INVALID, "the refused ingest's row does not encode"))?;
+                            batch = batch.put(draft);
+                            continue;
+                        }
+                    }
                 }
             };
+            if at.row(&refused_key, &kinds::INGEST).is_some() {
+                batch = batch.delete(refused_key);
+            }
             let files = changed.len() as u64;
             let kept = Ingested { commit: green.to, runs: before.map_or(0, |before| before.runs) + 1, files, symbols };
             let draft = Draft::in_form(key, kinds::INGEST, row.place, &kept).map_err(|_| Refusal::new(words::INVALID, "the ingest's row does not encode"))?;
@@ -389,11 +505,21 @@ impl Act<'_> {
         let mut ids = Vec::new();
         for (path, kind, name, ordinal, (start, end)) in &units {
             // The id is made under the repository's identity, from where the unit stands and not from its text:
-            // an edit above a symbol does not move its id.
-            let origin = Id::of(SYMBOL_ID, &[&repository.to_stored(), path.as_bytes(), kind.as_bytes(), name.as_bytes(), &ordinal.to_le_bytes()]);
+            // an edit above a symbol does not move its id. In a file document "where" is the file's entity, never
+            // its path: a rename keeps the symbol and its edges (old `code_symbol/keys.rs`, FIX 7809).
+            let stands_in = match tree.get(*path) {
+                Some(TreePath::Document { file, .. }) => [b"doc:".as_slice(), &file.to_stored()].concat(),
+                _ => path.as_bytes().to_vec(),
+            };
+            let origin = Id::of(SYMBOL_ID, &[&repository.to_stored(), &stands_in, kind.as_bytes(), name.as_bytes(), &ordinal.to_le_bytes()]);
             let fields = BTreeMap::from([("repository".to_owned(), id_text(repository)), ("path".to_owned(), (*path).clone()), ("kind".to_owned(), (*kind).to_owned()), ("lines".to_owned(), format!("{start}-{end}"))]);
-            // A symbol is written from its repository and from the bytes it was read from: an erase of either takes it.
-            let written_from: Vec<RowKey> = std::iter::once(source.clone()).chain(tree.get(*path).map(|TreePath::Bytes { hash, .. }| Self::blob_key(repository, hash))).collect();
+            // A symbol is written from its repository and from the bytes or the file document it was read from: an
+            // erase of either takes it.
+            let read_from = tree.get(*path).map(|entry| match entry {
+                TreePath::Bytes { hash, .. } => Self::blob_key(repository, hash),
+                TreePath::Document { file, .. } => RowKey::by_id(TABLE_ENTITY, *file),
+            });
+            let written_from: Vec<RowKey> = std::iter::once(source.clone()).chain(read_from).collect();
             let new = NewEntity { origin: origin.to_stored().to_vec(), place: self.place, label: name.clone(), fields, level: level::PRIVATE, document: None, source: Source::Inferred, written_from };
             let (id, with) = memory.put_entity(self.view, self.kind(&kinds::SYMBOL), &writer, new)?;
             ids.push(id);
@@ -424,6 +550,16 @@ impl Act<'_> {
             batch = batch.and(memory.delete_own_kind(self.view, &writer, key)?);
         }
         Ok((ids.len() as u64, batch))
+    }
+
+    /// The file document of `repository` opened at `path`, among the files the act is shown at its place.
+    // NEED[CODEH-N1]: read by kind and place, the project's files; a filter on a field would read one repository's.
+    fn standing_file(&self, repository: Id, path: &str) -> Option<Id> {
+        let of_my_kind = Filter { kinds: vec![kinds::FILE], inside: Some(self.place), ..Filter::default() };
+        let repository = id_text(repository);
+        let named = |body: &EntityBody| body.fields.get("repository") == Some(&repository) && body.fields.get("path").is_some_and(|named| named == path);
+        let mut files = self.core.memory().read_rows(self.view, &TABLE_ENTITY, &of_my_kind, 0).into_iter();
+        files.find(|seen| seen.row.read::<EntityBody>().is_some_and(|body| named(&body))).and_then(|seen| Id::from_stored(&seen.key.key))
     }
 
     /// The symbols the act is shown at its place, by the repository each names.
