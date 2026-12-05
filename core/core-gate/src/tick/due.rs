@@ -367,11 +367,6 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     if item.about.as_ref().is_some_and(|about| gate.store.snapshot().get(about).is_none()) {
         return disarm_about(gate, pass, item);
     }
-    // Need G22: a person's arming whose subject no longer stands, or whose job is no longer armed by a person, ends.
-    let armer = armer_now(gate, item, job, pass.times);
-    if armer == Armer::Gone {
-        return disarm_about(gate, pass, item);
-    }
     // Need COACH-JOB-SWITCH: a job switched off where it fires never fires, whatever the tick's first pass landed; its
     // row ends. A switch that does not read refuses this firing and keeps the row: a failed read ends no arming.
     match switch_on_at(gate, &gate.store.snapshot(), job, item) {
@@ -396,6 +391,13 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
             pass.refuse(r);
         }
         return;
+    }
+    // Need G22: a person's arming whose subject no longer stands, or whose job is no longer armed by a person, ends;
+    // decided by the machine that may claim the firing, as its copy stands.
+    let armer = armer_now(gate, item, job, pass.times);
+    if armer == Armer::Gone {
+        drop(view);
+        return disarm_about(gate, pass, item);
     }
     let work = core_run::work_of_due(item);
     // One act per occurrence, whatever the try: a firing again after a crash or a failure is a
