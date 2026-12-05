@@ -107,7 +107,7 @@ fn the_writers_money_is_the_hubs_so_no_loss_is_declared_and_fold_write_stays_und
 #[test]
 fn a_members_call_of_fold_output_read_is_refused_for_its_power_while_the_verb_is_not_built() {
     let mut vault = vault();
-    let agent = vault.let_in_agent("Scout", Some(home()));
+    let agent = vault.let_in_agent("reader-agent", Some(home()));
     let args = pack_context_folding::forms::OutputReadArgs { run: run(), handle: "output:stand-in-0001".into(), from: 0, len: 8 };
     let refusal = refused(vault.call_as(&agent.key, verbs::OUTPUT_READ, &args, home()));
     assert_eq!(refusal.word.as_str(), "grant.missing_power", "the Gate refuses it for its power, before the body: {refusal}");

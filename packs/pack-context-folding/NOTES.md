@@ -42,13 +42,25 @@ marked "(level)" below and here:
 
 - (level) A packet (`fold.packet.put`) and an epoch (`fold.write`, landed by `fold.land`) carry the highest band
   (`core_rows::scope::level`) of the rows they are written from: for a packet, the rows it names; for an epoch, every
-  turn of the span read and, when the ask's note goes to the writer, the turns that note was asked on (its row's
-  sources). A row the act is not shown, or whose band it cannot read (not one of Memory's records or entities), counts
-  as `level::UNSTAMPED`, the core's floor. Before, both were stamped PRIVATE whatever they were written from, so a
+  turn of the span read. A row the act is not shown, or whose band it cannot read (not one of Memory's records,
+  entities, claims or edges; claims and edges since mend run 2), counts as `level::UNSTAMPED`, the core's floor. Before, both were stamped PRIVATE whatever they were written from, so a
   span with a SENSITIVE or RESTRICTED turn gave a summary stamped for a PRIVATE reader. One function does it,
   `band_of_rows` in `src/body/mod.rs`.
 - (level) A SEALED row among those rows: a packet is refused `fold.span_sealed`, a fold ends `fold.span_sealed`, and
-  nothing is written; never a text stamped SEALED-derived.
+  nothing is written; never a text stamped SEALED-derived. (mend run 2) A note written from a SEALED turn is refused
+  `fold.span_sealed` before the put, by `fold.compact` and by `fold.mark`; a note owed again under a new ask's key is
+  not carried when a source of it is sealed since. A note joined from earlier asks is written from every list those
+  asks were made on (`AskNote::sources`), so an erase of a turn only an earlier list named takes it too.
+- (mend run 2) THE LEAD'S TWO RULES FOR WHAT A FOLD SENDS A MODEL (6 Dec 2026). (A) A row whose level is not known
+  never leaves: the ask's note (its row carries no level of its own) is NEVER put in the writer's request, whatever
+  the span's band; the span folds without it, as a note not shown always did. This drops the old rule of
+  `driver/request.rs` that sent the agent's note to the writer; the request's `note` key is always null and the
+  held call no longer names the note's row. (B) Every row whose words go to the writer is a source of the epoch: with
+  (A) the only words sent are the cut span's turns, the epoch's `written_from`; no turn of the hot tail goes, so an
+  erase of one leaves its words in no table
+  (`a_hot_tail_turn_the_note_quotes_goes_to_no_writer_and_its_erase_leaves_its_words_in_no_table`,
+  `a_note_over_an_all_public_span_never_reaches_the_writer_and_the_span_folds_into_a_public_epoch`, both run red
+  on 7b9b222fb).
 - (level) FAIL CLOSED BEFORE THE WRITER (need G109, as claim-extraction does): no route is PROVED allowed for a row's
   words yet (an offer's locality is the catalogue's word), so `fold.land` hands the writer only a span whose highest
   band is PUBLIC. Any other span is not handed to it: the work ends `fold.route_not_proved`, its ask is answered and
@@ -262,10 +274,8 @@ Beside the gate:
   neither), the writer's home and self-model (`writer_home` is ported and not called), `fold.writer` beyond `auto`,
   the margin law's measurements.
 
-- (run 8) THE WORK'S ORDER CARRIES KEYS AND VERSIONS ONLY. `WriteOrder` holds no note: the land act reads the asker's
-  note through the live ask's note row and names that row in the held call's `binds`; an ask gone ends the fold
-  before the writer's call, and a note no longer shown (erased with a turn it was asked on, or sealed by a redaction)
-  is not sent: the span, read at its versions, folds without it. With the pack switched off, an erase of an asked-on
+- (run 8) THE WORK'S ORDER CARRIES KEYS AND VERSIONS ONLY. `WriteOrder` holds no note; an ask gone ends the fold
+  before the writer's call. (mend run 2) No note is sent at all (rule A above), so the held call names no note's row. With the pack switched off, an erase of an asked-on
   turn leaves the note in no stored row and in no queued work (`with_the_body_switched_off_an_erase_of_an_asked_on_turn_leaves_the_note_in_no_row_and_in_no_queued_work`,
   run red: `run.pack_work` held it).
 - (run 8) THE FLIGHT STATE AND THE NOTE ARE TWO ROWS. The ask (run, the keys of the turns it was asked on, the flag
@@ -329,7 +339,9 @@ The spine is 1,721 lines (of them 100 are the board's forms and 100 the hub's ca
 - (run 7) After a redaction of a span turn while the paid call waits, the run's ask stays in flight: NOT PASSED,
   FOLD-SEALED-ASK-DELETE (traced under "How the writer is called").
 - (mend, piece G) A turn past the writer's input room read in pieces: `turn_pieces` and `flight_window` stand
-  unused; the room is the hub's (`context_tokens` of the model row; no name gives it to a caller) and each piece
+  unused, and THE PIECES RULE IS NOT RUNNING: the live fold (`fold.land`) never calls them, so a first turn past the
+  writer's input room is sent whole, not read in pieces (old `compaction/conversation.rs` 288); they stay unused
+  until the hub names the room; the room is the hub's (`context_tokens` of the model row; no name gives it to a caller) and each piece
   needs a writer's pass of its own. The five modules no verb reaches are named in `PORTED.md` as the next run's work
   and their lines are not counted as ported.
 - (mend 2) The old cut is ported (`summary_checks::steps_that_pin`; old `compaction_host/pending.rs`, `step_pins`):

@@ -130,3 +130,33 @@ fn a_note_written_from_a_sealed_turn_is_refused_fold_span_sealed_by_compact_and_
     assert!(holding(&mut vault, b"sealed-note-marker-0003").is_empty(), "no row holds the note");
     assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "no ask stands");
 }
+
+/// The reading's MED mod.rs:64: a SEALED claim among the rows a packet is written from is read at its level, and the
+/// packet is refused `fold.span_sealed` (before, a claim counted as the floor and a packet was written from it).
+#[test]
+fn a_packet_written_from_a_sealed_claim_is_refused_fold_span_sealed_and_nothing_is_written() {
+    use core_gate::core_body::part_a::memory::{PUT_ENTITY, PutEntityInput, STATE_CLAIM, StateClaimInput};
+    use core_pack_api::rows::memory::{EntityId, Source, Stake};
+    let mut vault = crate::set_up::vault();
+    let frame_of = |args: Vec<u8>| core_pack_api::ActInput { place: Some(home()), args, ..core_pack_api::ActInput::default() };
+    let topic = PutEntityInput { kind: kinds::EPOCH, origin: b"bed/topic".to_vec(), label: "the bed plan".into(), fields: Default::default(), level: level::PUBLIC, written_from: Vec::new() };
+    let topic: RowKey = postcard::from_bytes(&proofs_host::done(vault.owner_frame(PUT_ENTITY, frame_of(postcard::to_allocvec(&topic).expect("plain data")), home()), &PUT_ENTITY).0).expect("the entity's key");
+    let claim = StateClaimInput {
+        kind: core_pack_api::base::register::Name::new("memory.claim"),
+        subject: EntityId(core_pack_api::base::fingerprint::Id::from_stored(&topic.key).expect("an entity's key is its id")),
+        predicate: core_pack_api::base::register::Name::new("fact.says"),
+        value: "the bed plan is sealed".into(),
+        holds: core_pack_api::rows::scope::Window::ALWAYS,
+        source: Source::UserStated,
+        stake: Stake::Ordinary,
+        level: level::SEALED,
+        written_from: Vec::new(),
+        origin: b"bed/claim".to_vec(),
+    };
+    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&claim).expect("plain data"), ..core_pack_api::ActInput::default() };
+    let claim: RowKey = postcard::from_bytes(&proofs_host::done(vault.owner_frame(STATE_CLAIM, frame, home()), &STATE_CLAIM).0).expect("the claim's key");
+    let read = vec![turn(&mut vault, "a public turn", home()), claim];
+    let sealed = refused(vault.owner_answer(verbs::PACKET_PUT, &PacketArgs { run: run(), text: "kept for the next fold".into(), read }, home()));
+    assert_eq!(sealed.word, words::SPAN_SEALED, "{sealed}");
+    assert!(bands_of(&mut vault, &kinds::PACKET).is_empty(), "no packet stands");
+}
