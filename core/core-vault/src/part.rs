@@ -277,6 +277,11 @@ impl VaultPart {
         let seen = self.pinned_by.get(&signer.id()).is_none_or(|by| ancestry.is_ancestor(by, act));
         self.pins_of(signer).filter(|_| seen)
     }
+    /// The act from which the pins of the key of this id stand (its binding, the root's own pin act, the first act or
+    /// a hand-over); `None` for a key not pinned, or pinned before the act was kept.
+    pub fn pinned_by(&self, key: &Id) -> Option<ActId> {
+        self.pinned_by.get(key).copied()
+    }
     /// The signer's last sequence number in the fold, and its act.
     pub fn seq_of(&self, signer: &PublicKey) -> Option<(u64, ActId)> {
         self.seqs.get(signer).copied()

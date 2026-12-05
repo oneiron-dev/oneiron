@@ -15,12 +15,12 @@ fn own_pins(a: &mut StartA, m: &TestMachine, key: &KeyHandle) -> SignedAct {
 }
 
 /// The offer of `key`'s own pins (its proof, made where it is kept), signed by the key that will enrol it.
-fn offered(a: &StartA, key: &KeyHandle) -> Vec<u8> {
+pub(super) fn offered(a: &StartA, key: &KeyHandle) -> Vec<u8> {
     let pinned = core_vault::signer_pinned(&a.s.ks, key, a.vault).expect("the key's post-quantum keys");
     postcard::to_allocvec(&core_vault::part::PinOffered { pinned, key: a.s.ks.public(key).expect("a key of this test") }).expect("a pin encodes")
 }
 
-fn raise() -> Policy {
+pub(super) fn raise() -> Policy {
     Policy { signed_as: 2, ..Policy::default_of_the_build().next_revision() }
 }
 
@@ -85,7 +85,7 @@ fn a_hosted_vault_enters_line_2_only_once_the_owners_first_key_is_bound_and_pinn
 
 /// Start A on [`policy_tables`] with the root pinned and line 2 raised by it (the one Owner's key). Gives the
 /// machine, the signers, the raise, and every act in order.
-fn raised_by_the_pinned_root() -> (TestMachine, StartA, SignedAct, Vec<SignedAct>) {
+pub(super) fn raised_by_the_pinned_root() -> (TestMachine, StartA, SignedAct, Vec<SignedAct>) {
     let mut m = TestMachine::new(&policy_tables(), false);
     let mut a = start_a(&m);
     m.take_all(&a.acts);
@@ -100,7 +100,7 @@ fn raised_by_the_pinned_root() -> (TestMachine, StartA, SignedAct, Vec<SignedAct
 
 /// `person`, admitted, made an Owner whose kit enrols a key of owner grade on top of that key's own offer of its pins
 /// (the order every flow of the Gate signs: the pin, then the act that binds). Gives that key.
-fn an_owner_key_pinned_at_its_enrolment(a: &mut StartA, m: &mut TestMachine, person: PersonId) -> KeyHandle {
+pub(super) fn an_owner_key_pinned_at_its_enrolment(a: &mut StartA, m: &mut TestMachine, person: PersonId) -> KeyHandle {
     let admitted = Admitted { person, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
     let admit = a.s.next(m, &a.owner, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted));
     assert_eq!(m.take(&admit), FoldOutcome::Counted);
