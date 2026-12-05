@@ -25,11 +25,17 @@ fn key(act: &Act, args: &LinkArgs) -> RowKey {
     RowKey::new(kinds::PERSON_LINK, [&args.here.to_stored()[..], b"/", &rest.to_stored()[..]].concat())
 }
 
-/// Writes the link in `state`, from the person's own row: Memory's move brings the lineage, so an erase of the
-/// person reaches the row. A person whose row the act is not shown refuses the move.
+/// Writes the link in `state`, from the person's own row AND, when `there` is a person of this vault the act is
+/// shown, from that person's row too: Memory's move brings the lineage, so an erase of EITHER person reaches the
+/// row. A `there` that is no person the act is shown is an id the Owner typed of another vault's person, not an
+/// id of this vault (NOTES.md). A person here whose row the act is not shown refuses the move.
 fn set(act: &Act, args: &LinkArgs, state: LinkStateSeen) -> Result<Answer, Refusal> {
     let row = Link { persons: *args, state, changed_at: act.cx.at };
-    let batch = put_from(act, key(act, args), &kinds::PERSON_LINK, &row, &[RowKey::by_id(TABLE_ENTITY, args.here)])?;
+    let mut sources = vec![RowKey::by_id(TABLE_ENTITY, args.here)];
+    if read_entity(act.view, &EntityId(args.there)).is_some_and(|(_, entity)| entity.kind == others::PERSON) {
+        sources.push(RowKey::by_id(TABLE_ENTITY, args.there));
+    }
+    let batch = put_from(act, key(act, args), &kinds::PERSON_LINK, &row, &sources)?;
     Ok(done(&LinkAnswer { state, changed: true }, batch))
 }
 

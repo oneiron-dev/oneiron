@@ -238,7 +238,8 @@ fn the_question_before_a_hold_reads_every_declared_verbs_form_and_nothing_longer
         postcard::to_allocvec(value).expect("plain data")
     }
     let frame = |args: Vec<u8>| ActInput { args, ..ActInput::default() }.encode();
-    let terms = terms_of(1, BTreeSet::new(), BTreeSet::new());
+    let shown: BTreeSet<PactShare> = [PactShare { place: place(0, Some(0)), powers: [GuestPower::Read].into() }].into();
+    let terms = terms_of(1, shown, BTreeSet::new());
     let (link, invite) = (LinkArgs { here: id("here"), vault: id("vault-b"), there: id("there") }, InviteRef { link: id("link") });
     let forms: Vec<(Name, Vec<u8>)> = vec![
         (verbs::OFFER_MAKE, enc(&OfferArgs { terms: terms.clone() })),
@@ -261,9 +262,28 @@ fn the_question_before_a_hold_reads_every_declared_verbs_form_and_nothing_longer
         let longer = [args, vec![7]].concat();
         assert!(!body.reads_input(&verb, &frame(longer)), "{verb} with a byte past its form");
     }
+    let nothing = terms_of(1, BTreeSet::new(), BTreeSet::new());
+    assert!(!body.reads_input(&verbs::OFFER_MAKE, &frame(enc(&OfferArgs { terms: nothing.clone() }))), "terms that show nothing are refused before a hold");
+    assert!(!body.reads_input(&verbs::INVITE_REDEEM, &frame(enc(&RedeemArgs { link: id("link"), terms: nothing }))));
     let mut keyed = terms;
     keyed.parties[0].key = vec![7];
     assert!(!body.reads_input(&verbs::OFFER_MAKE, &frame(enc(&OfferArgs { terms: keyed.clone() }))));
     assert!(!body.reads_input(&verbs::INVITE_REDEEM, &frame(enc(&RedeemArgs { link: id("link"), terms: keyed }))));
     assert!(!body.reads_input(&Name::new("fed.no_such_verb"), &frame(enc(&()))));
+}
+
+/// A withdrawal or a revoke writes its row again from the sources Memory names for it. A row that was written from
+/// a place (`names_sources`) for which Memory gives NO answer is refused, `fed.sources_not_answered`: never written
+/// again without its lineage. A row that names no source, and an answer with sources, shown or not, go through
+/// with exactly the sources the act is shown (Memory keeps a source it does not show, or refuses the move).
+#[test]
+fn a_row_written_from_a_place_whose_sources_memory_does_not_answer_is_not_written_again() {
+    use crate::body::kept_lineage;
+    use core_pack_api::rows::memory::{SourcesOf, TABLE_ENTITY};
+    use core_pack_api::rows::store::RowKey;
+    let source = RowKey::by_id(TABLE_ENTITY, id("a project"));
+    assert_eq!(kept_lineage(true, None).map_err(|refusal| refusal.word.to_string()), Err("fed.sources_not_answered".to_string()));
+    assert_eq!(kept_lineage(false, None), Ok(Vec::new()));
+    assert_eq!(kept_lineage(true, Some(SourcesOf { shown: vec![source.clone()], not_shown: 0 })), Ok(vec![source.clone()]));
+    assert_eq!(kept_lineage(true, Some(SourcesOf { shown: Vec::new(), not_shown: 1 })), Ok(Vec::new()));
 }

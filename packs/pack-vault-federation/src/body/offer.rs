@@ -3,9 +3,9 @@
 //! proposal the same way: data until both Owners signed). An invite is the hash of a link's token and its state.
 //! Every row sits at the call's place and is keyed under it: an act reads and writes where it was judged.
 
-use super::{Act, done, own_row, owner_decided, put_from, rows_here, rows_where};
+use super::{Act, done, kept_lineage, not_of_this_vault, own_row, owner_decided, put_from, rows_here, rows_where};
 use crate::forms::{Invite, InviteAnswer, InviteRef, InviteState, Offer, OfferAnswer, OfferArgs, OfferOrigin, OfferRef, OfferState, RedeemArgs};
-use crate::pact_terms::{OPEN_OFFERS_MAX, TermsFault, check_terms, offer_id};
+use crate::pact_terms::{OPEN_OFFERS_MAX, TermsFault, check_terms, offer_id, shows_nothing};
 use crate::{kinds, others, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -25,12 +25,18 @@ fn key_here(act: &Act, kind: &Name, id: Id) -> RowKey {
     RowKey::by_id(kind.clone(), Id::of(PURPOSE_ROW_AT_PLACE, &[&place, &id.to_stored()]))
 }
 
-fn terms_kept(terms: &PactTerms) -> Result<(), Refusal> {
+/// The terms hold on their own, show something (terms that show nothing name no place, so no erase would reach
+/// their row), and name no project or person of this vault as their opening or a party.
+fn terms_kept(act: &Act, terms: &PactTerms) -> Result<(), Refusal> {
     check_terms(terms).map_err(|fault| match fault {
         TermsFault::Malformed(why) => Refusal::new(words::TERMS_MALFORMED, why),
         TermsFault::TooLarge(why) => Refusal::new(words::TOO_LARGE, why),
         TermsFault::KeyRecord => Refusal::new(words::KEY_RECORD_NOT_KEPT, "the terms carry a party's key record, and this build keeps no key bytes before the core checks a public-key record; prepare the terms with both key records empty"),
-    })
+    })?;
+    if shows_nothing(terms) {
+        return Err(Refusal::new(words::TERMS_SHOW_NOTHING, "the terms show nothing on either side; this build keeps only terms that show a project of this vault, and nothing was kept"));
+    }
+    not_of_this_vault(act, &[terms.opening, terms.parties[0].vault, terms.parties[1].vault])
 }
 
 fn offer_answer(row: &Offer, changed: bool) -> OfferAnswer {
@@ -62,13 +68,14 @@ fn put_offer(act: &Act, key: RowKey, row: &Offer, places: &[RowKey]) -> Result<B
     put_from(act, key, &kinds::OFFER, row, places)
 }
 
-/// Keeps `terms` as an open offer at the call's place, written from the projects its shares name; terms with a
-/// place that does not resolve, or with a key record, are refused before anything is read of the pack's rows.
+/// Keeps `terms` as an open offer at the call's place, written from the projects its shares name; terms that show
+/// nothing, with a place that does not resolve, with a key record, or with an opening or a party that is an id of
+/// this vault, are refused before anything is read of the pack's rows.
 /// Withdrawn terms are opened again. Terms that stand open are LEFT AS THEY STAND, whoever asks: the answer gives
 /// the row's own origin and says that nothing changed, so a redeem never takes over an offer the Owner made, nor a
 /// make a draft. The bound counts the open offers AT the call's place, the place this row is written to.
 fn open(act: &Act, terms: PactTerms, origin: OfferOrigin) -> Result<Answer, Refusal> {
-    terms_kept(&terms)?;
+    terms_kept(act, &terms)?;
     let sources = sources_of_terms(act, &terms)?;
     let offer = offer_id(&terms);
     let key = key_here(act, &kinds::OFFER, offer);
@@ -105,7 +112,10 @@ pub fn withdraw(act: &Act, args: OfferRef) -> Result<Answer, Refusal> {
     if row.state == OfferState::Withdrawn {
         return Ok(done(&offer_answer(&row, false), Batch::new()));
     }
-    let kept = act.core.memory().sources_of(act.view, &key).map(|sources| sources.shown).unwrap_or_default();
+    // An open row's terms show something (a make refuses terms that show nothing), each share a project it was
+    // written from; a withdrawn row returned early above.
+    let names_sources = !shows_nothing(&row.terms);
+    let kept = kept_lineage(names_sources, act.core.memory().sources_of(act.view, &key))?;
     (row.state, row.changed_at, row.terms.shows) = (OfferState::Withdrawn, act.cx.at, Default::default());
     // A row written before this build kept no key record may hold one: it goes with the shares.
     row.terms.parties.iter_mut().for_each(|party| party.key.clear());
@@ -113,30 +123,57 @@ pub fn withdraw(act: &Act, args: OfferRef) -> Result<Answer, Refusal> {
     Ok(done(&offer_answer(&row, true), batch))
 }
 
-/// The invite's row written in `state`, unless it stands so already.
-fn set_invite(act: &Act, link: Id, state: InviteState, stands: Option<Invite>) -> Result<Answer, Refusal> {
+/// The rows an invite at the call's place is WRITTEN FROM. At ONE project (that project's place in its world,
+/// nothing finer) the project's row, which the act must be shown: the project's erase takes the invite. At the
+/// whole of a world (the vault's own level) nothing: the row holds the link's hash, a state and a time, and no id
+/// of a place (its key is a fingerprint of the place). Any other place (a room, a facet, a project the act is not
+/// shown) is refused, so no invite sits at a place no erase reaches.
+fn sources_of_invite(act: &Act) -> Result<Vec<RowKey>, Refusal> {
+    let place = act.cx.place;
+    if place == Place::whole_world(place.world) {
+        return Ok(Vec::new());
+    }
+    let not_resolved = || Refusal::new(words::PLACE_NOT_RESOLVED, "an invite is kept at the vault's own level or at one project this act is shown, nothing finer; nothing was kept");
+    let Axis::One(project) = place.project else { return Err(not_resolved()) };
+    let shown = read_entity(act.view, &EntityId(project)).filter(|(row, entity)| entity.kind == others::PROJECT && row.place.world == place.world);
+    if shown.is_none() || place != (Place { project: Axis::One(project), ..Place::whole_world(place.world) }) {
+        return Err(not_resolved());
+    }
+    Ok(vec![RowKey::by_id(TABLE_ENTITY, project)])
+}
+
+/// The invite's row written in `state` from `sources`, unless it stands so already.
+fn set_invite(act: &Act, link: Id, state: InviteState, stands: Option<Invite>, sources: &[RowKey]) -> Result<Answer, Refusal> {
     if stands.is_some_and(|row| row.state == state) {
         return Ok(done(&InviteAnswer { link, state, changed: false }, Batch::new()));
     }
     let row = Invite { link, state, changed_at: act.cx.at };
-    let batch = put_from(act, key_here(act, &kinds::INVITE, link), &kinds::INVITE, &row, &[])?;
+    let batch = put_from(act, key_here(act, &kinds::INVITE, link), &kinds::INVITE, &row, sources)?;
     Ok(done(&InviteAnswer { link, state, changed: true }, batch))
 }
 
-/// `fed.invite.make`: the Owner keeps the hash of a link's token as an open invite (a revoked one opens again).
+/// `fed.invite.make`: the Owner keeps the hash of a link's token as an open invite (a revoked one opens again),
+/// written from the place it is made at ([`sources_of_invite`]). A link that is an id of this vault is refused.
 pub fn invite(act: &Act, args: InviteRef) -> Result<Answer, Refusal> {
     owner_decided(act)?;
+    not_of_this_vault(act, &[args.link])?;
+    let sources = sources_of_invite(act)?;
     let stands = own_row::<Invite>(act, &key_here(act, &kinds::INVITE, args.link))?;
-    set_invite(act, args.link, InviteState::Open, stands)
+    set_invite(act, args.link, InviteState::Open, stands, &sources)
 }
 
-/// `fed.invite.revoke`: the Owner revokes an invite of this place.
+/// `fed.invite.revoke`: the Owner revokes an invite of this place. It KEEPS THE LINEAGE THE ROW HAS, as a
+/// withdrawal does: written from the sources Memory names for the row as it stands; a row at a project whose
+/// sources Memory does not answer is refused, nothing changed.
 pub fn revoke(act: &Act, args: InviteRef) -> Result<Answer, Refusal> {
     owner_decided(act)?;
-    let Some(stands) = own_row::<Invite>(act, &key_here(act, &kinds::INVITE, args.link))? else {
+    let key = key_here(act, &kinds::INVITE, args.link);
+    let Some(stands) = own_row::<Invite>(act, &key)? else {
         return Err(Refusal::new(words::NO_SUCH_INVITE, "no invite by that link at this place"));
     };
-    set_invite(act, args.link, InviteState::Revoked, Some(stands))
+    let names_sources = act.cx.place != Place::whole_world(act.cx.place.world);
+    let kept = kept_lineage(names_sources, act.core.memory().sources_of(act.view, &key))?;
+    set_invite(act, args.link, InviteState::Revoked, Some(stands), &kept)
 }
 
 /// `fed.invite.redeem`: the PREPARATION of a local draft. The Owner who was handed a link prepares terms in
@@ -147,6 +184,7 @@ pub fn revoke(act: &Act, args: InviteRef) -> Result<Answer, Refusal> {
 /// one key). Terms that stand open already are left as they stand, and the answer says so.
 pub fn redeem(act: &Act, args: RedeemArgs) -> Result<Answer, Refusal> {
     owner_decided(act)?;
+    not_of_this_vault(act, &[args.link])?;
     if rows_where::<Invite>(act, &kinds::INVITE, |_| true)?.iter().any(|invite| invite.link == args.link) {
         return Err(Refusal::new(words::INVITE_NOT_REDEEMABLE, "this link is an invite this vault made; the other vault redeems it"));
     }

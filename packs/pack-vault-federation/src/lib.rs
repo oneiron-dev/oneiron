@@ -117,7 +117,15 @@ pub mod words {
     pub const PLACE_NOT_RESOLVED: Name = Name::new("fed.place_not_resolved");
     /// The terms carry a party's key record: this build keeps no key bytes a caller chose.
     pub const KEY_RECORD_NOT_KEPT: Name = Name::new("fed.key_record_not_kept");
-    pub const ALL: &[Name] = &[UNREADABLE, OWNER_ONLY, TERMS_MALFORMED, TOO_LARGE, PLACE_NOT_RESOLVED, KEY_RECORD_NOT_KEPT, TOO_MANY_OPEN_OFFERS, NO_SUCH_OFFER, NO_SUCH_INVITE, INVITE_NOT_REDEEMABLE, NO_SUCH_PERSON, NO_SUCH_LINK, PACT_ACT_NOT_JOINED, NO_SUCH_ENTRY];
+    /// The terms show nothing on either side: no place is named, so no erase would reach their row. Nothing kept.
+    pub const TERMS_SHOW_NOTHING: Name = Name::new("fed.terms_show_nothing");
+    /// An opening, a party's vault or a link is the id of a project or a person of this vault the act is shown:
+    /// those ids name the pact and vaults, never a place or a person here. Nothing kept.
+    pub const ID_OF_THIS_VAULT: Name = Name::new("fed.id_of_this_vault");
+    /// The row was written from a place, and Memory gave no answer for its sources: it is not written again
+    /// without its lineage. Nothing changed.
+    pub const SOURCES_NOT_ANSWERED: Name = Name::new("fed.sources_not_answered");
+    pub const ALL: &[Name] = &[UNREADABLE, OWNER_ONLY, TERMS_MALFORMED, TOO_LARGE, PLACE_NOT_RESOLVED, KEY_RECORD_NOT_KEPT, TERMS_SHOW_NOTHING, ID_OF_THIS_VAULT, SOURCES_NOT_ANSWERED, TOO_MANY_OPEN_OFFERS, NO_SUCH_OFFER, NO_SUCH_INVITE, INVITE_NOT_REDEEMABLE, NO_SUCH_PERSON, NO_SUCH_LINK, PACT_ACT_NOT_JOINED, NO_SUCH_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

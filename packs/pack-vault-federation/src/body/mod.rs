@@ -5,10 +5,10 @@ mod link;
 mod offer;
 
 use crate::forms::{AcceptArgs, EndArgs, InviteRef, LinkArgs, OfferArgs, OfferRef, ReadAnswer, RedeemArgs};
-use crate::pact_terms::carries_key_record;
+use crate::pact_terms::{carries_key_record, shows_nothing};
 use crate::{verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::WriteContext;
+use core_pack_api::rows::memory::{SourcesOf, WriteContext};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
@@ -64,7 +64,7 @@ impl CompiledBody for FedBody {
     }
 
     /// The Gate's question before it HOLDS an act: a frame whose arguments do not read whole as the verb's form
-    /// (the body's own decoder, [`whole`]), and terms that carry a key record, are refused there and never held, so
+    /// (the body's own decoder, [`whole`]), and terms that carry a key record or show nothing, are refused there and never held, so
     /// no held call keeps bytes the body would refuse.
     fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
         postcard::from_bytes::<ActInput>(input).is_ok_and(|frame| reads(verb, &frame.args))
@@ -84,12 +84,18 @@ fn whole<T: DeserializeOwned>(args: &[u8]) -> Option<T> {
     }
 }
 
-/// Whether `args` read as the input form of `verb`, and, for the two verbs that keep terms, carry no key record.
+/// Terms a make or a redeem could keep: no key record, and something shown. The Gate asks it before a hold.
+fn terms_read(terms: &core_pack_api::decls::grant::PactTerms) -> bool {
+    !carries_key_record(terms) && !shows_nothing(terms)
+}
+
+/// Whether `args` read as the input form of `verb`, and, for the two verbs that keep terms, carry no key record
+/// and show something.
 /// A name that is no verb of the pack reads as nothing.
 fn reads(verb: &Name, args: &[u8]) -> bool {
     match verb {
-        v if *v == verbs::OFFER_MAKE => whole::<OfferArgs>(args).is_some_and(|a| !carries_key_record(&a.terms)),
-        v if *v == verbs::INVITE_REDEEM => whole::<RedeemArgs>(args).is_some_and(|a| !carries_key_record(&a.terms)),
+        v if *v == verbs::OFFER_MAKE => whole::<OfferArgs>(args).is_some_and(|a| terms_read(&a.terms)),
+        v if *v == verbs::INVITE_REDEEM => whole::<RedeemArgs>(args).is_some_and(|a| terms_read(&a.terms)),
         v if *v == verbs::OFFER_WITHDRAW => whole::<OfferRef>(args).is_some(),
         v if *v == verbs::INVITE_MAKE || *v == verbs::INVITE_REVOKE => whole::<InviteRef>(args).is_some(),
         v if *v == verbs::ACCEPT => whole::<AcceptArgs>(args).is_some(),
@@ -171,4 +177,29 @@ pub(crate) fn put_from<T: Serialize>(act: &Act, key: RowKey, kind: &Name, row: &
     let draft = Draft::in_form(key, kind.clone(), act.cx.place, row).map_err(|_| unreadable("a row of the fed pack"))?;
     let decl = act.d.kinds.iter().find(|decl| &decl.name == kind).expect("a kind of the pack");
     act.core.memory().put_table_row(act.view, decl, &WriteContext { writer, at: act.cx.at }, draft, sources)
+}
+
+/// The sources a row is written AGAIN from (a withdrawal, a revoke): those Memory names for the row as it stands,
+/// the ones the act is shown (a source it is not shown stays in the lineage by Memory's own rule, or Memory
+/// refuses the move). A row that was written from a place (`names_sources`) for which Memory gives no answer is
+/// REFUSED, nothing changed: an unanswered question is never read as "no source", so the row is never written
+/// again without its lineage.
+pub(crate) fn kept_lineage(names_sources: bool, answer: Option<SourcesOf>) -> Result<Vec<RowKey>, Refusal> {
+    match answer {
+        Some(sources) => Ok(sources.shown),
+        None if names_sources => Err(Refusal::new(words::SOURCES_NOT_ANSWERED, "the row was written from a place and Memory gave no answer for its sources; it is not written again without them, and nothing changed")),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Refuses an id handed in as the pact's or a vault's (an opening, a party, a link) that IS the id of a row of
+/// Memory's entities the act is shown (a project, a person): kept in a row, it would name a place or a person of
+/// this vault where no erase reaches it. Refused, not written from that row: such an id is the caller's mistake,
+/// and a row written from it would go with an erase by the accident of an id.
+pub(crate) fn not_of_this_vault(act: &Act, ids: &[core_pack_api::base::fingerprint::Id]) -> Result<(), Refusal> {
+    use core_pack_api::rows::memory::{EntityId, read_entity};
+    if ids.iter().any(|id| read_entity(act.view, &EntityId(*id)).is_some()) {
+        return Err(Refusal::new(words::ID_OF_THIS_VAULT, "an opening, a party's vault or a link names a project or a person of this vault; those ids name the pact and vaults, and nothing was kept"));
+    }
+    Ok(())
 }

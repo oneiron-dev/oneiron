@@ -22,10 +22,11 @@ pub fn declaration() -> Declaration {
     // link is the Owner's). An offer is written from the row of each project its shares name (each is a project
     // the act was shown, or the make was refused), a
     // link from its person's row: the lineage brings the erase of the source to the row, with the body switched
-    // off. An invite holds a hash and a state, no id of a person or a place.
+    // off. An invite holds a hash and a state, no id of a person or a place; one made at a project is written from
+    // that project's row, one at the vault's own level from nothing.
     d.kinds = vec![
         KindDecl::new(kinds::OFFER, kinds::OFFER, Shape::Table).goes_with(&[others::PROJECT]),
-        KindDecl::new(kinds::INVITE, kinds::INVITE, Shape::Table),
+        KindDecl::new(kinds::INVITE, kinds::INVITE, Shape::Table).goes_with(&[others::PROJECT]),
         KindDecl::new(kinds::PERSON_LINK, kinds::PERSON_LINK, Shape::Table).goes_with(&[others::PERSON]),
     ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];

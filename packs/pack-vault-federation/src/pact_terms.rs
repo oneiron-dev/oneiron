@@ -47,6 +47,13 @@ pub fn carries_key_record(terms: &PactTerms) -> bool {
     terms.parties.iter().any(|party| !party.key.is_empty())
 }
 
+/// Whether `terms` show nothing on either side. Such terms name no place, so no erase reaches a row kept of them:
+/// a make and a redeem refuse them, and the Gate's question before a hold does too, so no held call keeps them.
+#[must_use]
+pub fn shows_nothing(terms: &PactTerms) -> bool {
+    terms.shows.iter().all(BTreeSet::is_empty)
+}
+
 /// What terms hold on their own: two different vaults, the lower id first, so never a vault with itself (FIX
 /// 3016); an epoch from 1; no side shows a whole world, its base place (FIX 3016: a guest is given named places,
 /// never base); no key record ([`carries_key_record`]); and the ceiling on shares. The first three are the rules
