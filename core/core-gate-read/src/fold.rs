@@ -770,8 +770,15 @@ fn signer_stood(f: &Folded, act: &SignedAct) -> bool {
     let (parents, ancestry) = (&act.body.parents, &f.values.ancestry);
     let id = act.id();
     f.vault.root().is_some_and(|r| r.key == *key && (r.since == id || ancestry.is_ancestor(&r.since, &id)))
-        || (f.people.stood_for(key, &id, parents, ancestry) && !f.values.ends.of_key(&f.people, key).any(|end| ancestry.reaches(&end, &id) && !f.people.end_lifted(key, &end, parents, ancestry)))
+        || key_stood_for(f, key, act)
         || f.machine.machine_of_key(key).is_some_and(|m| f.machine.stood_for(&m, &id, parents, ancestry))
+}
+
+/// Whether a person's key stood for the act: its start among the act's ancestors, and no end of it proved anywhere in
+/// the log (card T2's first pass) that had not seen the act, unless that end was lifted for it.
+fn key_stood_for(f: &Folded, key: &PublicKey, act: &SignedAct) -> bool {
+    let (parents, ancestry, id) = (&act.body.parents, &f.values.ancestry, act.id());
+    f.people.stood_for(key, &id, parents, ancestry) && !f.values.ends.of_key(&f.people, key).any(|end| ancestry.reaches(&end, &id) && !f.people.end_lifted(key, &end, parents, ancestry))
 }
 
 /// Whether some act of the fold ever made the key known: a root (now or in the succession), a
@@ -1259,14 +1266,24 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
         // owner grade; a recovery root signs as the kit, which enrols a key) holds pins among the act's ancestors.
         let written = crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload);
         written.iter().try_for_each(|value| core_secret::policy::line_met_by_itself(Some(value), core_secret::policy::line_met(verdict)))?;
-        // The set of those keys is the act's own (the sequences reading's MED): the person an Owner by a Grant that
-        // stood for the act, the key bound to them by an act among its ancestors (People's `spoke_at`), so a key
-        // enrolled beside the raise flips no verdict by the order of arrival.
+        // The set of those keys is the act's OWN, candidates and all (the third reading's MED): every person a Grant of
+        // the Owner's role over the vault stood for AT THE ACT (Grant's `stands_for` with the proved ends, whatever the
+        // Grant's state as folded so far), and every key the roster ever held for them that was bound by an act among
+        // its ancestors and stood for it ([`key_stood_for`]), so a key, or an Owner's Grant, ended or enrolled beside
+        // the raise flips no verdict by the fold's order or a refold.
+        let at = act_at(f, id, act);
+        let owners: BTreeSet<PersonId> = f
+            .grant
+            .all()
+            .filter(|(g, _)| g.role == Some(core_grant::roles::OWNER) && g.reach == Reach::Vault && core_grant::stands_for(&f.grant, &g.id, &at))
+            .filter_map(|(g, _)| core_grant::HolderPerson::as_person(&g.holder))
+            .collect();
         let signs_as_owner = |key: &PublicKey| {
-            f.people.key_record(key).is_some_and(|r| r.owner_grade && r.class != core_people::KeyClass::RecoveryRoot) && f.people.spoke_at(key, &act.body.parents, ancestry)
+            f.people.key_record(key).is_some_and(|r| r.owner_grade && r.class != core_people::KeyClass::RecoveryRoot)
+                && f.people.key_bound_by(key).is_some_and(|bound| ancestry.is_ancestor(&bound, &id))
+                && key_stood_for(f, key, act)
         };
-        let owners = core_grant::owners(&f.grant, &f.people).into_iter().filter(|owner| owner_at(f, act, *owner));
-        let owner_keys: Vec<PublicKey> = owners.flat_map(|owner| f.people.standing_keys_of(&owner)).filter(signs_as_owner).collect();
+        let owner_keys: Vec<PublicKey> = owners.iter().flat_map(|owner| f.people.roster_keys_of(owner)).filter(signs_as_owner).collect();
         crate::crypto_policy::owners_pinned_for_a_raise(&written, &before, &owner_keys, |key| f.vault.pins_among(key, ancestry, &id).is_some())?;
     }
     let handed = SettingHanded { keys: &cx.tables.keys, proofs: &proofs, signer_is_owner, owner_grants: &owner_grants, ancestors: &ancestors, rows: &BTreeMap::new(), rootings_batch: is_the_rootings_batch(f, act, &ancestors) }; // TRIAL[cw2-s1-setting-2]: no row is proved yet (need G80's join): a signed write at a pack's row counts for nothing
@@ -1591,6 +1608,7 @@ mod tests {
     mod pin_order;
     mod policy_line;
     mod enrolment_pins;
+    mod raise_candidates;
 
     const P: Purpose = Purpose::new("test.gate_fold");
 

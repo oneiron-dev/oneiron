@@ -332,6 +332,12 @@ impl PeoplePart {
     pub fn signed_by_box(&self, body: &core_vault::ActBody) -> bool {
         self.recovery_root_holder(&body.signer).is_some() && !self.signed_by_kit(body)
     }
+    /// Every key the roster ever held for a person, in any state: the candidates a question asked at an act's own
+    /// ancestry starts from (`stood_for` then decides), so an end folded first removes no candidate.
+    pub fn roster_keys_of(&self, person: &PersonId) -> Vec<PublicKey> {
+        self.roster.iter().filter(|(_, r)| r.person == *person).map(|(k, _)| *k).collect()
+    }
+
     /// The live owner-grade keys of a person: what the Gate must remove when Grant ends that
     /// person's Owner standing (ARCH-0043 `#owner-enrol`, TRANSFER-REVOKE = A).
     pub fn owner_keys_of(&self, person: &PersonId) -> Vec<PublicKey> {
