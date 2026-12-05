@@ -1,0 +1,286 @@
+//! The forms this pack reads and writes: its own (the stored step, the read of steps, a moment), and the forms of the
+//! port `dispatch.seat` it fills, spelt EXACTLY as agent-dispatch's names file writes them (postcard: fields in this
+//! order, variants numbered from 0 in this order; the newest issue: `SeatRun.landed`, `SeatNote.wake`).
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::RowKey;
+use serde::{Deserialize, Serialize};
+
+pub mod names {
+    use core_pack_api::base::register::Name;
+    /// The stored form of one `loop.step` row.
+    pub const STEP: Name = Name::new("loop.form.step");
+    pub const STEPS_ASKED: Name = Name::new("loop.form.steps_asked");
+    pub const STEPS_SHOWN: Name = Name::new("loop.form.steps_shown");
+    pub const MOMENT: Name = Name::new("loop.form.moment");
+    pub const NOTHING: Name = Name::new("loop.form.nothing");
+    // NAMES[agent-dispatch]: the forms of the port `dispatch.seat`.
+    pub const SEAT_NOTHING: Name = Name::new("dispatch.form.seat_nothing");
+    pub const SEAT_DESCRIBED: Name = Name::new("dispatch.form.seat_described");
+    pub const SEAT_RUN: Name = Name::new("dispatch.form.seat_run");
+    pub const SEAT_ENDED: Name = Name::new("dispatch.form.seat_ended");
+    pub const SEAT_NOTE: Name = Name::new("dispatch.form.seat_note");
+    pub const SEAT_NOTED: Name = Name::new("dispatch.form.seat_noted");
+}
+
+// ---- this pack's own ----
+
+/// One row of `loop.step`: one of the two parts of one step of one run, each written once. The opened part is
+/// committed before anything of the step runs (LOOP-I2); the closed part after. Both are written FROM the message the
+/// step was made from, so its erase takes them with the reply they kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepRow {
+    /// The run's id (`SeatRun.id`).
+    pub run: Id,
+    /// The step's number in the run, 0 first.
+    pub step: u64,
+    pub part: StepPart,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepPart {
+    Opened(StepOpened),
+    Closed(StepClosed),
+}
+
+/// What a step was made from and what the model said, before anything of it runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepOpened {
+    /// The id of the context board's frame the model was sent (`board.frame.build`); None: no board rode.
+    pub frame: Option<Id>,
+    /// The key of the fold's epoch the window was cut at (`fold.window`'s `EpochRef.key`); None: the log was sent
+    /// unfolded (`context-folding` not installed, `CHOICE[cycle-context-folding]`).
+    pub fold_epoch: Option<RowKey>,
+    /// Which model answered, as the model slot named it; None: not told.
+    pub model: Option<String>,
+    /// What the request was assembled from (#9382). It records; it never picks what is sent.
+    pub request: RequestMade,
+    /// The reply as it came.
+    pub reply: String,
+    /// The heal of the reply onto the bare wire.
+    pub heal: HealSeen,
+    /// The program as healed; None when the reply did not heal (`heal.refusal` says why).
+    pub program: Option<String>,
+    /// The speech after the program, as healed.
+    pub speech: Option<String>,
+}
+
+/// What one model request was assembled from (#9382).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestMade {
+    /// The fingerprint of the request's bytes.
+    pub digest: Id,
+    pub earlier: EarlierLines,
+    /// Whether the board's frame rode in the request.
+    pub board_rode: bool,
+    pub action: RequestAction,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EarlierLines {
+    /// No earlier line: the run's first step.
+    Cold,
+    /// The run's own kept steps.
+    RetainedLog,
+    /// Lines the caller handed in (a continuation's kept steps).
+    CallerLines,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RequestAction {
+    First,
+    Retry,
+    Continue,
+}
+
+/// The repairs the heal made (`reply_heal::WireRepairs`), and its refusal's word when the reply did not heal.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HealSeen {
+    pub trimmed_transport_whitespace: bool,
+    pub stripped_code_fence: bool,
+    pub stripped_exec_wrapper: bool,
+    pub discarded_console_blocks: u32,
+    /// The text the model reads at its next step when the reply did not heal.
+    pub refusal: Option<String>,
+}
+
+/// What a step did, after it ran.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepClosed {
+    /// The sandbox's true console (never a block the model wrote).
+    pub console: String,
+    /// The ids of the acts the program made, in order. NEEDS[G34]: empty until a call can be carried as the agent's.
+    pub acts: Vec<Id>,
+    /// The id of the turn posted (the speech), when one was.
+    pub turn: Option<Id>,
+    pub end: StepEnd,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepEnd {
+    /// The program ended; the next step follows.
+    Ran,
+    /// The program said it is done: the run rests.
+    Rested,
+    /// The step waits for the named thing (an ask, a fold's end, a model).
+    Waits { on: Name },
+    /// A call whose request changed since it settled was refused: the step is cut, with the acts that settled.
+    Cut { settled: Vec<Id> },
+    /// The agent declined: the run completes and speaks nothing.
+    Declined,
+    /// The reply did not heal: its refusal goes back to the model as the next step.
+    Unreadable,
+    /// The program's calls could not go out as the agent's (NEEDS[G34]): nothing of the program ran.
+    NotCarried,
+}
+
+/// The input of `loop.steps`: the steps of one run, from a step number, paged, in one projection (#8992).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepsAsked {
+    pub run: Id,
+    /// The first step number shown.
+    pub from: u64,
+    /// Steps in one page; None: `loop.steps.page_default`; more than `loop.steps.page_max` reads as that.
+    pub size: Option<u32>,
+    pub projection: Projection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Projection {
+    Whole,
+    CountOnly,
+    ConsolesOnly,
+    ActsOnly,
+}
+
+/// The answer of `loop.steps`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepsShown {
+    pub run: Id,
+    /// How many steps of the run the reader is shown in all.
+    pub count: u64,
+    /// The page (empty for `CountOnly`).
+    pub steps: Vec<StepShown>,
+    /// The first step number of the next page; None: none.
+    pub next: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepShown {
+    /// The reply is cut to `loop.reply.kept_bytes_max` bytes for the reader.
+    Whole { step: u64, opened: Option<StepOpened>, closed: Option<StepClosed> },
+    Console { step: u64, console: Option<String> },
+    Acts { step: u64, acts: Vec<Id>, turn: Option<Id> },
+}
+
+/// The input of a moment verb: the run and the step it is the moment of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MomentAt {
+    pub run: Id,
+    pub step: u64,
+}
+
+// ---- NAMES[agent-dispatch]: the port `dispatch.seat` ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageClass {
+    Interrupt,
+    Steer,
+    FollowUp,
+    Digest,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cause {
+    pub kind: Name,
+    pub row: RowKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RunRef {
+    OfAgent { agent: Id, n: u64 },
+    Child { asker: Id, child: Id },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Narrowing {
+    pub verbs: Vec<Name>,
+    pub places: Vec<Place>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeCarried {
+    pub wake: Id,
+    pub cause: Cause,
+    pub class: MessageClass,
+    pub caused_by: Id,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildStart {
+    pub definition: Id,
+    pub version: u32,
+    pub need: Name,
+    pub prompt: RowKey,
+    pub narrowing: Option<Narrowing>,
+    pub parent: Option<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatDescribed {
+    pub outside: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatRun {
+    pub run: RunRef,
+    pub id: Id,
+    pub agent: Id,
+    /// How many of the run's tries landed before this one; 0 first (CHANGED-6).
+    pub landed: u32,
+    pub wakes: Vec<WakeCarried>,
+    pub line: Option<RowKey>,
+    pub recipe: Option<RowKey>,
+    pub wrap_at: Option<Moment>,
+    pub child: Option<ChildStart>,
+    pub left: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeatEnd {
+    Ended,
+    Parked { after_ms: u64, left: Vec<u8> },
+    GaveBack,
+    Failed { word: Name },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamLeft {
+    pub label: Name,
+    pub bytes: Vec<u8>,
+    pub used_a_secret: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatEnded {
+    pub end: SeatEnd,
+    pub undone: Vec<Id>,
+    pub streams: Vec<StreamLeft>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatNote {
+    pub run: RunRef,
+    pub id: Id,
+    pub note: RowKey,
+    pub class: MessageClass,
+    /// The wake this note is (CHANGED-7); None for a steer by hand.
+    pub wake: Option<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatNoted {
+    pub taken: bool,
+}
