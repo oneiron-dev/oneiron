@@ -7,7 +7,7 @@ use crate::copies::{BringIn, Fullness, NoOpenForms, TakeOut, approve_retained, b
 use crate::delete_order_tests::{act, delete, exchange, put, text};
 use crate::tests::{Copy, Vault, id, note_key};
 use core_rows::scope::Moment;
-use core_rows::store::KindDecl;
+use core_rows::store::{KindDecl, View};
 use core_secret::Keystore;
 use std::collections::BTreeSet;
 
