@@ -74,6 +74,10 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         ["seeds", "cellar"].map(|words| encode(&FindArgs { words: words.into(), count: None })).to_vec()
     } else if *name == proofs_test_client::verbs::DIGEST_READ {
         vec![encode(&DigestArgs {})]
+    } else if *name == core_pack_api::READ_ROSTER {
+        // The bench makes no room: an id no roster has, over the whole history and over a past stretch, answers `None`
+        // in every twin (a room and a thread of the bench would ask more; need Roster's next run).
+        [Window::ALWAYS, Window { from: None, until: Some(core_pack_api::rows::scope::Moment(1)) }].map(|within| encode(&core_pack_api::ScopeRosterQuery { of: id("no room of the bench"), within })).to_vec()
     } else if *name == core_pack_api::AGENTS_BROUGHT {
         vec![proofs_test_client::declaration().encode()]
     } else {

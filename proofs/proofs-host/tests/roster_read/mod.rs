@@ -1,7 +1,8 @@
 //! The core's roster read (`scope.read_roster`, need Roster) through the base host's door on a rooted vault: a member
 //! reads who is in a room and when, as far as their own membership lets them see; a non-member, someone out, a room's
 //! member outside a private thread and the vault's Owner outside a thread are answered exactly as for an id that names
-//! nothing; a join before the reader's sight is never dated; a replay and a close and an open give the same answer.
+//! nothing; a join before the reader's sight is never dated; the same read again and after a close and an open gives
+//! the same answer.
 
 use crate::a_world;
 use core_gate::core_body::part_a::scope::{ADD_TO_ROOM, ADD_TO_THREAD, History, LEAVE_THREAD, MAKE_ROOM, Nothing, REMOVE_FROM_ROOM, RoomAdd, RoomMember, START_THREAD, ThreadAdd};
@@ -164,10 +165,10 @@ fn a_private_threads_people_are_read_only_from_inside_it() {
 }
 
 #[test]
-fn a_replay_and_a_close_and_an_open_give_the_same_answer() {
+fn the_same_read_again_and_after_a_close_and_an_open_gives_the_same_answer() {
     let (mut vault, r) = a_room();
     let first = read_bytes(&mut vault, &r.cat, r.room, Window::ALWAYS, room_place());
-    assert_eq!(read_bytes(&mut vault, &r.cat, r.room, Window::ALWAYS, room_place()), first, "a replay");
+    assert_eq!(read_bytes(&mut vault, &r.cat, r.room, Window::ALWAYS, room_place()), first, "the same read again");
     let hidden = read_bytes(&mut vault, &r.eve, r.room, Window::ALWAYS, room_place());
     vault.reopen();
     assert_eq!(read_bytes(&mut vault, &r.cat, r.room, Window::ALWAYS, room_place()), first, "after a close and an open");
