@@ -6,6 +6,8 @@
 //! A note is written by the OWNER through the core's Memory verbs, as the Coach's definition says the Coach writes it
 //! (the halves of 6.7 and 6.8 that pass on the core as it is; the Coach as the writer waits: CORE-WRITES-PACK-ROWS).
 
+mod job_calls;
+
 use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY, PutEntityInput, READ_DOCUMENT, READ_ROW, STATE_CLAIM, SeenRow, StateClaimInput};
 use core_gate::core_body::part_a::setting::{READ, SET, ValueInForce};
 use core_gate::types::{CallAnswer, Receipt};
@@ -22,9 +24,9 @@ use core_pack_api::rows::memory::{EntityId, Source, Stake, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ContentHash, Declaration};
-use pack_coach::declaration::{FILES, jobs_waiting_for_g22};
+use pack_coach::declaration::{FILES, jobs_waiting_for_g30};
 use pack_coach::{JOBS, PACK, declaration, fields, jobs, keys, kinds, verbs, when_empty};
-use proofs_host::{Build, LetIn, Machine, Vault, decode, done, refused};
+use proofs_host::{Build, LetIn, Vault, decode, done, refused};
 use serde::Serialize;
 
 const DAY_MS: u64 = 86_400_000;
@@ -85,7 +87,7 @@ fn the_pack_is_installed_with_no_body_its_kind_keys_and_files_are_in_the_catalog
     let in_catalogue: Declaration = row.declaration(&pin.hash).expect("the declaration of the pin in force");
     assert_eq!(in_catalogue.content_hash(), declaration().content_hash(), "the catalogue holds the declaration of the build");
     assert_eq!(in_catalogue.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![kinds::NOTE]);
-    assert!(in_catalogue.agents.is_empty() && in_catalogue.jobs.is_empty() && in_catalogue.grant_asked.powers.is_empty(), "no agent, no job, no Grant asked: they wait for G30 and G22");
+    assert!(in_catalogue.agents.is_empty() && in_catalogue.jobs.is_empty() && in_catalogue.grant_asked.powers.is_empty(), "no agent, no job, no Grant asked: they wait for G30 and COACH-JOB-CAUSE");
     for (path, bytes) in FILES {
         let file = core_pack::files::file_in_force(&PACK, Some(&(found.clone(), row.clone())), path).expect("each file is in force");
         assert_eq!((file.file.hash, file.file.len, &file.pin), (ContentHash::of(bytes), bytes.len() as u64, &pin), "{path} is pinned by the hash of its bytes");
@@ -120,37 +122,45 @@ fn the_pack_is_installed_with_no_body_its_kind_keys_and_files_are_in_the_catalog
     assert!(!held_by(&keys::ISSUES_EVERY).is_empty(), "a key's name is found where it is stored");
     for job in &JOBS {
         assert_eq!(held_by(&job.name), Vec::<String>::new(), "no row holds the job {}", job.name);
-        assert_eq!(held_by(&job.on), Vec::<String>::new(), "no row holds the switch {}: it is declared with G22", job.on);
+        assert_eq!(held_by(&job.on), Vec::<String>::new(), "no row holds the switch {}: it is declared with the jobs (G30, COACH-JOB-CAUSE)", job.on);
     }
 }
 
-/// THE DOOR THAT TURNS WHEN G22 LANDS (not a sentence passed: a refusal of today's build): a build that declares the
-/// Coach's eight jobs, each paid and under `dispatch.wake`, with their eight switches (on but for the three whose
-/// recipe waits for another pack's verbs), for its pack with no body does not open today (`pack.nothing_runs_it`).
-/// The day a declarative job can name a verb, this test is the one to change, and with it two shapes it pins:
-/// `coach.tune` lapses after ONE FIXED DAY (86,400,000 ms), not after one cadence of `coach.tune.every`, until
-/// COACH-LAPSE-CADENCE lands; and a switch arms nothing until COACH-JOB-SWITCH lands.
+/// THE JOBS AS THEY WILL SHIP, waiting for G30 and COACH-JOB-CAUSE (not a sentence passed): each of the eight in
+/// J4's form, under `dispatch.wake`'s own power and NOT paid (the verb spends nothing), switched by its own Bool key
+/// (four ship off), `coach.tune` lapsing after ONE PERIOD OF ITS CADENCE (no longer a fixed day), its call naming the
+/// agent the pack brings. The install's rule holds the call to that agent: without it, `pack.job_call`.
 #[test]
-fn todays_build_refuses_the_coachs_jobs_for_a_pack_with_no_body() {
-    let waiting = jobs_waiting_for_g22(declaration());
+fn the_coachs_jobs_wait_for_g30_in_j4s_form_and_their_call_names_the_agent_the_pack_brings() {
+    let waiting = jobs_waiting_for_g30(declaration());
     assert_eq!(waiting.jobs.len(), 8);
-    assert!(waiting.jobs.iter().all(|j| j.power == Some(verbs::DISPATCH_WAKE) && j.paid), "every job is paid and wakes under dispatch.wake");
-    for job in &waiting.jobs {
-        let lapse = if job.name == jobs::TUNE { Late::Lapse(LapseAfter::Fixed { ms: DAY_MS }) } else { Late::Run };
-        assert_eq!(job.late, lapse, "{}: tune lapses after one fixed day (COACH-LAPSE-CADENCE), the others run late once", job.name);
-    }
-    for job in &JOBS {
+    assert!(waiting.jobs.iter().all(|j| j.power == Some(verbs::DISPATCH_WAKE) && !j.paid && j.verb_called() == &verbs::DISPATCH_WAKE), "every job calls dispatch.wake under its power, unpaid");
+    for (job, decl) in JOBS.iter().zip(&waiting.jobs) {
+        let lapse = if job.name == jobs::TUNE { Late::Lapse(LapseAfter::Cadence) } else { Late::Run };
+        assert_eq!((&decl.late, decl.switch.as_ref()), (&lapse, Some(&job.on)), "{}: its lapse and its switch", job.name);
         let switch = waiting.keys.iter().find(|k| k.name == job.on).expect("each job's switch is declared with it");
         let off = [jobs::AUDITS, jobs::DISTILL, jobs::JUDGMENTS, jobs::TUNE].contains(&job.name);
         assert_eq!(switch.default, Value::Bool(!off), "{} ships {}", job.on, if off { "off" } else { "on" });
     }
-    let machine = Machine::new();
-    let opening = proofs_host::Opening { compiled: vec![waiting], ..machine.opening() };
-    let refusal = match proofs_host::Host::open(opening) {
-        Ok(_) => panic!("a build with the jobs of a bodyless pack opens: G22 landed, turn this test"),
-        Err(refusal) => refusal,
-    };
-    assert_eq!(refusal.word, core_pack::words::NOTHING_RUNS_IT, "{refusal}");
+    assert_eq!(core_pack::validate(&waiting), Ok(()));
+    let without_the_agent = Declaration { agents: Vec::new(), ..waiting };
+    assert_eq!(core_pack::validate(&without_the_agent).map_err(|r| r.word), Err(core_pack::words::JOB_CALL), "a call names only an agent the pack brings");
+}
+
+/// THE INSTALL OVER THE LANDED VERSION IS NOT PASSED (CODEH-N4: no step of the Gate accepts an upgrade yet). The
+/// marker: the landed 0.1.0 installed, the Owner's install of this 0.1.1 over it brings nothing into force; the pin
+/// in force stays the landed one. A fresh vault of 0.1.1 is what every other door of this binary opens.
+#[test]
+fn codeh_n4_the_install_over_the_landed_version_brings_nothing_of_the_new_one_into_force() {
+    let landed = Declaration { version: core_pack_api::Version::new(0, 1, 0), ..declaration() };
+    let mut vault = Vault::open(Build::default().with_declaration(declaration()));
+    let _ = vault.install(&landed);
+    let installed_at = catalogue_row(&mut vault).1.pin_in_force().map(|p| p.hash);
+    assert_eq!(installed_at, Some(landed.content_hash()), "the landed version is in force");
+    let over = vault.owner_frame(core_pack::verbs::INSTALL, ActInput { args: declaration().encode(), ..ActInput::default() }, log_place());
+    assert_eq!(refused(over).word, core_pack::words::ALREADY_INSTALLED, "an install over the landed version is refused");
+    vault.tick_after(100);
+    assert_eq!(catalogue_row(&mut vault).1.pin_in_force().map(|p| p.hash), Some(landed.content_hash()), "the pin in force stays the landed one (CODEH-N4)");
 }
 
 /// A member given the ordinary Grant for Settings (`setting.set`, reach the vault) by the Owner, and the Owner's row
