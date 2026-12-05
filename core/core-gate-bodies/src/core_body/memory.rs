@@ -735,12 +735,13 @@ fn erase_picked(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
 fn erase_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, verb: &Name, children: Children<'_>) -> Result<CoreAnswer, Refusal> {
     not_another_notions(&key)?;
     // TRIAL[verbs-a-11]: a deleted row is gone with its place, so an erase of it cannot be held to the act's place; only the guarded effect fences it.
+    // A row the caller is not shown is not the caller's to erase, and is answered before its place says it exists;
+    // the Owner's erase reaches every row.
+    core_memory::erase_target(view, &cx.scope, &key)?;
     let found = view.get(&key);
     if let Some(row) = &found {
         inside_act_place(cx, &row.place)?;
     }
-    // A row the caller is not shown is not the caller's to erase; the Owner's erase reaches every row.
-    core_memory::erase_target(view, &cx.scope, &key)?;
     let shown = |row: &RowKey| core_memory::erase_target(view, &cx.scope, row).is_ok();
     // The kinds handed in are the register in force on this machine, WHOLE: with a register cut down to one pack's
     // kinds an erase of a row whose kind is not in it takes what every kind of its table declares.
