@@ -22,7 +22,7 @@ fn old_door_rows(v: &mut Vault, doc: DocumentId, edits: u64, make: impl Fn(u64, 
         let (offset, remove, insert) = make(n, live.len());
         let start = offset.min(live.len());
         live.splice(start..start.saturating_add(remove).min(live.len()), insert.chars());
-        let edit = DocumentEdit { entity: doc.entity, offset, remove, insert, writer, source: Source::UserStated };
+        let edit = DocumentEdit { entity: doc.entity, offset, remove, insert, writer, source: Source::UserStated, follows: None };
         batch = batch.put(core_memory::stored::draft(document_key(doc.entity, n, writer.id), core_memory::shapes::KIND_DOCUMENT_EDIT, place, &edit));
     }
     v.apply(&human(11), batch);

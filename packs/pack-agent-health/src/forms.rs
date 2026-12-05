@@ -85,13 +85,17 @@ pub struct ReviewArgs {
     pub try_id: Option<Id>,
 }
 
-/// What `health.review` answers: counts only.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What `health.review` answers: counts, and the references (ids) of the cards it left.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reviewed {
     pub signs: u32,
     pub opened: u32,
     pub merged: u32,
     pub reopened: u32,
+    /// Cards left as they stood, each by its reference (ids): the core does not let this act write them (a card that
+    /// stands unseen or archived, a seal it names not shown, or an erase that closed the card's key). The review's
+    /// other cards are written; a left concern is still asked of the Owners.
+    pub left: Vec<CardRef>,
 }
 
 /// One card: an agent, a sign and a task (`None`: the agent's work with no task).
@@ -476,8 +480,9 @@ pub struct StyleArgs {
 /// The ceiling of `StyleArgs::documents` (refused `health.input_too_large` past it).
 pub const STYLE_DOCUMENTS_AT_MOST: usize = 256;
 
-/// What `health.style` answers: counts only.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What `health.style` answers: ids, counts and states, never a word (the Gate keeps a write's answer, and an erase of
+/// a history must take every model's name it stated).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Styled {
     /// Turns read with a stated model and time.
     pub turns: u32,
@@ -486,11 +491,28 @@ pub struct Styled {
     pub rows: u32,
     pub drifts: u32,
     /// Style rows this call's histories reach that were left as they stood: a history a stored row counts is not shown
-    /// to this act (or no longer proved the agent's), so the row could not count every history that made it.
+    /// to this act (or no longer proved the agent's), or reading the stored row's histories again would pass the
+    /// ceiling of [`STYLE_DOCUMENTS_AT_MOST`] histories in one act. The call's other rows are written.
     pub rows_left: u32,
-    /// The drift card stands as it was: writing it again would have dropped a history it names that this act is not
-    /// shown. The rows of the call are written all the same.
+    /// The drift card was not written: the core would not let this act write it (a history its numbers came from, or
+    /// the card that stands, is not shown to this act, was deleted, or an erase closed its key). A card that stands
+    /// stands as it was; none is opened. The rows of the call are written all the same.
     pub card_left: bool,
+    /// When the card is left, the drifts it would have recorded that touch a row of THIS call, each by the ids of its
+    /// two rows as a card's evidence names them, at most [`DRIFTS_LEFT_LISTED_AT_MOST`]. Empty when the card is written.
+    pub drifts_left: Vec<LeftDrift>,
+    /// When the card is left, its other drifts: those between stored rows alone, and those past the list's bound.
+    pub drifts_left_unlisted: u32,
+}
+
+/// The most left drifts one `health.style` answer lists by their rows' ids; the rest are counted.
+pub const DRIFTS_LEFT_LISTED_AT_MOST: usize = 64;
+
+/// A drift a left card would have recorded: the ids of its two style rows (from the earlier model's to the later's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftDrift {
+    pub from: Id,
+    pub to: Id,
 }
 
 /// The style numbers of one agent's turns under one model in one window: numbers only, no word of a turn.

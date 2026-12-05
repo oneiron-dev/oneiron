@@ -3,13 +3,14 @@
 //! the sentence, and the four every pack owes. ONE test binary.
 
 mod gate;
+mod guest;
 
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_app_runtime::forms::{AppNamed, BackendRow, BackendState, Enable, Handler, StateSeen};
+use pack_app_runtime::forms::{AppNamed, AppRequest, BackendRow, BackendState, Enable, Handler, Header, StateSeen};
 use pack_app_runtime::{app_prefix, kinds, verbs};
 use proofs_host::{Build, Vault};
 
@@ -25,11 +26,18 @@ pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"elsewhere"]))
 }
 
-/// A rooted vault with the artifacts pack and this one, each installed with the core's verb and a tick.
+/// The build of a test's vault: the artifacts pack and this one. Its host hands the vault no runner of guests.
+pub fn build() -> Build {
+    Build::default().with_pack(pack_artifacts::declaration(), pack_artifacts::body()).with_pack(pack_app_runtime::declaration(), pack_app_runtime::body())
+}
+
+/// A rooted vault of [`build`], each pack installed with the core's verb and a tick.
 pub fn vault() -> Vault {
-    let build = Build::default()
-        .with_pack(pack_artifacts::declaration(), pack_artifacts::body())
-        .with_pack(pack_app_runtime::declaration(), pack_app_runtime::body());
+    vault_of(build())
+}
+
+/// A rooted vault of `build`, each pack installed with the core's verb and a tick.
+pub fn vault_of(build: Build) -> Vault {
     let mut vault = Vault::open(build);
     vault.install(&pack_artifacts::declaration());
     vault.install(&pack_app_runtime::declaration());
@@ -68,6 +76,18 @@ pub fn stored_backend(vault: &mut Vault, artifact: &RowKey) -> Option<BackendRow
     let row = vault.stored_rows().into_iter().find(|(stored, _)| stored == &key).map(|(_, row)| row);
     vault.reopen();
     row.map(|row| row.read_in_form::<BackendRow>().expect("a stored app.backend row reads in its form"))
+}
+
+/// A request of the app's owner: a query with a control pair of the router's, and a cookie of the host.
+pub fn request(artifact: &RowKey) -> AppRequest {
+    AppRequest {
+        artifact: artifact.clone(),
+        method: "GET".into(),
+        path: "/count".into(),
+        query: "channel=preview&n=1".into(),
+        headers: vec![Header { name: "Cookie".into(), value: b"session=stand-in-cookie-0001".to_vec() }],
+        body: Vec::new(),
+    }
 }
 
 /// The word a call was refused with.

@@ -53,18 +53,41 @@ pub(crate) fn reindex_in_place(view: &dyn View, ix: &mut Upkeep<'_>, doc: &Index
     }
 }
 
-/// The vault as it reads once a batch has taken some rows out: the view without them.
+/// The vault as it reads once a batch has taken some rows out: the view without them, each under a mark that keeps
+/// it out, as the batch writes one for every row it takes out (a delete's or an erase's). So a document folds as it
+/// will read after the commit: an old-door edit that goes stays a link of the head's line, and the operations made on
+/// it keep their words in the entry this batch writes (the fourth reading of the text layer, MED).
 struct Without<'a> {
     view: &'a dyn View,
     gone: &'a BTreeSet<RowKey>,
 }
 
+impl Without<'_> {
+    /// The mark a row the batch takes out reads under until the batch's own mark lands.
+    fn kept_out(&self, row: &RowKey) -> Option<Row> {
+        let was = self.view.get(row)?;
+        let mark = crate::marks::Mark::Deleted { at: Moment(0), by_retention: false, parts: Vec::new(), kind: None };
+        Some(Row::new(crate::shapes::KIND_DELETE_MARK, was.place, was.stamp, crate::stored::bytes(&mark)))
+    }
+}
+
 impl View for Without<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
-        if self.gone.contains(key) { None } else { self.view.get(key) }
+        if self.gone.contains(key) {
+            return None;
+        }
+        let marked = crate::keys::row_of_mark_key(key).filter(|row| self.gone.contains(row));
+        marked.and_then(|row| self.kept_out(&row)).or_else(|| self.view.get(key))
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.view.scan(table, prefix).into_iter().filter(|(key, _)| !self.gone.contains(&RowKey::new(table.clone(), key.clone()))).collect()
+        let mut rows: std::collections::BTreeMap<Vec<u8>, Row> = self.view.scan(table, prefix).into_iter().filter(|(key, _)| !self.gone.contains(&RowKey::new(table.clone(), key.clone()))).collect();
+        for row in self.gone {
+            let mark = crate::marks::mark_key_of(row);
+            if mark.table == *table && mark.key.starts_with(prefix) && let Some(kept) = self.kept_out(row) {
+                rows.insert(mark.key, kept);
+            }
+        }
+        rows.into_iter().collect()
     }
     fn seq(&self) -> u64 {
         self.view.seq()
@@ -82,8 +105,7 @@ impl View for Without<'_> {
 /// nothing changes).
 pub(crate) fn reindex_entities_losing_edits(view: &dyn View, ix: &mut Upkeep<'_>, gone: &[RowKey]) {
     let gone: BTreeSet<RowKey> = gone.iter().cloned().collect();
-    let reads = |key: &&RowKey| key.table == TABLE_DOCUMENT && view.get(key).is_some_and(|row| row.body::<DocumentEdit>().is_some() || row.body::<crate::text_ops::OpRow>().is_some());
-    let entities: BTreeSet<EntityId> = gone.iter().filter(reads).filter_map(crate::keys::entity_of_document_key).filter(|entity| !gone.contains(&entity_key(*entity))).collect();
+    let entities: BTreeSet<EntityId> = gone.iter().filter_map(|key| document_row_entity(view, key)).filter(|entity| !gone.contains(&entity_key(*entity))).collect();
     let left = Without { view, gone: &gone };
     for id in entities {
         let entity = entity_key(id);
@@ -229,14 +251,18 @@ pub fn index_arrived_many(view: &dyn View, rows: &[RowKey], kinds: &Register<Kin
     ix.finish()
 }
 
-/// The row whose index entries an arrived row changes: an edit of a document changes its
-/// entity's; any other row its own. `None` for an edit that does not read as one.
+/// The row whose index entries an arrived row changes: a row of a document (an edit, a text or a layout operation)
+/// changes its entity's; any other row its own. `None` for a document row that does not read as one.
 fn indexed_key_of(view: &dyn View, row: &RowKey) -> Option<RowKey> {
     if row.table == TABLE_DOCUMENT {
-        let reads = view.get(row).is_some_and(|r| r.body::<DocumentEdit>().is_some() || r.body::<crate::text_ops::OpRow>().is_some());
-        return crate::keys::entity_of_document_key(row).filter(|_| reads).map(entity_key);
+        return document_row_entity(view, row).map(entity_key);
     }
     Some(row.clone())
+}
+
+/// The entity of the stored row at `key` where it reads as a row of a document (`crate::keys::entity_of_document_row`).
+fn document_row_entity(view: &dyn View, key: &RowKey) -> Option<EntityId> {
+    view.get(key).and_then(|row| crate::keys::entity_of_document_row(key, &row))
 }
 
 /// Indexes one stored row as its kind declares when it is shown here, else takes its entries out.

@@ -337,3 +337,18 @@ fn unable_has_eleven_variants_in_the_published_order_and_an_offer_that_is_not_ma
     assert_eq!(stored(false), as_its_offer, "the stored bytes of a row with no mark are those of the six-field offer");
     assert_ne!(stored(true), as_its_offer);
 }
+
+// Need N4: the Gate refuses a WHOLE act whose model name is blank or over its bound (`gate.model_name_out_of_bounds`).
+// A served answer must never be lost to that: a catalogue id a receipt cannot carry names nothing. The name the
+// provider said never reaches a receipt (the doors: `made_with::a_filler_that_says_another_model_answered_is_served_its_receipts_name_the_catalogues_model_alone_…`
+// and, where it matters, `made_with::an_unkept_call_whose_filler_says_a_key_shaped_name_answered_is_done_…`).
+#[test]
+fn a_served_answer_names_the_catalogues_model_only_when_a_receipt_can_carry_it() {
+    use core_pack_api::Answer;
+    use core_pack_api::body::MODEL_NAME_BYTES;
+    let named = |model: &str| crate::body::served_by(Answer::default(), model).served_by_model;
+    assert_eq!(named("fam/m@1"), Some(("fam/m@1".to_string(), None)));
+    for unfit in [String::new(), " ".to_string(), "m".repeat(MODEL_NAME_BYTES + 1)] {
+        assert_eq!(named(&unfit), None, "a model id a receipt cannot carry names nothing, and the answer stands");
+    }
+}

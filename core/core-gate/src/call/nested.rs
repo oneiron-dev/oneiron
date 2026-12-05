@@ -10,9 +10,10 @@
 //! body's `CoreCalls` as a `RefCell<&mut Gate>` for the length of the body; nothing else holds it
 //! (the body's view is a snapshot of its own). A queue could not answer the body.
 //!
-//! The inner act's id is made from the outer act's id and the number of the call inside the body,
-//! so when the outer act is called again (after a stale refusal), each inner call finds its first
-//! answer (GA-3) and has no second effect.
+//! The inner act's id is made from the outer act's id, the digest of the outer act's request (GA-3) and the
+//! number of the call inside the body, so when the outer act is called again with the same request (after a
+//! stale refusal), each inner call finds its first answer and has no second effect; the same outer id called
+//! with another request (a hearing firing whose stretch grew) starts its inner acts anew.
 //!
 //! `call_port` answers by the reach of the operation called (card T12): an effect outside is not
 //! sent, it is collected as an [`OutsideRequest`] which the act's commit journals as its intent
@@ -36,6 +37,9 @@ use core_base::register::{Name, Refusal};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey, View};
 use std::cell::{Cell, RefCell};
+
+mod model_reads;
+pub(crate) mod runner;
 
 #[cfg(feature = "opened_for_its_tests")]
 /// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
@@ -121,6 +125,8 @@ pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> b
 pub(crate) struct GateCalls<'g> {
     gate: RefCell<&'g mut Gate>,
     outer: CallId,
+    /// The digest of the outer act's request as it was called (`Flight::request`): the inner acts' ids take it.
+    outer_request: core_base::fingerprint::Id,
     chain: Vec<Holder>,
     /// What the first caller's proof of the outer act hands on (`judge::ProvedActor::carries`).
     of_first: crate::judge::FirstProof,
@@ -172,9 +178,9 @@ pub(crate) struct GateCalls<'g> {
 
 impl<'g> GateCalls<'g> {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, handed: Option<(HeldId, super::waiting::Handed)>, header: PortFacts<'g>) -> GateCalls<'g> {
+    pub(crate) fn new(gate: &'g mut Gate, pack: Name, outer: CallId, outer_request: core_base::fingerprint::Id, chain: Vec<Holder>, of_first: crate::judge::FirstProof, for_whom: Option<Holder>, place: Place, times: Times, dropped: Option<(HeldId, Refusal)>, handed: Option<(HeldId, super::waiting::Handed)>, header: PortFacts<'g>) -> GateCalls<'g> {
         let started = gate.ports.steady_micros();
-        GateCalls { gate: RefCell::new(gate), outer, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None, made_with: None }
+        GateCalls { gate: RefCell::new(gate), outer, outer_request, chain, of_first, for_whom, place, times, next: Cell::new(0), fill_slots: RefCell::new(Default::default()), outside: RefCell::new(Vec::new()), dropped, handed, pack, bound: RefCell::new(Default::default()), header, reads: Cell::new(0), stopped: RefCell::new(None), read_inside: RefCell::new(Vec::new()), staged: RefCell::new(Staged::new()), staged_sum: Cell::new(0), read_bytes: Cell::new(false), random: ([0; 32], Cell::new(0)), started, calling: None, run: None, work_of_try: None, made_with: None }
     }
 
     /// Need N4: the work whose open try the act is a step of; the acts its body starts are steps of the same try.
@@ -228,13 +234,16 @@ impl<'g> GateCalls<'g> {
         InnerCall::Refused(refusal)
     }
 
-    /// What the ids of this body's inner calls are made from: the outer act; for a try of a pack's work (ruling R3,
-    /// the packs' need DISP-N4) the WORK and the request, so the next try of the same work finds, for the same
-    /// request, the held or done act its earlier try made (one ask, one send), and another request is a new act.
+    /// What the ids of this body's inner calls are made from: the outer act and its request's digest, so a run of
+    /// the outer act with the request it was first called with finds its inner acts and one with another request
+    /// (an id is not bound to a request until its act is kept: a hearing firing keeps its id while its stretch grows)
+    /// starts new ones; for a try of a pack's work (ruling R3, the packs' need DISP-N4) the WORK and the inner
+    /// request, so the next try of the same work finds, for the same request, the held or done act its earlier try
+    /// made (one ask, one send), and another request is a new act.
     fn slot_base(&self, request: &[u8]) -> Vec<u8> {
         match &self.header.act.origin {
             Origin::Work { work, .. } => [crate::tick::pack_work::CALL_PREFIX, &work.to_stored()[..], request].concat(),
-            _ => self.outer.0.to_stored().to_vec(),
+            _ => [self.outer.0.to_stored(), self.outer_request.to_stored()].concat(),
         }
     }
 
@@ -836,6 +845,37 @@ impl CoreCalls for GateCalls<'_> {
         }
     }
 
+    // Need CORR-MADE-WITH: the row through the act's OWN view (asking serves it), the receipt through the Gate's.
+    fn made_with_of_version(&self, _view: &dyn View, row: &RowKey, version: core_base::fingerprint::Id) -> Option<core_rows::act::MadeWith> {
+        if self.stopped.borrow().is_some() {
+            return None;
+        }
+        let shown = self.header.memory.act_view().get(row).filter(|shown| shown.version() == version)?;
+        let gate = self.gate.try_borrow().ok()?;
+        model_reads::made_with_of_receipt(&gate.store.snapshot(), shown.stamp.basis)
+    }
+
+    // Need PERSONA-N5-RECEIPT-READ: judged on the act's proved actor, the packs the Gate proved and the folded state it holds, never on the input.
+    fn models_of_persons_acts(&self, person: core_base::fingerprint::Id, after: Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>) -> Result<Vec<core_pack_api::ModelOfAct>, Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        model_reads::may_read_models_of(&gate.folded, &self.header.act.actor, &self.pack, self.calling.as_ref(), person, self.place)?;
+        Ok(model_reads::models_of_acts(&gate.store.snapshot(), person, after))
+    }
+
+    // Need MR-SAID-DROP: Secret's scan as the Gate runs it on a put (`first_secret_pattern_of_put`), with the pattern
+    // the vault's Setting allows; the Gate scans the act's puts again at its end.
+    fn first_secret_pattern(&self, content: &[u8]) -> Result<Option<Name>, Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        let gate = self.gate.try_borrow().map_err(|_| Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"))?;
+        let allowed = core_secret::scan::allowed_pattern_in_force(crate::tables::value_at_vault(&gate.store.snapshot(), &gate.tables.keys, &core_secret::scan::KEY_SCAN_ALLOWS_PATTERN).as_ref());
+        Ok(core_secret::scan::first_pattern_in_stored(content, allowed.as_ref()))
+    }
+
     // Need TASKS-CALLER-PACK: proved by the Gate's own call (`FromOuter::by_pack`), never by the input.
     fn calling_pack(&self) -> Option<Name> {
         self.calling.clone()
@@ -888,6 +928,12 @@ impl GateCalls<'_> {
             // A port that lists no operations is called whole, inside the vault.
             let operation = port.operation(&call.operation);
             let reach = operation.map_or(Reach::Inside, |o| o.reach);
+            if reach == Reach::Inside && call.port == core_pack_api::runner::PORT {
+                // Need G23: the Gate fills the runner port itself, with the host's local runner.
+                drop(gate);
+                let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
+                return self.runner_call(&mut gate, call, slot, request);
+            }
             if reach == Reach::Inside {
                 // Need G1: the one pack the call names fills it. A host fills no port that answers inside.
                 let (filler, entry) = self.filler_entry(&gate, call)?;

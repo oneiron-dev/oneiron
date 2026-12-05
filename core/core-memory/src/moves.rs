@@ -111,7 +111,7 @@ fn shown_or_archived(view: &dyn View, key: &RowKey) -> bool {
     matches!(presence(view, key), Some(PS::Shown | PS::Archived))
 }
 
-fn with_lineage(batch: Batch, key: &RowKey, place: Place, lineage: &Lineage) -> Batch {
+pub(crate) fn with_lineage(batch: Batch, key: &RowKey, place: Place, lineage: &Lineage) -> Batch {
     if lineage.written_from.is_empty() { batch } else { batch.put(lineage_draft(key, place, lineage)) }
 }
 
@@ -350,22 +350,31 @@ fn with_edit(batch: Batch, view: &dyn View, cx: &WriteContext, place: Place, edi
         return Ok(with_ops(batch, edit.entity, place, &made, lineage));
     }
     let key = next_edit_key(view, edit.entity, cx.writer.id);
+    // The writer's last edit below this key's number (a purged key of the writer's may stand above it).
+    let own = crate::keys::document_key_parts(&key).map_or(0, |(_, number, _)| number);
+    let follows = crate::text_ops::edit_keys(view, edit.entity).iter().filter_map(|k| crate::keys::document_key_parts(&RowKey::new(TABLE_DOCUMENT, k.clone()))).filter(|(_, number, writer)| *writer == cx.writer.id && *number < own).map(|(_, number, _)| number).max();
+    let edit = &DocumentEdit { follows, ..edit.clone() };
     let batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_DOCUMENT_EDIT, place, edit));
     Ok(with_lineage(batch, &key, place, lineage))
 }
 
 /// Text operations in a batch, each under its own key, expected absent, with its lineage.
-fn with_ops(mut batch: Batch, entity: EntityId, place: Place, made: &[(OpId, OpRow)], lineage: &Lineage) -> Batch {
-    for (id, row) in made {
-        let key = crate::text_ops::op_key(entity, *id);
-        batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), KIND_DOCUMENT_OP, place, row));
+fn with_ops(batch: Batch, entity: EntityId, place: Place, made: &[(OpId, OpRow)], lineage: &Lineage) -> Batch {
+    with_op_rows(batch, &KIND_DOCUMENT_OP, place, made.iter().map(|(id, row)| (crate::text_ops::op_key(entity, *id), row)), lineage)
+}
+
+/// Rows of a document's operations of `kind` (text operations, layout operations) in a batch, each under its key,
+/// expected absent, with its lineage: the one way an operation's row is written.
+pub(crate) fn with_op_rows<'a, T: serde::Serialize + 'a>(mut batch: Batch, kind: &Name, place: Place, rows: impl IntoIterator<Item = (RowKey, &'a T)>, lineage: &Lineage) -> Batch {
+    for (key, row) in rows {
+        batch = batch.expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.clone(), place, row));
         batch = with_lineage(batch, &key, place, lineage);
     }
     batch
 }
 
 /// The entity of a document a write reaches: of `kind`, which declares a text document, and shown.
-fn document_entity(view: &dyn View, kind: &KindDecl, entity: EntityId) -> Result<(Row, EntityBody), Refusal> {
+pub(crate) fn document_entity(view: &dyn View, kind: &KindDecl, entity: EntityId) -> Result<(Row, EntityBody), Refusal> {
     check_shape(kind, &TABLE_ENTITY, kind.shape == Shape::Entity { document: Some(DocumentForm::Text) })?;
     let (row, body) = read_entity(view, &entity).ok_or_else(no_such_row)?;
     if body.kind != kind.name {
@@ -383,15 +392,8 @@ fn write_ops(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: Docu
     let entity = document.entity;
     let version = loaded.version_after(view, document, made).ok_or_else(no_such_row)?;
     let batch = with_ops(Batch::new(), entity, row.place, made, lineage);
-    let ekey = entity_key(entity);
-    let mut ix = Upkeep::new(view);
-    let own = lineage_carried(view, &ekey);
-    let head_text = loaded.head_text_with(view, entity, made);
-    let mut doc = IndexDoc::new(ekey.clone(), row.place, row.stamp.when, body.level);
-    doc.text = Some(crate::indexing::entity_words(body, head_text));
-    doc.sources = entity_sources(view, entity, body.level, &own, Some(PendingEdit { place: row.place, at: cx.at, lineage }));
-    index_into(&mut ix, kind, &doc);
-    Ok((version, batch.and(ix.finish())))
+    let words = crate::indexing::entity_words(body, loaded.head_text_with(view, entity, made));
+    Ok((version, batch.and(entry_with_document_rows(view, kind, cx, entity, (row, body), words, lineage))))
 }
 
 /// Need G37: one edit of `document` made at the version `at` (see `MemoryCalls::edit`), through the view as given:
@@ -417,6 +419,24 @@ pub fn fork_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, docume
     let (fork, id, op) = crate::text_ops::fork_op(document, at, cx);
     let (_, batch) = write_ops(view, kind, cx, fork, (&row, &body, &doc), &[(id, op)], &Lineage::default())?;
     Ok((fork, batch))
+}
+
+/// Need G37 (the lead's line DOCED-FORK-TEXT): opens a fork of `document` at `at` and makes `changes` on it in ONE
+/// batch (see `MemoryCalls::fork_at_and_edit`): the fork's operation, then one operation per change caused by it, made
+/// on the text at `at` (the fork's own text before its first change). Refused as [`fork_document`] and [`edit_text`] are.
+#[allow(clippy::too_many_arguments)]
+pub fn fork_and_edit(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: Source, written_from: &[RowKey]) -> Result<(DocumentId, Version, Batch), Refusal> {
+    source_fits_writer(cx.writer.class, source)?;
+    let (row, body) = document_entity(view, kind, document.entity)?;
+    let doc = crate::text_ops::Loaded::of(view, document.entity);
+    doc.line_now(view, document).ok_or_else(no_such_row)?;
+    let folded = doc.folded_for(view, document, at, &changes)?;
+    let (fork, id, op) = crate::text_ops::fork_op(document, at, cx);
+    let mut made = vec![(id, op)];
+    made.extend(crate::text_ops::ops_for(fork, &Version::of([id]), &folded, &changes, cx, source)?);
+    let lineage = lineage_for(view, written_from)?;
+    let (version, batch) = write_ops(view, kind, cx, fork, (&row, &body, &doc), &made, &lineage)?;
+    Ok((fork, version, batch))
 }
 
 /// Need G37: brings `at` of the line `from` into the line `into` of the same entity (see `MemoryCalls::import`).
@@ -454,18 +474,25 @@ pub fn edit_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, entity
     if presence(view, &ekey) != Some(PS::Shown) {
         return Err(not_shown());
     }
-    let edit = DocumentEdit { entity, offset: change.offset, remove: change.remove, insert: change.insert, writer: cx.writer, source: change.source };
+    let edit = DocumentEdit { entity, offset: change.offset, remove: change.remove, insert: change.insert, writer: cx.writer, source: change.source, follows: None };
     let lineage = lineage_for(view, &change.written_from)?;
     let batch = with_edit(Batch::new(), view, cx, row.place, &edit, &lineage)?;
-    // The entity's row is not rewritten, so its entry keeps the entity's own moment; the new edit
-    // is one more source of the indexed text (a sealed one admits no one).
+    Ok(batch.and(entry_with_document_rows(view, kind, cx, entity, (&row, &body), entity_text(view, entity, &body, Some(&edit)), &lineage)))
+}
+
+/// The entity's index entry made again for rows of its document written in the same batch (an edit, text operations,
+/// layout operations): `words` as the entry will hold them, and the new rows as one more source of them, at the
+/// entity's place, the write's moment and their `lineage` (a sealed one admits no one). The entity's row is not
+/// rewritten, so its entry keeps the entity's own moment.
+pub(crate) fn entry_with_document_rows(view: &dyn View, kind: &KindDecl, cx: &WriteContext, entity: EntityId, (row, body): (&Row, &EntityBody), words: String, lineage: &Lineage) -> Batch {
+    let ekey = entity_key(entity);
     let mut ix = Upkeep::new(view);
     let own = lineage_carried(view, &ekey);
-    let mut doc = IndexDoc::new(ekey.clone(), row.place, row.stamp.when, body.level);
-    doc.text = Some(entity_text(view, entity, &body, Some(&edit)));
-    doc.sources = entity_sources(view, entity, body.level, &own, Some(PendingEdit { place: row.place, at: cx.at, lineage: &lineage }));
+    let mut doc = IndexDoc::new(ekey, row.place, row.stamp.when, body.level);
+    doc.text = Some(words);
+    doc.sources = entity_sources(view, entity, body.level, &own, Some(PendingEdit { place: row.place, at: cx.at, lineage }));
     index_into(&mut ix, kind, &doc);
-    Ok(batch.and(ix.finish()))
+    ix.finish()
 }
 
 /// The edits of the old door of an entity's document, in order (a text operation's row is not one).
@@ -481,13 +508,15 @@ pub(crate) fn document_edits(view: &dyn View, entity: EntityId) -> Vec<(RowKey, 
         .collect()
 }
 
-/// Every row of an entity's document, the edits of the old door and the text operations (need G37), with its key:
-/// what a rule of the document judges one by one (one row not shown withholds the document).
+/// Every row of an entity's document, the edits of the old door, the text operations (need G37) and the layout
+/// operations (need G48), with its key: what a rule of the document judges one by one (one row not shown withholds the
+/// document).
 pub(crate) fn document_rows(view: &dyn View, entity: EntityId) -> Vec<(RowKey, Row)> {
+    let operation = |key: &RowKey| crate::text_ops::op_of_key(key).is_some() || crate::layout_ops::layout_op_of_key(key).is_some();
     view.scan(&TABLE_DOCUMENT, &entity.0.to_stored())
         .into_iter()
         .map(|(k, row)| (RowKey::new(TABLE_DOCUMENT, k), row))
-        .filter(|(key, row)| crate::keys::document_key_parts(key).is_some_and(|_| row.body::<DocumentEdit>().is_some()) || crate::text_ops::op_of_key(key).is_some())
+        .filter(|(key, row)| crate::keys::document_key_parts(key).is_some_and(|_| row.body::<DocumentEdit>().is_some()) || operation(key))
         .collect()
 }
 

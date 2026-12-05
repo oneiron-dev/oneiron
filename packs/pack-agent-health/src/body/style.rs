@@ -3,9 +3,9 @@
 //! `health.style.drift_per_mille` between the rows of two models. The rows written before for the agent at the call's
 //! place stand beside the new ones (a row of the same key is written again), so a switch is seen across runs.
 
-use super::{HealthBody, answer, card_key, encode, nested_read, unencodable, writer_of};
+use super::{HealthBody, NOT_SHOWN_WORDS, answer, card_key, encode, nested_read, unencodable, writer_of};
 use crate::cards::{self, CardRow, Finding};
-use crate::forms::{CardRef, Sign, STYLE_DOCUMENTS_AT_MOST, StyleArgs, StyleRow, Styled, import};
+use crate::forms::{CardRef, DRIFTS_LEFT_LISTED_AT_MOST, LeftDrift, Sign, STYLE_DOCUMENTS_AT_MOST, StyleArgs, StyleRow, Styled, import};
 use crate::style::{self, StyledTurn, Window};
 use crate::{keys, kinds, others, receipts, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -58,16 +58,15 @@ impl HealthBody {
         }
         // A row written again counts the histories of EVERY call that made it (the second reading of w3): the stored
         // row's own histories are read again beside this call's, so each is counted whole and once. A row naming a
-        // history this act is not shown, or one no longer proved the agent's, cannot be counted whole: it is left.
-        let (mut left, mut again) = (BTreeSet::new(), BTreeSet::new());
-        for &(start_s, model) in &reached {
-            let Some(stored) = core.memory().sources_of(view, &style_key(agent, start_s, model)) else { continue };
-            let histories: Option<Vec<Id>> = stored.shown.iter().map(|s| Id::from_stored(&s.key).filter(|d| s.table == TABLE_ENTITY && proved(d))).collect();
-            match histories {
-                Some(histories) if stored.not_shown == 0 => again.extend(histories.into_iter().filter(|d| !documents.contains(d))),
-                _ => _ = left.insert((start_s, model)),
-            }
-        }
+        // history this act is not shown, or one no longer proved the agent's, cannot be counted whole: it is left. So
+        // is a row whose re-read would pass the one ceiling of histories in an act (the second reading of w5: before,
+        // the whole act was refused, for ever once a day's row passed it); the call's other rows are written.
+        let stored = reached.iter().filter_map(|&(start_s, model)| {
+            let stored = core.memory().sources_of(view, &style_key(agent, start_s, model))?;
+            let histories = stored.shown.iter().map(|s| Id::from_stored(&s.key).filter(|d| s.table == TABLE_ENTITY && proved(d))).collect::<Option<Vec<Id>>>();
+            Some(((start_s, model), histories.filter(|_| stored.not_shown == 0)))
+        });
+        let (again, left) = style::read_again_within(STYLE_DOCUMENTS_AT_MOST, &documents, stored);
         out.rows_left = left.len() as u32;
         let read_again = match read_turns(core, &again)? {
             Ok(read) => read,
@@ -120,7 +119,7 @@ impl HealthBody {
         // The card's sources are every history its numbers came from: those it named before (a put again replaces
         // them), and each compared row's, stored rows included, so that the erase of any of them reaches the card.
         let mut sources: Vec<RowKey> = core.memory().sources_of(view, &key).map(|s| s.shown).unwrap_or_default();
-        let mut card_unwritable = false;
+        let (mut card_unwritable, mut found_drifts) = (false, Vec::new());
         for found in style::drifts(&rows, drift) {
             let (from, to) = (style_key(agent, found.before.1, &found.before.0), style_key(agent, found.after.1, &found.after.0));
             let finding = Finding {
@@ -141,30 +140,40 @@ impl HealthBody {
                 match core.memory().sources_of(view, &style_key(agent, start_s, model)) {
                     Some(stored) if stored.not_shown == 0 => sources.extend(stored.shown),
                     None if read.is_some() => {}
-                    // A standing card never refuses the whole act (the second reading of w3): it is left as it stood.
-                    _ if before.is_some() => card_unwritable = true,
-                    _ => return Err(Refusal::new(words::SOURCES_NOT_SHOWN, format!("a style row of {model} names a history this act is not shown: the card would not name every history its numbers came from"))),
+                    // A compared row names a history this act is not shown: the card could not name every history its
+                    // numbers came from. It is left, standing or not, and never refuses the act (the second readings
+                    // of w3 and w4).
+                    _ => card_unwritable = true,
                 }
             }
             out.drifts += 1;
+            // Only a drift that touches a row of this call is listed, by its rows' ids (the second reading of w5).
+            let this_calls = [&found.before, &found.after].iter().any(|(m, s)| written_from.contains_key(&(*s, m.as_str())));
+            if this_calls && found_drifts.len() < DRIFTS_LEFT_LISTED_AT_MOST {
+                found_drifts.push(LeftDrift { from: row_id(&from), to: row_id(&to) });
+            }
         }
         if let Some(card) = card.filter(|c| before.as_ref().is_none_or(|b| CardRow { updated_at: b.updated_at, ..c.clone() } != *b)) {
             if !card_unwritable {
                 let draft = Draft::in_form(key, kinds::CARD, cx.place, &card).map_err(|_| unencodable())?;
                 sources.sort();
                 sources.dedup();
-                // A card that stands and cannot be written again (a history it names is not shown to this act) is left
-                // as it stood; the call's rows are written all the same. A new card that cannot be written refuses.
+                // The core's not-shown and erase words alone leave the card (a history it names, or the card that
+                // stands, is not shown to this act, or an erase closed its key) and the call's rows are written all
+                // the same, whoever calls; every other refusal refuses the act.
                 match core.memory().put_table_row(view, kind(kinds::CARD), &writer, draft, &sources) {
                     Ok(written) => {
                         let done = Answer { output: encode(&out), batch: batch.and(written), ..Answer::default() };
                         return Ok(done.ending_in(receipts::CARD_OPENED));
                     }
-                    Err(refusal) if before.is_none() => return Err(refusal),
-                    Err(_) => {}
+                    Err(refusal) if NOT_SHOWN_WORDS.contains(&refusal.word.as_str()) => {}
+                    Err(refusal) => return Err(refusal),
                 }
             }
+            // A left card reaches nobody: the answer names the drifts of this call it would have recorded, by ids.
             out.card_left = true;
+            out.drifts_left_unlisted = out.drifts - found_drifts.len() as u32;
+            out.drifts_left = found_drifts;
         }
         let done = Answer { output: encode(&out), batch, ..Answer::default() };
         Ok(if out.rows > 0 { done.ending_in(receipts::STYLED) } else { done })

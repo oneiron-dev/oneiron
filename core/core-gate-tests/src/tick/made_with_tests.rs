@@ -29,6 +29,9 @@ use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_secret::Keystore;
 use std::sync::Arc;
 
+#[cfg(test)]
+pub(crate) mod model_reads;
+
 const SCRIBE: Name = Name::new("model");
 const NOTE: Name = Name::new("model.note");
 const OFFER: Name = Name::new("model.offer");

@@ -187,6 +187,21 @@ pub struct KindDecl {
     /// so a declaration written before the field keeps its bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub goes_with: Vec<Name>,
+    /// Need DOCED-KIND (run J3, need G45): the acts of ANOTHER pack that write rows of this kind through Memory's
+    /// doors: an entity's text document (`MemoryCalls::edit`, `fork_at`, `fork_at_and_edit`, `import`) and a record
+    /// (`MemoryCalls::put_record`). Each entry is a power (`documents.edit`), or a pack's name for every power under
+    /// it (`documents`); the act must have been judged on such a power of the calling pack. Empty (the default):
+    /// only the declaring pack writes. It gives nobody a read, and no other move (an entity's facts, a claim, an
+    /// edge, a delete, an archive) of another pack. Left out of the stored form when empty, so a declaration
+    /// written before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writer_admission: Vec<Name>,
+    /// Need G48: the ONE layout of this kind's documents (marked text, map, movable list or tree). Only an entity
+    /// with a document declares one ([`KindDecl::document_layout_fits`]). Left out of the stored form when absent,
+    /// so a declaration written before the field keeps its bytes; a declaration that names a layout this build
+    /// does not know does not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_layout: Option<crate::layout::DocumentLayout>,
 }
 
 impl KindDecl {
@@ -207,7 +222,25 @@ impl KindDecl {
             readers: ReaderRule::Undeclared,
             personal_export_setting: None,
             goes_with: Vec::new(),
+            writer_admission: Vec::new(),
+            document_layout: None,
         }
+    }
+    /// This kind with its documents declared of `layout` (need G48).
+    pub fn laid_out_as(mut self, layout: crate::layout::DocumentLayout) -> KindDecl {
+        self.document_layout = Some(layout);
+        self
+    }
+    /// True when the kind's layout fits its shape: none, or an entity whose document is text (a marked text's words
+    /// are the entity's text document; a map, a list and a tree are its layout's rows alone). A pack's declaration
+    /// that fails this is refused where declarations are validated.
+    pub fn document_layout_fits(&self) -> bool {
+        self.document_layout.is_none() || self.shape == Shape::Entity { document: Some(DocumentForm::Text) }
+    }
+    /// Need DOCED-KIND: true when an act judged on `power` of the pack `pack` writes this kind's rows by
+    /// [`KindDecl::writer_admission`]: the power is the pack's own, and an entry names it or the pack.
+    pub fn admits_writer(&self, pack: &Name, power: &Name) -> bool {
+        power.is_under(pack) && self.writer_admission.iter().any(|admitted| power.is_under(admitted))
     }
     /// This kind with its rows declared as going with the rows of `kinds` (see the field `goes_with`).
     pub fn goes_with(mut self, kinds: &[Name]) -> KindDecl {

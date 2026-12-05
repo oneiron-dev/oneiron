@@ -54,8 +54,14 @@ pub fn declaration() -> Declaration {
     // a filler's entry reads the case and the version it is handed. And two verbs of the pack `tasks` its body
     // calls for the ask of a trade-off (`tasks.ask`, made once under the pack's own key, and the read `tasks.get`
     // of that ask's settlement by its id): every holder on the way of a nested call holds the verb's power. No
-    // list of asks is read.
-    d.grant_asked.powers = [verbs::ADVANCE, verbs::HEARD, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, verbs::OUTPUT_DIGEST, verbs::RUN_KEEP, powers::READ, crate::tasks_forms::ASK, crate::tasks_forms::GET].into_iter().collect();
+    // list of asks is read. And the read of the offers and the unkept free attempt of the pack `model`, which a
+    // target's run over a model seat asks under a measure or a confirm (the loop is a holder on its way); the free
+    // attempt SENDS the run's request (the case) to the model's filler. No paid attempt, no kept answer, no walk
+    // (`model.generate` and its kin).
+    d.grant_asked.powers = [verbs::ADVANCE, verbs::HEARD, verbs::EXPOSE, verbs::CONFIRM, verbs::TRADEOFF, verbs::OUTPUT_DIGEST, verbs::RUN_KEEP, powers::READ, crate::tasks_forms::ASK, crate::tasks_forms::GET]
+        .into_iter()
+        .chain(crate::model::RUN_POWERS)
+        .collect();
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

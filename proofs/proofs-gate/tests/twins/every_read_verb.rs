@@ -44,6 +44,9 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     } else if *name == memory_verbs::READ_DOCUMENT {
         // The entity of the garden, the entity of the cellar that only the woven vault holds, and an id no entity has.
         scene.document.clone().ok().into_iter().chain(scene.hidden_document).chain([EntityId::of(&[b"no document of the bench"])]).map(|entity| encode(&entity)).collect()
+    } else if *name == memory_verbs::READ_DOCUMENT_AT {
+        // The same three entities as `memory.read_document`, each read at its head as it stands.
+        scene.document.clone().ok().into_iter().chain(scene.hidden_document).chain([EntityId::of(&[b"no document of the bench"])]).map(|entity| encode(&memory_verbs::DocumentAt { document: core_pack_api::document::DocumentId::head(entity), at: None })).collect()
     } else if *name == memory_verbs::SEARCH {
         ["seeds", "cellar", "sealed"].map(|words| encode(&SearchQuery { words: Some(words.into()), vector: None, tables: vec![TABLE_RECORD], limit: 0 })).to_vec()
     } else if *name == setting_verbs::READ {

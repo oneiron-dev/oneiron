@@ -513,3 +513,45 @@ another hash under them is refused at install, for a removed pack too.
   still refused at the reader, and every other hand-made roster is refused at the open by the policy's read of its
   point, before any key record is asked (a record lookup that panics proves the order). No permission is inferred
   from a header, as before. The name is kept.
+- core-gate-tests `call::fill_tests::g1_a_fill_whose_filler_changed_on_a_retry_of_the_outer_act_is_refused_and_not_done_twice`:
+  a body's inner calls and fill slots are now named by the outer act's id AND its request's digest (second reading of
+  the switch's join 5, HIGH), so a retry with another input is another act with fills of its own. The test changed the
+  filler through the outer INPUT; it now keeps the input and changes the filler through a note of the board's own, as
+  its comment says a pack does. Same promise (FILL_CHANGED, no second fill, the first filler found done). The name is kept.
+- core-gate-tests `tick::hear_tests::retry::g2_a_firing_tried_again_after_a_refusal_is_the_same_act_though_its_stretch_grew`:
+  `every_receipt` lists receipts by id; the test took the first applied receipt as the earlier act, which held only by
+  the ids' order. It now asks that the applied acts CONTAIN the refused one. The name is kept.
+
+## The text door reads a document through the Gate (run J3, the third text-door run, Dec 2026)
+
+- pack-document-editing `gate::installed_with_no_step_by_hand_the_body_answers_through_the_gate_and_a_member_holds_no_power_to_settle`:
+  the Owner's `documents.write_whole` was pinned at `documents.not_shown` while no text was read through the Gate. The
+  door now reads the text, so the body goes on to `memory.edit` of the page, whose kind is the test pack `pages`'s and
+  admits no write by documents (`KindDecl::writer_admission`): the door answers `memory.wrong_shape`. Its other
+  assertions are as they were. The name is kept as the rule asks.
+- core-gate `walk::bytes_on_two_machines::g3_the_delete_of_a_row_frees_its_large_bytes_on_both_machines`: no longer
+  ignored. A body's plain delete travels (need ART-N5): the commit door applies `core_replica::deletes_that_travel`,
+  whose delete mark of a plain row is ordered by stamps, so it no longer takes away a row written again later under
+  the same key (`g3_a_row_deleted_and_made_again_later_reaches_the_second_machine` holds beside it). The name is kept.
+- pack-speaker-recognition `on_two_machines_a_print_travels_and_a_forgotten_print_comes_back_at_the_next_exchange_until_a_bodys_delete_travels`:
+  it pinned the limit its name gives; a body's delete travels now, so after the exchange the forgotten print is gone
+  on both machines (the exchange right after the forget lets its one late copy through). The name is kept as the
+  rule asks.
+- pack-affect `gate::its_acts_change_only_its_own_rows_and_memorys_rows_through_memorys_moves`: the rows the removal
+  changes name `replica.delete_mark` (the mark that makes the delete travel) and the deleted reading's
+  `memory.lineage` (it goes with the reading on the writer as on every machine the mark reaches). The name is kept.
+- pack-artifacts `trees::marker_art_n5_an_unpublished_pointer_comes_back_from_a_second_machine_at_the_exchange_until_the_core_gives_a_delete_that_travels`:
+  it pinned the fault its name gives; a body's delete travels now (need ART-N5), so after the exchange the unpublished
+  pointer is refused to the tier's readers on both machines (the exchange right after the unpublish lets the second
+  machine's one late copy through). The name is kept as the rule asks.
+- core-replica `tests_second_pass::rp_3_a_delete_here_outranks_an_approval_of_retained_rows_and_a_relink`: the approval
+  is applied by `Approved::into_change` (each row under the stamp it had in the copy, need ART-N5) instead of as a
+  batch under the approving act's stamp; what it asserts is unchanged. The name is kept.
+- pack-artifacts `trees::a_tree_row_a_publish_of_a_file_deleted_and_the_second_machine_brought_back_is_no_tree_to_the_serve_the_read_or_any_member`:
+  the tree's row deleted by the publish of a file no longer comes back from the second machine (a body's delete
+  travels, need ART-N5): after the exchange it is gone on both machines; every read the test asks after it holds as
+  before. The name is kept as the rule asks.
+- pack-context-board `gate::a_drop_a_fold_and_a_pin_dropped_change_rows_of_the_packs_three_kinds_only`: the rows a drop
+  changes include Replica's delete mark of the pack's own dropped row (the mark that makes a body's delete travel, need
+  ART-N5), counted with the row's lineage as the pack's own side rows; no row of another pack may change, as before.
+  The name is kept.

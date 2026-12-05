@@ -194,13 +194,19 @@ pub fn offer_of(pack: &str) -> String {
 /// the catalogue put by the Owner at `home()` through the pack's verbs: one provider, model and offer for each
 /// filler, and the season `latest` that binds the role `chat` to the offers in the order given.
 pub fn vault_with(offers: &[Offered]) -> Vault {
-    let mut build = Build::default().with_pack(declaration(), body());
+    vault_with_also(offers, Build::default(), Vec::new())
+}
+
+/// The same vault, built from `build`, which holds other packs too: their `also` are installed after the fillers.
+pub fn vault_with_also(offers: &[Offered], build: Build, also: Vec<Declaration>) -> Vault {
+    let mut build = build.with_pack(declaration(), body());
     let mut declarations = vec![declaration()];
     for offer in offers {
         let (declaration, body) = filler_of(offer);
         build = build.with_pack(declaration.clone(), body);
         declarations.push(declaration);
     }
+    declarations.extend(also);
     let mut vault = Vault::open(build);
     for declaration in &declarations {
         vault.install(declaration);

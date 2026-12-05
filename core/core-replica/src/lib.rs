@@ -86,7 +86,17 @@ mod receive_vector_tests;
 #[cfg(test)]
 mod text_ops_tests;
 #[cfg(test)]
+mod layout_ops_tests;
+#[cfg(test)]
 mod delete_marks_tests;
+#[cfg(test)]
+mod delete_order_tests;
+#[cfg(test)]
+mod delete_carriage_tests;
+#[cfg(test)]
+mod delete_reach_tests;
+#[cfg(test)]
+mod first_stamp_tests;
 #[cfg(test)]
 mod path_tests;
 #[cfg(test)]
@@ -114,7 +124,7 @@ pub use holding::{
     holder_facts, machine_writer, next_memory_confirmation, record_holding, say_follows, say_opened, who_else_holds,
 };
 pub use life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState, BEHIND_LIFE, BehindMove, BehindState, INVARIANTS};
-pub use merge::{DeleteMark, MergeRule, Merged, mark_delete, merge_rows, rule_for, with_delete_marks};
+pub use merge::{DeleteMark, MergeRule, Merged, deletes_that_travel, mark_delete, merge_rows, rule_for, stamp_from};
 pub use path::{MemoryPort, Port, jobs, predict, retry_exchange};
 pub use reach::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy};
 pub use bytes::{
@@ -302,6 +312,9 @@ pub mod words {
     /// A batch puts another content over a record that stands, by a plain put or by a delete and a
     /// put: a record's content does not change (a new record, or a plain row for content that changes).
     pub const RECORD_CONTENT_CHANGED: Name = Name::new("replica.record_content_changed");
+    /// A batch puts a row under a key whose delete mark for good stands here (a deleted record's key
+    /// is not used again: a new key, or a plain row for content that is deleted and written again).
+    pub const KEY_DELETED_FOR_GOOD: Name = Name::new("replica.key_deleted_for_good");
     /// A row that rides beside a unit's own row is not that row's lineage at that row's place (nothing
     /// else lands beside a row), or a lineage came as a unit's own row (it lands only beside its row).
     pub const NOT_ITS_LINEAGE: Name = Name::new("replica.not_its_lineage");
@@ -338,6 +351,7 @@ pub fn words() -> Vec<Name> {
         PIECE_REFUSED,
         LARGE_BYTES_OVER_THE_BOUND,
         RECORD_CONTENT_CHANGED,
+        KEY_DELETED_FOR_GOOD,
         NOT_ITS_LINEAGE,
     ]
 }

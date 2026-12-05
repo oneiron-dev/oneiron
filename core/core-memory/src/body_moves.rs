@@ -52,10 +52,12 @@ pub(crate) fn not_shown() -> Refusal {
     Refusal::new(words::SOURCE_NOT_SHOWN, "a row named as a source or a subject is not a row this reader is shown")
 }
 
-/// Refuses the move when any source named is not shown to the reader. An edit of a document is no source of a
-/// body's move: the entity is.
+/// Refuses the move when any source named is not shown to the reader. An edit of the old door is no source of a
+/// body's move: the entity is. A text operation is (need G45: a row cites the revision it was written from), where
+/// `shown` gives it: one that stands and the reader is shown, or one the same batch puts (`source_in_batch`).
 fn sources_shown(written_from: &[RowKey], shown: IsShown<'_>) -> Result<(), Refusal> {
-    if written_from.iter().all(|key| key.table != TABLE_DOCUMENT && shown(key)) { Ok(()) } else { Err(not_shown()) }
+    let citable = |key: &RowKey| key.table != TABLE_DOCUMENT || crate::text_ops::op_of_key(key).is_some();
+    if written_from.iter().all(|key| citable(key) && shown(key)) { Ok(()) } else { Err(not_shown()) }
 }
 
 /// Refuses a body's move at `key` when a row stands there (in the body's `view` or in `side`) that the act is not
@@ -172,7 +174,7 @@ fn entity_in(view: &dyn View, side: SideRows<'_>, ix: &mut Upkeep<'_>, shown: Is
                 return Err(Refusal::new(words::NOT_SHOWN, "the document has an edit this reader is not shown, and a body replaces a document whole"));
             }
             let now = document_text(view, id);
-            (now != text).then(|| DocumentEdit { entity: id, offset: 0, remove: now.chars().count(), insert: text, writer: cx.writer, source: new.source })
+            (now != text).then(|| DocumentEdit { entity: id, offset: 0, remove: now.chars().count(), insert: text, writer: cx.writer, source: new.source, follows: None })
         }
     };
     let mut body = EntityBody::new(kind.name.clone(), new.label);

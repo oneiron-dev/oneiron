@@ -59,7 +59,7 @@ fn put(read: Option<&Row>, row: &AttachmentRow) -> Result<Batch, Refusal> {
 /// The recorded `alive` calls of `a`'s agent (rows the Gate left in `seatattach.alive_log`, keyed by the act): ALL
 /// their keys, to delete in the attachment's write, and the newest moment. An `alive` is recorded only when answered,
 /// so only while a try of the agent is carried here; and every hand-over and detach deletes them, so the table holds
-/// at most one lease of calls for each carried try. One before this attachment's own `at` belongs to an earlier one.
+/// the calls of one hand-over interval for each carried try. One before this attachment's own `at` belongs to an earlier one.
 fn recorded_alive(view: &dyn View, a: &AttachmentRow) -> (Vec<RowKey>, Option<Moment>) {
     let mut keys = Vec::new();
     let mut newest: Option<Moment> = None;
@@ -127,10 +127,11 @@ impl SeatAttach {
         Ok(Answer { output: encode(&Detached { agent: args.agent, ended }), batch, ..Answer::default() }.ending_in(words::DETACHED))
     }
 
-    /// A plain read: it refuses nothing of an idle seat and leaves no row (the lease is `alive`'s).
+    /// A plain read: it refuses nothing of an idle seat and leaves no row (the lease is `alive`'s). A try with a result,
+    /// or whose run passed its `wrap_at`, hands no wake.
     fn take(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: TakeArgs) -> Result<Answer, Refusal> {
         let (_, a) = self.bound(cx, view, core, &args.agent)?;
-        let taken = match a.carried.as_ref().filter(|c| c.end.is_none()) {
+        let taken = match a.carried.as_ref().filter(|c| c.end.is_none() && !lease::past_wrap(c, cx.at)) {
             Some(c) => {
                 let (wakes, cursor) = lease::page_from(a.handed, &c.wakes, args.cursor, self.int(cx, &keys::WAKES_PAGE));
                 WakesTaken { run: Some(c.id), wakes, cursor }
@@ -140,12 +141,14 @@ impl SeatAttach {
         Ok(Answer { output: encode(&taken), ..Answer::default() })
     }
 
-    /// A read that is RECORDED (`seatattach.alive_log`), answered only while the try it names is carried here: its
-    /// row renews the lease at the next hand-over. Refused otherwise (`not_attached`, `not_this_try`): no row is left.
+    /// A read that is RECORDED (`seatattach.alive_log`), answered while the try it names is carried here: its row
+    /// renews the lease at the next hand-over, until the run's `wrap_at` (shown in the answer) passes; past it an
+    /// `alive` renews nothing and that hand-over ends a try with no result as "seat gone". Refused otherwise
+    /// (`not_attached`, `not_this_try`): no row is left.
     fn alive(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AliveArgs) -> Result<Answer, Refusal> {
         let (_, a) = self.bound(cx, view, core, &args.agent)?;
         let c = a.carried.as_ref().filter(|c| c.id == args.run).ok_or_else(lease::not_this_try)?;
-        Ok(Answer { output: encode(&Alive { run: c.id, result: c.end.is_some() }), ..Answer::default() })
+        Ok(Answer { output: encode(&Alive { run: c.id, result: c.end.is_some(), wrap_at: c.wrap_at }), ..Answer::default() })
     }
 
     /// `lease::ack`: before the result every ack renews the lease (no ids: a keep-alive); after it, nothing changes.
@@ -170,11 +173,15 @@ impl SeatAttach {
             return Err(Refusal::new(words::AGENT_NOT_NAMED_HERE, "no harness is attached for that agent on this machine"));
         };
         let (calls, newest) = recorded_alive(view, &a);
-        let (answer, changed) = lease::hand_over(&mut a, request, cx.at, lease::lease_of(self.int(cx, &keys::LEASE_MS)), newest)?;
-        // Every hand-over, a parked one included, copies the newest `alive` into the row (`last_call`) and deletes all
-        // of the agent's recorded calls in its write: the log holds at most one lease of calls per carried try.
-        let batch = if changed || !calls.is_empty() { and_deleted(put(Some(&read), &a)?, calls) } else { Batch::new() };
-        let ended = !matches!(answer.end, crate::forms::SeatEnd::Parked { .. });
+        let (lease, kept) = (lease::lease_of(self.int(cx, &keys::LEASE_MS)), lease::kept_of(self.int(cx, &keys::ENDED_KEPT)));
+        let (answer, changed) = lease::hand_over(&mut a, request, cx.at, lease, kept, newest)?;
+        // Every hand-over that answers, a parked one and the two early answers included, has copied the newest `alive`
+        // into the row (`last_call`) and deletes all of the agent's recorded calls in its write: the log holds one
+        // hand-over interval of calls per carried try. A give-back changes nothing (the port's names), so writes nothing.
+        let gave_back = answer.end == crate::forms::SeatEnd::GaveBack;
+        let batch = if !gave_back && (changed || !calls.is_empty()) { and_deleted(put(Some(&read), &a)?, calls) } else { Batch::new() };
+        // A park and a give-back end nothing: no receipt of an end.
+        let ended = !(gave_back || matches!(answer.end, crate::forms::SeatEnd::Parked { .. }));
         let answer = Answer { output: encode(&answer), batch, ..Answer::default() };
         Ok(if ended { answer.ending_in(words::ENDED) } else { answer })
     }

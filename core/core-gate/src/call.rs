@@ -195,6 +195,10 @@ pub mod words {
             ENQUEUE_REFUSED,
             WORK_ENTRY_GUARDED,
             NAMED_ROW_NOT_NAMEABLE,
+            core_pack_api::runner::STEP_NOT_WAITING,
+            core_pack_api::runner::IMPORT_NOT_NAMED,
+            core_pack_api::runner::GUEST_NOT_STAGED,
+            core_pack_api::runner::REPLAY_DIVERGED,
         ]
     }
 }
@@ -208,7 +212,7 @@ pub(crate) fn words() -> Vec<Name> {
 /// The purposes this module makes ids under: besides those declared elsewhere (`CallId`'s for a nested call, G3's
 /// for a pack's holder and an effect, G5's for a request), the one of an act's random bytes.
 pub(crate) fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![PURPOSE_ACT_RANDOM]
+    vec![PURPOSE_ACT_RANDOM, nested::runner::PURPOSE_RUNNER_HANDLE, nested::runner::PURPOSE_RUNNER_ACT]
 }
 
 /// The purpose of an act's random bytes and of the seed of an act a body called (needs HEALTH-RANDOM, ESIGN-LINK).
@@ -1557,12 +1561,13 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Origin::Nested { audience: carried, .. } = &f.origin {
                 audience.extend(carried.iter().copied());
             }
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect(), judged: judged.verb.power.clone() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, f.request, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
+            calls.end_guests(matches!(&answer, Ok(answered) if answered.waits_on.is_none()));
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
@@ -1798,16 +1803,17 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.
     let erased = if [crate::core_body::part_a::memory::ERASE, crate::core_body::part_a::memory::ERASE_PICKED].contains(&judged.verb.name) { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch).and(crate::tick::hear::untold_marks_of_an_erase(gate, &out.batch, times)) } else { Batch::new() };
-    // A body's plain delete does NOT travel yet. Replica's delete mark keeps its key out for good, whatever the stamp
-    // of a later row: joined here, a row that a body deleted and wrote again in a LATER act was taken away on every
-    // machine at the next exchange (seen in the walk on two machines). Until a mark and a later row are ordered by
-    // their stamps, this call gives only Replica's refusal (a batch that changes the content of a record joined by
-    // identity), and the batch goes on as the body gave it. The view handed is the Store's whole snapshot, never the
-    // act's narrowed view: a record that is held but not shown to this act must read as held.
-    if let Err(r) = core_replica::with_delete_marks(&read.snapshot, &read.tables.kinds, out.batch.clone(), times.recording) {
-        return refuse(gate, f, Some(judged), r, Stage::Body, times);
-    }
-    let body = out.batch;
+    // A body's plain delete TRAVELS (need ART-N5): Replica's delete mark is joined to the body's batch. The mark of a
+    // plain row is ordered by stamps: the row is gone on every machine, and a row written again LATER under the same
+    // key stands on every machine, because every commit is stamped past the mark, and past the row, that stand at a
+    // key it puts under (`commit::land_with_outcomes`, `core_replica::stamp_from`). Refused here: a batch that changes
+    // the content of a record joined by identity, or that puts a row under a key deleted for good. The view handed is
+    // the Store's whole snapshot, never the act's narrowed view: a record or a mark that is held but not shown to this
+    // act must read as held.
+    let body = match core_replica::deletes_that_travel(&read.snapshot, &read.tables.kinds, out.batch, times.recording) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
     // The packs' needs SUM-HELD-UNKEPT, MR-6 and H2D: an answer its verb says is not kept is handed ONCE to the act
     // that waits on this one, on that act's row, with the rows this act read and the rows its request may have been
     // made from: by a resumed act (below) and by an act run again after it waited (`Flight::ends_the_wait`).

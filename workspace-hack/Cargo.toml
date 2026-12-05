@@ -26,10 +26,16 @@ bytecount = { version = "0.6.9", default-features = false, features = ["runtime-
 chacha20 = { version = "0.10.2", default-features = false, features = ["cipher", "rng", "xchacha", "zeroize"] }
 chrono = { version = "0.4.45", features = ["alloc", "clock", "iana-time-zone", "js-sys", "now", "oldtime", "std", "wasm-bindgen", "wasmbind", "winapi", "windows-link"] }
 cipher = { version = "0.5.2", default-features = false, features = ["block-buffer", "block-padding", "stream-wrapper"] }
+const-oid-0-10-2 = { package = "const-oid", version = "0.10.2", default-features = false, features = ["db"] }
+const-oid-0-9-6 = { package = "const-oid", version = "0.9.6", default-features = false, features = ["db", "std"] }
 crc32fast = { version = "1.5.6", features = ["std"] }
 crypto-common = { version = "0.2.2", default-features = false, features = ["rand_core"] }
+der = { version = "0.7.10", default-features = false, features = ["alloc", "derive", "flagset", "oid", "pem", "std", "zeroize"] }
+digest-0-10-7 = { package = "digest", version = "0.10.7", features = ["alloc", "block-buffer", "const-oid", "core-api", "mac", "oid", "std", "subtle"] }
+digest-0-11-3 = { package = "digest", version = "0.11.3", features = ["alloc", "block-api", "mac", "oid", "zeroize"] }
 dom_query = { version = "0.28.0", features = ["markdown", "mini_selector"] }
 flate2 = { version = "1.1.11", features = ["any_impl", "miniz_oxide", "runtime_detection", "rust_backend"] }
+generic-array = { version = "0.14.7", default-features = false, features = ["more_lengths", "zeroize"] }
 getrandom = { version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }
 hashbrown = { version = "0.17.2", default-features = false, features = ["allocator-api2", "inline-more"] }
 hybrid-array = { version = "0.4.15", default-features = false, features = ["alloc", "ctutils", "extra-sizes", "zeroize"] }
@@ -50,6 +56,8 @@ rand = { version = "0.10.4", features = ["alloc", "std", "std_rng", "sys_rng", "
 rmpv = { version = "1.3.1", default-features = false, features = ["serde", "serde_bytes", "with-serde"] }
 serde = { version = "1.0.229", features = ["alloc", "derive", "serde_derive", "std"] }
 serde_core = { version = "1.0.229", features = ["alloc", "result", "std"] }
+sha2 = { version = "0.11.0", features = ["alloc", "oid", "zeroize"] }
+signature = { version = "3.0.0", default-features = false, features = ["alloc", "digest", "rand_core"] }
 simd-adler32 = { version = "0.3.10", features = ["const-generics", "std"] }
 similar = { version = "2.7.0", features = ["text"] }
 smallvec = { version = "1.16.6", default-features = false, features = ["const_generics", "serde", "union"] }
@@ -77,6 +85,8 @@ objc2-foundation = { version = "0.3.2", features = ["FoundationErrors", "Foundat
 fastrand = { version = "2.5.0", features = ["alloc", "std"] }
 foldhash = { version = "0.2.0", features = ["std"] }
 indexmap = { version = "2.14.2", features = ["std"] }
+proc-macro2 = { version = "1.0.107", features = ["proc-macro"] }
+quote = { version = "1.0.47", features = ["proc-macro"] }
 serde_json = { version = "1.0.154", features = ["alloc", "indexmap", "preserve_order", "raw_value", "std"] }
 syn-2-0-119 = { package = "syn", version = "2.0.119", features = ["clone-impls", "derive", "extra-traits", "full", "parsing", "printing", "proc-macro", "visit"] }
 

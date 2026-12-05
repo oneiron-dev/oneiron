@@ -54,6 +54,8 @@ mod check;
 mod hook;
 mod receipt;
 #[cfg(test)]
+mod stamp_tests;
+#[cfg(test)]
 mod tests;
 
 pub use call_key::KeptCall;
@@ -374,6 +376,10 @@ fn land_with_outcomes(
         .map(|m| Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token })
         .collect();
     ops.extend(plan.arrived);
+    // The stamp's moment, raised for the whole batch whatever door made it (an act, a tick, an open, an arrival): past
+    // a delete mark ordered by stamps at a key it puts under and past the row held there (need ART-N5,
+    // `core_replica::stamp_from`), so a row written again after its delete is not taken away on any machine.
+    let stamp = Stamp { when: core_replica::stamp_from(&before, &gate.tables.kinds, &batch, times.recording), ..stamp };
     let stamped = Change::from_batch(batch, &stamp);
     ops.extend(stamped.ops);
     let mut expects = stamped.expects;
@@ -388,7 +394,7 @@ fn land_with_outcomes(
         actor: plan.header.actor,
         for_whom: plan.header.for_whom,
         place: plan.header.place,
-        at: times.recording,
+        at: stamp.when,
         machine: gate.machine,
         under: plan.header.under.clone(),
         end: plan.end,
@@ -532,6 +538,13 @@ pub(crate) fn stage_blob(gate: &mut Gate, bytes: &[u8]) -> Result<BlobHash, Refu
 pub(crate) fn unstage_blob(gate: &mut Gate, hash: &BlobHash) {
     // A file that cannot be removed now is removed at the next open, as every blob no row uses.
     let _ = gate.writer.handle.unstage_blob(hash);
+}
+
+/// The bytes of a staging of [`stage_blob`] whose hold is not given back, read whole; `None` for any other hash (need
+/// G23: the code an act staged, handed to the host's runner). A read: it writes nothing, and it can NOT read bytes no
+/// staging holds, also not bytes only a row uses.
+pub(crate) fn staged_blob(gate: &Gate, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
+    gate.writer.handle.staged_blob(hash)
 }
 
 /// Need MQ-N2: Run's batch that ends a pack's OPEN work and takes the key, bytes and left-over of its ENDED work

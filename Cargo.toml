@@ -7,7 +7,7 @@
 # tools/   the order check, the boundary lint, the budget check, the timing scripts (tools/README.md)
 [workspace]
 resolver = "3"
-members = ["core/*", "leaves/*", "packs/*", "proofs/*", "hosts/*", "workspace-hack"]
+members = ["core/*", "leaves/*", "packs/*", "proofs/*", "hosts/*", "import/*", "workspace-hack"]
 
 [workspace.package]
 version = "0.0.1"

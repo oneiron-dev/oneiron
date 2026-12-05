@@ -29,6 +29,7 @@ use core_secret::{KeyHandle, Keystore};
 use core_setting::SettingPlace;
 use core_vault::SignedAct;
 use host_node::outside::{Network, NoPath, Reached, SharedPath};
+use host_node::runner::{BoundedRunner, InProgramFence, Runner, RunnerBudget};
 use host_node::{Host, Opening};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -44,11 +45,14 @@ pub struct Build {
     /// Where each destination's name leads; one request may take 10 s and one answer 1 MiB unless a test says
     /// otherwise.
     pub network: Network,
+    /// The interpreters of the base host's in-program runner (need G23), each under the name of its fence. Empty:
+    /// the host hands the vault no runner, and every call of the runner port is refused.
+    pub fences: Vec<(Name, Arc<dyn InProgramFence>)>,
 }
 
 impl Default for Build {
     fn default() -> Build {
-        Build { compiled: Vec::new(), bodies: Vec::new(), network: Network { deadline: Duration::from_secs(10), largest_answer: 1 << 20, ..Network::reaching_nothing() } }
+        Build { compiled: Vec::new(), bodies: Vec::new(), fences: Vec::new(), network: Network { deadline: Duration::from_secs(10), largest_answer: 1 << 20, ..Network::reaching_nothing() } }
     }
 }
 
@@ -65,6 +69,14 @@ impl Build {
     /// It can NOT add a verb, job or hook: a bodyless declaration that names one stops the build.
     pub fn with_declaration(mut self, declaration: Declaration) -> Build {
         self.compiled.push(declaration);
+        self
+    }
+
+    /// The same build with the base host's in-program runner handed to the vault, `fence` among its interpreters:
+    /// each open makes a NEW runner of them (a reopen ends every guest), a step bounded by 100,000 units of fuel and
+    /// 10 s. It can NOT reach a row, a verb or a port: the Gate hands the runner code, input and import answers only.
+    pub fn with_in_program_runner(mut self, fence: Name, interpreter: Arc<dyn InProgramFence>) -> Build {
+        self.fences.push((fence, interpreter));
         self
     }
 
@@ -137,13 +149,19 @@ impl Vault {
     /// Closes the vault if it is open and opens its folders again with the build as it stands.
     pub fn reopen(&mut self) {
         self.close();
-        let Build { compiled, bodies, network } = self.build.clone();
+        let Build { compiled, bodies, network, fences } = self.build.clone();
         let start = match (self.joining, self.hosted) {
             (true, _) => core_gate::open::Start::Joining,
             (false, true) => core_gate::open::Start::HostedFor { account: Id::of(Purpose::new("proofs.host_sign_up"), &[b"the Owner's account"]) },
             (false, false) => core_gate::open::Start::OwnersKey,
         };
-        self.host = Some(open(Opening { compiled, bodies, network, start, path: self.path.clone(), ..self.machine.opening() }));
+        let mut opening = Opening { compiled, bodies, network, start, path: self.path.clone(), ..self.machine.opening() };
+        if !fences.is_empty() {
+            let runner = Runner::new(fences).unwrap_or_else(|refusal| panic!("the runner takes the interpreters: {refusal}"));
+            let budget = RunnerBudget { fuel: 100_000, step: Duration::from_secs(10), setting: Name::new("proofs.runner_step_budget") };
+            opening.ports.runner = Some(Box::new(BoundedRunner { runner, budget }));
+        }
+        self.host = Some(open(opening));
     }
 
     pub fn close(&mut self) {
