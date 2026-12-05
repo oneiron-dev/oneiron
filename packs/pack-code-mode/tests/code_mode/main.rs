@@ -64,7 +64,9 @@ impl InProgramFence for Script {
         let code = std::str::from_utf8(code).map_err(|_| Name::new("test.not_text"))?;
         let input = forms::read::<GuestInput>(input).ok_or(Name::new("test.not_a_guest_input"))?;
         Ok(Box::new(ScriptGuest {
-            lines: code.lines().map(str::to_owned).filter(|l| !l.trim().is_empty()).collect(),
+            // A line may stand as a Python comment (`# list`): the handed programs of the doors are so written, so they
+            // clear the screen of outside code; the stand-in reads its ops from them.
+            lines: code.lines().map(|l| l.strip_prefix("# ").unwrap_or(l).to_owned()).filter(|l| !l.trim().is_empty()).collect(),
             next: 0,
             calls: 0,
             asked: None,
@@ -166,9 +168,11 @@ pub fn give_the_pack(vault: &mut Vault, powers: &[Name]) {
 }
 
 /// The arguments of `codemode.execute` for code handed in with the call (outside code, whatever its label), with
-/// these imports.
+/// these imports. Each line is written as a Python comment, so the program clears the screen every outside program
+/// passes (a Python program that does nothing); the test's interpreter reads its ops from the comments.
 pub fn program(code: &str, imports: &[Name]) -> Execute {
-    Execute { code: code.into(), input: b"marker-input-kestrel".to_vec(), imports: imports.to_vec(), source: CodeSource::Vault, framed: Vec::new() }
+    let code = code.lines().map(|line| format!("# {line}")).collect::<Vec<_>>().join("\n");
+    Execute { code, input: b"marker-input-kestrel".to_vec(), imports: imports.to_vec(), source: CodeSource::Vault, framed: Vec::new() }
 }
 
 pub fn reads_and_write() -> Vec<Name> {

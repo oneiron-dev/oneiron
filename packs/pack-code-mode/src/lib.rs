@@ -91,7 +91,10 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("codemode.input_unreadable");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("codemode.no_such_entry");
-    pub const ERROR_ALL: &[Name] = &[DIVERGED, UNKNOWN_RUN, NOT_YOUR_RUN, RUN_ENDED, NO_RESULT, PROGRAM_FAILED, REVIEW_NEEDED, INPUT_UNREADABLE, NO_SUCH_ENTRY];
+    /// A program not of the Owner's own hand does not clear the screen of a Python script (eval, exec, a dynamic
+    /// flow, a call the profile does not resolve): refused before it starts, whatever the review key.
+    pub const SCRIPT_REFUSED: Name = Name::new("codemode.script_refused");
+    pub const ERROR_ALL: &[Name] = &[DIVERGED, UNKNOWN_RUN, NOT_YOUR_RUN, RUN_ENDED, NO_RESULT, PROGRAM_FAILED, REVIEW_NEEDED, INPUT_UNREADABLE, NO_SUCH_ENTRY, SCRIPT_REFUSED];
 }
 
 /// The purposes of its fingerprints.

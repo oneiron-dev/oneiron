@@ -106,6 +106,15 @@ impl CodeModeBody {
         }
         // FIX 8276: the authored program is text.
         crate::script_program::authored_script(code.as_bytes()).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the program is no text"))?;
+        // Every guest not in the free lane is screened as a Python script before anything is written or started,
+        // whatever the review key (old `script_policy.rs`; the lead's ruling 5 of the second mend): eval, exec, a
+        // dynamic flow, and a call the closed profile does not resolve are refused. The calls it may resolve are the
+        // run's imports. A parked run is screened too: a script that would be refused is not kept for a review.
+        if lane != Lane::Free {
+            let allowed = args.imports.iter().map(|name| name.as_str().to_owned()).collect();
+            crate::python_screen::screen_script("program.py", &code, &allowed)
+                .map_err(|why| Refusal::new(words::SCRIPT_REFUSED, format!("the program does not clear the screen of a script not of the Owner's own hand: {why}")))?;
+        }
         let seed = seed_of(cx.act);
         let guest_input = GuestInput { input: args.input.clone(), frozen_unix_ms: cx.at.0, seed };
         let free = lane == Lane::Free;
