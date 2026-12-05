@@ -356,11 +356,12 @@ fn entity_digest(from: &Gate, to: &Gate, ms: u64) -> core_base::fingerprint::Id 
     core_replica::holding_digest(&entities)
 }
 
-/// Piece 4: in no order of arrival is B given the held page on machine 2. Machine 1's units arrive one by one, each
-/// in its own commit, forward and backward; B peeks on machine 2 after each. After every unit A reads on both
-/// machines and the digests of the two machines' entities, holders lists included, agree.
+/// Piece 4: B is given nothing on machine 2 at any step of two orders of arrival: machine 1's units arrive one by
+/// one, each in its own commit, forward and backward, and B peeks (get and the text door) after each. After every
+/// unit A reads on machine 2 and the digests of the two machines' entity rows, holders lists included, agree. Two
+/// orders, not every order: (a) and (b) cover a lost list and a list sent alone.
 #[test]
-fn in_no_order_of_arrival_is_b_given_the_held_page_on_machine_2_and_the_digests_agree() {
+fn unit_by_unit_forward_or_backward_b_is_given_nothing_on_machine_2_and_the_entity_digests_agree() {
     for backward in [false, true] {
         let mut both = TwoMachines::new();
         let mut units = both.units_for_two(5_000);
