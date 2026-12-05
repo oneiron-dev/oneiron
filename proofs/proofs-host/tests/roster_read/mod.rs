@@ -52,7 +52,8 @@ fn until(ms: u64) -> Window {
     Window { from: None, until: Some(Moment(ms)) }
 }
 
-/// A room of the Owner's: Bob in with the full history, Cat from now on, Bob put out, then the agent and Ana from now on.
+/// A room of the Owner's: Bob in with the full history, Cat from now on, Bob put out, then the agent with the full
+/// history (so what it may SEE starts before its join) and Ana from now on.
 struct Room {
     room: Id,
     bob: LetIn,
@@ -82,7 +83,7 @@ fn a_room() -> (Vault, Room) {
     owner_move(&mut vault, REMOVE_FROM_ROOM, &RoomMember { room, who: bob.person.0 }, room_place());
     let bob_out = (before, vault.now());
     let before_dreamer = vault.now();
-    add(&mut vault, &dreamer, History::FromNow);
+    add(&mut vault, &dreamer, History::Full);
     let before_ana = vault.now();
     add(&mut vault, &ana, History::FromNow);
     (vault, Room { room, bob, cat, ana, dreamer, eve, bob_out, before_dreamer, before_ana })
