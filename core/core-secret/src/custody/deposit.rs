@@ -87,6 +87,26 @@ pub fn seal_value_for_custody(policy: &PolicyRead, to: &ReceivingKey, value: &Se
     seal_for_machine(policy, to, PURPOSE_TRAVELLING_VALUE, binding, value.bytes())
 }
 
+/// [`seal_value_for_custody`] to the custody machine's signed key records (the encryption switch, design part 3):
+/// `records` is a [`crate::CapsuleContext`] whose `key_records` and `expected_slot` name Machine's state and that
+/// machine's slot. Under a list other than X25519 + ML-KEM-1024 the value is sealed in the list form to the ACTIVE
+/// record of every part (it waits while one is missing). It is registered as a payload whatever the context says it
+/// protects. It can NOT reach a private key: records are ids and public bytes.
+pub fn seal_value_for_custody_to_records(policy: &PolicyRead, records: &crate::CapsuleContext, to: &ReceivingKey, value: &SecretValue, binding: &[u8]) -> Result<Sealing, Refusal> {
+    if value.is_empty() {
+        return Err(Refusal::new(words::EMPTY_VALUE, "an empty value cannot be kept"));
+    }
+    let context = crate::CapsuleContext { protects: crate::Protects::Payload, ..*records };
+    crate::seal_for(policy, &context, to, PURPOSE_TRAVELLING_VALUE, binding, value.bytes())
+}
+
+/// [`deposit_travelled`] of a value sealed in EITHER form, opened by the key records its parts name
+/// ([`Keystore::open_sealed_to_key_records`]): what [`seal_value_for_custody_to_records`] sealed opens here.
+pub fn deposit_travelled_by_records(keystore: &mut Keystore, policy: &PolicyRead, context: &crate::OpenContext<'_>, sealed: &Envelope, binding: &[u8], rotates: Option<SecretId>) -> Result<PendingHandle, Refusal> {
+    let value = SecretValue::new(keystore.open_sealed_to_key_records(policy, context, PURPOSE_TRAVELLING_VALUE, binding, sealed)?);
+    deposit_for(keystore, &value, rotates, true, &mut getrandom::SysRng)
+}
+
 /// [`seal_value_for_custody`] with every random byte of the seal from the draw handed in (the host's).
 pub fn seal_value_for_custody_from(policy: &PolicyRead, to: &ReceivingKey, value: &SecretValue, binding: &[u8], draw: &mut crate::Draw<'_>) -> Result<Sealing, Refusal> {
     if value.is_empty() {

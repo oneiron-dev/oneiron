@@ -368,3 +368,33 @@ fn a_list_form_capsule_whose_header_the_leafs_open_refuses_asks_for_no_private_h
     let ours = sealed_in(policy::REVISION_1_PAYLOAD_CIPHER);
     assert_eq!((open_list_form(BETWEEN, &parts_of, SEALED, b"bound", ours.as_bytes()).as_deref(), asked.get()), (Some(&b"plain"[..]), 1));
 }
+
+/// The lead's answer of 00:44 (the doors without key records): the world key's wrap and a custody deposit each have
+/// an added door that takes Machine's records. Under a three-part list the old doors wait and seal nothing (never
+/// the pair); the new doors seal in the list form on one machine, and the wrap and the value open on the other by
+/// the records their parts name, where the old opens refuse them. (A plain machine seal under the list is
+/// `seal_for` with the records: the first proof.)
+#[test]
+fn the_world_key_and_a_custody_deposit_seal_to_key_records_under_a_three_part_list_and_open_on_the_other_machine() {
+    use crate::world_key::{WorldKey, WorldKeyBinding, WorldKeyPad};
+    let mut there = machine("the opening machine", &TRIPLE);
+    let policy = settled(&revision_2(&TRIPLE));
+    let records = CapsuleContext { key_records: Some(&there.records), expected_slot: Some((there.id, RECEIVES)), ..CapsuleContext::between_machines(Protects::Payload) };
+    let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
+    let binding = WorldKeyBinding { vault: Id::of(SEALED, &[b"vault"]), world: Id::of(SEALED, &[b"world"]), generation: 1, owner: Id::of(SEALED, &[b"owner"]), policy_revision: Id::of(SEALED, &[b"revision 2"]), commitment: key.commitment() };
+    assert_eq!(crate::world_key::seal_world_key(&policy, &there.receiving, &binding, &key, &pad), Ok(Sealing::Waits(WaitsFor::NotBuilt)), "the old door waits");
+    let (wrap, registration) = crate::world_key::seal_world_key_to_records(&policy, &records, &there.receiving, &binding, &key, &pad).and_then(Sealing::sealed).expect("sealed").into_parts();
+    assert_eq!((wrap.stamped_class(), registration.list.len(), registration.kind), (Some(Some(BETWEEN)), 3, crate::StoredKind::KeyWrap));
+    let open = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
+    assert_eq!(there.keystore.open_world_key_by_records(&policy, &open, &binding, &wrap, &pad).map(|opened| opened.commitment()), Ok(key.commitment()));
+    assert_eq!(there.keystore.open_world_key(&policy, &binding, &wrap, &pad).unwrap_err().word, words::WORLD_KEY_UNOPENED, "the old open takes no list");
+
+    let value = crate::SecretValue::from_text("stand-in-token-0001");
+    assert_eq!(crate::custody::seal_value_for_custody(&policy, &there.receiving, &value, b"request"), Ok(Sealing::Waits(WaitsFor::NotBuilt)), "the old door waits");
+    let (sealed_value, _) = crate::custody::seal_value_for_custody_to_records(&policy, &records, &there.receiving, &value, b"request").and_then(Sealing::sealed).expect("sealed").into_parts();
+    assert_eq!(sealed_value.stamped_class(), Some(Some(BETWEEN)));
+    let open = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
+    let mut keystore = std::mem::replace(&mut there.keystore, Keystore::in_memory());
+    assert_eq!(crate::custody::deposit_travelled(&mut keystore, &policy, &sealed_value, b"request", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE, "the old open takes no list");
+    assert!(crate::custody::deposit_travelled_by_records(&mut keystore, &policy, &open, &sealed_value, b"request", None).is_ok(), "deposited on the other machine");
+}
