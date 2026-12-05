@@ -87,7 +87,7 @@ fn the_pack_is_installed_with_no_body_its_kind_keys_and_files_are_in_the_catalog
     let in_catalogue: Declaration = row.declaration(&pin.hash).expect("the declaration of the pin in force");
     assert_eq!(in_catalogue.content_hash(), declaration().content_hash(), "the catalogue holds the declaration of the build");
     assert_eq!(in_catalogue.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![kinds::NOTE]);
-    assert!(in_catalogue.agents.is_empty() && in_catalogue.jobs.is_empty() && in_catalogue.grant_asked.powers.is_empty(), "no agent, no job, no Grant asked: they wait for G30 and COACH-JOB-CAUSE");
+    assert!(in_catalogue.agents.is_empty() && in_catalogue.jobs.is_empty() && in_catalogue.grant_asked.powers.is_empty(), "no agent, no job, no Grant asked: they wait for G30 and DREAM-WAKE-CAUSE");
     for (path, bytes) in FILES {
         let file = core_pack::files::file_in_force(&PACK, Some(&(found.clone(), row.clone())), path).expect("each file is in force");
         assert_eq!((file.file.hash, file.file.len, &file.pin), (ContentHash::of(bytes), bytes.len() as u64, &pin), "{path} is pinned by the hash of its bytes");
@@ -122,11 +122,11 @@ fn the_pack_is_installed_with_no_body_its_kind_keys_and_files_are_in_the_catalog
     assert!(!held_by(&keys::ISSUES_EVERY).is_empty(), "a key's name is found where it is stored");
     for job in &JOBS {
         assert_eq!(held_by(&job.name), Vec::<String>::new(), "no row holds the job {}", job.name);
-        assert_eq!(held_by(&job.on), Vec::<String>::new(), "no row holds the switch {}: it is declared with the jobs (G30, COACH-JOB-CAUSE)", job.on);
+        assert_eq!(held_by(&job.on), Vec::<String>::new(), "no row holds the switch {}: it is declared with the jobs (G30, DREAM-WAKE-CAUSE)", job.on);
     }
 }
 
-/// THE JOBS AS THEY WILL SHIP, waiting for G30 and COACH-JOB-CAUSE (not a sentence passed): each of the eight in
+/// THE JOBS AS THEY WILL SHIP, waiting for G30, DREAM-WAKE-CAUSE and DREAM-JOB-WAKE-FORM (not a sentence passed): each of the eight in
 /// J4's form, under `dispatch.wake`'s own power and NOT paid (the verb spends nothing), switched by its own Bool key
 /// (four ship off), `coach.tune` lapsing after ONE PERIOD OF ITS CADENCE (no longer a fixed day), its call naming the
 /// agent the pack brings. The install's rule holds the call to that agent: without it, `pack.job_call`.

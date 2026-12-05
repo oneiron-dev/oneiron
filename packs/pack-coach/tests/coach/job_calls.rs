@@ -115,7 +115,7 @@ fn agent_in_g30s_place() -> Id {
 }
 
 /// The test's sources for `job`: `agent`, `cause`, `line`, `class` and the head of `job` as one literal (the cause
-/// names the job, the same for every occurrence: no source gives an occurrence's row, COACH-JOB-CAUSE), then the
+/// names the job, the same for every occurrence: no source gives an occurrence's row, DREAM-WAKE-CAUSE), then the
 /// recipe's PIN from the core (`ArgSource::FilePin`: its stored bytes are `RowKey.key`), then `wrap_at`,
 /// `planned_share` and `from` as a literal.
 fn sources(job: &CoachJob) -> Vec<ArgSource> {
@@ -184,9 +184,20 @@ fn a_coach_job_on_its_period_fires_once_and_its_call_carries_its_occurrence_and_
     let occurrences: std::collections::BTreeSet<Id> = wakes.iter().map(|w| w.occurrence).collect();
     assert_eq!(occurrences.len(), 4, "one occurrence, one act, for each job");
     assert_eq!(wakes_in_ticks(&mut vault, 3).0, 0, "a second tick for the same occurrence calls nothing");
+}
+
+/// THE PIN OF TODAY'S CORE FOR DREAM-WAKE-CAUSE (not a sentence passed), against a test pack in agent-dispatch's
+/// place: one period later each job that is on is called once more, as a new act, and its call names the same
+/// cause as the first, so agent-dispatch answers it with the first wake and writes none. The day a source gives an
+/// occurrence's own row, this test is the one to turn: four new wakes.
+#[test]
+fn dream_wake_cause_a_coach_jobs_next_occurrence_is_answered_with_its_first_wake_against_a_test_pack_in_agent_dispatchs_place() {
+    let (mut vault, install) = vault_with_the_jobs();
+    let first = wakes_in(&install.receipts) + wakes_in_ticks(&mut vault, 3).0;
+    let firsts: Vec<Id> = seen(&mut vault).iter().map(|w| w.occurrence).collect();
     vault.machine.later(DAY_MS);
-    assert_eq!(wakes_in_ticks(&mut vault, 3).0, 4, "one period later each is called once more");
-    assert_eq!(seen(&mut vault).len(), 4, "THE NEED: the next occurrence's call names the first one's cause, and agent-dispatch answers it with the first wake (COACH-JOB-CAUSE)");
+    assert_eq!((first, wakes_in_ticks(&mut vault, 3).0), (4, 4), "one period later each job that is on is called once more");
+    assert_eq!(seen(&mut vault).iter().map(|w| w.occurrence).collect::<Vec<_>>(), firsts, "no new wake: the second occurrence is answered with the first (DREAM-WAKE-CAUSE)");
 }
 
 /// Sentence 3 (the core's, counted) and its "one run" UP TO THE CALL, AGAINST A TEST PACK IN agent-dispatch's PLACE:

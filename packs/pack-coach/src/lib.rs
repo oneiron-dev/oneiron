@@ -5,7 +5,7 @@
 //!
 //! The pack has no body: no verb, no hook, and today no job. It brings the kind of the Coach's notes, the cadence of
 //! each of its eight jobs and the numbers its recipes read, the Coach's definition and a recipe for each kind of wake,
-//! pinned by hash. The eight jobs, their switches and the agent wait for the core (needs G30 and COACH-JOB-CAUSE; J4
+//! pinned by hash. The eight jobs, their switches and the agent wait for the core (needs G30, DREAM-WAKE-CAUSE and DREAM-JOB-WAKE-FORM; J4
 //! landed G22, COACH-JOB-SWITCH and COACH-LAPSE-CADENCE): their declarations are ready in
 //! [`declaration::jobs_waiting_for_g30`] and
 //! [`declaration::agent_waiting_for_g30`], and the declaration does not call either yet.

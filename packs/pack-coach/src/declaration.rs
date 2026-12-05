@@ -81,7 +81,7 @@ fn at_the_vault(key: KeyDecl) -> KeyDecl {
 
 /// The keys, all at the vault. Every key is NORMAL but `coach.line.when_empty`, RISKY: its `overdraw` lets money leave
 /// past the line (the owner's ruling on the one mark). The jobs' switches are not here: no code reads them until a job
-/// is armed only while its switch is on, with the jobs (`// NEED[G30]`, `// NEED[COACH-JOB-CAUSE]`; see [`jobs_waiting_for_g30`]).
+/// is armed only while its switch is on, with the jobs (`// NEED[G30]`, `// NEED[DREAM-WAKE-CAUSE]`; see [`jobs_waiting_for_g30`]).
 fn declared_keys() -> Vec<KeyDecl> {
     let vault = at_the_vault;
     let int = |name: Name, default: i64, rule: CompareRule| vault(KeyDecl::new(name, Value::Int(default), Value::Int(default), rule));
@@ -148,15 +148,16 @@ pub fn with_jobs_calling(mut d: Declaration, sources_of: impl Fn(&CoachJob) -> V
 /// The table a job's `JobWake.recipe` names: the pack's pinned files (the key is the pin of the file, its hash).
 pub const RECIPE_TABLE: Name = Name::new("coach.recipe");
 
-/// NEED[G30], NEED[COACH-JOB-CAUSE]: the jobs as they will ship, NOT CALLED by [`declaration`]. Each job's call fills
+/// NEED[G30], NEED[DREAM-WAKE-CAUSE], NEED[DREAM-JOB-WAKE-FORM]: the jobs as they will ship, NOT CALLED by [`declaration`]. Each job's call fills
 /// `dispatch.wake`'s `WakeArgs` (agent-dispatch's names page) field by field: `agent` from the Coach the pack brings
 /// (`ArgSource::Agent`, refused at every firing until G30; bringing the agent now would tap its Grant before the core
 /// narrows `memory.write`, COACH-WRITE-WIDTH), then `cause`, `line`, `class`, and `job`'s `recipe` as
 /// `RowKey { table: coach.recipe, key: <the recipe's pin> }` (the pin's stored bytes are the key's). WHAT NO SOURCE
 /// GIVES TODAY, so the list stops after the agent and the declaration ships no job: the CAUSE, a row of each
-/// occurrence the firing's act is shown (a fixed cause makes every occurrence answer the first wake: proved through
-/// the host against a test pack in agent-dispatch's place), the wrap moment `wrap_at` (the firing's moment and a
-/// key), and `planned_share`, a `u32` that an Int key cannot fill (an `i64` is stored zigzag, a `u32` plain).
+/// occurrence the firing's act is shown (DREAM-WAKE-CAUSE: a fixed cause makes every occurrence answer the first
+/// wake, pinned through the host against a test pack in agent-dispatch's place), the wrap moment `wrap_at` (the
+/// firing's moment and a key) and `planned_share`, a `u32` that an Int key cannot fill (an `i64` is stored zigzag, a
+/// `u32` plain): DREAM-JOB-WAKE-FORM.
 // CHOICE[coach-7]: the audit draw and the closed-form health review are `agent-health`'s own jobs, with no agent woken;
 // `coach.audits` only does the checks that draw asked for (the brief's section 9, against ARCH-0079 `#dreamer`).
 pub fn jobs_waiting_for_g30(d: Declaration) -> Declaration {
