@@ -106,6 +106,20 @@ fn an_erase_of_a_project_an_open_offer_shows_takes_the_offer_with_the_packs_body
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no row of the pack stands after the erase of the project");
 }
 
+/// The same for an offer the Owner made AT the shown project's own place, not at the vault's level: the act judged
+/// there is shown the project's row, the offer is written from it, and the erase of the project takes the offer.
+#[test]
+fn an_offer_made_at_the_shown_projects_own_place_goes_with_that_projects_erase_too() {
+    let mut vault = vault();
+    let garden = vault.start_project("the garden", level().world);
+    let Axis::One(project) = garden.project else { panic!("a started project is one project") };
+    let made: OfferAnswer = vault.owner(verbs::OFFER_MAKE, &OfferArgs { terms: terms_showing(garden, "opening-made-inside-the-garden") }, garden);
+    assert!(made.changed);
+    assert_eq!(fed_rows_holding(&mut vault, &project.to_stored()), vec!["fed.offer (fed.offer)".to_string()], "the offer made inside the project names it");
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, project), garden);
+    assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "the erase of the project takes the offer made at its own place");
+}
+
 /// A withdrawn offer names the project it showed in its own row no more, and STILL goes with that project: the
 /// withdrawn row is written from the same local places, so the Owner's erase of the project takes it as well.
 #[test]

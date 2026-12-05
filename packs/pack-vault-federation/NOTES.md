@@ -2,13 +2,13 @@
 
 Three numbers, on the builders' machine, at the mend run: 2,109 lines of Rust, tests apart (2,056 at the first
 build; the mend run added 53: the declaration, the forms and the body; the rest are the pure rules ported ahead,
-`PORTED.md`), and 1,240 lines of tests (968 at the first build), against 9,795 old lines of the rows this pack
+`PORTED.md`), and 1,253 lines of tests (968 at the first build), against 9,795 old lines of the rows this pack
 carries (the PORT and REWRITE rows of the brief's section 3, summed in the table below; the brief counts 40,476 for
 the whole map row, of which 29,428 are the core's). `cargo check -p pack-vault-federation` after a one-line edit:
 0.87 s at the first build (the median of three in ONE run of `tools/crate_seconds.sh`); NOT measured again in the
 mend run. Its tests: `tools/test_change.py` for the pack took 4.6 s and 7.8 s in two runs of the mend run (load 17
-to 20), and 118.9 s once, right after a merge that rebuilt the core. 60 tests pass: 42 unit (5 of them
-properties) and 18 in the one binary under `tests/`, each of which opens rooted vaults through the base host and
+to 20), and 118.9 s once, right after a merge that rebuilt the core. 61 tests pass: 42 unit (5 of them
+properties) and 19 in the one binary under `tests/`, each of which opens rooted vaults through the base host and
 the real Gate (`tests/gate/sentences.rs`: the doors of the first build; `tests/gate/mends.rs`: the doors of the
 mend run).
 
