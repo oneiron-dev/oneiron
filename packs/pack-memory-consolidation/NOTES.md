@@ -4,7 +4,7 @@
 - Lines of Rust: 3,093 of code (`src/` without its test modules) and 1,413 of tests (947 in the test modules of `src/`,
   466 in `tests/memory_consolidation/main.rs`, one binary). The old lines this build stands for: the table below.
 - `cargo check -p pack-memory-consolidation` after a one-line edit: see "Seconds" at the end of this page.
-- `python3 -I tools/test_change.py pack-memory-consolidation` after a one-line edit: 7.5 to 8.3 s (68 tests: 60 of the
+- `python3 -I tools/test_change.py pack-memory-consolidation` after a one-line edit: 7.5 to 8.3 s (69 tests: 61 of the
   pure parts and the declaration, 8 doors through the base host; the doors' binary runs in about 2.5 s).
 
 ## The gate, sentence by sentence (the brief's section 6)
@@ -87,6 +87,9 @@ the source and finds the key in no table of the pack.
 - The fill of `experiment.target` (the brief's section 2, "a claim's value written by tournament"): not in this build's
   list; its run writes a claim's value, a derived item of Memory's (G49).
 - The upkeep hears nothing yet (G2): it runs at its cadence and reads by written time.
+- A candidate's trust: the class of the speaker the caller names, never above the label of the record it was read
+  from (property `a_candidates_trust_is_never_above_its_records_label_or_its_speakers_class`). A candidate read from a
+  document (no record, no label) is bounded by its speaker's class alone until the core's read of a row's trust (G131).
 - Declared for the verbs that wait and read by no code of this build (published names others build against):
   the keys `consolidate.cohort.floor` (cohorts by likeness), `consolidate.stance.oppose`,
   `consolidate.observed.min_observations` and `consolidate.observed.min_sessions` (the verdict and the preference lane
