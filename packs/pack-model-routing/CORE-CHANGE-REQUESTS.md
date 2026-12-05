@@ -65,3 +65,6 @@ MR-HELD-TRY-RESUME | a try whose inner model call was held for a person's yes ru
 
 The twenty-second run (the heal report, version 0.2.0). One new need, found by a door pinned as today's.
 MR-HEAL-ERASE | `KindDecl::goes_with(&[kind])` of a PLAIN kind reaches the rows of that kind whose key starts with the erased row's WHOLE key (the pack's own key form, `<name>\0<place>`), as it does today only when that key starts with a stored id; or a bind of a plain row of the pack's own kind to a row of its own (`bind_goes_with` refuses a plain table) | a model's heal count must go with its model's erase | the erase of the model's row takes its count (`heals::today_the_cores_erase_of_a_models_row_leaves_its_heal_count_…`; the remove `model.model.remove` takes it today)
+
+The twenty-third run (a mend of the heal report). One new need.
+MR-HEAL-BESIDE | an `Expected` over a table and a key prefix: no row was put, changed or deleted under it since the commit the view saw | a remove misses a count a report put beside it inside its place | a report beside the remove of its model's row leaves no count (closed at the remove's own place; open at a place inside it)

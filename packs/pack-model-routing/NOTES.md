@@ -1,4 +1,4 @@
-# The model routing pack: notes of the first build and of its mend runs (the latest: the twenty-second run, the heal report, at the end of this page)
+# The model routing pack: notes of the first build and of its mend runs (the latest: the twenty-third run, a mend of the heal report, at the end of this page)
 
 ## The three numbers at the twelfth run's tip (measured on the builders' machine, after the merge of landing 62)
 - Lines of Rust: 6,860 (3,129 of them tests, by `tools/check_budget.py`). The twelfth run added 123 lines of code and
@@ -696,8 +696,9 @@ CORE'S ERASE of the model's row leaves it today, holding the model's id, until n
 ## The names other packs lean on
 - SINCE THE TWENTY-SECOND RUN (version 0.2.0): `model.heal.report` (a write; `forms::HealReport { model: String,
   repairs: u32 }` in, `forms::HealCount { model, replies: u64, repairs: u64, last_at: Option<Moment> }` out) and
-  `model.heal.count` (a read; `forms::Named` in, `HealCount` out), both in the MEMBER preset; the power a seat's Grant
-  needs is the verb's own name. Refusals: `model.no_such_row` (no model of the id in force here, or not shown),
+  `model.heal.count` (a read; `forms::Named` in, `HealCount` out). SINCE THE TWENTY-THIRD RUN only `model.heal.count`
+  is in the MEMBER preset: `model.heal.report` is a power a seat's Grant names (agent-loop asks it); a person's
+  report under a power given by name is held for the Owner's yes today. The power is the verb's own name. Refusals: `model.no_such_row` (no model of the id in force here, or not shown),
   `model.no_repair`, `model.over_bound`, `model.unreadable`. The kind `model.heal`.
 - SINCE THE TWELFTH RUN: the kind `model.fill` (the fill turn of a place, key = the place's postcard bytes), which a
   caller that can be held first names in `ActInput::binds`; `forms::Offer` with six fields and `forms::AttemptAsked`
@@ -1080,3 +1081,28 @@ Tests and words only; no body changed.
 - NUMBERS (on the builders' machine): 134 lines of Rust added to code and 11 taken out (the new file 67), 108 of
   tests; no old line is ported (the old engine had no heal report). `cargo test -p pack-model-routing`: 175 tests
   (90 of the crate, 85 through the base host), all pass.
+
+## The twenty-third run (a mend of the heal report after a second reading: MED 3, LOW 2)
+- THE GRANT. `model.heal.report` left the member preset (the lead's ruling): the count is ONE sum shared by every
+  caller at a place, and a steer would follow it. A member, person or agent, is refused `grant.missing_power` and
+  asks nobody; `model.heal.count` stays a member's read. A seat whose Grant names the power reports (a person's
+  report under a power given by name is held for the Owner's yes, as the check-in does today).
+  `heals::a_member_by_the_preset_alone_is_refused_a_heal_report_and_reads_the_count_and_a_seat_whose_grant_names_the_power_reports`.
+- ONE MACHINE. `model.heal` stays on one machine: a plain table merges by the later stamp, so two machines' adds to
+  one sum would drop one side. Each machine counts its own heals until the act names a machine (need MR-1). A STEER
+  MUST NOT READ A TRAVELLING SUM: when one is built, it reads this machine's count or a sum over machines the core
+  hands it. `tests::the_rows_of_model_here_the_fill_turns_and_the_heal_counts_stay_on_the_machine_that_wrote_them_…`.
+- BESIDE A REMOVE. The report expects every model row it was in force by, at the version read; the remove expects
+  its model row, each count it takes, and the count at its own place absent. A report and a remove at ONE place
+  that commit beside each other: the later is refused, and no count stays. NOT CLOSED: a report at a place INSIDE
+  the remove's place that puts a NEW count after the remove read (need MR-HEAL-BESIDE: an expectation over a key
+  prefix). No door of the base host commits two acts beside each other: the beside case has no test yet.
+- UNREADABLE. A count row that does not read is refused `model.unreadable` and left; the remove of the model's row
+  takes a count by its key, read or not, so no caller is shut out for ever. `heal::tests::a_heal_count_row_that_…`
+  (the base host cannot put a row that does not read: the test is on the pure part).
+- THE DOOR of a model not shown: the model at another place and no such model are refused with one word and one
+  sentence, by the report and by the read.
+- KNOWN AND NOT MENDED: the remove takes this machine's counts only; another machine's counts of the removed model
+  stay there, holding the model's id, unread (no model in force) until the erase need MR-HEAL-ERASE or a sweep by
+  the job `model.here.report` (the next run's first piece).
+- NUMBERS (on the builders' machine): code +62 -24 lines (heal.rs, catalogue.rs, declaration.rs), tests +55 -12.
