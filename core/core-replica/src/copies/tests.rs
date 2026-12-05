@@ -290,7 +290,7 @@ fn an_archive_from_someone_else_is_retained_until_the_owner_approves() {
     assert!(target.snapshot().get(&note_a).is_none(), "nothing is in force");
     assert!(copy_state(&target.snapshot()).joined, "the live vault is not a restored copy");
     assert!(!retained_rows(&target.snapshot(), id).is_empty());
-    apply(&mut twh, approve_retained(&target.snapshot(), id, &kinds).expect("approve"));
+    apply(&mut twh, approve_retained(&target.snapshot(), id, &kinds).expect("approve").batch);
     let after = target.snapshot();
     assert!(after.get(&note_a).is_some(), "approved: in force");
     assert!(after.scan(&core_vault::log::TABLE_ACT, b"").is_empty(), "another vault's acts never come into force as rows");

@@ -1802,16 +1802,17 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.
     let erased = if [crate::core_body::part_a::memory::ERASE, crate::core_body::part_a::memory::ERASE_PICKED].contains(&judged.verb.name) { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch).and(crate::tick::hear::untold_marks_of_an_erase(gate, &out.batch, times)) } else { Batch::new() };
-    // A body's plain delete does NOT travel yet. Replica's delete mark keeps its key out for good, whatever the stamp
-    // of a later row: joined here, a row that a body deleted and wrote again in a LATER act was taken away on every
-    // machine at the next exchange (seen in the walk on two machines). Until a mark and a later row are ordered by
-    // their stamps, this call gives only Replica's refusal (a batch that changes the content of a record joined by
-    // identity), and the batch goes on as the body gave it. The view handed is the Store's whole snapshot, never the
-    // act's narrowed view: a record that is held but not shown to this act must read as held.
-    if let Err(r) = core_replica::with_delete_marks(&read.snapshot, &read.tables.kinds, out.batch.clone(), times.recording) {
-        return refuse(gate, f, Some(judged), r, Stage::Body, times);
-    }
-    let body = out.batch;
+    // A body's plain delete TRAVELS (need ART-N5): Replica's delete mark is joined to the body's batch. The mark of a
+    // plain row is ordered by stamps: the row is gone on every machine, and a row written again LATER under the same
+    // key stands on every machine, because every commit is stamped past the mark, and past the row, that stand at a
+    // key it puts under (`commit::land_with_outcomes`, `core_replica::stamp_from`). Refused here: a batch that changes
+    // the content of a record joined by identity, or that puts a row under a key deleted for good. The view handed is
+    // the Store's whole snapshot, never the act's narrowed view: a record or a mark that is held but not shown to this
+    // act must read as held.
+    let body = match core_replica::deletes_that_travel(&read.snapshot, &read.tables.kinds, out.batch, times.recording) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
     // The packs' needs SUM-HELD-UNKEPT, MR-6 and H2D: an answer its verb says is not kept is handed ONCE to the act
     // that waits on this one, on that act's row, with the rows this act read and the rows its request may have been
     // made from: by a resumed act (below) and by an act run again after it waited (`Flight::ends_the_wait`).
