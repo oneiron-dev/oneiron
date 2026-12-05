@@ -221,6 +221,10 @@ pub enum ReadWhat {
     /// The symbols the ingest made for the tree green names (of one path, or of every path), each with the
     /// symbols it is related to. `at` is not read.
     Symbols { path: Option<String> },
+    /// The commit `at` names, alone: no tree is read. Since 0.2.0.
+    Commit,
+    /// A change of the repository and its state; `at` is not read. Since 0.2.0.
+    Change { change: Id },
 }
 
 /// `code.read`.
@@ -272,6 +276,19 @@ pub enum ReadAnswer {
     Conflicts(Vec<ConflictSeen>),
     /// In the order of path, lines and name.
     Symbols(Vec<SymbolSeen>),
+    /// `ReadWhat::Commit`. Since 0.2.0.
+    Commit(CommitSeen),
+    /// `ReadWhat::Change`. Since 0.2.0.
+    Change(ChangeSeen),
+}
+
+/// A change as `code.read` gives it: its base commit, its intent, and whether it was withdrawn (archived). Since 0.2.0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeSeen {
+    pub change: Id,
+    pub base: Id,
+    pub intent: String,
+    pub withdrawn: bool,
 }
 
 /// A symbol as a reader sees it: the id of its Entity, its name, its kind (`function`, `struct`, `module`, ...),

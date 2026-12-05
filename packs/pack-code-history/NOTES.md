@@ -167,6 +167,9 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   of its own: a link of a cycle does not fold, and the fold refuses there.
 - `code.repo.capture` checks a file's hash against the tree, not the length the tree names: a tree handed in by
   hashes may name another length, and such a file is then never read as text (a line for the lead).
+- `code.change.open` with an id of the caller's (so that an inner call repeated after a failed outer batch opens the
+  SAME change): NOT built. The body would have to find the change by its origin before the put, and the rule by which
+  Memory makes a record's id from its origin is not offered to packs (it is for an entity: `entity_id`): need CODEH-N5.
 - A stranded advance does not become a change by itself: the caller that was answered `code.pointer_moved` opens one.
 - An ingest that Memory refuses for one repository leaves that repository as it was and is not tried again until its
   green pointer moves again (one refusal would stop the stretch for every other repository). Since 0.2.0 its word is
@@ -187,7 +190,10 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 0.1.0 landed in batch 119 (commit 8136a511a). 0.2.0 raises the MINOR number because a key changed meaning:
 `code.chain.commits` reads an unreadable row as 0 (no ceiling) where 0.1.0 read it as 1, and it no longer declares a
 work-refusal. It gains the kind `code.file`, the verb `code.file.open`, the receipt word `code.file_opened` (also in
-the member's preset) and the row of a refused ingest. How a vault of 0.1.0 reads on after `pack.upgrade`:
+the member's preset), the row of a refused ingest, and two reads of `code.read` asked for by `code-workspace` (variants
+appended, so an older caller's bytes read as before): `ReadWhat::Commit` -> `ReadAnswer::Commit(CommitSeen)` (a commit
+alone, no tree) and `ReadWhat::Change { change }` -> `ReadAnswer::Change(ChangeSeen { change, base, intent, withdrawn })`
+(`workspace_reads::a_commit_is_read_alone_...`). How a vault of 0.1.0 reads on after `pack.upgrade`:
 - every row of 0.1.0 (repository, snapshots, commits, pointers, changes, conflicts, bytes, symbols, edges, the
   ingest's row `<id>/ingest`) is CARRIED OVER: its form is unchanged and reads as written;
 - the chain's ceiling: a value the Owner set is carried over; no value reads as the default, no ceiling;

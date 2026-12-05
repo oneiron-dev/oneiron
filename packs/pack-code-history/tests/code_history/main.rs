@@ -7,6 +7,7 @@ mod hearer;
 mod mends;
 mod owed;
 mod upgrade;
+mod workspace_reads;
 
 use core_gate::types::CallAnswer;
 use core_pack_api::ActInput;

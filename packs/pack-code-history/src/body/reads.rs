@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EdgeBody, EntityBody, EntityId, Filter, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, claim_of_key};
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EdgeBody, EntityBody, EntityId, Filter, RecordBody, RecordId, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, claim_of_key, record_key};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey};
 use core_pack_api::Answer;
@@ -48,9 +48,13 @@ impl Act<'_> {
         match &args.what {
             ReadWhat::Conflicts => return answer(&ReadAnswer::Conflicts(at.conflicts(args.repository))),
             ReadWhat::Symbols { path } => return answer(&ReadAnswer::Symbols(at.symbols_seen(args.repository, path.as_deref()))),
+            ReadWhat::Change { change } => return answer(&ReadAnswer::Change(at.change_seen(args.repository, *change)?)),
             _ => {}
         }
         let commit = at.commit_named(args.repository, args.at)?;
+        if args.what == ReadWhat::Commit {
+            return answer(&ReadAnswer::Commit(at.commit_seen(&commit)));
+        }
         let tree = at.tree(&commit.stored)?;
         match args.what {
             ReadWhat::File { path, from, len } => {
@@ -61,6 +65,20 @@ impl Act<'_> {
             }
             _ => answer(&ReadAnswer::Tree { commit: at.commit_seen(&commit), tree }),
         }
+    }
+
+    /// A change of this repository that the act is shown, live or withdrawn (archived): another repository's, or one
+    /// out of reach, is not there.
+    fn change_seen(&self, repository: Id, change: Id) -> Result<ChangeSeen, Refusal> {
+        let key = record_key(RecordId(change));
+        let archived = || self.core.memory().read_archived_row(self.view, &key).filter(|row| row.kind == kinds::CHANGE && row.place.is_inside(&self.place));
+        let (row, withdrawn) = match self.row(&key, &kinds::CHANGE) {
+            Some(row) => (row, false),
+            None => (archived().ok_or_else(|| not_there("the change"))?, true),
+        };
+        let body = row.read::<RecordBody>().filter(|body| body.fields.get("repository") == Some(&id_text(repository))).ok_or_else(|| not_there("the change"))?;
+        let base = body.fields.get("base").and_then(|base| unhex(base)).and_then(|base| Id::from_stored(&base)).ok_or_else(|| not_there("the change's base"))?;
+        Ok(ChangeSeen { change, base, intent: body.text, withdrawn })
     }
 
     /// Every conflict claim about the repository that the act is shown, oldest first.
