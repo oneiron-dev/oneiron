@@ -70,9 +70,9 @@ fn the_pinned_roots_raise_counts_for_nothing_under_the_default_build_and_the_own
 }
 
 /// A policy value that ARRIVES asking line 2: the raise counted on the machine that signed it (a build that allowed
-/// it), and a later act of that machine kept line 2. A machine of the default build (another machine of the vault, a
-/// restored backup's log folded again, a joined image) counts both for nothing, and the act beside them at line 1 is
-/// the one in force there, Settled.
+/// it), and a later act of that machine kept line 2. The same log folded on a machine of the default build (the way
+/// acts from another machine, or a backup's or a joined image's log, are folded here) counts both for nothing. What
+/// it does not walk: a restored image's own rows before the fold, and the join's hold (`fold::tests::joined_backup`).
 #[test]
 fn a_raise_that_counted_where_it_was_signed_counts_for_nothing_where_it_arrives() {
     let (m, mut a, _, base) = pinned_root_and_a_grant_holder();

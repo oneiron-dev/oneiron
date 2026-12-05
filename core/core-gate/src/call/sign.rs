@@ -205,8 +205,6 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     if drafts.is_empty() {
         return Ok(Vec::new());
     }
-    // The close names what it drops: a draft that closes the policy's window is signed only when its own value names
-    // every live capsule it drops (grammar 2's `drops`), on every way of signing.
     // THE GATE ON THE RAISE, first: a build that does not allow it signs no act asking a line above 1, and no offer of
     // a key's pins but the root's own (the pins of a second key are not built yet). An offer a body drafted from pins
     // the caller handed in is left out, not refused: the act it was offered for is signed at line 1 without it, so a
@@ -217,6 +215,8 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     if drafts.is_empty() {
         return Ok(Vec::new());
     }
+    // The close names what it drops: a draft that closes the policy's window is signed only when its own value names
+    // every live capsule it drops (grammar 2's `drops`), on every way of signing.
     for draft in drafts.iter().filter(|draft| core_gate_read::crypto_policy::writes_the_policy(&draft.kind, &draft.payload)) {
         let written = core_setting::SettingActPayload::values_written(&draft.kind, &draft.payload, &core_secret::policy::KEY_CRYPTO_POLICY);
         core_secret::policy::line_raise_built(&written, read.tables.line_raise_allowed)?;
