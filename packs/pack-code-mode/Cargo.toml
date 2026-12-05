@@ -23,6 +23,7 @@ serde_json = { workspace = true }
 [dev-dependencies]
 core-gate = { workspace = true }
 core-pack = { workspace = true }
+core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proptest = { workspace = true }
