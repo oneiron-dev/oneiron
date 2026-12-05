@@ -366,3 +366,13 @@ pub struct Ingested {
     pub files: u64,
     pub symbols: u64,
 }
+
+/// A refused run of the ingest for a repository (`code.ingest`, keyed `<the repository's stored id>/refused`, beside
+/// its row `Ingested`): the green commit it could not make symbols for and the word it was refused with; never a
+/// path or a word of a file. The run that next lands for the repository takes it out. Since 0.2.0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestRefused {
+    pub commit: Id,
+    pub word: core_pack_api::base::register::Name,
+}
+

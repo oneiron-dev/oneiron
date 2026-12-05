@@ -5,12 +5,15 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::JobDecl;
-use core_pack_api::decls::setting::{Carrier, CompareRule, KeyDecl, PlaceKind, Value, WorkBound};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, GrantAsked, PlaceFrom, RolePreset, Undo, VerbDecl, Version, Words};
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+/// 0.2.0 since the landing of 0.1.0 (batch 119): the key `code.chain.commits` changed meaning (an unreadable row
+/// reads as no ceiling, and it no longer says that its default refuses work), and the kind `code.ingest` gained the
+/// row of a refused ingest. The rule by which a vault of 0.1.0 reads on: `NOTES.md`, "From 0.1.0 to 0.2.0".
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The name of a verb's input or output form: `code.form.<last>`.
 fn form(last: &str) -> Name {
@@ -82,12 +85,13 @@ pub fn declaration() -> Declaration {
     // hears at the vault and reads the values of its one act, so the key it reads sits at the vault ALONE.
     let key = |name: Name, default: i64, strictest: i64| KeyDecl::new(name, Value::Int(default), Value::Int(strictest), CompareRule::NotComparable);
     let verbs_place = [PlaceKind::Vault, PlaceKind::Project];
-    // The chain's ceiling is the one bound that refuses work, and only when the Owner sets one: its default sets none.
-    let walk = Carrier::ProofOrFact { what: "a walk's own bound: the commits one act reads of a chain; the default sets none".to_owned() };
+    // The chain's ceiling refuses work only when the Owner sets one: its default sets none, so it declares no
+    // work-refusal (a default that refuses nothing has no carrier to name), and an unreadable row reads as its
+    // default, no ceiling, like its sibling `code.file.document_bytes`.
     d.keys = vec![
         key(keys::SNAPSHOT_FILES, keys::SNAPSHOT_FILES_DEFAULT, 1).at(&verbs_place),
         key(keys::FILE_DOCUMENT_BYTES, keys::FILE_DOCUMENT_BYTES_DEFAULT, keys::FILE_DOCUMENT_BYTES_DEFAULT),
-        key(keys::CHAIN_COMMITS, keys::CHAIN_COMMITS_DEFAULT, 1).at(&verbs_place).refuses_work(WorkBound::Count, Some(walk)),
+        key(keys::CHAIN_COMMITS, keys::CHAIN_COMMITS_DEFAULT, keys::CHAIN_COMMITS_DEFAULT).at(&verbs_place),
     ];
     d.hears = vec![kinds::POINTER];
     d.jobs = vec![JobDecl::hearing(verbs::SYMBOLS_INGEST).under_power(verbs::SYMBOLS_INGEST)];

@@ -316,6 +316,7 @@ impl Act<'_> {
             // A repository this act is not shown (archived, or gone) is skipped: nothing of the stretch is refused.
             let Some((_, green)) = at.pointer(repository, POINTER_GREEN).filter(|_| at.repository(repository).is_ok()) else { continue };
             let key = RowKey::new(kinds::INGEST, [&repository.to_stored()[..], b"/ingest"].concat());
+            let refused_key = RowKey::new(kinds::INGEST, [&repository.to_stored()[..], b"/refused"].concat());
             let before = at.row(&key, &kinds::INGEST).and_then(|row| row.read_in_form::<Ingested>().ok());
             if before.is_some_and(|before| before.commit == green.to) {
                 continue;
@@ -333,11 +334,25 @@ impl Act<'_> {
                         stood.len() - 1
                     });
                     let of_repository = stood[place].1.get(&id_text(repository)).map_or(&[][..], Vec::as_slice);
-                    let Ok((symbols, with)) = at.symbols(repository, &tree, of_repository) else { continue };
-                    batch = batch.and(with);
-                    symbols
+                    match at.symbols(repository, &tree, of_repository) {
+                        Ok((symbols, with)) => {
+                            batch = batch.and(with);
+                            symbols
+                        }
+                        // The repository's symbols stay as they were and the stretch goes on; the word is kept
+                        // beside the ingest's row, so a reader sees why its commit did not move.
+                        Err(refused) => {
+                            let kept = IngestRefused { commit: green.to, word: refused.word };
+                            let draft = Draft::in_form(refused_key, kinds::INGEST, row.place, &kept).map_err(|_| Refusal::new(words::INVALID, "the refused ingest's row does not encode"))?;
+                            batch = batch.put(draft);
+                            continue;
+                        }
+                    }
                 }
             };
+            if at.row(&refused_key, &kinds::INGEST).is_some() {
+                batch = batch.delete(refused_key);
+            }
             let files = changed.len() as u64;
             let kept = Ingested { commit: green.to, runs: before.map_or(0, |before| before.runs) + 1, files, symbols };
             let draft = Draft::in_form(key, kinds::INGEST, row.place, &kept).map_err(|_| Refusal::new(words::INVALID, "the ingest's row does not encode"))?;
