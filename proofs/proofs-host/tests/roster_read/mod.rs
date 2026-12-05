@@ -177,7 +177,7 @@ fn the_same_read_again_and_after_a_close_and_an_open_gives_the_same_answer() {
 
 /// A person People put out of the vault is shown out of the room, with no role, though no move of the room's took them out.
 #[test]
-fn a_person_put_out_of_the_vault_is_not_shown_in_the_room() {
+fn a_person_put_out_of_the_vault_is_shown_out_of_the_room() {
     use core_gate::core_body::part_b::people as people_verbs;
     let (mut vault, r) = a_room();
     let put_out = vault.owner_answer(people_verbs::PUT_OUT, &people_verbs::PutOutArgs { person: r.dreamer.person, how: core_people::acts::PutOutHow::Remove }, crate::vault_place());

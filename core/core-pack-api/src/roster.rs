@@ -54,7 +54,9 @@ pub struct ScopeRosterMember {
     /// The role in the room now (`None` in a private thread, which has no roles, and for one who is out).
     pub role: Option<Name>,
     /// The stretches the person was in (Scope's name), cut to the asked window and to the caller's own sight; never
-    /// empty. Not what the person may SEE: a stretch is a time they were in.
+    /// empty. Not what the person may SEE: a stretch is a time they were in. They are the roster's own log: a person
+    /// People put out of the vault, whom no move of the roster took out, keeps a last stretch with no end while
+    /// `in_now` is false, and one let back in shows one stretch across the time they were out of the vault.
     pub stretches: Vec<Window>,
 }
 
