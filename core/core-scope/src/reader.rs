@@ -179,8 +179,8 @@ pub fn sealed_row_opened_by_its_writer(reader: &ScopeValue, written_by: Id, aske
 }
 
 /// THE judge of a held row (`ReaderRule::Holders`; the row only named holders read): true when `reader` is a named
-/// person holder of the row, or is the Owner (the one scope that reaches the sealed band of the row's place) and the
-/// row's kind says the Owner reads it ([`owner_reads_held_row`]); and in every case the reader rule ([`readable`])
+/// person holder of the row, or is the vault's Owner ([`owner_access`], the one door of his access to a held row:
+/// PERSONBAND-OWNER-READ); and in every case the reader rule ([`readable`])
 /// admits the reader at the row's place and moment and at every source of its words (the band is Memory's other
 /// test, which this judge is asked beside: it narrows, it never widens). For ONE reader's own value, never one met
 /// into one ([`met_into_one`] keeps the caller's name). It opens nothing to a power holder yet (a later run judges
@@ -188,15 +188,19 @@ pub fn sealed_row_opened_by_its_writer(reader: &ScopeValue, written_by: Id, aske
 /// that acts for a holder.
 pub fn held_row_readable(reader: &ScopeValue, holders: &core_rows::memory::Holders, asked: &Asked<()>) -> bool {
     let named = holders.names_person(reader.reader);
-    let the_owner = owner_reads_held_row(holders.owner) && reader.admits(&asked.row.place, asked.row.written, level::SEALED);
+    let the_owner = !named && owner_access(reader, &asked.row.place, asked.row.written);
     let at_its_place = Asked { row: Shown { level: level::PUBLIC, ..asked.row }, sources: asked.sources.clone(), body: () };
     (named || the_owner) && !readable(reader, [at_its_place]).is_empty()
 }
 
-/// How the core reads a held row's [`OwnerReads`](core_rows::store::OwnerReads): true when the vault's Owner reads
-/// the row beside its holders. The ONE place the answer to "may the Owner read a member's held row" is read.
-pub fn owner_reads_held_row(owner: core_rows::store::OwnerReads) -> bool {
-    owner == core_rows::store::OwnerReads::Yes
+/// THE Owner's access to a row (the owner's ruling PERSONBAND-OWNER-READ: the Owner of a vault opens, reads and may
+/// edit every row in it, a member's held row included): true when `reader` is the vault's Owner at the row's
+/// `place` and moment `written` (the one scope that reaches the sealed band there). Every write of the Owner's on
+/// a row Memory judges (`core_memory::write_target`, `erase_target`) passes HERE; the ruling's second half records
+/// each such access to a row the Owner does not hold here (a later run). Today it records nothing. It can NOT
+/// admit a reader who is no Owner, nor the Owner of another place.
+pub fn owner_access(reader: &ScopeValue, place: &Place, written: Moment) -> bool {
+    reader.admits(place, written, level::SEALED)
 }
 
 /// [`readable`], with who an addressed source is for.
@@ -245,7 +249,7 @@ pub fn plain_row_readable(rule: ReaderRule, reader: &ScopeValue, asked: &PlainRo
             _ => at_band(level::SEALED),
         },
         // A plain row carries no holders row (the rule fits no plain table yet): no one reads it by this rule.
-        ReaderRule::Holders { .. } => false,
+        ReaderRule::Holders => false,
     }
 }
 

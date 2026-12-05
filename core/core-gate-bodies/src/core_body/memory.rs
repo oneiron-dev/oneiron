@@ -420,10 +420,67 @@ fn row_inside(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Row, Ref
     target_inside(view, cx, key, false)
 }
 
+/// The value a write of Memory's judges its target by: THE ACT'S CALLER alone, as the act's view judges the row
+/// for a read (`View::callers_value`, the judge of a pack's body's reads, reader by reader), or the act's scope
+/// where the view judges no caller (a bench). So an inner act a pack's body called judges the person it acts for,
+/// not that person met with the pack's own Grant (which reaches no row of its own kinds unless it holds the read
+/// power), and the Owner is judged over the row's own world. It can NOT widen what the caller is shown: the
+/// powers of every holder on the way are the Gate's, judged before the body.
+fn callers_value(view: &dyn View, cx: &ActContext, key: &RowKey) -> core_rows::scope::ScopeValue {
+    view.callers_value(key).unwrap_or_else(|| cx.scope.clone())
+}
+
+/// A write that HANGS ON other rows (a claim on its subject, a row on its `written_from` sources) reads each of them
+/// first through the act's caller by the judge of every read: a subject the caller is not shown answers the word of
+/// a row that is not there (`memory.no_such_row`), and a source it is not shown, or one not there, the word the Memory
+/// door gives a body for it (`memory.source_not_shown`), so neither answer tells a hidden row from an absent one. A
+/// subject not there is left to Memory's own rule. It can NOT open a row: it judges, and writes nothing.
+fn hangs_on_shown(view: &dyn View, cx: &ActContext, subject: Option<EntityId>, written_from: &[RowKey]) -> Result<(), Refusal> {
+    if let Some(key) = subject.map(entity_key).filter(|key| view.get(key).is_some()) {
+        core_memory::write_target(view, &callers_value(view, cx, &key), &key, true)?;
+    }
+    let shown = |key: &RowKey| view.get(key).is_some() && core_memory::write_target(view, &callers_value(view, cx, key), key, true).is_ok();
+    match written_from.iter().find(|key| core_memory::shapes::is_content_table(&key.table) && !shown(key)) {
+        Some(_) => Err(Refusal::new(core_memory::words::SOURCE_NOT_SHOWN, "a row named as a source is not a row this caller is shown")),
+        None => Ok(()),
+    }
+}
+
+/// The act's view with every claim its caller is not shown left out of a scan of Memory's claim table: what a claim
+/// verb of the core hands Memory's claim move, which reads the person's own word on the subject there
+/// (`persons_word`), so B's claim is neither held nor approved by a claim of A's that B is not shown. Every other
+/// read passes as it stands. It can NOT give a row the act's view does not.
+struct ClaimsShownToCaller<'a> {
+    view: &'a dyn View,
+    cx: &'a ActContext,
+}
+
+impl View for ClaimsShownToCaller<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.view.get(key)
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let shown = |key: &[u8]| {
+            let key = RowKey::new(table.clone(), key.to_vec());
+            core_memory::write_target(self.view, &callers_value(self.view, self.cx, &key), &key, false).is_ok()
+        };
+        self.view.scan(table, prefix).into_iter().filter(|(key, _)| *table != core_rows::memory::TABLE_CLAIM || shown(key)).collect()
+    }
+    fn seq(&self) -> u64 {
+        self.view.seq()
+    }
+    fn callers_value(&self, key: &RowKey) -> Option<core_rows::scope::ScopeValue> {
+        self.view.callers_value(key)
+    }
+    fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+        self.view.kind_of(kind)
+    }
+}
+
 /// [`row_inside`]; with `ignoring_archive`, an archived row its reader would be shown but for its archive passes too
 /// (a restore, a put over an archived entity).
 fn target_inside(view: &dyn View, cx: &ActContext, key: &RowKey, ignoring_archive: bool) -> Result<Row, Refusal> {
-    let row = core_memory::write_target(view, &cx.scope, key, ignoring_archive)?;
+    let row = core_memory::write_target(view, &callers_value(view, cx, key), key, ignoring_archive)?;
     inside_act_place(cx, &row.place)?;
     Ok(row)
 }
@@ -453,6 +510,7 @@ fn seen(rows: Vec<core_rows::memory::Seen>) -> Vec<SeenRow> {
 
 fn put_record(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: PutRecordInput = args(&put_record_decl(), cx, input)?;
+    hangs_on_shown(view, cx, None, &a.written_from)?;
     let kind = kind_decl(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
     let new = NewRecord {
@@ -470,6 +528,7 @@ fn put_record(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 
 fn put_entity(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: PutEntityInput = args(&put_entity_decl(), cx, input)?;
+    hangs_on_shown(view, cx, None, &a.written_from)?;
     let kind = kind_decl(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
     let id = core_memory::entity_id(&a.kind, &origin_or_act(a.origin, cx));
@@ -489,6 +548,7 @@ fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     let a: EditDocumentInput = args(&edit_document_decl(), cx, input)?;
     let key = entity_key(a.entity);
     let row = row_inside(view, cx, &key)?;
+    hangs_on_shown(view, cx, None, &a.written_from)?;
     let entity: EntityBody =
         row.read().ok_or_else(|| Refusal::new(core_memory::words::WRONG_SHAPE, "the row named is not an entity"))?;
     let kind = kind_decl(facts, &entity.kind)?;
@@ -500,28 +560,32 @@ fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
 
 fn state_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: StateClaimInput = args(&state_claim_decl(), cx, input)?;
+    // A claim is a write on its subject: the subject is read through the caller first.
+    hangs_on_shown(view, cx, Some(a.subject), &a.written_from)?;
     not_a_packs_claim_kind(cx, facts, &a.kind, &STATE_CLAIM)?;
     let kind = kind_decl(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
     let subject = a.subject;
-    let (id, batch) = core_memory::state_claim(view, kind, &wcx, new_claim(a, cx))?;
+    let (id, batch) = core_memory::state_claim(&ClaimsShownToCaller { view, cx }, kind, &wcx, new_claim(a, cx))?;
     Ok(answer(&claim_key(subject, id), batch))
 }
 
 fn supersede_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SupersedeClaimInput = args(&supersede_claim_decl(), cx, input)?;
+    hangs_on_shown(view, cx, Some(a.claim.subject), &a.claim.written_from)?;
     let old = row_inside(view, cx, &claim_key(a.claim.subject, a.old))?;
     not_a_packs_claim_kind(cx, facts, &old.kind, &SUPERSEDE_CLAIM)?;
     not_a_packs_claim_kind(cx, facts, &a.claim.kind, &SUPERSEDE_CLAIM)?;
     let kind = kind_decl(facts, &a.claim.kind)?;
     let wcx = write_context(cx, facts)?;
     let subject = a.claim.subject;
-    let (id, batch) = core_memory::supersede_claim(view, kind, &wcx, a.old, new_claim(a.claim, cx))?;
+    let (id, batch) = core_memory::supersede_claim(&ClaimsShownToCaller { view, cx }, kind, &wcx, a.old, new_claim(a.claim, cx))?;
     Ok(answer(&claim_key(subject, id), batch))
 }
 
 fn withdraw_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ClaimRef = args(&withdraw_claim_decl(), cx, input)?;
+    hangs_on_shown(view, cx, Some(a.subject), &[])?;
     let key = claim_key(a.subject, a.id);
     not_a_packs_claim_kind(cx, facts, &row_inside(view, cx, &key)?.kind, &WITHDRAW_CLAIM)?;
     let batch = core_memory::withdraw_claim(view, &write_context(cx, facts)?, a.subject, a.id)?;
@@ -595,7 +659,7 @@ fn restore(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
 /// With `children` (need TASK-DEL: the kind's parent field and the person's pick), the delete takes the pick
 /// (`core_memory::delete_with_children`) over the rows the act's view gives.
 fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, power: Name, verb: &Name, children: Children<'_>) -> Result<CoreAnswer, Refusal> {
-    let shown = |row: &RowKey| core_memory::write_target(view, &cx.scope, row, true).is_ok();
+    let shown = |row: &RowKey| core_memory::write_target(view, &callers_value(view, cx, row), row, true).is_ok();
     judge_children(view, &shown, facts, &key, children)?;
     let wcx = write_context(cx, facts)?;
     let (statement, batch) = match children {
@@ -682,7 +746,7 @@ fn judge_promoted(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power
 fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_decl(), cx, input)?;
     not_another_notions(&key)?;
-    let row = row_inside(view, cx, &key)?;
+    let row = target_inside(view, cx, &key, true)?;
     not_a_packs_own(cx, facts, &key, &row, &DELETE)?;
     delete_row(cx, view, facts, key, powers::DELETE, &DELETE, parent_field(facts, &row).map(|field| (field, None)))
 }
@@ -693,7 +757,7 @@ fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
 fn delete_picked(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let PickedRow { key, pick } = args(&delete_picked_decl(), cx, input)?;
     not_another_notions(&key)?;
-    let row = row_inside(view, cx, &key)?;
+    let row = target_inside(view, cx, &key, true)?;
     not_a_packs_own(cx, facts, &key, &row, &DELETE_PICKED)?;
     delete_row(cx, view, facts, key, powers::DELETE, &DELETE_PICKED, parent_field(facts, &row).map(|field| (field, pick)))
 }
@@ -703,7 +767,7 @@ fn delete_picked(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
 fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_own_decl(), cx, input)?;
     not_another_notions(&key)?;
-    let row = row_inside(view, cx, &key)?;
+    let row = target_inside(view, cx, &key, true)?;
     not_a_packs_own(cx, facts, &key, &row, &DELETE_OWN)?;
     if row.stamp.who != cx.actor.id {
         return Err(Refusal::new(super::words::NOT_OWN_ROW, "the row was written by someone else"));
@@ -737,12 +801,12 @@ fn erase_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKe
     // TRIAL[verbs-a-11]: a deleted row is gone with its place, so an erase of it cannot be held to the act's place; only the guarded effect fences it.
     // A row the caller is not shown is not the caller's to erase, and is answered before its place says it exists;
     // the Owner's erase reaches every row.
-    core_memory::erase_target(view, &cx.scope, &key)?;
+    core_memory::erase_target(view, &callers_value(view, cx, &key), &key)?;
     let found = view.get(&key);
     if let Some(row) = &found {
         inside_act_place(cx, &row.place)?;
     }
-    let shown = |row: &RowKey| core_memory::erase_target(view, &cx.scope, row).is_ok();
+    let shown = |row: &RowKey| core_memory::erase_target(view, &callers_value(view, cx, row), row).is_ok();
     // The kinds handed in are the register in force on this machine, WHOLE: with a register cut down to one pack's
     // kinds an erase of a row whose kind is not in it takes what every kind of its table declares.
     judge_children(view, &shown, facts, &key, children)?;
@@ -981,13 +1045,15 @@ mod tests {
     fn an_own_delete_that_reaches_a_row_someone_else_wrote_is_refused_whole() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
-        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
-        b.owner(ana);
         let ben = b.person("ben", PersonKind::Human);
         let entity = |origin: &[u8]| PutEntityInput { kind: KIND_NOTE, origin: origin.to_vec(), label: "plan".into(), fields: BTreeMap::new(), level: 0, written_from: Vec::new() };
         let claim = |subject: EntityId| StateClaimInput { kind: KIND_CLAIM, subject, predicate: Name::new("memory.trial_lives_in"), value: "porto".into(), holds: Window::ALWAYS, source: Source::UserStated, stake: Stake::Ordinary, level: 0, written_from: Vec::new(), origin: b"a claim".to_vec() };
         let shared: RowKey = output(&b.call(&PUT_ENTITY, ana, world(), &entity(b"shared")).unwrap());
+        // A claim is a write on its subject: ben is shown the entity he states a claim about (the bench's Owner, then).
+        b.owner(ben);
         let bens: RowKey = output(&b.call(&STATE_CLAIM, ben, world(), &claim(EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"shared"]))).unwrap());
+        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
+        b.owner(ana);
         assert_eq!(b.call(&DELETE_OWN, ana, world(), &shared).unwrap_err().word, super::super::words::NOT_OWN_ROW, "the claim about it is another person's");
         assert!(b.view().get(&shared).is_some() && b.view().get(&bens).is_some(), "nothing of the refused delete landed");
 

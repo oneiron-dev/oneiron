@@ -314,6 +314,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
     if owner == &CORE || !verb.is_write() {
         return Ok(());
     }
+    held_rows_as_memory_made(view, batch, tables, readers.first().map(crate::view::Reader::id))?;
     // A row written from a source the same batch puts (`put_table_row_in_batch`): the batch holds what the body
     // handed the move as the move read it, and every lineage row reads each source the batch puts as the batch
     // writes it, at the moment this commit stamps. Else the reading of that source rests on the body's word.
@@ -527,6 +528,40 @@ fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, tables: &Tables,
         NOT_YOUR_TABLE,
         format!("the pack {owner} writes only kinds it declared; {} is {}'s", d.kind, tables.kinds.owner_of(&d.kind).map_or("nobody", |n| n.as_str())),
     )
+}
+
+/// The rows of a pack's batch that the row only named holders read guards (`ReaderRule::Holders`), taken only as
+/// Memory's move makes them (`core_memory::holders`): a put at `memory.holders` is a FIRST list (expected absent)
+/// whose body is exactly the act's actor alone (`Holders::of_writer`), beside the birth (expected absent) in the same
+/// batch of the row it names, whose kind declares `Holders`; a put that gives birth to a row of such a kind carries
+/// that list (a pack body's raw draft of its held kind is refused); no index entry of a held row enters (Memory
+/// writes none). A bare delete at `memory.holders` is refused by [`check_batch`] (Memory's tables are the core's).
+/// It can NOT tell a list a later move (a give) writes: such a move is the core's and passes the early return.
+fn held_rows_as_memory_made(view: &dyn View, batch: &Batch, tables: &Tables, actor: Option<Id>) -> Result<(), Refusal> {
+    use core_memory::{holders_key, row_of_holders_key};
+    use core_rows::memory::{Holders, TABLE_HOLDERS};
+    let held_kind = |kind: &Name| tables.kinds.get(kind).is_some_and(|k| k.readers == core_rows::store::ReaderRule::Holders);
+    let expected_absent = |key: &RowKey| batch.expects.iter().any(|e| e.key == *key && e.is == core_rows::store::Expected::Absent);
+    let put_at = |key: &RowKey| batch.wants.iter().find_map(|w| match w {
+        Want::Put(d) if d.key == *key => Some(d),
+        _ => None,
+    });
+    let held = |row: &RowKey| view.get(&holders_key(row)).is_some() || put_at(&holders_key(row)).is_some();
+    for want in &batch.wants {
+        let Want::Put(d) = want else { continue };
+        if d.key.table == TABLE_HOLDERS {
+            let born = row_of_holders_key(&d.key).and_then(|row| put_at(&row)).is_some_and(|row| held_kind(&row.kind) && expected_absent(&row.key));
+            let the_actor_alone = actor.is_some_and(|actor| core_memory::stored::read_whole::<Holders>(&d.body) == Some(Holders::of_writer(actor)));
+            if !(born && the_actor_alone && expected_absent(&d.key)) {
+                return refuse(NOT_YOUR_TABLE, "a holders row enters only as Memory's move makes it: the first list, the act's actor alone, beside the birth of its row".into());
+            }
+        } else if held_kind(&d.kind) && !held(&d.key) {
+            return refuse(NOT_YOUR_TABLE, format!("a row of {}, whose kind its holders read, is born only with its holders list, as Memory's move makes it", d.kind));
+        } else if is_index_table(&d.key.table) && indexed_row_of(&d.key.table, &d.body).is_some_and(|row| held(&row)) {
+            return refuse(NOT_YOUR_TABLE, "a row its holders read has no entry in a shared index".into());
+        }
+    }
+    Ok(())
 }
 
 /// A row of a document a pack's batch may hold beside its entity: an old-door edit, or a text operation (need G37) or

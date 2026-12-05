@@ -2,7 +2,7 @@
 //! side row that names them, written by Memory's move at the row's birth (its writer alone), read beside the row by
 //! the one judge of a read ([`crate::read`]), taken out with the row, and left by an erased person.
 
-use crate::lineage::{Held, band_and_sources, shown_at};
+use crate::lineage::{Held, band_and_sources, shown};
 use crate::stored::Body;
 use crate::shapes::{key_bytes, key_from_bytes};
 use core_base::fingerprint::Id;
@@ -27,16 +27,16 @@ pub fn row_of_holders_key(key: &RowKey) -> Option<RowKey> {
 /// not read answers a list of nobody, read by nobody (it fails closed, never open).
 pub fn holders_of(view: &dyn View, key: &RowKey) -> Option<Holders> {
     let stands = view.get(&holders_key(key))?;
-    Some(stands.body::<Holders>().unwrap_or(Holders { named: Vec::new(), owner: core_rows::store::OwnerReads::No }))
+    Some(stands.body::<Holders>().unwrap_or(Holders { named: Vec::new() }))
 }
 
 /// The holders row of a row BORN now (`key`, written at `place` by `writer`) of a kind that declares
 /// `ReaderRule::Holders`: its writer alone, in the row's own batch, expected absent. A kind with any other rule adds
 /// nothing. A rewrite of a row that stands never writes it: only a give changes a list (a later run).
 pub(crate) fn with_holders_at_birth(batch: Batch, kind: &KindDecl, writer: Id, key: &RowKey, place: Place) -> Batch {
-    let ReaderRule::Holders { owner } = kind.readers else { return batch };
+    let ReaderRule::Holders = kind.readers else { return batch };
     let at = holders_key(key);
-    batch.expect(at.clone(), Expected::Absent).put(crate::stored::draft(at, KIND_HOLDERS, place, &Holders::of_writer(writer, owner)))
+    batch.expect(at.clone(), Expected::Absent).put(crate::stored::draft(at, KIND_HOLDERS, place, &Holders::of_writer(writer)))
 }
 
 /// Every holders list on a row's way to a reader: the row's own, the subject entity's of a claim (a claim about a
@@ -48,7 +48,9 @@ pub(crate) fn on_the_way(view: &dyn View, key: &RowKey, lineage: &Held) -> Vec<H
         Held::Lineage(lineage) => lineage.sources.keys().cloned().collect(),
         Held::Ground | Held::Unreadable => Vec::new(),
     };
-    std::iter::once(key.clone()).chain(subject).chain(sources).filter_map(|on| holders_of(view, &on)).collect()
+    // A row of a kind that declares `Holders` with no list stands held by no member (the Owner alone), never open.
+    let held_by_its_kind = |on: &RowKey| view.get(on).filter(|row| view.kind_of(&row.kind) == Some(ReaderRule::Holders)).map(|_| Holders { named: Vec::new() });
+    std::iter::once(key.clone()).chain(subject).chain(sources).filter_map(|on| holders_of(view, &on).or_else(|| held_by_its_kind(&on))).collect()
 }
 
 /// The holders rule beside the band, for ONE reader's own value (`scope`): true where every holders list on the
@@ -57,7 +59,7 @@ pub(crate) fn on_the_way(view: &dyn View, key: &RowKey, lineage: &Held) -> Vec<H
 /// widens it.
 pub(crate) fn held_admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held, on_the_way: &[Holders]) -> bool {
     let (level, sources) = band_and_sources(level, lineage);
-    let asked = Asked { row: shown_at(row.place, row.stamp.when, level), sources, body: () };
+    let asked = Asked { row: shown(row.place, row.stamp.when, level), sources, body: () };
     on_the_way.iter().all(|holders| core_scope::reader::held_row_readable(scope, holders, &asked))
 }
 
@@ -74,4 +76,13 @@ pub fn holders_without(view: &dyn View, person: Id) -> Batch {
         batch = batch.expect(key.clone(), Expected::Version(row.version())).put(crate::stored::draft(key, KIND_HOLDERS, row.place, &holders));
     }
     batch
+}
+
+/// True when the row at `key`, or the held row it is a side row or a document row of, is HELD (a holders row stands
+/// for it) and the one judge of a read withholds that row from `own` (one reader's own value): what a receipt line,
+/// a list of keys or any other answer that names a row must leave out (the key of a held row tells that it exists).
+/// False for a key that hangs on no held row, and for a held row no longer there (its list went with it).
+pub fn held_from(view: &dyn View, own: &ScopeValue, key: &RowKey) -> bool {
+    let row = crate::keys::row_of_side_key(key).or_else(|| crate::keys::entity_of_document_key(key).map(crate::entity_key)).unwrap_or_else(|| key.clone());
+    holders_of(view, &row).is_some() && crate::read_row_ignoring_archive(view, own, &row).is_none() && crate::read_row_by_one_reader(view, own, &row).is_none()
 }

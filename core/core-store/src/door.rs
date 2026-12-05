@@ -203,6 +203,9 @@ impl View for Snapshot {
     fn get(&self, key: &RowKey) -> Option<Row> {
         self.rows.get(key).filter(|r| self.admits(r)).cloned()
     }
+    fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+        Snapshot::kind(self, kind).map(|kind| kind.readers)
+    }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         let start = RowKey { table: table.clone(), key: prefix.to_vec() };
         self.rows
