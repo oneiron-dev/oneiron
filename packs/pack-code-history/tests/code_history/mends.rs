@@ -140,12 +140,12 @@ fn a_restore_of_a_repository_that_is_not_archived_or_not_there_answers_not_there
 }
 
 /// The old cases FIX 6258, 6868, 7348 and 7390: an erased author is not kept. As far as a read can keep the rule:
-/// `code.blame` and `code.read` name an actor only while the act is still shown that person's row. ONE answer cannot
-/// withhold them: the versions entry, whose form is the pack `artifacts`' and holds an id (the lead line
-/// CODEH-VERSIONS-WRITER). The stored stamp is the core's and still names them (need CODEH-N2): "no ROW names
+/// `code.blame`, `code.read` and the versions entry name an actor only while the act is still shown that person's
+/// row. The versions entry's form is the pack `artifacts`' and holds an id, not an optional one: it names the id of
+/// no one (`writer_withheld`). The stored stamp is the core's and still names them (need CODEH-N2): "no ROW names
 /// them" is not passed.
 #[test]
-fn after_the_erase_of_an_actor_blame_and_a_commits_read_name_them_no_more_and_the_versions_entry_whose_form_holds_an_id_still_does() {
+fn after_the_erase_of_an_actor_blame_a_commits_read_and_the_versions_entry_name_them_no_more() {
     let mut vault = owed::vault_with_artifacts();
     let repository = repository(&mut vault);
     let ada = vault.let_in("Ada", Some(home()));
@@ -168,12 +168,13 @@ fn after_the_erase_of_an_actor_blame_and_a_commits_read_name_them_no_more_and_th
     assert_eq!(after.iter().map(|blame| (blame.commit, blame.writer)).collect::<Vec<_>>(), [(first.commit, None)], "the unit is still blamed on its commit, with no actor");
     assert_eq!(tree_at(&mut vault, repository, At::Commit(first.commit)).0.writer, None);
 
-    // The one answer that cannot withhold her: a version of the port's published form holds a writer's id, and a
-    // version cannot be left out (its number is its place in the chain).
+    // A version of the port's published form holds a writer's id and cannot be left out (its number is its place in
+    // the chain): it holds the id of no one, and her id is in no byte of the answer.
     advance(&mut vault, repository, POINTER_HEAD, None, first.commit);
     let asked_for = reads::ArtifactAsked { artifact: core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, repository) };
     let versions: Vec<reads::VersionSeen> = vault.owner(pack_artifacts::verbs::VERSIONS, &asked_for, home());
-    assert_eq!(versions.iter().map(|version| version.writer).collect::<Vec<_>>(), [her], "the versions entry still names her");
+    assert_eq!(versions.iter().map(|version| version.writer).collect::<Vec<_>>(), [reads::writer_withheld()], "the versions entry names no one");
+    assert!(!holds_her(&postcard::to_allocvec(&versions).unwrap()), "the erased actor's id is in no byte of the versions entry");
 }
 
 /// What a project member who may read the repository is told of a commit's writer. The id is answered only to a

@@ -1,9 +1,11 @@
 // PORTED FROM crates/oneiron/src/entity_doc/pins.rs @ fc850abbb26
 //! Resolving an anchor at a version, over plain values: an anchor made at one version resolves at a later
-//! one, or answers detached with its quote kept; two anchors of one span are twins; a whole anchor is
-//! sealed by its quote. Where the anchor's cursors point at a version is the core's handle's answer.
+//! one, or answers detached with its quote kept; its quote stood at its own version. Where the anchor's cursors
+//! point at a version is the core's handle's answer. (The old file's whole anchor of a citing row, FIX 853, and
+//! its twins across two histories, FIX 3464, have no caller here: no row of this pack stores an anchor, and the
+//! pin tables are dropped. Their ports left with their last caller.)
 
-use crate::anchored_edit::{AnchorRefusal, SealedQuote, quote_hash, quote_of_span};
+use crate::anchored_edit::{AnchorRefusal, SealedQuote, quote_of_span};
 
 /// What an anchor reads at a version (old lines 87 to 96).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,22 +53,10 @@ pub fn check_quote_at_version(
     }
 }
 
-/// Whether an anchor stored by a citing row is whole (old lines 30 to 47, FIX 853): it is on the entity
-/// the row cites, its quote is not empty, and its hash proves its quote. That its version and cursors
-/// decode is the core's handle's to say.
-pub fn anchor_is_whole<E: PartialEq>((anchor_entity, cited_entity): (&E, &E), quote: SealedQuote<'_>) -> bool {
-    anchor_entity == cited_entity && !quote.text.is_empty() && quote_hash(quote.text) == *quote.hash
-}
-
-/// Whether two anchors are twins: the same quote, sealed by the same hash, of the same entity's document,
-/// bound in two histories (old lines 57 to 68, FIX 3464). Their versions and cursors may differ.
-pub fn anchors_are_twins<E: PartialEq>(a: (&E, SealedQuote<'_>), b: (&E, SealedQuote<'_>)) -> bool {
-    a.0 == b.0 && a.1 == b.1
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anchored_edit::quote_hash;
 
     #[test]
     fn an_anchor_resolves_live_while_its_span_reads_its_quote() {
@@ -96,26 +86,5 @@ mod tests {
         let forged = quote_hash("TWO");
         let forged = SealedQuote { text: "two", hash: &forged };
         assert_eq!(check_quote_at_version("one two", (4, 7), forged), Err(AnchorRefusal::QuoteNotAtVersion));
-    }
-
-    #[test]
-    fn fix_853_a_whole_anchor_cites_its_entity_with_a_nonempty_quote_its_hash_proves() {
-        let hash = quote_hash("two");
-        assert!(anchor_is_whole((&1, &1), SealedQuote { text: "two", hash: &hash }));
-        assert!(!anchor_is_whole((&1, &2), SealedQuote { text: "two", hash: &hash }));
-        let empty = quote_hash("");
-        assert!(!anchor_is_whole((&1, &1), SealedQuote { text: "", hash: &empty }));
-        assert!(!anchor_is_whole((&1, &1), SealedQuote { text: "too", hash: &hash }));
-    }
-
-    #[test]
-    fn fix_3464_twins_share_entity_quote_and_hash() {
-        let hash = quote_hash("two");
-        let other = quote_hash("three");
-        let two = SealedQuote { text: "two", hash: &hash };
-        assert!(anchors_are_twins((&1, two), (&1, two)));
-        assert!(!anchors_are_twins((&1, two), (&2, two)));
-        assert!(!anchors_are_twins((&1, two), (&1, SealedQuote { text: "three", hash: &other })));
-        assert!(!anchors_are_twins((&1, two), (&1, SealedQuote { text: "two", hash: &other })));
     }
 }

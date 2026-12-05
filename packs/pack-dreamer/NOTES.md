@@ -1,14 +1,16 @@
-# Notes of the dreamer pack (first build, its mend run, and the run after the landings: the measured table, version 0.2.0, the jobs after J4)
+# Notes of the dreamer pack (first build, its mend run, the run after the landings: the measured table, version 0.2.0, the jobs after J4; and version 0.3.0: the measured extraction prompt)
 
 ## The three numbers
-- Lines of Rust: 655 of code (`src/lib.rs` 361, `src/declaration.rs` 177, `src/model.rs` 117) and 773 of tests
-  (`src/tests.rs` 350, `tests/dreamer/main.rs` 423). Beside them 662 lines of text in twelve files (the Dreamer's
-  definition, nine recipes, two programs). They stand for 23,303 old lines marked REWRITE (the table below); none is
+- Lines of Rust: 696 of code (`src/lib.rs` 366, `src/declaration.rs` 192, `src/model.rs` 138) and 890 of tests
+  (`src/tests.rs` 426, `tests/dreamer/main.rs` 464); version 0.3.0 added 29 of code and 49 of tests. Beside them
+  666 lines of text in twelve files (the Dreamer's definition, nine recipes, two programs) and the extraction
+  prompt (12,497 bytes, the measured file). They stand for 23,303 old lines marked REWRITE (the table below); none is
   carried as a body.
 - `cargo check -p pack-dreamer` after a one-line edit, on the builders' machine under load: 0.32 s and 0.43 s (a
   first run with the crate's other edits: 5.45 s).
 - The tests (`python3 -I tools/test_change.py pack-dreamer` after a one-line edit, three runs): 4.4 s, 5.4 s and
-  10.0 s (measured at 15 tests; 21 now: 13 in the crate, 8 through the base host in one binary).
+  10.0 s (measured at 15 tests). At version 0.3.0: the check after a one-line edit 0.27 s; the loop 3.4 s for its
+  26 tests (16 in the crate, 10 through the base host in one binary).
 
 Files opened outside the crate's folder while building: about 85. About 35 in the tree (the guide, two landed
 packs with no body, the core's declaration, Setting, schedule, agent, Grant and Memory verb forms, the validation of
@@ -91,7 +93,7 @@ test: the pack has none).
   context, the tries after a stop for length, whether the schema is held, and the sampler. No other file of the
   crate names a model: a test greps the crate's folder for each name of the table, and for its family word, and
   finds `src/model.rs` alone. The brief's `dreamer.model.effort` is a field of the table and no key.
-- The table travels with the declaration as a thirteenth pinned file, `model/positions.md`, rendered from the table
+- The table travels with the declaration as a fourteenth pinned file, `model/positions.md`, rendered from the table
   (so the name stands in one file of the crate): a pack with no body runs no code, and a run reads the key, then
   the line of the position in force. The Dreamer's definition tells it so and names no model.
 - WHERE EACH NUMBER CAME FROM (version 0.2.0, the chief's table of 6 Dec 2026). The effort, the thought budget, the
@@ -115,6 +117,25 @@ test: the pack has none).
   sampler is no lever (nine settings between 0.756 and 0.800). The schema buys the contract on long packets: 50 of
   50 accepted at the first try with it, against 49 of 50 with retries and 10 dropped claims without.
 - STILL UNMEASURED: the holdout; the pair in a real Dreamer run (no recipe runs before G22's call is spelt and G30).
+- THE EXTRACTION PROMPT (version 0.3.0; the owner's wish for the switch: the first position WITH the
+  prompt v3 and the second WITH THE SAME PROMPT). The measuring job's file `extraction_prompt.v3.json` is the
+  pack's file `prompts/extraction_prompt.v3.json`, shipped byte for byte (12,497 bytes), pinned in the declaration
+  as every other file. BOTH rows of the table name that one file (`ModelRow::extraction_prompt`, the path named
+  once in `files::EXTRACTION_PROMPT`); the rendered table carries it on each line; the Dreamer's definition asks
+  every extraction question with the prompt the line of the position in force names, and names no path itself. A
+  test holds the shipped bytes' SHA-256 to `model::EXTRACTION_PROMPT_SHA256`, the digest of the file as measured,
+  so the pack ships no other prompt without a red test:
+  `the_pack_ships_the_measured_extraction_prompt_byte_for_byte_and_both_positions_name_that_one_file`. The pack
+  shipped no extraction prompt of its own before: no file went. Read once for the public scan: no private path, no
+  name of ours, no key-shaped text; its names and values are placeholders.
+- THE PROMPT AS MEASURED, WITH THE LIMITS OF THE MEASURE: on the measuring job's DEVELOPMENT set of 70 short chats
+  (47 Japanese, 23 English), NOT the holdout: with prompt v3 the first position scores 0.877 and the second 0.903
+  (2 tries). Its revisions v4 and v5 are UNMEASURED here (still being measured), and the job's final hand-in may
+  replace v3 (one more short run then). The pair with this prompt is still UNMEASURED in a real Dreamer run: no
+  recipe runs before G30.
+- NOT REACHED: `extract.candidates` takes `CandidatesAsked { sources }` and builds its own request (claim-extraction's
+  published names), so no call of today hands it the pinned prompt; the prompt reaches a reading the day the
+  Dreamer runs (G30) and the reading takes the Dreamer's prompt (a line for the lead, DREAM-PROMPT-REACH).
 - `model::row_in_force` is the ONE reference of the switch's rule. No run calls it today (a pack with no body runs
   no Rust); the Dreamer reads the same sentence in its definition, and a test ties the two. Test of the values:
   `the_table_holds_the_measured_values_and_the_second_position_runs_one_request_in_flight`.
@@ -122,6 +143,17 @@ test: the pack has none).
   in), but no job is declared (below, "The jobs") and `dispatch.wake`'s `WakeArgs` has no field for a model. So the
   switch selects the row, the row's parameters reach a run through the pinned file, and the row's model is not yet
   bound by it.
+
+## Version 0.3.0: the measured extraction prompt
+- The minor number rose: a file that stood changes meaning. The table `model/positions.md` gains a column, so a
+  position now means its model WITH its extraction prompt; the Dreamer's definition gains the rule of which prompt
+  an extraction uses; the declaration gains the fourteenth file `prompts/extraction_prompt.v3.json`. No file left.
+- ROWS OF THE LANDED FORM: none changes. No kind, field, key or default moved; a stored value of `dreamer.model`
+  of 0.1.0 or 0.2.0 selects the same position in 0.3.0, now with the one prompt (the test below).
+- The install of 0.3.0 over the landed 0.2.0: NOT PASSED, CODEH-N4 (no CORE-NEWS page of the chief's run
+  `c-upgrade-1` stood at this run's start). The marker `the_install_over_the_landed_version_is_not_passed_codeh_n4`
+  now pins 0.3.0 over 0.2.0: the install is refused `pack.already_installed`, `pack.upgrade` is done, and after the
+  ticks the pin in force is still 0.2.0's, the switch's stored value standing.
 
 ## A stored value of `dreamer.model` across the version (0.1.0 to 0.2.0)
 - The key's two positions keep their names (`dreamer.model.first`, `dreamer.model.second`), so a value stored by
@@ -249,6 +281,7 @@ So the writer owes one note, one finding, one suggestion for each world, each fr
 - A reader's digest: its two keys are kept ready; the job armed for one reader and the plan's step wait for G22's
   arming and for the report pack's forms. No file drafts a plan today.
 - The switch does not yet bind the Dreamer's model: no job is declared, and `WakeArgs` has no model field.
+- The pinned extraction prompt reaches no reading yet: `extract.candidates` takes no prompt (DREAM-PROMPT-REACH).
 - Old numbers that the brief gives no key, kept as words of a file or not carried: eight conflicts a page and 32
   notes a page (words of `parked.md` and `night.md`); the audit's window size and its share of windows, the spans
   of one continuous rung, the new statements an arc needs, the retry wait of a rung and the child run's window

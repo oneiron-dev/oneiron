@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EdgeBody, EntityBody, EntityId, Filter, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, claim_of_key};
+use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, EdgeBody, EntityBody, EntityId, Filter, RecordBody, RecordId, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, claim_of_key, record_key};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey};
 use core_pack_api::Answer;
@@ -16,7 +16,7 @@ use crate::code_locator::decoded_text;
 use crate::commit_chain::{CommitLink, fold_chain};
 use crate::conflict_claim::{ConflictResolution, OpenConflict};
 use crate::forms::*;
-use crate::rows::{id_text, tree_hash, unhex};
+use crate::rows::{id_text, tree_hash, unhex, version_bytes};
 use crate::semantic_diff::{code_text_diff, semantic_code_diff};
 use crate::unit_blame::{Units, blame_units};
 use crate::{kinds, words};
@@ -48,19 +48,54 @@ impl Act<'_> {
         match &args.what {
             ReadWhat::Conflicts => return answer(&ReadAnswer::Conflicts(at.conflicts(args.repository))),
             ReadWhat::Symbols { path } => return answer(&ReadAnswer::Symbols(at.symbols_seen(args.repository, path.as_deref()))),
+            ReadWhat::Change { change } => return answer(&ReadAnswer::Change(at.change_seen(args.repository, *change)?)),
             _ => {}
         }
         let commit = at.commit_named(args.repository, args.at)?;
-        let tree = at.tree(&commit.stored)?;
+        if args.what == ReadWhat::Commit {
+            return answer(&ReadAnswer::Commit(at.commit_seen(&commit)));
+        }
+        let (tree, unnamed) = at.tree_read(&commit.stored)?;
+        // A path that matches no name of a tree whose entry lost its name may be that entry's: a missing version
+        // (sentence 7, CHOICE[CODEH-10]). The erase took the name, so the erased path and a path never there are not
+        // told apart, and the why names no erase: a probe learns neither a name nor that an erase happened.
+        let no_path = || if unnamed { Refusal::new(words::VERSION_MISSING, "the path names no version that this commit's tree holds") } else { not_there("the path at that commit") };
         match args.what {
-            ReadWhat::File { path, from, len } => {
-                // NEED[G37]: a path that is a document is read at the version the commit names, through its handle.
-                let TreePath::Bytes { hash, bytes: total, mode } = *tree.get(&path).ok_or_else(|| not_there("the path at that commit"))?;
-                let bytes = at.file_bytes(args.repository, &hash, from.min(total), len.min(total.saturating_sub(from)))?;
-                answer(&ReadAnswer::File { commit: commit.id, hash, mode, total, bytes })
-            }
+            ReadWhat::File { path, from, len } => match tree.get(&path).ok_or_else(no_path)? {
+                TreePath::Bytes { hash, bytes: total, mode } => {
+                    let (hash, total, mode) = (*hash, *total, *mode);
+                    let bytes = at.file_bytes(args.repository, &hash, from.min(total), len.min(total.saturating_sub(from)))?;
+                    answer(&ReadAnswer::File { commit: commit.id, hash, mode, total, bytes })
+                }
+                // The text the commit pinned, read again at its version; an erased operation of it: a missing version.
+                TreePath::Document { file, version, mode } => {
+                    let read = at.document_at(*file, Some(version)).ok_or_else(|| Refusal::new(words::VERSION_MISSING, "the file's document at the version that commit pinned is not there"))?;
+                    answer(&text_answer(commit.id, &read.text, *mode, from, len))
+                }
+            },
+            ReadWhat::Live { path } => match tree.get(&path).ok_or_else(no_path)? {
+                TreePath::Document { file, mode, .. } => {
+                    let read = at.document_at(*file, None).ok_or_else(|| not_there("the file's document"))?;
+                    answer(&text_answer(commit.id, &read.text, *mode, 0, u64::MAX))
+                }
+                TreePath::Bytes { .. } => Err(Refusal::new(words::INVALID, "the path at that commit is bytes: only a file document is read as it stands")),
+            },
             _ => answer(&ReadAnswer::Tree { commit: at.commit_seen(&commit), tree }),
         }
+    }
+
+    /// A change of this repository that the act is shown, live or withdrawn (archived): another repository's, or one
+    /// out of reach, is not there.
+    fn change_seen(&self, repository: Id, change: Id) -> Result<ChangeSeen, Refusal> {
+        let key = record_key(RecordId(change));
+        let archived = || self.core.memory().read_archived_row(self.view, &key).filter(|row| row.kind == kinds::CHANGE && row.place.is_inside(&self.place));
+        let (row, withdrawn) = match self.row(&key, &kinds::CHANGE) {
+            Some(row) => (row, false),
+            None => (archived().ok_or_else(|| not_there("the change"))?, true),
+        };
+        let body = row.read::<RecordBody>().filter(|body| body.fields.get("repository") == Some(&id_text(repository))).ok_or_else(|| not_there("the change"))?;
+        let base = body.fields.get("base").and_then(|base| unhex(base)).and_then(|base| Id::from_stored(&base)).ok_or_else(|| not_there("the change's base"))?;
+        Ok(ChangeSeen { change, base, intent: body.text, withdrawn })
     }
 
     /// Every conflict claim about the repository that the act is shown, oldest first.
@@ -107,8 +142,15 @@ impl Act<'_> {
     /// The text of one file content, where the vault holds it, it is not past the ceiling and it decodes. The
     /// lengths are compared first (the one the tree names and the one the bytes' own row holds): no byte of a file
     /// past the ceiling is read, in the ingest, the diff and the blame.
+    /// A file document is read at the version its tree pinned, and its text past the ceiling is not given.
     pub(super) fn text(&self, repository: Id, entry: Option<&TreePath>) -> Option<String> {
-        let TreePath::Bytes { hash, bytes, .. } = entry?;
+        let (hash, bytes) = match entry? {
+            TreePath::Bytes { hash, bytes, .. } => (hash, bytes),
+            TreePath::Document { file, version, .. } => {
+                let read = self.document_at(*file, Some(version))?;
+                return text_stretch(self.text_ceiling(), read.text.len() as u64, read.text.len() as u64).map(|_| read.text);
+            }
+        };
         let stored: u64 = self.row(&Self::blob_key(repository, hash), &kinds::BLOB)?.read()?;
         let whole = text_stretch(self.text_ceiling(), *bytes, stored)?;
         decoded_text(&self.file_bytes(repository, hash, 0, whole).ok()?).map(str::to_owned)
@@ -131,7 +173,14 @@ impl Act<'_> {
             };
             // A side that is absent is the empty text; a side that is no text or not in the vault gives no units.
             let side = |entry: Option<&TreePath>| if entry.is_none() { Some(String::new()) } else { at.text(args.repository, entry) };
-            let units = side(old).zip(side(new)).and_then(|(old, new)| code_text_diff(path, &old, &new).ok()).unwrap_or_default();
+            let (old_text, new_text) = (side(old), side(new));
+            // The same file document pinned again at another version whose text is the same, at the same mode, did
+            // not change; another file or another mode under one path did.
+            let same_file = matches!((old, new), (Some(TreePath::Document { file: a, mode: m, .. }), Some(TreePath::Document { file: b, mode: n, .. })) if a == b && m == n);
+            if same_file && old_text.is_some() && old_text == new_text {
+                continue;
+            }
+            let units = old_text.zip(new_text).and_then(|(old, new)| code_text_diff(path, &old, &new).ok()).unwrap_or_default();
             diffs.push(PathDiff { path: path.clone(), change, units });
         }
         answer(&diffs)
@@ -140,10 +189,16 @@ impl Act<'_> {
     /// The units of one file content, each with the hash of its text: the definitions the semantic change list
     /// names; a file that is no text, is not parsed or is not in the vault is one unit, named by its bytes' hash.
     fn units(&self, repository: Id, path: &str, entry: &TreePath) -> Units {
-        let TreePath::Bytes { hash, .. } = entry;
-        let parsed = self.text(repository, Some(entry)).and_then(|text| semantic_code_diff(path, "", &text).ok());
+        let text = self.text(repository, Some(entry));
+        // The one unit of a file not parsed: the bytes' hash; a document's text as read, or its pin where it is missing.
+        let hash = match (entry, &text) {
+            (TreePath::Bytes { hash, .. }, _) => *hash,
+            (TreePath::Document { .. }, Some(text)) => BlobHash::of(text.as_bytes()).0,
+            (TreePath::Document { file, version, .. }, None) => BlobHash::of(&[&file.to_stored()[..], &version_bytes(version)].concat()).0,
+        };
+        let parsed = text.and_then(|text| semantic_code_diff(path, "", &text).ok());
         let units: BTreeMap<String, [u8; 32]> = parsed.into_iter().flatten().filter_map(|change| Some((change.symbol, change.after?.content_hash))).collect();
-        if units.is_empty() { BTreeMap::from([(WHOLE_FILE_UNIT.to_owned(), *hash)]) } else { units }
+        if units.is_empty() { BTreeMap::from([(WHOLE_FILE_UNIT.to_owned(), hash)]) } else { units }
     }
 
     /// By unit and by who and why, not by line: for each unit at a commit, the commit that last changed it, with
@@ -198,7 +253,7 @@ impl Act<'_> {
             }
             // A commit that is gone is left out: the fold of the chain then says which link misses it.
             let Some(commit) = at.commit_of_any(id) else { continue };
-            let again = tree_hash(&commit.message, &at.tree(&commit.stored)?);
+            let again = tree_hash(&commit.message, &at.stored_tree(&commit.stored)?);
             if again != commit.stored.tree_hash {
                 return Err(differs(format!("the tree of the commit {} does not hash to its stored hash", id.short())));
             }
@@ -239,13 +294,36 @@ impl Act<'_> {
             next = commit.stored.parent;
             chain.push(commit);
         }
-        let mut versions = Vec::new();
+        let (mut versions, mut lengths) = (Vec::new(), HashMap::new());
         for (number, commit) in chain.iter().rev().enumerate().map(|(index, commit)| (index as u64 + 1, commit)) {
-            let bytes = at.tree(&commit.stored)?.values().map(|TreePath::Bytes { bytes, .. }| *bytes).sum();
-            versions.push(VersionSeen { number, hash: BlobHash(commit.stored.tree_hash), bytes, before: number.checked_sub(1).filter(|before| *before > 0), made_from: None, name: name.clone(), media_type: TREE_MEDIA_TYPE.to_owned(), archived: false, writer: commit.row.stamp.who, written: commit.row.stamp.when });
+            // A file document's length at a pin is read once for the whole chain: most pins stand over many commits.
+            // A pin whose version is missing (an erased operation) has no length and adds nothing: the sum is the same
+            // as with 0, and the form of `artifacts` has no mark for a version that is not whole (a line for the lead).
+            // A refusal would leave every version of the repository unreadable after one erase.
+            let mut length = |entry: &TreePath| match entry {
+                TreePath::Bytes { bytes, .. } => Some(*bytes),
+                TreePath::Document { file, version, .. } => *lengths.entry((*file, version.clone())).or_insert_with(|| at.document_at(*file, Some(version)).map(|read| read.text.len() as u64)),
+            };
+            // Every entry the tree row keeps, its name standing or taken: bytes keep their length after their erase
+            // took the name, so a version of bytes is as long after the erase as before it. The read by name
+            // still refuses a tree whose name does not read.
+            at.tree(&commit.stored)?;
+            let stored = at.stored_tree(&commit.stored)?;
+            let bytes = stored.bytes.values().chain(stored.named.values()).filter_map(&mut length).sum();
+            // The writer as code.read and code.blame name it: an erased author is not named (actor_shown).
+            let writer = at.actor_shown(commit.row.stamp.who).unwrap_or_else(writer_withheld);
+            versions.push(VersionSeen { number, hash: BlobHash(commit.stored.tree_hash), bytes, before: number.checked_sub(1).filter(|before| *before > 0), made_from: None, name: name.clone(), media_type: TREE_MEDIA_TYPE.to_owned(), archived: false, writer, written: commit.row.stamp.when });
         }
         answer(&versions)
     }
+}
+
+/// A stretch of a file document's text as `code.read` answers it: `len` bytes from `from`, cut at the text's end.
+fn text_answer(commit: Id, text: &str, mode: u32, from: u64, len: u64) -> ReadAnswer {
+    let total = text.len() as u64;
+    let from = from.min(total);
+    let to = from + len.min(total - from);
+    ReadAnswer::File { commit, hash: BlobHash::of(text.as_bytes()).0, mode, total, bytes: text.as_bytes()[from as usize..to as usize].to_vec() }
 }
 
 /// The stretch of a file that is read as text: the whole of it, or `None`, and then no byte of it is read. `None`
@@ -254,6 +332,14 @@ impl Act<'_> {
 pub fn text_stretch(ceiling: u64, named: u64, stored: u64) -> Option<u64> {
     (named == stored && (ceiling == 0 || stored <= ceiling)).then_some(stored)
 }
+
+/// The writer a version names where the act is not shown its recorder (an erased author): an id made from this
+/// purpose alone, which names no person. The form of `artifacts` holds a writer, not an optional one.
+pub fn writer_withheld() -> Id {
+    Id::of(WRITER_WITHHELD, &[])
+}
+
+const WRITER_WITHHELD: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("code.writer.withheld");
 
 /// The one unit of a file the grammar does not read (the semantic change list's name for it).
 pub const WHOLE_FILE_UNIT: &str = "file";

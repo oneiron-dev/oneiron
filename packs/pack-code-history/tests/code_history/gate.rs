@@ -116,7 +116,7 @@ fn ingests(receipts: &[Receipt]) -> usize {
 pub fn ingested(vault: &mut Vault) -> Option<Ingested> {
     let rows = vault.stored_rows();
     vault.reopen();
-    rows.into_iter().find(|(_, row)| row.kind == kinds::INGEST).map(|(_, row)| row.read_in_form().expect("the ingest's row reads"))
+    rows.into_iter().find(|(key, row)| row.kind == kinds::INGEST && key.key.ends_with(b"/ingest")).map(|(_, row)| row.read_in_form().expect("the ingest's row reads"))
 }
 
 /// Sentence 4 (its local part: one machine).
