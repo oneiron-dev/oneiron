@@ -244,6 +244,8 @@ fn the_undo_that_would_restore_an_entitys_first_text_written_from_a_source_is_re
     let merged: Settled = by(&mut vault, None, verbs::ACCEPT, &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge });
     let undo = UndoAcceptArgs { entity: head.entity, head_move: merged.forks[0].head_move.expect("a merge moves the head") };
     let answer = vault.owner_answer(verbs::UNDO_ACCEPT, &undo, home());
+    // The erase scan alone does not prove the mend: `page_from` writes the entity from the source, so that erase
+    // takes the entity and its document rows even had the undo written an unsourced copy. The refusal is the proof.
     erase_with_the_body_off_leaves_no(&mut vault, &source_key, b"FIRST-TEXT-MARKER-1");
     assert_eq!(refused(answer).word.as_str(), "documents.restored_text_sources_not_shown", "the undo names no row the first text was written from: it is refused");
 }
@@ -261,6 +263,7 @@ fn a_rewrite_past_the_diffs_bound_that_copies_a_first_text_written_from_a_source
     let text = format!("{}FIRST-TEXT-MARKER-2{}", "c".repeat(1100), "d".repeat(1100));
     let args = RewriteArgs { entity: head.entity, at: None, text, proposal: None, reason: None, sources: Vec::new() };
     let answer = vault.owner_answer(verbs::REWRITE, &args, home());
+    // As above: the entity is the source's, so the erase scan proves nothing of the rewrite; the refusal does.
     erase_with_the_body_off_leaves_no(&mut vault, &source_key, b"FIRST-TEXT-MARKER-2");
     assert_eq!(refused(answer).word.as_str(), "documents.restored_text_sources_not_shown", "the rewrite names no row the copied words were written from: it is refused");
 }
