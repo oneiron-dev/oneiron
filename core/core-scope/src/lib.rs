@@ -45,6 +45,7 @@ pub mod reader;
 pub mod relationship;
 pub mod roles;
 pub mod room;
+pub mod roster_read;
 pub mod roster_rows;
 pub mod route;
 pub mod stricter;
