@@ -40,7 +40,7 @@ the old prelude and the old ask's facts were encoded with it. The cold check wit
   (PR-S1, FIX 3608); an entry cannot finish before it started; numbers contiguous from 0. Not kept: the per-verb
   coherence checks (speech, wake policy, team, spawn, rewritten request: lines 91-493), the action digest of
   `with_inputs` (receipts are the Gate's), the held-input match (FIX 22096: see "left for the spine").
-- `run_steps` | `RN/replay/checkpoint.rs` (76), `RN/replay/pending_step.rs` (63), `RN/replay.rs` 31-48, the old
+- `step_checkpoints` | `RN/replay/checkpoint.rs` (76), `RN/replay/pending_step.rs` (63), `RN/replay.rs` 31-48, the old
   codec's checks `RN/codec/checkpoint.rs` 109-133 and `RN/codec/pending_step.rs` 175-199 | `RunStart {
   frozen_unix_ms, seed: [u8; 32] }`; `StepCheckpoint::{new(step, label, state_digest, created_at_ms) ->
   Result<_, StepFault>, ending_at, with_own_calls}`; `pub fn check_label(&str)`; `pub fn

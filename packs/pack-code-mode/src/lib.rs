@@ -14,7 +14,7 @@ pub mod python_screen;
 pub mod reach_evidence;
 pub mod request_identity;
 pub mod result_names;
-pub mod run_steps;
+pub mod step_checkpoints;
 pub mod script_program;
 
 #[cfg(test)]
