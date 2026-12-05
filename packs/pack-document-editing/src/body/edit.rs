@@ -2,8 +2,8 @@
 //! rules are `anchored_edit`'s; the cursors, the versions and the one operation are the core's.
 
 use super::forks::open_fork;
-use super::{Act, done, over_bound};
-use crate::anchored_edit::{AnchorRefusal, DiffRun, EarlierEditsOfTheCall, EditPlacement, SealedQuote, WholeTextRoute, landed_spans, plan_anchored_edit, quote_hash, route_whole_text, whole_text_says_new};
+use super::{Act, OffsetsOfARead, done, over_bound};
+use crate::anchored_edit::{AnchorRefusal, CharIndex, DiffRun, EarlierEditsOfTheCall, EditPlacement, SealedQuote, WholeTextRoute, landed_spans, plan_anchored_edit, quote_hash, route_whole_text, whole_text_says_new};
 use crate::forms::{Anchor, AnchoredEdit, EDITS_IN_ONE_CALL, EditArgs, Edited, ForkState, Placement, SOURCES_IN_ONE_CALL, Span, TEXT_BYTES, WholeWritten, WriteWholeArgs};
 use crate::{keys, receipts, verbs, words};
 use core_pack_api::Answer;
@@ -80,6 +80,8 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     let (_, kind) = act.entity(args.document.entity)?;
     open_line(act, args.document)?;
     let live = act.text(args.document, None)?;
+    // The read is indexed once for the call: each edit's cursors and quote are look-ups, not walks of the text.
+    let (offsets, chars) = (OffsetsOfARead::of(&live), CharIndex::new(&live.text));
     let (mut changes, mut taken_out, mut plans) = (Vec::new(), Vec::new(), Vec::new());
     // The old verb applied the edits of a call one after another: a later edit whose anchor an earlier one had
     // changed rolled the whole set back. All are planned on one read here, so that is asked of the earlier ones.
@@ -92,7 +94,7 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         }
         // A cursor that is no character of the live text gives no span: the anchor is detached.
         let detached = || refusal_of(AnchorRefusal::QuotedSpanChanged);
-        let span = (live.offset(&anchor.from).ok_or_else(detached)?, live.offset(&anchor.to).ok_or_else(detached)?);
+        let span = (offsets.of_cursor(&anchor.from).ok_or_else(detached)?, offsets.of_cursor(&anchor.to).ok_or_else(detached)?);
         if earlier.changed_the_anchor(span, *placement == Placement::ReplaceQuotedSpan) {
             return Err(detached());
         }
@@ -101,7 +103,7 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
             Placement::InsertAfterAnchor => EditPlacement::InsertAfterAnchor,
             Placement::AppendToSection => EditPlacement::AppendToSection,
         };
-        let plan = plan_anchored_edit(placement, (&anchor.document.entity, &args.document.entity), span, quote, &live.text, text).map_err(refusal_of)?;
+        let plan = plan_anchored_edit(placement, (&anchor.document.entity, &args.document.entity), span, quote, &chars, text).map_err(refusal_of)?;
         let replaces = placement == EditPlacement::ReplaceQuotedSpan;
         taken_out.push(if replaces { anchor.quote.clone() } else { String::new() });
         // A replace by the very text it replaced says nothing new: no change is made for it.

@@ -4,8 +4,8 @@
 
 use super::edit::{refusal_of, sealed};
 use super::{Act, encode};
-use crate::anchor_resolution::{AnchorResolution, resolve_anchor};
-use crate::anchored_edit::{quote_hash, quote_of_span};
+use crate::anchor_resolution::{AnchorResolution, check_quote_at_version, resolve_anchor};
+use crate::anchored_edit::{AnchorRefusal, quote_hash, quote_of_span};
 use crate::forms::{Anchor, AnchorArgs, AnchorSeen, DocumentSeen, ForkRow, HeadMoveRow, ProposalRow, ProposalSeen, ReadArgs, TextSeen};
 use crate::{kinds, words};
 use core_pack_api::Answer;
@@ -61,9 +61,14 @@ pub(super) fn anchor(act: &Act, args: AnchorArgs) -> Result<Answer, Refusal> {
             answer(&AnchorSeen::Made(Anchor { document, from: read.cursor(start), to: read.cursor(end), version: read.version, quote, quote_hash }))
         }
         AnchorArgs::Resolve { anchor, document, at } => {
-            sealed(&anchor)?;
+            let quote = sealed(&anchor)?;
             act.entity(document.entity)?;
             act.line_is_read(document)?;
+            // The anchor's quote must have stood at its OWN version (old lines 244 to 262): a sealed quote that was
+            // never at the anchor's span is no anchor, refused as detached and never resolved.
+            let own = act.text(anchor.document, Some(&anchor.version))?;
+            let at_its_version = own.offset(&anchor.from).zip(own.offset(&anchor.to)).ok_or_else(|| refusal_of(AnchorRefusal::QuoteNotAtVersion))?;
+            check_quote_at_version(&own.text, at_its_version, quote).map_err(refusal_of)?;
             let read = act.text(document, at.as_ref())?;
             // Where the anchor's cursors point at this version is the core's answer; a cursor that is no character
             // of the version gives no span.

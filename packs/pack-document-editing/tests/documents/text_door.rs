@@ -88,6 +88,24 @@ fn sentence_1_two_people_edit_at_two_anchors_a_moved_span_is_still_replaced_and_
     assert_eq!(text_of(&mut vault, head, None).0, "the grey egret waded in the reeds at dawn", "the detached edit wrote nothing");
 }
 
+/// The old rule of an anchor (old `pins.rs` lines 244 to 262): its quote stood at its OWN version. An anchor sealed
+/// by the hash of a quote that was never at its span is refused as detached by `documents.anchor`'s resolve, also
+/// once a later edit makes the span read that quote.
+#[test]
+fn an_anchor_whose_quote_never_stood_at_its_own_version_is_refused_when_it_is_resolved() {
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    let heron = anchor(&mut vault, None, head, 4, 9);
+    let quote = "greyheron".to_string();
+    let forged = Anchor { quote_hash: pack_document_editing::anchored_edit::quote_hash(&quote), quote, ..heron };
+    // An edit puts "grey" just after the space the anchor starts after: the span now reads the forged quote.
+    let the = anchor(&mut vault, None, head, 0, 4);
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &one_edit(head, Placement::InsertAfterAnchor, the, "grey"));
+    assert_eq!(text_of(&mut vault, head, None).0, "the greyheron stood in the shallows at dawn");
+    let refusal = refused(vault.owner_answer(verbs::ANCHOR, &AnchorArgs::Resolve { anchor: forged, document: head, at: None }, home()));
+    assert_eq!(refusal.word.as_str(), "documents.anchor_detached", "a quote that was never at its version resolves nowhere");
+}
+
 /// Sentences 2 and 9: a fork at a version, edits on the fork while the head moves, an accept by merge: the head holds
 /// both sides' edits and ONE `documents.head_move` names the head's version before and after. The accept is ONE
 /// commit: its one receipt names the head's new operation and the head move together, and a refused accept leaves

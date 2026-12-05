@@ -24,7 +24,7 @@ use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::document::{DocumentId, DocumentRead, Version};
+use core_pack_api::document::{CharId, DocumentId, DocumentRead, TextCursor, Version};
 use core_pack_api::rows::memory::{EntityId, MemoryCalls, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, DocumentForm, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
@@ -203,6 +203,24 @@ impl Act<'_> {
 
     pub fn put_head_move(&self, place: &Place, entity: EntityId, row: &HeadMoveRow) -> Result<Batch, Refusal> {
         self.put(&kinds::HEAD_MOVE, head_move_key(entity, row.head_move), place, entity, row)
+    }
+}
+
+/// The offset of each place of one read, built ONCE for a call: each cursor of each edit is one look-up, not a walk
+/// of the read's places (`DocumentRead::offset` searches them in order). It answers as that offset does.
+pub(crate) struct OffsetsOfARead(std::collections::BTreeMap<CharId, usize>);
+
+impl OffsetsOfARead {
+    pub fn of(read: &DocumentRead) -> OffsetsOfARead {
+        OffsetsOfARead(read.places.iter().enumerate().rev().map(|(at, place)| (*place, at + 1)).collect())
+    }
+
+    /// The offset of `cursor`; `None` when its character is not one of the read's.
+    pub fn of_cursor(&self, cursor: &TextCursor) -> Option<usize> {
+        match cursor.after {
+            None => Some(0),
+            Some(at) => self.0.get(&at).copied(),
+        }
     }
 }
 

@@ -1,12 +1,12 @@
 //! The declaration and the pure parts on their own. The ported rules are tested beside their code
 //! (`anchored_edit`, `anchor_resolution`, `fork_settlement`, `receipt_admission`).
 
-use crate::body::{entity_key, fork_key, head_move_key, proposal_key, smallest_change, strict_decode};
+use crate::body::{OffsetsOfARead, entity_key, fork_key, head_move_key, proposal_key, smallest_change, strict_decode};
 use crate::forms::{AcceptArgs, AcceptHow, Anchor, EditArgs, ForkRef, ForkState};
 use crate::{body, declaration, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::document::{CharId, DocumentId, OpId, TextCursor, Version};
+use core_pack_api::document::{CharId, DocumentId, DocumentRead, OpId, TextCursor, Version};
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::store::ReaderRule;
 use core_pack_api::{Access, CompiledBody, Undo};
@@ -108,5 +108,25 @@ proptest! {
             prop_assert_ne!(a, b, "a shared last character would be taken out and put in again");
         }
         prop_assert_eq!(smallest_change(&base, &base), (chars.len(), chars.len(), String::new()));
+    }
+}
+
+proptest! {
+    /// The index an edit call builds once answers as the read's own `offset`, for every cursor of the read (a text
+    /// whose places come from several operations, in any order) and for a place the read does not hold.
+    #[test]
+    fn the_offsets_of_a_read_answer_as_its_own_offset_for_every_cursor_and_none_for_a_place_it_lacks(ops in proptest::collection::vec((0u8..4, 0u32..64), 0..40)) {
+        let mut places: Vec<CharId> = ops.iter().map(|(op, index)| CharId { op: OpId(Id::of(TEST, &[&[*op]])), index: *index }).collect();
+        places.dedup();
+        let unique: std::collections::BTreeSet<_> = places.iter().collect();
+        prop_assume!(unique.len() == places.len());
+        let read = DocumentRead { text: "x".repeat(places.len()), places, ..DocumentRead::default() };
+        let offsets = OffsetsOfARead::of(&read);
+        for at in 0..=read.places.len() + 1 {
+            let cursor = read.cursor(at);
+            prop_assert_eq!(offsets.of_cursor(&cursor), read.offset(&cursor));
+        }
+        let lacking = TextCursor { after: Some(CharId { op: OpId(Id::of(TEST, &[b"no such operation"])), index: 0 }) };
+        prop_assert_eq!((offsets.of_cursor(&lacking), read.offset(&lacking)), (None, None));
     }
 }
