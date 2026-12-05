@@ -150,6 +150,9 @@ pub struct MemberFold {
     pub is_in: bool,
     /// The windows of every add that counts, ended or not, in the order of their start.
     pub windows: Vec<Window>,
+    /// The stretches this person was in, one per add that counts and in the same order as `windows`: from the add's
+    /// moment until the earliest end that knew of it (a window says what they may SEE; a stretch, when they were in).
+    pub stretches: Vec<Window>,
     /// The window of the membership now, when in. Two adds that count and have no end (made at
     /// once on two machines) give the stricter of their windows.
     pub current: Option<Window>,
@@ -369,6 +372,7 @@ impl ChangeLog {
                 who: *who,
                 is_in: !live.is_empty(),
                 windows: counted.iter().map(|(_, w)| *w).collect(),
+                stretches: counted.iter().map(|(a, w)| Window { from: Some(a.at), until: w.until }).collect(),
                 current,
                 role: pick.into_iter().reduce(|x, y| roles.stricter_of(&x, &y)),
             })

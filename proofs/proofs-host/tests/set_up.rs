@@ -10,6 +10,7 @@ mod owner_reach;
 mod project_on_a_second_machine;
 mod person_let_back_in;
 mod renewal;
+mod roster_read;
 mod second_reading;
 mod sign_in;
 mod sudo_mode;
