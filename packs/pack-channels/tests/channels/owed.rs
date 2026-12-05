@@ -257,8 +257,8 @@ fn a_member_of_one_room_reads_no_thread_and_no_delivery_of_the_thread_in_the_sib
 
 /// On two machines an unbind holds (the second reading's line on the unbind). An unbind WRITES THE BINDING ROW
 /// AGAIN, in the state unbound with its moment, and a row written again travels between machines. (Before need
-/// ART-N5 a row a body deleted did not travel: the second machine's copy of the binding came back with its contacts at the next
-/// exchange, and a send left to a conversation the Owner had unbound.) After the exchange the row stands on both
+/// ART-N5 a row a body deleted did not travel: the second machine's copy of the binding came back with its contacts
+/// at the next exchange, and a send left to a conversation the Owner had unbound.) After the exchange the row stands on both
 /// machines and holds neither the conversation's id nor a contact's address; a send on the machine that keeps the
 /// Owner's key is refused with `channels.not_bound` and nothing reached a platform. A later bind writes over the
 /// state as a bind does, and its send goes to the new destination.
