@@ -4,28 +4,17 @@
 
 use super::*;
 use core_pack_api::ActInput;
-use pack_app_runtime::forms::{AppRequest, Header};
 use pack_app_runtime::{PACK, words};
 use pack_artifacts::forms::{BytesRead, Pointer, Publish, Serve, Tier};
 use proofs_host::done;
 
 const CODE: &[u8] = b"export default (request) => 'marker-heron handler code'";
 
-/// The word the runner port is refused with while the Gate's join (J1) has not landed: the call names no filler, as
-/// which runner serves the port is the core's and the host's, never a Setting of this pack (G23-JOIN). The request
-/// got past every check of this pack to the real call.
-const RUNNER_NOT_JOINED: Name = Name::new("gate.port_names_no_filler");
-
-fn request(artifact: &RowKey) -> AppRequest {
-    AppRequest {
-        artifact: artifact.clone(),
-        method: "GET".into(),
-        path: "/count".into(),
-        query: "channel=preview&n=1".into(),
-        headers: vec![Header { name: "Cookie".into(), value: b"session=stand-in-cookie-0001".to_vec() }],
-        body: Vec::new(),
-    }
-}
+/// The word the runner port is refused with on a host that hands the vault no runner of guests (the build of
+/// [`vault`]): the call names no filler, as which runner serves the port is the core's and the host's, never a
+/// Setting of this pack (G23-JOIN). The request got past every check of this pack to the real call. With a runner
+/// handed in, the same call reaches a guest (`guest.rs`).
+const NO_RUNNER_HERE: Name = Name::new("gate.not_available_here");
 
 fn rows_of_the_app(vault: &mut Vault) -> Vec<String> {
     let rows = vault.stored_rows().into_iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK));
@@ -77,8 +66,10 @@ fn after_a_close_a_reopen_and_a_tick_the_stored_app_backend_row_is_still_on() {
     assert!(still.on, "the backend is still on");
     assert_eq!(still.code, enabled.code, "with the same handler");
     assert!(!stored_backend(&mut vault, &off).expect("kept").on, "the one turned off is still off: the bit is read, not set");
+    let rows = rows_of_the_app(&mut vault);
     let answered = word(vault.owner_answer(verbs::HANDLE, &request(&on), home()));
-    assert_eq!(answered, RUNNER_NOT_JOINED, "after the reopen a request reaches the runner, not app.no_backend");
+    assert_eq!(answered, NO_RUNNER_HERE, "after the reopen a request reaches the runner port, not app.no_backend");
+    assert_eq!(rows_of_the_app(&mut vault), rows, "the refused request wrote nothing");
 }
 
 /// Sentence 4, its last clause.
@@ -120,7 +111,8 @@ fn turning_the_server_side_on_widened_no_audience() {
     assert_eq!(word(vault.call_as(&ben.key, pack_artifacts::verbs::SERVE, &serve, home())), served_before);
     let owner_after: BytesRead = vault.owner(pack_artifacts::verbs::SERVE, &serve, home());
     assert_eq!(owner_after, owner_before, "the Owner is served the same page");
-    assert_eq!(word(vault.owner_answer(verbs::HANDLE, &request(&artifact), home())), RUNNER_NOT_JOINED, "the owner reaches the runner");
+    assert_eq!(word(vault.owner_answer(verbs::HANDLE, &request(&artifact), home())), NO_RUNNER_HERE, "the owner reaches the runner port");
+    assert_eq!(rows_of_the_app(&mut vault), rows, "the owner's refused request wrote nothing");
 }
 
 /// Sentence 5, its first half, and the second reader every pack owes: a member with the role preset gets nothing
@@ -175,9 +167,10 @@ fn erase_the_artifact_its_app_backend_row_and_every_app_state_row_are_gone_in_th
     }
 }
 
-/// Sentence 1 (NOT PASSED: G23-JOIN). The door as it stands: the owner's request to an app that is on gets past the
-/// admission and the backend's check and makes the real call of the core's runner port with the real forms; today
-/// it is refused (the Gate's join of the port has not landed), the act ends, and nothing is written.
+/// Sentence 1, on a host that hands the vault no runner of guests: the owner's request to an app that is on gets
+/// past the admission and the backend's check and makes the real call of the core's runner port with the real
+/// forms; the Gate refuses it `gate.not_available_here`, the act ends, and nothing is written. With a runner handed
+/// in, the same request reaches a guest and its answer returns (`guest.rs`).
 #[test]
 fn app_handle_makes_the_real_call_of_the_runner_port_and_while_the_gate_refuses_it_nothing_is_written() {
     let mut vault = vault();
@@ -188,8 +181,7 @@ fn app_handle_makes_the_real_call_of_the_runner_port_and_while_the_gate_refuses_
     let _: BackendState = vault.owner(verbs::ENABLE, &Enable { artifact: artifact.clone(), handler: None }, home());
     let before = rows_of_the_app(&mut vault);
     let answer = vault.owner_answer(verbs::HANDLE, &request(&artifact), home());
-    let CallAnswer::Refused { refusal, .. } = answer else { panic!("today's Gate refuses the runner port: {answer:?}") };
-    assert_eq!(refusal.word, RUNNER_NOT_JOINED, "the handler's code was read and staged; the runner port refused: {refusal:?}");
-    eprintln!("G23-JOIN: app.handle's call of the runner port is refused: {refusal:?}");
+    let CallAnswer::Refused { refusal, .. } = answer else { panic!("a host with no runner refuses the runner port: {answer:?}") };
+    assert_eq!(refusal.word, NO_RUNNER_HERE, "the handler's code was read and staged; the runner port refused: {refusal:?}");
     assert_eq!(rows_of_the_app(&mut vault), before, "a refused request writes nothing");
 }

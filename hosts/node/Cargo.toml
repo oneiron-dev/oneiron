@@ -31,6 +31,7 @@ webpki-roots = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
+core-checkin = { workspace = true }
 core-grant = { workspace = true }
 core-setting = { workspace = true }
 core-vault = { workspace = true }

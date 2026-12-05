@@ -50,6 +50,9 @@ pub mod kinds {
     pub const COMMENT: Name = Name::new("artifacts.comment");
     /// A named pointer of an artifact (`published`, `preview`) to one pinned version, with its tier.
     pub const POINTER: Name = Name::new("artifacts.pointer");
+    /// The entries a pointer to a tree pins, each by its relative path; the row uses every entry's bytes. Keyed
+    /// under its pointer, in the pointers' table.
+    pub const POINTER_TREE: Name = Name::new("artifacts.pointer_tree");
 }
 
 /// Its tables: each kind above but the file (an Entity of Memory's) lives in a table of the pack's own.
@@ -87,9 +90,13 @@ pub mod verbs {
     pub const REPOINT: Name = Name::new("artifacts.repoint");
     pub const UNPUBLISH: Name = Name::new("artifacts.unpublish");
     pub const SERVE: Name = Name::new("artifacts.serve");
+    /// One entry of a pinned tree by its path, at a version or at a pointer: its hash, its length and a stretch.
+    pub const TREE_READ: Name = Name::new("artifacts.tree.read");
+    /// Whether a pointer's tier, as it is stored, lets the proved actor of the call through.
+    pub const ADMITS: Name = Name::new("artifacts.admits");
 }
 
-/// The port a kind's own pack fills, and its five operations. None writes; each answers inside the vault.
+/// The port a kind's own pack fills, and its six operations. None writes; each answers inside the vault.
 pub mod port {
     use core_pack_api::base::register::Name;
     pub const KIND: Name = Name::new("artifacts.kind");
@@ -103,6 +110,9 @@ pub mod port {
     pub const FILE: Name = Name::new("artifacts.kind.file");
     /// The bytes to pin for one version: request [`crate::forms::VersionAsked`], answer [`crate::forms::Pinned`].
     pub const PIN: Name = Name::new("artifacts.kind.pin");
+    /// The bytes of one entry of a version's tree: request [`crate::forms::EntryAsked`], answer [`crate::forms::EntryMade`].
+    /// Filled by a kind whose `pin` answers a tree; a plain file pins none.
+    pub const ENTRY: Name = Name::new("artifacts.kind.entry");
 }
 
 /// This pack's own entries for the port, for plain files. Only the core calls them.
@@ -203,8 +213,11 @@ pub mod words {
     pub const CARRY_REFUSED: Name = Name::new("artifacts.carry_refused");
     /// A count or a size the caller chose passed a ceiling in code; the refusal names the ceiling.
     pub const OVER_CEILING: Name = Name::new("artifacts.over_ceiling");
+    /// No entry at that path of a tree this caller may read: the path is not in the tree, the tree or its pointer
+    /// is not there or not let through to this caller, or the artifact is not there. One answer for all.
+    pub const NO_TREE_ENTRY: Name = Name::new("artifacts.no_tree_entry");
 
-    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ARTIFACT, NO_SUCH_VERSION, NO_SUCH_THREAD, NO_FILLER, FILLER_UNREADABLE, VERSION_REFUSED, FORM_REFUSED, NOT_PUBLISHED, POINTER_MOVED, BYTES_NOT_HERE, TIER_NOT_BUILT, CARRY_REFUSED, OVER_CEILING];
+    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ARTIFACT, NO_SUCH_VERSION, NO_SUCH_THREAD, NO_FILLER, FILLER_UNREADABLE, VERSION_REFUSED, FORM_REFUSED, NOT_PUBLISHED, POINTER_MOVED, BYTES_NOT_HERE, TIER_NOT_BUILT, CARRY_REFUSED, OVER_CEILING, NO_TREE_ENTRY];
 }
 
 /// The compiled body a host adds beside [`declaration`].

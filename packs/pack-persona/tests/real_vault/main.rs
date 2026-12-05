@@ -19,6 +19,7 @@ use serde::Serialize;
 mod continuity;
 mod kit;
 mod proposing_pack;
+mod seat;
 
 const TEST: Purpose = Purpose::new("persona.real_vault_test");
 

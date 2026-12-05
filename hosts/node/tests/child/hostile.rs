@@ -62,7 +62,8 @@ fn a_child_holds_no_descriptor_the_host_left_open_across_an_exec() {
         let supervisor = Supervisor::new(vec![cat.clone()], vec![fence]);
         let mut lease = supervisor.start(&spec).expect("the pinned build starts");
         assert!(lease.step(REQUEST).expect("the child answers").ends_with(REQUEST));
-        let childs = handles_beyond_the_first_three(&lease.process_id().to_string());
+        // Behind the Landlock fence the started process only waits on the guest: the guest's table is the one to read.
+        let childs = handles_beyond_the_first_three(&lease.guest_id().unwrap_or(lease.process_id()).to_string());
         assert!(held.iter().all(|h| !childs.contains(h)), "behind {}, the child holds a descriptor of the host's: {childs:?}", spec.fence);
     }
     drop((file, socket));
@@ -143,7 +144,7 @@ fn an_answer_to_a_request_not_asked_ends_the_child() {
 fn frames_that_carry_nothing_end_the_child_at_once() {
     let empty = python("ask()\nwhile True:\n    sys.stdout.buffer.write(b'\\0\\0\\0\\0\\1' * 4096)\n");
     let supervisor = Supervisor::new(vec![empty.clone()], vec![Fence::process()]);
-    let budget = ChildBudget { step: Duration::from_secs(20), answer_bytes: 1 << 20, frame_bytes: 4096, memory_bytes: 1 << 30, processes: 64, setting: BUDGET_SETTING };
+    let budget = ChildBudget { step: Duration::from_secs(20), answer_bytes: 1 << 20, frame_bytes: 4096, memory_bytes: 1 << 30, processes: 64, descriptors: 64, setting: BUDGET_SETTING };
     let mut lease = supervisor.start(&ChildSpec { budget, ..organ(&empty, "a", 20_000, 1 << 20) }).expect("the pinned build starts");
     let pid = lease.process_id();
     let refusal = lease.step(REQUEST).expect_err("frames that carry nothing are no answer");
