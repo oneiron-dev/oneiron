@@ -24,7 +24,7 @@ pub type Units = BTreeMap<String, [u8; 32]>;
 pub fn blame_units<'t>(tip: Id, followed: impl IntoIterator<Item = (&'t String, &'t TreePath)>, mut older: impl FnMut() -> Option<(Id, BTreeMap<String, TreePath>)>, mut units: impl FnMut(&str, &TreePath) -> Units) -> Vec<(String, String, Id)> {
     // Each path still followed: its entry at the newest commit walked, and its units that are not blamed yet.
     // A path that holds no unit is followed by nobody: it would keep the walk going to the root for nothing.
-    let mut open: BTreeMap<&String, (TreePath, Units)> = followed.into_iter().map(|(path, entry)| (path, (*entry, units(path, entry)))).filter(|(_, (_, units))| !units.is_empty()).collect();
+    let mut open: BTreeMap<&String, (TreePath, Units)> = followed.into_iter().map(|(path, entry)| (path, (entry.clone(), units(path, entry)))).filter(|(_, (_, units))| !units.is_empty()).collect();
     let (mut blamed, mut newest) = (Vec::new(), tip);
     while !open.is_empty() {
         let Some((commit, tree)) = older() else { break };
@@ -38,7 +38,7 @@ pub fn blame_units<'t>(tip: Id, followed: impl IntoIterator<Item = (&'t String, 
                 false
             });
             match at.filter(|_| !units_followed.is_empty()) {
-                Some(at) => *entry = *at,
+                Some(at) => *entry = at.clone(),
                 None => drop(open.remove(path)),
             }
         }
@@ -64,7 +64,7 @@ mod tests {
     }
 
     fn units_of(entry: &TreePath) -> Units {
-        let TreePath::Bytes { hash, .. } = entry;
+        let TreePath::Bytes { hash, .. } = entry else { unreachable!("the tests build trees of bytes") };
         (0..3u8).filter(|unit| hash[0] >> unit & 1 == 1).map(|unit| (format!("unit{unit}"), [hash[0] >> (3 + unit) & 1; 32])).collect()
     }
 

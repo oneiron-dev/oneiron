@@ -1,0 +1,179 @@
+//! The commit over documents (since 0.2.0): a tree path names a file's document (`code.file`) by its entity;
+//! `code.commit.record` reads each named file at its head and pins the version it read; `code.read` at the commit
+//! reads the file back at that version, and `ReadWhat::Live` as it stands. The editor is the REAL pack `documents`.
+
+use core_gate::core_body::part_a::memory as memory_verbs;
+use core_gate::types::ReceiptEnd;
+use core_pack_api::document::DocumentId;
+use core_pack_api::rows::memory::{EntityBody, TABLE_ENTITY};
+use core_pack_api::rows::store::RowKey;
+use pack_code_history::{PACK, kinds, words};
+use pack_document_editing::forms::{ForkArgs, Forked};
+
+use super::document_door::{edit, file, vault_with_documents};
+use super::*;
+
+const MODE: u32 = 0o100_644;
+
+/// A commit whose every path is a file document of the repository.
+pub fn commit_documents(vault: &mut Vault, repository: Id, parent: Option<Id>, message: &str, of: &[(&str, DocumentId)]) -> Id {
+    let named = of.iter().map(|(path, document)| FileNamed { path: (*path).to_owned(), file: document.entity.0, mode: MODE }).collect();
+    let recorded: CommitRecorded = call(vault, verbs::COMMIT_RECORD, &CommitRecordArgs { repository, parent, message: message.into(), tree: TreeHanded::Documents(named), evidence: Vec::new() });
+    recorded.commit
+}
+
+/// The text of the file document a commit's tree names for `path`, as it stands now.
+fn live(vault: &mut Vault, repository: Id, at: Id, path: &str) -> String {
+    match call(vault, verbs::READ, &ReadArgs { repository, at: At::Commit(at), what: ReadWhat::Live { path: path.into() } }) {
+        ReadAnswer::File { bytes, total, .. } => {
+            assert_eq!(bytes.len() as u64, total, "a live read is whole");
+            String::from_utf8(bytes).expect("a document's text")
+        }
+        other => panic!("a file was asked for: {other:?}"),
+    }
+}
+
+fn text_at(vault: &mut Vault, repository: Id, commit: Id, path: &str) -> String {
+    String::from_utf8(file_at(vault, repository, commit, path)).expect("a document's text")
+}
+
+/// SENTENCE 1. Three files edited with the real `documents.edit`, a commit over them, edited again: `code.read` at
+/// the commit gives EXACTLY the three committed versions, and a live read the later text; the commit's fold
+/// verifies, and a later commit pins the later text while the first still reads its own.
+#[test]
+fn a_commit_over_three_edited_file_documents_pins_their_versions_so_a_read_at_the_commit_gives_exactly_the_committed_texts_and_a_live_read_the_later_ones() {
+    let mut vault = vault_with_documents();
+    let repository = repository(&mut vault);
+    let paths = ["src/a.rs", "src/b.rs", "README.md"];
+    let documents: Vec<DocumentId> = paths.iter().map(|path| file(&mut vault, repository, path, &format!("one {path}\n"))).collect();
+    for document in &documents {
+        edit(&mut vault, *document, 0, 3, "two");
+    }
+    let of: Vec<(&str, DocumentId)> = paths.iter().copied().zip(documents.iter().copied()).collect();
+    let committed = commit_documents(&mut vault, repository, None, "three files", &of);
+    for document in &documents {
+        edit(&mut vault, *document, 0, 3, "three");
+    }
+
+    for path in paths {
+        assert_eq!(text_at(&mut vault, repository, committed, path), format!("two {path}\n"), "the commit reads {path} at the version it pinned");
+        assert_eq!(live(&mut vault, repository, committed, path), format!("three {path}\n"), "a live read of {path} gives the later text");
+    }
+    let (_, tree) = tree_at(&mut vault, repository, At::Commit(committed));
+    let named: Vec<(String, Id)> = tree.iter().map(|(path, entry)| match entry {
+        TreePath::Document { file, mode, .. } => {
+            assert_eq!(*mode, MODE);
+            (path.clone(), *file)
+        }
+        bytes => panic!("every path is a document: {bytes:?}"),
+    }).collect();
+    let mut expected: Vec<(String, Id)> = of.iter().map(|(path, document)| ((*path).to_owned(), document.entity.0)).collect();
+    expected.sort();
+    assert_eq!(named, expected, "the tree names each path's document by its entity");
+    let verified: Verified = call(&mut vault, verbs::VERIFY, &VerifyArgs { repository, head: committed });
+    assert_eq!(verified.commits, 1, "the tree of documents hashes again to its stored hash");
+
+    let later = commit_documents(&mut vault, repository, Some(committed), "later", &of);
+    for path in paths {
+        assert_eq!(text_at(&mut vault, repository, later, path), format!("three {path}\n"), "a later commit pins the later text");
+        assert_eq!(text_at(&mut vault, repository, committed, path), format!("two {path}\n"), "and the first still reads its own");
+    }
+    let diffs: Vec<PathDiff> = call(&mut vault, verbs::DIFF, &DiffArgs { repository, from: committed, to: later, path: Some("src/a.rs".into()) });
+    assert_eq!(diffs.iter().map(|diff| diff.change).collect::<Vec<_>>(), vec![PathChange::Changed], "a diff reads both pins: {diffs:?}");
+}
+
+/// The doors around sentence 1: a version is pinned by the pack's own read, never named by a caller (a tree by
+/// hashes that names a document is refused `code.invalid`), and a file of another repository is not there.
+#[test]
+fn a_tree_by_hashes_that_names_a_document_is_refused_and_a_file_of_another_repository_is_not_there() {
+    let mut vault = vault_with_documents();
+    let repository = repository(&mut vault);
+    let other = super::repository(&mut vault);
+    let mine = file(&mut vault, repository, "src/a.rs", "mine\n");
+    let theirs = file(&mut vault, other, "src/b.rs", "theirs\n");
+    let committed = commit_documents(&mut vault, repository, None, "mine", &[("src/a.rs", mine)]);
+    let (_, tree) = tree_at(&mut vault, repository, At::Commit(committed));
+    let handed = CommitRecordArgs { repository, parent: Some(committed), message: "by hand".into(), tree: TreeHanded::Hashes(tree), evidence: Vec::new() };
+    assert_eq!(word(asked(&mut vault, verbs::COMMIT_RECORD, &handed)), words::INVALID, "a pin named by a caller is refused");
+    let named = FileNamed { path: "src/b.rs".into(), file: theirs.entity.0, mode: MODE };
+    let foreign = CommitRecordArgs { repository, parent: Some(committed), message: "theirs".into(), tree: TreeHanded::Documents(vec![named]), evidence: Vec::new() };
+    assert_eq!(word(asked(&mut vault, verbs::COMMIT_RECORD, &foreign)), words::NOT_THERE, "another repository's file is not this one's");
+    let bytes_path = commit(&mut vault, repository, Some(committed), "bytes", &[("src/c.rs", "bytes\n")]);
+    let live = ReadArgs { repository, at: At::Commit(bytes_path), what: ReadWhat::Live { path: "src/c.rs".into() } };
+    assert_eq!(word(asked(&mut vault, verbs::READ, &live)), words::INVALID, "a path of bytes has no live text");
+}
+
+/// Every row of the pack's kinds, by kind, as stored.
+fn kinds_stored(rows: &[(RowKey, core_pack_api::rows::store::Row)]) -> Vec<String> {
+    rows.iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK)).map(|(_, row)| row.kind.as_str().to_owned()).collect()
+}
+
+/// SENTENCE 7. The erase of ONE file: its document, its fork, the symbols read from it, their edges and their index
+/// entries are gone IN THE ERASE'S OWN COMMIT, with the body switched off: the store is scanned (every table and the
+/// large bytes) right after the tick whose receipt is the erase's, before any reopen, for a marker in the file's
+/// text, in its fork's text and in a symbol's name. Then `code.read` at the older commit answers
+/// `code.version_missing` for that path and serves the rest. The older commit's tree row keeps the path, the file's
+/// entity id and the ids of the version's operations: no word of the text (the scan proves it).
+#[test]
+fn an_erase_of_one_file_takes_its_document_its_fork_its_symbols_their_edges_and_index_entries_in_the_erases_own_commit_and_an_older_commit_answers_version_missing_for_that_path_and_serves_the_rest() {
+    let mut vault = vault_with_documents();
+    let repository = repository(&mut vault);
+    let erased = file(&mut vault, repository, "src/erased.rs", "pub fn marker_whimbrel() { marker_turnstone(); kept(); }\npub fn marker_turnstone() {}\n");
+    let kept = file(&mut vault, repository, "src/kept.rs", "pub fn kept() {}\n");
+    let forked: Forked = vault.owner(pack_document_editing::verbs::FORK, &ForkArgs { entity: erased.entity, at: None, proposal: None, reason: Some("a fork".into()) }, home());
+    edit(&mut vault, forked.fork, 0, 0, "// marker_sandpiper\n");
+    let first = commit_documents(&mut vault, repository, None, "first", &[("src/erased.rs", erased), ("src/kept.rs", kept)]);
+    advance(&mut vault, repository, POINTER_GREEN, None, first);
+    vault.ticks(3);
+    let (symbols, edges) = super::gate::symbols_and_edges(&mut vault);
+    assert_eq!((symbols.len(), edges.len()), (3, 4), "three symbols read from the documents, two neighbours and two mentions: {symbols:?} {edges:?}");
+    let markers = ["marker_whimbrel", "marker_turnstone", "marker_sandpiper"];
+    for marker in markers {
+        assert!(!vault.tables_holding(marker.as_bytes()).is_empty(), "{marker} is stored before the erase");
+    }
+    let before = vault.stored_rows();
+    let files_before = kinds_stored(&before).iter().filter(|kind| *kind == kinds::FILE.as_str()).count();
+    assert_eq!(files_before, 2, "two file documents before the erase");
+    vault.reopen();
+
+    proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase_confirmed(&RowKey::by_id(TABLE_ENTITY, erased.entity.0), home());
+    let mut ticked = Vec::new();
+    for _ in 0..8 {
+        let receipts = vault.ticks(1);
+        let done = receipts.iter().any(|receipt| receipt.verb == memory_verbs::ERASE && receipt.end != ReceiptEnd::Held);
+        ticked.extend(receipts.into_iter().map(|receipt| (receipt.verb, receipt.end)));
+        if done {
+            break;
+        }
+    }
+    assert!(ticked.iter().any(|(verb, end)| *verb == memory_verbs::ERASE && *end != ReceiptEnd::Held), "a tick made the erase's receipt: {ticked:?}");
+    // At the erase's own commit, before any reopen: every table, then the large bytes.
+    let rows = vault.stored_rows();
+    for marker in markers {
+        let held: Vec<String> = rows.iter().filter(|(key, row)| holds(&row.body, marker.as_bytes()) || holds(&key.key, marker.as_bytes())).map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+        assert!(held.is_empty(), "rows that still hold {marker:?} at the erase's commit: {held:?}");
+    }
+    let files_after: Vec<String> = rows.iter().filter(|(_, row)| row.kind == kinds::FILE).filter_map(|(_, row)| row.read::<EntityBody>()).map(|body| body.label).collect();
+    assert_eq!(files_after, vec!["src/kept.rs".to_owned()], "the erased file's document row is gone, the other stands");
+    let symbols_after: Vec<String> = rows.iter().filter(|(_, row)| row.kind == kinds::SYMBOL).filter_map(|(_, row)| row.read::<EntityBody>()).map(|body| body.label).collect();
+    assert_eq!(symbols_after, vec!["kept".to_owned()], "the symbols read from the erased file are gone at the erase's commit");
+    assert!(rows.iter().all(|(_, row)| row.kind != kinds::EDGE), "every edge of those symbols is gone at the erase's commit");
+    for marker in markers {
+        let bytes = vault.large_bytes_holding(marker.as_bytes());
+        assert!(bytes.is_empty(), "large bytes that still hold {marker:?}: {bytes:?}");
+    }
+    vault.reopen();
+    proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_ON, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_ON);
+
+    let read = ReadArgs { repository, at: At::Commit(first), what: ReadWhat::File { path: "src/erased.rs".into(), from: 0, len: u64::MAX } };
+    assert_eq!(word(asked(&mut vault, verbs::READ, &read)), words::VERSION_MISSING, "the erased file's path at the older commit is a missing version");
+    assert_eq!(text_at(&mut vault, repository, first, "src/kept.rs"), "pub fn kept() {}\n", "the rest is served");
+    // What the older commit's tree row keeps of the erased file: its path, its entity's id and its version's ids.
+    let (_, tree) = tree_at(&mut vault, repository, At::Commit(first));
+    assert!(matches!(tree.get("src/erased.rs"), Some(TreePath::Document { file, .. }) if *file == erased.entity.0), "the tree still names the path and the pin: {tree:?}");
+}
+
+fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
+}

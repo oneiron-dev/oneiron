@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::document::Version;
 
 use crate::code_refusal::CodeRefusal;
-use crate::commit_chain::{CommitKind, commit_tree_hash};
+use crate::commit_chain::{CommitKind, DocumentAtVersion, commit_tree_hash};
 use crate::file_mode::validate_code_file_mode;
 use crate::forms::{TreeMap, TreePath};
 use crate::repository_path::check_repository_path;
@@ -112,38 +113,59 @@ impl CommitStored {
 
 /// Every path and mode of a tree checked by the pack's one path rule and the modes a tree keeps.
 pub fn check_tree(tree: &TreeMap) -> Result<(), CodeRefusal> {
-    for (path, TreePath::Bytes { mode, .. }) in tree {
+    for (path, entry) in tree {
         check_repository_path(path)?;
-        validate_code_file_mode(*mode)?;
+        validate_code_file_mode(entry.mode())?;
     }
     Ok(())
 }
 
-/// The text of a snapshot Record: one line per path, `<mode in octal> <hash in hex> <bytes> <path>`. A checked
-/// path holds no control character, so no line break.
+/// The stored bytes of a document's version: postcard of the core's `Version` (the ids of its operations, never a
+/// word of the text). One spelling for the manifest and the tree's hash.
+pub fn version_bytes(version: &Version) -> Vec<u8> {
+    postcard::to_allocvec(version).expect("plain data")
+}
+
+/// The text of a snapshot Record: one line per path, `<mode in octal> <hash in hex> <bytes> <path>` for bytes and
+/// `<mode in octal> doc:<file's id> <version in hex> <path>` for a file document. A checked path holds no control
+/// character, so no line break; a hash in hex never starts with `doc:`.
 pub fn manifest<'a>(paths: impl IntoIterator<Item = (&'a String, &'a TreePath)>) -> String {
     let mut text = String::new();
-    for (path, TreePath::Bytes { hash, bytes, mode }) in paths {
-        text.push_str(&format!("{mode:o} {} {bytes} {path}\n", hex(hash)));
+    for (path, entry) in paths {
+        match entry {
+            TreePath::Bytes { hash, bytes, mode } => text.push_str(&format!("{mode:o} {} {bytes} {path}\n", hex(hash))),
+            TreePath::Document { file, version, mode } => text.push_str(&format!("{mode:o} {DOCUMENT_MARK}{} {} {path}\n", id_text(*file), hex(&version_bytes(version)))),
+        }
     }
     text
 }
+
+const DOCUMENT_MARK: &str = "doc:";
 
 /// The paths of a snapshot Record's text, added to `tree`; `None` for a text that is no manifest.
 pub fn read_manifest(text: &str, tree: &mut TreeMap) -> Option<()> {
     for line in text.lines() {
         let mut parts = line.splitn(4, ' ');
         let mode = u32::from_str_radix(parts.next()?, 8).ok()?;
-        let hash: [u8; 32] = unhex(parts.next()?)?.try_into().ok()?;
-        let bytes = parts.next()?.parse().ok()?;
-        tree.insert(parts.next()?.to_owned(), TreePath::Bytes { hash, bytes, mode });
+        let named = parts.next()?;
+        let entry = match named.strip_prefix(DOCUMENT_MARK) {
+            Some(file) => TreePath::Document { file: text_id(file)?, version: postcard::from_bytes(&unhex(parts.next()?)?).ok()?, mode },
+            None => TreePath::Bytes { hash: unhex(named)?.try_into().ok()?, bytes: parts.next()?.parse().ok()?, mode },
+        };
+        tree.insert(parts.next()?.to_owned(), entry);
     }
     Some(())
 }
 
-/// What a commit's tree hashes to: its message and every path with its bytes' hash, length and mode.
+/// What a commit's tree hashes to: its message, every file document with its entity, pinned version and mode, and
+/// every path of bytes with their hash, length and mode. A tree of bytes alone hashes as it did before 0.2.0.
 pub fn tree_hash(message: &str, tree: &TreeMap) -> [u8; 32] {
-    let blobs = tree.iter().map(|(path, TreePath::Bytes { hash, bytes, mode })| (path.clone(), TreeBlob { object_id: String::new(), content_hash: *hash, size_bytes: *bytes, mode: *mode })).collect();
-    // NEED[G37]: the paths that are documents, each at its version, are the second map.
-    commit_tree_hash(message, &BTreeMap::new(), &blobs)
+    let (mut documents, mut blobs) = (BTreeMap::new(), BTreeMap::new());
+    for (path, entry) in tree {
+        match entry {
+            TreePath::Bytes { hash, bytes, mode } => blobs.insert(path.clone(), TreeBlob { object_id: String::new(), content_hash: *hash, size_bytes: *bytes, mode: *mode }).map(drop),
+            TreePath::Document { file, version, mode } => documents.insert(path.clone(), DocumentAtVersion { document: *file, version: version_bytes(version), mode: *mode }).map(drop),
+        };
+    }
+    commit_tree_hash(message, &documents, &blobs)
 }

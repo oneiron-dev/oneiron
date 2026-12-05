@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::document::DocumentId;
 use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityBody, EntityId, Filter, NewClaim, NewEdge, NewEntity, NewRecord, RecordId, Source, Stake, TABLE_EDGE, TABLE_ENTITY, claim_key, edge_key, record_key};
 use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, RowKey};
@@ -118,7 +119,28 @@ impl Act<'_> {
     fn tree_handed(&self, repository: Id, handed: TreeHanded) -> Result<(TreeMap, Batch), Refusal> {
         let (mut tree, mut batch, mut kept) = (TreeMap::new(), Batch::new(), BTreeSet::new());
         match handed {
-            TreeHanded::Hashes(hashes) => tree = hashes,
+            TreeHanded::Hashes(hashes) => {
+                // A version is pinned by this pack's own read of the file's head, never named by a caller.
+                if hashes.values().any(|entry| matches!(entry, TreePath::Document { .. })) {
+                    return Err(Refusal::new(words::INVALID, "a tree by hashes names bytes only: a file document is handed by its entity and read here"));
+                }
+                tree = hashes
+            }
+            TreeHanded::Documents(named) => {
+                for file in &named {
+                    check_repository_path(&file.path).map_err(invalid)?;
+                    validate_code_file_mode(file.mode).map_err(invalid)?;
+                    self.file_of(repository, file.file)?;
+                }
+                // Every file read in the act's ONE view: the pins are of one moment.
+                let asked: Vec<_> = named.iter().map(|file| (DocumentId::head(EntityId(file.file)), None)).collect();
+                for (file, read) in named.into_iter().zip(self.core.memory().read_many_at(self.view, &asked)) {
+                    let read = read.ok_or_else(|| not_there("the file's document"))?;
+                    if tree.insert(file.path, TreePath::Document { file: file.file, version: read.version, mode: file.mode }).is_some() {
+                        return Err(Refusal::new(words::INVALID, "a tree names a path once"));
+                    }
+                }
+            }
             TreeHanded::Files(files) => {
                 for file in files {
                     check_repository_path(&file.path).map_err(invalid)?;
@@ -298,14 +320,16 @@ impl Act<'_> {
         let (mut batch, mut kept, mut files) = (Batch::new(), BTreeSet::new(), 0);
         for file in &args.files {
             let hash = BlobHash::of(&file.bytes).0;
-            if tree.get(&file.path).is_none_or(|TreePath::Bytes { hash: named, .. }| *named != hash) {
+            if !matches!(tree.get(&file.path), Some(TreePath::Bytes { hash: named, .. }) if *named == hash) {
                 return Err(Refusal::new(words::INVALID, "a captured file's bytes are not the bytes the commit's tree names for its path"));
             }
             let before = kept.len();
             batch = at.keep_bytes(args.repository, &file.bytes, &mut kept, batch)?.1;
             files += (kept.len() - before) as u64;
         }
-        let left_outside = tree.values().filter(|TreePath::Bytes { hash, .. }| !kept.contains(hash) && at.row(&Self::blob_key(args.repository, hash), &kinds::BLOB).is_none()).count() as u64;
+        // A file document is in the vault by its kind: only bytes can be outside.
+        let outside = |entry: &TreePath| matches!(entry, TreePath::Bytes { hash, .. } if !kept.contains(hash) && at.row(&Self::blob_key(args.repository, hash), &kinds::BLOB).is_none());
+        let left_outside = tree.values().filter(|entry| outside(entry)).count() as u64;
         done(&Captured { commit: args.commit, files, left_outside }, batch, words::CAPTURED)
     }
 
@@ -418,8 +442,13 @@ impl Act<'_> {
             // an edit above a symbol does not move its id.
             let origin = Id::of(SYMBOL_ID, &[&repository.to_stored(), path.as_bytes(), kind.as_bytes(), name.as_bytes(), &ordinal.to_le_bytes()]);
             let fields = BTreeMap::from([("repository".to_owned(), id_text(repository)), ("path".to_owned(), (*path).clone()), ("kind".to_owned(), (*kind).to_owned()), ("lines".to_owned(), format!("{start}-{end}"))]);
-            // A symbol is written from its repository and from the bytes it was read from: an erase of either takes it.
-            let written_from: Vec<RowKey> = std::iter::once(source.clone()).chain(tree.get(*path).map(|TreePath::Bytes { hash, .. }| Self::blob_key(repository, hash))).collect();
+            // A symbol is written from its repository and from the bytes or the file document it was read from: an
+            // erase of either takes it.
+            let read_from = tree.get(*path).map(|entry| match entry {
+                TreePath::Bytes { hash, .. } => Self::blob_key(repository, hash),
+                TreePath::Document { file, .. } => RowKey::by_id(TABLE_ENTITY, *file),
+            });
+            let written_from: Vec<RowKey> = std::iter::once(source.clone()).chain(read_from).collect();
             let new = NewEntity { origin: origin.to_stored().to_vec(), place: self.place, label: name.clone(), fields, level: level::PRIVATE, document: None, source: Source::Inferred, written_from };
             let (id, with) = memory.put_entity(self.view, self.kind(&kinds::SYMBOL), &writer, new)?;
             ids.push(id);

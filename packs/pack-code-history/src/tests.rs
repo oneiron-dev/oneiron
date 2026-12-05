@@ -82,6 +82,7 @@ mod properties {
     use crate::forms::{TreeMap, TreePath};
     use crate::rows::*;
     use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::document::{OpId, Version};
     use proptest::prelude::*;
 
     const TEST: Purpose = Purpose::new("code.tests");
@@ -95,13 +96,24 @@ mod properties {
         proptest::collection::vec("[a-z][a-z0-9 _.-]{0,6}[a-z0-9]", 1..4).prop_map(|parts| parts.join("/"))
     }
 
+    fn mode() -> impl Strategy<Value = u32> {
+        prop_oneof![Just(0o100_644u32), Just(0o100_755), Just(0o120_000)]
+    }
+
+    /// A path of bytes, or a file document pinned at a version of 0 to 3 operations.
+    fn entry() -> impl Strategy<Value = TreePath> {
+        let bytes = (any::<[u8; 32]>(), any::<u64>(), mode()).prop_map(|(hash, bytes, mode)| TreePath::Bytes { hash, bytes, mode });
+        let document = (any::<u8>(), proptest::collection::vec(any::<u8>(), 0..4), mode()).prop_map(|(file, ops, mode)| TreePath::Document { file: id(file), version: Version::of(ops.iter().map(|op| OpId::of(&[&[*op]]))), mode });
+        prop_oneof![bytes, document]
+    }
+
     fn tree() -> impl Strategy<Value = TreeMap> {
-        let mode = prop_oneof![Just(0o100_644u32), Just(0o100_755), Just(0o120_000)];
-        proptest::collection::btree_map(path(), (any::<[u8; 32]>(), any::<u64>(), mode).prop_map(|(hash, bytes, mode)| TreePath::Bytes { hash, bytes, mode }), 0..12)
+        proptest::collection::btree_map(path(), entry(), 0..12)
     }
 
     proptest! {
-        /// A tree's text reads back as the same tree, whole or cut into parts at any line.
+        /// A tree's text reads back as the same tree, whole or cut into parts at any line, its file documents with
+        /// their pins; and that text holds a document's entity and operations by id, nothing else of it.
         #[test]
         fn a_trees_manifest_reads_back_as_the_same_tree_in_any_parts(tree in tree(), part in 1usize..5) {
             prop_assert!(check_tree(&tree).is_ok());
@@ -150,8 +162,16 @@ mod properties {
         fn a_trees_hash_changes_with_every_part(tree in tree().prop_filter("a path", |tree| !tree.is_empty()), message in "[a-z ]{0,12}") {
             let hashed = tree_hash(&message, &tree);
             prop_assert_ne!(tree_hash(&format!("{message}!"), &tree), hashed);
-            let (path, TreePath::Bytes { hash, bytes, mode }) = tree.iter().next().map(|(path, entry)| (path.clone(), *entry)).expect("a path");
-            for changed in [TreePath::Bytes { hash: hash.map(|byte| byte ^ 1), bytes, mode }, TreePath::Bytes { hash, bytes: bytes ^ 1, mode }, TreePath::Bytes { hash, bytes, mode: mode ^ 0o111 }] {
+            let (path, entry) = tree.iter().next().map(|(path, entry)| (path.clone(), entry.clone())).expect("a path");
+            let changes = match entry {
+                TreePath::Bytes { hash, bytes, mode } => vec![TreePath::Bytes { hash: hash.map(|byte| byte ^ 1), bytes, mode }, TreePath::Bytes { hash, bytes: bytes ^ 1, mode }, TreePath::Bytes { hash, bytes, mode: mode ^ 0o111 }],
+                // A document's pin is its entity, every operation of its version, and its mode.
+                TreePath::Document { file, version, mode } => {
+                    let more = Version::of(version.heads.iter().copied().chain([OpId::of(&[b"another"])]));
+                    vec![TreePath::Document { file: id(201), version: version.clone(), mode }, TreePath::Document { file, version: more, mode }, TreePath::Document { file, version, mode: mode ^ 0o111 }]
+                }
+            };
+            for changed in changes {
                 let mut other = tree.clone();
                 other.insert(path.clone(), changed);
                 prop_assert_ne!(tree_hash(&message, &other), hashed);

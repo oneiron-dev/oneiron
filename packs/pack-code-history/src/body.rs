@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{RecordBody, RecordId, TABLE_ENTITY, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::document::{DocumentId, DocumentRead, Version};
+use core_pack_api::rows::memory::{EntityBody, EntityId, RecordBody, RecordId, TABLE_ENTITY, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
@@ -20,7 +21,7 @@ use serde::de::DeserializeOwned;
 
 use crate::code_refusal::CodeRefusal;
 use crate::forms::{PointerSeen, TreeMap};
-use crate::rows::{CommitStored, read_manifest};
+use crate::rows::{CommitStored, id_text, read_manifest};
 use crate::{declaration, keys, kinds, verbs, words};
 
 pub fn body() -> CodeBody {
@@ -209,6 +210,18 @@ impl Act<'_> {
         let row = self.row(&Self::pointer_key(repository, pointer), &kinds::POINTER)?;
         let seen = row.read_in_form::<PointerSeen>().ok()?;
         Some((row, seen))
+    }
+
+    /// The file document `file` of `repository` (`code.file`), or `code.not_there`.
+    fn file_of(&self, repository: Id, file: Id) -> Result<(), Refusal> {
+        let body = self.row(&RowKey::by_id(TABLE_ENTITY, file), &kinds::FILE).and_then(|row| row.read::<EntityBody>());
+        body.filter(|body| body.fields.get("repository") == Some(&id_text(repository))).map(drop).ok_or_else(|| not_there("the file of the repository"))
+    }
+
+    /// A file's document read through the door at `version` (`None`: as it stands); `None` where the act is not
+    /// shown it or an operation of the version is erased.
+    fn document_at(&self, file: Id, version: Option<&Version>) -> Option<DocumentRead> {
+        self.core.memory().read_at(self.view, DocumentId::head(EntityId(file)), version)
     }
 
     /// The key of the row that holds one file content of a repository.

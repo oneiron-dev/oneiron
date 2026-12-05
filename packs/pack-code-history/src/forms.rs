@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::document::Version;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
@@ -22,11 +23,33 @@ pub const POINTER_HEAD: &str = "head";
 /// The pointer that names the newest commit whose tree was tested.
 pub const POINTER_GREEN: &str = "green";
 
-/// One path of a tree, held as bytes by their hash (the core's plain file hash), with their length and git mode.
-// NEED[G37]: a path that is a document at a version joins as the second variant, `Document { file, version, mode }`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One path of a tree: bytes by their hash (the core's plain file hash) with their length and git mode, or a file
+/// of the repository as a document pinned at a version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TreePath {
     Bytes { hash: [u8; 32], bytes: u64, mode: u32 },
+    /// A file's document (`code.file`, its entity `file`) at the version `code.commit.record` read at its head: the
+    /// commit's text of the path is the document read at `version`. It holds the entity's id and the ids of the
+    /// version's operations, never a word of the text: once an operation of the version is erased, the path reads
+    /// `code.version_missing`. Since 0.2.0.
+    Document { file: Id, version: Version, mode: u32 },
+}
+
+impl TreePath {
+    pub fn mode(&self) -> u32 {
+        match self {
+            TreePath::Bytes { mode, .. } | TreePath::Document { mode, .. } => *mode,
+        }
+    }
+}
+
+/// A path of a tree handed as a file document of the repository (`code.file.open`): `code.commit.record` reads it at
+/// its head and pins the version it read. Since 0.2.0.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileNamed {
+    pub path: String,
+    pub file: Id,
+    pub mode: u32,
 }
 
 /// The tree map of a commit: every path (checked by `repository_path::check_repository_path`) to what it holds.
@@ -90,8 +113,12 @@ pub struct Captured {
 pub enum TreeHanded {
     /// Every path with its bytes: they are kept in the vault.
     Files(Vec<FileBytes>),
-    /// Every path by hash only: the bytes stay in the folder outside (a repository kept by pointer).
+    /// Every path by hash only: the bytes stay in the folder outside (a repository kept by pointer). A path handed
+    /// here as a document is refused: a version is pinned by the read of `Documents`, never named by a caller.
     Hashes(TreeMap),
+    /// Every path a file document of this repository, each read at its head in the act's one view and pinned at the
+    /// version read (`TreePath::Document`). Since 0.2.0.
+    Documents(Vec<FileNamed>),
 }
 
 /// `code.commit.record`. `evidence` is what the caller hands in to say the tree was tested (ids of its own rows,
@@ -225,6 +252,9 @@ pub enum ReadWhat {
     Commit,
     /// A change of the repository and its state; `at` is not read. Since 0.2.0.
     Change { change: Id },
+    /// The file document the tree at `at` names for `path`, as it stands now (its head), answered as
+    /// `ReadAnswer::File` whole; a path of bytes is refused `code.invalid`. Since 0.2.0.
+    Live { path: String },
 }
 
 /// `code.read`.
@@ -271,7 +301,8 @@ pub enum ConflictClaim {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadAnswer {
     Tree { commit: CommitSeen, tree: TreeMap },
-    /// `total` is the file's whole length. Bytes that are not in the vault are refused `code.version_missing`.
+    /// `total` is the file's whole length. Bytes that are not in the vault, and a document whose pinned version is
+    /// erased, are refused `code.version_missing`. A document's `hash` is the core's plain hash of its text as read.
     File { commit: Id, hash: [u8; 32], mode: u32, total: u64, bytes: Vec<u8> },
     Conflicts(Vec<ConflictSeen>),
     /// In the order of path, lines and name.

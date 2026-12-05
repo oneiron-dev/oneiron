@@ -16,7 +16,7 @@ use crate::code_locator::decoded_text;
 use crate::commit_chain::{CommitLink, fold_chain};
 use crate::conflict_claim::{ConflictResolution, OpenConflict};
 use crate::forms::*;
-use crate::rows::{id_text, tree_hash, unhex};
+use crate::rows::{id_text, tree_hash, unhex, version_bytes};
 use crate::semantic_diff::{code_text_diff, semantic_code_diff};
 use crate::unit_blame::{Units, blame_units};
 use crate::{kinds, words};
@@ -57,12 +57,25 @@ impl Act<'_> {
         }
         let tree = at.tree(&commit.stored)?;
         match args.what {
-            ReadWhat::File { path, from, len } => {
-                // NEED[G37]: a path that is a document is read at the version the commit names, through its handle.
-                let TreePath::Bytes { hash, bytes: total, mode } = *tree.get(&path).ok_or_else(|| not_there("the path at that commit"))?;
-                let bytes = at.file_bytes(args.repository, &hash, from.min(total), len.min(total.saturating_sub(from)))?;
-                answer(&ReadAnswer::File { commit: commit.id, hash, mode, total, bytes })
-            }
+            ReadWhat::File { path, from, len } => match tree.get(&path).ok_or_else(|| not_there("the path at that commit"))? {
+                TreePath::Bytes { hash, bytes: total, mode } => {
+                    let (hash, total, mode) = (*hash, *total, *mode);
+                    let bytes = at.file_bytes(args.repository, &hash, from.min(total), len.min(total.saturating_sub(from)))?;
+                    answer(&ReadAnswer::File { commit: commit.id, hash, mode, total, bytes })
+                }
+                // The text the commit pinned, read again at its version; an erased operation of it: a missing version.
+                TreePath::Document { file, version, mode } => {
+                    let read = at.document_at(*file, Some(version)).ok_or_else(|| Refusal::new(words::VERSION_MISSING, "the file's document at the version that commit pinned is not there"))?;
+                    answer(&text_answer(commit.id, &read.text, *mode, from, len))
+                }
+            },
+            ReadWhat::Live { path } => match tree.get(&path).ok_or_else(|| not_there("the path at that commit"))? {
+                TreePath::Document { file, mode, .. } => {
+                    let read = at.document_at(*file, None).ok_or_else(|| not_there("the file's document"))?;
+                    answer(&text_answer(commit.id, &read.text, *mode, 0, u64::MAX))
+                }
+                TreePath::Bytes { .. } => Err(Refusal::new(words::INVALID, "the path at that commit is bytes: only a file document is read as it stands")),
+            },
             _ => answer(&ReadAnswer::Tree { commit: at.commit_seen(&commit), tree }),
         }
     }
@@ -125,8 +138,15 @@ impl Act<'_> {
     /// The text of one file content, where the vault holds it, it is not past the ceiling and it decodes. The
     /// lengths are compared first (the one the tree names and the one the bytes' own row holds): no byte of a file
     /// past the ceiling is read, in the ingest, the diff and the blame.
+    /// A file document is read at the version its tree pinned, and its text past the ceiling is not given.
     pub(super) fn text(&self, repository: Id, entry: Option<&TreePath>) -> Option<String> {
-        let TreePath::Bytes { hash, bytes, .. } = entry?;
+        let (hash, bytes) = match entry? {
+            TreePath::Bytes { hash, bytes, .. } => (hash, bytes),
+            TreePath::Document { file, version, .. } => {
+                let read = self.document_at(*file, Some(version))?;
+                return text_stretch(self.text_ceiling(), read.text.len() as u64, read.text.len() as u64).map(|_| read.text);
+            }
+        };
         let stored: u64 = self.row(&Self::blob_key(repository, hash), &kinds::BLOB)?.read()?;
         let whole = text_stretch(self.text_ceiling(), *bytes, stored)?;
         decoded_text(&self.file_bytes(repository, hash, 0, whole).ok()?).map(str::to_owned)
@@ -158,10 +178,16 @@ impl Act<'_> {
     /// The units of one file content, each with the hash of its text: the definitions the semantic change list
     /// names; a file that is no text, is not parsed or is not in the vault is one unit, named by its bytes' hash.
     fn units(&self, repository: Id, path: &str, entry: &TreePath) -> Units {
-        let TreePath::Bytes { hash, .. } = entry;
-        let parsed = self.text(repository, Some(entry)).and_then(|text| semantic_code_diff(path, "", &text).ok());
+        let text = self.text(repository, Some(entry));
+        // The one unit of a file not parsed: the bytes' hash; a document's text as read, or its pin where it is missing.
+        let hash = match (entry, &text) {
+            (TreePath::Bytes { hash, .. }, _) => *hash,
+            (TreePath::Document { .. }, Some(text)) => BlobHash::of(text.as_bytes()).0,
+            (TreePath::Document { file, version, .. }, None) => BlobHash::of(&[&file.to_stored()[..], &version_bytes(version)].concat()).0,
+        };
+        let parsed = text.and_then(|text| semantic_code_diff(path, "", &text).ok());
         let units: BTreeMap<String, [u8; 32]> = parsed.into_iter().flatten().filter_map(|change| Some((change.symbol, change.after?.content_hash))).collect();
-        if units.is_empty() { BTreeMap::from([(WHOLE_FILE_UNIT.to_owned(), *hash)]) } else { units }
+        if units.is_empty() { BTreeMap::from([(WHOLE_FILE_UNIT.to_owned(), hash)]) } else { units }
     }
 
     /// By unit and by who and why, not by line: for each unit at a commit, the commit that last changed it, with
@@ -259,11 +285,23 @@ impl Act<'_> {
         }
         let mut versions = Vec::new();
         for (number, commit) in chain.iter().rev().enumerate().map(|(index, commit)| (index as u64 + 1, commit)) {
-            let bytes = at.tree(&commit.stored)?.values().map(|TreePath::Bytes { bytes, .. }| *bytes).sum();
+            let length = |entry: &TreePath| match entry {
+                TreePath::Bytes { bytes, .. } => *bytes,
+                TreePath::Document { file, version, .. } => at.document_at(*file, Some(version)).map_or(0, |read| read.text.len() as u64),
+            };
+            let bytes = at.tree(&commit.stored)?.values().map(length).sum();
             versions.push(VersionSeen { number, hash: BlobHash(commit.stored.tree_hash), bytes, before: number.checked_sub(1).filter(|before| *before > 0), made_from: None, name: name.clone(), media_type: TREE_MEDIA_TYPE.to_owned(), archived: false, writer: commit.row.stamp.who, written: commit.row.stamp.when });
         }
         answer(&versions)
     }
+}
+
+/// A stretch of a file document's text as `code.read` answers it: `len` bytes from `from`, cut at the text's end.
+fn text_answer(commit: Id, text: &str, mode: u32, from: u64, len: u64) -> ReadAnswer {
+    let total = text.len() as u64;
+    let from = from.min(total);
+    let to = from + len.min(total - from);
+    ReadAnswer::File { commit, hash: BlobHash::of(text.as_bytes()).0, mode, total, bytes: text.as_bytes()[from as usize..to as usize].to_vec() }
 }
 
 /// The stretch of a file that is read as text: the whole of it, or `None`, and then no byte of it is read. `None`
