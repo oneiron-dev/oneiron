@@ -6,7 +6,7 @@
   lines (backend.rs 373, backend_runtime.rs 249); the brief expects about 1,400 with the guest running, as the old
   code held no state, no Grant for an app and no verbs.
 - `test_change.py pack-app-runtime` on the builders' machine: 102.7 s cold after the merge of rebuild (21 tests);
-  after this run's change 43.7 s with the build, 26 tests, the base host's 13 in 21.6 s at a load of 145 (shared).
+  after this run's change 43.7 s with the build (26 tests; 27 with the last, 5.7 s warm), the base host's 13 in 21.6 s at a load of 145 (shared).
 - Crate lines: 1,826 with tests (budget 40,000).
 
 ## The gate (brief section 6), sentence by sentence
@@ -55,7 +55,7 @@ Which tree a request runs (`// CHOICE[APP-PIN]`; the brief does not say): the ve
 `artifacts.tree.read` at that version, which `artifacts` serves only while a pointer that lets the caller through
 pins it. A pointer moved to another version after the enable: the request is refused by `artifacts` (no pointer
 pins the version) until an `app.disable` and an `app.enable` pin the new one. So a request never runs code the
-person who enabled the app did not turn on.
+person who enabled the app did not turn on. Proved: `choice_app_pin_a_request_runs_the_tree_the_enable_pinned_and_after_a_repoint_none_until_enabled_again`.
 
 The writer of every row is the Gate's (`core.memory().writer()`). `app.handle`'s answer is not kept
 (`answer_not_kept`): a repeat of an applied call is answered done with empty output; a new request is a new call.

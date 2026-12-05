@@ -285,3 +285,30 @@ fn done_as(vault: &mut Vault, who: &proofs_host::LetIn, artifact: &RowKey) -> Ap
     let (output, _) = done(vault.call_as(&who.key, verbs::HANDLE, &request(artifact), home()), &verbs::HANDLE);
     forms::read(&output).expect("the app's response")
 }
+
+/// CHOICE[APP-PIN]: a request runs the tree the enable pinned, never the one the pointer was moved to. After the
+/// published pointer moves to version 2, a request starts no guest and writes nothing (`artifacts` serves version 1
+/// to nobody: `artifacts.no_tree_entry`); a disable and an enable pin version 2, whose handler then runs.
+#[test]
+fn choice_app_pin_a_request_runs_the_tree_the_enable_pinned_and_after_a_repoint_none_until_enabled_again() {
+    use pack_artifacts::forms::Repoint;
+    let script = Arc::new(Script::default());
+    let mut vault = vault_running(&script);
+    let artifact = artifact(&mut vault, &format!("write ran one{}write ran two", trees::THEN));
+    assert_eq!(enable(&mut vault, &artifact).version, 1);
+    let repoint = Repoint { artifact: artifact.clone(), pointer: Pointer::Published, expected: 1, version: 2 };
+    let binds = vec![artifact.clone(), pack_artifacts::pointer_key(&artifact, Pointer::Published)];
+    let moved = vault.owner_frame(pack_artifacts::verbs::REPOINT, ActInput { binds, args: postcard::to_allocvec(&repoint).expect("plain data"), ..ActInput::default() }, home());
+    vault.done_or_confirmed(moved, &pack_artifacts::verbs::REPOINT);
+
+    let rows = rows_of_the_app(&mut vault);
+    assert_eq!(word(vault.owner_answer(verbs::HANDLE, &request(&artifact), home())), pack_artifacts::words::NO_TREE_ENTRY);
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 0, "no guest of version 2's handler was started");
+    assert_eq!(rows_of_the_app(&mut vault), rows, "the refused request wrote nothing");
+
+    let _: BackendState = vault.owner(verbs::DISABLE, &AppNamed { artifact: artifact.clone() }, home());
+    assert_eq!(enable(&mut vault, &artifact).version, 2, "an enable pins the version the pointer pins now");
+    let _: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
+    let seen = state(&mut vault, &artifact);
+    assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.value.as_slice())).collect::<Vec<_>>(), [("ran", b"two".as_slice())], "version 2's handler ran");
+}
