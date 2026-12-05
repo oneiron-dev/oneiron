@@ -526,3 +526,7 @@ another hash under them is refused at install, for a removed pack too.
 - core-replica `tests_second_pass::rp_3_a_delete_here_outranks_an_approval_of_retained_rows_and_a_relink`: the approval
   is applied by `Approved::into_change` (each row under the stamp it had in the copy, need ART-N5) instead of as a
   batch under the approving act's stamp; what it asserts is unchanged. The name is kept.
+- pack-artifacts `trees::a_tree_row_a_publish_of_a_file_deleted_and_the_second_machine_brought_back_is_no_tree_to_the_serve_the_read_or_any_member`:
+  the tree's row deleted by the publish of a file no longer comes back from the second machine (a body's delete
+  travels, need ART-N5): after the exchange it is gone on both machines; every read the test asks after it holds as
+  before. The name is kept as the rule asks.

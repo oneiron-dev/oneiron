@@ -231,8 +231,12 @@ fn a_tree_row_a_publish_of_a_file_deleted_and_the_second_machine_brought_back_is
     // Published over with a FILE, wider: every member of the place reads it.
     publish_version(&mut vault, &sketch, 2, Pointer::Published, Tier::PlaceMembers);
     assert_eq!(tree_rows_of(&mut vault, &sketch), 0, "the publish of a file deleted the tree's row here");
+    // A body's delete travels (need ART-N5): the second machine's one late copy of the tree's row crosses the delete
+    // and is refused; after the exchange the row is gone on both machines. (Before, it came back from the second
+    // machine; what follows held then too: no entry of the private tree is read by anybody.)
+    vault.exchange_after_an_erase_with(&mut second);
     vault.exchange_with(&mut second);
-    assert_eq!(tree_rows_of(&mut vault, &sketch), 1, "the deleted tree row came back from the second machine");
+    assert_eq!((tree_rows_of(&mut vault, &sketch), tree_rows_of(&mut second, &sketch)), (0, 0), "the deleted tree row stays deleted on both machines");
     let file = sketches::svg(&sketches::label_at(&label, 2));
     let serve = Serve { artifact: sketch.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None };
     let served: BytesRead = vault.done_by(Some(ned.key), verbs::SERVE, &serve, home());

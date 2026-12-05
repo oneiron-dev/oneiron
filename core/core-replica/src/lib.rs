@@ -92,6 +92,8 @@ mod delete_marks_tests;
 #[cfg(test)]
 mod delete_order_tests;
 #[cfg(test)]
+mod delete_carriage_tests;
+#[cfg(test)]
 mod delete_reach_tests;
 #[cfg(test)]
 mod first_stamp_tests;
