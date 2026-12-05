@@ -1,9 +1,11 @@
 //! The declaration of the app pack: data the core carries it by.
 
+use crate::forms::artifacts;
 use crate::forms::names as form;
 use crate::{EFFECT_APP_ROWS, PACK, POWER_ADMIN, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::runner;
@@ -26,15 +28,18 @@ pub fn declaration() -> Declaration {
     // No Setting: which runner and fence serve the core's runner port is the core's and the host's (J1), never a
     // key of this pack.
     // CHOICE[APP-3]: it fills no port (an app's body is code; `artifacts` fills the port for its files).
-    // CHOICE[APP-4]: an app holds a Grant as a row of this pack, not as a person (G39, not built): the pack asks
-    // for no Grant of its own.
+    // CHOICE[APP-4]: an app holds a Grant as a row of this pack, not as a person (G39, not built). The pack asks
+    // only the two reads of `artifacts` its body calls inside `app.handle` and `app.enable` (whether the published
+    // pointer admits the caller; an entry of the pinned tree, each judged for the proved caller) and the core's read
+    // power, without which an inner act's view is narrowed to no row.
+    d.grant_asked.powers = [artifacts::ADMITS, artifacts::TREE_READ, grant::powers::READ].into_iter().collect();
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: Vec::new(),
         error_words: words::ERROR_ALL.to_vec(),
         // `app.enable`, the power of every verb but `app.handle` (the brief's `app.admin`), is given by name, in no
-        // preset; a caller of the app needs `app.handle`. The preset alone opens no app: the body answers a caller
-        // only as the pointer's tier lets, and while no tier is decided (G16, G8) only the artifact's writer.
+        // preset; a caller of the app needs `app.handle`. The preset alone opens no app: the body answers only a
+        // caller the artifact's published pointer admits (`artifacts.admits`).
         role_presets: vec![RolePreset { role: MEMBER, powers: [verbs::HANDLE].into_iter().collect() }],
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];

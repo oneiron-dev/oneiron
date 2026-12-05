@@ -3,7 +3,7 @@
 //! An artifact is named by the key of its row, as `artifacts` names it.
 
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::store::{BlobHash, RowKey};
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -18,19 +18,11 @@ pub mod names {
     pub const STATE_CLEARED: Name = Name::new("app.form.state_cleared");
 }
 
-/// `app.enable`: the artifact, and the handler to set; `None` turns the server side there back on as it was
-/// (the undo of `app.disable`).
+/// `app.enable`: the artifact whose server side to turn on. The handler is the one the manifest of the tree that
+/// the artifact's published pointer pins names; the enable pins that version and stores no handler of its own.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Enable {
     pub artifact: RowKey,
-    pub handler: Option<Handler>,
-}
-
-/// The handler as the manifest of the pinned tree names it: its path in the tree and its code.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Handler {
-    pub path: String,
-    pub code: Vec<u8>,
 }
 
 /// `app.disable`, `app.state.read`, `app.state.clear`: one app, by its artifact.
@@ -39,21 +31,82 @@ pub struct AppNamed {
     pub artifact: RowKey,
 }
 
-/// The answer of `app.enable` and `app.disable`: the state, never the handler's path or code.
+/// The answer of `app.enable` and `app.disable`: on or off, and the version of the artifact's tree it runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendState {
     pub artifact: RowKey,
     pub on: bool,
-    pub code: BlobHash,
+    pub version: u64,
 }
 
-/// The stored form of an `app.backend` row (written by name).
+/// The stored form of an `app.backend` row (written by name): on or off, and the version of the artifact's pinned
+/// tree the enable pinned. No handler: its bytes are read from that tree at each request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendRow {
     pub on: bool,
-    pub path: String,
-    pub code: BlobHash,
-    pub bytes: u64,
+    pub version: u64,
+}
+
+/// The manifest of an app's pinned tree, at [`crate::MANIFEST_PATH`], JSON: the path of the handler in the same
+/// tree. Old `BackendManifest` named a command; a field it does not know is refused, as the old reader refused it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub handler: String,
+}
+
+/// The forms of `artifacts` this pack calls, spelled here as a caller spells them (the names of `artifacts`): one
+/// request and one answer of each are compared byte for byte with the pack's own in the tests.
+pub mod artifacts {
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::store::{BlobHash, RowKey};
+    use serde::{Deserialize, Serialize};
+
+    /// `artifacts.admits`: whether the pointer's tier lets the proved actor of the call through.
+    pub const ADMITS: Name = Name::new("artifacts.admits");
+    /// `artifacts.tree.read`: a stretch of one entry of a pinned tree, for a reader the pointer's tier lets through.
+    pub const TREE_READ: Name = Name::new("artifacts.tree.read");
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Pointer {
+        Published,
+        Preview,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PointerNamed {
+        pub artifact: RowKey,
+        pub pointer: Pointer,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Admission {
+        pub admitted: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum TreeAt {
+        Version(u64),
+        Pointer(Pointer),
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TreeReadAsked {
+        pub artifact: RowKey,
+        pub at: TreeAt,
+        pub path: String,
+        pub from: u64,
+        pub len: Option<u64>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct EntryRead {
+        pub version: u64,
+        pub path: String,
+        pub hash: BlobHash,
+        pub total: u64,
+        pub bytes: Vec<u8>,
+    }
 }
 
 /// One header: its name as the caller wrote it and its value's bytes.

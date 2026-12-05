@@ -128,10 +128,11 @@ proptest! {
         prop_assert_eq!(state.written().map(|(_, row)| row.value.clone()).collect::<Vec<_>>(), vec![vec![a]]);
     }
 
-    /// The commit guards every key the guest read as well as every key it wrote, and each key is read from the
-    /// vault once, when the guest first names it: a handler that reads A and writes B commits on no stale A.
+    /// Every key the guest read as well as every key it wrote is looked at (the set `app.handle` puts an expectation
+    /// on in its batch), and each key is read from the vault once, when the guest first names it. That the batch's
+    /// guard refuses a stale key is proved through the base host, not here.
     #[test]
-    fn every_key_the_guest_read_or_wrote_is_guarded_and_read_once(steps in prop::collection::vec((0..4usize, any::<bool>()), 0..16)) {
+    fn every_key_the_guest_read_or_wrote_is_looked_at_and_read_once(steps in prop::collection::vec((0..4usize, any::<bool>()), 0..16)) {
         let mut asked: Vec<String> = Vec::new();
         let mut load = |key: &str| { asked.push(key.to_owned()); None };
         let mut state = AppState::default();
@@ -212,4 +213,13 @@ fn a_guest_that_ends_answers_its_response_and_one_that_traps_fails() {
     assert!(matches!(next(RunnerStep::Done { output: vec![1, 2, 3] }, &imports::ALL, &mut state, &mut none), Next::Failed(_)));
     assert!(matches!(next(RunnerStep::Trapped { word: Name::new("sandbox.trap") }, &imports::ALL, &mut state, &mut none), Next::Failed(_)));
     assert!(matches!(next(RunnerStep::OutOfBudget { setting: Name::new("sandbox.fuel") }, &imports::ALL, &mut state, &mut none), Next::Failed(_)));
+}
+
+/// A re-run's guest that asked otherwise than the first run's ends the act with the core's word
+/// (`runner::REPLAY_DIVERGED`), never as the handler's failure and never with another import answered.
+#[test]
+fn a_replay_that_diverged_ends_the_act_with_the_cores_word() {
+    let mut state = AppState::default();
+    assert_eq!(next(RunnerStep::Trapped { word: core_pack_api::runner::REPLAY_DIVERGED }, &imports::ALL, &mut state, &mut none), Next::Diverged);
+    assert_eq!(state, AppState::default(), "nothing was written");
 }

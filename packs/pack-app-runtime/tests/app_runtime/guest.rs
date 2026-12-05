@@ -1,68 +1,285 @@
-//! Sentence 1 through a guest (G23-JOIN, its first half): with the base host's in-program runner handed to the
-//! vault, `app.handle` calls the core's runner port with NO filler named, the call reaches a guest of the staged
-//! handler, the guest's import comes back to the act, and its answer returns to the caller.
+//! The sentences that need a guest, through the base host's in-program runner (J1): `app.handle` stages the handler
+//! its artifact's pinned tree names and calls the core's runner port with no filler named; each import comes back
+//! to the act. HONEST MEASURE: the interpreter is this test's own [`Script`], not a real app's runtime (that is the
+//! pack `sandbox-runner`'s; a native fence is J5): each row these tests pass reads "PASSED WITH THE TEST'S
+//! IN-PROGRAM INTERPRETER".
 
 use super::*;
-use core_pack_api::runner::{self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest};
-use pack_app_runtime::forms::{self, AppResponse, GuestRequest, Header, StateWrite, StateWritten};
-use pack_app_runtime::imports;
+use core_pack_api::runner::{self, GuestStep, IMPORT_NOT_NAMED, ImportAnswer, InProgramFence, InProgramGuest};
+use pack_app_runtime::forms::{self, AppResponse, GuestRequest, StateKeyed, StateSwap, StateWrite, StateWritten};
+use pack_app_runtime::{PACK, imports, words};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const CODE: &[u8] = b"export default (request) => 'marker-heron handler code'";
-
-/// The test's interpreter, handed to the host under the contract's in-program fence: a guest of it writes the key
-/// `count` through the app's import, then answers the code it was loaded with, the target it was handed, the
-/// revision its write was answered with and whether a cookie reached it, with a `set-cookie` of its own.
+/// The test's interpreter, handed to the host under the contract's in-program fence. A guest runs the handler's
+/// code it was loaded with: commands split by `;` (`read K`, `write K V`, `swap K EXPECTED V`, `ask IMPORT`), each
+/// one import; any other word is no command. It then answers the target it was handed, what each import answered
+/// and the names of the headers it was handed, with a `set-cookie` of its own.
 #[derive(Default)]
-struct Echo {
-    loaded: AtomicUsize,
+pub struct Script {
+    pub loaded: AtomicUsize,
+    pub alive: Arc<AtomicUsize>,
 }
 
-struct EchoGuest {
-    code: Vec<u8>,
+struct ScriptGuest {
+    commands: VecDeque<String>,
     request: GuestRequest,
+    asked: Option<String>,
+    seen: Vec<String>,
+    alive: Arc<AtomicUsize>,
 }
 
-impl InProgramFence for Echo {
+impl Drop for ScriptGuest {
+    fn drop(&mut self) {
+        self.alive.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl InProgramFence for Script {
     fn load(&self, code: &[u8], input: &[u8], _fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
-        self.loaded.fetch_add(1, Ordering::SeqCst);
         let request = forms::read::<GuestRequest>(input).ok_or(Name::new("test.not_a_request"))?;
-        Ok(Box::new(EchoGuest { code: code.to_vec(), request }))
+        let code = String::from_utf8(code.to_vec()).map_err(|_| Name::new("test.not_text"))?;
+        self.loaded.fetch_add(1, Ordering::SeqCst);
+        self.alive.fetch_add(1, Ordering::SeqCst);
+        let commands = code.split(';').map(|command| command.trim().to_owned()).filter(|command| !command.is_empty()).collect();
+        Ok(Box::new(ScriptGuest { commands, request, asked: None, seen: Vec::new(), alive: self.alive.clone() }))
     }
 }
 
-impl InProgramGuest for EchoGuest {
+impl InProgramGuest for ScriptGuest {
     fn step(&mut self, answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
-        let Some(answer) = answer else {
-            let write = StateWrite { key: "count".into(), value: b"1".to_vec() };
-            return GuestStep::Import { import: imports::STATE_WRITE, args: forms::encode(&write) };
-        };
-        let ImportAnswer::Answered { output } = answer else { return GuestStep::Trapped { word: Name::new("test.import_refused") } };
-        let revision = forms::read::<StateWritten>(&output).map(|written| written.revision);
-        let cookie = self.request.headers.iter().any(|header| header.name.eq_ignore_ascii_case("cookie"));
-        let body = format!("{} | {} | revision {revision:?} | cookie {cookie}", String::from_utf8_lossy(&self.code), self.request.target);
-        let headers = vec![Header { name: "Set-Cookie".into(), value: b"guest=stand-in-cookie-0002".to_vec() }];
-        GuestStep::Done { output: forms::encode(&AppResponse { status: 200, headers, body: body.into_bytes() }) }
+        if let (Some(command), Some(answer)) = (self.asked.take(), answer) {
+            self.seen.push(seen(&command, answer));
+        }
+        while let Some(command) = self.commands.pop_front() {
+            let parts: Vec<&str> = command.split_whitespace().collect();
+            let (import, args) = match parts.as_slice() {
+                ["read", key] => (imports::STATE_READ, forms::encode(&StateKeyed { key: key.to_string() })),
+                ["write", key, value] => (imports::STATE_WRITE, forms::encode(&StateWrite { key: key.to_string(), value: value.as_bytes().to_vec() })),
+                ["swap", key, expected, value] => {
+                    let swap = StateSwap { key: key.to_string(), expected: expected.parse().expect("a revision"), value: value.as_bytes().to_vec() };
+                    (imports::STATE_COMPARE_AND_SET, forms::encode(&swap))
+                }
+                ["ask", import] => (Name::parse(import).expect("an import's name"), Vec::new()),
+                _ => continue,
+            };
+            self.asked = Some(parts[0].to_owned());
+            return GuestStep::Import { import, args };
+        }
+        let headers: Vec<&str> = self.request.headers.iter().map(|header| header.name.as_str()).collect();
+        let body = format!("{} | {} | headers {}", self.request.target, self.seen.join(" / "), headers.join(","));
+        let set_cookie = vec![Header { name: "Set-Cookie".into(), value: b"guest=stand-in-cookie-0002".to_vec() }];
+        GuestStep::Done { output: forms::encode(&AppResponse { status: 200, headers: set_cookie, body: body.into_bytes() }) }
     }
 }
 
-/// Sentence 1 (G23-JOIN, first half): the owner's request to an app that is on reaches ONE guest of the handler's
-/// staged code through the runner port, which the call names no filler for; the guest's write comes back to the act
-/// as an import and lands in its commit; the guest's answer is the act's answer, with no cookie either way.
+/// What one import answered, as the guest writes it into its response.
+fn seen(command: &str, answer: ImportAnswer) -> String {
+    match answer {
+        ImportAnswer::Answered { output } if command == "read" => match forms::read::<Option<pack_app_runtime::forms::StateSeen>>(&output) {
+            Some(Some(row)) => format!("{}={}@{}", row.key, String::from_utf8_lossy(&row.value), row.revision),
+            Some(None) => "absent".into(),
+            None => "unreadable".into(),
+        },
+        ImportAnswer::Answered { output } => forms::read::<StateWritten>(&output).map_or_else(|| "answered".into(), |written| format!("rev {}", written.revision)),
+        ImportAnswer::Refused { word } => format!("refused {word}"),
+        ImportAnswer::DoneNotAtHand { word } => format!("not at hand {word}"),
+    }
+}
+
+/// A rooted vault whose host hands it the base host's in-program runner with `script` behind the contract's fence.
+pub fn vault_running(script: &Arc<Script>) -> Vault {
+    vault_of(build().with_in_program_runner(runner::FENCE_IN_PROGRAM, script.clone()))
+}
+
+fn body_of(response: AppResponse) -> String {
+    String::from_utf8(response.body).expect("the guest's text")
+}
+
+fn rows_of_the_app(vault: &mut Vault) -> Vec<String> {
+    let rows = vault.stored_rows().into_iter().filter(|(key, row)| key.table.is_under(&PACK) || row.kind.is_under(&PACK));
+    let named = rows.map(|(key, row)| format!("{} ({})", key.table, row.kind)).collect();
+    vault.reopen();
+    named
+}
+
+/// Sentence 1 (PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER): the owner's request to an app that is on reaches ONE
+/// guest of the handler its pinned tree names, staged in the act, through the runner port with no filler named; the
+/// guest's write and read come back as imports, the write lands, and the guest's answer is the act's answer, with
+/// no cookie. A guest of another app that asks an import the start does not name is stopped by the runner
+/// (`gate.runner_import_not_named`): its act ends `app.handler_failed` and nothing of it is written.
 #[test]
-fn with_the_hosts_in_program_runner_app_handle_reaches_a_guest_and_its_answer_returns() {
-    let echo = Arc::new(Echo::default());
-    let mut vault = vault_of(build().with_in_program_runner(runner::FENCE_IN_PROGRAM, echo.clone()));
-    let (artifact, _) = artifact(&mut vault, "<p>counter</p>");
-    enable(&mut vault, &artifact, "server/handler.js", CODE);
+fn sentence_1_a_request_is_handled_by_the_guest_of_the_pinned_handler_and_answered_and_an_import_not_named_is_refused() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_running(&script);
+    let artifact = artifact(&mut vault, "write count 1; read count");
+    enable(&mut vault, &artifact);
 
     let response: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
-    assert_eq!(echo.loaded.load(Ordering::SeqCst), 1, "one guest was started");
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 1, "one guest was started");
     assert_eq!(response.status, 200);
-    let expected = format!("{} | /count?n=1 | revision Some(1) | cookie false", String::from_utf8_lossy(CODE));
-    assert_eq!(String::from_utf8(response.body).expect("the guest's text"), expected, "the guest ran the staged handler on the request it may see");
     assert!(response.headers.iter().all(|header| !header.name.eq_ignore_ascii_case("set-cookie")), "the guest sets no cookie on the host");
+    let body = body_of(response);
+    assert!(body.starts_with("/count?n=1 | rev 1 / count=1@1 | headers"), "the guest ran the tree's handler on the request it may see: {body}");
     let seen = state(&mut vault, &artifact);
     assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.revision, s.value.as_slice())).collect::<Vec<_>>(), [("count", 1, b"1".as_slice())], "the guest's write landed");
+
+    let asks_more = artifact_with(&mut vault, "write other 1; ask net.fetch");
+    let rows = rows_of_the_app(&mut vault);
+    let answer = vault.owner_answer(verbs::HANDLE, &request(&asks_more), home());
+    let CallAnswer::Refused { refusal, .. } = answer else { panic!("an import not named ends the act: {answer:?}") };
+    assert_eq!(refusal.word, words::HANDLER_FAILED);
+    assert!(refusal.why.contains(IMPORT_NOT_NAMED.as_str()), "the runner's word is carried: {refusal:?}");
+    assert_eq!(rows_of_the_app(&mut vault), rows, "nothing of the stopped guest was written");
+    assert!(state(&mut vault, &asks_more).is_empty());
+}
+
+/// A tree of the Owner's, published privately, with its server side on.
+fn artifact_with(vault: &mut Vault, code: &str) -> RowKey {
+    let artifact = artifact(vault, code);
+    enable(vault, &artifact);
+    artifact
+}
+
+/// The reading's MED-half, ended: `app.enable` takes no handler from its caller. An enable in the old form (with a
+/// path and code) while the server side is off is refused `app.input_unreadable`, nothing written, and the next
+/// request still runs the handler of the tree the enable pinned.
+#[test]
+fn an_enable_with_a_handler_of_the_callers_while_the_server_side_is_off_is_refused_and_the_trees_handler_still_runs() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_running(&script);
+    let artifact = artifact(&mut vault, "write from tree");
+    let on = enable(&mut vault, &artifact);
+    assert_eq!((on.on, on.version), (true, 1));
+    let _: BackendState = vault.owner(verbs::DISABLE, &AppNamed { artifact: artifact.clone() }, home());
+    let rows = rows_of_the_app(&mut vault);
+    // The old form: the artifact, then `Some(Handler { path, code })`.
+    let old_form = (artifact.clone(), Some(("server/other.js".to_string(), b"write from caller".to_vec())));
+    assert_eq!(word(vault.owner_answer(verbs::ENABLE, &old_form, home())), words::INPUT_UNREADABLE);
+    assert_eq!(rows_of_the_app(&mut vault), rows, "the refused enable wrote nothing");
+
+    let again = enable(&mut vault, &artifact);
+    assert_eq!(again, on, "on again, pinned to the same version of the tree");
+    let stored = stored_backend(&mut vault, &artifact).expect("the app.backend row");
+    assert_eq!(stored, BackendRow { on: true, version: 1 }, "the stored row holds no handler");
+    let _: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
+    let seen = state(&mut vault, &artifact);
+    assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.value.as_slice())).collect::<Vec<_>>(), [("from", b"tree".as_slice())], "the tree's handler ran");
+}
+
+/// An enable of a tree whose manifest names no handler is refused `app.manifest_unreadable` and writes nothing.
+#[test]
+fn an_enable_of_a_tree_whose_manifest_names_no_handler_is_refused_manifest_unreadable() {
+    let mut vault = vault();
+    let artifact = artifact(&mut vault, &format!("{} at all", trees::NO_HANDLER_NAMED));
+    assert_eq!(word(vault.owner_answer(verbs::ENABLE, &Enable { artifact: artifact.clone() }, home())), words::MANIFEST_UNREADABLE);
+    assert!(rows_of_the_app(&mut vault).is_empty(), "the refused enable wrote nothing");
+}
+
+/// Sentence 3 (PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER): two writers compare-and-set one key from the same
+/// revision through a guest's import: the first lands, the second is answered `app.state_changed`; after a close,
+/// a reopen and a tick the state and the `app.backend` row stand as written, no guest outlives the reopen, and the
+/// next request reaches a guest of the new runner.
+#[test]
+fn sentence_3_two_writers_compare_and_set_one_lands_and_after_a_reopen_the_state_and_backend_stand_and_no_guest_outlives_it() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_running(&script);
+    let artifact = artifact(&mut vault, "swap count 0 first; read count");
+    enable(&mut vault, &artifact);
+    let first = body_of(vault.owner(verbs::HANDLE, &request(&artifact), home()));
+    assert!(first.contains("| rev 1 / count=first@1 |"), "the first writer landed: {first}");
+    let second = body_of(vault.owner(verbs::HANDLE, &request(&artifact), home()));
+    assert!(second.contains(&format!("| refused {} / count=first@1 |", words::STATE_CHANGED)), "the second lost: {second}");
+
+    vault.close();
+    vault.reopen();
+    vault.ticks(1);
+    assert_eq!(script.alive.load(Ordering::SeqCst), 0, "no guest outlives the reopen");
+    assert_eq!(stored_backend(&mut vault, &artifact), Some(BackendRow { on: true, version: 1 }), "the backend is still on");
+    let seen = state(&mut vault, &artifact);
+    assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.revision, s.value.as_slice())).collect::<Vec<_>>(), [("count", 1, b"first".as_slice())]);
+    let third = body_of(vault.owner(verbs::HANDLE, &request(&artifact), home()));
+    assert!(third.contains(&format!("| refused {} / count=first@1 |", words::STATE_CHANGED)), "{third}");
+    assert_eq!(script.loaded.load(Ordering::SeqCst), 3);
+}
+
+/// Sentence 6 (PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER), its `app.state` half: a state row a guest wrote goes
+/// with the artifact's erase, with this pack's body switched off; every stored row scanned.
+#[test]
+fn sentence_6_a_state_row_a_guest_wrote_goes_with_the_artifacts_erase_with_the_body_switched_off() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_running(&script);
+    let artifact = artifact(&mut vault, "write note marker-ibis");
+    enable(&mut vault, &artifact);
+    let _: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
+    let app_tables_holding = |vault: &mut Vault| vault.tables_holding(b"marker-ibis").into_iter().filter(|table| table.starts_with("app.")).collect::<Vec<_>>();
+    assert!(app_tables_holding(&mut vault).iter().any(|table| table.starts_with("app.state")), "the guest's row holds the marker before the erase");
+    let before = rows_of_the_app(&mut vault);
+    assert!(before.iter().any(|row| row.ends_with("(app.state)")) && before.iter().any(|row| row.ends_with("(app.backend)")), "{before:?}");
+
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase(&artifact, home());
+    assert_eq!(rows_of_the_app(&mut vault), Vec::<String>::new(), "no row of the app's is left of the erased artifact");
+    assert!(app_tables_holding(&mut vault).is_empty(), "no table of the app's still holds the guest's value");
+    assert!(vault.large_bytes_holding(b"marker-ibis").iter().all(|used| !used.contains("app.")), "no row of the app's uses large bytes that hold it");
+}
+
+/// Sentence 7 (PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER), as far as G39 does not stand in its way: the request's
+/// headers as the guest is handed them carry no credential and no cookie of the host's; a plain header reaches it.
+#[test]
+fn sentence_7_the_headers_the_guest_is_handed_carry_no_credential_or_cookie_and_keep_a_plain_one() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_running(&script);
+    let artifact = artifact(&mut vault, "answer only");
+    enable(&mut vault, &artifact);
+    let mut asked = request(&artifact);
+    asked.headers.extend([
+        Header { name: "Authorization".into(), value: b"Bearer stand-in-token-0001".to_vec() },
+        Header { name: "X-Oneiron-Session".into(), value: b"stand-in-token-0002".to_vec() },
+        Header { name: "X-Plain".into(), value: b"kept".to_vec() },
+    ]);
+    let body = body_of(vault.owner(verbs::HANDLE, &asked, home())).to_ascii_lowercase();
+    let headers = body.rsplit("| headers ").next().expect("the guest names its headers");
+    for private in ["cookie", "authorization", "x-oneiron-session"] {
+        assert!(!headers.split(',').any(|name| name == private), "{private} reached the guest: {headers}");
+    }
+    assert!(headers.split(',').any(|name| name == "x-plain"), "a plain header is kept: {headers}");
+}
+
+/// Who may run a handler is the artifact's admission (`artifacts.admits` of its published pointer): a member it
+/// admits (the place's members' tier) runs it; a member it does not admit (a named tier that does not name her), a
+/// member of another place who is not shown the artifact, and a member at a private app (the old door: a member who
+/// is not the owner cannot run a private app's handler) all get the one word of a caller not shown the artifact,
+/// and no guest is started for any of them.
+#[test]
+fn who_may_run_a_handler_is_the_artifacts_admission_and_a_caller_it_does_not_admit_is_answered_as_one_not_shown_it() {
+    let script = Arc::new(Script::default());
+    let mut vault = vault_running(&script);
+    let (ben, ned, ula, mia) = (vault.let_in("Ben", Some(home())), vault.let_in("Ned", Some(home())), vault.let_in("Ula", Some(home())), vault.let_in("Mia", Some(elsewhere())));
+    let members = published(&mut vault, "write by member", Tier::PlaceMembers, Vec::new());
+    let named = published(&mut vault, "write by named", Tier::Named, vec![Audience::Person(ned.person.0)]);
+    let private = artifact(&mut vault, "write by owner");
+    for artifact in [&members, &named, &private] {
+        enable(&mut vault, artifact);
+    }
+
+    let by_ben: AppResponse = done_as(&mut vault, &ben, &members);
+    assert_eq!(by_ben.status, 200, "a member the artifact admits runs its handler");
+    let by_ned: AppResponse = done_as(&mut vault, &ned, &named);
+    assert_eq!(by_ned.status, 200, "the person a named tier names runs its handler");
+    let started = script.loaded.load(Ordering::SeqCst);
+
+    let not_shown = word(vault.call_as(&mia.key, verbs::HANDLE, &request(&members), elsewhere()));
+    assert_eq!(not_shown, words::NO_SUCH_ARTIFACT, "a member of another place is not shown the artifact");
+    assert_eq!(word(vault.call_as(&ula.key, verbs::HANDLE, &request(&named), home())), not_shown, "a member the artifact does not admit");
+    assert_eq!(word(vault.call_as(&ben.key, verbs::HANDLE, &request(&private), home())), not_shown, "a member at a private app");
+    assert_eq!(script.loaded.load(Ordering::SeqCst), started, "no guest was started for a caller not admitted");
+    let owners: AppResponse = vault.owner(verbs::HANDLE, &request(&private), home());
+    assert_eq!(owners.status, 200, "the owner runs his private app's handler");
+}
+
+fn done_as(vault: &mut Vault, who: &proofs_host::LetIn, artifact: &RowKey) -> AppResponse {
+    let (output, _) = done(vault.call_as(&who.key, verbs::HANDLE, &request(artifact), home()), &verbs::HANDLE);
+    forms::read(&output).expect("the app's response")
 }

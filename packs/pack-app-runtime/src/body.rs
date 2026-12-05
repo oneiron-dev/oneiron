@@ -3,14 +3,15 @@
 //! erase; every read is cut to the call's place.
 
 use crate::exchange::{self, AppState, Next};
-use crate::forms::{self, AppNamed, AppRequest, BackendRow, BackendState, Enable, StateCleared, StateRow, StateSeen};
-use crate::{PACK, declaration, imports, kinds, request, verbs, words};
+use crate::forms::artifacts::{self, Pointer, TreeAt};
+use crate::forms::{self, AppNamed, AppRequest, BackendRow, BackendState, Enable, Manifest, StateCleared, StateRow, StateSeen};
+use crate::{MANIFEST_PATH, PACK, declaration, imports, kinds, request, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::declaration::ContentHash;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Batch, ByteRange, Draft, Expected, KindDecl, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
 use core_pack_api::runner::{self, RunnerDrop, RunnerStart, RunnerStep};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, read_input};
 use std::collections::BTreeMap;
 
 /// The prefix of every row of one app: the artifact's row key, encoded (self-delimiting: no app's prefix starts
@@ -51,28 +52,20 @@ impl AppBody {
         core.memory().put_table_row(view, self.kind(kind), &write_context(cx, core), draft, std::slice::from_ref(artifact))
     }
 
-    /// Refused `app.backend_on` while the server side is on, with a handler or without: so its undo `app.disable`
-    /// turns off only what this enable turned on, and no handler is lost by a replace.
+    /// Pins the version of the tree the artifact's published pointer pins now, once its manifest names a handler
+    /// that stands in that tree; stores no handler of its own. Refused `app.backend_on` while the server side is on:
+    /// its undo `app.disable` turns off only what this enable turned on.
     fn enable(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: Enable) -> Result<Answer, Refusal> {
         let artifact_row = shown(cx, view, &args.artifact)?;
         if backend(cx, view, &args.artifact).is_ok_and(|(_, row)| row.on) {
             return Err(Refusal::new(words::BACKEND_ON, "the server side is on: app.disable it first"));
         }
-        let key = backend_key(&args.artifact);
-        let (row, mut batch) = match args.handler {
-            Some(handler) => {
-                if handler.path.is_empty() || handler.code.is_empty() {
-                    return Err(Refusal::new(words::INPUT_UNREADABLE, "a handler names a path in the pinned tree and has code"));
-                }
-                let code = core.stage_blob(&handler.code)?;
-                let row = BackendRow { on: true, path: handler.path, code, bytes: handler.code.len() as u64 };
-                (row, Batch::new().use_blob(key.clone(), code))
-            }
-            None => (BackendRow { on: true, ..backend(cx, view, &args.artifact)?.1 }, Batch::new()),
-        };
-        let draft = Draft::in_form(key, kinds::BACKEND, artifact_row.place, &row).map_err(unwritable)?;
-        batch = self.put(view, core, cx, &kinds::BACKEND, draft, &args.artifact)?.and(batch);
-        let state = BackendState { artifact: args.artifact, on: true, code: row.code };
+        // CHOICE[APP-PIN]: a request runs the tree this enable pinned, not the one the pointer pins at the request.
+        let (version, _) = handler_of(core, &args.artifact, TreeAt::Pointer(Pointer::Published))?;
+        let row = BackendRow { on: true, version };
+        let draft = Draft::in_form(backend_key(&args.artifact), kinds::BACKEND, artifact_row.place, &row).map_err(unwritable)?;
+        let batch = self.put(view, core, cx, &kinds::BACKEND, draft, &args.artifact)?;
+        let state = BackendState { artifact: args.artifact, on: true, version };
         Ok(Answer { output: forms::encode(&state), batch, ..Answer::default() })
     }
 
@@ -82,27 +75,26 @@ impl AppBody {
         let row = BackendRow { on: false, ..row };
         let draft = Draft::in_form(backend_key(&args.artifact), kinds::BACKEND, artifact_row.place, &row).map_err(unwritable)?;
         let batch = self.put(view, core, cx, &kinds::BACKEND, draft, &args.artifact)?;
-        let state = BackendState { artifact: args.artifact, on: false, code: row.code };
+        let state = BackendState { artifact: args.artifact, on: false, version: row.version };
         Ok(Answer { output: forms::encode(&state), batch, ..Answer::default() })
     }
 
-    /// One request: the caller admitted as the pointer's tier lets, the handler's code staged in this act, started
-    /// through the runner port with the request the guest may see, each import answered here (a key of the state
-    /// read when the guest names it), the state it wrote put in this act's batch, every key it read or wrote guarded
-    /// by the version it was read at.
+    /// One request: the caller admitted by the artifact's published pointer (`artifacts.admits`), the handler's bytes
+    /// read from the tree the enable pinned at the path its manifest names and staged in this act, started through
+    /// the runner port with the request the guest may see, each import answered here (a key of the state read when
+    /// the guest names it), the state it wrote put in this act's batch, every key it read or wrote guarded by the
+    /// version it was read at.
     fn handle(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: AppRequest) -> Result<Answer, Refusal> {
         let artifact_row = shown(cx, view, &args.artifact)?;
-        admitted(cx, &artifact_row)?;
-        let (key, backend) = backend(cx, view, &args.artifact)?;
+        admitted(core, &args.artifact)?;
+        let (_, backend) = backend(cx, view, &args.artifact)?;
         if !backend.on {
             return Err(no_backend());
         }
-        let code = core.read_blob(view, &key, &backend.code, ByteRange { from: 0, len: backend.bytes })?;
+        let (_, code) = handler_of(core, &args.artifact, TreeAt::Version(backend.version))?;
         let guest = ContentHash(core.stage_blob(&code)?.0);
-        // NEED[G23-JOIN]: the runner port takes a fence from its caller; the contract names the in-program one only
-        // in its example, and which runner and fence serve the port is the core's and the host's.
-        let fence = Name::new("sandbox.fence.in_program");
-        let start = RunnerStart::new(guest, forms::encode(&request::guest_request(&args)), fence, imports::ALL.to_vec());
+        // The call names no filler and no place (J1): the runner is the host's, behind the contract's fence.
+        let start = RunnerStart::new(guest, forms::encode(&request::guest_request(&args)), runner::FENCE_IN_PROGRAM, imports::ALL.to_vec());
         // A runner's entry that is held is no refusal: the act waits on it, and its re-run replays the guest.
         let call = |operation: Name, bytes: Vec<u8>| -> Result<Result<Vec<u8>, HeldAct>, Refusal> {
             match core.call_port(&PortCall::new(runner::PORT, operation), &bytes, None) {
@@ -118,7 +110,6 @@ impl AppBody {
             versions.insert(name.to_owned(), row.as_ref().map_or(Expected::Absent, |row| Expected::Version(row.version())));
             row.and_then(|row| row.read_in_form::<StateRow>().ok())
         };
-        // G23-JOIN: until the Gate's join of the runner port lands, this call is refused and the act ends here.
         let mut step = match call(runner::START, start.encode())? {
             Ok(bytes) => read_step(&bytes)?,
             Err(held) => return Ok(Answer::waiting_on(held)),
@@ -143,9 +134,11 @@ impl AppBody {
                 }
                 Next::Answer(response) => break response,
                 Next::Failed(detail) => return Err(Refusal::new(words::HANDLER_FAILED, detail)),
+                // A re-run's guest asked otherwise than the first run's: the act ends with the core's word (J1).
+                Next::Diverged => return Err(Refusal::new(runner::REPLAY_DIVERGED, "the guest's replay diverged from its first run")),
             }
         };
-        // J1: the commit guard of the guest's state, run for real once the Gate's join of the runner port lands.
+        // The commit guard of the guest's state: every key it read or wrote expects the version it was read at.
         let mut batch = Batch::new();
         for (key, row) in state.written() {
             let draft = Draft::in_form(state_key(&args.artifact, key), kinds::STATE, artifact_row.place, row).map_err(unwritable)?;
@@ -187,18 +180,49 @@ impl AppBody {
 
 /// The artifact's row, when the act is shown it inside the call's place; else `app.no_such_artifact`.
 fn shown(cx: &ActContext, view: &dyn View, artifact: &RowKey) -> Result<Row, Refusal> {
-    view.get(artifact)
-        .filter(|row| row.place.is_inside(&cx.place))
-        .ok_or_else(|| Refusal::new(words::NO_SUCH_ARTIFACT, "no artifact by that key is shown here"))
+    view.get(artifact).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(not_shown)
 }
 
-/// The caller is one the app answers. The rule is the pointer's tier of `artifacts`; while `artifacts` decides no tier
-/// (G16, G8) every app is PRIVATE and answers its artifact's writer alone (the proved person whose act wrote the
-/// artifact's row), as the old route answered only a reader authorized for the artifact. Anyone else gets
-/// `app.no_backend`, the same word as for an artifact with no server side: no word tells a stranger a private app
-/// is there (old: 404).
-fn admitted(cx: &ActContext, artifact_row: &Row) -> Result<(), Refusal> {
-    if cx.actor.id == artifact_row.stamp.who { Ok(()) } else { Err(no_backend()) }
+fn not_shown() -> Refusal {
+    Refusal::new(words::NO_SUCH_ARTIFACT, "no artifact by that key is shown here")
+}
+
+/// The caller is one the artifact admits: `artifacts.admits` of its published pointer, asked inside this act, whose
+/// proved actor is the caller. Anyone else gets what a caller gets who is not shown the artifact, before any row of
+/// the app is read: no word tells him an app is there (old: 404). A link's holder and a visitor are no caller here
+/// (G16, G8): `artifacts` stores no such tier.
+fn admitted(core: &dyn CoreCalls, artifact: &RowKey) -> Result<(), Refusal> {
+    let named = artifacts::PointerNamed { artifact: artifact.clone(), pointer: Pointer::Published };
+    match ask::<artifacts::Admission>(core, &artifacts::ADMITS, &named) {
+        Ok(artifacts::Admission { admitted: true }) => Ok(()),
+        _ => Err(not_shown()),
+    }
+}
+
+/// The handler of the artifact's tree at `at`: the version read, and the bytes of the entry at the path the tree's
+/// manifest ([`MANIFEST_PATH`]) names, read at that same version. Read through `artifacts.tree.read`, under the
+/// pointer's tier for the proved caller: its refusals are the caller's answer as they stand. A manifest that does
+/// not read or names no handler is `app.manifest_unreadable`.
+fn handler_of(core: &dyn CoreCalls, artifact: &RowKey, at: TreeAt) -> Result<(u64, Vec<u8>), Refusal> {
+    let entry = |at: TreeAt, path: String| artifacts::TreeReadAsked { artifact: artifact.clone(), at, path, from: 0, len: None };
+    let manifest: artifacts::EntryRead = ask(core, &artifacts::TREE_READ, &entry(at, MANIFEST_PATH.to_owned()))?;
+    let named = serde_json::from_slice::<Manifest>(&manifest.bytes)
+        .ok()
+        .filter(|named| !named.handler.is_empty())
+        .ok_or_else(|| Refusal::new(words::MANIFEST_UNREADABLE, format!("{MANIFEST_PATH} does not read as a manifest that names a handler")))?;
+    let handler: artifacts::EntryRead = ask(core, &artifacts::TREE_READ, &entry(TreeAt::Version(manifest.version), named.handler))?;
+    Ok((manifest.version, handler.bytes))
+}
+
+/// One read verb of `artifacts`, called inside this act (its proved actor is this act's caller); its answer read in
+/// its form. A read is never held: an inner act that waits or whose answer is not at hand ends this act refused.
+fn ask<T: serde::de::DeserializeOwned>(core: &dyn CoreCalls, verb: &Name, args: &impl serde::Serialize) -> Result<T, Refusal> {
+    let input = ActInput { args: forms::encode(args), ..ActInput::default() };
+    match core.call_verb(verb, &input.encode()) {
+        InnerCall::Done(output) => forms::read(&output).ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, format!("the answer of {verb} does not read as its form"))),
+        InnerCall::Refused(refusal) => Err(refusal),
+        InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => Err(Refusal::new(words::NO_BACKEND, format!("{verb} gave no answer in this act"))),
+    }
 }
 
 /// The app's backend row; `app.no_backend` when there is none here.
