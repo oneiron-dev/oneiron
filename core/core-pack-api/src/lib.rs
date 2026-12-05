@@ -40,11 +40,11 @@ pub use core_rows::layout;
 pub use body::{
     ActContext, ActInput, ActRun, Amount, Answer, ArmMove, AskedToRead, EnqueueWork, NextMove, WorkAbout, ChildPick, ReadLogged, WorkTry, AttachmentEvidence, Audience, BoundEnvelope, CompiledBody, CoreCalls,
     AnswerNotAtHand, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MoneyRead, OutcomeTold, OutsideOutcome, Recipient,
-    RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input,
+    RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input, ModelOfAct, MODELS_OF_ACTS_PAGE, READ_MODELS_OF_ACTS,
 };
 pub use agents::{ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, AdmitAgentArgs, AdmitOfActArgs, AgentBrought, AgentOnScreen};
 pub use setting_read::{SettingOrigin, SigningAct};
-pub use runner::{ImportAnswer, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
+pub use runner::{GuestStep, ImportAnswer, InProgramFence, InProgramGuest, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
 pub use outside::{FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey};
 pub use declaration::{
     Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration, EffectDecl, FileDecl,
@@ -84,6 +84,12 @@ pub mod words {
     pub const NO_ACT_TIME: Name = Name::new("pack.no_act_time");
     /// The core a body was handed keeps no outcome of an inner call for it (a stand-in of a test; the Gate keeps them).
     pub const NO_INNER_OUTCOME: Name = Name::new("pack.no_inner_outcome");
+    /// The core a body was handed reads no receipt for it (a stand-in of a test; the Gate reads them).
+    pub const NO_RECEIPT_READ: Name = Name::new("pack.no_receipt_read");
+    /// The models of a person's acts asked by a caller who is not that person, an Owner, or a pack the person's Grant names.
+    pub const PERSONS_MODELS_NOT_SHOWN: Name = Name::new("pack.persons_models_not_shown");
+    /// The core a body was handed runs no secret scan for it (a stand-in of a test; the Gate runs Secret's).
+    pub const NO_SECRET_SCAN: Name = Name::new("pack.no_secret_scan");
     /// Every word above, for the build's check that no word is declared twice.
-    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW, OWNERS_NOT_TOLD, NO_ACT_RANDOM, NO_ACT_TIME, NO_INNER_OUTCOME];
+    pub const ALL: &[Name] = &[HOOK_OUTCOME_NOT_ALLOWED, DECLARATION_UNREADABLE, INPUT_FRAME, NO_SETTLE_ENTRY, PORT_ANSWERED_OTHERWISE, NO_SETTING_AT_ROW, OWNERS_NOT_TOLD, NO_ACT_RANDOM, NO_ACT_TIME, NO_INNER_OUTCOME, NO_RECEIPT_READ, PERSONS_MODELS_NOT_SHOWN, NO_SECRET_SCAN];
 }

@@ -659,6 +659,66 @@ pub trait CoreCalls {
     fn run_of_act(&self) -> Option<ActRun> {
         None
     }
+    /// Need CORR-MADE-WITH of the core wave: the model named on the receipt of the act that wrote `row` at
+    /// `version` ([`core_rows::store::Row::version`]), as that receipt names it (`Receipt::made_with`, need N4).
+    /// `None` alike for a row this act's own narrowed view does not give, a row that stands at another version
+    /// now, a version that was erased or withheld, and an act whose receipt names no model: the answer never tells
+    /// "no model" apart from "not shown". The row then counts among what the act was shown.
+    /// It can NOT reach a row the act's view hides (the core judges the row by the view it made for this act; the
+    /// `view` handed in is not what decides), a word of the receipt but its model, kit and answered names, or the
+    /// receipt of any other act. The default body says `None`.
+    fn made_with_of_version(&self, view: &dyn View, row: &RowKey, version: Id) -> Option<core_rows::act::MadeWith> {
+        let _ = (view, row, version);
+        None
+    }
+    /// Need PERSONA-N5-RECEIPT-READ of the core wave: the acts of `person` (the proved actor, or the one the act
+    /// was for) whose receipts name a model, oldest first by (moment, receipt), strictly after `after` (a page's last
+    /// `(at, receipt)`; `None` from the first), at most [`MODELS_OF_ACTS_PAGE`] of them. Judged as the person's
+    /// own data, whoever's hand started the act: answered only when this pack, and the pack whose body called this
+    /// act if one did ([`CoreCalls::calling_pack`]), each hold a standing yes of `person`'s over their own data that
+    /// names [`READ_MODELS_OF_ACTS`] for the whole vault (no Owner gives that yes for them, and the person's own
+    /// hand does not stand in for it), and the act is `person`'s own or this pack's own work; otherwise refused
+    /// `pack.persons_models_not_shown`, alike for a person who is not in the vault. A receipt that arrives later from another machine with an
+    /// earlier moment sorts before a page already read: read again from a moment back to see it.
+    /// It can NOT tell anything of the acts of anyone else, nor a row an act wrote, its input, its answer or any word
+    /// of its receipt but the verb, the moment and the model's names. The default body refuses
+    /// (`pack.no_receipt_read`): a stand-in of a test hands its own.
+    fn models_of_persons_acts(&self, person: Id, after: Option<(Moment, Id)>) -> Result<Vec<ModelOfAct>, Refusal> {
+        let _ = (person, after);
+        Err(Refusal::new(words::NO_RECEIPT_READ, "this core reads no receipt for a body"))
+    }
+    /// Need MR-SAID-DROP of the core wave: the first pattern of Secret's scan (N7) that `content` holds, by its
+    /// name, read as the Gate reads what an act puts (each field of stored bytes, and the bytes as they are), with
+    /// the pattern the act's Setting allows left out; `Ok(None)`: none. A body drops a value shaped like a key
+    /// BEFORE it puts it in a row or a kept answer, which the Gate would refuse whole.
+    /// It can NOT change what the Gate scans or allows: the act's puts are scanned again at its end, whatever this
+    /// answered; it reads nothing of the vault and keeps nothing of `content`. The default body refuses
+    /// (`pack.no_secret_scan`).
+    fn first_secret_pattern(&self, content: &[u8]) -> Result<Option<Name>, Refusal> {
+        let _ = content;
+        Err(Refusal::new(words::NO_SECRET_SCAN, "this core runs no secret scan for a body"))
+    }
+}
+
+/// The most acts [`CoreCalls::models_of_persons_acts`] answers in one page.
+pub const MODELS_OF_ACTS_PAGE: usize = 256;
+
+/// The power a person names in a yes over their own data (the core's verb `grant.give_own_data`, reach the whole
+/// vault) to let ONE pack read the models of their acts ([`CoreCalls::models_of_persons_acts`]).
+pub const READ_MODELS_OF_ACTS: Name = Name::new("gate.read_models_of_acts");
+
+/// One act of a person's whose receipt names a model ([`CoreCalls::models_of_persons_acts`]; need
+/// PERSONA-N5-RECEIPT-READ): the receipt's id, the verb, the moment and what made the words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOfAct {
+    /// The act's receipt, by its id (`Row::stamp.basis` of a row the act wrote).
+    pub receipt: Id,
+    /// The verb of the act.
+    pub verb: Name,
+    /// The act's moment.
+    pub at: Moment,
+    /// The model named on the receipt.
+    pub made_with: core_rows::act::MadeWith,
 }
 
 /// The run an act belongs to ([`CoreCalls::run_of_act`]; need CRIT-RUN-ACTOR): one piece of work of the pack's own
