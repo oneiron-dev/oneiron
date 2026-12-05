@@ -59,6 +59,8 @@ mod test_values;
 mod tests_plain_reader;
 #[cfg(test)]
 mod tests_let_back_in;
+#[cfg(test)]
+mod tests_roster_read;
 
 use core_base::fingerprint::Id;
 use core_base::register::Name;

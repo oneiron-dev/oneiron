@@ -29,9 +29,26 @@ pub struct SeenMember {
     pub stretches: Vec<Window>,
 }
 
+/// The reader's sights cut to `asked`, overlapping and touching ones joined, ordered by start: a reader removed and
+/// added again with the full history sees the span both sights cover once, so a member in across it keeps one stretch.
+fn lens(sight: &[Window], asked: &Window) -> Vec<Window> {
+    let mut cut: Vec<Window> = sight.iter().filter_map(|s| s.meet(asked)).collect();
+    cut.sort_by_key(|w| w.from);
+    let mut joined: Vec<Window> = Vec::new();
+    for w in cut {
+        match joined.last_mut() {
+            Some(last) if last.until.is_none_or(|until| w.from.is_none_or(|from| from <= until)) => {
+                last.until = last.until.zip(w.until).map(|(a, b)| a.max(b));
+            }
+            _ => joined.push(w),
+        }
+    }
+    joined
+}
+
 /// The people of `fold` through the reader's `sight`, within `asked`, ordered by id.
 fn seen(fold: BTreeMap<Id, MemberFold>, sight: &[Window], asked: &Window) -> Vec<SeenMember> {
-    let lens: Vec<Window> = sight.iter().filter_map(|s| s.meet(asked)).collect();
+    let lens = lens(sight, asked);
     fold.into_values()
         .filter_map(|f| {
             let stretches: Vec<Window> = f.stretches.iter().flat_map(|s| lens.iter().filter_map(move |l| s.meet(l))).collect();
