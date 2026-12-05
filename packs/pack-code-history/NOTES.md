@@ -33,13 +33,13 @@ documents: its tree is bytes by hash, so sentences 1, 5 and 7 stay NOT PASSED (b
 
 | # | The sentence, short | State | The test (`tests/code_history/`) |
 | --- | --- | --- | --- |
-| 1 | Three files edited as documents, committed, edited again: the read at the commit and the live read differ | NOT PASSED: the door is there (G37's Gate half, J3) and a file is a document the real `documents.edit` edits; `code.commit.record` over documents (a tree that pins each file's document version, `read_at` at it) is NOT DONE | `document_door::a_code_files_kind_admits_the_documents_pack_so_documents_edit_of_the_real_pack_edits_the_files_document_through_the_door` (the first clause only) |
+| 1 | Three files edited as documents, committed, edited again: the read at the commit and the live read differ | PASSED (the real `documents.edit`; `code.commit.record` over `TreeHanded::Documents` pins each file's version read with `read_many_at`; `code.read` at the commit reads each at its pin, `ReadWhat::Live` as it stands; the fold verifies; a diff reads both pins) | `commit_over_documents::a_commit_over_three_edited_file_documents_pins_their_versions_so_a_read_at_the_commit_gives_exactly_the_committed_texts_and_a_live_read_the_later_ones`; its doors: `commit_over_documents::a_tree_by_hashes_that_names_a_document_is_refused_and_a_file_of_another_repository_is_not_there` |
 | 2 | Two advances from one old value: one lands naming both commits, the other answers `code.pointer_moved` and loses nothing; a repeat gets the first answer | PASSED IN PART (by the answer): the answer names both commits. The receipt half ("its receipt names both commits") is NOT PASSED: need CODEH-N3 (a receipt holds the keys of the rows that changed and the pack's word `code.advanced`, no id the pack names; the test asserts that it names no commit) | `gate::of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_answers_pointer_moved_and_loses_nothing_and_a_repeat_gets_the_first_answer` |
 | 3 | A revert: the head's tree is the old tree, every commit stays, `code.verify` folds the chain; one commit row changed below the Gate answers `code.fold_differs` | PASSED, on trees of bytes | `gate::after_a_revert_the_heads_tree_is_the_old_tree_every_commit_is_still_there_verify_folds_the_chain_and_a_commit_row_changed_below_the_gate_answers_fold_differs` |
 | 4 | Closed after a commit and before its advance: the commit stands, the same advance lands once, the ingest owed for the newest green runs once | PASSED on one machine; across two machines NOT PASSED: G86 | `gate::closed_after_a_commit_and_before_its_advance_the_commit_stands_the_same_advance_lands_once_and_the_ingest_owed_for_the_newest_green_runs_once` |
-| 5 | A file renamed while a fork of it is open; the blame names each actor for its own unit | NOT PASSED: NOT DONE on the door (a rename of a `code.file`, a fork by `documents.fork`, its accept); the writer of each operation: DOCED-WRITER. Built without it: the blame by unit over commits (`owed::a_blame_names_for_each_unit_the_commit_that_last_changed_it_and_who_recorded_it`) | none |
+| 5 | A file renamed while a fork of it is open; the blame names each actor for its own unit | PASSED IN PART: renamed (a commit names its ONE document at a new path) while a fork by the real `documents.fork` is open, the fork accepted by `documents.accept`: the edit is in the renamed file and `code.blame` follows the document across the rename. "Each actor for its own unit": NOT PASSED, DOCED-WRITER (`read_at` reaches no writer of an operation; the call that would end it: a read of a version's operations with each one's writer, as shown to the act's reader). The blame names the commit's recorder | `commit_over_documents::a_file_renamed_while_a_fork_of_it_is_open_takes_the_accepted_fork_and_its_blame_follows_the_document_across_the_rename` |
 | 6 | A reader who may not read the project gets nothing from `code.read`, `code.diff`, `code.blame`, `code.verify` | PASSED (also `code.pointer.read`; in the project without the power, in another place with it) | `gate::a_reader_who_may_not_read_the_repositorys_project_gets_nothing_from_read_diff_blame_and_verify_no_path_no_symbol_no_commits_receipt` |
-| 7 | Erase one file: its document, forks, symbols, edges and index entries go; a read at an older commit answers `code.version_missing` for that path | NOT PASSED: NOT DONE on the door (needs sentence 1's commit over documents first). Its edge part needs no second act: G45 is met by Memory's edge move. Built without it: the erase of a whole repository (below), and the erase of one file's BYTES with the symbols read from them and their edges (`owed::an_erase_of_one_files_bytes_takes_the_symbols_read_from_them_and_their_edges_and_a_read_of_that_path_answers_version_missing_while_the_rest_is_served`) | none |
+| 7 | Erase one file: its document, forks, symbols, edges and index entries go; a read at an older commit answers `code.version_missing` for that path | PASSED for the document, its fork, its symbols and their edges, with the body switched off, the store scanned at the erase's own commit (the tick whose receipt is the erase's; every table, then the large bytes, before any reopen) for a marker in the file's text, the fork's text and a symbol's name; the older commit answers `code.version_missing` for the path and serves the rest. A symbol is written from the file's entity, so Memory's erase takes it: no delete of the pack's. "Index entries": NOT PROVED with content: Memory's index holds no entry of a code file or a symbol in this vault (its one row is another entity's); the test checks that no index row names them | `commit_over_documents::an_erase_of_one_file_takes_its_document_its_fork_its_symbols_and_their_edges_in_the_erases_own_commit_and_an_older_commit_answers_version_missing_for_that_path_and_serves_the_rest` |
 | 8 | A repository kept by pointer says so in its row; after `code.repo.capture` every path is read from the vault. No paid call, nothing sends | PASSED | `gate::a_repository_kept_by_pointer_says_so_in_its_row_and_after_a_capture_every_path_of_its_snapshot_is_read_from_the_vault`, and `tests::no_verb_moves_money_calls_a_port_or_sends_and_no_key_is_risky` |
 | 9 | A conflict recorded; an edit of a conflicted path still lands; a resolve writes a newer claim and the first stays readable | PASSED (the evidence is rows the act is shown; a row it is not shown is refused) | `gate::a_conflict_is_recorded_over_evidence_the_act_is_shown_an_edit_of_a_conflicted_path_still_lands_and_resolve_writes_a_newer_claim_while_the_first_stays_readable` |
 
@@ -97,7 +97,12 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   hashes, lengths) and the rows of its files' bytes stay: another commit (a revert) may name the same tree, and they
   go with the repository or with an erase of their own. `code.verify` over a chain that passed through the erased
   commit answers `code.fold_differs` and names the commit that is gone. The erase of one FILE at every commit is
-  sentence 7 and waits for G37.
+  sentence 7 (below).
+- After the erase of ONE FILE's document (sentence 7): its document and every fork of it, the symbols read from it
+  and their edges are gone in the erase's own commit. The tree Records of every older commit that pinned it KEEP
+  the file's PATH, its entity's id and the ids of the operations of the pinned version (`<mode> doc:<id> <version>
+  <path>`): no word of its text (the door's scan). The path stays so that the tree still hashes to its commit and
+  `code.verify` still folds; a read of that path answers `code.version_missing`.
 - After the erase of an ACTOR: the stamp of every row they wrote keeps their id (the core's; need CODEH-N2).
   `code.blame` and `code.read` name them no more; the versions answered to `artifacts` still do (its form holds an
   id: the lead line CODEH-VERSIONS-WRITER).
@@ -108,9 +113,11 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 
 ## What is NOT done, each with its reason
 
-- A file as a document, beyond its kind and its first open: a commit over documents, a live read by `code.read`,
-  forks under a change, blame and diff by operation, a rename, a path's mode and presence as operations, the erase of
-  one file's document. The door is there (J3); NOT DONE in the minutes of the run after the landing. A file's document is
+- A file as a document, beyond a commit over documents, a live read, a rename by a commit and the erase of one file
+  (all built since 0.2.0): forks under a change (`documents.fork` under a `code.change`), blame and diff by operation
+  (DOCED-WRITER), a path's mode and presence as operations, a tree that mixes bytes and documents in one handing (a
+  tree is all bytes or all documents; a revert copies either), the file's own path after a rename (the entity keeps
+  the path it was opened at: `code.file.open` at the new path makes a second document). A file's document is
   written from its repository, so the repository's erase takes it by Memory's lineage: its path and its text are
   in the scan of `owed::an_erase_of_the_repository_takes_...` (body switched off). The erase of ONE file is sentence 7. The key `code.file.document_bytes` is read (a file past it
   is not read as text by the ingest, the diff and the blame, and nothing is refused) and is offered at the vault
@@ -194,7 +201,10 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 0.1.0 landed in batch 119 (commit 8136a511a). 0.2.0 raises the MINOR number because a key changed meaning:
 `code.chain.commits` reads an unreadable row as 0 (no ceiling) where 0.1.0 read it as 1, and it no longer declares a
 work-refusal. It gains the kind `code.file`, the verb `code.file.open`, the receipt word `code.file_opened` (also in
-the member's preset), the row of a refused ingest, and two reads of `code.read` asked for by `code-workspace` (variants
+the member's preset), the row of a refused ingest, the commit over documents (`TreePath::Document { file, version,
+mode }`, `TreeHanded::Documents(Vec<FileNamed>)`, `ReadWhat::Live { path }`, all variants appended; `TreePath` is no
+longer `Copy`; a tree of bytes alone hashes as before, so 0.1.0's commits verify unchanged), `code.file.open`
+answering the standing file of a path, and two reads of `code.read` asked for by `code-workspace` (variants
 appended, so an older caller's bytes read as before): `ReadWhat::Commit` -> `ReadAnswer::Commit(CommitSeen)` (a commit
 alone, no tree) and `ReadWhat::Change { change }` -> `ReadAnswer::Change(ChangeSeen { change, base, intent, withdrawn })`
 (`workspace_reads::a_commit_is_read_alone_...`). How a vault of 0.1.0 reads on after `pack.upgrade`:
@@ -224,7 +234,9 @@ archive's true undo). `CHOICE[CODEH-10]` bytes that are gone are a missing versi
 `src/forms.rs` holds every form; `src/lib.rs` every name. Other packs call `code.pointer.read` (head and green),
 `code.commit.record`, `code.pointer.advance`, `code.revert`, `code.read`, `code.diff`, `code.conflict.record`,
 `code.conflict.resolve`, `code.change.open`, `code.repo.register`, `code.repo.capture`, `code.file.open` (since
-0.2.0: `FileOpenArgs { repository, path, text }` -> `FileOpened { file }`; the file's document is
+0.2.0: `FileOpenArgs { repository, path, text }` -> `FileOpened { file }`, the standing file again for the same path
+and text, `code.invalid` for another text or a text past `code.file.document_bytes`; a commit over file documents:
+`TreeHanded::Documents(vec![FileNamed { path, file, mode }])`; `ReadWhat::Live { path }`; the file's document is
 `DocumentId::head(EntityId(file))`, edited by the pack `documents`, the one writer its kind admits); they hear the kind
 `code.pointer`, the ONE kind with a reader rule (`code.blob` and `code.ingest` declare none: a pack that lists them
 in `hears` is told nothing); `artifacts` calls the entry `code.artifact.versions` once the Owner names this pack as the filler
