@@ -79,7 +79,10 @@ pub mod words {
     /// The program's calls cannot go out as the agent's own acts yet (need G34): the run fails with this word and
     /// nothing of the program runs.
     pub const PROGRAM_NOT_CARRIED: Name = Name::new("loop.program_not_carried");
-    pub const ERRORS: [Name; 4] = [REPLY_UNREADABLE, NO_MODEL, UNREADABLE, PROGRAM_NOT_CARRIED];
+    /// The try names no row it was made from (no wake with a cause and no child's prompt): a step is written from
+    /// the message it was made from, so none can be written.
+    pub const NO_SOURCE: Name = Name::new("loop.no_source");
+    pub const ERRORS: [Name; 5] = [REPLY_UNREADABLE, NO_MODEL, UNREADABLE, PROGRAM_NOT_CARRIED, NO_SOURCE];
 }
 
 pub mod effects {
@@ -96,6 +99,12 @@ pub mod outside {
     pub const DISPATCH_SEAT_DESCRIBE: Name = Name::new("dispatch.seat.describe");
     pub const DISPATCH_SEAT_RUN: Name = Name::new("dispatch.seat.run");
     pub const DISPATCH_SEAT_NOTE: Name = Name::new("dispatch.seat.note");
+    // NAMES[model-routing]: the call whose answer the Gate keeps nowhere; the opened step keeps the reply instead,
+    // without the console blocks the model wrote (LOOP-I4).
+    pub const MODEL_GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
+    /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names
+    /// `chat` and `compaction`; the agent's definition does not name a role yet).
+    pub const MODEL_ROLE: &str = "chat";
 }
 
 #[cfg(test)]

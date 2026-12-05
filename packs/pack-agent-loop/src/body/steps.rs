@@ -1,0 +1,45 @@
+//! The read `loop.steps`: the steps of one run the reader's view gives, paged, in one projection (#8992). The
+//! view cuts the rows to the readers of the message each step was made from; nothing else decides who reads.
+
+use super::{decode, encode};
+use crate::forms::*;
+use crate::keys;
+use crate::steps::{cut_to, kept_steps, page_size};
+use core_pack_api::ActContext;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::store::View;
+
+fn int(cx: &ActContext, key: &core_pack_api::base::register::Name, default: i64) -> i64 {
+    match cx.settings.get(key) {
+        Some(Value::Int(value)) => *value,
+        _ => default,
+    }
+}
+
+pub(super) fn steps(cx: &ActContext, view: &dyn View, args: &[u8]) -> Result<Vec<u8>, Refusal> {
+    use crate::declaration::{REPLY_KEPT_BYTES_MAX, STEPS_PAGE_DEFAULT, STEPS_PAGE_MAX};
+    let asked: StepsAsked = decode(args, "the input of loop.steps")?;
+    let kept = kept_steps(view, &asked.run);
+    let size = page_size(asked.size, int(cx, &keys::STEPS_PAGE_DEFAULT, STEPS_PAGE_DEFAULT), int(cx, &keys::STEPS_PAGE_MAX, STEPS_PAGE_MAX));
+    let reply_most = usize::try_from(int(cx, &keys::REPLY_KEPT_BYTES_MAX, REPLY_KEPT_BYTES_MAX).max(0)).unwrap_or(usize::MAX);
+    let from_here: Vec<_> = kept.iter().filter(|step| step.step >= asked.from).collect();
+    let page: Vec<_> = from_here.iter().take(usize::try_from(size).unwrap_or(usize::MAX)).collect();
+    let next = from_here.get(page.len()).map(|step| step.step);
+    let steps = match asked.projection {
+        Projection::CountOnly => Vec::new(),
+        Projection::Whole => page
+            .iter()
+            .map(|step| {
+                let opened = step.opened.clone().map(|opened| StepOpened { reply: cut_to(&opened.reply, reply_most), ..opened });
+                StepShown::Whole { step: step.step, opened, closed: step.closed.clone() }
+            })
+            .collect(),
+        Projection::ConsolesOnly => page.iter().map(|step| StepShown::Console { step: step.step, console: step.closed.as_ref().map(|closed| closed.console.clone()) }).collect(),
+        Projection::ActsOnly => page
+            .iter()
+            .map(|step| StepShown::Acts { step: step.step, acts: step.closed.as_ref().map(|closed| closed.acts.clone()).unwrap_or_default(), turn: step.closed.as_ref().and_then(|closed| closed.turn) })
+            .collect(),
+    };
+    Ok(encode(&StepsShown { run: asked.run, count: kept.len() as u64, steps, next: if matches!(asked.projection, Projection::CountOnly) { None } else { next } }))
+}

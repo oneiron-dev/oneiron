@@ -284,3 +284,91 @@ pub struct SeatNote {
 pub struct SeatNoted {
     pub taken: bool,
 }
+
+// ---- NAMES[model-routing]: the call of a model (`model.generate.unkept`), spelt as its names file writes them ----
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReasoningKind {
+    #[default]
+    Full,
+    Summary,
+    Encrypted,
+    Count,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageContent {
+    Base64 { data: String },
+    Url { url: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Part {
+    Text { text: String, signature: Option<String> },
+    Reasoning { text: String, signature: Option<String>, kind: ReasoningKind, data: Option<String> },
+    ToolCall { call_id: String, name: String, input: String, signature: Option<String> },
+    ToolResult { call_id: String, output: String, is_error: bool },
+    Image { media_type: String, image: ImageContent },
+    Audio { media_type: String, data: String },
+    Vector { values: Vec<f32> },
+    Score { index: u32, score: f32 },
+    ImageMask { media_type: String, image: ImageContent },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Role {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub input_schema: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Bind {
+    Role(String),
+    Purpose(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallAsked {
+    pub bind: Bind,
+    pub messages: Vec<Message>,
+    pub tools: Vec<ToolSpec>,
+    pub params: std::collections::BTreeMap<String, String>,
+    pub schema: Option<String>,
+    pub deadline: Option<Moment>,
+    pub nobody_waits: bool,
+    pub voice: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Finish {
+    Stop,
+    Length,
+    ToolCalls,
+    ContentFiltered,
+    Cancelled,
+    Other { name: String },
+    Incomplete,
+}
+
+/// The first two fields of `CallAnswered` (`parts`, `finish`): the loop reads no more of the answer (its usage,
+/// who served it and a partial failure are model-routing's), so it reads this head and leaves the rest of the bytes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallAnsweredHead {
+    pub parts: Vec<Part>,
+    pub finish: Finish,
+}

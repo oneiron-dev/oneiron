@@ -37,3 +37,45 @@ pub fn page_size(asked: Option<u32>, default: i64, most: i64) -> u64 {
     let wanted = asked.map_or(default.max(1) as u64, |size| u64::from(size).max(1));
     wanted.min(most)
 }
+
+/// One step of a run as the view gives it: its two parts, each when it stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptStep {
+    pub step: u64,
+    pub opened: Option<crate::forms::StepOpened>,
+    pub closed: Option<crate::forms::StepClosed>,
+}
+
+/// The steps of `run` the view gives, in order. A row that does not read as its form, or that names another run or
+/// step than its key, is passed over (it was validated whole at its put; a reader is never handed half a row).
+pub fn kept_steps(view: &dyn core_pack_api::rows::store::View, run: &Id) -> Vec<KeptStep> {
+    use crate::forms::{StepPart, StepRow};
+    let mut steps: Vec<KeptStep> = Vec::new();
+    for (_, row) in view.scan(&kinds::STEP, &run_prefix(run)) {
+        let Ok(stored) = row.read_in_form::<StepRow>() else { continue };
+        if &stored.run != run {
+            continue;
+        }
+        if steps.last().is_none_or(|last| last.step != stored.step) {
+            steps.push(KeptStep { step: stored.step, opened: None, closed: None });
+        }
+        let last = steps.last_mut().expect("pushed above");
+        match stored.part {
+            StepPart::Opened(opened) => last.opened = Some(opened),
+            StepPart::Closed(closed) => last.closed = Some(closed),
+        }
+    }
+    steps
+}
+
+/// Cuts `text` to at most `most` bytes at a character's boundary.
+pub fn cut_to(text: &str, most: usize) -> String {
+    if text.len() <= most {
+        return text.to_owned();
+    }
+    let mut end = most;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}

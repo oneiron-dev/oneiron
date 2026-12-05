@@ -1,5 +1,8 @@
 //! The body: the read of steps, the four moments, and the three entries of `dispatch.seat`.
 
+pub mod run;
+mod steps;
+
 use crate::forms::*;
 use crate::{verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
@@ -29,7 +32,7 @@ impl CompiledBody for AgentLoop {
         self.declaration.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(words::UNREADABLE, format!("{name} is no verb of this pack")))?;
         let args = read_input(verb, &cx.place, input)?.args;
         let output = if name == &verbs::SEAT_DESCRIBE {
@@ -42,8 +45,13 @@ impl CompiledBody for AgentLoop {
         } else if [verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST].contains(name) {
             let _: MomentAt = decode(&args, "the input of a moment")?;
             Vec::new()
+        } else if name == &verbs::STEPS {
+            steps::steps(cx, view, &args)?
+        } else if name == &verbs::SEAT_RUN {
+            let kind = self.declaration.kinds.iter().find(|kind| kind.name == crate::kinds::STEP).expect("the pack declares its kind");
+            return run::run(cx, view, core, kind, &args);
         } else {
-            return Err(Refusal::new(words::UNREADABLE, format!("{name} is not built in this issue")));
+            return Err(Refusal::new(words::UNREADABLE, format!("{name} has no entry in this body")));
         };
         Ok(Answer { output, ..Answer::default() })
     }
