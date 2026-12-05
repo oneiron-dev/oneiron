@@ -8,6 +8,7 @@ mod board;
 mod default_policy;
 mod gate;
 mod idle;
+mod levels;
 mod owed;
 mod owed_work;
 mod set_up;

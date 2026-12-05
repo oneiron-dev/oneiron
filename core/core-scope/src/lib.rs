@@ -45,6 +45,7 @@ pub mod reader;
 pub mod relationship;
 pub mod roles;
 pub mod room;
+pub mod roster_read;
 pub mod roster_rows;
 pub mod route;
 pub mod stricter;
@@ -60,6 +61,8 @@ mod tests_plain_reader;
 mod tests_let_back_in;
 #[cfg(test)]
 mod tests_held_reader;
+#[cfg(test)]
+mod tests_roster_read;
 
 use core_base::fingerprint::Id;
 use core_base::register::Name;

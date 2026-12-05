@@ -54,6 +54,10 @@ pub mod names {
     pub const NAMED: Name = Name::new("model.form.named");
     /// [`super::RowsChanged`].
     pub const ROWS_CHANGED: Name = Name::new("model.form.rows_changed");
+    /// [`super::HealReport`].
+    pub const HEAL_REPORT: Name = Name::new("model.form.heal_report");
+    /// [`super::HealCount`].
+    pub const HEAL_COUNT: Name = Name::new("model.form.heal_count");
 }
 
 /// The ceilings on what a caller, a filler or a catalogue row can choose. No Setting lifts them.

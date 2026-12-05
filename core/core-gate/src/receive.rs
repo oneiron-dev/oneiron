@@ -482,6 +482,13 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
             let gone = core_checkin::erase_person(&*r, person);
             r.lay(Vec::new(), gone);
         }
+        // And the erased person leaves every holders list held here in that commit (the row only named holders read),
+        // also where People's fold here does not know them yet: a list names a person by id, and an entity's erase
+        // whose id no list names costs one scan of the lists.
+        if let Some(id) = erased_entity(unit) {
+            let gone = core_memory::holders_without(&*r, id);
+            r.lay(Vec::new(), gone);
+        }
         report.taken += 1;
         if rebuild {
             // The tables are built again before the next unit is judged (step 2, 4.5 step 5).
@@ -495,6 +502,13 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
 /// Memory's entities keyed by an id People's fold knows as a person. Check-in's erase of a person is idempotent, so
 /// the machine that ran the body loses nothing.
 fn erased_person(gate: &Gate, unit: &Unit) -> Option<core_people::PersonId> {
+    let person = core_people::PersonId(erased_entity(unit)?);
+    gate.folded.people.kind(&person).is_some().then_some(person)
+}
+
+/// The id of the row of Memory's entities an arriving erase mark erases (a mark unit, or Memory's mark row carried as
+/// a row), whatever People's fold here knows of it.
+fn erased_entity(unit: &Unit) -> Option<Id> {
     let mark = match unit {
         Unit::EraseMark(mark) => mark.clone(),
         Unit::Row(c) if c.key.table == core_memory::shapes::TABLE_MARK && matches!(c.row.read::<core_memory::Mark>(), Some(core_memory::Mark::Erased { .. })) => {
@@ -503,8 +517,7 @@ fn erased_person(gate: &Gate, unit: &Unit) -> Option<core_people::PersonId> {
         _ => return None,
     };
     let key = mark.marked().filter(|key| key.table == core_rows::memory::TABLE_ENTITY)?;
-    let person = core_people::PersonId(Id::from_stored(&key.key)?);
-    gate.folded.people.kind(&person).is_some().then_some(person)
+    Id::from_stored(&key.key)
 }
 
 /// Replica's answer for one unit on the run's view, with the two things the Gate adds: a

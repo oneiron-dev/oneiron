@@ -5,6 +5,7 @@
 mod bound_row;
 mod fillers;
 mod gate;
+mod heals;
 mod held_fill;
 mod outside_agent;
 mod owed;
