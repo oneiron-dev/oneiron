@@ -3693,8 +3693,12 @@ dependencies = [
 name = "pack-code-mode"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
+ "core-pack",
  "core-pack-api",
  "postcard",
+ "proofs-host",
+ "proofs-test-client",
  "proptest",
  "serde",
  "serde_json",

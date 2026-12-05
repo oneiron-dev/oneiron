@@ -14,7 +14,7 @@ use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, Write
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, KindDecl, RowKey, View};
 use core_pack_api::runner::{self, ImportAnswer, RunnerDrop, RunnerStart, RunnerStep};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
 use std::collections::BTreeMap;
 
 /// The record fields of a run (its text is the program).
@@ -217,7 +217,10 @@ impl CodeModeBody {
                 }
             } else {
                 let number = journal.len() as u64 + calls.len() as u64;
-                let answer = match ImportAnswer::from_inner_call(core.call_verb(&import, &args)) {
+                // The one pass-through: the program's bytes are the args of the verb's frame, at the call's place;
+                // the program names no place, payer, amount or recipient (a verb that reads one refuses its frame).
+                let frame = ActInput { args: args.clone(), ..ActInput::default() }.encode();
+                let answer = match ImportAnswer::from_inner_call(core.call_verb(&import, &frame)) {
                     Ok(answer) => answer,
                     Err(held) => return Ok(Ran::Held(held)),
                 };

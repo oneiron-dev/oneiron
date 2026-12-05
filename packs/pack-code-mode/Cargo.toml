@@ -1,12 +1,11 @@
 [package]
 name = "pack-code-mode"
-description = "Code mode: how a program an agent wrote calls the vault's verbs. Its pure parts, ported ahead of its first build."
+description = "Code mode: how a program an agent wrote calls the vault's verbs, through the core's runner port, one nested act per call."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# A pack names `core-pack-api` and nothing else of the core. The pure modules here take values and give values;
-# the declaration and the body come with the pack's first build (brief code-mode, sections 2 and 5).
+# A pack names `core-pack-api` and nothing else of the core.
 
 [package.metadata.order]
 layer = "pack"
@@ -22,4 +21,8 @@ tree-sitter-python = "=0.25.0"
 serde_json = { workspace = true }
 
 [dev-dependencies]
+core-gate = { workspace = true }
+core-pack = { workspace = true }
+proofs-host = { workspace = true }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proptest = { workspace = true }
