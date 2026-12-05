@@ -207,8 +207,11 @@ fn installed_and_used_with_no_step_by_hand() {
 
 /// Sentence 5, the parts that stand today: after a close, a reopen and a tick the upkeep has counted the claims and
 /// the sources they name that were written since its cursor, and a repeat of an earlier act returns its first
-/// answer. NOT proved here: the marker where one claim has two live replacements (one machine's Gate closes the
-/// replaced claim, so two live replacements arise only between two machines; its rule is a unit test).
+/// answer. NOT proved here: the marker where one claim has two live replacements. Memory closes the claim a live
+/// replacement replaces, and a second replacement of a closed claim is refused; two live ones arise from two held
+/// replacements both accepted (Memory's accept of a held claim, which no verb of the core and no landed pack offers
+/// a test today) or from two machines (the set-up's note ph-13: a claim at a world does not reach the second
+/// machine). Its rule is the unit test `a_marker_is_due_for_two_live_replacements_at_one_place_and_never_across_two`.
 #[test]
 fn after_a_close_a_reopen_and_a_tick_the_upkeep_has_counted_the_claims_and_sources_since_its_cursor_and_a_repeated_act_answers_its_first_answer() {
     let mut vault = vault();
@@ -275,6 +278,11 @@ fn a_reader_who_may_not_read_every_source_behind_a_strength_row_gets_no_such_row
     };
     let both = hers(&mut vault);
     assert!(both.contains(&tea) && both.contains(&mate), "she is given both rows while she reads every source: {both:?}");
+    // A page of one row names where the next goes on, and the next page holds the other row and ends there.
+    let first: StrengthPage = vault.owner(verbs::STRENGTH_PAGE, &StrengthPageAsked { after: None, limit: 1, offered_to_archive: false }, home());
+    let rest: StrengthPage = vault.owner(verbs::STRENGTH_PAGE, &StrengthPageAsked { after: first.next.clone(), limit: 1, offered_to_archive: false }, home());
+    assert_eq!((first.rows.len(), first.next.as_ref(), rest.rows.len(), rest.next.as_ref()), (1, Some(&first.rows[0].claim), 1, None));
+    assert_ne!(first.rows[0].claim, rest.rows[0].claim);
     // The Owner redacts the second source: it is sealed. She may no longer read every source behind the second
     // row, and is given the first row only.
     let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&Redaction { key: closed, text: "[redacted]".into() }).expect("plain data"), ..ActInput::default() };

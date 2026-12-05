@@ -386,10 +386,11 @@ impl ConsolidateBody {
     /// narrowed them to the readers of every source), each with its claim shown to the caller.
     fn strength_page(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: StrengthPageAsked) -> Result<Answer, Refusal> {
         let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(CLAIMS_OF_A_SUBJECT_AT_MOST) };
-        let after = asked.after.as_ref().map(strength_key);
+        // A page goes on from the first key after the last one answered: a range read, not the table again per page.
+        let from = asked.after.as_ref().map(|after| [strength_key(after).key, vec![0]].concat()).unwrap_or_default();
         let mut page = StrengthPage { rows: Vec::new(), next: None };
-        for (stored, row) in view.scan(&kinds::TABLE_STRENGTH, &[]) {
-            if row.kind != kinds::STRENGTH || !row.place.is_inside(&cx.place) || after.as_ref().is_some_and(|after| stored <= after.key) {
+        for (stored, row) in view.scan_range(&kinds::TABLE_STRENGTH, &from, None, usize::MAX) {
+            if row.kind != kinds::STRENGTH || !row.place.is_inside(&cx.place) {
                 continue;
             }
             let (Some(claim_key), Ok(strength)) = (stored.strip_suffix(b"/strength").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())), row.read_in_form::<StrengthRow>()) else { continue };
