@@ -10,8 +10,9 @@ pub(crate) mod window;
 
 use crate::{declaration, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{KindDecl, View};
+use core_pack_api::rows::memory::{EntityBody, RecordBody, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{KindDecl, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -49,6 +50,26 @@ impl Call<'_> {
         let writer = self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Agent });
         WriteContext { writer, at: self.cx.at }
     }
+}
+
+/// The band a fold's text carries (the owner's rule of 6 Dec 2026: a fold's text is derived text): the HIGHEST band
+/// among the rows its words come from. A row this act is not shown, or whose band it cannot read (a row that is not
+/// one of Memory's records or entities), counts as `level::UNSTAMPED`, the core's floor. A SEALED row is folded by no
+/// one: `fold.span_sealed`, never a text stamped SEALED-derived.
+pub(crate) fn band_of_rows<'a>(call: &Call<'_>, rows: impl IntoIterator<Item = &'a RowKey>) -> Result<u8, Refusal> {
+    let band_of = |key: &RowKey| {
+        let row = call.view.get(key)?;
+        match &key.table {
+            table if table == &TABLE_RECORD => row.read_in_form::<RecordBody>().ok().or_else(|| row.read::<RecordBody>()).map(|body| body.level),
+            table if table == &TABLE_ENTITY => row.read_in_form::<EntityBody>().ok().or_else(|| row.read::<EntityBody>()).map(|body| body.level),
+            _ => None,
+        }
+    };
+    let band = rows.into_iter().map(|key| band_of(key).unwrap_or(level::UNSTAMPED)).max().unwrap_or(level::UNSTAMPED);
+    if band == level::SEALED {
+        return Err(Refusal::new(words::SPAN_SEALED, "a row these words come from is sealed: a sealed row is sealed from everyone else, and nothing is written from it"));
+    }
+    Ok(band)
 }
 
 pub(crate) fn unreadable(what: &str) -> Refusal {

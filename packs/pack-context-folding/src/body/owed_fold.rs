@@ -322,6 +322,16 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
     }
     let notes: Vec<(RowKey, String)> = order.asks.iter().filter_map(|ask| note_of(call, ask).map(|note| (note_key(ask), note))).collect();
     let note = notes.iter().map(|(_, note)| note.clone()).reduce(|a, b| format!("{a}\n{b}"));
+    // The band of what the writer would be handed and the epoch would carry: the highest of every turn read and, when
+    // a note goes, of the turns it was asked on (its row's sources). A SEALED row ends the fold `fold.span_sealed`.
+    let noted: Vec<RowKey> = if notes.is_empty() { Vec::new() } else { asks_of(call, order.run).into_iter().filter(|(key, _)| order.asks.contains(key)).flat_map(|(_, ask)| ask.asked_on).collect() };
+    let Ok(band) = super::band_of_rows(call, span.iter().chain(&noted)) else { return give_up(words::SPAN_SEALED) };
+    // NEEDS[R8-LEAVE-JUDGE]: FAIL CLOSED as claim-extraction does (need G109): no route is PROVED allowed for a row's
+    // words yet (an offer's locality is the catalogue's word), so only a span public to every route goes to the
+    // writer; any other is kept raw, its work ended `fold.route_not_proved`. The one leave judge replaces this line.
+    if band > level::PUBLIC {
+        return give_up(words::ROUTE_NOT_PROVED);
+    }
     // Another order's epoch standing over any turn of this span: this order does not land and asks no writer (two
     // orders for one run cannot both land; the count's row in the landing batch holds the same for a race).
     if run_rows(call, order.run).stubs.iter().filter_map(|(_, row)| row.epoch.as_ref()).any(|epoch| epoch.from <= order.through && order.from <= epoch.through) {
@@ -388,12 +398,13 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         Err(failure) if number < tries => return Ok(Answer { output: output(&Landing::Again(failure.check.as_str().to_owned())), ..Answer::default() }),
         Err(_) => return give_up(words::KEPT_RAW),
     };
-    land(call, &order, span, summary)
+    land(call, &order, span, summary, band)
 }
 
 /// The epoch (an entity whose document is the summary, written from every turn it folds) and the stub of its span,
-/// in one batch that expects every turn at the version read: a turn changed since makes the batch stale.
-fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -> Result<Answer, Refusal> {
+/// in one batch that expects every turn at the version read: a turn changed since makes the batch stale. The epoch
+/// carries `band`, the highest band of what its summary was written from.
+fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String, band: u8) -> Result<Answer, Refusal> {
     let rows = run_rows(call, order.run);
     // The run's count of epochs: its row is read at a version and put again in this batch at the next number, so two
     // orders for one run cannot both land (the second's batch finds the count changed and is stale), and the number
@@ -415,7 +426,7 @@ fn land(call: &Call<'_>, order: &WriteOrder, span: &[RowKey], summary: String) -
     // shut (`memory.not_shown`), which would end the work refused and leave its ask in flight.
     let ask = order.asks.first().map(|ask| ask.key.as_slice()).unwrap_or_default();
     let origin = [b"fold.epoch/".as_slice(), &order.run.to_stored(), &order.from.to_be_bytes(), &order.through.to_be_bytes(), ask].concat();
-    let new = NewEntity { origin, place: call.cx.place, label: format!("fold epoch {number}"), fields: Default::default(), level: level::PRIVATE, document: Some(summary), source, written_from: span.to_vec() };
+    let new = NewEntity { origin, place: call.cx.place, label: format!("fold epoch {number}"), fields: Default::default(), level: band, document: Some(summary), source, written_from: span.to_vec() };
     let (EntityId(id), mut batch) = call.core.memory().put_entity(call.view, call.kind(&kinds::EPOCH), &writer, new)?;
     let key = RowKey::by_id(TABLE_ENTITY, id);
     let epoch = StubEpoch { key: key.clone(), number, from: order.from, through: order.through };

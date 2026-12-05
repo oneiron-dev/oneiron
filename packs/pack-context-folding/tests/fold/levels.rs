@@ -15,7 +15,7 @@ use proofs_host::{Vault, refused};
 fn bands_of(vault: &mut Vault, kind: &core_pack_api::base::register::Name) -> Vec<u8> {
     let rows = vault.stored_rows();
     vault.reopen();
-    rows.into_iter().filter(|(key, row)| key.table == TABLE_ENTITY && &row.kind == kind).map(|(_, row)| row.read_in_form::<EntityBody>().map(|body| body.level).expect("an entity reads as its form")).collect()
+    rows.into_iter().filter(|(key, row)| key.table == TABLE_ENTITY && &row.kind == kind).map(|(_, row)| row.read_in_form::<EntityBody>().ok().or_else(|| row.read::<EntityBody>()).map(|body| body.level).expect("an entity reads")).collect()
 }
 
 fn packet(vault: &mut Vault, read: Vec<RowKey>) -> PacketPut {
