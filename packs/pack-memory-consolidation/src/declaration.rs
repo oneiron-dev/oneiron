@@ -61,8 +61,9 @@ pub fn declared_kinds() -> Vec<KindDecl> {
         marker(kinds::CONFLICT_OPEN),
         marker(kinds::CONFLICT_RESOLVED),
         derived(kinds::STRENGTH, kinds::TABLE_STRENGTH).stays_on_one_machine(COUNTED_HERE),
-        // The cursor holds a moment and two totals of the vault's level: no source, no reader rule (it is given to
-        // this pack's body alone and no verb answers it to a caller below the vault).
+        // The cursor holds a moment and two totals, and while one pass takes more than one run the stored key of the
+        // last claim it counted (an id, no word): no source, no reader rule (it is given to this pack's body alone and
+        // no verb answers it to a caller).
         KindDecl::new(kinds::CURSOR, kinds::TABLE_CURSOR, Shape::Table).stays_on_one_machine(COUNTED_HERE),
         // The mark of a restore lives until the next run of the upkeep, which folds it into the strength row or
         // drops it. A moment only, keyed under its claim's key: it goes with the claim's erase or delete.
