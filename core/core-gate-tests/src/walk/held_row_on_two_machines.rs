@@ -610,17 +610,16 @@ fn an_arriving_receipt_line_on_a_held_page_is_withheld_from_b_once_the_page_is_t
     assert!(!names_the_page(&page_lines_as_seen(&both.one, &b, 5_060)), "B is handed no line on machine 1 either");
 }
 
-/// Piece 7, today's limit (LEAD.md NEED-NOW): while the receipt of A's put stands on machine 2 and the page has not
-/// arrived, `held_from` finds no holders list for the page (none is here) and B IS handed the line's keys: the page's
-/// entity, its document and its list. The mend is the judge's (a line whose row is neither here nor under a mark here
-/// is withheld); when it lands this test turns to `..._is_withheld_from_b_before_the_page`.
+/// Piece 7, before the page: while the receipt of A's put stands on machine 2 and the page has not arrived, no
+/// holders list for the page is here; the judge withholds a line of a held kind's row by the line's own kind, so B
+/// is handed none of the line's keys (the page's entity, its document, its list).
 #[test]
-fn todays_limit_an_arriving_receipt_line_names_a_held_page_to_b_until_the_page_arrives() {
+fn an_arriving_receipt_line_on_a_held_page_is_withheld_from_b_before_the_page() {
     let mut both = TwoMachines::new();
     let b = core_decls::grant::Holder::person(both.b.person);
     receipt_before_the_page(&mut both);
     let seen = page_lines_as_seen(&both.two.gate, &b, 5_020);
-    assert!(seen.iter().any(|keys| keys.contains(&page_key())), "today B is handed the page's key before the page arrives: {seen:?}");
+    assert!(!seen.iter().any(|keys| keys.contains(&page_key())), "B is handed no key of the page before the page arrives: {seen:?}");
 }
 
 /// The third reading's first line (piece 2): the list that stands is the list of the write that stands. B writes a
