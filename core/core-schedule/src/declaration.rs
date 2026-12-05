@@ -49,6 +49,10 @@ impl JobDeclRules for JobDecl {
         if self.hears() && (self.runs_on != RunsOn::HomeMachine || self.place != JobPlace::Vault || self.arm_by != core_decls::schedule::ArmBy::Core) {
             return bad("the job that hears runs on one machine of the vault, at the vault's level, and only the core arms it");
         }
+        // Need COACH-LAPSE-CADENCE: a job that only ever fires once has no cadence to lapse after.
+        if self.late == Late::Lapse(LapseAfter::Cadence) && matches!(self.when, When::Deadline | When::Heard { .. }) {
+            return bad("a job that fires once at a moment has no cadence to lapse after");
+        }
         // SC-9: a back-off of zero would make a failing job fire in a loop.
         if self.backoff.first_ms == 0 || self.backoff.cap_ms == Some(0) {
             return bad("a back-off waits at least one millisecond");
@@ -61,8 +65,8 @@ impl JobDeclRules for JobDecl {
 pub(crate) trait JobDeclArming {
     /// The trigger an arming of this job is armed with.
     fn trigger_for(&self, given: Option<Trigger>, in_force: &InForce, zones: &KnownZones) -> Result<Trigger, Refusal>;
-    /// The lapse window copied into the row; `None`: it never lapses.
-    fn lapse_for(&self, in_force: &InForce) -> Result<Option<u64>, Refusal>;
+    /// The lapse window copied into the row for an arming with `trigger`; `None`: it never lapses.
+    fn lapse_for(&self, in_force: &InForce, trigger: &Trigger) -> Result<Option<u64>, Refusal>;
 }
 
 impl JobDeclArming for JobDecl {
@@ -83,11 +87,15 @@ impl JobDeclArming for JobDecl {
     }
 
     /// A window that is a Setting is copied into the row like the trigger: firing reads no Setting (ARCH-0086 1.3, 1.4).
-    fn lapse_for(&self, in_force: &InForce) -> Result<Option<u64>, Refusal> {
+    fn lapse_for(&self, in_force: &InForce, trigger: &Trigger) -> Result<Option<u64>, Refusal> {
         match &self.late {
             Late::Run => Ok(None),
             Late::Lapse(LapseAfter::Fixed { ms }) => Ok(Some(*ms)),
             Late::Lapse(LapseAfter::Setting(key)) => window_from_value(value_in_force(in_force, key)?).map(Some),
+            // Need COACH-LAPSE-CADENCE: one period of the trigger this arming copies into its row.
+            Late::Lapse(LapseAfter::Cadence) => trigger.period_ms().map(Some).ok_or_else(|| {
+                Refusal::new(words::NOT_A_CADENCE, format!("the job {} lapses after one cadence, and {trigger:?} fires once", self.name))
+            }),
         }
     }
 }

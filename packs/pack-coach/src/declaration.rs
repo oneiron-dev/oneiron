@@ -7,14 +7,16 @@
 use crate::{CoachJob, JOBS, PACK, files, keys, kinds, receipts, verbs, when_empty};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::powers;
-use core_pack_api::decls::schedule::{JobDecl, LapseAfter, Trigger, When};
+use core_pack_api::decls::schedule::{ArgSource, JobDecl, LapseAfter, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{AgentBrought, BodyForm, Declaration, FileDecl, GrantAsked, Version};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+/// 0.1.1 over the landed 0.1.0: the PATCH number, because only the text of a pinned file changed (the definition
+/// drops `schedule.arm`); no verb, kind, key or job is added or changes its meaning (NOTES.md, "Rows of 0.1.0").
+pub const VERSION: Version = Version::new(0, 1, 1);
 
 /// Today's values, the defaults of the keys (the brief's section 2).
 pub mod defaults {
@@ -79,7 +81,7 @@ fn at_the_vault(key: KeyDecl) -> KeyDecl {
 
 /// The keys, all at the vault. Every key is NORMAL but `coach.line.when_empty`, RISKY: its `overdraw` lets money leave
 /// past the line (the owner's ruling on the one mark). The jobs' switches are not here: no code reads them until a job
-/// is armed only while its switch is on (`// NEED[G22]`, `// NEED[COACH-JOB-SWITCH]`; see [`jobs_waiting_for_g22`]).
+/// is armed only while its switch is on, with the jobs (`// NEED[G30]`, `// NEED[DREAM-WAKE-CAUSE]`; see [`jobs_waiting_for_g30`]).
 fn declared_keys() -> Vec<KeyDecl> {
     let vault = at_the_vault;
     let int = |name: Name, default: i64, rule: CompareRule| vault(KeyDecl::new(name, Value::Int(default), Value::Int(default), rule));
@@ -111,26 +113,27 @@ fn switch(job: &CoachJob) -> KeyDecl {
     at_the_vault(KeyDecl::new(job.on.clone(), Value::Bool(job.on_by_default), Value::Bool(false), CompareRule::FalseIsStricter))
 }
 
-/// NEED[G22]: the eight jobs, their switches, the Grant the pack asks for itself and the words a wake ends in, added
-/// to the declaration. Today's build refuses them for a pack with no body (`pack.nothing_runs_it`; proved through the
-/// host in the tests); the declaration does not call this. The day G22 lands each job also names the verb it calls and
-/// its input: `dispatch.wake` for the Coach (the agent this pack brings, G30) with the cause "this job's occurrence"
-/// and the recipe `job.recipe` by its pinned hash. A change of a cadence arms its job again from the new value.
-/// NEED[COACH-JOB-SWITCH]: a job is armed only while its switch `job.on` is on, and nothing fires while it is off; a
-/// bodyless pack cannot read the switch itself, and a recipe that read it would pay for a wake to learn it is off. The
-/// switches are declared here, with the jobs, and nowhere else: a key no code reads is not declared.
-// CHOICE[coach-7]: the audit draw and the closed-form health review are `agent-health`'s own jobs, with no agent woken;
-// `coach.audits` only does the checks that draw asked for (the brief's section 9, against ARCH-0079 `#dreamer`).
-pub fn jobs_waiting_for_g22(mut d: Declaration) -> Declaration {
-    d.jobs = JOBS
-        .iter()
-        .map(|job| {
-            let fired = JobDecl::new(job.name.clone(), When::Setting(job.every.clone())).on_the_home_machine().may_be_taken_again().under_power(verbs::DISPATCH_WAKE).paid();
-            // The brief: `coach.tune` lapses after one cadence; the others run late once, then count on from now.
-            // LapseAfter::Setting reads a whole number of ms and the cadence is a Trigger: the window is the default cadence.
-            if job.lapses_after_one_cadence { fired.lapse_after(LapseAfter::Fixed { ms: defaults::EVERY_MS }) } else { fired }
-        })
-        .collect();
+/// One job of the Coach in the form J4 landed (G22, COACH-JOB-SWITCH, COACH-LAPSE-CADENCE): its period read from
+/// its cadence key, armed only while its switch `job.on` is on (off at any row is off), `coach.tune` lapsing once
+/// it is later than one period of its cadence, the others running late once and counting on from then, its call
+/// `dispatch.wake` judged under that verb's own power. NOT PAID: `dispatch.wake` gives nothing and spends nothing
+/// (its names page), and a paid job whose target holds nothing on a line is refused at every firing; the money of a
+/// wake is spent by the Coach's run, after the wake (G83).
+pub fn job_calling(job: &CoachJob, sources: Vec<ArgSource>) -> JobDecl {
+    let fired = JobDecl::new(job.name.clone(), When::Setting(job.every.clone()))
+        .on_the_home_machine()
+        .may_be_taken_again()
+        .under_power(verbs::DISPATCH_WAKE)
+        .calls(verbs::DISPATCH_WAKE, sources)
+        .switched_by(job.on.clone());
+    if job.lapses_after_one_cadence { fired.lapse_after(LapseAfter::Cadence) } else { fired }
+}
+
+/// The eight jobs, each calling `dispatch.wake` with the sources `sources_of` gives it, their eight switches, each
+/// cadence key's change arming its job again, the one power the pack asks for itself (the target's) and the words a
+/// wake ends in. The one table ([`JOBS`]) makes them; [`jobs_waiting_for_g30`] gives the sources of the shipped form.
+pub fn with_jobs_calling(mut d: Declaration, sources_of: impl Fn(&CoachJob) -> Vec<ArgSource>) -> Declaration {
+    d.jobs = JOBS.iter().map(|job| job_calling(job, sources_of(job))).collect();
     d.keys.extend(JOBS.iter().map(switch));
     for key in d.keys.iter_mut() {
         if let Some(job) = JOBS.iter().find(|job| job.every == key.name) {
@@ -139,6 +142,27 @@ pub fn jobs_waiting_for_g22(mut d: Declaration) -> Declaration {
     }
     d.grant_asked = GrantAsked { powers: [verbs::DISPATCH_WAKE].into_iter().collect() };
     d.words.receipt_words = vec![receipts::WRAPPED, receipts::LEFT_OWED];
+    d
+}
+
+/// The table a job's `JobWake.recipe` names: the pack's pinned files (the key is the pin of the file, its hash).
+pub const RECIPE_TABLE: Name = Name::new("coach.recipe");
+
+/// NEED[G30], NEED[DREAM-WAKE-CAUSE], NEED[DREAM-JOB-WAKE-FORM]: the jobs as they will ship, NOT CALLED by [`declaration`]. Each job's call fills
+/// `dispatch.wake`'s `WakeArgs` (agent-dispatch's names page) field by field: `agent` from the Coach the pack brings
+/// (`ArgSource::Agent`, refused at every firing until G30; bringing the agent now would tap its Grant before the core
+/// narrows `memory.write`, COACH-WRITE-WIDTH), then `cause`, `line`, `class`, and `job`'s `recipe` as
+/// `RowKey { table: coach.recipe, key: <the recipe's pin> }` (the pin's stored bytes are the key's). WHAT NO SOURCE
+/// GIVES TODAY, so the list stops after the agent and the declaration ships no job: the CAUSE, a row of each
+/// occurrence the firing's act is shown (DREAM-WAKE-CAUSE: a fixed cause makes every occurrence answer the first
+/// wake, pinned through the host against a test pack in agent-dispatch's place), the wrap moment `wrap_at` (the
+/// firing's moment and a key) and `planned_share`, a `u32` that an Int key cannot fill (an `i64` is stored zigzag, a
+/// `u32` plain): DREAM-JOB-WAKE-FORM.
+// CHOICE[coach-7]: the audit draw and the closed-form health review are `agent-health`'s own jobs, with no agent woken;
+// `coach.audits` only does the checks that draw asked for (the brief's section 9, against ARCH-0079 `#dreamer`).
+pub fn jobs_waiting_for_g30(d: Declaration) -> Declaration {
+    let mut d = with_jobs_calling(d, |_| vec![ArgSource::Agent(AGENT)]);
+    d.agents = vec![agent_waiting_for_g30()];
     d
 }
 
@@ -162,8 +186,10 @@ pub fn agent_powers() -> Vec<Name> {
     vec![
         // NEED[CORE-WRITES-PACK-ROWS]: the power of `memory.put_entity` and `memory.edit_document`, which write the
         // wake's `coach.note`. TODAY IT OPENS MORE, at every place the Grant reaches: every verb of the core's under
-        // it, eighteen today: Memory's six writes (a Record, a Claim or an Entity of any kind, not this pack's note
-        // alone), Scope's nine roster moves (rooms and threads) and Project's propose, dismiss and revise. The core's
+        // it, twenty today, nineteen of them open to an agent: Memory's six writes (a Record, a Claim or an Entity of
+        // any kind, not this pack's note alone), Scope's nine roster moves (rooms and threads), Project's propose,
+        // dismiss and revise, and Schedule's disarm (judged again under the job's own arming power); Schedule's arm is
+        // refused to every agent by the core (`schedule.not_armable`), and the definition does not offer it. The core's
         // writer admission for a kind will narrow it; until then only the definition holds the Coach to its note (a
         // test holds the definition to the core's list).
         powers::WORK,

@@ -149,6 +149,8 @@ pub struct Gate {
     /// install (the marker `pack.rebuild_verb_table`).
     pub(crate) compiled: Vec<core_pack_api::Declaration>,
     pub(crate) bodies: Vec<Arc<dyn core_pack_api::CompiledBody + Send + Sync>>,
+    /// The open's option [`crate::open::OpenExtra::line_raise_allowed`], put into every table this Gate builds.
+    pub(crate) line_raise_allowed: bool,
     /// A number made at each `open`: Run's journal tells a try of this process from one of an
     /// earlier process by it (Run's notes, run-10).
     pub(crate) boot: core_base::fingerprint::Id,
@@ -222,6 +224,7 @@ impl Gate {
             runner: Default::default(),
             compiled: Vec::new(),
             bodies: Vec::new(),
+            line_raise_allowed: false,
             boot: core_base::fingerprint::Id::of(PURPOSE_BOOT, &[b"not set"]),
             public_places: Vec::new(),
             signing_key: None,

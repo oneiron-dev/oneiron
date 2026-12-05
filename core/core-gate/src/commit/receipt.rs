@@ -373,11 +373,15 @@ pub fn read_receipt(view: &dyn View, id: &ReceiptId) -> Option<Receipt> {
 /// A receipt as one reader may see it (card T21): what the caller of an act is handed, at the first answer and at
 /// a repeat. The head is the act's own and is given as stored. Of the lines, only those the reader's scope admits
 /// by Scope's own rule: the place the line sits at (the place of the row it names), the moment it was written and
-/// the read class it names (a line that names none is judged by place and moment). `view` is the Gate's own view
+/// the read class it names (a line that names none is judged by place and moment); and no line of a held row (or of
+/// a side row or document row of one) that the one judge withholds from the reader (`core_memory::held_from`). `view` is the Gate's own view
 /// of the store; the reader is handed in as a value. A line the reader is not shown is neither named nor counted.
 pub fn receipt_as_seen(view: &dyn View, id: &ReceiptId, reader: &Reader) -> Option<Receipt> {
     let mut seen = head(view, id)?;
-    let admitted = |row: &Row, line: &ReceiptLine| reader.value_over(&BTreeSet::from([row.place.world])).admits(&row.place, row.stamp.when, line.read_class.unwrap_or(0));
+    let admitted = |row: &Row, line: &ReceiptLine| {
+        let value = reader.value_over(&BTreeSet::from([row.place.world]));
+        value.admits(&row.place, row.stamp.when, line.read_class.unwrap_or(0)) && !core_memory::held_from(view, &value, &line.key)
+    };
     seen.changed = lines(view, id).filter(|(row, line)| admitted(row, line)).map(|(_, line)| line.key).collect();
     seen.changed.sort();
     Some(seen)

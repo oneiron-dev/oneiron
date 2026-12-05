@@ -278,7 +278,7 @@ fn sc_6_the_schedule_starts_nothing_due_is_an_answer_that_writes_nothing() {
 fn sc_7_a_firing_whose_armer_lost_the_power_is_refused_noticed_once_and_the_row_stays() {
     let mut b = Bench::new();
     let job = JobDecl::new(Name::new("talk.post_later"), When::PerArming).armed_under(Name::new("talk.schedule"));
-    let armer = ArmedBy { who: id("agent"), grant: Some(id("grant")) };
+    let armer = ArmedBy { who: id("agent"), grant: Some(id("grant")), by_arming_power: false };
     let by_agent = Arming { armed_by: Some(armer), ..arming(0) };
     let key = DueKey::new(job.name.clone(), Some(id("post")));
     let trigger = Trigger::Every { period_ms: 1_000, first: Some(m(100)) };
@@ -480,8 +480,8 @@ fn a_move_that_is_not_a_row_of_the_table_is_refused() {
 fn a_row_armed_by_one_armer_is_not_armed_again_by_another() {
     let mut b = Bench::new();
     let job = deadline("talk.post_later").armed_under(Name::new("talk.schedule"));
-    let first = Arming { armed_by: Some(ArmedBy { who: id("agent 1"), grant: None }), ..arming(0) };
-    let second = Arming { armed_by: Some(ArmedBy { who: id("agent 2"), grant: None }), ..arming(0) };
+    let first = Arming { armed_by: Some(ArmedBy { who: id("agent 1"), grant: None, by_arming_power: false }), ..arming(0) };
+    let second = Arming { armed_by: Some(ArmedBy { who: id("agent 2"), grant: None, by_arming_power: false }), ..arming(0) };
     b.apply(arm(&b.view(), &job, None, Some(Trigger::At(m(9))), &none(), &first));
     let err = arm(&b.view(), &job, None, Some(Trigger::At(m(7))), &none(), &second).unwrap_err();
     assert_eq!(err.word, words::ARMED_BY_ANOTHER);
@@ -536,8 +536,11 @@ fn a_cadence_reads_back_from_its_setting_value_and_a_bad_one_is_refused() {
     }
     let map = |pairs: &[(&str, i64)]| Value::Map(pairs.iter().map(|(k, v)| (k.to_string(), Value::Int(*v))).collect());
     assert_eq!(Trigger::from_value(&map(&[("every_ms", 0)])).unwrap_err().word, words::NEVER_FIRES);
+    // Need DREAMER-PERIOD-KEY: an Int is a period in milliseconds; zero and a negative one are no cadence.
+    assert_eq!(Trigger::from_value(&Value::Int(5)).unwrap(), Trigger::Every { period_ms: 5, first: None });
     for bad in [
-        Value::Int(5),
+        Value::Int(0),
+        Value::Int(-1),
         map(&[("every_ms", -1)]),
         map(&[("every_ms", 1), ("at_ms", 2)]),
         map(&[("hourly", 1)]),
@@ -624,7 +627,7 @@ fn a_due_row_is_stored_by_name_and_read_by_its_one_reader() {
     // The body is the stored form (version byte, fields by name), so a field added with a default reads old bytes.
     let mut b = Bench::new();
     let job = every("core.compact", 100).under_power(Name::new("core.compact.run"));
-    let by_agent = Arming { armed_by: Some(ArmedBy { who: id("agent"), grant: Some(id("grant")) }), ..arming(0) };
+    let by_agent = Arming { armed_by: Some(ArmedBy { who: id("agent"), grant: Some(id("grant")), by_arming_power: false }), ..arming(0) };
     b.apply(arm(&b.view(), &job, Some(id("subject")), None, &none(), &by_agent));
     let key = DueKey::new(job.name.clone(), Some(id("subject")));
     b.apply(start(&b.view(), &key, m(0), &here()));
@@ -657,6 +660,9 @@ fn a_due_row_is_stored_by_name_and_read_by_its_one_reader() {
 
 #[path = "tests_about_row.rs"]
 mod about_row;
+
+#[path = "tests_switch.rs"]
+mod switch;
 
 mod install {
     //! Card T17: a pack's declared jobs and their first due rows, a part of the install's one batch.
@@ -737,7 +743,7 @@ mod install {
             }).collect();
             let jobs_only: Vec<JobDecl> = decls.iter().map(|(job, _)| job.clone()).collect();
             // An installer's Grant handed in is not the row's: the core arms the pack's jobs.
-            let installer = ArmedBy { who: id("installer"), grant: Some(id("installer's grant")) };
+            let installer = ArmedBy { who: id("installer"), grant: Some(id("installer's grant")), by_arming_power: false };
             let at_install = Arming { armed_by: Some(installer), ..arming(now) };
 
             let mut b = Bench::new();

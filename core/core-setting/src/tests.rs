@@ -514,7 +514,7 @@ fn act(name: &str, writes: Vec<SlotWrite>) -> TestAct {
 fn fold(part: &mut SettingPart, a: &TestAct, proofs: &ActProofs, keys: &KeyTable) -> Result<(), core_base::register::Refusal> {
     use crate::slot::{CountsBy, SettingAct, fold_act_per_key};
     let by_proofs = |_: &Name, place: &SettingPlace| if place.row().is_some() { CountsBy::NotHeld } else { CountsBy::Proofs };
-    fold_act_per_key(part, &SettingAct { id: a.id, kind: &a.kind, payload: &a.payload, line: None }, keys, &by_proofs, proofs, ChangeSigner::UnderGrant, &BTreeSet::new(), false)
+    fold_act_per_key(part, &SettingAct { id: a.id, kind: &a.kind, payload: &a.payload, line: None, asks: None }, keys, &by_proofs, proofs, ChangeSigner::UnderGrant, &BTreeSet::new(), false)
 }
 
 fn vault_slot(key: &Name) -> SlotId {

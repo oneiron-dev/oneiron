@@ -290,14 +290,25 @@ fn seal_under(policy: &PolicyRead, records: &CapsuleContext<'_>, key: &Receiving
 }
 
 /// The next home's open of what the old home sealed for it, with its own keystore (the step that calls Replica's
-/// `adopt`), under the encryption policy the Gate read for this act: a capsule whose point the policy in force does
-/// not read does not open, and is not consumed.
-pub struct OpenedByThisMachine<'a>(pub &'a Keystore, pub &'a PolicyRead);
+/// `adopt`), under the encryption policy the Gate read for this act, in EITHER form [`SealedForItsProfile`] writes:
+/// `0x0101`, and the list form (where the policy writes a list other than X25519 + ML-KEM-1024) by the key records its
+/// parts name, looked up in Machine's folded records for THIS machine's slot (`machine.receives_sealed`), the slot
+/// the seal took them from. A seal and its open move together: no image the hand-over can seal is left unopenable.
+/// A capsule whose point the policy in force does not read does not open, and is not consumed. It can NOT reach
+/// another machine's private half, nor a record Machine does not answer as opening (staged, or not this machine's).
+pub struct OpenedByThisMachine<'a> {
+    pub keystore: &'a Keystore,
+    pub policy: &'a PolicyRead,
+    pub machines: &'a core_machine::MachinePart,
+    pub this: MachineId,
+}
 
 impl OpenSealedHere for OpenedByThisMachine<'_> {
     fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
         let envelope = core_secret::Envelope::from_bytes(sealed.to_vec())?;
-        self.0.open_sealed_for_this_machine(self.1, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, &envelope).ok()
+        let receives_sealed = core_machine::PURPOSE_RECEIVES_SEALED;
+        let context = core_secret::OpenContext { by_role: core_secret::CapsuleClass::BetweenYourMachines, declared: None, key_records: self.machines, slot: (self.this.0, receives_sealed.as_str()) };
+        self.keystore.open_sealed_to_key_records(self.policy, &context, PURPOSE_IMAGE_FOR_NEXT_HOME, binding, &envelope).ok()
     }
 }
 
@@ -398,11 +409,12 @@ mod tests {
         let (sealed, registration) = seal_under(&never_changed, &NO_RECORDS, &receives, b"this hand-over", b"the image").expect("sealed for the next home");
         assert!(!sealed.windows(9).any(|w| w == b"the image"));
         assert_eq!((registration.epoch, registration.recipient), (1, receives.id()), "revision 1 is the object epoch of a vault whose policy never changed");
-        assert_eq!(OpenedByThisMachine(&next, &never_changed).open_sealed(b"this hand-over", &sealed).as_deref(), Some(&b"the image"[..]));
-        assert_eq!(OpenedByThisMachine(&next, &never_changed).open_sealed(b"another hand-over", &sealed), None);
+        let opened_by = |keystore| OpenedByThisMachine { keystore, policy: &never_changed, machines: &bed.folded.machine, this: m };
+        assert_eq!(opened_by(&next).open_sealed(b"this hand-over", &sealed).as_deref(), Some(&b"the image"[..]));
+        assert_eq!(opened_by(&next).open_sealed(b"another hand-over", &sealed), None);
         let mut other = Keystore::in_memory();
         other.receiving_key().expect("another machine's receiving key");
-        assert_eq!(OpenedByThisMachine(&other, &never_changed).open_sealed(b"this hand-over", &sealed), None);
+        assert_eq!(opened_by(&other).open_sealed(b"this hand-over", &sealed), None);
     }
 
     #[test]

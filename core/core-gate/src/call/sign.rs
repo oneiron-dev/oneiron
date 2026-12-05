@@ -161,7 +161,8 @@ pub fn signature_use_of(kind: &Name, payload: &[u8]) -> core_secret::SignatureUs
 }
 
 /// The use this machine signs an act for with a key it keeps: the act's own use when the signer has PINS in
-/// Vault's log (`core_vault::log::signer_pins`, what its append counts by), else a frequent act (format 1). A dual record of a key with no pins proves nothing to any machine
+/// Vault's fold (`VaultPart::pins_of`, what the act is judged by; the log's pins hold them too), else a frequent act
+/// (format 1). A dual record of a key with no pins proves nothing to any machine
 /// and Vault's frame counts none, so such a key signs classically and the fold's line says what that is worth:
 /// an act on the policy below the line in force is refused there, in the policy's own word.
 pub(crate) fn use_signed_here(pins: Option<&core_secret::SignerKeys>, kind: &Name, payload: &[u8]) -> core_secret::SignatureUse {
@@ -204,6 +205,23 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     if drafts.is_empty() {
         return Ok(Vec::new());
     }
+    // THE GATE ON THE RAISE, first: a build that does not allow it signs no act asking a line above 1, and no offer of
+    // a key's pins but the root's own (the pins of a second key are not built yet). An offer a body drafted from pins
+    // the caller handed in is left out, not refused: the act it was offered for is signed at line 1 without it, so a
+    // device that always hands its pins in is never stuck.
+    let left_out = |draft: &&ActDraft| !read.tables.line_raise_allowed && draft.kind == core_vault::part::KIND_SIGNER_PINNED && postcard::from_bytes::<core_vault::part::PinOffered>(&draft.payload).is_ok();
+    let kept: Vec<ActDraft> = drafts.iter().filter(|draft| !left_out(draft)).cloned().collect();
+    let drafts = kept.as_slice();
+    if drafts.is_empty() {
+        return Ok(Vec::new());
+    }
+    // The close names what it drops: a draft that closes the policy's window is signed only when its own value names
+    // every live capsule it drops (grammar 2's `drops`), on every way of signing.
+    for draft in drafts.iter().filter(|draft| core_gate_read::crypto_policy::writes_the_policy(&draft.kind, &draft.payload)) {
+        let written = core_setting::SettingActPayload::values_written(&draft.kind, &draft.payload, &core_secret::policy::KEY_CRYPTO_POLICY);
+        core_secret::policy::line_raise_built(&written, read.tables.line_raise_allowed)?;
+        core_gate_read::crypto_policy::close_names_its_drops(&read.snapshot, &written)?;
+    }
     let Some(vault) = read.folded.vault.vault() else {
         return Err(Refusal::new(crate::core_body::part_b::words::NEEDS_ROOT, "a signed act of the authority log needs a rooted vault"));
     };
@@ -211,18 +229,38 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
     let mut parents = core_vault::log::heads(&read.snapshot);
     parents.sort();
     let mut out = Vec::with_capacity(drafts.len());
-    for to_sign in drafts.iter().map(|d| DraftToSign::of(&read.folded.people, d)) {
+    // The keys whose pins THIS run offered: an offer already in the log was vouched by nobody here, so it never
+    // spares the offer the act that binds the key must name as its parent.
+    let mut offered: Vec<PublicKey> = Vec::new();
+    let mut to_sign_all: Vec<DraftToSign> = drafts.iter().map(|d| DraftToSign::of(&read.folded.people, d)).collect();
+    // A body's offer of a key's pins is signed by the key that signs the act it is offered for, the next draft, when
+    // that draft binds the offered key: that act builds on it and so vouches for it. An offer before any other draft
+    // keeps its own signer.
+    for i in (1..to_sign_all.len()).rev() {
+        let offered_key = postcard::from_bytes::<core_vault::part::PinOffered>(&to_sign_all[i - 1].draft.payload).ok().map(|offer| offer.key);
+        let binds_it = offered_key.is_some_and(|key| key_the_draft_binds(&to_sign_all[i].draft).is_some_and(|(_, bound)| bound == key));
+        if to_sign_all[i - 1].draft.kind == core_vault::part::KIND_SIGNER_PINNED && binds_it {
+            to_sign_all[i - 1].signer = to_sign_all[i].signer;
+        }
+    }
+    for to_sign in to_sign_all {
         // "Sign this first": the acting key is on the caller's own device. The act is the device's to sign, one
         // act a round: it is framed here, and taken only as the device signed exactly that frame for this call.
         if let Some(device) = own_device_key(gate, read, actor).filter(|_| fixed.is_none() && to_sign.signer == MustSign::ActingKey) {
+            // The device's key is not kept here: its pins come in with the verb's arguments, or the door says so.
+            if let Some((person, _)) = key_the_draft_binds(&to_sign.draft).filter(|(_, bound)| read.folded.vault.pins_of(bound).is_none() && !offered.contains(bound)) {
+                pins_or_refusal(read, drafts, &to_sign.draft, person)?;
+            }
             let seq = next_seq.entry(device).or_insert_with(|| read.folded.vault.seq_of(&device).map_or(0, |(n, _)| n));
             *seq += 1;
             // Judged by the device key's pins for the use this act is signed for (a policy act: its dual record). The
-            // pins are the LOG's own (`core_vault::log::signer_pins`), the ones its append counts the act by.
-            let (use_of, pins) = (signature_use(&to_sign.draft), core_vault::log::signer_pins(&read.snapshot, &device));
+            // pins are the FOLD's (`VaultPart::pins_of`), the ones the act is judged by: the log also holds a pin the
+            // fold refused (a key's pin act after its first act), under which every dual act would count for nothing.
+            let (use_of, pins) = (signature_use(&to_sign.draft), read.folded.vault.pins_of(&device));
             let framed = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: device, seq: *seq, parents, at: times.authority, actor: None };
             let act = gate.own_key.signed_as_framed(framed, &|act| device_signed_for(act, use_of, pins.as_ref()))?;
             parents = vec![act.id()];
+            offered.extend(core_vault::offered_pins(&act).map(|(key, _)| key));
             out.push(act);
             continue;
         }
@@ -230,16 +268,77 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
             Some(fixed) => fixed,
             None => key_for(gate, read, actor, to_sign.signer)?,
         };
+        // THE PIN BEFORE THE BINDING (the switch review, a key bound after a raise): a draft that enrols, binds or holds a
+        // way back for a key with no pins is preceded by the offer of that key's own pins, made here where this
+        // machine keeps the key and signed by the key that signs the draft, so the act that binds the key builds on
+        // exactly these pins (Vault's `take_pins_at_binding`). Where the key is not kept here the verb hands its pins
+        // in (`EnrolPinnedKeyArgs`, `BindOwnKeyArgs`); an Owner's key that comes with none while line 2 stands is
+        // refused ([`pins_or_refusal`]).
+        if let Some(bound) = key_the_draft_binds(&to_sign.draft).filter(|(_, bound)| read.tables.line_raise_allowed && read.folded.vault.pins_of(bound).is_none() && !offered.contains(bound)) {
+            match core_vault::signer_pinned(&gate.keystore, &KeyHandle(bound.1.id()), vault) {
+                Some(pinned) => {
+                    let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
+                    *seq += 1;
+                    let payload = postcard::to_allocvec(&core_vault::part::PinOffered { pinned, key: bound.1 }).expect("a pin encodes");
+                    let body = ActBody { vault: Some(vault), kind: core_vault::part::KIND_SIGNER_PINNED, payload, signer: public, seq: *seq, parents, at: times.authority, actor: None };
+                    let act = SignedAct::sign_for_use(body, &gate.keystore, &key, core_secret::SignatureUse::FrequentAct).ok_or_else(|| no_key("the keystore did not sign the offer of the key's pins"))?;
+                    parents = vec![act.id()];
+                    out.push(act);
+                    offered.push(bound.1);
+                }
+                None => pins_or_refusal(read, drafts, &to_sign.draft, bound.0)?,
+            }
+        }
         let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
         *seq += 1;
         let named = if fixed.is_none() && to_sign.signer == MustSign::ActingKey { named_actor(&read.folded, actor, &public) } else { None };
-        let use_of = use_signed_here(core_vault::log::signer_pins(&read.snapshot, &public).as_ref(), &to_sign.draft.kind, &to_sign.draft.payload);
+        let use_of = use_signed_here(read.folded.vault.pins_of(&public).as_ref(), &to_sign.draft.kind, &to_sign.draft.payload);
         let body = ActBody { vault: Some(vault), kind: to_sign.draft.kind, payload: to_sign.draft.payload, signer: public, seq: *seq, parents, at: times.authority, actor: named };
         let act = SignedAct::sign_for_use(body, &gate.keystore, &key, use_of).ok_or_else(|| no_key("the keystore did not sign with the key this act needs"))?;
         parents = vec![act.id()];
+        offered.extend(core_vault::offered_pins(&act).map(|(key, _)| key));
         out.push(act);
     }
     Ok(out)
+}
+
+/// The person and the key a People draft enrols, binds to that person, or holds a way back for: the acts after which
+/// the key may speak for the person. `None` for every other draft (a recovery root's enrolment among them).
+fn key_the_draft_binds(draft: &ActDraft) -> Option<(core_people::PersonId, PublicKey)> {
+    use core_people::acts::{HumanBinding, KIND_HUMAN_BINDING, KIND_KEY_ENROLLED, KIND_WAY_BACK_HELD, KeyEnrolment, WayBackHeld};
+    match &draft.kind {
+        k if *k == KIND_KEY_ENROLLED => postcard::from_bytes::<KeyEnrolment>(&draft.payload).ok().filter(|e| e.class != core_people::KeyClass::RecoveryRoot).map(|e| (e.person, e.key)),
+        k if *k == KIND_HUMAN_BINDING => postcard::from_bytes::<HumanBinding>(&draft.payload).ok().map(|b| (b.person, b.key)),
+        k if *k == KIND_WAY_BACK_HELD => postcard::from_bytes::<WayBackHeld>(&draft.payload).ok().map(|h| (h.person, h.new_key)),
+        _ => None,
+    }
+}
+
+/// THE GATE'S DOOR on a key that comes with no pins (the switch review, a key bound after a raise): while the policy in
+/// force asks line 2 or above, an enrolment or a binding of a key for a person who is an Owner is refused in Vault's
+/// word `vault.pin_first` unless the key's pins were offered before it; People cannot read Secret's line, the Gate
+/// reads both. A key from a build before pins is told the same: its device hands its pins in. An Owner's way back is
+/// asked the same at its start (`WayBackPinnedArgs`): its landing binds an owner key, which the fold counts only pinned.
+/// The person's standing is asked AFTER the commit: an Owner as folded, or made one by a give of the Owner's role among
+/// `drafts`. The door is the early, kind refusal; the fold judges every binding by the same rule (S1 of the pin line).
+fn pins_or_refusal(read: &ReadState, drafts: &[ActDraft], draft: &ActDraft, person: core_people::PersonId) -> Result<(), Refusal> {
+    use core_people::acts::{KIND_HUMAN_BINDING, KIND_KEY_ENROLLED, KIND_WAY_BACK_HELD};
+    let binds = [KIND_KEY_ENROLLED, KIND_HUMAN_BINDING, KIND_WAY_BACK_HELD].contains(&draft.kind);
+    let made_owner_here = |d: &ActDraft| {
+        d.kind == core_grant::fold::act_kinds::GIVE
+            && postcard::from_bytes::<core_grant::fold::Give>(&d.payload).is_ok_and(|g| g.role == Some(core_grant::roles::OWNER) && core_grant::HolderPerson::as_person(&g.holder) == Some(person))
+    };
+    if !binds || !(core_grant::is_owner(person, &read.folded.grant, &read.folded.people) || drafts.iter().any(made_owner_here)) {
+        return Ok(());
+    }
+    let line = core_secret::policy::line_asked(&read.crypto_policy().value).unwrap_or(core_secret::SIGNATURE_FORMAT);
+    if line < core_secret::SIGNATURE_FORMAT_DUAL {
+        return Ok(());
+    }
+    let why = format!(
+        "line {line} of the signature policy stands and this Owner's key holds no pins: its device hands in its own proof of its post-quantum keys (`core_vault::signer_pinned`, made where the key is kept), offered before the act that binds it"
+    );
+    Err(Refusal::new(core_vault::words::PIN_FIRST, why))
 }
 
 /// The key that signs the actor's own acts, as a core verb's body is told it (`CoreFacts::signer`): the key this

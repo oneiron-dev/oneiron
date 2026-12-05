@@ -89,6 +89,14 @@ pub enum ReaderRule {
     /// Whoever may read the row's place and every row it names as a source. A row that names no
     /// source is read by the Owner alone.
     ReadersOfSources,
+    /// The row's named HOLDERS read it, and the vault's Owner (the row only named holders read: NOTE-N9 and its
+    /// family; the owner's ruling PERSONBAND-OWNER-READ: the Owner opens, reads and may edit every row, and his
+    /// access to a row he does not hold is the access record's, `core_scope::reader::owner_access`): Memory's move
+    /// writes the list (`core_rows::memory::Holders`) beside the row, the writer its first holder; the place,
+    /// moment, band and sources still admit each holder (the rule narrows, never widens). Fits a Memory entity or
+    /// record only (`KindDecl::reader_rule_fits`). It can NOT open a row to another member the row's list does not
+    /// name, nor to anyone the row's place, band or sources keep out, nor to a holder named by a body at the write.
+    Holders,
 }
 
 impl ReaderRule {
@@ -187,6 +195,15 @@ pub struct KindDecl {
     /// so a declaration written before the field keeps its bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub goes_with: Vec<Name>,
+    /// Need DOCED-KIND (run J3, need G45): the acts of ANOTHER pack that write rows of this kind through Memory's
+    /// doors: an entity's text document (`MemoryCalls::edit`, `fork_at`, `fork_at_and_edit`, `import`) and a record
+    /// (`MemoryCalls::put_record`). Each entry is a power (`documents.edit`), or a pack's name for every power under
+    /// it (`documents`); the act must have been judged on such a power of the calling pack. Empty (the default):
+    /// only the declaring pack writes. It gives nobody a read, and no other move (an entity's facts, a claim, an
+    /// edge, a delete, an archive) of another pack. Left out of the stored form when empty, so a declaration
+    /// written before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writer_admission: Vec<Name>,
     /// Need G48: the ONE layout of this kind's documents (marked text, map, movable list or tree). Only an entity
     /// with a document declares one ([`KindDecl::document_layout_fits`]). Left out of the stored form when absent,
     /// so a declaration written before the field keeps its bytes; a declaration that names a layout this build
@@ -213,6 +230,7 @@ impl KindDecl {
             readers: ReaderRule::Undeclared,
             personal_export_setting: None,
             goes_with: Vec::new(),
+            writer_admission: Vec::new(),
             document_layout: None,
         }
     }
@@ -226,6 +244,11 @@ impl KindDecl {
     /// that fails this is refused where declarations are validated.
     pub fn document_layout_fits(&self) -> bool {
         self.document_layout.is_none() || self.shape == Shape::Entity { document: Some(DocumentForm::Text) }
+    }
+    /// Need DOCED-KIND: true when an act judged on `power` of the pack `pack` writes this kind's rows by
+    /// [`KindDecl::writer_admission`]: the power is the pack's own, and an entry names it or the pack.
+    pub fn admits_writer(&self, pack: &Name, power: &Name) -> bool {
+        power.is_under(pack) && self.writer_admission.iter().any(|admitted| power.is_under(admitted))
     }
     /// This kind with its rows declared as going with the rows of `kinds` (see the field `goes_with`).
     pub fn goes_with(mut self, kinds: &[Name]) -> KindDecl {
@@ -243,8 +266,15 @@ impl KindDecl {
     /// `ReaderRule::SubjectAndOwner` fits NO kind for now: the rule compares the reader with the first stored id
     /// of the row's key, an id the pack chose, and which id a pack puts there is not settled.
     // TRIAL[cw2-m1-memory-2]: `SubjectAndOwner` fits a plain table again once the subject's id is settled (the person's id as the Gate proves it, or a mapping in the Gate).
+    /// `ReaderRule::Holders` fits a Memory entity or record (Memory's move writes the holders row beside such a
+    /// row) and no plain table: the Gate's view judges a plain table's rows by its own rule (a later run).
     pub fn reader_rule_fits(&self) -> bool {
-        self.readers.is_undeclared() || (self.shape == Shape::Table && self.readers != ReaderRule::SubjectAndOwner)
+        match self.readers {
+            ReaderRule::Undeclared => true,
+            ReaderRule::Holders => matches!(self.shape, Shape::Entity { .. } | Shape::Record),
+            ReaderRule::SubjectAndOwner => false,
+            ReaderRule::AnyoneInThePlace | ReaderRule::ReadersOfSources => self.shape == Shape::Table,
+        }
     }
     /// This kind with a reader rule declared (a plain table's; need G95).
     pub fn read_by(mut self, readers: ReaderRule) -> KindDecl {

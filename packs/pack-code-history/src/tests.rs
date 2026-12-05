@@ -61,12 +61,12 @@ fn the_keys_hold_todays_numbers_each_is_offered_where_its_reader_reads_it_and_th
     assert_eq!(default(&keys::FILE_DOCUMENT_BYTES), Some(Value::Int(64 << 20)));
     assert!(words::ERROR_WORDS.contains(&words::CHAIN_TOO_LONG));
     // The old rule "a walk is never refused past a step count": the chain's ceiling is 0, none, until the Owner sets
-    // one; it is the one key that refuses work, and it says so with a carrier that names something.
-    use core_pack_api::decls::setting::{Carrier, PlaceKind, WorkBound};
+    // one. Its default refuses nothing, so no key says that its default refuses work, and an unreadable row (the
+    // strictest value) reads as that default: no ceiling, never a ceiling of one commit.
+    use core_pack_api::decls::setting::PlaceKind;
     let key = |name: &Name| decl.keys.iter().find(|key| &key.name == name).expect("a declared key");
-    let chain = key(&keys::CHAIN_COMMITS).refuses_work.as_ref().expect("the chain's ceiling refuses work when set");
-    assert_eq!((default(&keys::CHAIN_COMMITS), chain.bound, chain.carrier.as_ref().is_some_and(Carrier::is_named)), (Some(Value::Int(0)), WorkBound::Count, true));
-    assert!(decl.keys.iter().all(|key| (key.name == keys::CHAIN_COMMITS) == key.refuses_work.is_some()), "no other key refuses work");
+    assert_eq!((default(&keys::CHAIN_COMMITS), key(&keys::CHAIN_COMMITS).strictest.clone()), (Some(Value::Int(0)), Value::Int(0)));
+    assert!(decl.keys.iter().all(|key| key.refuses_work.is_none()), "no key's default refuses work");
     // A key is offered where its reader reads it: the ingest is a job that hears at the vault, so the key it reads
     // sits at the vault ALONE; the keys only a verb's act reads sit at a project too. No key that no code reads.
     let places: Vec<(&str, &[PlaceKind])> = decl.keys.iter().map(|key| (key.name.as_str(), key.places.as_slice())).collect();
@@ -82,6 +82,7 @@ mod properties {
     use crate::forms::{TreeMap, TreePath};
     use crate::rows::*;
     use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::document::{OpId, Version};
     use proptest::prelude::*;
 
     const TEST: Purpose = Purpose::new("code.tests");
@@ -95,22 +96,54 @@ mod properties {
         proptest::collection::vec("[a-z][a-z0-9 _.-]{0,6}[a-z0-9]", 1..4).prop_map(|parts| parts.join("/"))
     }
 
+    fn mode() -> impl Strategy<Value = u32> {
+        prop_oneof![Just(0o100_644u32), Just(0o100_755), Just(0o120_000)]
+    }
+
+    /// A path of bytes, or a file document pinned at a version of 0 to 3 operations.
+    fn entry() -> impl Strategy<Value = TreePath> {
+        let bytes = (any::<[u8; 32]>(), any::<u64>(), mode()).prop_map(|(hash, bytes, mode)| TreePath::Bytes { hash, bytes, mode });
+        let document = (any::<u8>(), proptest::collection::vec(any::<u8>(), 0..4), mode()).prop_map(|(file, ops, mode)| TreePath::Document { file: id(file), version: Version::of(ops.iter().map(|op| OpId::of(&[&[*op]]))), mode });
+        prop_oneof![bytes, document]
+    }
+
     fn tree() -> impl Strategy<Value = TreeMap> {
-        let mode = prop_oneof![Just(0o100_644u32), Just(0o100_755), Just(0o120_000)];
-        proptest::collection::btree_map(path(), (any::<[u8; 32]>(), any::<u64>(), mode).prop_map(|(hash, bytes, mode)| TreePath::Bytes { hash, bytes, mode }), 0..12)
+        proptest::collection::btree_map(path(), entry(), 0..12)
+    }
+
+    /// A tree as its rows keep it, each path under a name row's id made from it; bytes whose hash starts with an
+    /// even byte as a tree written before 0.2.0 named its bytes keeps them, by path.
+    fn stored(tree: &TreeMap) -> StoredTree {
+        let mut stored = StoredTree::default();
+        for (path, entry) in tree {
+            match entry {
+                TreePath::Bytes { hash, .. } if hash[0] % 2 == 0 => stored.bytes.insert(path.clone(), entry.clone()),
+                _ => stored.named.insert(Id::of(TEST, &[path.as_bytes()]), entry.clone()),
+            };
+        }
+        stored
     }
 
     proptest! {
-        /// A tree's text reads back as the same tree, whole or cut into parts at any line.
+        /// A tree's text reads back as the same tree, whole or cut into parts at any line, its file documents with
+        /// their pins; and that text holds a named entry's entity or hash, operations or length and name row: never
+        /// its path. Only bytes kept as a tree written before 0.2.0 named its bytes keep their path in a line.
         #[test]
-        fn a_trees_manifest_reads_back_as_the_same_tree_in_any_parts(tree in tree(), part in 1usize..5) {
+        fn a_trees_manifest_reads_back_as_the_same_tree_in_any_parts_and_names_no_path_of_a_named_entry(tree in tree(), part in 1usize..5) {
             prop_assert!(check_tree(&tree).is_ok());
-            let paths: Vec<_> = tree.iter().collect();
-            let mut read = TreeMap::new();
-            for paths in paths.chunks(part) {
-                prop_assert_eq!(read_manifest(&manifest(paths.iter().copied()), &mut read), Some(()));
+            let (stored, lines) = (stored(&tree), manifest_lines(&stored(&tree)));
+            let mut read = StoredTree::default();
+            for lines in lines.chunks(part) {
+                prop_assert_eq!(read_manifest(&lines.concat(), &mut read), Some(()));
             }
-            prop_assert_eq!(read, tree);
+            prop_assert_eq!(&read, &stored);
+            for line in lines.iter().filter(|line| line.contains(" doc:") || line.contains(" blob:")) {
+                prop_assert_eq!(line.split(' ').count(), 4, "mode, file or hash, version or length, name row: {}", line);
+                let digits = |part: &str| part.strip_prefix("doc:").or_else(|| part.strip_prefix("blob:")).unwrap_or(part).bytes().all(|byte| byte.is_ascii_hexdigit());
+                prop_assert!(line.trim_end().split(' ').skip(1).all(digits), "a named entry's line is ids, a hash and a length: {}", line);
+            }
+            let paths_kept = lines.iter().filter(|line| !line.contains(" doc:") && !line.contains(" blob:")).count();
+            prop_assert_eq!(paths_kept, stored.bytes.len(), "a path stands in a line of a tree written before 0.2.0 named its bytes alone");
         }
 
         /// A commit's fields read back as the same link, with and without its optional ids.
@@ -148,18 +181,27 @@ mod properties {
         /// The tree's hash changes with the message, a path, a hash, a length and a mode.
         #[test]
         fn a_trees_hash_changes_with_every_part(tree in tree().prop_filter("a path", |tree| !tree.is_empty()), message in "[a-z ]{0,12}") {
-            let hashed = tree_hash(&message, &tree);
-            prop_assert_ne!(tree_hash(&format!("{message}!"), &tree), hashed);
-            let (path, TreePath::Bytes { hash, bytes, mode }) = tree.iter().next().map(|(path, entry)| (path.clone(), *entry)).expect("a path");
-            for changed in [TreePath::Bytes { hash: hash.map(|byte| byte ^ 1), bytes, mode }, TreePath::Bytes { hash, bytes: bytes ^ 1, mode }, TreePath::Bytes { hash, bytes, mode: mode ^ 0o111 }] {
+            let hashed = tree_hash(&message, &stored(&tree));
+            prop_assert_ne!(tree_hash(&format!("{message}!"), &stored(&tree)), hashed);
+            let (path, entry) = tree.iter().next().map(|(path, entry)| (path.clone(), entry.clone())).expect("a path");
+            let changes = match entry {
+                TreePath::Bytes { hash, bytes, mode } => vec![TreePath::Bytes { hash: hash.map(|byte| byte ^ 1), bytes, mode }, TreePath::Bytes { hash, bytes: bytes ^ 1, mode }, TreePath::Bytes { hash, bytes, mode: mode ^ 0o111 }],
+                // A document's pin is its entity, every operation of its version, and its mode.
+                TreePath::Document { file, version, mode } => {
+                    let more = Version::of(version.heads.iter().copied().chain([OpId::of(&[b"another"])]));
+                    vec![TreePath::Document { file: Id::of(TEST, &[b"another file"]), version: version.clone(), mode }, TreePath::Document { file, version: more, mode }, TreePath::Document { file, version, mode: mode ^ 0o111 }]
+                }
+            };
+            for changed in changes {
                 let mut other = tree.clone();
                 other.insert(path.clone(), changed);
-                prop_assert_ne!(tree_hash(&message, &other), hashed);
+                prop_assert_ne!(tree_hash(&message, &stored(&other)), hashed);
             }
             let mut renamed = tree.clone();
             let entry = renamed.remove(&path).expect("the path");
             renamed.insert(format!("{path}x"), entry);
-            prop_assert_ne!(tree_hash(&message, &renamed), hashed);
+            // A renamed document is under another name row: the hash changes with it, never with the path's text.
+            prop_assert_ne!(tree_hash(&message, &stored(&renamed)), hashed);
         }
     }
 }

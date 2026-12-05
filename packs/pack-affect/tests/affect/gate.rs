@@ -243,13 +243,16 @@ fn its_acts_change_only_its_own_rows_and_memorys_rows_through_memorys_moves() {
     for (verb, keys) in &changed {
         for key in keys {
             let table = key.table.as_str();
-            // Its own tables, Memory's, and the Gate's own records of an act (the call, its measurement, the proof).
-            let allowed = table.starts_with("affect.") || table.starts_with("memory.") || table.starts_with("gate.") || every_call.iter().any(|t| t == table);
+            // Its own tables, Memory's, the Gate's own records of an act (the call, its measurement, the proof), and the
+            // delete mark the commit door joins to a body's delete so that it travels (never the body's own write).
+            let allowed = table.starts_with("affect.") || table.starts_with("memory.") || table.starts_with("gate.") || table == "replica.delete_mark" || every_call.iter().any(|t| t == table);
             assert!(allowed, "{verb} changed a row of {table} (every call: {every_call:?})");
         }
     }
     let (_, removal) = changed.last().expect("the removal");
-    assert!(removal.iter().all(|k| k.table == kinds::VAD || k.table.as_str().starts_with("gate.") || every_call.iter().any(|t| t == k.table.as_str())), "the one delete is of its own reading: {removal:?}");
+    // The reading's lineage goes with it, on this machine as on every machine the delete's mark reaches.
+    let with_the_reading = |k: &RowKey| k.table.as_str() == "replica.delete_mark" || k.table.as_str() == "memory.lineage";
+    assert!(removal.iter().all(|k| k.table == kinds::VAD || with_the_reading(k) || k.table.as_str().starts_with("gate.") || every_call.iter().any(|t| t == k.table.as_str())), "the one delete is of its own reading, with its lineage and the mark that makes it travel: {removal:?}");
 }
 
 /// The page's scale and the target's kind, through the Gate (old `entity_vad.rs`: validate, then a TURN or MESSAGE).

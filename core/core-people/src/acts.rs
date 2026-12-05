@@ -379,6 +379,16 @@ pub struct RecoveryRootSet {
     pub anchor: PublicKey,
 }
 
+/// `people.invitee_accepted` carrying the new key's own pins (the encryption switch's piece 11): [`InviteeAccepted`]'s
+/// fields, then the key's proof of its post-quantum keys (`core_vault::signer_pinned`, made on the invitee's device).
+/// The accept's signer is the key it binds, so the act vouches for its own pins and the fold pins them at it. A reader
+/// of [`InviteeAccepted`] reads the leading fields as before.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteeAcceptedPinned {
+    pub accepted: InviteeAccepted,
+    pub pinned: core_vault::part::SignerPinned,
+}
+
 /// `people.way_back_held`: the new key's enrolment and the lost keys' removal, as one attempt
 /// that waits (step 3 1.4, "The way back in"; identity hub `#way-back-recovery-wait`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
