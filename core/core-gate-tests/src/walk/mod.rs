@@ -16,6 +16,7 @@ mod hand_over_under_the_policy;
 mod hear_on_two_machines;
 mod receipts_judged_on_another_machine;
 mod model_read_on_another_machine;
+mod held_row_on_two_machines;
 mod root_hand_over_signed;
 
 mod item_01_made_and_opened;

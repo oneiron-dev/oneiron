@@ -1,0 +1,335 @@
+//! The probe of the held row on the SECOND machine (design "The row only named holders read", 2a "The replica" and
+//! 2c "A second machine learns the holders row with the row"): machine 1 holds member A's diary page, of a kind that
+//! declares `ReaderRule::Holders { owner: OwnerReads::No }`; machine 2 holds a full copy of the vault and receives
+//! the units of machine 1 in an order each test chooses. B reads on machine 2 through the real Gate, by B's own
+//! signed act. Each test is named `todays_limit_...` and holds what happened before the mend, one order of arrival
+//! each, so the mend turns it.
+
+use super::bench::{Folders, args, home, open_with, opened};
+use super::item_04_machines::bench_b::{Joined, in_step, pair_through_the_entries, set_residence, yours};
+use crate::g1::{at, call, call_framed, call_signed_at, done};
+use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+use crate::types::CallAnswer;
+use crate::Gate;
+use core_base::register::{Name, Refusal};
+use core_decls::grant::powers;
+use core_decls::setting::Value;
+use core_grant::Reach;
+use core_machine::{MachineId, ResidenceLevel};
+use core_memory::Body;
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use core_people::PersonId;
+use core_replica::{CarriedRow, MergeRule, Unit};
+use core_rows::document::DocumentId;
+use core_rows::memory::{EntityId, Holder, Holders, NewEntity, Source, TABLE_HOLDERS, WriteContext, Writer, WriterClass};
+use core_rows::store::{DocumentForm, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_secret::{KeyHandle, Keystore};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+const DIARY: Name = Name::new("diary");
+const PAGE: Name = Name::new("diary.page");
+const PUT: Name = Name::new("diary.put");
+const PEEK: Name = Name::new("diary.peek");
+const DROP: Name = Name::new("diary.drop");
+const WORDS: &str = "a private line about the harbour";
+
+/// The page: an entity with a text document, words indexed, read by its holders alone.
+fn page_kind() -> KindDecl {
+    let indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
+    let held = ReaderRule::Holders { owner: core_rows::store::OwnerReads::No };
+    KindDecl { indexed, readers: held, ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
+}
+
+fn declaration() -> Declaration {
+    let mut d = Declaration::new(DIARY, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    let (form, keep) = (Name::new("diary.form"), Name::new("diary.keep"));
+    d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
+    d.kinds = vec![page_kind()];
+    let write = |verb: Name| VerbDecl::write(verb.clone(), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb }, std::slice::from_ref(&keep));
+    d.verbs = vec![write(PUT), write(DROP), VerbDecl::read(PEEK, form.clone(), form)];
+    d.grant_asked.powers.insert(powers::READ);
+    d.grant_asked.powers.insert(powers::WORK);
+    d
+}
+
+fn page_key() -> RowKey {
+    core_memory::shapes::entity_key(page())
+}
+
+fn page() -> EntityId {
+    core_memory::entity_id(&PAGE, b"a-diary")
+}
+
+/// What `diary.peek` gives back: the page's row by `View::get`, and its words by the text door.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Peek {
+    get: bool,
+    read_at: Option<String>,
+}
+
+struct DiaryBody;
+
+impl CompiledBody for DiaryBody {
+    fn pin(&self) -> Pin {
+        declaration().pin()
+    }
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, _input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let memory = core.memory();
+        let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
+        if *name == PUT {
+            let new = NewEntity { origin: b"a-diary".to_vec(), place: cx.place, label: "a page".into(), fields: Default::default(), level: core_rows::scope::level::PRIVATE, document: Some(WORDS.into()), source: Source::UserStated, written_from: Vec::new() };
+            let (_, batch) = memory.put_entity(view, &page_kind(), &writer, new)?;
+            return Ok(Answer { batch, ..Answer::default() });
+        }
+        if *name == DROP {
+            return Ok(Answer { batch: memory.delete_own_kind(view, &writer, &page_key())?, ..Answer::default() });
+        }
+        let peek = Peek { get: view.get(&page_key()).is_some(), read_at: memory.read_at(view, DocumentId::head(page()), None).map(|read| read.text) };
+        Ok(Answer { output: postcard::to_allocvec(&peek).expect("a peek encodes"), ..Answer::default() })
+    }
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+fn with_diary(a: &mut OpenArgs) {
+    a.compiled = vec![declaration()];
+    a.bodies = vec![Arc::new(DiaryBody)];
+}
+
+/// A member, invited by a link and accepted on its own device's proof, with the member role at home.
+struct Member {
+    person: PersonId,
+    device: Keystore,
+    key: KeyHandle,
+}
+
+fn invite_member(gate: &mut Gate, label: &str, ms: u64) -> Member {
+    use crate::core_body::part_b::people::{InviteArgs, Invited};
+    let invite = InviteArgs { kind: core_people::PersonKind::Human, label: label.into(), lasts: 86_400_000, by_link: true, asks_account: false };
+    let handed: crate::call::HandedValue = postcard::from_bytes(&done(call(gate, &format!("invite {label}"), "people.invite", &invite, vault_place(), at(ms))).0).expect("the handed value");
+    let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret is 32 bytes");
+    let invited: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
+    let mut device = Keystore::in_memory();
+    let key = device.generate();
+    done(crate::call::invitee::accept_on_own_proof(gate, &device, &key, invited.invitation, secret, &format!("{label} accepts"), vault_place(), at(ms + 10)).expect("the accept is prepared"));
+    let role = crate::core_body::part_b::grant::RoleArgs { holder: core_decls::grant::Holder::person(invited.person), role: core_decls::grant::roles::MEMBER, reach: Reach::At(home()) };
+    done(call(gate, &format!("member role for {label}"), "grant.give_role", &role, home(), at(ms + 20)));
+    Member { person: invited.person, device, key }
+}
+
+/// The Owner adds the diary's verbs to the member role.
+fn member_role_with_the_diary(gate: &mut Gate, ms: u64) {
+    let view = gate.store.snapshot();
+    let in_force = core_setting::value_in_force(&view, &gate.tables.keys, &core_grant::KEY_ROLE_TABLE, &core_setting::ReadAt::vault()).expect("the role table reads").value;
+    let Value::Map(mut roles) = in_force else { panic!("the role table is a map") };
+    let Some(Value::List(member)) = roles.get_mut(core_decls::grant::roles::MEMBER.as_str()) else { panic!("a member row") };
+    member.extend([PUT, PEEK, DROP].map(Value::Name));
+    let wider = core_decls::setting::SlotValue { key: core_grant::KEY_ROLE_TABLE, place: core_setting::SettingPlace::Vault, value: Value::Map(roles) };
+    done(call(gate, "member role with the diary", "setting.set", &wider, vault_place(), at(ms)));
+}
+
+fn as_member(gate: &mut Gate, m: &Member, name: &str, verb: &Name, ms: u64) -> CallAnswer {
+    call_signed_at(gate, &m.device, &m.key, name, verb, ActInput::default(), home(), at(ms))
+}
+
+fn peek(gate: &mut Gate, m: &Member, name: &str, ms: u64) -> Peek {
+    postcard::from_bytes(&done(as_member(gate, m, name, &PEEK, ms)).0).expect("a peek")
+}
+
+/// Machine 1 (the Owner's, rooted) with the diary, members A and B at home; machine 2 joined with a Grant on the whole
+/// vault, holding a full copy, in step; then A writes its held page on machine 1, which machine 2 has not received.
+struct TwoMachines {
+    one: Gate,
+    two: Joined,
+    a: Member,
+    b: Member,
+    #[allow(dead_code)]
+    folders: Folders,
+}
+
+impl TwoMachines {
+    fn new() -> TwoMachines {
+        let folders = Folders::new();
+        let mut one = opened(open_with(&folders, Start::OwnersKey, at(1_000), with_diary));
+        let a = invite_member(&mut one, "member-a", 1_200);
+        let b = invite_member(&mut one, "member-b", 1_300);
+        let frame = ActInput { args: declaration().encode(), ..ActInput::default() };
+        done(call_framed(&mut one, "install diary", &Name::new("pack.install"), frame, vault_place(), at(1_500)));
+        member_role_with_the_diary(&mut one, 1_520);
+        one.tick(at(1_550), crate::tick::TickBudget::default());
+        let joining = Folders::new();
+        let ks = Keystore::open(&joining.keys()).expect("the joining machine's keystore");
+        let mut join_args = args(StoreAt::Folder(joining.store()), ks, Start::Joining, at(2_900));
+        with_diary(&mut join_args);
+        let mut two = Joined { gate: opened(Gate::open(join_args)), folders: joining };
+        let answer = yours(&one);
+        let m = pair_through_the_entries(&mut one, &mut two.gate, answer, Reach::Vault, 3_000);
+        done(set_residence(&mut one, m, ResidenceLevel::FullCopy, 3_100));
+        in_step(&mut one, &mut two.gate, 3_200);
+        two.gate.tick(at(3_300), crate::tick::TickBudget::default());
+        let mut both = TwoMachines { one, two, a, b, folders };
+        done(as_member(&mut both.one, &both.a, "A writes its page", &PUT, 4_000));
+        assert_eq!(peek(&mut both.one, &both.a, "A reads on machine 1", 4_010).read_at.as_deref(), Some(WORDS), "the writer reads its page on machine 1");
+        assert!(both.two.gate.store.snapshot().get(&page_key()).is_none(), "machine 2 has not received the page");
+        both
+    }
+
+    /// Machine 1's units for machine 2 now, decoded.
+    fn units_for_two(&self, ms: u64) -> Vec<Unit> {
+        let two = MachineId(self.two.gate.machine);
+        self.one.units_for(two, at(ms)).iter().map(|u| core_replica::decode(u).expect("a unit decodes")).collect()
+    }
+
+    /// Machine 2 takes in `units` from machine 1, as they are.
+    fn two_receives(&mut self, units: &[Unit], ms: u64) -> crate::receive::ReceiveReport {
+        let one = MachineId(self.one.machine);
+        self.two.gate.receive(one, units.iter().map(core_replica::encode).collect(), at(ms))
+    }
+
+    fn b_on_two(&mut self, ms: u64) -> Peek {
+        peek(&mut self.two.gate, &self.b, "B peeks on machine 2", ms)
+    }
+
+    fn a_on_two(&mut self, ms: u64) -> Peek {
+        peek(&mut self.two.gate, &self.a, "A reads on machine 2", ms)
+    }
+
+    /// Every holders list machine 2 holds, as (the row it is about, its holders).
+    fn lists_on_two(&self) -> Vec<(RowKey, Holders)> {
+        lists_on(&self.two.gate)
+    }
+
+    /// The Owner erases `key` on machine 1: the held erase, his confirm, and the tick that runs it.
+    fn owner_erases_on_one(&mut self, key: &RowKey, place: core_rows::scope::Place, ms: u64) {
+        let CallAnswer::Held { receipt, .. } = call(&mut self.one, "the Owner erases", "memory.erase", key, place, at(ms)) else { panic!("an erase waits for the Owner's own confirm") };
+        let (row, _) = crate::call::read_held(&self.one.store.snapshot(), &crate::judge::held_of(receipt.call)).expect("the held erase is a row");
+        let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
+        done(call(&mut self.one, "the Owner confirms the erase", "checkin.answer", &go, vault_place(), at(ms + 100)));
+        self.one.tick(at(ms + 90_000_000), crate::tick::TickBudget::default());
+    }
+}
+
+fn lists_on(gate: &Gate) -> Vec<(RowKey, Holders)> {
+    let view = gate.store.snapshot();
+    view.scan(&TABLE_HOLDERS, b"")
+        .into_iter()
+        .filter_map(|(key, row)| Some((core_memory::row_of_holders_key(&RowKey::new(TABLE_HOLDERS, key))?, row.body::<Holders>()?)))
+        .collect()
+}
+
+/// A unit's own row's key, for a row unit and a mark unit (the mark's row key).
+fn key_of(unit: &Unit) -> Option<&RowKey> {
+    match unit {
+        Unit::Row(c) => Some(&c.key),
+        Unit::DeleteMark(m) | Unit::EraseMark(m) => Some(&m.key),
+        Unit::Catalogue(c) => Some(&c.key),
+        Unit::Act(_) => None,
+    }
+}
+
+/// An erase mark, as a mark unit or as Memory's mark row carried as a row (a mark at the vault's place travels so).
+fn is_an_erase(unit: &Unit) -> bool {
+    match unit {
+        Unit::EraseMark(_) => true,
+        Unit::Row(c) => c.key.table == core_memory::shapes::TABLE_MARK && matches!(c.row.read::<core_memory::Mark>(), Some(core_memory::Mark::Erased { .. })),
+        _ => false,
+    }
+}
+
+fn is_bare_holders(unit: &Unit) -> bool {
+    key_of(unit).is_some_and(|k| k.table == TABLE_HOLDERS && !matches!(unit, Unit::DeleteMark(_) | Unit::EraseMark(_)))
+}
+
+/// The unit with every holders row taken out of what rides beside its row (a sender that loses the list).
+fn without_its_list(unit: Unit) -> Unit {
+    match unit {
+        Unit::Row(c) => {
+            let with = c.with.iter().filter(|(k, _)| k.table != TABLE_HOLDERS).cloned().collect();
+            Unit::Row(CarriedRow::new(c.key.clone(), c.row.clone(), c.merge, with).using(c.uses.clone()))
+        }
+        other => other,
+    }
+}
+
+/// (a) The page's unit arrives and its holders row does not: every unit of machine 1 but a holders row sent alone,
+/// and each row unit with its list taken out of what rides beside it.
+#[test]
+fn todays_limit_a_held_page_arriving_without_its_list_gives_b_as_words_on_machine_2() {
+    let mut both = TwoMachines::new();
+    let units: Vec<Unit> = both.units_for_two(5_000).into_iter().filter(|u| !is_bare_holders(u)).map(without_its_list).collect();
+    let report = both.two_receives(&units, 5_010);
+    assert!(report.refused.is_empty(), "today nothing of it is refused: {:?}", report.refused);
+    assert!(both.two.gate.store.snapshot().get(&page_key()).is_some(), "the page landed on machine 2 without its list");
+    assert_eq!(both.b_on_two(5_100), Peek { get: true, read_at: Some(WORDS.into()) }, "today B is given A's page and words on machine 2");
+}
+
+/// (b) The holders row arrives alone, before its row, as its own unit (today's sender sends it so; an older peer
+/// would): it lands by itself. Then everything arrives, and B is given nothing on machine 2.
+#[test]
+fn todays_limit_a_holders_row_sent_alone_lands_on_machine_2_before_its_row() {
+    let mut both = TwoMachines::new();
+    let key = core_memory::holders_key(&page_key());
+    let list = both.one.store.snapshot().get(&key).expect("machine 1 holds the page's holders row");
+    let bare = Unit::Row(CarriedRow::new(key.clone(), list, MergeRule::LaterStamp, Vec::new()));
+    let report = both.two_receives(&[bare], 5_000);
+    assert_eq!((report.taken, report.refused.len()), (1, 0), "today a bare holders row is taken in: {:?}", report.refused);
+    assert!(both.two.gate.store.snapshot().get(&key).is_some(), "the list stands on machine 2 with no row beside it");
+    assert_eq!(both.b_on_two(5_100), Peek::default(), "B is given nothing: the page is not there");
+    in_step(&mut both.one, &mut both.two.gate, 5_200);
+    assert_eq!(both.b_on_two(5_300), Peek::default(), "after every unit B is given nothing on machine 2");
+}
+
+/// (c) A person's erase arrives on machine 2 alone (the erase's marks, no other unit): does the erased person leave
+/// every holders list on machine 2 in the commit that takes the erase in?
+#[test]
+fn todays_limit_an_arriving_person_erase_leaves_the_person_on_machine_2s_lists() {
+    let mut both = TwoMachines::new();
+    in_step(&mut both.one, &mut both.two.gate, 5_000);
+    let a = both.a.person;
+    let names_a = |lists: &[(RowKey, Holders)]| lists.iter().filter(|(_, h)| h.named.contains(&Holder::Person(a.0))).count();
+    assert_eq!(names_a(&both.lists_on_two()), 1, "machine 2 holds A's list, naming A");
+    both.owner_erases_on_one(&RowKey::by_id(core_rows::memory::TABLE_ENTITY, a.0), vault_place(), 6_000);
+    assert_eq!(names_a(&lists_on(&both.one)), 0, "on machine 1 the erase took A off every list");
+    let marks: Vec<Unit> = both.units_for_two(90_010_000).into_iter().filter(is_an_erase).collect();
+    assert!(!marks.is_empty(), "machine 1 sends the erase's marks");
+    let report = both.two_receives(&marks, 90_010_100);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(names_a(&both.lists_on_two()), 1, "today the erased person stays on machine 2's list after the erase arrived");
+}
+
+/// (d) A delete of the held page by its writer, then an erase of it by the Owner, each arriving on machine 2 alone:
+/// does the list go with the row?
+#[test]
+fn todays_limit_a_delete_and_an_erase_of_the_held_page_arriving_on_machine_2_take_its_list() {
+    let mut both = TwoMachines::new();
+    in_step(&mut both.one, &mut both.two.gate, 5_000);
+    let list = core_memory::holders_key(&page_key());
+    assert!(both.two.gate.store.snapshot().get(&list).is_some(), "machine 2 holds the page's list");
+    done(as_member(&mut both.one, &both.a, "A deletes its page", &DROP, 6_000));
+    let marks: Vec<Unit> = both.units_for_two(6_100).into_iter().filter(|u| matches!(u, Unit::DeleteMark(_) | Unit::EraseMark(_))).collect();
+    let report = both.two_receives(&marks, 6_200);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(both.two.gate.store.snapshot().get(&page_key()).is_none(), "the delete took the page on machine 2");
+    assert!(both.two.gate.store.snapshot().get(&list).is_none(), "and its list with it");
+    both.owner_erases_on_one(&page_key(), home(), 7_000);
+    let marks: Vec<Unit> = both.units_for_two(90_010_000).into_iter().filter(|u| matches!(u, Unit::DeleteMark(_) | Unit::EraseMark(_))).collect();
+    let report = both.two_receives(&marks, 90_010_100);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(both.two.gate.store.snapshot().get(&list).is_none(), "the erase leaves no list on machine 2");
+    assert_eq!(lists_on(&both.two.gate).len(), 0, "machine 2 holds no holders list at all");
+}
+
+/// (e) Both machines after every unit: B is given nothing on either, A reads on both, and the two machines hold the
+/// same lists.
+#[test]
+fn todays_limit_after_every_unit_b_is_given_nothing_on_either_machine_and_a_reads_on_both() {
+    let mut both = TwoMachines::new();
+    in_step(&mut both.one, &mut both.two.gate, 5_000);
+    assert_eq!(peek(&mut both.one, &both.b, "B peeks on machine 1", 5_100), Peek::default(), "B is given nothing on machine 1");
+    assert_eq!(both.b_on_two(5_200), Peek::default(), "B is given nothing on machine 2");
+    assert_eq!(both.a_on_two(5_300), Peek { get: true, read_at: Some(WORDS.into()) }, "A reads its page on machine 2");
+    assert_eq!(lists_on(&both.one), both.lists_on_two(), "the two machines hold the same lists");
+}
