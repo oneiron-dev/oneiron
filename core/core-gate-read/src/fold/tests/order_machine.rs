@@ -171,8 +171,7 @@ impl World {
         for voucher in vouchers {
             for parent in &voucher.body.parents {
                 let Some(offer) = self.act(parent).filter(|o| o.body.signer == voucher.body.signer && log::verdict(&m.view(), parent) == Some(Verdict::Counted)) else { continue };
-                if let Some((named, pinned)) = core_vault::offered_pins(offer).filter(|(named, _)| named == key) {
-                    let _ = named;
+                if let Some((_, pinned)) = core_vault::offered_pins(offer).filter(|(named, _)| named == key) {
                     if !found.contains(&pinned.pins) {
                         found.push(pinned.pins);
                     }
