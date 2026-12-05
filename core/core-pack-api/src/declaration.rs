@@ -348,14 +348,16 @@ impl VerbDecl {
     }
     /// Whether this verb's SHAPE makes it direct-only (need G34, design part e): no forward reaches it, nor any call
     /// nested inside a forward. True when holders of its power are not who calls it (the subject's own, the item's
-    /// holder rule, the core alone), or it reaches a guarded effect (an erase, a signature as the vault, a vault's
+    /// holder rule, the core alone; a filler's entry excepted), or it reaches a guarded effect (an erase, a signature as the vault, a vault's
     /// delete, a change of ownership, of keys or recovery, a security control off, secrets out in bulk, a
     /// protected ref moved, a world widened: `core_decls::checkin::effects::ALL`). A declaration adds its own list
     /// ([`Declaration::is_direct_only`]); the core's own list (Grant changes, risky Settings, mode rows, installs,
     /// people, the crypto policy, a carry session) sits on the core's declaration.
     // CHOICE[G34-guarded]: every guarded effect is direct-only, not the erase alone: the design names the erase and "an act of the Owner's root", and the guarded list is the one list both sit in.
     pub fn is_direct_only(&self) -> bool {
-        !self.callers.is_holders_of_power() || self.effects.iter().any(|e| core_decls::checkin::effects::ALL.contains(e))
+        // A filler's entry is only-the-core's by its shape, and is reached through its port operation alone, under
+        // the filler's own Grant on the way: whether it is direct-only is its effects'.
+        (!self.callers.is_holders_of_power() && self.fills.is_none()) || self.effects.iter().any(|e| core_decls::checkin::effects::ALL.contains(e))
     }
 }
 

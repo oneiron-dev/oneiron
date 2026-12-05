@@ -494,6 +494,41 @@ mod forward {
         assert_eq!(steps, vec![(crate::types::ReceiptEnd::Refused, Some(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT))], "the step's act is refused by the word");
     }
 
+    /// The same door for what a step leaves for its next try: a step handed a forward's answer leaves none of it.
+    #[test]
+    fn todays_limit_a_step_handed_a_forwards_answer_leaves_none_for_its_next_try() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut gate = installed(&dir);
+        owner_runs(&mut gate, "start", b"leave", Ask { leave: true, ..ask("target.write", b"leave") }, 2_000);
+        let steps: Vec<_> = receipts_of(&gate, &of("relay", "step")).into_iter().map(|r| (r.end, r.word)).collect();
+        assert_eq!(steps, vec![(crate::types::ReceiptEnd::Refused, Some(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT))]);
+    }
+
+    /// The confused deputy stays shut (probe 6 kept for a forward): Bob may start the relay's run but holds no
+    /// power of the target's; his forward is judged on his own power and refused by Grant's word.
+    #[test]
+    fn a_callers_forward_is_judged_on_the_callers_own_power() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let mut gate = installed(&dir);
+        let (bob, device, key) = second_person(&mut gate);
+        let give = core_grant::fold::Give {
+            holder: Holder::person(bob),
+            role: None,
+            powers: [of("relay", "start")].into_iter().collect(),
+            reach: core_grant::Reach::At(home()),
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        done(crate::g1::call(&mut gate, "give bob the relay", "grant.give", &give, crate::open::vault_place(), at(1_500)));
+        never_asks(&mut gate, bob, core_checkin::classes::REVERSIBLE_WORK, at(1_510));
+        let args = postcard::to_allocvec(&(b"deputy".to_vec(), ask("target.write", b"deputy"))).expect("a test value encodes");
+        done(call_signed_at(&mut gate, &device, &key, "bob starts", &of("relay", "start"), ActInput { args, ..ActInput::default() }, home(), at(2_000)));
+        let _ = gate.tick(at(2_010), crate::tick::TickBudget::default());
+        assert_eq!(noted(&gate, b"deputy"), Some(format!("{}|true", core_grant::words::MISSING_POWER)));
+        assert_eq!(written(&gate, b"deputy"), None);
+    }
+
     /// ADMISSION (design part a): an install is refused when a carry names a direct-only verb, lives with a try, or
     /// carries reads only over a write.
     #[test]

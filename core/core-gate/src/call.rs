@@ -1018,6 +1018,13 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     Ok(judged)
 }
 
+/// Need G34: an answer that keeps no bytes anywhere: no output, row, work, arming, ask to read, model or kit named,
+/// and nothing left for a next try. Its receipt word and its next move stand.
+fn keeps_nothing(answer: &core_pack_api::Answer) -> bool {
+    let left_nothing = !matches!(&answer.next, core_pack_api::NextMove::TryAgainAfter { left, .. } if !left.is_empty());
+    answer.output.is_empty() && answer.batch.is_empty() && answer.work.is_empty() && answer.arms.is_empty() && answer.asked.is_empty() && answer.work_about.is_empty() && answer.served_by_model.is_none() && answer.handed_kit.is_none() && left_nothing
+}
+
 /// The ONE word on "a pack's own work", which Check-in then lets go with no ask when it is reversible work, reaches
 /// no guarded effect and does not declare itself one-way (`core_checkin::standing_grant_covers`, the three
 /// conditions, written there once): a firing of the pack's own job, and a filler's entry (need G1) reached from
@@ -1586,8 +1593,8 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let answer = answer?;
             // Need G34, until the answer's way back is built (run 3; DESIGN-READING lines 7 and 12): a step that was
-            // handed a forward's answer keeps nothing of it: no row, no work, no answer of its own.
-            if carried_answer && (!answer.batch.is_empty() || !answer.work.is_empty() || !answer.output.is_empty()) {
+            // handed a forward's answer keeps nothing of it ([`keeps_nothing`]).
+            if carried_answer && !keeps_nothing(&answer) {
                 return Err(Refusal::new(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT, "a step that was handed a forward's answer writes no row, enqueues no work and answers nothing: the bridge keeps nothing of a carried answer"));
             }
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).

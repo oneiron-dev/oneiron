@@ -38,6 +38,8 @@ pub(crate) struct Ask {
     pub args: Vec<u8>,
     pub place: Option<Place>,
     pub keep: bool,
+    /// The step leaves the answer for its next try instead.
+    pub leave: bool,
     pub payer: Option<Id>,
     pub amount: Option<u64>,
 }
@@ -150,6 +152,7 @@ impl CompiledBody for Relay {
             InnerCall::Refused(refusal) => Ok(Answer { batch: note(format!("{}|{session}", refusal.word)), next: NextMove::Done, ..Answer::default() }),
             InnerCall::Held(_) => Ok(Answer { batch: note(format!("held|{session}")), next: NextMove::Done, ..Answer::default() }),
             InnerCall::Done(answer) if ask.keep => Ok(Answer { batch: note(String::from_utf8_lossy(&answer).to_string()), next: NextMove::Done, ..Answer::default() }),
+            InnerCall::Done(answer) if ask.leave => Ok(Answer { next: NextMove::TryAgainAfter { after_ms: 1, left: answer }, ..Answer::default() }),
             _ => Ok(Answer { next: NextMove::Done, ..Answer::default() }),
         }
     }
