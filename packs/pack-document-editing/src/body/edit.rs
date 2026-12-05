@@ -4,7 +4,7 @@
 use super::forks::open_fork;
 use super::{Act, OffsetsOfARead, done, over_bound};
 use crate::anchored_edit::{AnchorRefusal, CharIndex, DiffRun, EarlierEditsOfTheCall, EditPlacement, SealedQuote, WholeTextRoute, landed_spans, plan_anchored_edit, quote_hash, route_whole_text, whole_text_says_new};
-use crate::forms::{Anchor, AnchoredEdit, EDITS_IN_ONE_CALL, EditArgs, Edited, ForkState, Placement, SOURCES_IN_ONE_CALL, Span, TEXT_BYTES, WholeWritten, WriteWholeArgs};
+use crate::forms::{Anchor, AnchoredEdit, EDITS_IN_ONE_CALL, EditArgs, Edited, ForkState, Placement, RunWritten, SOURCES_IN_ONE_CALL, Span, TEXT_BYTES, WholeWritten, WriteWholeArgs};
 use crate::{keys, receipts, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
@@ -261,10 +261,12 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
             let chars: Vec<char> = args.text.chars().collect();
             let changes = runs.iter().map(|run| TextChange { from: base.cursor(run.base.0), to: base.cursor(run.base.1), insert: chars[run.text.0..run.text.1].iter().collect() }).collect();
             let (first, last) = (runs.first().expect("a text that says something new differs in a run"), runs.last().expect("one run at least"));
-            // `took`: the span of the base that holds every change; `landed`: where it stands in the text after.
+            // `took`: the span of the base that holds every change; `landed`: where it stands in the text after. The
+            // inverse is per run: the text after is the new text, so each run lands at its own place in it.
             let (took, landed) = (span((first.base.0, last.base.1))?, span((first.text.0, last.text.1))?);
+            let written = runs.iter().map(|run| Ok(RunWritten { took: span(run.base)?, landed: span(run.text)? })).collect::<Result<Vec<_>, Refusal>>()?;
             let (after, batch) = act.memory.edit(act.view, &kind, &act.writer(), head, &base.version, changes, act.source(), &args.sources)?;
-            done(&WholeWritten::MergedIntoHead { before: base.version, after, took, landed: Some(landed) }, batch, Some(receipts::EDITED))
+            done(&WholeWritten::MergedIntoHead { before: base.version, after, took, landed: Some(landed), runs: written }, batch, Some(receipts::EDITED))
         }
         WholeTextRoute::ProposedFork | WholeTextRoute::RewriteFork => rewrite_fork(),
     }

@@ -171,7 +171,8 @@ fn sentence_2_and_9_a_merge_keeps_both_sides_one_head_move_names_both_versions_i
 
 /// Sentences 3 and 8 (the old head at its version): `documents.rewrite` opens a fork WITH its text and leaves the
 /// head; a switch on a moved head is `documents.base_moved` and a merge then works; on an unmoved head a switch
-/// moves the head, the old head is readable at its version, and `documents.undo_accept` puts it back once.
+/// moves the head, the old head is readable at its version, and `documents.undo_accept` puts back once the text
+/// the text door wrote.
 #[test]
 fn sentence_3_a_rewrite_leaves_the_head_a_switch_on_a_moved_head_is_base_moved_an_unmoved_switch_is_undone_once() {
     let mut vault = vault();
@@ -185,8 +186,12 @@ fn sentence_3_a_rewrite_leaves_the_head_a_switch_on_a_moved_head_is_base_moved_a
     let _: Edited = by(&mut vault, None, verbs::EDIT, &one_edit(head, Placement::InsertAfterAnchor, the, "grey "));
     assert_eq!(refused(vault.owner_answer(verbs::ACCEPT, &AcceptArgs::Fork { fork: first.fork, how: AcceptHow::Switch }, home())).word.as_str(), "documents.base_moved");
     let _: Settled = by(&mut vault, None, verbs::ACCEPT, &AcceptArgs::Fork { fork: first.fork, how: AcceptHow::Merge });
+    assert_eq!(text_of(&mut vault, head, None).0, "the grey heron stood in the shallows at dusk", "the merge works");
+    // The text the undo puts back is the text door's (an undo that would put back the old door's first text is
+    // refused until need DOCED-OP-SOURCES: `mend::the_undo_that_would_restore_an_entitys_first_text_...`).
+    let whole = anchor(&mut vault, None, head, 0, 44);
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &one_edit(head, Placement::ReplaceQuotedSpan, whole, "a grey heron at dusk"));
     let (merged, old_head) = text_of(&mut vault, head, None);
-    assert_eq!(merged, "the grey heron stood in the shallows at dusk", "the merge works");
     // On an unmoved head the switch moves it.
     let second: Forked = by(&mut vault, Some(&member), verbs::REWRITE, &rewrite("an egret waded in the reeds"));
     let switched: Settled = by(&mut vault, None, verbs::ACCEPT, &AcceptArgs::Fork { fork: second.fork, how: AcceptHow::Switch });

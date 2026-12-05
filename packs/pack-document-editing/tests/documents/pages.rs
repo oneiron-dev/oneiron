@@ -26,6 +26,8 @@ pub struct PageArgs {
     pub text: String,
     /// A page of the kind that admits no writer of the documents pack's.
     pub closed: bool,
+    /// The rows the page's first text is written from, as a pack that cites a source at a create names them.
+    pub sources: Vec<core_pack_api::rows::store::RowKey>,
 }
 
 pub fn declaration() -> Declaration {
@@ -53,7 +55,7 @@ impl CompiledBody for PagesBody {
     fn call(&self, _name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let unreadable = || Refusal::new(UNREADABLE, "the arguments do not read as the verb's form");
         let page: PageArgs = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args).map_err(|_| unreadable())?;
-        let new = NewEntity { origin: format!("page/{}", page.name).into_bytes(), place: cx.place, label: page.name.clone(), fields: Default::default(), level: level::PRIVATE, document: Some(page.text), source: Source::UserStated, written_from: Vec::new() };
+        let new = NewEntity { origin: format!("page/{}", page.name).into_bytes(), place: cx.place, label: page.name.clone(), fields: Default::default(), level: level::PRIVATE, document: Some(page.text), source: Source::UserStated, written_from: page.sources.clone() };
         let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
         let (EntityId(id), batch) = core.memory().put_entity(view, &self.0.kinds[usize::from(page.closed)], &writer, new)?;
         Ok(Answer { output: postcard::to_allocvec::<Id>(&id).expect("plain data"), batch, ..Answer::default() })

@@ -394,7 +394,7 @@ fn on_the_bench_a_whole_new_text_from_a_moved_base_is_a_rewrite_fork_and_an_edit
     // anchor over what landed at the version after, replaced by what the version before read there.
     let stood = b.text(head);
     let again = WriteWholeArgs { entity: head.entity, base: None, text: "the grey heron waded through the shallows at dawn".into(), proposal: None, reason: None, sources: Vec::new() };
-    let WholeWritten::MergedIntoHead { before, after, took, landed: Some(landed) } = b.call("birch", verbs::WRITE_WHOLE, &again).expect("the whole text lands") else { panic!("written on the head as it stood") };
+    let WholeWritten::MergedIntoHead { before, after, took, landed: Some(landed), .. } = b.call("birch", verbs::WRITE_WHOLE, &again).expect("the whole text lands") else { panic!("written on the head as it stood") };
     assert_eq!((&before, b.text(head).version), (&stood.version, after.clone()));
     let taken: String = b.text_at(head, &before).chars().skip(took.start as usize).take((took.end - took.start) as usize).collect();
     let AnchorSeen::Made(over) = b.call("birch", verbs::ANCHOR, &AnchorArgs::Make { document: head, at: Some(after), start: landed.start, end: landed.end }).unwrap() else { panic!("an anchor") };

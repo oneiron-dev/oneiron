@@ -140,18 +140,28 @@ pub struct WriteWholeArgs {
     pub sources: Vec<RowKey>,
 }
 
+/// One run a whole text changed: it took the characters `took` of the text at `before` and put its text at `landed`
+/// of the text at `after`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunWritten {
+    pub took: Span,
+    pub landed: Span,
+}
+
 /// Where a whole new text went.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WholeWritten {
     /// The text equals its base: nothing was written.
     SaysNothingNew,
-    /// The smallest change was made on the head, on the version `before`: it took out the characters `took`
-    /// of the text at `before`, and what it put in stands at `landed` of the text at `after`. No word is
-    /// answered. The inverse edit (the declared undo, `documents.edit`): an anchor over `landed` at `after`,
-    /// replaced by the text of `took` read at `before`. `took` and `landed` span every run the text changed
-    /// (only the runs that differ are written). A whole text is merged only on the head as it stood, so `landed`
-    /// is always given since 0.2.0 (a text read from a moved head is a rewrite fork); `None` stays in the form.
-    MergedIntoHead { before: Version, after: Version, took: Span, landed: Option<Span> },
+    /// The changes were made on the head, on the version `before`, as ONE operation: one for each run the text
+    /// changed (`runs`, in order), and every unchanged run between them kept. No word is answered. `took` and
+    /// `landed` are the one span of the text at `before`, and of the text at `after`, that holds every run: that
+    /// span is NO UNDO (a replace of it would take out and put in again the unchanged text between the runs, and
+    /// so drop a later edit of it). The inverse (the declared undo, ONE `documents.edit` call): for each run, an
+    /// anchor over its `landed` at `after`, replaced by the text of its `took` read at `before`. A whole text is
+    /// merged only on the head as it stood, so `landed` is always given since 0.2.0 (a text read from a moved head
+    /// is a rewrite fork); `None` stays in the form.
+    MergedIntoHead { before: Version, after: Version, took: Span, landed: Option<Span>, runs: Vec<RunWritten> },
     /// The whole text is kept as a rewrite fork; the HEAD IS AS IT WAS, so no edit takes this back:
     /// `taken_back_by` names the verb that does (`documents.withdraw`, by the fork's opener, with `fork.fork`).
     RewriteFork { fork: Forked, taken_back_by: Name },

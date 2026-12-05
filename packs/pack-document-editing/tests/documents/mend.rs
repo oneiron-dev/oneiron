@@ -3,7 +3,7 @@
 //! fits it, a version that is read only on its own line, an undo that copies no unsourced words, and a proposal an
 //! agent opened that the same agent does not settle.
 
-use crate::{home, page, vault};
+use crate::{home, page, page_from, vault};
 use core_gate::ReceiptEnd;
 use core_grant::Reach;
 use core_pack_api::base::register::Name;
@@ -78,6 +78,32 @@ fn a_whole_text_never_brings_back_text_another_writer_deleted_in_either_order() 
     assert!(matches!(written, WholeWritten::MergedIntoHead { .. }), "{written:?}");
     let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(head, stood, "", Vec::new()));
     assert_eq!(text_of(&mut vault, head, None).0, "The heron in the shallows at Dawn", "the unchanged run kept its characters, so the delete took it out");
+}
+
+/// The second reading's MED on the whole write's inverse: the answer names one inverse edit per run it changed.
+/// A whole text changes the two ends of the text (two runs); a later edit changes the unchanged text between them;
+/// the inverse made from the answer's runs alone, in one call, puts both ends back and keeps the later edit (the
+/// one bounding span `took`/`landed` would have put the old interior back over it).
+#[test]
+fn the_inverse_of_a_whole_text_is_one_edit_per_run_and_keeps_a_later_edit_of_the_text_between_the_runs() {
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    let written: WholeWritten = by(&mut vault, None, verbs::WRITE_WHOLE, &whole(head, None, "The heron stood in the shallows at Dawn"));
+    let WholeWritten::MergedIntoHead { before, after, took, runs, .. } = written else { panic!("written on the head as it stood: {written:?}") };
+    assert_eq!((runs.len(), took.start, took.end), (2, 0, 36), "two runs; the bounding span holds the interior too");
+    let stood = anchor(&mut vault, None, head, 10, 15);
+    assert_eq!(stood.quote, "stood");
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(head, stood, "waded", Vec::new()));
+    let old: Vec<char> = text_of(&mut vault, head, Some(before)).0.chars().collect();
+    let edits = runs
+        .iter()
+        .map(|run| {
+            let AnchorSeen::Made(over) = by(&mut vault, None, verbs::ANCHOR, &AnchorArgs::Make { document: head, at: Some(after.clone()), start: run.landed.start, end: run.landed.end }) else { panic!("an anchor over a run") };
+            AnchoredEdit { placement: Placement::ReplaceQuotedSpan, anchor: over, text: old[run.took.start as usize..run.took.end as usize].iter().collect() }
+        })
+        .collect();
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &EditArgs { document: head, edits, sources: Vec::new() });
+    assert_eq!(text_of(&mut vault, head, None).0, "the heron waded in the shallows at dawn", "both ends are back and the later edit of the interior stands");
 }
 
 /// Reading 20 (its zero branch): with `documents.diff.wait` 0 the whole text is a rewrite fork BEFORE the shortcut
@@ -188,6 +214,55 @@ fn the_undo_of_an_accept_copies_no_unsourced_words_an_erase_of_their_source_take
     (0..8).find_map(|_| vault.ticks(1).into_iter().find(|receipt| receipt.changed.contains(&source_key))).expect("the erase is committed within eight ticks");
     assert_eq!(vault.tables_holding(b"SOURCED-MARKER-10"), Vec::<String>::new(), "no table holds the sourced words after the erase of their source");
     assert_eq!(vault.large_bytes_holding(b"SOURCED-MARKER-10"), Vec::<String>::new(), "no large bytes hold them");
+}
+
+/// The source is erased with the body switched off; at the erase's own commit, before any reopen of the store,
+/// no table and no large bytes hold `marker`.
+fn erase_with_the_body_off_leaves_no(vault: &mut Vault, source_key: &RowKey, marker: &[u8]) {
+    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.erase_confirmed(source_key, home());
+    (0..8).find_map(|_| vault.ticks(1).into_iter().find(|receipt| receipt.changed.contains(source_key))).expect("the erase is committed within eight ticks");
+    assert_eq!(vault.tables_holding(marker), Vec::<String>::new(), "no table holds the first text's words after the erase of the source it was written from");
+    assert_eq!(vault.large_bytes_holding(marker), Vec::<String>::new(), "no large bytes hold them");
+}
+
+/// Reading 1 (the erase side): an entity's FIRST text is the old door's edit that its create wrote, cited from a
+/// source row. A fork changes those words, an accept merges it, and the undo would put them back: the restored
+/// characters' operation is not answered under the key of an operation of the text door, so the undo cannot name
+/// the rows they were written from. It is refused (`documents.restored_text_sources_not_shown`), nothing written;
+/// then the erase of the source, body off, leaves those words in no table at its own commit.
+#[test]
+fn the_undo_that_would_restore_an_entitys_first_text_written_from_a_source_is_refused_and_an_erase_takes_the_words() {
+    let mut vault = vault();
+    let source = page(&mut vault, "source", "a note");
+    let source_key = RowKey::by_id(TABLE_ENTITY, source.entity.id());
+    let head = page_from(&mut vault, "heron", "the heron stood in the shallows at FIRST-TEXT-MARKER-1", vec![source_key.clone()]);
+    let forked: Forked = by(&mut vault, None, verbs::FORK, &ForkArgs { entity: head.entity, at: None, proposal: None, reason: None });
+    let marker = anchor(&mut vault, None, forked.fork, 35, 54);
+    assert_eq!(marker.quote, "FIRST-TEXT-MARKER-1");
+    let _: Edited = by(&mut vault, None, verbs::EDIT, &replace(forked.fork, marker, "dusk", Vec::new()));
+    let merged: Settled = by(&mut vault, None, verbs::ACCEPT, &AcceptArgs::Fork { fork: forked.fork, how: AcceptHow::Merge });
+    let undo = UndoAcceptArgs { entity: head.entity, head_move: merged.forks[0].head_move.expect("a merge moves the head") };
+    let answer = vault.owner_answer(verbs::UNDO_ACCEPT, &undo, home());
+    erase_with_the_body_off_leaves_no(&mut vault, &source_key, b"FIRST-TEXT-MARKER-1");
+    assert_eq!(refused(answer).word.as_str(), "documents.restored_text_sources_not_shown", "the undo names no row the first text was written from: it is refused");
+}
+
+/// The twin on the rewrite past the diff's bound: the whole text replaces the base's changed span in one change, so
+/// the first text's words inside that span are written again. Their operation is the old door's: refused the same
+/// way, and the erase of the source takes the words.
+#[test]
+fn a_rewrite_past_the_diffs_bound_that_copies_a_first_text_written_from_a_source_is_refused_and_an_erase_takes_the_words() {
+    let mut vault = vault();
+    let source = page(&mut vault, "source", "a note");
+    let source_key = RowKey::by_id(TABLE_ENTITY, source.entity.id());
+    let first = format!("{}FIRST-TEXT-MARKER-2{}", "a".repeat(1100), "b".repeat(1100));
+    let head = page_from(&mut vault, "heron", &first, vec![source_key.clone()]);
+    let text = format!("{}FIRST-TEXT-MARKER-2{}", "c".repeat(1100), "d".repeat(1100));
+    let args = RewriteArgs { entity: head.entity, at: None, text, proposal: None, reason: None, sources: Vec::new() };
+    let answer = vault.owner_answer(verbs::REWRITE, &args, home());
+    erase_with_the_body_off_leaves_no(&mut vault, &source_key, b"FIRST-TEXT-MARKER-2");
+    assert_eq!(refused(answer).word.as_str(), "documents.restored_text_sources_not_shown", "the rewrite names no row the copied words were written from: it is refused");
 }
 
 /// What ran in the ticks after an answer: of each receipt of `verb` that did not end held, its end and its word.

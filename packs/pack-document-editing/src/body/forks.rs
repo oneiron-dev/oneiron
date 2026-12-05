@@ -147,16 +147,21 @@ fn verdict_is_not_the_openers(act: &Act, entity: EntityId, proposal: Id) -> Resu
 
 /// The rows the words at `places` were written from: the sources of each operation that wrote one of them. A copy
 /// of those words is written from the same rows, so an erase of one reaches the copy too (no unsourced copy of
-/// historic text). Refused where one is not shown to this act: the copy could not name it.
+/// historic text). Refused where an operation is not answered under the key of an operation of the text door (an
+/// entity's first text and every other edit of the old door are not: the body is handed no way to name them, need
+/// DOCED-OP-SOURCES), and where a source is not shown: the copy could not name it. `None` of `sources_of` is never
+/// read alone as "no sources": only for an operation row the act is given, where it is the trait's "names no source".
 pub(super) fn sources_of_words(act: &Act, entity: EntityId, places: &[core_pack_api::document::CharId]) -> Result<Vec<RowKey>, Refusal> {
+    let not_named = || Refusal::new(words::RESTORED_TEXT_SOURCES_NOT_SHOWN, "the words this act would write again were written by an operation, or from rows, it is not shown: their copy would not go with an erase of them");
     let ops: std::collections::BTreeSet<_> = places.iter().map(|place| place.op).collect();
     let mut sources: Vec<RowKey> = Vec::new();
     for op in ops {
-        if let Some(of) = act.memory.sources_of(act.view, &document_op_key(entity, op)) {
-            if of.not_shown > 0 {
-                return Err(Refusal::new(words::RESTORED_TEXT_SOURCES_NOT_SHOWN, "the words this act would write again were written from rows it is not shown: their copy would not go with an erase of them"));
-            }
-            sources.extend(of.shown);
+        let key = document_op_key(entity, op);
+        match act.memory.sources_of(act.view, &key) {
+            Some(of) if of.not_shown > 0 => return Err(not_named()),
+            Some(of) => sources.extend(of.shown),
+            None if act.view.get(&key).is_some() => {}
+            None => return Err(not_named()),
         }
     }
     sources.sort();
