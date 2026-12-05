@@ -184,7 +184,7 @@ pub(crate) fn key_from_bytes(bytes: &[u8]) -> Option<RowKey> {
 }
 
 /// The tables whose rows are remembered content: what a source and a reader may name.
-pub(crate) fn is_content_table(table: &Name) -> bool {
+pub fn is_content_table(table: &Name) -> bool {
     [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM, TABLE_EDGE, TABLE_DOCUMENT].contains(table)
 }
 
