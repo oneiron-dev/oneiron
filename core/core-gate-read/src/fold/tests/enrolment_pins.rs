@@ -31,7 +31,7 @@ fn verdict_of(m: &TestMachine, act: &SignedAct) -> Option<Verdict> {
 /// A hosted vault (start B on [`policy_tables`]): our host's key roots it and signs the rooting's acts for the first
 /// person, then enrols the Owner's device key on its word (enrolled, not bound). Gives the machine, the signers (the
 /// host's key as `owner`), and the device key.
-fn hosted() -> (TestMachine, StartA, KeyHandle) {
+pub(super) fn hosted() -> (TestMachine, StartA, KeyHandle) {
     let mut m = TestMachine::new(&policy_tables(), false);
     let mut s = Signers { ks: Keystore::in_memory(), seq: BTreeMap::new() };
     let ((host, host_pub), (recovery, recovery_pub), (kit, _), (machine, _)) = (s.key(), s.key(), s.key(), s.key());

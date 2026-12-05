@@ -14,6 +14,14 @@ use core_secret::policy::{KEY_CRYPTO_POLICY, Policy};
 use core_setting::SettingPlace;
 use core_vault::SignedAct;
 
+/// Start A on a build that ALLOWS the raise of the line (`OpenRequest::line_raise_allowed`): the pin line's flows build
+/// what the default build keeps closed.
+fn start_a_raise_allowed(f: &Folders) -> Gate {
+    let keystore = core_secret::Keystore::open(&f.keys()).expect("the keystore opens");
+    let request = crate::open::OpenRequest::from(args(crate::open::StoreAt::Folder(f.store()), keystore, crate::open::Start::OwnersKey, at(1_000)));
+    opened(Gate::open_request(request.line_raise_allowed(true)))
+}
+
 /// The Owner raises the signature line to format 2 (the pinned root, his one key, signs it as a dual record).
 fn raised(gate: &mut Gate, t: u64) -> Policy {
     let me = owner(gate);
@@ -70,7 +78,7 @@ fn pinned(gate: &Gate, device: &Device) -> core_vault::part::SignerPinned {
 #[test]
 fn a_key_the_owner_vouches_for_after_the_raise_pins_by_the_flow_and_states_the_policy_at_line_2() {
     let f = Folders::new();
-    let mut gate = start_a(&f);
+    let mut gate = start_a_raise_allowed(&f);
     let second = raised(&mut gate, 2_000);
     let me = owner(&gate);
     let device = Device::new();
@@ -110,7 +118,7 @@ fn a_key_the_owner_vouches_for_after_the_raise_pins_by_the_flow_and_states_the_p
 #[test]
 fn after_a_lost_root_device_the_way_back_pins_the_new_key_and_it_states_the_policy_at_line_2() {
     let f = Folders::new();
-    let mut gate = start_a(&f);
+    let mut gate = start_a_raise_allowed(&f);
     let second = raised(&mut gate, 2_000);
     let first = first_person(&gate);
     let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");
@@ -135,7 +143,7 @@ fn after_a_lost_root_device_the_way_back_pins_the_new_key_and_it_states_the_poli
 #[test]
 fn a_way_back_to_a_key_this_machine_keeps_is_pinned_by_the_gates_own_offer() {
     let f = Folders::new();
-    let mut gate = start_a(&f);
+    let mut gate = start_a_raise_allowed(&f);
     raised(&mut gate, 2_000);
     let first = first_person(&gate);
     let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");

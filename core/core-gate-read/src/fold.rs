@@ -1748,6 +1748,7 @@ mod tests {
     mod enrolment_pins;
     mod raise_candidates;
     mod order_machine;
+    mod raise_gate;
 
     const P: Purpose = Purpose::new("test.gate_fold");
 

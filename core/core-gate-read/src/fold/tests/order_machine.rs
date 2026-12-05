@@ -197,6 +197,58 @@ impl World {
     }
 }
 
+impl World {
+    /// THE DEFAULT BUILD'S SENTENCE (the switch's join, run 10): the world walked on the tables of a build that keeps
+    /// the raise closed, its acts signed where it was allowed. In every order of arrival, after each arrival and after
+    /// folding again: no act that asks line 2 counts, the line a seal is handed is 1, and no key watched but the root
+    /// holds pins; and every order ends with the same verdicts and pins.
+    fn walk_default(&self) -> Result<Walked, String> {
+        let tables = super::raise_gate::default_tables();
+        let all: Vec<&SignedAct> = self.base.iter().chain(self.steps.iter().map(|(_, s)| s)).collect();
+        let check = |m: &TestMachine| -> Result<(), String> {
+            if let Some(raise) = all.iter().find(|s| raises(s) && log::verdict(&m.view(), &s.id()) == Some(Verdict::Counted)) {
+                return Err(format!("`{}` asks line 2 and counts under the default build", self.name_of(&raise.id())));
+            }
+            let line = core_secret::policy::line_asked(&m.read().crypto_policy().value).unwrap_or(core_secret::SIGNATURE_FORMAT);
+            if line != core_secret::SIGNATURE_FORMAT {
+                return Err(format!("line {line} is in force under the default build"));
+            }
+            let root = m.folded.vault.root().map(|r| r.key);
+            match self.keys.iter().find(|key| Some(**key) != root && m.folded.vault.pins_of(key).is_some()) {
+                Some(key) => Err(format!("the key {} holds pins under the default build", key.id())),
+                None => Ok(()),
+            }
+        };
+        let mut walked = Walked::default();
+        let mut ends = None;
+        for order in orders(self.steps.len()) {
+            walked.sequences += 1;
+            let mut m = TestMachine::new(&tables, false);
+            m.take_all(&self.base);
+            for n in 0..order.len() {
+                arrive(&mut m, &self.steps[order[n]].1);
+                walked.states += 1;
+                let at = || format!("world {} under the default build, arrival order {:?}", self.name, order[..=n].iter().map(|i| self.steps[*i].0).collect::<Vec<_>>());
+                check(&m).map_err(|e| format!("{e} ({})", at()))?;
+                let before = self.facts(&m);
+                let again = refold(&m.read(), 0).expect("the log folds again");
+                m.apply(vec![again], vec![]);
+                if self.facts(&m) != before {
+                    return Err(format!("folding again changed a verdict or a pin ({})", at()));
+                }
+                check(&m).map_err(|e| format!("{e}, after folding again ({})", at()))?;
+            }
+            let end = self.facts(&m);
+            match &ends {
+                None => ends = Some(end),
+                Some(first) if *first != end => return Err(format!("world {}: two orders of arrival end apart under the default build ({order:?})", self.name)),
+                Some(_) => {}
+            }
+        }
+        Ok(walked)
+    }
+}
+
 fn some(pins: &Option<PostQuantumPins>) -> &'static str {
     if pins.is_some() { "some" } else { "no" }
 }
@@ -448,6 +500,27 @@ fn s3_a_raise_on_one_of_two_bindings_of_a_key_reads_as_on_its_own_ancestry_in_an
         assert!(firsts.0 && firsts.1, "64 runs met only one order of the two bindings");
     }
     eprintln!("the order machine, S3: {} sequences, {} states", walked.sequences, walked.states);
+}
+
+/// THE DEFAULT BUILD'S MACHINE (the switch's join, run 10, piece 3): every world of the machine, its acts signed
+/// where the raise was allowed, walked on a build that keeps it closed: no world reaches line 2, and every machine
+/// agrees on that in every order. The pin line's sentences S1 to S3 are walked above with the raise allowed.
+#[test]
+fn under_the_default_build_no_world_reaches_line_2_and_every_order_agrees() {
+    let worlds = [
+        bindings_under_line_2(),
+        an_offer_vouched_by_another_act(),
+        two_bindings_of_one_key(false).0,
+        two_bindings_of_one_key(true).0,
+        a_way_back_under_line_2(false),
+        a_way_back_under_line_2(true),
+        an_owners_grant_given_again_under_line_2(),
+    ];
+    let mut walked = Walked::default();
+    for world in &worlds {
+        walked += world.walk_default().unwrap_or_else(|e| panic!("{e}"));
+    }
+    eprintln!("the order machine under the default build: {} worlds, {} sequences, {} states", worlds.len(), walked.sequences, walked.states);
 }
 
 /// The invitee's accept carries its key's own pins (S1 and S2 for the accept, piece 1a): under line 2 an accept that
