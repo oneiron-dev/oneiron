@@ -14,6 +14,9 @@
 - Lines of Rust: 585 lines of code (780 with comments) for the declaration, the forms and the bridge, beside the 1,005
   lines of code of the pure parts ported ahead (`PORTED.md`); tests: 433 lines (16 new: 8 through the Gate, 5 unit and
   property tests of the declaration and the keys; 44 earlier unit tests of the pure parts).
+- Run 3: code +77 / -37 lines (body, journal, forms, words), tests +217 / -14 (one new file of seven doors, one unit
+  test); `cargo check -p pack-code-mode` after a one-line edit 1.3 s warm; `tools/test_change.py`: 67 passed, the
+  test binary in 10.4 s.
 - Seconds on the builders' machine (loaded, load near 100): `cargo check -p pack-code-mode` after a one-line edit
   2.9 s; `python3 -I tools/test_change.py pack-code-mode`: 59 passed in 8.8 s after a one-line edit.
 - HONEST MEASURE: every test through the Gate runs the program in the TEST'S OWN in-program interpreter (`Script` in
