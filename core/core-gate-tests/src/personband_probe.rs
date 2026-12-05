@@ -30,6 +30,10 @@ const PAGE: Name = Name::new("diary.page");
 const PUT: Name = Name::new("diary.put");
 const PEEK: Name = Name::new("diary.peek");
 const SCRIBBLE: Name = Name::new("diary.scribble");
+const CHANGE: Name = Name::new("diary.change");
+/// A second pack whose acts the diary's page kind admits as a writer of its documents (`KindDecl::writer_admission`).
+const QUILL: Name = Name::new("quill");
+const QUILL_SCRIBBLE: Name = Name::new("quill.scribble");
 const LEDGER: Name = Name::new("ledger");
 const WORDS: &str = "a private line about the harbour";
 
@@ -41,7 +45,8 @@ fn home() -> Place {
 /// of a Memory kind exists today.
 fn page_kind() -> KindDecl {
     let indexed = core_rows::store::Indexed { words: true, vector: false, graph: false };
-    KindDecl { indexed, ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
+    let marked = Some(core_rows::layout::DocumentLayout::MarkedText);
+    KindDecl { indexed, writer_admission: vec![QUILL], document_layout: marked, ..KindDecl::new(PAGE, core_rows::memory::TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) }) }
 }
 
 fn declaration(pack: Name) -> Declaration {
@@ -52,7 +57,10 @@ fn declaration(pack: Name) -> Declaration {
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     if pack == DIARY {
         d.kinds = vec![page_kind()];
-        d.verbs = vec![VerbDecl::write(PUT, form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: PUT }, std::slice::from_ref(&keep)), VerbDecl::write(SCRIBBLE, form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SCRIBBLE }, std::slice::from_ref(&keep)), VerbDecl::read(PEEK, form.clone(), form)];
+        let write = |verb: Name| VerbDecl::write(verb.clone(), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb }, std::slice::from_ref(&keep));
+        d.verbs = vec![write(PUT), write(SCRIBBLE), write(CHANGE), VerbDecl::read(PEEK, form.clone(), form)];
+    } else if pack == QUILL {
+        d.verbs = vec![VerbDecl::write(QUILL_SCRIBBLE, form.clone(), form, core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: QUILL_SCRIBBLE }, std::slice::from_ref(&keep))];
     } else {
         // The narrowest reader rule there is: a plain table whose rows the subject of their key and the Owner read.
         d.kinds = vec![KindDecl::new(of("entry"), of("entry"), Shape::Table).read_by(ReaderRule::SubjectAndOwner)];
@@ -82,6 +90,28 @@ struct Peek {
     read_many_at: Option<String>,
 }
 
+/// What `diary.change` tries on a page through the pack's Memory door, as B's act.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Move {
+    /// `MemoryCalls::put_entity` at the page's id, at the private band: a put over the page.
+    PutOver,
+    /// The same at the sealed band: a seal of the page.
+    PutSealed,
+    /// The same at the public band: a change of the page's band.
+    PutPublic,
+    /// `MemoryCalls::fork_at` of the page's head at the version the door reads (none: the empty version).
+    Fork,
+    /// `MemoryCalls::import` of the line named into the page's head (a fork B made of it, or for a page B is not
+    /// shown, the page's own head).
+    Import(DocumentId),
+    /// `MemoryCalls::edit_layout`: a mark over the page's marked text.
+    Layout,
+    /// `MemoryCalls::archive` of the page's row.
+    Archive,
+    /// `MemoryCalls::delete_own_kind` of the page's row.
+    DeleteOwnKind,
+}
+
 struct DiaryBody(Name);
 
 impl CompiledBody for DiaryBody {
@@ -91,6 +121,10 @@ impl CompiledBody for DiaryBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let bad = || Refusal::new(Name::new("diary.bad_input"), "no page named");
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad())?;
+        if *name == CHANGE {
+            let (named, step): (String, Move) = postcard::from_bytes(&frame.args).map_err(|_| bad())?;
+            return change(cx, view, core, named, step);
+        }
         let named: String = postcard::from_bytes(&frame.args).map_err(|_| bad())?;
         let memory = core.memory();
         let entity = page(&named);
@@ -104,7 +138,7 @@ impl CompiledBody for DiaryBody {
         }
         let asked = core_memory::shapes::entity_key(entity);
         let head = DocumentId::head(entity);
-        if *name == SCRIBBLE {
+        if *name == SCRIBBLE || *name == QUILL_SCRIBBLE {
             // The text door's edit: the words " (scribbled)" added at the end of the page's head, as it reads now.
             let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
             let read = memory.read_at(view, head, None).ok_or_else(|| Refusal::new(Name::new("diary.not_given"), "the door gave no document"))?;
@@ -126,6 +160,40 @@ impl CompiledBody for DiaryBody {
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
+}
+
+/// The body of `diary.change`: one move of the Memory door on the page `named`, as the act's writer.
+fn change(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, named: String, step: Move) -> Result<Answer, Refusal> {
+    let memory = core.memory();
+    let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
+    let (entity, kind) = (page(&named), page_kind());
+    let (asked, head) = (core_memory::shapes::entity_key(entity), DocumentId::head(entity));
+    let version = memory.read_at(view, head, None).map(|read| read.version).unwrap_or_default();
+    let put = |level: u8| {
+        let new = NewEntity { origin: named.clone().into_bytes(), place: cx.place, label: "B's page".into(), fields: Default::default(), level, document: Some("B's words".into()), source: Source::UserStated, written_from: Vec::new() };
+        memory.put_entity(view, &kind, &writer, new).map(|(_, batch)| batch)
+    };
+    let batch = match step {
+        Move::PutOver => put(core_rows::scope::level::PRIVATE)?,
+        Move::PutSealed => put(core_rows::scope::level::SEALED)?,
+        Move::PutPublic => put(core_rows::scope::level::PUBLIC)?,
+        Move::Fork => {
+            let (line, batch) = memory.fork_at(view, &kind, &writer, head, &version)?;
+            return Ok(Answer { batch, output: postcard::to_allocvec(&line).expect("a line's id encodes"), ..Answer::default() });
+        }
+        Move::Import(from) => {
+            let at = memory.read_at(view, from, None).map(|read| read.version).unwrap_or_default();
+            memory.import(view, &kind, &writer, head, from, &at)?.1
+        }
+        Move::Layout => {
+            let at = memory.read_layout(view, &kind, head, None, None).map(|read| read.version).unwrap_or_default();
+            let mark = core_rows::layout::LayoutChange::Mark { chars: Vec::new(), mark: Name::new("diary.bold"), value: Some("on".into()) };
+            memory.edit_layout(view, &kind, &writer, head, &at, vec![mark], Source::UserStated, &[])?.1
+        }
+        Move::Archive => memory.archive(view, &writer, &asked)?,
+        Move::DeleteOwnKind => memory.delete_own_kind(view, &writer, &asked)?,
+    };
+    Ok(Answer { batch, ..Answer::default() })
 }
 
 /// A member: invited by a link, accepted on its own device's proof, given the member role at home.
@@ -155,7 +223,7 @@ fn member_role_with_the_diary(gate: &mut Gate, ms: u64) {
     let in_force = core_setting::value_in_force(&view, &gate.tables.keys, &core_grant::KEY_ROLE_TABLE, &core_setting::ReadAt::vault()).expect("the role table reads").value;
     let Value::Map(mut roles) = in_force else { panic!("the role table is a map") };
     let Some(Value::List(member)) = roles.get_mut(core_decls::grant::roles::MEMBER.as_str()) else { panic!("a member row") };
-    member.extend([PUT, PEEK, SCRIBBLE].map(Value::Name));
+    member.extend([PUT, PEEK, SCRIBBLE, CHANGE, QUILL_SCRIBBLE].map(Value::Name));
     let wider = core_decls::setting::SlotValue { key: core_grant::KEY_ROLE_TABLE, place: core_setting::SettingPlace::Vault, value: Value::Map(roles) };
     done(call(gate, "member role with the diary", "setting.set", &wider, vault_place(), at(ms)));
 }
@@ -192,12 +260,14 @@ fn open_carrying(dir: &tempfile::TempDir, packs: &[Name]) -> Result<Gate, Refusa
 
 /// The rooted vault with `diary` installed, members A and B at home, and A's page written by A.
 fn a_wrote_a_page(dir: &tempfile::TempDir) -> (Gate, Member, Member) {
-    let mut gate = open_carrying(dir, &[DIARY]).unwrap_or_else(|r| panic!("the vault opens: {r}"));
+    let mut gate = open_carrying(dir, &[DIARY, QUILL]).unwrap_or_else(|r| panic!("the vault opens: {r}"));
     assert!(gate.folded.rooted, "the vault is rooted");
     let a = invite_member(&mut gate, "member-a", 1_200);
     let b = invite_member(&mut gate, "member-b", 1_300);
     let frame = ActInput { args: declaration(DIARY).encode(), ..ActInput::default() };
     done(call_framed(&mut gate, "install diary", &Name::new("pack.install"), frame, vault_place(), at(1_500)));
+    let frame = ActInput { args: declaration(QUILL).encode(), ..ActInput::default() };
+    done(call_framed(&mut gate, "install quill", &Name::new("pack.install"), frame, vault_place(), at(1_510)));
     member_role_with_the_diary(&mut gate, 1_520);
     let report = gate.tick(at(1_550), crate::tick::TickBudget::default());
     assert!(report.refused.is_empty(), "{:?}", report.refused);
@@ -372,4 +442,186 @@ fn todays_limit_memorys_edit_document_lets_b_change_a_sealed_page_b_is_not_shown
     let after: Peek = output(as_member(&mut gate, &a, "A reads its sealed page after B", &PEEK, &"sealed-a".to_string(), 6_000));
     assert!(matches!(answer, CallAnswer::Done { .. }), "TODAY: B's edit of a page B is not shown lands: {answer:?}");
     assert_eq!((after.get, after.read_at), (true, None), "TODAY: after B's edit A is given its sealed page's row and not its text");
+}
+
+
+// Piece 0 of the first build run (B's write moves the design run did not reach): each on A's private page and on
+// A's sealed page, B acting through its own act. A row a caller is not shown must be a row it cannot write by any
+// path; today the pack's Memory door judges by the act's view (the sealed page is refused, the private one is
+// shown and so written), and the core's own verbs judge by the act's place alone.
+
+/// One move of B's: through the diary's Memory door, through the admitted writer `quill`, or a verb of the core
+/// with the level a put names.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Door(Move),
+    Quill,
+    Core(&'static str, u8),
+}
+
+/// What became of B's move on a page, and what A and B are given of the page after it.
+struct AfterB {
+    answer: CallAnswer,
+    a: Peek,
+    b: Peek,
+}
+
+impl AfterB {
+    fn landed(&self) -> bool {
+        matches!(self.answer, CallAnswer::Done { .. })
+    }
+    fn word(&self) -> Option<Name> {
+        match &self.answer {
+            CallAnswer::Refused { refusal, .. } => Some(refusal.word.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// What A is given of its page by the five doors of a body, as A wrote it.
+fn as_a_wrote_it() -> Peek {
+    Peek { get: true, scan: 1, scan_range: 1, read_at: Some(WORDS.into()), read_many_at: Some(WORDS.into()) }
+}
+
+/// On a fresh rooted vault where A wrote `a-diary` and `sealed-a` and B its own `b-diary`: B's `step` on A's page
+/// `named`, then A's and B's peeks of it.
+fn b_moves(named: &str, step: Step) -> AfterB {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let (mut gate, a, b) = a_sealed_a_page(&dir);
+    done(as_member(&mut gate, &b, "B writes its own page", &PUT, &"b-diary".to_string(), 4_500));
+    let key = core_memory::shapes::entity_key(page(named));
+    let answer = match step {
+        Step::Door(Move::Import(_)) => {
+            let fork = as_member(&mut gate, &b, "B forks A's page", &CHANGE, &(named.to_string(), Move::Fork), 4_900);
+            let line = match fork {
+                CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("a line's id"),
+                _ => DocumentId::head(page(named)),
+            };
+            as_member(&mut gate, &b, "B imports into A's page", &CHANGE, &(named.to_string(), Move::Import(line)), 5_000)
+        }
+        Step::Door(step) => as_member(&mut gate, &b, "B moves on A's page", &CHANGE, &(named.to_string(), step), 5_000),
+        Step::Quill => as_member(&mut gate, &b, "B scribbles through quill", &QUILL_SCRIBBLE, &named.to_string(), 5_000),
+        Step::Core("memory.put_entity", level) => {
+            let input = crate::core_body::part_a::memory::PutEntityInput { kind: PAGE, origin: named.as_bytes().to_vec(), label: "B's page".into(), fields: Default::default(), level, written_from: Vec::new() };
+            as_member_at(&mut gate, &b, "B puts over A's page", &Name::new("memory.put_entity"), &input, 5_000)
+        }
+        Step::Core("memory.redact", _) => as_member_at(&mut gate, &b, "B redacts A's page", &Name::new("memory.redact"), &crate::core_body::part_a::memory::Redaction { key, text: "gone".into() }, 5_000),
+        Step::Core(verb, _) => as_member_at(&mut gate, &b, "B moves on A's page", &Name::parse(verb).expect("a verb's name"), &key, 5_000),
+    };
+    let a_peek = output(as_member(&mut gate, &a, "A reads its page after B", &PEEK, &named.to_string(), 6_000));
+    let b_peek = output(as_member(&mut gate, &b, "B reads A's page after its move", &PEEK, &named.to_string(), 6_010));
+    AfterB { answer, a: a_peek, b: b_peek }
+}
+
+#[test]
+fn todays_limit_bs_put_through_the_door_writes_over_the_page_a_wrote() {
+    let private = b_moves("a-diary", Step::Door(Move::PutOver));
+    assert!(private.landed() && private.a.read_at.as_deref() == Some("B's words"), "TODAY: B's put replaces A's private page's words");
+    let sealed = b_moves("sealed-a", Step::Door(Move::PutOver));
+    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+}
+
+#[test]
+fn todays_limit_bs_put_at_the_sealed_band_takes_the_page_a_wrote() {
+    let private = b_moves("a-diary", Step::Door(Move::PutSealed));
+    assert!(private.landed() && private.a == Peek::default(), "TODAY: B's sealed put takes A's private page from A");
+    let sealed = b_moves("sealed-a", Step::Door(Move::PutSealed));
+    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+}
+
+#[test]
+fn todays_limit_bs_put_at_the_public_band_moves_the_page_a_wrote() {
+    let private = b_moves("a-diary", Step::Door(Move::PutPublic));
+    assert!(private.landed() && private.a.read_at.as_deref() == Some("B's words"), "TODAY: B's public put lands on A's private page");
+    let sealed = b_moves("sealed-a", Step::Door(Move::PutPublic));
+    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+}
+
+#[test]
+fn todays_limit_bs_fork_at_forks_the_page_a_wrote() {
+    assert!(b_moves("a-diary", Step::Door(Move::Fork)).landed(), "TODAY: B forks A's private page");
+    let sealed = b_moves("sealed-a", Step::Door(Move::Fork));
+    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+}
+
+#[test]
+fn todays_limit_bs_import_brings_a_line_into_the_page_a_wrote() {
+    assert!(b_moves("a-diary", Step::Door(Move::Import(DocumentId::head(page("a-diary"))))).landed(), "TODAY: B imports its fork into A's private page");
+    let sealed = b_moves("sealed-a", Step::Door(Move::Import(DocumentId::head(page("sealed-a")))));
+    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+}
+
+#[test]
+fn todays_limit_bs_layout_edit_marks_the_page_a_wrote() {
+    assert!(b_moves("a-diary", Step::Door(Move::Layout)).landed(), "TODAY: B's layout edit lands on A's private page");
+    let sealed = b_moves("sealed-a", Step::Door(Move::Layout));
+    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+}
+
+#[test]
+fn todays_limit_bs_archive_through_the_door_takes_the_page_a_wrote_out_of_as_reads() {
+    let private = b_moves("a-diary", Step::Door(Move::Archive));
+    assert!(private.landed() && private.a == Peek::default(), "TODAY: B's archive through the door takes A's private page from A");
+    let sealed = b_moves("sealed-a", Step::Door(Move::Archive));
+    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NO_SUCH_ROW), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+}
+
+#[test]
+fn todays_limit_bs_delete_of_own_kind_deletes_the_page_a_wrote() {
+    let private = b_moves("a-diary", Step::Door(Move::DeleteOwnKind));
+    assert!(private.landed() && private.a == Peek::default(), "TODAY: B deletes A's private page through the pack's door");
+    let sealed = b_moves("sealed-a", Step::Door(Move::DeleteOwnKind));
+    assert_eq!((sealed.word(), sealed.a), (Some(core_memory::words::NOT_SHOWN), as_a_wrote_it()), "the sealed page: refused, A's page as A wrote it");
+}
+
+#[test]
+fn todays_limit_an_admitted_writer_of_another_pack_changes_the_page_a_wrote() {
+    let private = b_moves("a-diary", Step::Quill);
+    assert_eq!(private.a.read_at, Some(format!("{WORDS} (scribbled)")), "TODAY: B's act of quill, which the page kind admits as a writer, edits A's private page");
+    let sealed = b_moves("sealed-a", Step::Quill);
+    assert!(!sealed.landed() && sealed.a == as_a_wrote_it(), "the sealed page: quill's door gives B nothing to edit, A's page as A wrote it");
+}
+
+/// The core's `memory.put_entity` judges the target by the act's place alone: B rewrites A's page row at the band B
+/// names, A's sealed page included, which then reads at the private band to every member.
+#[test]
+fn todays_limit_memorys_put_entity_lets_b_rewrite_the_page_a_wrote() {
+    assert!(b_moves("a-diary", Step::Core("memory.put_entity", core_rows::scope::level::PRIVATE)).landed(), "TODAY: B's put_entity rewrites A's private page row");
+    let sealed = b_moves("sealed-a", Step::Core("memory.put_entity", core_rows::scope::level::PRIVATE));
+    assert!(sealed.landed() && sealed.b.read_at.as_deref() == Some(WORDS), "TODAY: B's put_entity takes A's sealed page down to the private band, and B reads A's words");
+}
+
+#[test]
+fn todays_limit_memorys_put_entity_lets_b_seal_the_page_a_wrote() {
+    for named in ["a-diary", "sealed-a"] {
+        let after = b_moves(named, Step::Core("memory.put_entity", core_rows::scope::level::SEALED));
+        assert!(after.landed() && after.a == Peek::default(), "TODAY: B's sealed put_entity takes {named} from A");
+    }
+}
+
+#[test]
+fn todays_limit_memorys_put_entity_lets_b_change_the_band_of_the_page_a_wrote() {
+    for named in ["a-diary", "sealed-a"] {
+        let after = b_moves(named, Step::Core("memory.put_entity", core_rows::scope::level::PUBLIC));
+        assert!(after.landed() && after.b.read_at.as_deref() == Some(WORDS), "TODAY: B's put_entity moves {named} to the public band");
+    }
+}
+
+#[test]
+fn todays_limit_memorys_archive_lets_b_take_a_sealed_page_b_is_not_shown() {
+    let sealed = b_moves("sealed-a", Step::Core("memory.archive", 0));
+    assert!(sealed.landed() && sealed.a == Peek::default(), "TODAY: B's memory.archive takes A's sealed page out of A's reads");
+}
+
+/// The member role holds neither the power to delete nor to erase: B's delete, erase and redaction are refused by
+/// the Grant, and B's delete of its own refused by the stamp, on both pages. A caller who holds the power is judged
+/// by the row's read (piece 0's mend) as well.
+#[test]
+fn todays_limit_memorys_delete_erase_and_redact_are_refused_to_b_by_the_grant() {
+    for named in ["a-diary", "sealed-a"] {
+        for (verb, word) in [("memory.delete", "grant.missing_power"), ("memory.erase", "grant.missing_power"), ("memory.redact", "grant.missing_power"), ("memory.delete_own", "gate.not_own_row")] {
+            let after = b_moves(named, Step::Core(verb, 0));
+            assert_eq!(after.word(), Some(Name::parse(word).expect("a word")), "{verb} on {named}");
+        }
+    }
 }
