@@ -504,6 +504,10 @@ fn give_contact_scope(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
 /// `read_by` judges the reader on the roster's fold. One answer, `None`, for a roster that is not there, one outside
 /// the act's place, one the reader may not read and an actor who is no person in the vault now. A thread's id reads
 /// the thread's own row, never its room's. It can NOT reach a roster line, a mover, a basis or any other row.
+/// The same reads of the store on every path: the room's row and the thread's row are both asked for, whatever the id.
+/// What still differs in work is the decode and the fold of a row that was found, which grow with that roster's log:
+/// a caller who times its reads can tell that a roster stands at an id it already holds (a fingerprint of the room's
+/// making or the thread's start), never who is in it, how many, or since when.
 fn read_roster(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let query: ScopeRosterQuery = args(&read_roster_decl(), cx, input)?;
     Ok(read_answer(&roster_seen(cx, view, facts, &query)))
@@ -511,15 +515,16 @@ fn read_roster(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
 
 fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &ScopeRosterQuery) -> Option<ScopeRoster> {
     let reader = person_of(cx, facts).ok()?.0 .0;
-    let (private_thread, place, seen) = match view.get(&room_key(query.of)) {
-        Some(row) => {
+    let (private_thread, place, seen) = match (view.get(&room_key(query.of)), view.get(&thread_key(query.of))) {
+        (Some(row), _) => {
             let room = RoomRoster::from_bytes(&row.body).ok()?;
             (false, *room.place(), room.read_by(&reader, owner_standing(cx, facts), &query.within))
         }
-        None => {
-            let thread = PrivateThread::of_thread(&query.of, &view.get(&thread_key(query.of))?.body).ok()?;
+        (None, Some(row)) => {
+            let thread = PrivateThread::of_thread(&query.of, &row.body).ok()?;
             (true, *thread.place(), thread.read_by(&reader, &query.within))
         }
+        (None, None) => return None,
     };
     inside_act_place(cx, &place).ok()?;
     let people = &facts.folded.people;
