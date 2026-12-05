@@ -213,3 +213,49 @@ fn only_an_unknown_outcome_is_not_confirmed() {
     assert_eq!(refused("model.failure.invalid_request", ""), AfterRefusal::Fails);
     assert_eq!(refused("grant.missing_power", ""), AfterRefusal::Fails);
 }
+
+proptest::proptest! {
+    /// LOW (body/steps.rs:34): a page bounds every text of a closed part: the reply, the program and the speech
+    /// by the most bytes of a kept reply, the console by the most shown inline.
+    #[test]
+    fn a_page_cuts_the_reply_the_program_the_speech_and_the_console_to_their_bounds(text in "[a-z\u{e9}\u{1f600} ]{0,64}", most in 0usize..40) {
+        use crate::body::steps::shown_closed;
+        use crate::forms::{HealSeen, Replied, StepClosed, StepEnd};
+        let heal = HealSeen { trimmed_transport_whitespace: false, stripped_code_fence: false, stripped_exec_wrapper: false, discarded_console_blocks: 0, refusal: None };
+        let replied = Replied { model: "a-model".into(), reply: text.clone(), heal, program: Some(text.clone()), speech: Some(text.clone()) };
+        let closed = shown_closed(StepClosed { replied: Some(replied), console: text.clone(), acts: Vec::new(), turn: None, end: StepEnd::NotCarried }, most, most / 2);
+        let replied = closed.replied.expect("the reply stays");
+        for shown in [replied.reply, replied.program.unwrap_or_default(), replied.speech.unwrap_or_default()] {
+            proptest::prop_assert!(shown.len() <= most, "{} bytes past {most}", shown.len());
+        }
+        proptest::prop_assert!(closed.console.len() <= most / 2);
+    }
+}
+
+/// LOW (run.rs:128; old `engine_executor/repl/request.rs`, FIX 15011): the opener of a run an event started comes
+/// from the wake's class (a task's fact, a digest, a message) with no row key and no clock; a child's run has none.
+#[test]
+fn the_opener_names_the_wakes_event_and_holds_no_clock_and_no_key() {
+    use crate::body::window::wake_line;
+    use crate::forms::{Cause, ChildStart, MessageClass, RunRef, SeatRun, WakeCarried};
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::store::RowKey;
+    let id = |n: &[u8]| Id::of(Purpose::new("loop.test"), &[n]);
+    let woken = |kind: &'static str, class: MessageClass| SeatRun {
+        run: RunRef::OfAgent { agent: id(b"agent"), n: 1 },
+        id: id(b"run"),
+        agent: id(b"agent"),
+        landed: 0,
+        wakes: vec![WakeCarried { wake: id(b"wake"), cause: Cause { kind: Name::new(kind), row: RowKey::new(Name::new(kind), id(b"row").to_stored().to_vec()) }, class, caused_by: id(b"agent") }],
+        line: None,
+        recipe: None,
+        wrap_at: None,
+        child: None,
+        left: None,
+    };
+    assert_eq!(wake_line(&woken("tasks.fact", MessageClass::FollowUp)).as_deref(), Some("<turn wake=\"task\" response=\"optional\"/>"));
+    assert_eq!(wake_line(&woken("talk.message", MessageClass::Digest)).as_deref(), Some("<turn wake=\"inbox\" response=\"optional\"/>"));
+    assert_eq!(wake_line(&woken("talk.message", MessageClass::Interrupt)).as_deref(), Some("<turn wake=\"room\" response=\"optional\"/>"));
+    let child = ChildStart { definition: id(b"definition"), version: 1, need: Name::new("loop.test_need"), prompt: RowKey::new(Name::new("talk.message"), vec![1]), narrowing: None, parent: None };
+    assert_eq!(wake_line(&SeatRun { child: Some(child), ..woken("talk.message", MessageClass::FollowUp) }), None);
+}

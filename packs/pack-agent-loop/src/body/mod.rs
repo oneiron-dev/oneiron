@@ -1,7 +1,7 @@
 //! The body: the read of steps, the four moments, and the three entries of `dispatch.seat`.
 
 pub mod run;
-mod steps;
+pub mod steps;
 pub mod window;
 
 use crate::forms::*;

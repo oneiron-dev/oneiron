@@ -17,12 +17,25 @@ fn int(cx: &ActContext, key: &core_pack_api::base::register::Name, default: i64)
     }
 }
 
+/// A closed part as a page shows it: the reply, the program and the speech each cut to the most bytes of a kept
+/// reply, the console to the most bytes shown inline. No text of a page passes its bound.
+pub fn shown_closed(closed: StepClosed, reply_most: usize, console_most: usize) -> StepClosed {
+    let replied = closed.replied.map(|replied| Replied {
+        reply: cut_to(&replied.reply, reply_most),
+        program: replied.program.map(|program| cut_to(&program, reply_most)),
+        speech: replied.speech.map(|speech| cut_to(&speech, reply_most)),
+        ..replied
+    });
+    StepClosed { replied, console: cut_to(&closed.console, console_most), ..closed }
+}
+
 pub(super) fn steps(cx: &ActContext, view: &dyn View, args: &[u8]) -> Result<Vec<u8>, Refusal> {
-    use crate::declaration::{REPLY_KEPT_BYTES_MAX, STEPS_PAGE_DEFAULT, STEPS_PAGE_MAX};
+    use crate::declaration::{CONSOLE_INLINE_BYTES, REPLY_KEPT_BYTES_MAX, STEPS_PAGE_DEFAULT, STEPS_PAGE_MAX};
     let asked: StepsAsked = decode(args, "the input of loop.steps")?;
     let kept = kept_steps(view, &asked.run);
     let size = page_size(asked.size, int(cx, &keys::STEPS_PAGE_DEFAULT, STEPS_PAGE_DEFAULT), int(cx, &keys::STEPS_PAGE_MAX, STEPS_PAGE_MAX));
-    let reply_most = usize::try_from(int(cx, &keys::REPLY_KEPT_BYTES_MAX, REPLY_KEPT_BYTES_MAX).max(0)).unwrap_or(usize::MAX);
+    let most = |key, default| usize::try_from(int(cx, key, default).max(0)).unwrap_or(usize::MAX);
+    let (reply_most, console_most) = (most(&keys::REPLY_KEPT_BYTES_MAX, REPLY_KEPT_BYTES_MAX), most(&keys::CONSOLE_INLINE_BYTES, CONSOLE_INLINE_BYTES));
     let from_here: Vec<_> = kept.iter().filter(|step| step.step >= asked.from).collect();
     let page: Vec<_> = from_here.iter().take(usize::try_from(size).unwrap_or(usize::MAX)).collect();
     let next = from_here.get(page.len()).map(|step| step.step);
@@ -31,11 +44,10 @@ pub(super) fn steps(cx: &ActContext, view: &dyn View, args: &[u8]) -> Result<Vec
         Projection::Whole => page
             .iter()
             .map(|step| {
-                let closed = step.closed.clone().map(|closed| StepClosed { replied: closed.replied.map(|replied| Replied { reply: cut_to(&replied.reply, reply_most), ..replied }), ..closed });
-                StepShown::Whole { step: step.step, opened: step.opened.clone(), closed }
+                StepShown::Whole { step: step.step, opened: step.opened.clone(), closed: step.closed.clone().map(|closed| shown_closed(closed, reply_most, console_most)) }
             })
             .collect(),
-        Projection::ConsolesOnly => page.iter().map(|step| StepShown::Console { step: step.step, console: step.closed.as_ref().map(|closed| closed.console.clone()) }).collect(),
+        Projection::ConsolesOnly => page.iter().map(|step| StepShown::Console { step: step.step, console: step.closed.as_ref().map(|closed| cut_to(&closed.console, console_most)) }).collect(),
         Projection::ActsOnly => page
             .iter()
             .map(|step| StepShown::Acts { step: step.step, acts: step.closed.as_ref().map(|closed| closed.acts.clone()).unwrap_or_default(), turn: step.closed.as_ref().and_then(|closed| closed.turn) })
