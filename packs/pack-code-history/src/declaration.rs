@@ -57,8 +57,9 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::REPO_REGISTER, "register", "repository", verbs::REPO_ARCHIVE),
         write(verbs::REPO_CAPTURE, "capture", "captured", verbs::REPO_ARCHIVE),
         write(verbs::REPO_ARCHIVE, "repository", "repository", verbs::REPO_RESTORE),
-        // A file made a document is taken back with its repository's archive: no verb of its own undoes it yet.
-        write(verbs::FILE_OPEN, "file_open", "file_opened", verbs::REPO_ARCHIVE),
+        // No verb takes one file document back yet, and the repository's archive would take far more than the act:
+        // its undo is unstated.
+        at_input(VerbDecl::write(verbs::FILE_OPEN, form("file_open"), form("file_opened"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS])),
         write(verbs::REPO_RESTORE, "repository", "repository", verbs::REPO_ARCHIVE),
         write(verbs::CHANGE_OPEN, "change_open", "change", verbs::CHANGE_WITHDRAW),
         write(verbs::CHANGE_WITHDRAW, "change", "change", verbs::CHANGE_OPEN),
