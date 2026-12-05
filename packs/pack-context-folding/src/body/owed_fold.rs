@@ -38,11 +38,15 @@ pub(crate) struct CompactAsk {
 }
 
 /// The asker's note of one ask, in its own row of `fold.pending` written from the turns the ask was made on (the
-/// note may quote any of them): an erase of one takes it, a redaction seals it, and neither touches the flight.
+/// note may quote any of them): an erase of one takes it, a redaction seals it, and neither touches the flight. A note
+/// joined from earlier asks is written from every list those asks were made on (`sources`, kept so that a note owed
+/// again under a new key is written from all of them again). The note never goes to the writer (`land_fold`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AskNote {
     pub run: Id,
     pub note: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<RowKey>,
 }
 
 /// The key of the note of the ask at `ask`: outside the run's prefix, so no scan of the run's asks or marks reads it.
@@ -50,9 +54,22 @@ fn note_key(ask: &RowKey) -> RowKey {
     RowKey::new(kinds::PENDING, [b"note/".as_slice(), &ask.key].concat())
 }
 
-/// The note of the ask at `ask`, as this act's view gives it (none when it has none or is not shown).
-fn note_of(call: &Call<'_>, ask: &RowKey) -> Option<String> {
-    call.view.get(&note_key(ask)).and_then(|row| row.read_in_form::<AskNote>().ok()).map(|note| note.note)
+/// The note of the ask at `ask` and the rows it is written from, as this act's view gives it (none when it has none
+/// or is not shown); a note stored before `sources` was kept is written from `asked_on`.
+fn note_of(call: &Call<'_>, ask: &RowKey, asked_on: &[RowKey]) -> Option<(String, Vec<RowKey>)> {
+    let note = call.view.get(&note_key(ask)).and_then(|row| row.read_in_form::<AskNote>().ok())?;
+    Some((note.note, if note.sources.is_empty() { asked_on.to_vec() } else { note.sources }))
+}
+
+/// Every row of `lists` once, in the order first named.
+fn union_of<'a>(lists: impl IntoIterator<Item = &'a [RowKey]>) -> Vec<RowKey> {
+    let mut all: Vec<RowKey> = Vec::new();
+    for key in lists.into_iter().flatten() {
+        if !all.contains(key) {
+            all.push(key.clone());
+        }
+    }
+    all
 }
 
 /// The ask at `key` deleted, with its note where this act is shown it: a sealed note stays sealed, for the Owner to
@@ -100,10 +117,12 @@ fn put_ask(call: &Call<'_>, key: RowKey, place: core_pack_api::rows::scope::Plac
     call.core.memory().put_table_row(call.view, call.kind(&kinds::RUN_STATE), &call.writer(), draft, &[])
 }
 
-/// The note of the ask at `ask` put in its own row, written from the turns the ask was made on.
-fn put_note(call: &Call<'_>, ask: &RowKey, place: core_pack_api::rows::scope::Place, run: Id, note: String, asked_on: &[RowKey]) -> Result<Batch, Refusal> {
-    let draft = Draft::in_form(note_key(ask), kinds::PENDING, place, &AskNote { run, note }).map_err(|_| unreadable("the ask's note"))?;
-    call.core.memory().put_table_row(call.view, call.kind(&kinds::PENDING), &call.writer(), draft, asked_on)
+/// The note of the ask at `ask` put in its own row, written from `sources` (every list of turns its words were asked
+/// on). A SEALED source refuses the put `fold.span_sealed`: nothing is written from a sealed row.
+fn put_note(call: &Call<'_>, ask: &RowKey, place: core_pack_api::rows::scope::Place, run: Id, note: String, sources: Vec<RowKey>) -> Result<Batch, Refusal> {
+    super::band_of_rows(call, &sources)?;
+    let draft = Draft::in_form(note_key(ask), kinds::PENDING, place, &AskNote { run, note, sources: sources.clone() }).map_err(|_| unreadable("the ask's note"))?;
+    call.core.memory().put_table_row(call.view, call.kind(&kinds::PENDING), &call.writer(), draft, &sources)
 }
 
 /// The answer that owes `order`: the work keyed by the ask's own row, so a run folds again after a fold ended.
@@ -121,11 +140,9 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     // A second ask before its fold starts joins its note to the waiting one (old `folds.rs`, `SelfFoldCall::Compact`);
     // the ask in flight keeps its own, in its own row.
     let waiting: Vec<&(RowKey, CompactAsk)> = asks.iter().filter(|(_, ask)| !ask.in_flight).collect();
-    let earlier = waiting.iter().filter_map(|(key, _)| note_of(call, key)).reduce(|a, b| format!("{a}\n{b}"));
-    let note = match (earlier, args.note) {
-        (Some(earlier), Some(note)) => Some(format!("{earlier}\n{note}")),
-        (earlier, note) => note.or(earlier),
-    };
+    let earlier: Vec<(String, Vec<RowKey>)> = waiting.iter().filter_map(|(key, ask)| note_of(call, key, &ask.asked_on)).collect();
+    let noted_on = union_of(earlier.iter().map(|(_, sources)| sources.as_slice()).chain([args.turns.as_slice()]));
+    let note = earlier.into_iter().map(|(note, _)| note).chain(args.note).reduce(|a, b| format!("{a}\n{b}"));
     if args.turns.is_empty() {
         return Err(Refusal::new(words::INPUT_UNREADABLE, "an ask to fold names the log's turns; this one names none"));
     }
@@ -156,7 +173,7 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     let ask = CompactAsk { run: args.run, asked_on: args.turns, in_flight: order.is_some(), asker };
     batch = batch.and(put_ask(call, key.clone(), call.cx.place, &ask)?);
     if let Some(note) = note {
-        batch = batch.and(put_note(call, &key, call.cx.place, args.run, note, &ask.asked_on)?);
+        batch = batch.and(put_note(call, &key, call.cx.place, args.run, note, noted_on)?);
     }
     let folds = rows.marks.iter().map(|(_, row)| row.mark.fold).collect();
     let answer = Answer { output: output(&CompactAsked { folds }), batch, ..Answer::default() };
@@ -185,10 +202,11 @@ fn answered_and_next(call: &Call<'_>, order: &WriteOrder, from: u64, landed: Opt
         let Ok(Some(next)) = order_over(call, order.run, ask.asked_on.clone(), from, key.clone(), ask.asker.or(order.reader)) else {
             return Ok(answer);
         };
-        let note = note_of(call, &owed);
+        let note = note_of(call, &owed, &ask.asked_on);
         answer.batch = std::mem::take(&mut answer.batch).and(put_ask(call, key.clone(), call.cx.place, &CompactAsk { in_flight: true, ..ask.clone() })?);
-        if let Some(note) = note {
-            answer.batch = std::mem::take(&mut answer.batch).and(put_note(call, &key, call.cx.place, order.run, note, &ask.asked_on)?);
+        // The note goes on with its ask, written from the same rows; a source sealed since keeps it from going on.
+        if let Some(Ok(note)) = note.map(|(note, sources)| put_note(call, &key, call.cx.place, order.run, note, sources)) {
+            answer.batch = std::mem::take(&mut answer.batch).and(note);
         }
         return Ok(owing(answer, &next));
     };
@@ -205,7 +223,7 @@ fn answered_and_next(call: &Call<'_>, order: &WriteOrder, from: u64, landed: Opt
 
 /// The writer's instructions: the request is JSON (the span's turns, the pins, the note, the summary's budget); the
 /// reply is one JSON object with exactly `from`, `through` and `summary`.
-const WRITER_TEXT: &str = "You fold a span of an agent's own log into one summary in the agent's own voice. The request is a JSON object: `from` and `through` name the span, `steps` its turns, `pins` lines to keep word for word, `note` the agent's note, `max_summary_tokens` the summary's budget. Answer with ONE JSON object and nothing else: {\"from\": <from>, \"through\": <through>, \"summary\": \"...\"}.";
+const WRITER_TEXT: &str = "You fold a span of an agent's own log into one summary in the agent's own voice. The request is a JSON object: `from` and `through` name the span, `steps` its turns, `pins` lines to keep word for word, `max_summary_tokens` the summary's budget. Answer with ONE JSON object and nothing else: {\"from\": <from>, \"through\": <through>, \"summary\": \"...\"}.";
 
 /// The role the writer's call is bound by (`fold.writer` `auto`: the role `compaction` of `model.roles`).
 const WRITER_ROLE: &str = "compaction";
@@ -313,19 +331,16 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
             },
         }
     }
-    // The note is read here, through the live ask's note row, never from the order (the work's bytes carry keys and
-    // versions only). An ask gone ends the fold before the writer's call. A note no longer shown (an erase of a turn
-    // it was asked on, in the span or in the hot tail, takes it; a redaction seals it) is not sent: nothing of it
-    // leaves, and the span, read at its versions, is folded without it.
+    // An ask gone ends the fold before the writer's call. The ask's NOTE never goes to the writer (the lead's rule A of
+    // 6 Dec 2026: a row whose level is not known never leaves, and a note's row carries none): the span is folded
+    // without it, as a note not shown always was. So the only words the writer is handed are the span's turns, the
+    // rows the epoch is written from (rule B), and no turn of the hot tail goes.
     if order.asks.iter().any(|ask| call.view.get(ask).is_none()) {
         return give_up(words::SOURCE_GONE);
     }
-    let notes: Vec<(RowKey, String)> = order.asks.iter().filter_map(|ask| note_of(call, ask).map(|note| (note_key(ask), note))).collect();
-    let note = notes.iter().map(|(_, note)| note.clone()).reduce(|a, b| format!("{a}\n{b}"));
-    // The band of what the writer would be handed and the epoch would carry: the highest of every turn read and, when
-    // a note goes, of the turns it was asked on (its row's sources). A SEALED row ends the fold `fold.span_sealed`.
-    let noted: Vec<RowKey> = if notes.is_empty() { Vec::new() } else { asks_of(call, order.run).into_iter().filter(|(key, _)| order.asks.contains(key)).flat_map(|(_, ask)| ask.asked_on).collect() };
-    let Ok(band) = super::band_of_rows(call, span.iter().chain(&noted)) else { return give_up(words::SPAN_SEALED) };
+    // The band of what the writer is handed and the epoch carries: the highest of every turn read. A SEALED row ends
+    // the fold `fold.span_sealed`.
+    let Ok(band) = super::band_of_rows(call, span) else { return give_up(words::SPAN_SEALED) };
     // NEEDS[R8-LEAVE-JUDGE]: FAIL CLOSED as claim-extraction does (need G109): no route is PROVED allowed for a row's
     // words yet (an offer's locality is the catalogue's word), so only a span public to every route goes to the
     // writer; any other is kept raw, its work ended `fold.route_not_proved`. The one leave judge replaces this line.
@@ -353,14 +368,14 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
     let tries = tries_of(call);
     // A retry's request names the check the try before failed and its number: an inner call is named by its caller
     // and the request, so a retry with the same request would find the earlier call again instead of asking anew.
-    // The agent's note of its asks to fold goes to the writer (old `driver/request.rs`), as its row holds it now.
+    // The agent's note of its asks to fold, which old `driver/request.rs` sent, stays home (rule A, above).
     // The pins: each failed turn's first console line, kept word for word (old `compaction_host/pending.rs`); the
     // request carries them and the check fails a summary that drops one (old `compaction/gate.rs`).
     let pins = summary_checks::window_pins(texts.iter().map(String::as_str));
     // A first step whose pins alone pass the budget is folded alone, its summary's budget raised by its pins' lines.
     let pinned = tokens(&pins.join("\n"));
     let budget = if pinned > budget { budget.saturating_add(pinned) } else { budget };
-    let mut request = summary_checks::request_input(order.from, &steps, &pins, note.as_deref(), budget, failed);
+    let mut request = summary_checks::request_input(order.from, &steps, &pins, None, budget, failed);
     if failed.is_some() {
         request["try"] = serde_json::Value::from(number);
     }
@@ -379,12 +394,12 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
     };
     // The chief's rule of 03:45: this call may be held, and it names in `ActInput::binds` every row its request is
     // made from, read in this act: every turn of the span read (the turns past the cut too: the budget the request
-    // carries is the share of all of them), the ask's own row and its note's row (the request carries the note), and
-    // the hub's fill turn at this place, the row its walk's attempts bind their fill to (the hub marks `model.fill`
+    // carries is the share of all of them), the ask's own row (its note's row shapes no request), and the hub's fill
+    // turn at this place, the row its walk's attempts bind their fill to (the hub marks `model.fill`
     // nameable by its callers: one yes covers the walk and the fill). The Gate reads each named row through this
     // body's view (landing 70): a row changed or erased between the ask and the yes ends the held call, and no
     // request leaves. The stubs this act reads to number the epoch shape no request and are not named.
-    let binds = read.iter().chain(&order.asks).cloned().chain(notes.iter().map(|(key, _)| key.clone())).chain([crate::hub::fill_turn(&call.cx.place)]).collect();
+    let binds = read.iter().chain(&order.asks).cloned().chain([crate::hub::fill_turn(&call.cx.place)]).collect();
     let answered = match call.core.call_verb(&crate::hub::GENERATE_UNKEPT, &ActInput { args: output(&asked), binds, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => postcard::from_bytes::<CallAnsweredHead>(&bytes).map_err(|_| unreadable("the writer's answer"))?,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
