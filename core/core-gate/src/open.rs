@@ -148,11 +148,19 @@ pub struct OpenExtra {
     pub host_key: Option<KeyHandle>,
     /// The first recovery root in start A; not read in the other starts.
     pub recovery_root: RecoveryRoot,
+    /// THE GATE ON THE RAISE (off by default; the switch's join, run 10). On, an act on `vault.crypto_policy` may ask
+    /// the next act for a signature line above format 1. Off, every such act counts for nothing in the fold, wherever
+    /// it was signed and however it arrives, and the signer refuses it (`secret.policy_line_raise_not_built`).
+    ///
+    /// What a vault does with it off: states the policy and its lists, signs format 2 by its pinned root, holds a
+    /// restored backup's policy until the Owner states it again, ends a fork. What it can NOT do: raise the line, since
+    /// a verifier needs a second key's pins through a path an attacker does not control, and those are not built yet.
+    pub line_raise_allowed: bool,
 }
 
 impl Default for OpenExtra {
     fn default() -> OpenExtra {
-        OpenExtra { fresh: Arc::new(SecretFresh), first_person_kind: PersonKind::Human, host_key: None, recovery_root: RecoveryRoot::MadeHere }
+        OpenExtra { fresh: Arc::new(SecretFresh), first_person_kind: PersonKind::Human, host_key: None, recovery_root: RecoveryRoot::MadeHere, line_raise_allowed: false }
     }
 }
 
@@ -235,6 +243,11 @@ impl OpenRequest {
     }
     pub fn recovery_root(mut self, root: RecoveryRoot) -> OpenRequest {
         self.extra.recovery_root = root;
+        self
+    }
+    /// The open with [`OpenExtra::line_raise_allowed`] as given.
+    pub fn line_raise_allowed(mut self, allowed: bool) -> OpenRequest {
+        self.extra.line_raise_allowed = allowed;
         self
     }
     pub fn open(self) -> Result<Gate, Refusal> {
@@ -484,7 +497,8 @@ impl Gate {
 
         // 3. The tables from the catalogue as it is (on an empty store: the build alone), and the
         // table of verbs for the bodies this machine has.
-        let tables = open_tables_from(&core, &compiled, &view)?.tables;
+        let mut tables = open_tables_from(&core, &compiled, &view)?.tables;
+        tables.line_raise_allowed = extra.line_raise_allowed;
         let verbs = build_verb_table(&tables, &crate::core_body::all(), &bodies, &view)?;
         let copy = copy_state_here(&view);
         let mut gate = Gate::from_parts(
@@ -500,6 +514,7 @@ impl Gate {
         );
         gate.compiled = compiled;
         gate.bodies = bodies;
+        gate.line_raise_allowed = extra.line_raise_allowed;
         // A number of this process (Run's journal tells this boot's tries from an earlier one's).
         gate.boot = Id::of(PURPOSE_BOOT, &[&extra.fresh.draw(b"boot")]);
         gate.fresh = extra.fresh.clone();
@@ -595,7 +610,8 @@ pub(crate) fn rebuild_tables(gate: &mut Gate, _times: Times) -> Result<(), Refus
 
 fn rebuild_with(gate: &mut Gate, core: &core_pack_api::Declaration) -> Result<(), Refusal> {
     let view = gate.store.snapshot();
-    let tables = open_tables_from(core, &gate.compiled, &view)?.tables;
+    let mut tables = open_tables_from(core, &gate.compiled, &view)?.tables;
+    tables.line_raise_allowed = gate.line_raise_allowed;
     let verbs = build_verb_table(&tables, &crate::core_body::all(), &gate.bodies, &view)?;
     commit::set_kinds(gate, kinds_for_store(&tables))?;
     gate.tables = Arc::new(tables);

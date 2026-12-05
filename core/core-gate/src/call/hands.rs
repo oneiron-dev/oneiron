@@ -551,7 +551,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         Step::WayBack => {
             let answer = body(&cx, &view, input, &facts)?;
             let acts = sign_drafts(gate, read, &judged.actor, &answer.acts, times)?;
-            let held = acts.first().ok_or_else(|| not_built(route, "the way back made no signed act"))?;
+            let held = acts.iter().find(|act| act.body.kind == core_people::acts::KIND_WAY_BACK_HELD).ok_or_else(|| not_built(route, "the way back made no signed act"))?;
             let started: people::WayBackStarted = postcard::from_bytes(&answer.output).map_err(|_| not_built(route, "the way back's answer names no end of its wait"))?;
             let landing = people::arm_deadline(&view, &facts, &crate::tables::jobs::WAY_BACK_LANDING, held.id().0, started.due)?;
             let mut out = plain(answer.output, answer.batch.and(landing), &view);
