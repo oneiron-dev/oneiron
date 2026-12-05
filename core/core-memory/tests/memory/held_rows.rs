@@ -1,5 +1,5 @@
-//! The row only named holders read (the first build run): Memory writes a held row's holders row at its birth (its
-//! writer alone), keeps it through the holder's rewrite, judges the row by it on every read, takes it with the row,
+//! The row only named holders read (the first build run): Memory writes a held row's holders row at its birth (it
+//! names its writer), keeps it through the holder's rewrite, judges the row by it on every read, takes it with the row,
 //! and an erased person leaves every list; a held row enters no shared index.
 
 use super::body_moves::{Vault, card_kind, id, page, page_kind, whole};
@@ -35,7 +35,7 @@ use core_rows::store::RowKey;
 fn a_held_rows_writer_is_its_first_holder_and_only_its_holders_read_it() {
     let mut v = Vault::new();
     let key = anns_page(&mut v, &held());
-    assert_eq!(holders_of(&v.view(), &key), Some(Holders::of_writer(id("ann"))), "the writer alone");
+    assert_eq!(holders_of(&v.view(), &key), Some(Holders::of_writer(id("ann"))), "the list names its writer");
     let view = v.view();
     let eid = EntityId(core_base::fingerprint::Id::from_stored(&key.key).expect("an entity's key"));
     assert!(read_row(&view, &member("ann"), &key).is_some() && read_document(&view, &member("ann"), eid).is_some(), "ann reads her page and its words");

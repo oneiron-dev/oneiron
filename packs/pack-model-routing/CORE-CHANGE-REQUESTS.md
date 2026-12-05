@@ -68,3 +68,7 @@ MR-HEAL-ERASE | `KindDecl::goes_with(&[kind])` of a PLAIN kind reaches the rows 
 
 The twenty-third run (a mend of the heal report). One new need.
 MR-HEAL-BESIDE | an `Expected` over a table and a key prefix: no row was put, changed or deleted under it since the commit the view saw | a remove misses a count a report put beside it inside its place | a report beside the remove of its model's row leaves no count (closed at the remove's own place; open at a place inside it)
+
+The twenty-fourth run (a route is an offer, the chief's correction). Two new needs.
+MR-ROUTE-BIND | the Gate takes the route a fill leaves by from the filling call (a route name on `PortCall` or `BoundEnvelope`), not from the request's bytes | the route name rides inside the port's bytes, which no Gate reads | the core's judge binds the route of a model request (person-window design, C2)
+MR-ROUTE-HOST | the core's Setting per route is reset (or held for the Owner) when the host the route's requests go to changes | the route name follows the offer's name, not its host | a route the Owner set stays on the host he set it for

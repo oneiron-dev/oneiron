@@ -576,10 +576,12 @@ fn the_kinds_and_words_are_declared_once() {
     let archive = ks.iter().find(|k| k.name == core_rows::memory::KIND_ARCHIVE_MARK).unwrap();
     assert!(matches!(archive.travel, Travel::StaysOnOneMachine { .. }));
     // What stays on one machine: the archive mark, the record of a sweep (third pass), the rows beside the
-    // erase marks by the bare key, and every index kind but the vector.
+    // erase marks by the bare key, the Owner's access log of this machine's acts (PERSONBAND-OWNER-READ), and every
+    // index kind but the vector.
     let local = |k: &KindDecl| {
         k.name == archive.name
             || k.name == core_memory::shapes::KIND_ERASE_SWEPT
+            || k.name == core_rows::memory::KIND_OWNER_ACCESS
             || k.name == core_memory::shapes::KIND_ERASED_BY_KEY
             || (k.table.is_under(&index::INDEX_PREFIX) && k.table != index::TABLE_VECTOR)
     };

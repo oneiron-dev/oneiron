@@ -3,8 +3,8 @@
 
 use crate::exchange::{AppState, Next, next};
 use crate::forms::{self, AppRequest, AppResponse, Header, StateRow, StateSeen, StateSwap, StateWritten, VerbCalled};
-use crate::request::{GUEST_HOST, application_query, caller_response, guest_request};
-use crate::{declaration, imports, words};
+use crate::request::{GUEST_HOST, application_query, caller_response, guest_request, is_app_path, is_header};
+use crate::{declaration, imports, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::runner::{IMPORT_NOT_NAMED, ImportAnswer, RunnerInstance, RunnerStep};
@@ -17,6 +17,22 @@ fn every_error_word_is_under_the_packs_name_and_no_setting_of_the_pack_names_a_r
     let d = declaration();
     assert!(d.words.error_words.iter().all(|word| word.is_under(&crate::PACK)));
     assert!(d.keys.is_empty(), "{:?}", d.keys.iter().map(|key| &key.name).collect::<Vec<_>>());
+}
+
+/// HIGH 4 and MED 2 of the reading: no write verb declares an undo that would not restore what it changed as it
+/// stood. A request's undo would clear state other requests wrote; an enable over an off row pins the tree published
+/// now; a disable's reverse would pin again the same way. The clear says it cannot be undone.
+#[test]
+fn no_verb_declares_an_undo_that_does_not_restore_the_row_as_it_stood() {
+    use core_pack_api::{Access, Undo};
+    for verb in declaration().verbs {
+        let expected = if verb.name == verbs::STATE_CLEAR { Some(Undo::OneWay) } else if verb.name == verbs::STATE_READ { None } else { Some(Undo::Unstated) };
+        let undo = match verb.access {
+            Access::Write { undo, .. } => Some(undo),
+            Access::Read => None,
+        };
+        assert_eq!(undo, expected, "{}", verb.name);
+    }
 }
 
 /// No state in the vault: every key reads as absent.
@@ -35,7 +51,7 @@ fn any_case(name: &str, upper: Vec<bool>) -> String {
 
 fn header_strategy() -> impl Strategy<Value = Header> {
     let names: Vec<&'static str> = PRIVATE.iter().chain(HOP.iter()).chain(PLAIN.iter()).copied().chain(["host"]).collect();
-    (prop::sample::select(names), prop::collection::vec(any::<bool>(), 0..24), prop::collection::vec(any::<u8>(), 0..8))
+    (prop::sample::select(names), prop::collection::vec(any::<bool>(), 0..24), prop::collection::vec(0x20u8..0x7f, 0..8))
         .prop_map(|(name, upper, value)| Header { name: any_case(name, upper), value })
 }
 
@@ -49,7 +65,7 @@ proptest! {
     /// kept in its order.
     #[test]
     fn the_guest_sees_no_private_or_hop_header_and_keeps_every_plain_one(headers in prop::collection::vec(header_strategy(), 0..12)) {
-        let guest = guest_request(&request_with(headers.clone(), String::new()));
+        let guest = guest_request(&request_with(headers.clone(), String::new())).expect("a request of headers that read");
         let names: Vec<String> = guest.headers.iter().map(|h| h.name.to_ascii_lowercase()).collect();
         for name in &names[..names.len() - 2] {
             prop_assert!(!PRIVATE.contains(&name.as_str()) && !HOP.contains(&name.as_str()) && name != "host", "{name} reached the guest");
@@ -66,7 +82,7 @@ proptest! {
     fn a_header_the_connection_header_nominates_is_taken_off(name in prop::sample::select(PLAIN.to_vec()), upper in prop::collection::vec(any::<bool>(), 0..24)) {
         let nominated = format!(" {} , keep-alive", any_case(name, upper));
         let headers = vec![Header { name: "Connection".into(), value: nominated.into_bytes() }, Header { name: name.into(), value: b"v".to_vec() }];
-        let guest = guest_request(&request_with(headers, String::new()));
+        let guest = guest_request(&request_with(headers, String::new())).expect("a request of headers that read");
         prop_assert!(guest.headers.iter().all(|h| !h.name.eq_ignore_ascii_case(name)));
     }
 
@@ -128,10 +144,11 @@ proptest! {
         prop_assert_eq!(state.written().map(|(_, row)| row.value.clone()).collect::<Vec<_>>(), vec![vec![a]]);
     }
 
-    /// The commit guards every key the guest read as well as every key it wrote, and each key is read from the
-    /// vault once, when the guest first names it: a handler that reads A and writes B commits on no stale A.
+    /// Every key the guest read as well as every key it wrote is looked at (the set `app.handle` puts an expectation
+    /// on in its batch), and each key is read from the vault once, when the guest first names it. That the batch's
+    /// guard refuses a stale key is proved through the base host, not here.
     #[test]
-    fn every_key_the_guest_read_or_wrote_is_guarded_and_read_once(steps in prop::collection::vec((0..4usize, any::<bool>()), 0..16)) {
+    fn every_key_the_guest_read_or_wrote_is_looked_at_and_read_once(steps in prop::collection::vec((0..4usize, any::<bool>()), 0..16)) {
         let mut asked: Vec<String> = Vec::new();
         let mut load = |key: &str| { asked.push(key.to_owned()); None };
         let mut state = AppState::default();
@@ -212,4 +229,66 @@ fn a_guest_that_ends_answers_its_response_and_one_that_traps_fails() {
     assert!(matches!(next(RunnerStep::Done { output: vec![1, 2, 3] }, &imports::ALL, &mut state, &mut none), Next::Failed(_)));
     assert!(matches!(next(RunnerStep::Trapped { word: Name::new("sandbox.trap") }, &imports::ALL, &mut state, &mut none), Next::Failed(_)));
     assert!(matches!(next(RunnerStep::OutOfBudget { setting: Name::new("sandbox.fuel") }, &imports::ALL, &mut state, &mut none), Next::Failed(_)));
+}
+
+/// A re-run's guest that asked otherwise than the first run's ends the act with the core's word
+/// (`runner::REPLAY_DIVERGED`), never as the handler's failure and never with another import answered.
+#[test]
+fn a_replay_that_diverged_ends_the_act_with_the_cores_word() {
+    let mut state = AppState::default();
+    assert_eq!(next(RunnerStep::Trapped { word: core_pack_api::runner::REPLAY_DIVERGED }, &imports::ALL, &mut state, &mut none), Next::Diverged);
+    assert_eq!(state, AppState::default(), "nothing was written");
+}
+
+/// A path of URI path characters, from `/`: what the old route handed the guest.
+fn app_path_strategy() -> impl Strategy<Value = String> {
+    prop::collection::vec(prop::sample::select(vec!["a", "b-c", "x.js", "%20", "~u", "k=v", "@", ":", "+", ""]), 0..5).prop_map(|parts| format!("/{}", parts.join("/")))
+        .prop_filter("no authority", |path| !path.starts_with("//"))
+}
+
+proptest! {
+    /// MED 3 of the reading, the old rule (old `route.rs` `ArtifactRoute::parse`, `BundlePath::parse`; old
+    /// `backend.rs`'s target parsed as a URI): an app-relative path reaches the guest as it is; the same path with a
+    /// query, a fragment, a scheme and host, an authority, a byte that is no URI path character or a `%` that does not
+    /// decode is refused, and no guest request is made of it.
+    #[test]
+    fn only_an_app_relative_path_reaches_the_guest(path in app_path_strategy(), spoil in 0..8usize) {
+        prop_assert!(is_app_path(&path), "{path}");
+        let guest = guest_request(&AppRequest { path: path.clone(), ..request_with(Vec::new(), "n=1".into()) }).expect("an app-relative path");
+        prop_assert_eq!(guest.target, format!("{path}?n=1"));
+        let spoiled = match spoil {
+            0 => format!("{path}?channel=preview"),
+            1 => format!("{path}#top"),
+            2 => format!("https://example.com{path}"),
+            3 => format!("/{path}"),
+            4 => path.trim_start_matches('/').to_owned() + "x",
+            5 => format!("{path}/a b"),
+            6 => format!("{path}/%zz"),
+            _ => format!("{path}/\u{e9}"),
+        };
+        prop_assert!(!is_app_path(&spoiled), "{spoiled}");
+        prop_assert!(guest_request(&AppRequest { path: spoiled, ..request_with(Vec::new(), String::new()) }).is_none(), "no guest request of a spoiled path");
+    }
+
+    /// LOW of the reading, the old header map's rule: a header whose value holds a control byte other than tab (CR,
+    /// LF, NUL, DEL) or whose name is no token is refused with the request; a visible value and a token name read.
+    #[test]
+    fn a_header_reads_only_by_the_old_header_maps_rule(value in prop::collection::vec(0x20u8..0x7f, 0..8), bad in prop::sample::select(vec![0u8, b'\r', b'\n', 0x7f, 0x1f])) {
+        prop_assert!(is_header(&Header { name: "X-App".into(), value: value.clone() }), "a visible value reads");
+        let mut spoiled = value.clone();
+        spoiled.push(bad);
+        prop_assert!(!is_header(&Header { name: "X-App".into(), value: spoiled.clone() }), "a control byte does not read");
+        prop_assert!(guest_request(&request_with(vec![Header { name: "X-App".into(), value: spoiled }], String::new())).is_none(), "the request is refused");
+        prop_assert!(!is_header(&Header { name: "X App".into(), value: value.clone() }), "a name with a space is no token");
+        prop_assert!(!is_header(&Header { name: String::new(), value }), "an empty name is none");
+    }
+}
+
+/// The old `strip_hop_headers` read a `connection` value only when it was visible ASCII (`HeaderValue::to_str`) and
+/// a nominated name only when it was a header name: such a value nominates nothing, and the header stays.
+#[test]
+fn a_connection_value_that_is_not_visible_ascii_nominates_nothing() {
+    let headers = vec![Header { name: "Connection".into(), value: b"x-app, caf\xe9".to_vec() }, Header { name: "X-App".into(), value: b"v".to_vec() }];
+    let guest = guest_request(&request_with(headers, String::new())).expect("bytes from 0x80 read in a value");
+    assert!(guest.headers.iter().any(|h| h.name == "X-App"), "a value that is not visible ASCII nominated nothing");
 }

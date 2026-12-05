@@ -133,8 +133,8 @@ fn remove_row(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey, mark: &Mark) -
     b.and(take_out(view, ix, key))
 }
 
-/// The bytes of one row, its lineage and its archive mark as deletes, and (in the batch's upkeep)
-/// every index entry; no mark.
+/// The bytes of one row, its lineage, its holders row, the Owner's access records of it and its archive mark as
+/// deletes, and (in the batch's upkeep) every index entry; no mark.
 pub(crate) fn take_out(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey) -> Batch {
     let mut b = Batch::new();
     if view.get(key).is_some() {
@@ -146,6 +146,8 @@ pub(crate) fn take_out(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey) -> Ba
     if view.get(&crate::holders::holders_key(key)).is_some() {
         b = b.delete(crate::holders::holders_key(key));
     }
+    // The Owner's access records of a held row go with it, as its holders row does (PERSONBAND-OWNER-READ).
+    b = b.and(crate::holders::owner_access_taken_out(view, key));
     if is_archived(view, key) {
         b = b.delete(archive_key(key));
     }

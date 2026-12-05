@@ -575,6 +575,17 @@ pub struct CallAsked {
     pub voice: Option<String>,
 }
 
+/// What an attempt hands the filler at `model.slot`'s `serve`: the [`SlotRequest`], then the name of the route the
+/// request leaves by ([`route_name_of`] its offer), so the core can bind the route it judges. Its bytes are the
+/// `SlotRequest`'s with the name after them: a filler that reads a `SlotRequest` alone reads the same request. The
+/// name is the catalogue's, never a row's key or a word of the person. NAMES[model-wire]: read this form to hear the
+/// route.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SlotRequestOnRoute {
+    pub request: SlotRequest,
+    pub route_name: String,
+}
+
 /// Where an offer's model runs (old `ModelLocality`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Locality {
@@ -743,6 +754,34 @@ pub struct OfferAble {
     pub provider: String,
     pub locality: Locality,
     pub paid: PaidBy,
+}
+
+/// The route an able offer's requests leave by, as `model.offers` shows it. A route is an OFFER. The pack names
+/// no level: what may leave by a route is the core's Setting, keyed by the route.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfferRoute {
+    pub offer: String,
+    /// [`route_name_of`] the offer.
+    pub route_name: String,
+    /// The host its requests go to, from its provider's row; None: a model on this machine.
+    pub host: Option<String>,
+}
+
+/// The first segments of every route's name: `model.route.<offer's name>`.
+pub const ROUTE_NAME_PREFIX: &str = "model.route.";
+
+/// The name of the route an offer's requests leave by: `model.route.<offer's name>`, one per offer. Empty when the
+/// offer's name forms no name (`a-z`, `0-9`, `_`, `-`, joined by `.`).
+pub fn route_name_of(offer: &str) -> String {
+    Name::parse(&format!("{ROUTE_NAME_PREFIX}{offer}")).map(|name| name.as_str().to_string()).unwrap_or_default()
+}
+
+/// The answer of `model.offers`: what it showed before 0.3.0, then the route of each able offer in the same order.
+/// Its bytes are the [`OffersShown`]'s with the routes after them: a reader of `OffersShown` alone reads the same.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffersShownOnRoutes {
+    pub offers: OffersShown,
+    pub routes: Vec<OfferRoute>,
 }
 
 /// The output of `model.offers`: for this caller and this place only.

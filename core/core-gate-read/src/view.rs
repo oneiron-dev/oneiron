@@ -136,6 +136,10 @@ pub struct NarrowedView {
     made: RefCell<MadeByMemory>,
     /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
     writer: Option<core_rows::memory::Writer>,
+    /// For each of `readers`, true when it judges a write of a core verb ([`View::callers_value`]): a PERSON or a
+    /// machine on the act's way (the actor, the one it acts for), never a pack's own Grant nor the audience. The
+    /// caller alone until [`NarrowedView::judging_writes_by`] says more.
+    judges_writes: Vec<bool>,
 }
 
 /// What Memory's moves made for the body of one act, kept by the act's own view as its door answers
@@ -269,6 +273,7 @@ impl NarrowedView {
     pub fn new(read: &ReadState, body: BodyOf, caller: Reader, audience: Vec<Reader>) -> NarrowedView {
         let mut readers = vec![caller];
         readers.extend(audience);
+        let judges_writes = readers.iter().enumerate().map(|(at, _)| at == 0).collect();
         NarrowedView {
             base: RefCell::new(read.snapshot.clone().shown()),
             earlier: RefCell::new(Vec::new()),
@@ -279,7 +284,17 @@ impl NarrowedView {
             served: RefCell::new(BTreeMap::new()),
             made: RefCell::default(),
             writer: None,
+            judges_writes,
         }
+    }
+
+    /// The view whose core writes are judged by every reader `judges` marks (in the order of the readers, the caller
+    /// first; a reader past its end judges none): the Gate marks each PERSON or machine holder on the act's way and
+    /// leaves out a pack's own Grant (the reading of Sun 6 Dec 2026, MED 1: an agent acting for B writes only what
+    /// the agent AND B are shown). The caller always judges. It can NOT widen what any reader is shown.
+    pub fn judging_writes_by(mut self, judges: &[bool]) -> NarrowedView {
+        self.judges_writes = (0..self.readers.len()).map(|at| at == 0 || judges.get(at).copied().unwrap_or(false)).collect();
+        self
     }
 
     /// The view with the PROVED writer of its act (persona's need W1): the act's door to Memory puts it into every
@@ -557,9 +572,10 @@ impl NarrowedView {
             // The entry carries the marks of its write. The row's lineage is read as it stands NOW, on the base
             // snapshot: a lineage that stopped reading leaves the row's sources unproved, the scoped read admits no
             // one to such a row, and so no entry of it is given either (the rule of Memory's scoped search).
-            // A held row (`ReaderRule::Holders`) has no entry in a shared index: none is given, whoever wrote one.
+            // A held row (`ReaderRule::Holders`; a list stands, or its kind declares it) has no entry in a shared index:
+            // none is given, whoever wrote one (an entry made before its kind turned `Holders` included).
             let lineage_reads_now = core_memory::index::entry_of(key, row)
-                .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable) && core_memory::holders_of(&*self.base.borrow(), &of.row).is_none());
+                .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable) && !core_memory::is_held(&*self.base.borrow(), &of.row));
             return lineage_reads_now && core_memory::index::entry_admitted(&reader.value_over(&worlds), key, row);
         }
         false
@@ -601,9 +617,15 @@ impl View for NarrowedView {
         Some(self.handed(key, row))
     }
 
+    /// The caller's value for the row, met with each other reader that judges a write (`judges_writes`: the people
+    /// and machines on the act's way, not a pack's own Grant): a core verb's write lands only where each of them is
+    /// shown the row. `met_into_one` keeps the caller's name, so a holder and the writer of a sealed row stay named.
     fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
         let row = self.base.borrow().get(key)?;
-        self.values_for_row(key, &row).into_iter().next()
+        let mut judges = self.values_for_row(key, &row).into_iter().zip(&self.judges_writes).filter(|(_, judges)| **judges).map(|(value, _)| value);
+        let caller = judges.next()?;
+        let others: Vec<ScopeValue> = judges.collect();
+        Some(if others.is_empty() { caller } else { core_scope::reader::met_into_one(&caller, &others) })
     }
 
     fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {

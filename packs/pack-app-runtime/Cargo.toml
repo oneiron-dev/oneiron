@@ -12,6 +12,8 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# The manifest of an app's pinned tree is JSON, read as the old code read it (serde_json).
+serde_json = { workspace = true }
 
 [dev-dependencies]
 core-gate = { workspace = true }
