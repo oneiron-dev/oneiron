@@ -126,6 +126,19 @@ impl SettingActPayload {
     pub fn decode(bytes: &[u8]) -> Option<SettingActPayload> {
         postcard::from_bytes(bytes).ok()
     }
+    /// The values an act of `kind` with `payload` writes on `key`: a set or a batch of Setting's, at any place, each
+    /// value the bytes read as. A clear, bytes no value reads from, and an act of another kind give none. It reads the
+    /// payload alone: what the act writes, not whether it counted.
+    pub fn values_written(kind: &Name, payload: &[u8], key: &Name) -> Vec<Value> {
+        let writes = [ACT_SET, ACT_BATCH].contains(kind).then(|| SettingActPayload::decode(payload)).flatten().map(|p| p.writes).unwrap_or_default();
+        let on_the_key = writes.into_iter().filter(|w| w.key == *key);
+        on_the_key
+            .filter_map(|w| match w.value {
+                Written::Set(bytes) => postcard::from_bytes::<Value>(&bytes).ok(),
+                Written::Clear => None,
+            })
+            .collect()
+    }
 }
 
 /// The payload of [`ACT_SET_AT_ROW`], in the stored form (`core_rows::form`): one write at a row, and the row it is
@@ -196,6 +209,8 @@ pub(crate) struct SettingAct<'a> {
     /// The line the act's own signature meets, as the Gate's fold judged it (`SuppliedRule::check_signed`); `None`
     /// where it was not judged.
     pub line: Option<u8>,
+    /// The line the act's value asks of the next act on the key, as the Gate read it; `None` where it was not read.
+    pub asks: Option<u8>,
 }
 
 /// Doubt about an entry whose decider and power are proved (ARCH-0086 1.6, "What an act counts for").
@@ -290,6 +305,12 @@ struct SlotAct {
     /// the slot is judged. Kept for a key that names a supplied rule. Left out of the bytes when none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     line: Option<u8>,
+    /// The line the act's value asks of the next act, as the Gate's fold read it
+    /// ([`crate::SettingFold::fold_act_at_lines`]): an act beside it that meets a lower line reads as not there while
+    /// the two stand apart ([`Slot::below_a_line_beside`]). Kept for a key that names a supplied rule. Left out of the
+    /// bytes when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asks: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -384,7 +405,7 @@ impl SettingPart {
                 Some(v) => ActValue::Bytes(encode_value(&v)),
                 None => ActValue::Unreadable,
             };
-            let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full, signer: None, also_saw: Vec::new(), rooting: false, line: None };
+            let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full, signer: None, also_saw: Vec::new(), rooting: false, line: None, asks: None };
             part.slots.entry(slot).or_default().acts.insert(row.stamp.basis, act);
         }
         crate::mark::marks_from_rows(view, &mut part);
@@ -417,6 +438,22 @@ impl Slot {
             }
         }
         out
+    }
+
+    /// Whether the act `id`, whose own signature meets `line`, stands beside an act that asks a HIGHER line of the next
+    /// act and meets it itself: neither written after the other, and no act of the slot that meets that higher line
+    /// written after both (the switch review's MED on a fork at an older line). Such an act reads as not there while
+    /// the two stand apart, so a signer cannot fork the key at a lower line by naming older parents, nor bring the fork
+    /// back by an act below the line written after both; once an act that meets the line is written after both, it is
+    /// judged as before. A function of the acts held and their ancestry alone, alike in every order of arrival.
+    fn below_a_line_beside(&self, id: &Id, line: u8) -> bool {
+        let mine = self.ancestors(id, true);
+        let asked_and_met = |act: &SlotAct| act.asks.filter(|asks| *asks > line && act.line.is_some_and(|met| met >= *asks));
+        self.acts.iter().filter(|(other, _)| *other != id && !mine.contains(other)).filter_map(|(other, act)| Some((other, asked_and_met(act)?))).any(|(other, asks)| {
+            let written_after = |later: &Id| self.ancestors(later, true);
+            let joins = |(join, act): (&Id, &SlotAct)| act.line.is_some_and(|met| met >= asks) && written_after(join).is_superset(&[*id, *other].into());
+            !written_after(other).contains(id) && !self.acts.iter().any(joins)
+        })
     }
 
     /// The latest acts of the slot among `ancestors`: those no other one of them was written after.
@@ -537,7 +574,8 @@ impl Judging<'_> {
             }
             // What it replaces is worked out from every act of the slot it was written after, named or not.
             let seen = replaced_through(&self.kept, &self.refused, act.seen.iter().chain(&act.also_saw));
-            let counts = !self.overruled.contains(&id) && (act.rooting || act.signer.is_none_or(|signer| {
+            let beside_a_higher_line = act.line.is_some_and(|line| slot.below_a_line_beside(&id, line));
+            let counts = !self.overruled.contains(&id) && !beside_a_higher_line && (act.rooting || act.signer.is_none_or(|signer| {
                 let (before, reading) = self.kept.replaced_by(self.decl, &seen);
                 let after = reading.own(act).as_value(self.decl);
                 match (act.line, self.rule.check_signed) {
@@ -879,8 +917,9 @@ pub(crate) fn fold_act_per_key(
         // write goes unchecked only when the Gate proved the act, it is a batch act, and it is the first act on its
         // place (it names none as seen and was written after none). Kept as the signer is, so two builds hold one act alike.
         let rooting = rootings_batch && checked && *act.kind == ACT_BATCH && w.seen.is_empty() && also_saw.is_empty();
-        let line = act.line.filter(|_| decl.is_none_or(|d| d.supplied_rule.is_some()));
-        slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw, rooting, line });
+        let names_a_rule = decl.is_none_or(|d| d.supplied_rule.is_some());
+        let (line, asks) = (act.line.filter(|_| names_a_rule), act.asks.filter(|_| names_a_rule));
+        slot.acts.insert(act.id, SlotAct { seen: w.seen, value, counts, signer: checked.then_some(signer), also_saw, rooting, line, asks });
         if let (Some(decl), Some((from, heads, counting))) = (decl, before) {
             let counted = slot.counted(decl, rule);
             let by = match counted.acts.get(&act.id) {

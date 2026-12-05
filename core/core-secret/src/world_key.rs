@@ -14,7 +14,7 @@
 // "base reality has no world key" (no world of NEW is keyless by kind; the caller decides which worlds are private).
 
 use crate::envelope::{Envelope, ReceivingKey, Sealing, Secret32};
-use crate::inventory::{CapsuleContext, KeyCommitment, Protects};
+use crate::inventory::{CapsuleContext, KeyCommitment, OpenContext, Protects};
 use crate::policy::PolicyRead;
 use crate::{Keystore, words};
 use core_base::fingerprint::{Id, Purpose};
@@ -106,18 +106,29 @@ impl WorldKeyBinding {
 /// Refused with `secret.world_key_unopened` when the binding names another key. The policy is resolved first: where
 /// the seal waits ([`Sealing::Waits`]), the key was not hashed against the binding and not split.
 pub fn seal_world_key(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad) -> Result<Sealing, Refusal> {
-    seal_world_key_with(policy, to, binding, key, pad, &mut getrandom::SysRng)
+    seal_world_key_with(policy, CapsuleContext::between_machines(Protects::Payload), to, binding, key, pad, &mut getrandom::SysRng)
+}
+
+/// [`seal_world_key`] to the receiving machine's signed key records (the encryption switch, design part 3): `records`
+/// is a [`CapsuleContext`] whose `key_records` and `expected_slot` name Machine's state and the receiving machine's
+/// slot. Under a list other than X25519 + ML-KEM-1024 the wrap is sealed in the list form to the ACTIVE record of
+/// every part (it waits while one is missing); under the pair its registration names the two records. ONLY
+/// `key_records` and `expected_slot` are taken from `records`: the class is the door's ("between your machines"),
+/// whatever role or declared class the context names, and the wrap is registered as a wrap of this key. It can NOT
+/// reach a private key: records are ids and public bytes.
+pub fn seal_world_key_to_records(policy: &PolicyRead, records: &CapsuleContext, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad) -> Result<Sealing, Refusal> {
+    let between = CapsuleContext { key_records: records.key_records, expected_slot: records.expected_slot, ..CapsuleContext::between_machines(Protects::Payload) };
+    seal_world_key_with(policy, between, to, binding, key, pad, &mut getrandom::SysRng)
 }
 
 /// [`seal_world_key`] with every random byte of the seal from the draw handed in (the host's).
 pub fn seal_world_key_from(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad, draw: &mut crate::Draw<'_>) -> Result<Sealing, Refusal> {
-    seal_world_key_with(policy, to, binding, key, pad, &mut crate::envelope::DrawRng(draw))
+    seal_world_key_with(policy, CapsuleContext::between_machines(Protects::Payload), to, binding, key, pad, &mut crate::envelope::DrawRng(draw))
 }
 
-fn seal_world_key_with(policy: &PolicyRead, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
+fn seal_world_key_with(policy: &PolicyRead, between: CapsuleContext, to: &ReceivingKey, binding: &WorldKeyBinding, key: &WorldKey, pad: &WorldKeyPad, rng: &mut (impl rand_core::TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
     // The policy first and ONCE, by the first step of every seal: a wrap that waits has hashed no key and split
     // none, and the seal below is handed what was resolved here.
-    let between = CapsuleContext::between_machines(Protects::Payload);
     let under = match crate::envelope::resolved(policy, between.by_role, between.declared, PURPOSE_WORLD_KEY_WRAP)? {
         Ok(under) => under,
         Err(why) => return Ok(Sealing::Waits(why)),
@@ -136,9 +147,24 @@ impl Keystore {
     /// this binding, or the pad or the bytes give another key than the binding's commitment; with
     /// `secret.capsule_point_not_read` when the policy read for this open does not read the wrap's point.
     pub fn open_world_key(&self, policy: &PolicyRead, binding: &WorldKeyBinding, wrap: &Envelope, pad: &WorldKeyPad) -> Result<WorldKey, Refusal> {
+        self.open_world_key_with(self.open_sealed_for_this_machine(policy, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), wrap), binding, pad)
+    }
+
+    /// [`Keystore::open_world_key`] of a wrap in EITHER form, by the key records its parts name
+    /// ([`Keystore::open_sealed_to_key_records`]): what [`seal_world_key_to_records`] sealed under a list other than the
+    /// pair opens here. Only `key_records` and `slot` are taken from `context`: the class is the door's ("between your
+    /// machines"), as at the seal. A refusal of the record or the class keeps its own word; any other is
+    /// `secret.world_key_unopened`.
+    pub fn open_world_key_by_records(&self, policy: &PolicyRead, context: &OpenContext<'_>, binding: &WorldKeyBinding, wrap: &Envelope, pad: &WorldKeyPad) -> Result<WorldKey, Refusal> {
+        let between = OpenContext { by_role: crate::CapsuleClass::BetweenYourMachines, declared: None, ..*context };
+        self.open_world_key_with(self.open_sealed_to_key_records(policy, &between, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), wrap), binding, pad)
+    }
+
+    fn open_world_key_with(&self, opened: Result<Vec<u8>, Refusal>, binding: &WorldKeyBinding, pad: &WorldKeyPad) -> Result<WorldKey, Refusal> {
         let refused = |why: &str| Refusal::new(words::WORLD_KEY_UNOPENED, why.to_string());
-        let unopened = |refusal: Refusal| if refusal.word == words::CAPSULE_POINT_NOT_READ { refusal } else { refused("the wrap does not open for this binding on this machine") };
-        let mut half = self.open_sealed_for_this_machine(policy, PURPOSE_WORLD_KEY_WRAP, &binding.bytes(), wrap).map_err(unopened)?;
+        let named = [words::CAPSULE_POINT_NOT_READ, words::CAPSULE_CLASS_DIFFERS, words::KEY_RECORD_NOT_THE_RECIPIENTS, words::KEY_RECORD_OPENS_NOTHING];
+        let unopened = |refusal: Refusal| if named.contains(&refusal.word) { refusal } else { refused("the wrap does not open for this binding on this machine") };
+        let mut half = opened.map_err(unopened)?;
         let read: Option<[u8; 32]> = half.as_slice().try_into().ok();
         crate::envelope::wipe_vec(&mut half);
         let mut half = Secret32(read.ok_or_else(|| refused("the wrap's plain text is not one key"))?);

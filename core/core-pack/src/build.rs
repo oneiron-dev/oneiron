@@ -72,6 +72,10 @@ pub struct Tables {
     /// (card T15: "the five get their verb, or move under the pack that will bring it").
     // TRIAL[pack-core-powers]: shown, not refused, until each gets its verb (`machine.hold` is the first); a pack's power that resolves nowhere is refused.
     pub core_powers_without_verb: Vec<NameUsed>,
+    /// Whether this build allows an act on `vault.crypto_policy` to ask a signature line above format 1 (the Gate's
+    /// open sets it from its host's option `line_raise_allowed`; false here, from declarations alone). Off, such an
+    /// act counts for nothing in the fold and the signer refuses it (`secret.policy_line_raise_not_built`).
+    pub line_raise_allowed: bool,
 }
 
 /// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
@@ -790,6 +794,7 @@ impl TablesBuilder {
             role_presets,
             waiting,
             core_powers_without_verb,
+            line_raise_allowed: false,
         })
     }
 }

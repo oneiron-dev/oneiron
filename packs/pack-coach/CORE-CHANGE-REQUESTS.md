@@ -7,7 +7,11 @@ Filed by this build:
 - COACH-GRANTS-OF-AGENT | a read verb that shows an agent the Grants another holder holds, with their terms (`grant.show` shows the caller's own) | the environment draft targets the failing agent's actual Grants | none of the gate (the draft names what the case shows and says so); can wait
 - COACH-LAPSE-CADENCE | `LapseAfter` that reads the window from a cadence key's `Trigger::Every` value; `LapseAfter::Setting` reads a whole number of ms and a cadence key holds a map | `coach.tune` lapses after one cadence, the Owner's cadence | 6.3 for `coach.tune` once G22 lands (today the window is a fixed day)
 
+Landed with J4 (landing 128): G22, COACH-JOB-SWITCH, COACH-LAPSE-CADENCE (`LapseAfter::Cadence`).
+
 Known by their ids, not filed again:
+- DREAM-WAKE-CAUSE | no source gives a firing's own occurrence as `WakeArgs::cause`; a fixed cause is answered with the first wake | 6.2, 6.3 (a run each occurrence)
+- DREAM-JOB-WAKE-FORM | `JobWake { recipe, wrap_at, planned_share }`: no source gives the firing's moment; an Int key cannot fill a `u32` (the recipe is met: a Literal table, then the FilePin) | 6.2
 - G22 | a job that names a declared verb and an input; a bodyless pack runs no job | 6.2, 6.3 (runs), 6.9 (the waiting wake)
 - G30 | a pack that brings its own agent (the bodyless pack's agent, admitted at install) | 6.1, 6.2, 6.4, 6.6 (the Coach as the caller)
 - G14 | a file of this pack read by another pack's body (the loop reads the recipe) | 6.2

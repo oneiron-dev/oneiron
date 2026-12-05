@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc dc5234c80ca8e9df070203eec418872a193f83a43d9a087b1622a6282fa167da # shrinks to tree = {"aa": Document { file: Id(9543ae409927), version: Version { heads: [] }, mode: 33188 }}, message = ""
