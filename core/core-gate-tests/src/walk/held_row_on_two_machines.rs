@@ -396,8 +396,8 @@ fn a_held_page_landed_before_its_kind_takes_its_list_at_the_next_exchange() {
     assert_eq!(entity_digest(&both.one, &both.two.gate, 5_400), entity_digest(&both.two.gate, &both.one, 5_400), "the two digests agree");
 }
 
-/// (b) The holders row arrives alone, before its row, as its own unit (today's sender sends it so; an older peer
-/// would): it lands by itself. Then everything arrives, and B is given nothing on machine 2.
+/// (b) The holders row arrives alone, before its row, as its own unit (an older peer sends it so): it is refused, and
+/// today's sender never sends one. Then everything arrives: the list lands beside its row and B is given nothing.
 #[test]
 fn a_holders_row_sent_alone_is_refused_on_machine_2_and_lands_beside_its_row() {
     let mut both = TwoMachines::new();
@@ -415,8 +415,8 @@ fn a_holders_row_sent_alone_is_refused_on_machine_2_and_lands_beside_its_row() {
     assert!(both.two.gate.store.snapshot().get(&key).is_some(), "the list came beside its row");
 }
 
-/// (c) A person's erase arrives on machine 2 alone (the erase's marks, no other unit): does the erased person leave
-/// every holders list on machine 2 in the commit that takes the erase in?
+/// (c) A person's erase arrives on machine 2 alone (the erase's marks, no other unit): the erased person leaves every
+/// holders list on machine 2 in the commit that takes the erase in, and a list sent before it does not name them again.
 #[test]
 fn an_arriving_person_erase_takes_the_person_off_machine_2s_lists() {
     let mut both = TwoMachines::new();
@@ -651,8 +651,8 @@ fn entity_digest(from: &Gate, to: &Gate, ms: u64) -> core_base::fingerprint::Id 
     core_replica::holding_digest(&entities)
 }
 
-/// Piece 4: B is given nothing on machine 2 at any step of two orders of arrival: machine 1's units arrive one by
-/// one, each in its own commit, forward and backward, and B peeks (get and the text door) after each. After every
+/// B is given nothing on machine 2 at any step of two orders of arrival: machine 1's units arrive one by one, each in
+/// its own commit, forward and backward, and B peeks (get, the text door, search, counts) after each. After every
 /// unit A reads on machine 2 and the digests of the two machines' entity rows, holders lists included, agree. Two
 /// orders, not every order: (a) and (b) cover a lost list and a list sent alone.
 #[test]
