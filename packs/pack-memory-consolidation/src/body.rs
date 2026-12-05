@@ -29,10 +29,13 @@ pub const PURPOSES: &[Purpose] = &[cohort::COHORT_PURPOSE, evidence::BUCKET_PURP
 
 /// A page of a read when the caller names no size.
 pub const PAGE: usize = 64;
-/// Ceilings in code that keep the process alive (rule 5 of the core page), not policy: the claims one run of the
-/// upkeep counts (the next run goes on from the cursor), and the claims of one subject one read groups.
+/// Ceilings in code that keep the process alive (rule 5 of the core page), set high, not policy: the claims one run
+/// of the upkeep counts (the next run goes on from the cursor); the claims one read takes in (those of one subject, or
+/// those `consolidate.health` counts at one place: a person may be the subject of tens of thousands); the rows one
+/// page answers.
 pub const CLAIMS_PER_RUN_AT_MOST: usize = 4_096;
-pub const CLAIMS_OF_A_SUBJECT_AT_MOST: usize = 2_048;
+pub const CLAIMS_OF_ONE_READ_AT_MOST: usize = 65_536;
+pub const PAGE_AT_MOST: usize = 2_048;
 
 /// The predicate of a marker that the upkeep opens where one claim has two live replacements.
 pub const TWO_LIVE_REPLACEMENTS: Name = Name::new("consolidate.conflict.two_live_replacements");
@@ -142,9 +145,9 @@ impl ConsolidateBody {
     /// Every claim about `subject` that the act's view gives inside the act's reach, with its key.
     fn claims_about(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, subject: EntityId) -> Result<Vec<(RowKey, Row, ClaimBody)>, Refusal> {
         let filter = Filter { inside: self.cut(cx), ..Filter::default() };
-        let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &subject.0.to_stored(), None, CLAIMS_OF_A_SUBJECT_AT_MOST + 1);
-        if seen.len() > CLAIMS_OF_A_SUBJECT_AT_MOST {
-            return Err(Refusal::new(words::OVER_CEILING, format!("at most {CLAIMS_OF_A_SUBJECT_AT_MOST} claims about one subject in one call")));
+        let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &subject.0.to_stored(), None, CLAIMS_OF_ONE_READ_AT_MOST + 1);
+        if seen.len() > CLAIMS_OF_ONE_READ_AT_MOST {
+            return Err(Refusal::new(words::OVER_CEILING, format!("at most {CLAIMS_OF_ONE_READ_AT_MOST} claims about one subject in one call")));
         }
         Ok(seen.into_iter().filter_map(|s| s.row.read::<ClaimBody>().map(|claim| (s.key, s.row, claim))).collect())
     }
@@ -330,8 +333,11 @@ impl ConsolidateBody {
             }
             batch = batch.delete(RowKey::new(kinds::TABLE_RESTORED, stored));
         }
+        // A subject with more claims than one read takes opens no marker here; it does not stop the run (a refusal
+        // here would refuse every later run too: the cursor would never move).
         for (subject, old) in replaced {
-            let live: Vec<(RowKey, Row)> = self.claims_about(cx, view, core, subject)?.into_iter().filter(|(_, row, claim)| claim.supersedes.map(|c| c.0) == Some(old) && is_head(row, claim)).map(|(key, row, _)| (key, row)).collect();
+            let Ok(about) = self.claims_about(cx, view, core, subject) else { continue };
+            let live: Vec<(RowKey, Row)> = about.into_iter().filter(|(_, row, claim)| claim.supersedes.map(|c| c.0) == Some(old) && is_head(row, claim)).map(|(key, row, _)| (key, row)).collect();
             if let Some(marker) = self.marker_for_two_live(cx, view, core, subject, old, &live) {
                 batch = batch.and(marker);
                 run.markers_opened += 1;
@@ -355,7 +361,8 @@ impl ConsolidateBody {
 
     /// The marker over the live replacements of one claim, when there are two or more, they sit at one place and no
     /// marker over the same members stands. `None` also where Memory does not take the claim from this writer: the
-    /// run goes on and the next run tries again.
+    /// run goes on, and a later run looks again only when another replacement of the same claim is written since its
+    /// cursor (a full pass, with no cursor row, looks at every claim again).
     fn marker_for_two_live(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, subject: EntityId, old: Id, live: &[(RowKey, Row)]) -> Option<Batch> {
         let members: Vec<RowKey> = two_live_replacements(live.iter().map(|(key, row)| (key.clone(), row.place)))?;
         let stands = self.claims_about(cx, view, core, subject).ok()?.into_iter().any(|(key, row, _)| row.kind == kinds::CONFLICT_OPEN && core.memory().sources_of(view, &key).is_some_and(|s| s.shown == members));
@@ -385,7 +392,7 @@ impl ConsolidateBody {
     /// `consolidate.strength.page`: the strength rows the view gives inside the call's place (the reader rule has
     /// narrowed them to the readers of every source), each with its claim shown to the caller.
     fn strength_page(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: StrengthPageAsked) -> Result<Answer, Refusal> {
-        let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(CLAIMS_OF_A_SUBJECT_AT_MOST) };
+        let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(PAGE_AT_MOST) };
         // A page goes on from the first key after the last one answered: a range read, not the table again per page.
         let from = asked.after.as_ref().map(|after| [strength_key(after).key, vec![0]].concat()).unwrap_or_default();
         let mut page = StrengthPage { rows: Vec::new(), next: None };
@@ -414,7 +421,7 @@ impl ConsolidateBody {
     /// (the settlement waits for the core), so every marker's answer is none.
     fn conflict_page(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: ConflictPageAsked) -> Result<Answer, Refusal> {
         let subject = EntityId(Id::from_stored(&asked.subject.key).filter(|_| asked.subject.table == TABLE_ENTITY).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "the subject is an entity's key"))?);
-        let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(CLAIMS_OF_A_SUBJECT_AT_MOST) };
+        let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(PAGE_AT_MOST) };
         let mut page = ConflictPage { markers: Vec::new(), next: None };
         for (key, row, claim) in self.claims_about(cx, view, core, subject)? {
             if row.kind != kinds::CONFLICT_OPEN || claim.belief != BeliefState::Believed || asked.after.as_ref().is_some_and(|after| key <= *after) {
@@ -434,9 +441,9 @@ impl ConsolidateBody {
     fn health(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let quiet_ms = self.archive_policy(cx)?.quiet_ms;
         let filter = Filter { inside: Some(cx.place), ..Filter::default() };
-        let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &[], None, CLAIMS_PER_RUN_AT_MOST + 1);
-        if seen.len() > CLAIMS_PER_RUN_AT_MOST {
-            return Err(Refusal::new(words::OVER_CEILING, format!("at most {CLAIMS_PER_RUN_AT_MOST} claims in one count: ask at a narrower place")));
+        let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &[], None, CLAIMS_OF_ONE_READ_AT_MOST + 1);
+        if seen.len() > CLAIMS_OF_ONE_READ_AT_MOST {
+            return Err(Refusal::new(words::OVER_CEILING, format!("at most {CLAIMS_OF_ONE_READ_AT_MOST} claims in one count: ask at a narrower place")));
         }
         let mut health = Health::default();
         for s in &seen {
