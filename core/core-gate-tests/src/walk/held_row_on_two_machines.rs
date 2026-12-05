@@ -559,6 +559,53 @@ fn a_record_written_from_a_held_page_arriving_before_the_page_gives_b_nothing() 
     }
 }
 
+/// The keys a receipt's lines name on `gate`, as `holder` is handed them (`commit::receipt_as_seen`), for every
+/// receipt there that has a line on A's page.
+fn page_lines_as_seen(gate: &Gate, holder: &core_decls::grant::Holder, ms: u64) -> Vec<Vec<RowKey>> {
+    let read = gate.read_state(at(ms));
+    let reader = core_gate_read::judge::reader_at(&read, holder, &home()).expect("a reader at home");
+    let with_the_page = crate::commit::every_receipt(&read.snapshot).into_iter().filter(|r| r.changed.contains(&page_key()));
+    with_the_page.filter_map(|r| crate::commit::receipt_as_seen(&read.snapshot, &r.id, &reader)).map(|r| r.changed).collect()
+}
+
+/// Machine 2 with every unit of machine 1 but A's page: the receipt of A's put has arrived, the page has not.
+fn receipt_before_the_page(both: &mut TwoMachines) -> Vec<Unit> {
+    let (page, rest): (Vec<Unit>, Vec<Unit>) = both.units_for_two(5_000).into_iter().partition(|u| key_of(u) == Some(&page_key()));
+    let report = both.two_receives(&rest, 5_010);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    page
+}
+
+/// Piece 7: the receipt of A's put arrives on machine 2 before A's page, then the page. Once the page is there, its
+/// line is withheld from B by the same judge machine 1 uses (`core_memory::held_from` inside `receipt_as_seen`), and
+/// A is handed it; B is handed no line on machine 1 either.
+#[test]
+fn an_arriving_receipt_line_on_a_held_page_is_withheld_from_b_once_the_page_is_there() {
+    let mut both = TwoMachines::new();
+    let (a, b) = (core_decls::grant::Holder::person(both.a.person), core_decls::grant::Holder::person(both.b.person));
+    let page = receipt_before_the_page(&mut both);
+    let report = both.two_receives(&page, 5_030);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let names_the_page = |seen: &[Vec<RowKey>]| seen.iter().any(|keys| keys.contains(&page_key()));
+    assert!(!page_lines_as_seen(&both.two.gate, &b, 5_040).is_empty(), "the receipt of A's put is on machine 2");
+    assert!(!names_the_page(&page_lines_as_seen(&both.two.gate, &b, 5_040)), "B is handed no line on A's page on machine 2");
+    assert!(names_the_page(&page_lines_as_seen(&both.two.gate, &a, 5_050)), "A is handed the line on its page on machine 2");
+    assert!(!names_the_page(&page_lines_as_seen(&both.one, &b, 5_060)), "B is handed no line on machine 1 either");
+}
+
+/// Piece 7, today's limit (LEAD.md NEED-NOW): while the receipt of A's put stands on machine 2 and the page has not
+/// arrived, `held_from` finds no holders list for the page (none is here) and B IS handed the line's keys: the page's
+/// entity, its document and its list. The mend is the judge's (a line whose row is neither here nor under a mark here
+/// is withheld); when it lands this test turns to `..._is_withheld_from_b_before_the_page`.
+#[test]
+fn todays_limit_an_arriving_receipt_line_names_a_held_page_to_b_until_the_page_arrives() {
+    let mut both = TwoMachines::new();
+    let b = core_decls::grant::Holder::person(both.b.person);
+    receipt_before_the_page(&mut both);
+    let seen = page_lines_as_seen(&both.two.gate, &b, 5_020);
+    assert!(seen.iter().any(|keys| keys.contains(&page_key())), "today B is handed the page's key before the page arrives: {seen:?}");
+}
+
 /// The third reading's first line (piece 2): the list that stands is the list of the write that stands. B writes a
 /// page of the same kind and origin on machine 2 before A's page arrives (row and list [B]); A rewrites its page on
 /// machine 1 (a rewrite writes no list). After every unit both machines hold A's page with A's list [A]: B is given
