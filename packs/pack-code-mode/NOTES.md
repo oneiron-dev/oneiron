@@ -1,4 +1,26 @@
-# pack-code-mode: notes of the first build (core wave, run 1) and its mend runs (runs 2 and 3)
+# pack-code-mode: notes of the first build (core wave, run 1) and its mend runs (runs 2, 3 and 4)
+
+- MEND RUN 4, THE LAST (a reading of run 3: 2 HIGH, 3 MED, 2 LOW; the lead's five rulings). The pack stands READY with
+  what is open said below.
+  - THE FREE LANE IS CLOSED until the core stamps that no body chose a record's text (CMODE-BODY-WROTE): while
+    `codemode.outside_code.review` is on, EVERY program is kept unrun for review, the Owner's own record included.
+    THE COST, plainly: no reviewer's yes can be given today (G171), so while the key is on no program runs at all;
+    the Owner runs a program by turning the key off. The lane opens again with CMODE-BODY-WROTE.
+  - EVERY program is screened as Python before anything is written or started, whoever wrote it and whatever the
+    key; the screen refuses a PEP 263 coding declaration on line 1 or 2 in any spelling (the interpreter would read
+    other text than the screen parsed: `unicode_escape` turns a `\n` in a comment into a line) and a first line that
+    names another interpreter. A guest starts only on text that cleared the screen, at the one start site, on
+    execute and on resume (`Screened` in `src/body.rs`). The runner's fence names no language, so the pack cannot ask
+    the runner to refuse a guest of another one (CMODE-FENCE-LANGUAGE).
+  - When a body asked for the act (`core.called_by_a_body()`), `Execute::framed` is ignored: every import's bytes are
+    args; such an act's record is never of the Owner's own hand.
+  - A call row holds the verb, the call's number, its moments and its answer marker: NO digest of the args (a reader
+    of the run could compute one again and confirm a guessed secret). A replay compares the verb and the number.
+    THE COST, plainly: a resumed program that calls the same verb at the same number with OTHER args is not seen to
+    diverge; it is handed the stored answer (for a read or a write: "done, not at hand"; a refusal as journalled),
+    and a write is never done twice. The check of the args waits on CODEH-N9 (a salt the run's erase takes).
+  - The reach walk, the ask's text and the admission left the crate until the ask exists (PORTED.md keeps their
+    place); so did `request_identity`.
 
 - MEND RUN 3 (two readings of run 2; the lead's seven rulings): a call row keeps the marker `AnswerWithheld` alone,
   no digest; the free lane is the Owner's own hand only (a human among `core.owners()`, `UserStated`, written from
@@ -17,6 +39,10 @@
 - Run 3: code +77 / -37 lines (body, journal, forms, words), tests +217 / -14 (one new file of seven doors, one unit
   test); `cargo check -p pack-code-mode` after a one-line edit 1.3 s warm; `tools/test_change.py`: 67 passed, the
   test binary in 10.4 s.
+- Run 4: `src/` +217 / -570 lines, its unit tests included (the screen's two refusals, the body's one start site
+  and closed lane, the journal without the digest; `request_identity` and the reach walk gone); `tests/` +154 / -24
+  (one new file of four doors; three older doors brought to the closed lane); `cargo check -p pack-code-mode` after a
+  one-line edit 4.2 s (load near 13); `tools/test_change.py`: 66 passed in 18.4 s.
 - Seconds on the builders' machine (loaded, load near 100): `cargo check -p pack-code-mode` after a one-line edit
   2.9 s; `python3 -I tools/test_change.py pack-code-mode`: 59 passed in 8.8 s after a one-line edit.
 - HONEST MEASURE: every test through the Gate runs the program in the TEST'S OWN in-program interpreter (`Script` in
@@ -46,7 +72,7 @@ sentence | state | test or need
 4. a call that asks parks the run across a reopen; a yes wakes it once | UNTESTED: G34 | the body returns `Answer::waiting_on(held)` for a held call and the Gate resumes that act when the inner ask is decided (`core/core-gate/src/call/waiting.rs`), across a reopen; but no nested call of a program reaches an ask today: the nested chain holds this pack's empty Grant, and with a Grant given (`notes.note.archive`, probed in run 3) the nested view is shown none of the Owner's rows (`notes.no_such_note`), so no park, yes or no door can be written through the base host until G34
 5. a reader who may not see gets `codemode.unknown_run` and nothing from `result.read`; a kept answer read through the reader's view | PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER (a member with the powers at another place: `unknown_run` from both; a person with no Grant: `grant.missing_power`; the same for an agent at another place; a long output kept as large bytes is read through the reader's view, and the second reader reads nothing) | `sentence_5_a_reader_who_may_not_see_a_run_gets_codemode_unknown_run_and_nothing_from_result_read`, `a_kept_long_output_is_read_through_the_readers_view_or_not_at_all`, `an_agent_starts_a_run_and_an_agent_elsewhere_is_not_shown_it`
 6. erase a row a read returned: the journal entry goes; a task-only answer journalled withheld | NOT PASSED (G100) | until G100 a call row keeps no answer bytes and no digest of them (the marker `AnswerWithheld`: `a_call_row_keeps_no_answer_bytes_of_a_read`, `a_call_row_holds_neither_the_answer_nor_any_hash_of_it`), so nothing of a read's answer stays in the journal to erase
-7. outside code does not run before a reviewer's yes while the key is on; the ask shows what it can reach; its writes come back as proposals | PART: PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER: code runs with no review only when the call names a record of the Owner's own hand that the body reads itself (the ported `lane_for`: a human among `core.owners()`, source `UserStated`, written from no other row; a member's record, an agent's, one written from rows, a run's own record never); bytes handed in are outside code whatever their label; every program outside that lane is screened as Python before it starts, whatever the key (`codemode.script_refused`); kept unrun (no guest started), status `AwaitingReview`, resume refused `codemode.review_needed`; the key turned off releases no parked run and bears on runs opened after it; a member holding `setting.set` cannot change the RISKY key (`setting.risky_needs_owner`); NOT PASSED: the release by a reviewer's yes stored on the run (G171: no ask of this pack's class can be raised today, so nothing releases a parked run; its starter may cancel it), the reach shown in the ask (G110), writes as proposals (NAMES[sandbox-runner]) | `sentence_7_outside_code_does_not_run_while_the_review_key_is_on_and_the_key_turned_off_releases_no_parked_run`, `bytes_labelled_as_the_vaults_own_are_kept_unrun_while_the_review_key_is_on`, `a_parked_run_stays_parked_after_the_review_key_goes_off_and_can_be_cancelled`, `a_members_change_of_the_risky_review_key_is_refused`, `a_program_named_by_the_owners_record_runs_and_a_runs_own_record_does_not_launder_handed_code`, `a_members_user_stated_record_is_parked_for_review_while_the_key_is_on`, `an_owners_record_written_from_a_row_is_parked_and_the_owners_plain_record_runs`, `an_agents_handed_code_stays_unrun_while_the_key_is_on_and_its_record_says_generated`, `a_foreign_script_with_exec_is_refused_before_start_with_the_key_on_and_off`
+7. outside code does not run before a reviewer's yes while the key is on; the ask shows what it can reach; its writes come back as proposals | PART: PASSED WITH THE TEST'S IN-PROGRAM INTERPRETER: while the key is on EVERY program is kept unrun, the Owner's own record included (the free lane is closed until CMODE-BODY-WROTE); a run says it is the vault's own only when the call names a record of the Owner's own hand that the body reads itself and no body asked for the act (the ported `lane_for`: a human among `core.owners()`, source `UserStated`, written from no other row; a member's record, an agent's, one written from rows, a run's own record never); bytes handed in are outside code whatever their label; every program is screened as Python before it starts, whatever the key and whoever wrote it, a coding declaration and another interpreter's line refused (`codemode.script_refused`); kept unrun (no guest started), status `AwaitingReview`, resume refused `codemode.review_needed`; the key turned off releases no parked run and bears on runs opened after it; a member holding `setting.set` cannot change the RISKY key (`setting.risky_needs_owner`); NOT PASSED: the release by a reviewer's yes stored on the run (G171: no ask of this pack's class can be raised today, so nothing releases a parked run; its starter may cancel it), the reach shown in the ask (G110), writes as proposals (NAMES[sandbox-runner]) | `sentence_7_outside_code_does_not_run_while_the_review_key_is_on_and_the_key_turned_off_releases_no_parked_run`, `bytes_labelled_as_the_vaults_own_are_kept_unrun_while_the_review_key_is_on`, `a_parked_run_stays_parked_after_the_review_key_goes_off_and_can_be_cancelled`, `a_members_change_of_the_risky_review_key_is_refused`, `a_program_named_by_the_owners_record_is_the_vaults_own_and_a_runs_own_record_does_not_launder_handed_code`, `a_members_user_stated_record_is_parked_for_review_while_the_key_is_on`, `an_owners_record_written_from_a_row_is_parked_while_the_key_is_on`, `an_agents_handed_code_stays_unrun_while_the_key_is_on_and_its_record_says_generated`, `a_handed_script_with_a_literal_exec_call_is_refused_before_start_with_the_key_on_and_off`, `a_coding_cookie_hiding_exec_in_a_comment_is_refused_with_no_run_and_no_guest_key_on_and_off`, `a_body_that_names_another_interpreter_is_refused_under_the_python_name`, `the_owners_plain_record_is_parked_while_the_key_is_on_and_screened_while_it_is_off`
 8. money, a secret, data with no copy reached only through a called verb | NOT PASSED (G34, c-carried-1) | PART of the pass-through: program bytes are always args (`seven_zero_bytes_reach_the_verb_as_args_never_as_an_empty_frame`); a whole frame the program wrote for an import listed in `Execute::framed` goes to the Gate unread and unchanged, judged as the same frame called directly (`a_whole_frame_the_program_wrote_is_judged_as_the_same_frame_called_directly`); NOT DONE: a verb of a test pack that declares a loss, held or refused exactly as the direct call (no such verb in the test client pack; the actor differs until G34)
 
 The doors run code handed in with the call after the Owner turned the review key off (`vault_with`); the review's
@@ -89,11 +115,14 @@ any digest of them.
 - CHOICE[CMODE-4]: the yes before outside code runs is Check-in's ask, stored on that run; until G171 the run is kept
   `AwaitingReview` and nothing releases it (not the key turned off); its starter may cancel it.
 - CHOICE[CMODE-LANE] (the lead's ruling 2 of run 3): a named record is the Owner's own when its writer is a human
-  among `core.owners()` and it is not a run's record, and trusted only when its source is `UserStated` and
-  `sources_of` names no row it was written from: only then the free lane. When the core tells of no Owners
-  (`pack.owners_not_told`) every record takes the review lane.
-- Every program outside the free lane is screened by `python_screen::screen_script` before its record is written,
-  whatever the review key (the lead's ruling 5 of run 3; old `script_policy.rs`). The calls it may resolve are the
+  among `core.owners()`, it is not a run's record and no body asked for the act, and trusted only when its source is
+  `UserStated` and `sources_of` names no row it was written from: only then the old free lane's tier, which the run's
+  record (`source: vault`) and its status (`outside: false`) say. The lane itself is CLOSED (run 4, CMODE-BODY-WROTE):
+  it buys no skip of the review or of the screen. When the core tells of no Owners (`pack.owners_not_told`) every
+  record is outside code.
+- Every program is screened by `python_screen::screen_script` before its record is written and again where its guest
+  starts (resume included), whatever the review key (the lead's rulings 5 of run 3 and 1 of run 4; old
+  `script_policy.rs`); an execute parses its program twice. The calls it may resolve are the
   run's imports; the closed profile resolves no call of a verb's dotted name today, so an outside program that calls
   an import is refused (`codemode.script_refused`) until the profile learns the imports.
 - The run's record takes its source from the proved writer: `UserStated` for a human, `Generated` for an agent,
@@ -120,8 +149,8 @@ any digest of them.
   brief (an import is a verb of the catalogue) and calls no `tools.call`: the lean is open (the map's disagreement 23).
 - `codemode.typecheck` and `codemode.result.search_context_bytes` are declared as the lead ordered; no code reads
   them yet (the type check and the search of a kept result are not built).
-- `python_screen` runs on every program outside the free lane (run 3); `script_program`'s budget and
-  `reach_evidence` are not yet joined to the review of outside code: they wait on the ask (G171) and the runner's names.
+- `python_screen` runs on every program (run 4); `script_program`'s budget is not yet joined to the review: it waits
+  on the ask (G171) and the runner's names. Of `reach_evidence` only `lane_for` stays (run 4).
 - No call answer is kept any more (`CallAnswer::Kept` stays in the stored form, written by no code; its replay reads
   through the resuming reader's view).
 - `step_checkpoints` and `result_names` left the crate until a caller needs them (PORTED.md keeps their rules).
@@ -131,4 +160,9 @@ any digest of them.
 See `NAMES.md` in the job folder; the verbs `codemode.execute`, `codemode.resume`, `codemode.status` with the forms
 `Execute`, `RunNamed`, `RunAnswer`, `RunStatus` in `src/forms.rs`. Run 2 added `CodeSource::Record { record: Id }`
 (the only source that can run with no review) and `CallAnswer::AnswerWithheld`; run 3 made that a marker with no
-digest, added `Execute::framed` and the word `codemode.script_refused`.
+digest, added `Execute::framed` and the word `codemode.script_refused`. Run 4 CHANGED THE CALL ROW'S FORM:
+`JournalEntry { number, verb, started_at_ms, finished_at_ms, answer }` (the field `request` is gone),
+`JournalEntry::record(number, verb, started_at_ms, finished_at_ms, answer)`, `JournalCursor::replay_next(verb)`,
+`strict_replay_answer(entry, number, verb)`, `Divergence { NumberDrift, OtherVerb }`; the module `request_identity`
+and the purpose `codemode.call_request` are gone, and of `reach_evidence` only `GuestTier`, `SourceTrust`, `Lane` and
+`lane_for` stay.

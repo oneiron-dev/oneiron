@@ -14,7 +14,9 @@ the old prelude and the old ask's facts were encoded with it. The cold check wit
 
 ## Modules
 
-- `request_identity` | `RN/replay/request_identity.rs` (758; rules of lines 1-22, 171-249, 379-390, 715-758) |
+- `request_identity` | LEFT THE CRATE in run 4 (the lead's ruling 4 of the third mend: a call row keeps no digest of
+  the args a reader can compute again; the args' check waits on CODEH-N9); its code is at commit 5041a55a7 of this
+  pack's branch. As it stood: `RN/replay/request_identity.rs` (758; rules of lines 1-22, 171-249, 379-390, 715-758) |
   `pub const CALL_REQUEST: Purpose`; `pub fn request_identity(verb: &str, args: &[u8]) -> Id`;
   `pub fn request_meets(stored: &Id, offered: &Id) -> RequestMatch` (`Hit` or `Drift`, `is_hit()`).
   Kept: a request is kept by its identity apart from its words; it meets a call made again by identity alone, a hit
@@ -51,7 +53,8 @@ the old prelude and the old ask's facts were encoded with it. The cold check wit
   place, a name resolves to its own occurrence (FIX 1393), read back with no name twice, each bound to a result of the
   run (FIX 16). Their code is at commit 536aafdaf of this pack's branch.
 - `reach_evidence` | `RN/con[s]ent.rs` (416, whole but its `recipe` submodule) | `pub fn lane_for(GuestTier,
-  SourceTrust) -> Lane`; `ReachWalk::from_touched_symbols(&SymbolGraph, &[Id]) -> Result<ReachWalk, ReachFault>`;
+  SourceTrust) -> Lane` STAYS; what follows LEFT THE CRATE in run 4 until the ask exists (G171; the lead's ruling 5
+  of the third mend), its code at commit 5041a55a7 of this pack's branch: `ReachWalk::from_touched_symbols(&SymbolGraph, &[Id]) -> Result<ReachWalk, ReachFault>`;
   `ReachWalk::to_evidence(self, reviewer_run, &[Id]) -> ReachEvidence`; `ReviewContext::new(authoring_run,
   reviewer_run, Vec<Id>, SymbolGraph) -> Result<_, ReachFault>`, `.with_risk_summary`; `pub fn ask_text(question,
   &AskFacts) -> String`; `pub fn admit_code(GuestTier, SourceTrust, Option<&str>, &[Id], Option<&ReviewContext>,
@@ -102,4 +105,4 @@ the old prelude and the old ask's facts were encoded with it. The cold check wit
 - `PC/script_plan.rs` 31-92 and 134-174, the qualified shape of a script's files and the one output file it may
   write: both rest on the runner's forms (workspace shape, output reservation, proposal write), which have no
   published names yet (`NAMES[sandbox-runner]`).
-- The purpose `codemode.call_request` is declared by the spine with the pack's other words.
+- The purpose `codemode.call_request` is no longer declared (run 4: no request identity is kept).
