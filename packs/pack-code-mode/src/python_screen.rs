@@ -38,6 +38,14 @@ pub fn screen_script(path: &str, source: &str, allowed_calls: &BTreeSet<String>)
     if source.len() > MAX_SCRIPT_BYTES {
         return Err("Python AST profile bound exceeded".into());
     }
+    // Before the parse: the screen reads the bytes as UTF-8 Python; a declaration that makes the interpreter read
+    // them otherwise, or names another interpreter, would run what the screen never parsed.
+    if let Some(line) = coding_declaration(source) {
+        return Err(format!("a coding declaration on line {line} makes the interpreter read other text than the screen parses (PEP 263)"));
+    }
+    if other_interpreter(source) {
+        return Err("the first line names an interpreter that is not Python's".into());
+    }
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_python::LANGUAGE.into()).map_err(|_| "Python parser grammar unavailable")?;
     let tree = parser.parse(source, None).ok_or("Python parsing interrupted")?;
@@ -55,6 +63,38 @@ pub fn screen_script(path: &str, source: &str, allowed_calls: &BTreeSet<String>)
         function_nesting: 0,
     };
     analyzer.statement(tree.root_node(), 0)
+}
+
+/// The line (1 or 2) of a PEP 263 coding declaration, in any spelling: a `#` on the line and, after it, `coding`
+/// followed by `:` or `=`, in any case. Lines end at `\r\n`, `\n` or a lone `\r` (the interpreter's universal
+/// newlines); a UTF-8 byte order mark is skipped. Wider than the interpreter's own pattern, never narrower.
+pub fn coding_declaration(source: &str) -> Option<usize> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let mut lines = Vec::with_capacity(2);
+    let mut rest = source;
+    while lines.len() < 2 {
+        match rest.find(['\n', '\r']) {
+            Some(end) => {
+                lines.push(&rest[..end]);
+                let skip = if rest[end..].starts_with("\r\n") { 2 } else { 1 };
+                rest = &rest[end + skip..];
+            }
+            None => {
+                lines.push(rest);
+                break;
+            }
+        }
+    }
+    lines.iter().position(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.find('#').is_some_and(|hash| lower[hash..].match_indices("coding").any(|(at, _)| matches!(lower.as_bytes().get(hash + at + 6), Some(b':' | b'='))))
+    }).map(|index| index + 1)
+}
+
+/// A first line `#!...` that does not name Python: the body is another language's, whatever parses.
+fn other_interpreter(source: &str) -> bool {
+    let first = source.strip_prefix('\u{feff}').unwrap_or(source).split(['\n', '\r']).next().unwrap_or_default();
+    first.starts_with("#!") && !first.to_ascii_lowercase().contains("python")
 }
 
 fn text<'s>(source: &'s [u8], node: Node<'_>) -> Result<&'s str, String> {
@@ -392,6 +432,43 @@ mod tests {
 
     fn screen(source: &str, calls: &[&str]) -> Result<(), String> {
         screen_script("adapter.py", source, &allowed(calls))
+    }
+
+    /// Ruling 1 of the third mend: a coding declaration on line 1 or 2 is refused before the parse, in any spelling
+    /// and after any line ending, and a cookie hiding `exec` behind `unicode_escape` never reaches the tree.
+    #[test]
+    fn a_coding_declaration_in_any_spelling_refuses_before_the_parse() {
+        for source in [
+            "# -*- coding: unicode_escape -*-\n# x\\nexec(1)\n",
+            "#!/usr/bin/env python3\n# vim: set fileencoding=utf-8 :\nprint(1)\n",
+            "\u{feff}#CODING=latin-1\n",
+            "print(1)\r# Coding: utf-7\r",
+            "print(1)\r\n  \x0c# encoding:utf-8\r\n",
+        ] {
+            assert!(coding_declaration(source).is_some(), "{source:?}");
+            assert!(screen(source, &["print"]).unwrap_err().contains("coding declaration"), "{source:?}");
+        }
+        assert_eq!(coding_declaration("print(1)\nprint(2)\n# coding: latin-1\n"), None, "the third line is no declaration");
+        assert_eq!(screen("# a coder's note\nprint(1)\n", &["print"]), Ok(()));
+    }
+
+    /// Ruling 1 of the third mend: a body whose first line names another interpreter is refused under the Python name.
+    #[test]
+    fn a_first_line_naming_another_interpreter_refuses() {
+        assert!(screen("#!/usr/bin/env node\n# x\n", &[]).unwrap_err().contains("not Python"));
+        assert_eq!(screen("#!/usr/bin/env python3\n# x\n", &[]), Ok(()));
+    }
+
+    proptest::proptest! {
+        /// Any spelling: whatever the case of `coding` and whatever stands around it in the comment, a declaration on
+        /// line 1 or 2 refuses.
+        #[test]
+        fn a_coding_declaration_refuses_in_every_case_and_place(upper in proptest::collection::vec(proptest::bool::ANY, 6), before in "[ a-z-*]{0,8}", sep in "[:=]", second in proptest::bool::ANY) {
+            let word: String = "coding".chars().zip(&upper).map(|(c, up)| if *up { c.to_ascii_uppercase() } else { c }).collect();
+            let line = format!("#{before}{word}{sep} latin-1");
+            let source = if second { format!("print(1)\n{line}\n") } else { format!("{line}\nprint(1)\n") };
+            proptest::prop_assert!(screen(&source, &["print"]).is_err());
+        }
     }
 
     #[test]

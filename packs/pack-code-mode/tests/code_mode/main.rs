@@ -5,6 +5,7 @@
 mod gate;
 mod mend;
 mod mend_two;
+mod mend_three;
 
 use core_gate::types::{CallAnswer, Receipt};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -65,8 +66,8 @@ impl InProgramFence for Script {
         let input = forms::read::<GuestInput>(input).ok_or(Name::new("test.not_a_guest_input"))?;
         Ok(Box::new(ScriptGuest {
             // A line may stand as a Python comment (`# list`): the handed programs of the doors are so written, so they
-            // clear the screen of outside code; the stand-in reads its ops from them.
-            lines: code.lines().map(|l| l.strip_prefix("# ").unwrap_or(l).to_owned()).filter(|l| !l.trim().is_empty()).collect(),
+            // clear the screen; the stand-in reads its ops from them, and skips an interpreter line (`#!`) as Python does.
+            lines: code.lines().filter(|l| !l.starts_with("#!")).map(|l| l.strip_prefix("# ").unwrap_or(l).to_owned()).filter(|l| !l.trim().is_empty()).collect(),
             next: 0,
             calls: 0,
             asked: None,

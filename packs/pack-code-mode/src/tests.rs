@@ -1,6 +1,6 @@
 //! The declaration and the bridge's pure parts.
 
-use crate::body::{journalled_refusal, source_of};
+use crate::body::{frame_of, journalled_refusal, source_of};
 use crate::call_journal::CallAnswer;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{Source, Writer, WriterClass};
@@ -82,4 +82,18 @@ fn the_runs_source_follows_the_proved_writer() {
     assert_eq!(source_of(&writer(WriterClass::Human)), Source::UserStated);
     assert_eq!(source_of(&writer(WriterClass::Agent)), Source::Generated);
     assert_eq!(source_of(&writer(WriterClass::Outside)), Source::ToolOutput);
+}
+
+/// Ruling 3 of the third mend: when a body asked for the act, `Execute::framed` is ignored: a framed import's bytes
+/// reach the Gate as the args of a frame at the call's place, never as a frame the guest wrote (payer, amount,
+/// place). Through the door, only the Owner's own call hands a framed import its bytes whole.
+#[test]
+fn a_body_called_execute_hands_every_import_args_only() {
+    let list = Name::new("notes.note.list");
+    let bytes = core_pack_api::ActInput { args: vec![1, 2, 3], ..Default::default() }.encode();
+    let wrapped = core_pack_api::ActInput { args: bytes.clone(), ..Default::default() }.encode();
+    assert_eq!(frame_of(&list, &bytes, std::slice::from_ref(&list), true), wrapped, "a body's call: framed is ignored");
+    assert_eq!(frame_of(&list, &bytes, &[], true), wrapped);
+    assert_eq!(frame_of(&list, &bytes, &[], false), wrapped, "not framed: args");
+    assert_eq!(frame_of(&list, &bytes, std::slice::from_ref(&list), false), bytes, "the door's own call: the frame whole");
 }

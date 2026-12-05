@@ -40,7 +40,7 @@ pub fn declaration() -> Declaration {
     d.keys = declared_keys();
     // CHOICE[CMODE-2]: the pack asks for no Grant of its own; it adds no power to a call and takes none away (G34).
     d.words = Words {
-        purposes: vec![Name::new(purposes::RUN_SEED.as_str()), Name::new(purposes::CALL_REQUEST.as_str())],
+        purposes: vec![Name::new(purposes::RUN_SEED.as_str())],
         receipt_words: Vec::new(),
         error_words: words::ERROR_ALL.to_vec(),
         role_presets: vec![RolePreset { role: MEMBER, powers: [verbs::EXECUTE, verbs::RESUME, verbs::CANCEL, verbs::STATUS, verbs::RESULT_READ].into_iter().collect() }],

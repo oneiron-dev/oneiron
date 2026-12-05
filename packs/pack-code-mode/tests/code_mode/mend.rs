@@ -55,16 +55,16 @@ fn a_members_change_of_the_risky_review_key_is_refused() {
 }
 
 /// HIGH 2: code is the vault's own only when the call names a record of the vault that holds it: the body reads
-/// those bytes through the act's view, and the Owner's own record runs with no review while the key is on. A run's
-/// own record (whose text was handed in) is no such record: naming it keeps the run unrun.
+/// those bytes through the act's view, and the run says it is the vault's own. A run's own record (whose text was
+/// handed in) is no such record: a run of it says it is outside code. While the key is on, both are kept unrun (the
+/// free lane is closed: ruling 2 of the third mend, CMODE-BODY-WROTE).
 #[test]
-fn a_program_named_by_the_owners_record_runs_and_a_runs_own_record_does_not_launder_handed_code() {
+fn a_program_named_by_the_owners_record_is_the_vaults_own_and_a_runs_own_record_does_not_launder_handed_code() {
     let script = Arc::new(Script::default());
     let mut vault = vault_with(&script);
-    review_on(&mut vault);
     let put = PutRecordInput {
         kind: Name::new("memory.record"),
-        text: "list".into(),
+        text: "# list".into(),
         fields: Default::default(),
         source: Source::UserStated,
         level: core_pack_api::rows::scope::level::PRIVATE,
@@ -76,15 +76,23 @@ fn a_program_named_by_the_owners_record_runs_and_a_runs_own_record_does_not_laun
     let key: RowKey = proofs_host::decode(&bytes);
     let record = Id::from_stored(&key.key).expect("a record's key is its id");
     let named = Execute { code: String::new(), input: b"marker-input-kestrel".to_vec(), imports: vec![notes::LIST], source: CodeSource::Record { record }, framed: Vec::new() };
+    let outside = |vault: &mut Vault, run: Id| {
+        let (bytes, _) = proofs_host::done(vault.owner_answer(verbs::STATUS, &run_named(run), home()), &verbs::STATUS);
+        forms::read::<pack_code_mode::forms::RunStatus>(&bytes).expect("a status reads").outside
+    };
     let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &named, home()));
-    assert_eq!(ran.state, RunState::Finished, "the vault's own record runs with no review");
-    assert_eq!(script.loaded.load(Ordering::SeqCst), 1);
-
-    let parked = answer_of(vault.owner_answer(verbs::EXECUTE, &program("list", &[notes::LIST]), home()));
-    let laundered = Execute { source: CodeSource::Record { record: parked.run }, ..named.clone() };
+    assert_eq!(ran.state, RunState::Finished, "with the key off the vault's own record runs after the screen");
+    assert!(!outside(&mut vault, ran.run), "the run says it is the vault's own");
+    let handed = answer_of(vault.owner_answer(verbs::EXECUTE, &program("list", &[notes::LIST]), home()));
+    let laundered = Execute { source: CodeSource::Record { record: handed.run }, ..named.clone() };
     let again = answer_of(vault.owner_answer(verbs::EXECUTE, &laundered, home()));
-    assert_eq!(again.state, RunState::AwaitingReview, "a run's record holds handed code: it is no record of the vault's own");
-    assert_eq!(script.loaded.load(Ordering::SeqCst), 1, "no second guest was started");
+    assert!(outside(&mut vault, again.run), "a run's record holds handed code: it is no record of the vault's own");
+    let started = script.loaded.load(Ordering::SeqCst);
+    review_on(&mut vault);
+    for execute in [&named, &laundered] {
+        assert_eq!(answer_of(vault.owner_answer(verbs::EXECUTE, execute, home())).state, RunState::AwaitingReview, "the key on: kept unrun");
+    }
+    assert_eq!(script.loaded.load(Ordering::SeqCst), started, "no guest was started while the key is on");
 
     let both = Execute { code: "list".into(), ..named };
     assert_eq!(word(vault.owner_answer(verbs::EXECUTE, &both, home())), words::INPUT_UNREADABLE, "a named record and handed bytes at once are refused");
@@ -198,7 +206,7 @@ fn an_erase_of_the_program_record_reaches_the_runs_copy_of_its_text() {
     let mut vault = vault_with(&script);
     let put = PutRecordInput {
         kind: Name::new("memory.record"),
-        text: "find marker-program-avocet".into(),
+        text: "# find marker-program-avocet".into(),
         fields: Default::default(),
         source: Source::UserStated,
         level: core_pack_api::rows::scope::level::PRIVATE,

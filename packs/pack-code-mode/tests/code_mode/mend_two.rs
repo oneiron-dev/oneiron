@@ -75,9 +75,10 @@ fn a_members_user_stated_record_is_parked_for_review_while_the_key_is_on() {
 }
 
 /// Ruling 2: a record the Owner wrote FROM another row (its words may be that row's, written outside the Owner's
-/// hand) takes the review lane while the key is on; the Owner's own plain record runs.
+/// hand) takes the review lane while the key is on. (Since the third mend the Owner's plain record is parked too:
+/// `the_owners_plain_record_is_parked_while_the_key_is_on_and_screened_while_it_is_off`.)
 #[test]
-fn an_owners_record_written_from_a_row_is_parked_and_the_owners_plain_record_runs() {
+fn an_owners_record_written_from_a_row_is_parked_while_the_key_is_on() {
     let script = Arc::new(Script::default());
     let mut vault = vault_with(&script);
     review_on(&mut vault);
@@ -86,9 +87,6 @@ fn an_owners_record_written_from_a_row_is_parked_and_the_owners_plain_record_run
     let parked = answer_of(vault.owner_answer(verbs::EXECUTE, &named(from_outside), home()));
     assert_eq!(parked.state, RunState::AwaitingReview, "a record written from a row takes the review lane");
     assert_eq!(script.loaded.load(Ordering::SeqCst), 0);
-    let plain = record_by(&mut vault, None, "origin-plain-0003", "list\nlist", Vec::new());
-    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &named(plain), home()));
-    assert_eq!(ran.state, RunState::Finished, "the Owner's own plain record runs with no review");
 }
 
 /// Ruling 2 and the reading's LOW on the agent door: with the review key ON an agent's run of handed code waits on
@@ -147,11 +145,12 @@ fn a_core_word_on_a_core_verb_is_journalled_as_the_gates_and_stops_a_replay() {
     assert_eq!(journal(&mut vault), rows, "a stopped replay writes nothing");
 }
 
-/// Ruling 5: every guest not in the free lane is screened as Python before it starts (old `script_policy.rs`), whatever
-/// the review key: a script that calls `exec` is refused, no run is written and no guest is started, with the key off
-/// and with the key on (where it is refused, not parked).
+/// Ruling 5: every guest is screened as Python before it starts (old `script_policy.rs`), whatever the review key: a
+/// handed script that calls `exec` by its plain name is refused, no run is written and no guest is started, with the
+/// key off and with the key on (where it is refused, not parked). The cookie that hides `exec` in a comment is the
+/// third mend's door `a_coding_cookie_hiding_exec_in_a_comment_is_refused_with_no_run_and_no_guest_key_on_and_off`.
 #[test]
-fn a_foreign_script_with_exec_is_refused_before_start_with_the_key_on_and_off() {
+fn a_handed_script_with_a_literal_exec_call_is_refused_before_start_with_the_key_on_and_off() {
     let script = Arc::new(Script::default());
     let mut vault = vault_with(&script);
     let foreign = Execute { code: "exec(\"x = 1\")\n".into(), source: CodeSource::Outside { origin: "https://pages.example.org/script".into() }, ..program("", &[notes::LIST]) };

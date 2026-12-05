@@ -12,7 +12,6 @@ pub mod forms;
 pub mod call_journal;
 pub mod python_screen;
 pub mod reach_evidence;
-pub mod request_identity;
 pub mod script_program;
 
 #[cfg(test)]
@@ -102,8 +101,6 @@ pub mod purposes {
     use core_pack_api::base::Purpose;
     /// A run's seed, from the act that started it.
     pub const RUN_SEED: Purpose = Purpose::new("codemode.run_seed");
-    /// The identity of a call's request (`request_identity`).
-    pub use crate::request_identity::CALL_REQUEST;
 }
 
 /// The compiled body a host adds beside [`declaration`].
