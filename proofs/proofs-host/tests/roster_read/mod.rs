@@ -174,3 +174,15 @@ fn the_same_read_again_and_after_a_close_and_an_open_gives_the_same_answer() {
     assert_eq!(read_bytes(&mut vault, &r.cat, r.room, Window::ALWAYS, room_place()), first, "after a close and an open");
     assert_eq!(read_bytes(&mut vault, &r.eve, r.room, Window::ALWAYS, room_place()), hidden, "still nothing for Eve");
 }
+
+/// A person People put out of the vault is shown out of the room, with no role, though no move of the room's took them out.
+#[test]
+fn a_person_put_out_of_the_vault_is_not_shown_in_the_room() {
+    use core_gate::core_body::part_b::people as people_verbs;
+    let (mut vault, r) = a_room();
+    let put_out = vault.owner_answer(people_verbs::PUT_OUT, &people_verbs::PutOutArgs { person: r.dreamer.person, how: core_people::acts::PutOutHow::Remove }, crate::vault_place());
+    vault.done_or_confirmed(put_out, &people_verbs::PUT_OUT);
+    let cat = read(&mut vault, &r.cat, r.room, Window::ALWAYS, room_place()).expect("Cat is in the room");
+    assert!(cat.member(&r.dreamer.person.0).is_some_and(|m| !m.in_now && m.role.is_none()), "{cat:?}");
+    assert!(cat.member(&r.cat.person.0).is_some_and(|m| m.in_now), "Cat is still in");
+}

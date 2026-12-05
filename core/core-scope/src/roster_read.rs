@@ -43,11 +43,11 @@ fn seen(fold: BTreeMap<Id, MemberFold>, sight: &[Window], asked: &Window) -> Vec
 
 impl RoomRoster {
     /// The room's people as `reader` may see them within `asked`: `None` unless the reader is in the room now or is
-    /// the vault's Owner (`standing`, Grant's answer, proved by the Gate), who sees the whole history.
+    /// the vault's Owner (`standing`, Grant's answer, proved by the Gate), who sees the whole history, in the room or not.
     pub fn read_by(&self, reader: &Id, standing: VaultStanding, asked: &Window) -> Option<Vec<SeenMember>> {
-        let sight: Vec<Window> = match (self.state_of(reader), standing) {
-            (RoomState::In, _) => self.sights_of(reader).into_iter().map(|s| s.window).collect(),
-            (_, VaultStanding::Owner) => vec![Window::ALWAYS],
+        let sight: Vec<Window> = match (standing, self.state_of(reader)) {
+            (VaultStanding::Owner, _) => vec![Window::ALWAYS],
+            (_, RoomState::In) => self.sights_of(reader).into_iter().map(|s| s.window).collect(),
             _ => return None,
         };
         Some(seen(self.fold(), &sight, asked))

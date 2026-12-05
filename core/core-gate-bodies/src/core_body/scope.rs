@@ -510,12 +510,17 @@ fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &
     let people = &facts.folded.people;
     let members = seen?
         .into_iter()
-        .map(|m| ScopeRosterMember {
-            who: m.who,
-            agent: people.kind(&core_people::PersonId(m.who)) == Some(core_people::PersonKind::Agent),
-            in_now: m.in_now,
-            role: m.role,
-            windows: m.stretches,
+        .map(|m| {
+            // A person People put out of the vault is in no room now, whatever the roster's own log still says.
+            let person = core_people::PersonId(m.who);
+            let in_vault = people.is_in(&person);
+            ScopeRosterMember {
+                who: m.who,
+                agent: people.kind(&person) == Some(core_people::PersonKind::Agent),
+                in_now: m.in_now && in_vault,
+                role: m.role.filter(|_| in_vault),
+                windows: m.stretches,
+            }
         })
         .collect();
     Some(ScopeRoster { of: query.of, private_thread, members })
