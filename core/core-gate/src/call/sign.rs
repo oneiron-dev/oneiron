@@ -235,7 +235,7 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
         if let Some(device) = own_device_key(gate, read, actor).filter(|_| fixed.is_none() && to_sign.signer == MustSign::ActingKey) {
             // The device's key is not kept here: its pins come in with the verb's arguments, or the door says so.
             if let Some((person, _)) = key_the_draft_binds(&to_sign.draft).filter(|(_, bound)| read.folded.vault.pins_of(bound).is_none() && !offered.contains(bound)) {
-                pins_or_refusal(read, &to_sign.draft, person)?;
+                pins_or_refusal(read, drafts, &to_sign.draft, person)?;
             }
             let seq = next_seq.entry(device).or_insert_with(|| read.folded.vault.seq_of(&device).map_or(0, |(n, _)| n));
             *seq += 1;
@@ -272,7 +272,7 @@ fn sign_in_order(gate: &Gate, read: &ReadState, actor: &ProvedActor, fixed: Opti
                     out.push(act);
                     offered.push(bound.1);
                 }
-                None => pins_or_refusal(read, &to_sign.draft, bound.0)?,
+                None => pins_or_refusal(read, drafts, &to_sign.draft, bound.0)?,
             }
         }
         let seq = next_seq.entry(public).or_insert_with(|| read.folded.vault.seq_of(&public).map_or(0, |(n, _)| n));
@@ -303,11 +303,18 @@ fn key_the_draft_binds(draft: &ActDraft) -> Option<(core_people::PersonId, Publi
 /// THE GATE'S DOOR on a key that comes with no pins (the switch review, a key bound after a raise): while the policy in
 /// force asks line 2 or above, an enrolment or a binding of a key for a person who is an Owner is refused in Vault's
 /// word `vault.pin_first` unless the key's pins were offered before it; People cannot read Secret's line, the Gate
-/// reads both. A key from a build before pins is told the same: its device hands its pins in. The start of a way back
-/// is not refused here (its landing binds; a person who lost every device is never stopped at the door).
-fn pins_or_refusal(read: &ReadState, draft: &ActDraft, person: core_people::PersonId) -> Result<(), Refusal> {
-    let binds = draft.kind == core_people::acts::KIND_KEY_ENROLLED || draft.kind == core_people::acts::KIND_HUMAN_BINDING;
-    if !binds || !core_grant::is_owner(person, &read.folded.grant, &read.folded.people) {
+/// reads both. A key from a build before pins is told the same: its device hands its pins in. An Owner's way back is
+/// asked the same at its start (`WayBackPinnedArgs`): its landing binds an owner key, which the fold counts only pinned.
+/// The person's standing is asked AFTER the commit: an Owner as folded, or made one by a give of the Owner's role among
+/// `drafts`. The door is the early, kind refusal; the fold judges every binding by the same rule (S1 of the pin line).
+fn pins_or_refusal(read: &ReadState, drafts: &[ActDraft], draft: &ActDraft, person: core_people::PersonId) -> Result<(), Refusal> {
+    use core_people::acts::{KIND_HUMAN_BINDING, KIND_KEY_ENROLLED, KIND_WAY_BACK_HELD};
+    let binds = [KIND_KEY_ENROLLED, KIND_HUMAN_BINDING, KIND_WAY_BACK_HELD].contains(&draft.kind);
+    let made_owner_here = |d: &ActDraft| {
+        d.kind == core_grant::fold::act_kinds::GIVE
+            && postcard::from_bytes::<core_grant::fold::Give>(&d.payload).is_ok_and(|g| g.role == Some(core_grant::roles::OWNER) && core_grant::HolderPerson::as_person(&g.holder) == Some(person))
+    };
+    if !binds || !(core_grant::is_owner(person, &read.folded.grant, &read.folded.people) || drafts.iter().any(made_owner_here)) {
         return Ok(());
     }
     let line = core_secret::policy::line_asked(&read.crypto_policy().value).unwrap_or(core_secret::SIGNATURE_FORMAT);
