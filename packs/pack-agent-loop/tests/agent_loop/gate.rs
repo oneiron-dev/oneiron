@@ -1,0 +1,124 @@
+//! The sentences of the gate the core lets pass today, and the doors every pack owes. A try is handed to the seat
+//! by the stand-in of agent-dispatch's try (`dispatch.try`), as a fill of `dispatch.seat.run`.
+
+use crate::stand_ins::*;
+use core_pack_api::base::fingerprint::Id;
+use pack_agent_loop::forms::{Projection, SeatEnd, SeatEnded, StepEnd, StepPart, StepShown, StepsAsked, StepsShown};
+use pack_agent_loop::{verbs, words};
+use proofs_host::{Vault, done, refused};
+
+/// The program's words, distinctive enough that no other row holds them by chance.
+const PROGRAM: &str = "const answer = 4271;";
+/// The console block the model made up: it must reach no row.
+const MADE_UP_CONSOLE: &str = "MADE-UP-CONSOLE-6b2e";
+
+fn fenced_with_a_made_up_console() -> pack_model_routing::forms::SlotAnswer {
+    replies(&format!("```ts\n{PROGRAM}\n<console>\n{MADE_UP_CONSOLE}\n</console>\n```"))
+}
+
+fn steps_of(vault: &mut Vault, run: Id, place: core_pack_api::rows::scope::Place) -> StepsShown {
+    vault.owner(verbs::STEPS, &StepsAsked { run, from: 0, size: None, projection: Projection::Whole }, place)
+}
+
+/// Sentence 4 (the half the core lets pass): a reply inside one fence with a made-up console block keeps its
+/// program as healed, and the block is in no row. Its other halves are NOT PASSED: the program runs (G34) and one
+/// heal is reported to model-routing (L1: model-routing has no verb for it).
+#[test]
+fn a_reply_inside_one_fence_with_a_made_up_console_block_keeps_its_program_and_the_block_is_in_no_row() {
+    let mut vault = vault(fenced_with_a_made_up_console);
+    let cause = message(&mut vault, "please count the answers", home());
+    let ended: SeatEnded = vault.owner(TRY, &the_try(&cause), home());
+    // NEEDS[G34]: the program cannot go out as the agent's own: the run fails with the pack's word, nothing ran.
+    assert_eq!(ended.end, SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED });
+    assert_eq!(requests(&mut vault), 1, "one model call, counted at the model's filler");
+    let rows = step_rows(&mut vault);
+    assert_eq!(rows.len(), 2, "one step, its opened and its closed part");
+    let opened = rows.iter().find_map(|row| if let StepPart::Opened(opened) = &row.part { Some(opened.clone()) } else { None }).expect("the opened part");
+    assert_eq!(opened.program.as_deref(), Some(PROGRAM));
+    assert!(opened.heal.stripped_code_fence);
+    assert_eq!(opened.heal.discarded_console_blocks, 1);
+    assert!(opened.reply.contains(PROGRAM), "the reply is kept: {:?}", opened.reply);
+    // The program's words sit in a stored row: the scan below can see words, and does not see the block's.
+    let stored = vault.stored_rows();
+    vault.reopen();
+    assert!(stored.iter().any(|(_, row)| contains(&row.body, PROGRAM.as_bytes())));
+    let holding: Vec<_> = stored.iter().filter(|(key, row)| contains(&row.body, MADE_UP_CONSOLE.as_bytes()) || contains(&key.key, MADE_UP_CONSOLE.as_bytes())).map(|(key, _)| key.table.clone()).collect();
+    assert!(holding.is_empty(), "the made-up console is in no row: {holding:?}");
+}
+
+/// Sentence 6, whole: a second reader with no Grant at the run's place gets no step from `loop.steps`; a reader at
+/// that place gets them.
+#[test]
+fn a_second_reader_with_no_grant_at_the_runs_place_gets_no_step_and_a_reader_at_that_place_gets_them() {
+    let mut vault = vault(fenced_with_a_made_up_console);
+    let cause = message(&mut vault, "a message at home", home());
+    let run = the_try(&cause);
+    let _: SeatEnded = vault.owner(TRY, &run, home());
+    assert_eq!(steps_of(&mut vault, run.id, home()).count, 1, "the Owner reads the step");
+    let dee = vault.let_in("Dee", Some(home()));
+    let shown: StepsShown = postcard::from_bytes(&done(vault.call_as(&dee.key, verbs::STEPS, &StepsAsked { run: run.id, from: 0, size: None, projection: Projection::Whole }, home()), &verbs::STEPS).0).expect("the answer");
+    assert_eq!(shown.count, 1, "a member at the run's place reads its step");
+    assert!(matches!(&shown.steps[..], [StepShown::Whole { step: 0, opened: Some(_), closed: Some(_) }]), "{shown:?}");
+    // A member of another place: refused at the run's place, and shown nothing at his own.
+    let cal = vault.let_in("Cal", Some(elsewhere()));
+    let refusal = refused(vault.call_as(&cal.key, verbs::STEPS, &StepsAsked { run: run.id, from: 0, size: None, projection: Projection::Whole }, home()));
+    assert_eq!(refusal.word.as_str(), "grant.missing_power", "{refusal:?}");
+    let shown: StepsShown = postcard::from_bytes(&done(vault.call_as(&cal.key, verbs::STEPS, &StepsAsked { run: run.id, from: 0, size: None, projection: Projection::CountOnly }, elsewhere()), &verbs::STEPS).0).expect("the answer");
+    assert_eq!((shown.count, shown.steps.len()), (0, 0), "no step is shown outside its place");
+}
+
+/// Sentence 7 (as far as the sources are known today): erasing the message a step was made from erases the
+/// `loop.step` rows that name it, with the reply they kept. What the view served the step (`record_served`) is not
+/// a source yet: NEED-NOW record_served.
+#[test]
+fn erasing_the_message_a_step_was_made_from_erases_the_step_rows_with_the_reply_they_kept() {
+    let mut vault = vault(fenced_with_a_made_up_console);
+    let cause = message(&mut vault, "the message the step was made from", home());
+    let _: SeatEnded = vault.owner(TRY, &the_try(&cause), home());
+    assert_eq!(step_rows(&mut vault).len(), 2);
+    let stored = vault.stored_rows();
+    vault.reopen();
+    assert!(stored.iter().any(|(key, row)| key.table == pack_agent_loop::kinds::STEP && contains(&row.body, PROGRAM.as_bytes())), "the reply's words sit in a step row before the erase");
+    vault.erase(&cause, home());
+    assert!(step_rows(&mut vault).is_empty(), "no step row stays");
+    let stored = vault.stored_rows();
+    vault.reopen();
+    let holding: Vec<_> = stored.iter().filter(|(_, row)| contains(&row.body, PROGRAM.as_bytes())).map(|(key, _)| key.table.clone()).collect();
+    assert!(holding.is_empty(), "no row holds the reply's words after the erase: {holding:?}");
+}
+
+/// A door every pack owes: close, reopen and tick, then the same try again: the closed step is not run again, the
+/// model is not called again, and the try ends as it ended.
+#[test]
+fn a_try_made_again_after_a_close_a_reopen_and_a_tick_makes_no_second_step_and_no_second_model_call() {
+    let mut vault = vault(fenced_with_a_made_up_console);
+    let cause = message(&mut vault, "wake once", home());
+    let run = the_try(&cause);
+    let first: SeatEnded = vault.owner(TRY, &run, home());
+    vault.reopen();
+    vault.ticks(2);
+    let again: SeatEnded = vault.owner(TRY, &run, home());
+    assert_eq!(again.end, first.end);
+    assert_eq!(requests(&mut vault), 1, "one model call in all");
+    assert_eq!(step_rows(&mut vault).len(), 2, "one step in all");
+}
+
+/// The brief's section 3: a reply that does not heal goes back to the model as a typed error, and that is the next
+/// step (the try parks with no wait; nothing polls).
+#[test]
+fn a_reply_that_does_not_heal_is_kept_as_a_step_and_the_try_parks_for_the_next() {
+    let mut vault = vault(|| replies("<exec>\n<exec>\nconsole.log(\"MUST-NOT-RUN\");\n</exec>\n</exec>"));
+    let cause = message(&mut vault, "wake for a bad reply", home());
+    let ended: SeatEnded = vault.owner(TRY, &the_try(&cause), home());
+    assert_eq!(ended.end, SeatEnd::Parked { after_ms: 0, left: Vec::new() });
+    let rows = step_rows(&mut vault);
+    let closed = rows.iter().find_map(|row| if let StepPart::Closed(closed) = &row.part { Some(closed.clone()) } else { None }).expect("the closed part");
+    assert_eq!(closed.end, StepEnd::Unreadable);
+    let opened = rows.iter().find_map(|row| if let StepPart::Opened(opened) = &row.part { Some(opened.clone()) } else { None }).expect("the opened part");
+    assert_eq!(opened.heal.refusal.as_deref(), Some("executor LLM response kept wire packaging after healing"));
+    assert!(opened.program.is_none());
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
+}

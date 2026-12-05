@@ -89,6 +89,8 @@ pub mod effects {
     use core_pack_api::base::register::Name;
     /// The rows of `loop.step` a try writes.
     pub const STEP_ROWS: Name = Name::new("loop.step_rows");
+    /// A moment of a step passed (the four moment verbs); nothing is written.
+    pub const MOMENT: Name = Name::new("loop.moment");
 }
 
 /// The names of the other packs this pack fills or calls, spelt as their names files write them.
@@ -102,6 +104,12 @@ pub mod outside {
     // NAMES[model-routing]: the call whose answer the Gate keeps nowhere; the opened step keeps the reply instead,
     // without the console blocks the model wrote (LOOP-I4).
     pub const MODEL_GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
+    /// The two calls the walk of `model.generate.unkept` makes inside the seat's call: every holder on the way
+    /// narrows them, so the seat's pack holds their powers too (model-routing's names, section 2: "a member's role
+    /// holds its power, because it runs inside the member's call").
+    pub const MODEL_BIND: Name = Name::new("model.bind");
+    pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    pub const MODEL_CALL_POWERS: [Name; 3] = [MODEL_GENERATE_UNKEPT, MODEL_BIND, MODEL_ATTEMPT_FREE_UNKEPT];
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names
     /// `chat` and `compaction`; the agent's definition does not name a role yet).
     pub const MODEL_ROLE: &str = "chat";

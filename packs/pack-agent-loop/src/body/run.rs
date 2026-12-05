@@ -28,18 +28,22 @@ pub const WIRE_TEACHING: &str = "Send the program bare: no fences, no tags. Spee
 
 const REQUEST_DIGEST: Purpose = Purpose::new("loop.request.digest");
 
+/// The words of model-routing's own refusals (no offer now, an offer cooling, a provider's failure): a wait may change
+/// them, so the try parks. Every other refusal fails the run with its word.
+const MODEL_ROUTING_WORDS: &str = "model.";
+
 /// The row a step is written FROM: a child's prompt, else the cause of the first wake (the message that woke the
 /// run). Its readers read the step, and its erase takes the step with the reply it kept.
 pub fn source_of(run: &SeatRun) -> Option<RowKey> {
     run.child.as_ref().map(|child| child.prompt.clone()).or_else(|| run.wakes.first().map(|wake| wake.cause.row.clone()))
 }
 
-/// A step that ended the run answers as it ended, again; None: the run goes on with a new step.
+/// A step that ended the run answers as it ended, again, with its receipt word; None: the run goes on with a new step.
 fn end_of_the_run(end: &StepEnd) -> Option<(SeatEnd, Name)> {
     match end {
         StepEnd::Rested => Some((SeatEnd::Ended, words::RESTED)),
         StepEnd::Declined => Some((SeatEnd::Ended, words::DECLINED)),
-        StepEnd::NotCarried => Some((SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED }, words::PROGRAM_NOT_CARRIED)),
+        StepEnd::NotCarried => Some((SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED }, words::STEP_CLOSED)),
         StepEnd::Ran | StepEnd::Waits { .. } | StepEnd::Cut { .. } | StepEnd::Unreadable => None,
     }
 }
@@ -165,7 +169,7 @@ pub fn closed_after(opened: &StepOpened) -> StepClosed {
 pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &KindDecl, args: &[u8]) -> Result<Answer, Refusal> {
     let run: SeatRun = decode(args, "the request of dispatch.seat.run")?;
     let Some(source) = source_of(&run) else {
-        return Ok(ended(SeatEnd::Failed { word: words::NO_SOURCE }).ending_in(words::NO_SOURCE));
+        return Ok(ended(SeatEnd::Failed { word: words::NO_SOURCE }));
     };
     let kept = kept_steps(view, &run.id);
     if let Some((end, word)) = kept.last().and_then(|step| step.closed.as_ref()).and_then(|closed| end_of_the_run(&closed.end)) {
@@ -176,10 +180,14 @@ pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: 
     let framed = ActInput { args: encode(&call), ..ActInput::default() }.encode();
     let bytes = match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &framed) {
         InnerCall::Done(bytes) => bytes,
-        // The seat's own call must not be held (NAMES[agent-dispatch]: an inside seat's tries wait on the one ask).
+        // A call held for an ask: the entry waits on it, and the run's tries wait on the one ask (NAMES[agent-dispatch]
+        // CHANGED-6, an inside seat); the yes runs the entry once and the run goes on with its answer.
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         // The call ran before and its answer is kept nowhere; nothing is sent again: the try ends, the run fails.
-        InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept | AnswerNotAtHand::Withheld) => return Ok(ended(SeatEnd::Failed { word: words::NO_MODEL }).ending_in(words::NO_MODEL)),
+        InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept | AnswerNotAtHand::Withheld) => return Ok(ended(SeatEnd::Failed { word: words::NO_MODEL })),
+        // A refusal that no wait can change (a missing power, an unreadable form, the hub not installed) fails the
+        // run with its own word: a park would wait for ever.
+        InnerCall::Refused(refusal) if !refusal.word.as_str().starts_with(MODEL_ROUTING_WORDS) => return Ok(ended(SeatEnd::Failed { word: refusal.word })),
         InnerCall::Refused(_) => {
             // No offer answered: park, the next try after the wait the key names (the pack holds the values only).
             let tries: usize = run.left.as_deref().and_then(|left| postcard::from_bytes::<u32>(left).ok()).map_or(0, |n| n as usize);
@@ -205,8 +213,8 @@ pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: 
     }
     let answer = match &end {
         // The refusal goes back to the model: that is the next step, at the next try.
-        StepEnd::Unreadable => ended(SeatEnd::Parked { after_ms: 0, left: Vec::new() }).ending_in(words::REPLY_UNREADABLE),
-        _ => ended(SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED }).ending_in(if healed { words::HEALED } else { words::PROGRAM_NOT_CARRIED }),
+        StepEnd::Unreadable => ended(SeatEnd::Parked { after_ms: 0, left: Vec::new() }).ending_in(words::STEP_CLOSED),
+        _ => ended(SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED }).ending_in(if healed { words::HEALED } else { words::STEP_CLOSED }),
     };
     Ok(Answer { batch, ..answer })
 }

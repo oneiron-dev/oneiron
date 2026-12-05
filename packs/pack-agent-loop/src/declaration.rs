@@ -5,6 +5,7 @@ use crate::forms::names as form;
 use crate::{PACK, effects, keys, kinds, outside, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
@@ -30,7 +31,7 @@ pub fn declaration() -> Declaration {
     // A step is read by whoever may read its place and the row it was made from (the message that woke the run),
     // and the erase of that row takes the step with the reply it kept (sentence 7).
     d.kinds = vec![KindDecl::new(kinds::STEP, kinds::STEP, Shape::Table).read_by(ReaderRule::ReadersOfSources)];
-    d.effects = vec![EffectDecl { name: effects::STEP_ROWS, guarded: false }];
+    d.effects = vec![EffectDecl { name: effects::STEP_ROWS, guarded: false }, EffectDecl { name: effects::MOMENT, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.ports_filled = vec![outside::DISPATCH_SEAT];
@@ -40,24 +41,29 @@ pub fn declaration() -> Declaration {
         error_words: words::ERRORS.to_vec(),
         role_presets: vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::STEPS] }],
     };
-    // The Grant the pack asks for itself: its three entries and its four moments. Nothing an agent's program can use
-    // and nothing beyond `loop.*` (G34 decided B: a forwarded call is judged as its proved caller's own; this pack
-    // holds no power of the agent's).
-    d.grant_asked = GrantAsked { powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST].into_iter().collect() };
+    // The Grant the pack asks for itself: its three entries, its four moments, and the seat's own model call (every
+    // holder on the way narrows the onward calls, so the filler holds the power of the call its entry makes, as
+    // seat-endpoint holds its attempt's). Nothing an agent's program can use and no write beyond `loop.*` (G34
+    // decided B: a forwarded call is judged as its proved caller's own; this pack holds no power of the agent's).
+    // The core's read power: the entry reads the run's kept steps and names the waking message as their source, and
+    // is shown a row only where every holder on the way may read it.
+    d.grant_asked = GrantAsked { powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ].into_iter().chain(outside::MODEL_CALL_POWERS).collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
 
 /// A moment is a verb that writes nothing: other packs bind hooks before and after it (the brief, REWRITE row 3).
+/// Its one effect is the moment itself, reached by nothing guarded.
 fn moment(name: Name) -> VerbDecl {
-    VerbDecl::write(name, form::MOMENT, form::NOTHING, REVERSIBLE_WORK, Undo::Unstated, &[])
+    VerbDecl::write(name, form::MOMENT, form::NOTHING, REVERSIBLE_WORK, Undo::Unstated, &[effects::MOMENT])
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
     // The run entry writes the step rows; it is done once per try and its answer (the try's end) holds no word.
     let run = VerbDecl::write(verbs::SEAT_RUN, form::SEAT_RUN, form::SEAT_ENDED, REVERSIBLE_WORK, Undo::Unstated, &[effects::STEP_ROWS]).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_RUN);
-    // A note is taken by no run between tries yet (need G162): it writes nothing.
-    let note = VerbDecl::write(verbs::SEAT_NOTE, form::SEAT_NOTE, form::SEAT_NOTED, REVERSIBLE_WORK, Undo::Unstated, &[]).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE);
+    // A note is taken by no run between tries yet (need G162): the entry writes nothing and takes nothing, so it is
+    // declared as the read it is (a write must reach an effect), as seat-endpoint declares its own.
+    let note = VerbDecl::read(verbs::SEAT_NOTE, form::SEAT_NOTE, form::SEAT_NOTED).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE);
     vec![
         VerbDecl::read(verbs::STEPS, form::STEPS_ASKED, form::STEPS_SHOWN),
         moment(verbs::MOMENT_WAKE),

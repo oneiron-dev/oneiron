@@ -11,14 +11,15 @@ pub enum Half {
     Closed,
 }
 
-/// The key of one part of one step: the run's stored id, `/step/`, the step in 8 big-endian bytes, `/o` or `/c`.
+/// The key of one part of one step: the run's stored id, `/step/`, the step in 8 big-endian bytes, then `/0`
+/// (opened) or `/1` (closed).
 /// Keys of one run sort by step, the opened part first.
 pub fn step_key(run: &Id, step: u64, half: Half) -> RowKey {
     let mut key = run_prefix(run);
     key.extend_from_slice(&step.to_be_bytes());
     key.extend_from_slice(match half {
-        Half::Opened => b"/o",
-        Half::Closed => b"/c",
+        Half::Opened => b"/0",
+        Half::Closed => b"/1",
     });
     RowKey { table: kinds::STEP, key }
 }
