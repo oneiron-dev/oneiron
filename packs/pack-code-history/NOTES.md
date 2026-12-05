@@ -19,6 +19,10 @@ the edits 5.3 s); the tests by `tools/test_change.py pack-code-history` 9.1 s wi
 
 After the run after the landing (0.2.0, on `rebuild` with the Gate's text door, J3): see "From 0.1.0 to 0.2.0"
 below; the numbers of this run are in its hand-in.
+After the second door run (0.2.0, the commit over documents; same machine, load 12 to 15): 97 tests (61 of the pure
+parts and the declaration, 36 through the base host); the check after a one-line edit 0.55 s (one run); the tests by
+`tools/test_change.py pack-code-history` 9.4 s with a 5.4 s build, 3.9 s the run; 6,856 lines of Rust, 2,660 of them
+tests (`tools/check_budget.py`).
 
 What the pack keeps today: a repository (an Entity), its commits and their trees (Records written from the repository),
 the bytes of its files (rows by hash that use large bytes), its pointers (rows one writer moves), changes, conflicts
@@ -26,8 +30,10 @@ the bytes of its files (rows by hash that use large bytes), its pointers (rows o
 edges, made again by the job that hears the pointer). A FILE AS A DOCUMENT is begun since 0.2.0: the kind
 `code.file` (an Entity with a text document, written from its repository) admits the pack `documents` by
 `writer_admission`, `code.file.open` makes one with its first text, and the REAL `documents.edit` edits it through
-the Gate's door (`document_door::a_code_files_kind_admits_the_documents_pack_...`). A commit does not yet pin file
-documents: its tree is bytes by hash, so sentences 1, 5 and 7 stay NOT PASSED (below). No second store of file text.
+the Gate's door (`document_door::a_code_files_kind_admits_the_documents_pack_...`). A commit pins file documents
+(`TreePath::Document`: the file's entity and the version its read gave; bytes may stand beside them), `code.read`
+reads each at its pin and live, and the file's erase takes its document, forks, symbols and edges
+(`commit_over_documents`). No second store of file text.
 
 ## The gate, sentence by sentence (the brief's section 6)
 
