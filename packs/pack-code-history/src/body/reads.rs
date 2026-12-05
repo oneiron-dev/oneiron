@@ -169,7 +169,13 @@ impl Act<'_> {
             };
             // A side that is absent is the empty text; a side that is no text or not in the vault gives no units.
             let side = |entry: Option<&TreePath>| if entry.is_none() { Some(String::new()) } else { at.text(args.repository, entry) };
-            let units = side(old).zip(side(new)).and_then(|(old, new)| code_text_diff(path, &old, &new).ok()).unwrap_or_default();
+            let (old_text, new_text) = (side(old), side(new));
+            // A file document pinned again at another version whose text is the same did not change.
+            let both_documents = matches!((old, new), (Some(TreePath::Document { .. }), Some(TreePath::Document { .. })));
+            if both_documents && old_text.is_some() && old_text == new_text {
+                continue;
+            }
+            let units = old_text.zip(new_text).and_then(|(old, new)| code_text_diff(path, &old, &new).ok()).unwrap_or_default();
             diffs.push(PathDiff { path: path.clone(), change, units });
         }
         answer(&diffs)
@@ -283,13 +289,14 @@ impl Act<'_> {
             next = commit.stored.parent;
             chain.push(commit);
         }
-        let mut versions = Vec::new();
+        let (mut versions, mut lengths) = (Vec::new(), HashMap::new());
         for (number, commit) in chain.iter().rev().enumerate().map(|(index, commit)| (index as u64 + 1, commit)) {
-            let length = |entry: &TreePath| match entry {
+            // A file document's length at a pin is read once for the whole chain: most pins stand over many commits.
+            let mut length = |entry: &TreePath| match entry {
                 TreePath::Bytes { bytes, .. } => *bytes,
-                TreePath::Document { file, version, .. } => at.document_at(*file, Some(version)).map_or(0, |read| read.text.len() as u64),
+                TreePath::Document { file, version, .. } => *lengths.entry((*file, version.clone())).or_insert_with(|| at.document_at(*file, Some(version)).map_or(0, |read| read.text.len() as u64)),
             };
-            let bytes = at.tree(&commit.stored)?.values().map(length).sum();
+            let bytes = at.tree(&commit.stored)?.values().map(&mut length).sum();
             versions.push(VersionSeen { number, hash: BlobHash(commit.stored.tree_hash), bytes, before: number.checked_sub(1).filter(|before| *before > 0), made_from: None, name: name.clone(), media_type: TREE_MEDIA_TYPE.to_owned(), archived: false, writer: commit.row.stamp.who, written: commit.row.stamp.when });
         }
         answer(&versions)

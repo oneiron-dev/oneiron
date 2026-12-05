@@ -80,6 +80,15 @@ fn a_commit_over_three_edited_file_documents_pins_their_versions_so_a_read_at_th
     }
     let diffs: Vec<PathDiff> = call(&mut vault, verbs::DIFF, &DiffArgs { repository, from: committed, to: later, path: Some("src/a.rs".into()) });
     assert_eq!(diffs.iter().map(|diff| diff.change).collect::<Vec<_>>(), vec![PathChange::Changed], "a diff reads both pins: {diffs:?}");
+    // Edited and edited back: pinned at another version, the same text; a diff names no change.
+    edit(&mut vault, documents[0], 0, 5, "four");
+    edit(&mut vault, documents[0], 0, 4, "three");
+    let again = commit_documents(&mut vault, repository, Some(later), "edited back", &of);
+    let (_, pinned_later) = tree_at(&mut vault, repository, At::Commit(later));
+    let (_, pinned_again) = tree_at(&mut vault, repository, At::Commit(again));
+    assert_ne!(pinned_later.get("src/a.rs"), pinned_again.get("src/a.rs"), "the file was pinned at another version");
+    let diffs: Vec<PathDiff> = call(&mut vault, verbs::DIFF, &DiffArgs { repository, from: later, to: again, path: None });
+    assert_eq!(diffs, Vec::new(), "the same text at another pin is no change");
 }
 
 /// The doors around sentence 1: a version is pinned by the pack's own read, never named by a caller (a tree by
