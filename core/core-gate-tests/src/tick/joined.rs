@@ -1072,7 +1072,7 @@ fn arm_under(g: &mut Gate, decl: &JobDecl, who: PersonId, grant: core_grant::Gra
         now: Moment(t),
         place: place(),
         this_copy: g.copy.storage,
-        armed_by: Some(core_schedule::ArmedBy { who: who.0, grant: Some(grant.0) }),
+        armed_by: Some(core_schedule::ArmedBy { who: who.0, grant: Some(grant.0), by_arming_power: false }),
     };
     // A deadline is armed with its moment; a repeating job is first due as it is armed.
     let trigger = matches!(decl.when, When::Deadline).then_some(core_decls::schedule::Trigger::At(Moment(t)));

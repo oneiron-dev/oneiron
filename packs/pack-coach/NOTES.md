@@ -1,4 +1,4 @@
-# pack-coach (`coach`): notes of the first build and of its mend run
+# pack-coach (`coach`): notes of the first build, its mend run and the run after landing 122 (version 0.1.1)
 
 - SMALL CODE: 437 lines of Rust, tests apart (`src/lib.rs` 238, `src/declaration.rs` 199; most of them the names
   with their doc lines), against 4,371 old lines this pack stands for (the brief's eight REWRITE rows), and 1,804 old
@@ -18,15 +18,25 @@ each of the eight jobs and seven numbers) and 16 files pinned by hash (the Coach
 request or role preset: a pack with no body declares none today (`pack.nothing_runs_it`).
 
 What waits for the core, ready in code the declaration does not call:
-- `declaration::jobs_waiting_for_g22`, behind `// NEED[G22]`: the eight jobs (`When::Setting(coach.<job>.every)`, on
-  the home machine, may be taken again, paid, power `dispatch.wake`; `coach.tune` lapses after ONE FIXED DAY,
-  COACH-LAPSE-CADENCE), each cadence key's change hook that arms its job again, THE EIGHT SWITCHES `coach.<job>.on`
-  (`// NEED[COACH-JOB-SWITCH]`: a job armed only while its switch is on; a bodyless pack cannot read a switch, and a
-  recipe that read it would pay for a wake to learn it is off, so no switch is declared before its job), the Grant
-  the pack asks for itself (`dispatch.wake`) and the receipt words `coach.wrapped`, `coach.left_owed`. The test
-  `todays_build_refuses_the_coachs_jobs_for_a_pack_with_no_body` proves the build refuses them today and pins the
-  switches' defaults and tune's fixed day; it is the one to turn when G22 lands, and the job then names its verb
-  (`dispatch.wake` for the Coach, the recipe by its pin).
+- `declaration::jobs_waiting_for_g30`, behind `// NEED[G30]` and `// NEED[DREAM-WAKE-CAUSE]`, `// NEED[DREAM-JOB-WAKE-FORM]`: the eight jobs in the
+  form J4 landed (`declaration::job_calling`): `When::Setting(coach.<job>.every)`, on the home machine, may be taken
+  again, a call of `dispatch.wake` judged under that verb's own power, NOT PAID (`dispatch.wake` gives nothing and
+  spends nothing; a paid job whose target holds nothing on a line is refused at every firing), `switched_by` its own
+  Bool key `coach.<job>.on` (COACH-JOB-SWITCH), `coach.tune` with `LapseAfter::Cadence` (COACH-LAPSE-CADENCE); each
+  cadence key's change hook that arms its job again, the eight switches, the Grant the pack asks for itself
+  (`dispatch.wake`, the target's power, nothing more) and the receipt words `coach.wrapped`, `coach.left_owed`. The
+  call fills `WakeArgs` (agent-dispatch's names page) field by field; today it names only the agent
+  (`ArgSource::Agent(coach.coach)`), so the declaration ships no job:
+  - `agent`: the Coach the pack brings, refused at every firing until G30; bringing it now would tap its Grant
+    (`memory.write`, the open MED) before the core narrows it (COACH-WRITE-WIDTH).
+  - `cause`: NO SOURCE GIVES AN OCCURRENCE'S OWN ROW (DREAM-WAKE-CAUSE, filed by the lead). A fixed cause makes every occurrence
+    answer the first wake: pinned through the host by
+    `dream_wake_cause_a_coach_jobs_next_occurrence_is_answered_with_its_first_wake_against_a_test_pack_in_agent_dispatchs_place`.
+  - `job.recipe`: `RowKey { table: coach.recipe, key: <the recipe's pin> }`: `ArgSource::FilePin`'s stored bytes are
+    the key's (proved by the same door).
+  - `job.wrap_at` (the firing's moment and a key) and `job.planned_share` (a `u32`: an Int key is an `i64`, stored
+    zigzag, and cannot fill it): DREAM-JOB-WAKE-FORM (filed by the lead). Its first clause, the recipe, is met: a
+    Literal giving the table, then the FilePin, fill `RowKey` (proved by the 6.2 door).
 - `declaration::agent_waiting_for_g30`, behind `// NEED[G30]`: the agent `coach.coach`, label "The Coach", its
   definition the file `agents/coach.md`, its Grant `declaration::agent_powers()`.
 
@@ -44,13 +54,14 @@ a cadence key: an Int is refused by Schedule (`schedule.not_a_cadence`).
 | `coach.model.effort` | Name | `medium` | NORMAL | NotComparable |
 | `coach.line.when_empty` | Name | `wait` | RISKY | NotComparable (COACH-ORDERED-NAME) |
 
-DECLARED WITH G22 (not today): `coach.<job>.on` (8), Bool, NORMAL, FalseIsStricter. Default on, but OFF for four
+DECLARED WITH THE JOBS (G30, DREAM-WAKE-CAUSE, DREAM-JOB-WAKE-FORM; not today): `coach.<job>.on` (8), Bool, NORMAL, FalseIsStricter. Default on, but OFF for four
 jobs whose recipe reads or calls what is not there: `coach.distill` (the ended sessions and `skills.from_talk` wait
 for the pack `talk`; `attribution.lesson.propose` was withdrawn until G99), `coach.judgments` and `coach.tune` (their
 steps on the typed path's picks and records are `// NAMES[typed-judgments]`: that pack publishes no verb for them),
 `coach.audits` (a check files only on the model read on a receipt after its calls, and no verb reads a receipt for an
-agent: G15; `health.check.complete` refuses an agent until G76). Until COACH-JOB-SWITCH lands, a switch would turn
-nothing off. WHAT WOULD RUN TODAY of the two switched off by the lead's ruling: `judgments` steps 1 and 2
+agent: G15; `health.check.complete` refuses an agent until G76). COACH-JOB-SWITCH landed with J4: a switch off
+disarms its job within one tick and nothing is called (proved through the host against a test pack in
+agent-dispatch's place). WHAT WOULD RUN TODAY of the two switched off by the lead's ruling: `judgments` steps 1 and 2
 (`attribution.outcomes`, `attribution.judge`, `tasks.ask`) and `tune` steps 2 to 4 as proposals by `tasks.ask`; their
 whole jobs stay off as ruled.
 
@@ -83,10 +94,12 @@ definition's text to this list.
 |---|---|---|
 | 6.1 one agent the pack brought, its powers, a delete and `skills.admit` refused | NOT PASSED | G30 (no agent is there: the install brings none, proved by `the_pack_is_installed_with_no_body_...`). The Grant's content: `the_coachs_grant_holds_no_delete_no_admit_and_no_archive` and `every_power_of_the_coachs_grant_is_the_power_of_a_verb_a_step_calls` (unit tests of data, not the sentence) |
 | the install with no body (the lead's part of 6.1) | PASSED | `the_pack_is_installed_with_no_body_its_kind_keys_and_files_are_in_the_catalogue_pinned_by_hash_and_no_row_is_written_and_nothing_is_armed` |
-| 6.2 a job wakes the Coach once; one run; one note | NOT PASSED | G22, G30, G14, CORE-WRITES-PACK-ROWS |
-| 6.3 a late job runs once after a reopen; no second run | NOT PASSED (runs) | G22 (and COACH-LAPSE-CADENCE for `tune`) |
+| 6.2 a job wakes the Coach once; one run; one note | NOT PASSED (whole) | G30, DREAM-WAKE-CAUSE, DREAM-JOB-WAKE-FORM, G14, CORE-WRITES-PACK-ROWS |
+| 6.2 the job half: a job on its period fires once; its call carries its occurrence and its recipe's hash | PASSED UP TO THE CALL, AGAINST A TEST PACK IN agent-dispatch's PLACE (a literal agent in G30's place; not counted whole) | `job_calls::a_coach_job_on_its_period_fires_once_and_its_call_carries_its_occurrence_and_its_recipes_hash_against_a_test_pack_in_agent_dispatchs_place` |
+| 6.3 the core's half: a late job fires once after a reopen and counts on from then; a second tick for the same occurrence calls nothing; `tune` lapses; a switch off calls nothing | PASSED (the core's; counted) | `job_calls::a_late_coach_job_fires_once_after_a_reopen_and_counts_on_from_now_tune_lapses_and_a_switch_off_fires_nothing_against_a_test_pack_in_agent_dispatchs_place`, and the second tick in the 6.2 door |
+| 6.3 "one run" | PASSED UP TO THE CALL (each occurrence's own run: NOT PASSED, DREAM-WAKE-CAUSE), AGAINST A TEST PACK IN agent-dispatch's PLACE (not counted whole) | the same door; the run waits for G30 |
 | 6.3 core rule, shown for this pack's keys: a cadence holds across a reopen, a tick owes nothing | NOT COUNTED | `the_cadence_keys_hold_across_a_close_and_a_reopen_and_a_tick_owes_nothing_of_this_pack` (the core's general Setting rule; proves no promise of this pack's sentences) |
-| 6.3 the door that turns with G22 | NOT COUNTED (a refusal of today's build) | `todays_build_refuses_the_coachs_jobs_for_a_pack_with_no_body` |
+| 6.3 the jobs as they will ship (J4's form; the call names the brought agent) | NOT COUNTED (validates; waits for G30, DREAM-WAKE-CAUSE, DREAM-JOB-WAKE-FORM) | `the_coachs_jobs_wait_for_g30_in_j4s_form_and_their_call_names_the_agent_the_pack_brings` |
 | 6.4 `skills.fork` a candidate; no admit by the Coach or its child | NOT PASSED | G30 and `skills`' admission; nothing proved by an agent made by hand |
 | 6.5 `skills.archive` with no power becomes one proposal | NOT PASSED | G64 |
 | 6.6 the Coach sets an `engine.controls` cadence; a RISKY key goes to the Owner | NOT PASSED (the Coach) | G30, G142 |
@@ -94,9 +107,17 @@ definition's text to this list.
 | 6.7 a reader not shown a note's sources reads no note | PART | PASSED with the Owner as the writer: `a_reader_who_is_not_shown_one_of_a_notes_sources_reads_no_note`, with its positive control `a_reader_who_may_read_every_source_reads_the_note_and_one_who_may_not_read_one_does_not` (a reach over both places reads the note; a reach over the room alone reads a room-only note and not the one citing the world's row). NOT PASSED: "the Coach is the writer" (CORE-WRITES-PACK-ROWS, G30) and "the Coach reads nothing in a member's private vault" (G30) |
 | 6.8 an erase of a source reaches the note | PART | PASSED with the Owner as the writer: `an_erase_of_a_row_a_note_cites_reaches_the_note_and_no_stored_row_holds_a_word_of_it`. NOT PASSED: "the Coach is the writer" (CORE-WRITES-PACK-ROWS, G30) |
 | 6.9 core rule, shown for this pack's key: `coach.line.when_empty` at `wait` holds across a reopen | NOT COUNTED | `coach_line_when_empty_at_wait_holds_across_a_reopen` |
-| 6.9 a due wake waits on an empty line; no model is called | NOT PASSED | G22 and the payer (G83) |
+| 6.9 a due wake waits on an empty line; no model is called | NOT PASSED | G83 (J4 changed nothing for it: the job calls `dispatch.wake`, which spends nothing, so no hold is taken at the job's call; the model is paid in the Coach's run, G30) |
 | the second reader who must not | PASSED (keys; notes in 6.7) | `a_member_without_the_grant_for_settings_changes_no_key_of_the_coach` |
 | the erase with the body off | NOT APPLICABLE YET | the pack writes no row; the note's erase is 6.8 |
+
+## Rows of 0.1.0 read by 0.1.1 (the run after landing 122)
+THE RULE: 0.1.1 changes only the text of `agents/coach.md` (its pin follows); the kind `coach.note` with its fields,
+every key's name, type, default and mark, and every other file stand as in 0.1.0. A row written under 0.1.0 (a note,
+a key's value) is read under 0.1.1 as it was written: nothing is converted. Proved in a fresh vault of 0.1.1 by every
+door of `tests/coach` (the notes, the keys across a reopen). THE INSTALL OVER THE LANDED VERSION IS NOT PASSED:
+CODEH-N4 (no step of the Gate accepts an upgrade yet; the marker
+`codeh_n4_the_install_over_the_landed_version_brings_nothing_of_the_new_one_into_force`).
 
 ## The old lines (REWRITE: the old code is the list of cases; nothing is ported as code)
 | piece | old files (lines) | here |
@@ -116,8 +137,10 @@ its lines speak of in `written_from` (the rule in `src/lib.rs`, `fields`). Prove
 erase of a cited row leaves no word of the note's fields or lines in any stored row (6.8, PART).
 
 ## What is NOT done, and why
-- The jobs, the agent, the note's writer, the recipe's read: G22, G30, CORE-WRITES-PACK-ROWS, G14 (built by the chief
-  in this wave; the lead's ruling: no small body whose entries only wake the agent).
+- The jobs, the agent, the note's writer, the recipe's read: G30, DREAM-WAKE-CAUSE, DREAM-JOB-WAKE-FORM, CORE-WRITES-PACK-ROWS, G14 (G22,
+  COACH-JOB-SWITCH and COACH-LAPSE-CADENCE landed with J4; the lead's ruling: no small body whose entries only wake
+  the agent). The four jobs that ship off wait for: `distill` the pack `talk` and G99; `judgments` and `tune`
+  `typed-judgments`' verbs (`// NAMES[typed-judgments]`); `audits` G15, G76 and `// NAMES[tasks]`.
 - The recipes that ask a power the brief's Grant does not hold go through `tasks.ask`: the axes of `improve`
   (`experiment.archive.axes.propose` is named and not built), the labels of `judgments` (`attribution.label`), the
   child run of `audits` (no `dispatch.child_run` in the Grant). The lead decides whether the Grant widens.

@@ -1178,3 +1178,20 @@ fn va8_the_same_folded_state_seals_to_the_head_and_a_moved_root_policy_seals_ane
     assert_ne!(moved.header.id(), head.header.id());
     assert!(!moved.header.quorum.is_met(&moved.header, &attested));
 }
+
+/// The door of a key's own pins in the act that binds it (an invitee's accept, `part::pin_at_own_binding`): the key's
+/// own proof over this vault pins it, once; another key's proof, or a second pin, pins nothing.
+#[test]
+fn a_key_pins_its_own_keys_in_the_act_that_binds_it_by_its_own_proof_only() {
+    let (mut ks, _, chain, _) = rooted();
+    let (part, _) = fold(chain.acts(), None);
+    let ((k, k_pub), (other, _)) = (key(&mut ks), key(&mut ks));
+    let binding = ActId(Id::of(Purpose::new("test.own_pins"), &[b"the accept"]));
+    let mut forged = part.clone();
+    assert!(!part::pin_at_own_binding(&mut forged, &k_pub, &signer_pinned(&ks, &other, chain.vault()).unwrap(), binding), "another key's proof pins nothing");
+    assert!(forged.pins_of(&k_pub).is_none());
+    let mut own = part.clone();
+    assert!(part::pin_at_own_binding(&mut own, &k_pub, &signer_pinned(&ks, &k, chain.vault()).unwrap(), binding), "the key's own proof pins it");
+    assert_eq!(own.pinned_by(&k_pub.id()), Some(binding));
+    assert!(!part::pin_at_own_binding(&mut own, &k_pub, &signer_pinned(&ks, &k, chain.vault()).unwrap(), binding), "a pin is never made twice");
+}

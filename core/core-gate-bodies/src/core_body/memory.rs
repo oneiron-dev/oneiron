@@ -36,6 +36,9 @@ pub const READ_BY_KIND: Name = Name::new("memory.read_by_kind");
 pub const READ_BY_PLACE: Name = Name::new("memory.read_by_place");
 pub const READ_BY_TIME: Name = Name::new("memory.read_by_time");
 pub const READ_DOCUMENT: Name = Name::new("memory.read_document");
+/// Need G37: a document at a version, saying what waits and what was skipped (`memory.read_document` gives the text
+/// alone).
+pub const READ_DOCUMENT_AT: Name = Name::new("memory.read_document_at");
 pub const SEARCH: Name = Name::new("memory.search");
 /// The verbs named like the powers Grant's role table gives for them (a power is a verb's name).
 pub const ARCHIVE: Name = powers::ARCHIVE;
@@ -66,6 +69,8 @@ const F_TABLE_SELECTION: Name = Name::new("memory.table_selection");
 const F_TIME_SELECTION: Name = Name::new("memory.time_selection");
 const F_ENTITY_ID: Name = Name::new("memory.entity_id");
 const F_DOCUMENT_TEXT: Name = Name::new("memory.document_text");
+const F_DOCUMENT_AT: Name = Name::new("memory.document_at");
+const F_DOCUMENT_SEEN: Name = Name::new("memory.document_seen");
 const F_SEARCH_QUERY: Name = Name::new("memory.search_query");
 const F_SEARCH_HITS: Name = Name::new("memory.search_hits");
 const F_REDACTION: Name = Name::new("memory.redaction");
@@ -85,6 +90,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: read_by_place_decl(), run: read_by_place },
         CoreVerb { decl: read_by_time_decl(), run: read_by_time },
         CoreVerb { decl: read_document_decl(), run: read_document },
+        CoreVerb { decl: read_document_at_decl(), run: read_document_at },
         CoreVerb { decl: search_decl(), run: search },
         CoreVerb { decl: archive_decl(), run: archive },
         CoreVerb { decl: restore_decl(), run: restore },
@@ -145,6 +151,10 @@ fn read_by_time_decl() -> VerbDecl {
 }
 fn read_document_decl() -> VerbDecl {
     read(READ_DOCUMENT, F_ENTITY_ID, F_DOCUMENT_TEXT)
+}
+
+fn read_document_at_decl() -> VerbDecl {
+    read(READ_DOCUMENT_AT, F_DOCUMENT_AT, F_DOCUMENT_SEEN)
 }
 // CHOICE[C71]: the one plain search narrows before any cut, count or score (Memory's `plain_search`); a pack ranks only what it is handed.
 // OPEN[S1-Q2]: under answer B the indexes and this search leave the core, and this verb becomes a pack's.
@@ -281,6 +291,25 @@ pub struct TimeSelection {
     pub limit: u32,
 }
 
+
+/// Need G37: the input of `memory.read_document_at`: which document (the head of an entity, or a fork of it) and at
+/// which version (`None`: as its line stands).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentAt {
+    pub document: core_rows::document::DocumentId,
+    pub at: Option<core_rows::document::Version>,
+}
+
+/// Need G37: what `memory.read_document_at` answers: the text, the version read (a pin to read it at again), and the
+/// operations the text leaves out: those that wait for a cause not here or not given (`waiting`) and those it could
+/// not place (`skipped`). Never a place, a writer or a source of an operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentSeen {
+    pub text: String,
+    pub version: core_rows::document::Version,
+    pub waiting: Vec<core_rows::document::OpId>,
+    pub skipped: Vec<core_rows::document::OpId>,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SearchQuery {
     pub words: Option<String>,
@@ -515,6 +544,14 @@ fn read_by_time(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFac
 fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let entity: EntityId = args(&read_document_decl(), cx, input)?;
     Ok(read_answer(&core_memory::read_document(view, &cx.scope, entity)))
+}
+
+/// Need G37, the String door's limit: Memory's `read_document_at` through the reader's scope, with what the text
+/// leaves out named (`None`: the one answer of `MemoryCalls::read_at`).
+fn read_document_at(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: DocumentAt = args(&read_document_at_decl(), cx, input)?;
+    let read = core_memory::read_document_at(view, &cx.scope, a.document, a.at.as_ref());
+    Ok(read_answer(&read.map(|read| DocumentSeen { text: read.text, version: read.version, waiting: read.waiting, skipped: read.skipped })))
 }
 
 fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {

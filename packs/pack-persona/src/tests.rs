@@ -20,8 +20,9 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 fn both_keys_before_a_secret_leaving_are_risky_and_off_and_no_other_is() {
     let d = declaration();
     let risky: Vec<&Name> = d.keys.iter().filter(|k| !k.set_by.is_normal()).map(|k| &k.name).collect();
-    // And who reads a person's book besides the person and an Owner: off is nobody.
-    assert_eq!(risky, [&keys::SNAPSHOT_RESTRICTED, &keys::SNAPSHOT_TOP_BAND, &keys::BOOKS_READERS]);
+    // And who reads a person's book besides the person and an Owner: off is nobody. And the one way past the
+    // verdict a model change rests on: off is "every admit needs its verdict".
+    assert_eq!(risky, [&keys::SNAPSHOT_RESTRICTED, &keys::SNAPSHOT_TOP_BAND, &keys::BOOKS_READERS, &keys::SEAT_ADMIT_WITHOUT_VERDICT]);
     for key in d.keys.iter().filter(|k| !k.set_by.is_normal()) {
         let off = [core_pack_api::decls::setting::Value::Bool(false), core_pack_api::decls::setting::Value::Text(String::new())];
         assert!(off.contains(&key.default), "{} is off by default", key.name);
@@ -618,3 +619,5 @@ mod kit {
         assert!(kit::stems("it is on an ox").is_empty());
     }
 }
+
+mod seat;

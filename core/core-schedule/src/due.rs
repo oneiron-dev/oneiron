@@ -52,7 +52,9 @@ pub struct DueItem {
 }
 
 impl DueItem {
-    fn of(key: DueKey, place: Place, row: &DueRow, now: Moment) -> DueItem {
+    /// The item of the due row `row` at `key`, kept at `place`, as [`due`] lists it at `now` (the Gate asks it again of
+    /// a firing's row before a held act of that firing goes on).
+    pub fn of(key: DueKey, place: Place, row: &DueRow, now: Moment) -> DueItem {
         DueItem {
             key,
             location: row.location,

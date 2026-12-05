@@ -200,7 +200,7 @@ fn the_drills_steps_0_to_2_through_the_real_entry_points() {
     window.classes[KEPT].leaving = vec![Span { list: today.clone(), from: 1, to: 1 }];
     // The dry run: the question asked of the stored rows under the policy that is NOT yet in force. No capsule
     // of the class "kept for years" is registered in this fixture, and none between machines is in the answer.
-    let dry_run = core_secret::PolicyRead { value: window.to_value(), standing: core_secret::PolicyStanding::Settled, restored_copy: false };
+    let dry_run = core_secret::PolicyRead { value: window.to_value(), standing: core_secret::PolicyStanding::Settled, restored_copy: false, heads: Vec::new() };
     assert!(not_under_read(&gate.store.snapshot(), &dry_run).is_none(), "no capsule between machines would have to move");
     owner_states(&mut gate, b"the Owner opens the window", &window, 1_700).expect("revision 2 counts");
     assert_eq!(gate.read_state(at(1_750)).crypto_policy(), dry_run);

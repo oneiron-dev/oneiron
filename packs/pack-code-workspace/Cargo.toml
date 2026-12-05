@@ -1,0 +1,32 @@
+[package]
+name = "pack-code-workspace"
+description = "Code work areas: a folder of real files made from stored code, held by the open try of a task."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core (`tools/check_order.py` holds this). This crate holds,
+# for now, the pure rules ported ahead of the pack's first build (PORTED.md): values in, values out.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+# The erase test switches the pack off with the core's verb, at the log's place.
+core-pack = { workspace = true }
+core-vault = { workspace = true }
+core-secret = { workspace = true }
+# The drop's ask: a member given `workspace.drop` by name, the Owner's yes and his no.
+core-grant = { workspace = true }
+core-checkin = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+# The real packs this one leans on: `tasks` holds the try that holds an area; `code` holds the repository and the change.
+pack-tasks = { path = "../pack-tasks" }
+pack-code-history = { path = "../pack-code-history" }

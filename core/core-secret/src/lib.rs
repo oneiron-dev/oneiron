@@ -81,7 +81,7 @@ pub use custody::{
 };
 pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for, seal_for_from, seal_for_machine, seal_for_machine_from};
 pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
-pub use inventory::{ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInventory, NO_KEY_RECORD_HANDED, KeyCommitment, Protects, Registered, Registration, StoredKind, capsule_id, declared_class, in_inventory, ways_to_every_key};
+pub use inventory::{ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInventory, KeyRecordsToOpen, NO_KEY_RECORD_HANDED, KeyCommitment, NamedRecord, OpenContext, Protects, Registered, Registration, StoredKind, capsule_id, declared_class, in_inventory, key_record_reference, ways_to_every_key};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
 pub use keystore::part_keys::{Draw, PURPOSE_PART_KEY};
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
@@ -421,6 +421,17 @@ pub mod words {
     pub const POLICY_SIGNED_BELOW: Name = Name::new("secret.policy_signed_below");
     /// The act asks the next act for a signature format this build does not make.
     pub const POLICY_SIGNATURE_FORMAT_NOT_MADE: Name = Name::new("secret.policy_signature_format_not_made");
+    /// The act asks the next act for a signature line above the one its own signature meets.
+    pub const POLICY_LINE_ABOVE_ITS_OWN: Name = Name::new("secret.policy_line_above_its_own");
+    /// The act raises the signature line to format 2 while a key of an Owner holds no hash-based pins, or while no
+    /// key signs as an Owner (a hosted vault before the Owner's first key is bound and pinned).
+    pub const POLICY_LINE_OWNER_KEY_NOT_PINNED: Name = Name::new("secret.policy_line_owner_key_not_pinned");
+    /// The act asks the next act on the policy for a signature line above format 1 and the build allows no raise of
+    /// the line (`core_pack::Tables::line_raise_allowed`, off by default): the pins of a second key are not built yet.
+    pub const POLICY_LINE_RAISE_NOT_BUILT: Name = Name::new("secret.policy_line_raise_not_built");
+    /// A close of the policy's window would drop a live capsule (or a registration that does not read) that the
+    /// call does not name as dropped.
+    pub const POLICY_CLOSE_DROPS_UNNAMED: Name = Name::new("secret.policy_close_drops_unnamed");
     /// Condition 3: a written list or a list under "read" fails its class's rule or names what it may not.
     pub const POLICY_LIST_FAILS: Name = Name::new("secret.policy_list_fails");
     /// Condition 4: "read" does not hold what the revision writes at its own epoch.
@@ -451,6 +462,15 @@ pub mod words {
     pub const SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE: Name = Name::new("secret.short_lived_value_repeats_a_kept_one");
     /// The key records handed to a seal are not one active record for each part of the list, of one recipient and purpose.
     pub const KEY_RECORDS_NOT_ONE_ACTIVE_SET: Name = Name::new("secret.key_records_not_one_active_set");
+    /// A part of a capsule names a key record that is not ONE record of the recipient the open expects, for the
+    /// key purpose and the algorithm of that part: nothing was opened.
+    pub const KEY_RECORD_NOT_THE_RECIPIENTS: Name = Name::new("secret.key_record_not_the_recipients");
+    /// A part of a capsule names a key record of the recipient that opens nothing now (staged, or retired with no
+    /// live capsule naming it): nothing was opened.
+    pub const KEY_RECORD_OPENS_NOTHING: Name = Name::new("secret.key_record_opens_nothing");
+    /// A capsule in the list form is stamped with another class than the one its reader works out from the
+    /// recipient's role and the purpose's declaration: nothing was opened.
+    pub const CAPSULE_CLASS_DIFFERS: Name = Name::new("secret.capsule_class_differs");
     /// The bytes that would leave after every mark was written still held a known value: nothing of the answer is handed on.
     pub const ANSWER_WITHHELD: Name = Name::new("secret.answer_withheld");
     /// A value to keep holds the text of a mark that is written in place of a value; nothing was kept.
@@ -518,6 +538,9 @@ pub fn words() -> Vec<Name> {
         POLICY_NOT_NEXT,
         POLICY_SIGNED_BELOW,
         POLICY_SIGNATURE_FORMAT_NOT_MADE,
+        POLICY_LINE_ABOVE_ITS_OWN,
+        POLICY_LINE_OWNER_KEY_NOT_PINNED,
+        POLICY_CLOSE_DROPS_UNNAMED,
         POLICY_LIST_FAILS,
         POLICY_WRITTEN_NOT_READ,
         POLICY_POINT_RETURNS,
@@ -529,6 +552,9 @@ pub fn words() -> Vec<Name> {
         KEYSTORE_PART_KEYS_NOT_READ,
         WRAP_NOT_OF_ITS_KEY,
         KEY_RECORDS_NOT_ONE_ACTIVE_SET,
+        KEY_RECORD_NOT_THE_RECIPIENTS,
+        KEY_RECORD_OPENS_NOTHING,
+        CAPSULE_CLASS_DIFFERS,
         DRAW_GAVE_NO_BYTES,
         WRAPPING_HANDLE_OCCUPIED,
         DECLARED_CLASS_CONFLICTS,

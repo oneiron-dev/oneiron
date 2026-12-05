@@ -66,6 +66,10 @@ pub struct Opening {
     /// reaches at least one destination, every other declared port through which a request leaves is filled with
     /// the host's HTTP port over it. A steady clock handed in is kept; else it is this machine's.
     pub ports: Ports,
+    /// The gate on the raise of the policy's signature line (`core_gate::open::OpenExtra::line_raise_allowed`): false
+    /// in the base host, so no act here or from elsewhere raises the line above format 1 while the pins of a second
+    /// key are not built.
+    pub line_raise_allowed: bool,
 }
 
 impl Opening {
@@ -85,6 +89,7 @@ impl Opening {
             path: SharedPath::new(NoPath),
             network: Network::reaching_nothing(),
             ports: Ports::default(),
+            line_raise_allowed: false,
         }
     }
 }
@@ -118,7 +123,7 @@ pub struct Turn {
 impl Host {
     /// Opens the vault in the folders given; on an empty folder, makes it.
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
-        let Opening { data, keys, start, first_person, compiled, bodies, clock, random, path, network, mut ports } = opening;
+        let Opening { data, keys, start, first_person, compiled, bodies, clock, random, path, network, mut ports, line_raise_allowed } = opening;
         let keystore = Keystore::open(&keys)?;
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(path.clone()));
@@ -135,6 +140,7 @@ impl Host {
             .start(start)
             .first_person(first_person)
             .fresh(random)
+            .line_raise_allowed(line_raise_allowed)
             .open()?;
         Ok(Host { gate, clock, path, asked: BTreeMap::new() })
     }

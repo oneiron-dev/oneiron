@@ -133,6 +133,10 @@ pub struct PeoplePart {
     first_admission: Option<acts::FirstAdmission>,
     /// Per key: the act that bound it to its person ([`PeoplePart::spoke_at`]).
     bound_acts: BTreeMap<PublicKey, ActId>,
+    /// Per key: every OTHER act that bound it on a branch beside [`PeoplePart::key_bound_by`]'s, refused here only
+    /// because that one came first in Vault's order ([`PeoplePart::note_bound_beside`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bound_beside: BTreeMap<PublicKey, BTreeSet<ActId>>,
     /// Per person: every act that put them out, by which Scope's rosters erased their lines
     /// ([`PeoplePart::erased_before`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -332,6 +336,12 @@ impl PeoplePart {
     pub fn signed_by_box(&self, body: &core_vault::ActBody) -> bool {
         self.recovery_root_holder(&body.signer).is_some() && !self.signed_by_kit(body)
     }
+    /// Every key the roster ever held for a person, in any state: the candidates a question asked at an act's own
+    /// ancestry starts from (`stood_for` then decides), so an end folded first removes no candidate.
+    pub fn roster_keys_of(&self, person: &PersonId) -> Vec<PublicKey> {
+        self.roster.iter().filter(|(_, r)| r.person == *person).map(|(k, _)| *k).collect()
+    }
+
     /// The live owner-grade keys of a person: what the Gate must remove when Grant ends that
     /// person's Owner standing (ARCH-0043 `#owner-enrol`, TRANSFER-REVOKE = A).
     pub fn owner_keys_of(&self, person: &PersonId) -> Vec<PublicKey> {
@@ -408,6 +418,27 @@ impl PeoplePart {
     /// `None` for a key no act of the log bound (a part read from the rows of one machine).
     pub fn key_bound_by(&self, key: &PublicKey) -> Option<ActId> {
         self.bound_acts.get(key).copied()
+    }
+    /// Whether an act that binds `key` is among an act's ancestors (`seen`): the binding that counted here, or one beside
+    /// it on another branch ([`PeoplePart::note_bound_beside`]). The same answer on every machine that holds the act,
+    /// whichever of two bindings of one key Vault's order met first.
+    pub fn key_bound_among(&self, key: &PublicKey, seen: impl Fn(&ActId) -> bool) -> bool {
+        self.bound_acts.get(key).is_some_and(&seen) || self.bound_beside.get(key).is_some_and(|beside| beside.iter().any(&seen))
+    }
+    /// The Gate's note of `act`, which binds `key` and counted for nothing only because the key's binding on a branch
+    /// beside it came first in Vault's order: it is a binding of the key for the acts that descend from it
+    /// ([`PeoplePart::key_bound_among`]). What it can NOT reach: the roster, a key's standing or grade.
+    pub fn note_bound_beside(&mut self, key: PublicKey, act: ActId) {
+        self.bound_beside.entry(key).or_default().insert(act);
+    }
+    /// The hold of `person`'s way back that names `key`, has landed by an end among `parents`, and names `settler` to
+    /// settle it: the hold a landing's enrolment, signed by that machine, lands. Any other act that names the end lands
+    /// no hold.
+    pub fn hold_landed_for(&self, key: &PublicKey, person: &PersonId, parents: &[ActId], settler: Id) -> Option<ActId> {
+        let landed = |h: &acts::HoldRecord| {
+            h.new_key == *key && h.person == *person && h.settles == settler && h.state == WayBackState::Landed && h.ended_by.is_some_and(|end| parents.contains(&end))
+        };
+        self.holds.iter().find(|(_, h)| landed(h)).map(|(id, _)| *id)
     }
     /// Whether `person` held a key of their own as an act knew it (card T23, "an invitation to be
     /// an Owner asks for a key"): a key bound to them by an act the act had seen (`knows`), with

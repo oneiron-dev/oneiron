@@ -1,0 +1,198 @@
+//! A note as its rows give it: the entity, its facts, the rows that hang on it, and the defaults in force for it.
+
+use super::{Act, no_such_note};
+use crate::forms::{NoteSeen, Status};
+use crate::kinds;
+use crate::note_kinds::{Extraction, KindDefaults, Level, NoteOverrides, Retention, note_defaults};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{EntityBody, TABLE_ENTITY};
+use core_pack_api::rows::store::{Row, RowKey};
+use std::collections::BTreeMap;
+
+/// The names of a note's facts in its entity's `fields`.
+pub mod field {
+    pub const KIND: &str = "kind";
+    pub const TAGS: &str = "tags";
+    pub const ABOUT: &str = "about";
+    pub const RUN: &str = "run";
+    pub const EXTRACTION: &str = "extraction";
+    pub const LEVEL: &str = "level";
+    pub const RETENTION: &str = "retention";
+    pub const ARCHIVE_AFTER_DAYS: &str = "archive_after_days";
+}
+
+/// The scratchpad's kind.
+pub const PAD_KIND: &str = "scratchpad";
+
+/// The key of a note's entity row.
+pub fn note_key(note: Id) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, note)
+}
+
+/// The bytes of a stored id (`Id::to_stored`): the head of the key of every row that hangs on a note.
+pub const STORED_ID_BYTES: usize = 33;
+
+/// The note a hanging row's key names, and the part after its id (`/seal`, `/cite/<id>`, `/aged`).
+pub fn note_and_part(key: &[u8]) -> Option<(Id, &[u8])> {
+    let (id, part) = key.split_at_checked(STORED_ID_BYTES)?;
+    Some((Id::from_stored(id)?, part))
+}
+
+/// The key of a row that hangs on a note: the note's stored id, then a part that begins with `/`.
+pub fn hangs_on(kind: core_pack_api::base::register::Name, note: Id, part: &str) -> RowKey {
+    RowKey::new(kind, [note.to_stored().as_slice(), part.as_bytes()].concat())
+}
+
+/// The words of the three values a kind and a note carry, as a Setting and a field spell them.
+pub const EXTRACTIONS: [(&str, Extraction); 4] = [("allowed", Extraction::Allowed), ("after_seal", Extraction::AfterSeal), ("private_only", Extraction::PrivateOnly), ("disabled", Extraction::Disabled)];
+pub const LEVELS: [(&str, Level); 4] = [("writer_only", Level::WriterOnly), ("relationship", Level::Relationship), ("vault", Level::Vault), ("explicit_only", Level::ExplicitOnly)];
+pub const RETENTIONS: [(&str, Retention); 3] = [("durable", Retention::Durable), ("session_sealed", Retention::SessionSealed), ("archive_after_days", Retention::ArchiveAfterDays)];
+
+pub fn word_of<T: Copy + PartialEq>(table: &[(&'static str, T)], value: T) -> &'static str {
+    table.iter().find(|(_, v)| *v == value).map_or("", |(word, _)| word)
+}
+
+pub fn of_word<T: Copy>(table: &[(&'static str, T)], word: &str) -> Option<T> {
+    table.iter().find(|(w, _)| *w == word).map(|(_, value)| *value)
+}
+
+/// A note the act's view gave.
+pub struct Note {
+    pub id: Id,
+    pub row: Row,
+    pub body: EntityBody,
+}
+
+impl Note {
+    pub fn kind(&self) -> &str {
+        self.body.fields.get(field::KIND).map_or("", String::as_str)
+    }
+
+    pub fn is_pad(&self) -> bool {
+        self.kind() == PAD_KIND
+    }
+
+    fn lines(&self, name: &str) -> Vec<String> {
+        self.body.fields.get(name).map(|text| text.lines().map(str::to_owned).collect()).unwrap_or_default()
+    }
+
+    pub fn tags(&self) -> Vec<String> {
+        self.lines(field::TAGS)
+    }
+
+    pub fn about(&self) -> Vec<Id> {
+        self.lines(field::ABOUT).iter().filter_map(|hex| id_of_hex(hex)).collect()
+    }
+
+    /// The note's own overrides of its kind's defaults, as its fields hold them.
+    pub fn overrides(&self) -> NoteOverrides {
+        let word = |name: &str| self.body.fields.get(name).map(String::as_str);
+        NoteOverrides {
+            extraction: word(field::EXTRACTION).and_then(|w| of_word(&EXTRACTIONS, w)),
+            level: word(field::LEVEL).and_then(|w| of_word(&LEVELS, w)),
+            retention: word(field::RETENTION).and_then(|w| of_word(&RETENTIONS, w)),
+            archive_after_days: word(field::ARCHIVE_AFTER_DAYS).and_then(|days| days.parse().ok()),
+        }
+    }
+
+    pub fn seen(&self, status: Status) -> NoteSeen {
+        NoteSeen { note: self.id, kind: self.kind().to_owned(), title: self.body.label.clone(), tags: self.tags(), about: self.about(), status, written: self.row.stamp.when, writer: self.row.stamp.who }
+    }
+}
+
+/// The fields of a new note: a fact that is empty is left out.
+pub fn fields_of(kind: &str, tags: &[String], about: &[Id], overrides: &NoteOverrides, run: Option<Id>) -> BTreeMap<String, String> {
+    let mut fields = BTreeMap::new();
+    let mut put = |name: &str, value: String| {
+        if !value.is_empty() {
+            fields.insert(name.to_owned(), value);
+        }
+    };
+    put(field::KIND, kind.to_owned());
+    put(field::TAGS, tags.iter().map(|tag| tag.replace(['\n', '\r'], " ")).collect::<Vec<_>>().join("\n"));
+    put(field::ABOUT, about.iter().map(hex_of_id).collect::<Vec<_>>().join("\n"));
+    put(field::RUN, run.as_ref().map(hex_of_id).unwrap_or_default());
+    put(field::EXTRACTION, overrides.extraction.map(|e| word_of(&EXTRACTIONS, e).to_owned()).unwrap_or_default());
+    put(field::LEVEL, overrides.level.map(|l| word_of(&LEVELS, l).to_owned()).unwrap_or_default());
+    put(field::RETENTION, overrides.retention.map(|r| word_of(&RETENTIONS, r).to_owned()).unwrap_or_default());
+    put(field::ARCHIVE_AFTER_DAYS, overrides.archive_after_days.map(|days| days.to_string()).unwrap_or_default());
+    fields
+}
+
+/// An id as a field holds it: the core's hex of its stored form (`Id::to_hex`: the rule's byte, then the hash).
+pub fn hex_of_id(id: &Id) -> String {
+    id.to_hex()
+}
+
+/// An id from the hex a field holds, read by the core's own decoder: a word that is not the lower-case hex of a
+/// stored id reads as none.
+pub fn id_of_hex(hex: &str) -> Option<Id> {
+    Id::from_stored(&core_pack_api::base::hex::decode::<STORED_ID_BYTES>(hex)?)
+}
+
+fn note_of(id: Id, row: Row) -> Option<Note> {
+    if row.kind != kinds::NOTE {
+        return None;
+    }
+    let body = row.read::<EntityBody>()?;
+    Some(Note { id, row, body })
+}
+
+impl Act<'_> {
+    /// A note of the view's row at `key`, where it is a note inside the call's place.
+    pub fn note_from(&self, key: &RowKey, row: Row) -> Option<Note> {
+        if !row.place.is_inside(&self.cx.place) {
+            return None;
+        }
+        note_of(Id::from_stored(&key.key)?, row)
+    }
+
+    /// One note by its id, as this act's view gives it inside the call's place; a note out of reach is one that
+    /// is not there. A writer-only note is given to its writer alone.
+    pub fn note(&self, id: Id) -> Result<Note, Refusal> {
+        self.note_read_by(id, self.cx.actor.id)
+    }
+
+    /// The person a port's answer is for. The Gate hands a port's entry the first holder of the chain of calls
+    /// as `cx.actor` (the calling pack, when its job asked) and the person the outer act is for as `cx.for_whom`:
+    /// a fill is cut by the second. In a call by hand of a person the two are one.
+    pub fn answer_is_for(&self) -> Id {
+        self.cx.for_whom.id
+    }
+
+    /// One note by its id, cut for `reader`: a writer-only note is given when `reader` wrote it, and to nobody else.
+    pub fn note_read_by(&self, id: Id, reader: Id) -> Result<Note, Refusal> {
+        let note = self.note_whoever_wrote_it(id)?;
+        if self.writer_only(&note) && note.row.stamp.who != reader {
+            return Err(no_such_note());
+        }
+        Ok(note)
+    }
+
+    /// The same, without the cut to the writer: for the read that states a reason, and the pack's own jobs.
+    pub fn note_whoever_wrote_it(&self, id: Id) -> Result<Note, Refusal> {
+        let key = note_key(id);
+        self.memory().read_row(self.view, &key).and_then(|row| self.note_from(&key, row)).ok_or_else(no_such_note)
+    }
+
+    /// The defaults in force for one note: its kind's (with the Settings at the kind's row), then its own overrides.
+    /// A note of a kind that is no longer in force keeps the defaults of a kind nobody registered.
+    pub fn defaults_of(&self, note: &Note) -> KindDefaults {
+        let kind = self.kind_in_force(note.kind()).unwrap_or_else(crate::note_kinds::unregistered_kind_defaults);
+        note_defaults(kind, &note.overrides())
+    }
+
+    /// Whether a note is put for its writer alone: its level in force is `writer_only`.
+    pub fn writer_only(&self, note: &Note) -> bool {
+        self.defaults_of(note).level == Level::WriterOnly
+    }
+
+    pub fn sealed(&self, note: Id) -> bool {
+        self.view.get(&hangs_on(kinds::SEAL, note, "/seal")).is_some()
+    }
+
+    pub fn status(&self, note: Id) -> Status {
+        if self.sealed(note) { Status::Sealed } else { Status::Active }
+    }
+}

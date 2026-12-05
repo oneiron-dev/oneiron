@@ -372,6 +372,50 @@ impl Keystore {
         open_for_machine(&|| derived.get_or_init(|| self.receiving_secret()).as_ref(), purpose, binding, sealed.as_bytes()).ok_or_else(not_for_this_machine)
     }
 
+    /// Opens what [`crate::seal_for`] sealed to this machine in EITHER form, for the same `purpose` and `binding`:
+    /// a capsule of `0x0101` exactly as [`Keystore::open_sealed_for_this_machine`] opens it, and a capsule in the
+    /// list form (the switch's design, part 3) through the key records its parts name. For the list form, BEFORE
+    /// any private key is touched and in this order: the class the capsule carries must be the one the open works
+    /// out from `context` ([`crate::policy::class_of`]), else `secret.capsule_class_differs`; its point must stand
+    /// under the policy's "read" or "leaving" for that class, else `secret.capsule_point_not_read`; each part's
+    /// reference must name ONE record of the slot `context.slot`, of that part's algorithm
+    /// (`secret.key_record_not_the_recipients`), and that opens now (`secret.key_record_opens_nothing`). Only after
+    /// every header passed the leaf's own check is the private half of each record asked (none held:
+    /// `secret.not_sealed_for_this_machine`). Then every part is opened by the
+    /// leaf's one combiner, which runs every part's step whether one fails or not; a capsule that does not open is
+    /// `secret.not_sealed_for_this_machine`, whichever part failed. A capsule of one form never opens as the other,
+    /// and nothing refused is consumed. It can NOT reach a private key of another keystore, nor a record the state
+    /// handed does not answer.
+    pub fn open_sealed_to_key_records(&self, policy: &crate::PolicyRead, context: &crate::OpenContext<'_>, purpose: Purpose, binding: &[u8], sealed: &Envelope) -> Result<Vec<u8>, Refusal> {
+        let not_for_this_machine = || Refusal::new(words::NOT_SEALED_FOR_THIS_MACHINE, "the envelope does not open under this machine's keys for this purpose and thing");
+        let stamped = match sealed.stamped_class().ok_or_else(not_for_this_machine)? {
+            // `0x0101` carries no class byte: its class is its purpose's (`policy::unstamped_class`), whatever class
+            // the context names. While "kept for years" writes the pair (revision 1), a capsule sealed under it IS a
+            // `0x0101`, so a refusal of the pair under another class would leave that capsule unopenable here; and no
+            // list-form capsule can be turned into a `0x0101` one without its plaintext.
+            None => return self.open_sealed_for_this_machine(policy, purpose, binding, sealed),
+            Some(stamped) => stamped,
+        };
+        let class = crate::policy::class_of(context.by_role, context.declared);
+        if stamped != class {
+            return Err(Refusal::new(words::CAPSULE_CLASS_DIFFERS, format!("the capsule is stamped \"{}\" and its recipient's role and its purpose give \"{}\"; nothing was opened", stamped.name(), class.name())));
+        }
+        if !sealed.every_capsule_point(&|point| policy.reads(class, point)).ok_or_else(not_for_this_machine)? {
+            let why = format!("the capsule's list and object epoch do not stand under \"read\" or \"leaving\" of the Setting {} in force here, or its payload cipher is not among those read: the point left, belongs to a revision this machine has not heard of, or the policy cannot be read; nothing was opened", crate::policy::KEY_CRYPTO_POLICY);
+            return Err(Refusal::new(words::CAPSULE_POINT_NOT_READ, why));
+        }
+        // Every part of every frame is judged by name, with no key, before the leaf is asked for anything. The private
+        // halves are asked only inside the open, after every header passed what the leaf's open holds it to.
+        for list in sealed.capsule_lists().ok_or_else(not_for_this_machine)? {
+            crate::envelope::records_to_open(&list, context)?;
+        }
+        let parts_of = |list: &leaf_crypto::CapsuleList| {
+            let judged = crate::envelope::records_to_open(list, context).ok()?;
+            judged.into_iter().map(|(part, public)| Some(crate::envelope::PartToOpen { secret: self.part_secret(part.facts.id, &public)?, part, public })).collect()
+        };
+        crate::envelope::open_list_form(class, &parts_of, purpose, binding, sealed.as_bytes()).ok_or_else(not_for_this_machine)
+    }
+
     pub fn holds(&self, handle: &KeyHandle) -> bool {
         self.keys.contains_key(handle)
     }

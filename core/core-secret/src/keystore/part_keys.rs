@@ -125,6 +125,22 @@ impl Keystore {
     }
 }
 
+impl Keystore {
+    /// The private half this keystore holds for the public bytes `public` of `algorithm`, in its provider's own
+    /// form: a key [`Keystore::make_part_key`] made, or a part of generation 1, expanded from the receiving seed by
+    /// the leaf ([`leaf_crypto::HybridSecretKey::part_secrets_from_seed`]). `None` where it holds none. Crate-private:
+    /// only the open of a capsule in the list form asks it, and hands it to the leaf's open alone.
+    pub(crate) fn part_secret(&self, algorithm: AlgorithmId, public: &[u8]) -> Option<PartSecret> {
+        let handle = self.part_key(algorithm, public)?;
+        if let Some(key) = self.part_keys.get(&handle) {
+            return Some(PartSecret::from_slice(key.private.expose()));
+        }
+        let at = leaf_crypto::KEM_X25519_MLKEM1024_V1_PARTS.iter().position(|id| *id == algorithm)?;
+        let seed = self.receiving.as_ref()?;
+        leaf_crypto::HybridSecretKey::part_secrets_from_seed(&seed.0, super::RECEIVING_KEY_LABEL).ok()?.into_iter().nth(at)
+    }
+}
+
 /// The bytes the part keys take at the end of the keystore's contents: none when there is none.
 pub(crate) fn encoded_len(keys: &PartKeys) -> usize {
     if keys.is_empty() { 0 } else { 4 + keys.values().map(|key| 2 + 4 + key.public.len() + 4 + key.private.expose().len()).sum::<usize>() }

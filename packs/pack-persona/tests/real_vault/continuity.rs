@@ -91,7 +91,7 @@ pub(super) fn agent(vault: &mut Vault, label: &str) -> LetIn {
 }
 
 /// An agent's call driven to its end, where that end is a refusal: its word.
-fn agent_refused(vault: &mut Vault, agent: LetIn, verb: Name, args: &impl Serialize) -> Name {
+pub(super) fn agent_refused(vault: &mut Vault, agent: LetIn, verb: Name, args: &impl Serialize) -> Name {
     match vault.call(Some(agent.key), verb, framed(args, home()), home()) {
         core_gate::types::CallAnswer::Held { held, .. } => {
             if vault.open_asks().is_empty() {

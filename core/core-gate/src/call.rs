@@ -573,13 +573,17 @@ pub(crate) fn run_step(gate: &mut Gate, req: CallReq, origin: Origin, times: Tim
     let mut asked = Vec::new();
     let answer = match origin {
         Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),
-        origin => match (req.call, admit(gate, req, origin, FirstProof::default(), times)) {
-            (_, Ok(flight)) => through_the_door(gate, flight, times, &mut asked),
-            // A repeat of a hand-over whose offer's commit did not land, by the host and the first call's actor (`repeat`
-            // judged both): that word is committed now, as after the first commit, and only then is the image handed.
-            (call, Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. })) if refusal.word == hands::OFFER_NOT_LEFT => hands::offer_leaves_again(gate, call, times).unwrap_or_else(unstored),
-            (_, Err(turned)) => turned.answer,
-        },
+        origin => {
+            let (again, from) = (req.clone(), origin.clone());
+            match admit(gate, req, origin, FirstProof::default(), times) {
+                Ok(flight) => through_the_door(gate, flight, times, &mut asked),
+                // A repeat of a hand-over whose offer's commit did not land: that word is committed now, as after the first
+                // commit, and only then is the image handed. The refusal's word only starts it: `offer_leaves_again`
+                // judges the origin, the actor and the record's state itself.
+                Err(Turned { answer: CallAnswer::Refused { refusal, .. }, .. }) if refusal.word == hands::OFFER_NOT_LEFT => hands::offer_leaves_again(gate, &again, &from, times).unwrap_or_else(unstored),
+                Err(turned) => turned.answer,
+            }
+        }
     };
     (answer, asked)
 }
@@ -716,8 +720,8 @@ fn flight_of(gate: &Gate, read: &ReadState, mut req: CallReq, origin: Origin, of
     let returns = matches!(origin, Origin::Host) && req.verb == RETURN_DELETED;
     vault_serves_verb(read, returns).map_err(unstored)?;
     if let Origin::Job { job, .. } = &origin {
-        // A due job's body is the pack's `CompiledBody::call` with the JOB's name (`tick`).
-        req.verb = job.clone();
+        // A due job's body is the pack's `CompiledBody::call` with the JOB's name (`tick`), or the verb its declaration calls (need G22).
+        req.verb = read.tables.jobs.get(job).map_or_else(|| job.clone(), |d| d.verb_called().clone());
     }
     let Some(row) = read.verbs.get(&req.verb).cloned() else {
         if let Origin::Job { pack, job, .. } = &origin {
@@ -790,10 +794,12 @@ fn job_not_a_verb(pack: &Name, job: &Name) -> Refusal {
     )
 }
 
-/// A due job is the named pack's own: it declares the job, and the verb of that name is its.
+/// A due job is the named pack's own: it declares the job, and the verb of that name is its, or the job declares the
+/// call of this verb (need G22).
 fn job_is_the_packs(read: &ReadState, row: &VerbRow, pack: &Name, job: &Name) -> Result<(), Refusal> {
-    let declared = read.tables.jobs.declared(job).is_some_and(|d| &d.owner == pack);
-    if !declared || &row.owner != pack {
+    let declared = read.tables.jobs.declared(job).filter(|d| &d.owner == pack);
+    let calls_it = declared.is_some_and(|d| d.what.action.is_some() && d.what.verb_called() == &row.entry.decl.name);
+    if declared.is_none() || (&row.owner != pack && !calls_it) {
         return Err(Refusal::new(words::JOB_NOT_THE_PACKS, format!("{pack} does not declare both a job and a verb named {job}")));
     }
     Ok(())
@@ -1556,10 +1562,10 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             if let Origin::Nested { audience: carried, .. } = &f.origin {
                 audience.extend(carried.iter().copied());
             }
-            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
+            let ports = nested::PortFacts { act: f.header(judged.input.place, judged.under()), declared: judged.verb.ports.clone(), route: judged.audience.route.clone(), shown: Box::new(|| view.shown()), read: Box::new(|| view.served().into_iter().map(|served| (served.key, served.version)).collect()), gives: Box::new(|key| view.get(key).is_some()), own_work, on_the_way, audience, memory: view.memory_admitting(crate::memory_door::ImportFacts { machine: read.machine, owners: read.folded.owners().iter().map(|owner| owner.0).collect(), judged: judged.verb.power.clone() }), owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()), cover: f.resumed.as_ref().and_then(|(held, _)| held::Cover::of(held, judged, &f.origin)).or_else(|| f.from_outer.cover.clone().filter(|_| f.from_outer.covered.get())) };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
-            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
+            let calls = nested::GateCalls::new(gate, judged.owner.clone(), f.call, f.request, chain, f.actor.carries(), f.for_whom, judged.input.place, times, dropped, handed, ports).of_act(random, f.from_outer.by_pack.clone(), run).in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f));
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
             calls.end_guests(matches!(&answer, Ok(answered) if answered.waits_on.is_none()));
@@ -1798,16 +1804,17 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     let own_heard = f.heard.as_ref().map(|_| out.batch.clone());
     // Need G2: the rows an erase takes away take with them the told marks that no stretch of a hearing pack will clear.
     let erased = if [crate::core_body::part_a::memory::ERASE, crate::core_body::part_a::memory::ERASE_PICKED].contains(&judged.verb.name) { heard::marks_going_with(&read.snapshot, &read.tables, &out.batch).and(crate::tick::hear::untold_marks_of_an_erase(gate, &out.batch, times)) } else { Batch::new() };
-    // A body's plain delete does NOT travel yet. Replica's delete mark keeps its key out for good, whatever the stamp
-    // of a later row: joined here, a row that a body deleted and wrote again in a LATER act was taken away on every
-    // machine at the next exchange (seen in the walk on two machines). Until a mark and a later row are ordered by
-    // their stamps, this call gives only Replica's refusal (a batch that changes the content of a record joined by
-    // identity), and the batch goes on as the body gave it. The view handed is the Store's whole snapshot, never the
-    // act's narrowed view: a record that is held but not shown to this act must read as held.
-    if let Err(r) = core_replica::with_delete_marks(&read.snapshot, &read.tables.kinds, out.batch.clone(), times.recording) {
-        return refuse(gate, f, Some(judged), r, Stage::Body, times);
-    }
-    let body = out.batch;
+    // A body's plain delete TRAVELS (need ART-N5): Replica's delete mark is joined to the body's batch. The mark of a
+    // plain row is ordered by stamps: the row is gone on every machine, and a row written again LATER under the same
+    // key stands on every machine, because every commit is stamped past the mark, and past the row, that stand at a
+    // key it puts under (`commit::land_with_outcomes`, `core_replica::stamp_from`). Refused here: a batch that changes
+    // the content of a record joined by identity, or that puts a row under a key deleted for good. The view handed is
+    // the Store's whole snapshot, never the act's narrowed view: a record or a mark that is held but not shown to this
+    // act must read as held.
+    let body = match core_replica::deletes_that_travel(&read.snapshot, &read.tables.kinds, out.batch, times.recording) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
     // The packs' needs SUM-HELD-UNKEPT, MR-6 and H2D: an answer its verb says is not kept is handed ONCE to the act
     // that waits on this one, on that act's row, with the rows this act read and the rows its request may have been
     // made from: by a resumed act (below) and by an act run again after it waited (`Flight::ends_the_wait`).

@@ -244,25 +244,42 @@ pub(crate) fn sealed_image(view: &dyn View, call: crate::CallId) -> Option<Vec<u
 /// The word of a repeat of a hand-over whose offer has not left yet: the image is not handed before the word lands.
 pub(crate) const OFFER_NOT_LEFT: Name = core_replica::copies::words::HANDOVER_STATE;
 
-/// The hand-over record this machine sealed `image` under: `Some(true)` once it carries this machine's word that the
-/// offer left, `Some(false)` while it waits for that word, `None` when no record of this image is here.
-pub(crate) fn offer_left_with(view: &dyn View, image: &[u8]) -> Option<bool> {
+/// The hand-over record this machine sealed `image` under, when it is here.
+fn record_of_image(view: &dyn View, image: &[u8]) -> Option<core_replica::copies::rows::HandOverRecord> {
     let content = core_replica::copies::SavedImage::from_bytes(image)?.content;
-    let record = core_replica::copies::rows::handovers(view).into_iter().find(|record| record.image == Some(content))?;
+    core_replica::copies::rows::handovers(view).into_iter().find(|record| record.image == Some(content))
+}
+
+/// Whether `image` may be handed again: `Some(true)` while its record is sealed and not yet adopted and carries this
+/// machine's word that the offer left, `Some(false)` while it is sealed and waits for that word, `None` when no record
+/// of it is here or the record stands in another state (adopted, or the hand-over ended): the image is not handed then.
+pub(crate) fn offer_left_with(view: &dyn View, image: &[u8]) -> Option<bool> {
+    let record = record_of_image(view, image).filter(|record| record.state == core_replica::copies::HomeState::SealedNotYetAdopted)?;
     Some(record.left_by_from.is_some())
 }
 
-/// For a repeat of the hand-over of `call` whose offer's commit did not land (a stop, or a refused commit, after the
-/// act's own commit): the same commit [`after_commit`] makes, the old home's signed word that the offer leaves; then
-/// the first call's answer, the image with its receipt. The caller judged the repeat's origin and actor.
-pub(crate) fn offer_leaves_again(gate: &mut Gate, call: crate::CallId, times: Times) -> Result<crate::CallAnswer, Refusal> {
+/// For a repeat of the hand-over of `req.call` whose offer's commit did not land (a stop, or a refused commit, after
+/// the act's own commit): the same commit [`after_commit`] makes, the old home's signed word that the offer leaves;
+/// then the first call's answer, the image with its receipt. It judges for itself, and does not take the refusal's
+/// word for it, that the call comes from the host, that its actor proves to be the first call's actor, and that the
+/// record is sealed, not yet adopted, and waits for that word; anything else is refused and nothing is committed.
+pub(crate) fn offer_leaves_again(gate: &mut Gate, req: &crate::types::CallReq, origin: &crate::types::Origin, times: Times) -> Result<crate::CallAnswer, Refusal> {
+    let not_here = |why: &str| Refusal::new(OFFER_NOT_LEFT, format!("the image of a hand-over is not handed again: {why}"));
+    if !matches!(origin, crate::types::Origin::Host) {
+        return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "a hand-over's sealed image is handed again to the host alone"));
+    }
     let view = gate.store.snapshot();
-    let missing = || Refusal::new(OFFER_NOT_LEFT, "no hand-over record of this call's sealed image is here");
-    let image = sealed_image(&view, call).ok_or_else(missing)?;
-    let content = core_replica::copies::SavedImage::from_bytes(&image).ok_or_else(missing)?.content;
-    let record = core_replica::copies::rows::handovers(&view).into_iter().find(|record| record.image == Some(content)).ok_or_else(missing)?;
-    let receipt = crate::commit::find_call(&view, &call).and_then(|kept| crate::commit::read_receipt(&view, &kept.receipt));
+    let image = sealed_image(&view, req.call).ok_or_else(|| not_here("this call sealed no image here"))?;
+    let record = record_of_image(&view, &image).ok_or_else(|| not_here("no hand-over record of this call's sealed image is here"))?;
+    if record.state != core_replica::copies::HomeState::SealedNotYetAdopted || record.left_by_from.is_some() {
+        return Err(not_here(&format!("its record stands {:?}, with the offer's word {}", record.state, if record.left_by_from.is_some() { "given" } else { "not given" })));
+    }
+    let receipt = crate::commit::find_call(&view, &req.call).and_then(|kept| crate::commit::read_receipt(&view, &kept.receipt));
     let receipt = receipt.ok_or_else(|| Refusal::new(super::words::KEPT_RECEIPT_MISSING, "the first answer's receipt is not on this machine"))?;
+    let actor = crate::judge::prove_actor(&gate.read_state(times), req, origin, &gate.challenge_for(req.call, times))?;
+    if actor.holder() != receipt.actor {
+        return Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "a hand-over's sealed image is handed again to the actor of the first call alone"));
+    }
     commit_offer_left(gate, &record, times)?;
     Ok(crate::CallAnswer::Done { output: image, receipt })
 }
@@ -534,7 +551,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         Step::WayBack => {
             let answer = body(&cx, &view, input, &facts)?;
             let acts = sign_drafts(gate, read, &judged.actor, &answer.acts, times)?;
-            let held = acts.first().ok_or_else(|| not_built(route, "the way back made no signed act"))?;
+            let held = acts.iter().find(|act| act.body.kind == core_people::acts::KIND_WAY_BACK_HELD).ok_or_else(|| not_built(route, "the way back made no signed act"))?;
             let started: people::WayBackStarted = postcard::from_bytes(&answer.output).map_err(|_| not_built(route, "the way back's answer names no end of its wait"))?;
             let landing = people::arm_deadline(&view, &facts, &crate::tables::jobs::WAY_BACK_LANDING, held.id().0, started.due)?;
             let mut out = plain(answer.output, answer.batch.and(landing), &view);
