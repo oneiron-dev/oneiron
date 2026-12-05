@@ -189,6 +189,7 @@ fn an_erase_with_the_body_switched_off_takes_the_run_its_calls_and_its_end() {
     assert!(vault.tables_holding(b"marker-input-kestrel").is_empty(), "{:?}", vault.tables_holding(b"marker-input-kestrel"));
     let left: Vec<String> = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::CALL || k.table == kinds::RESULT).map(|(k, _)| k.table.as_str().to_owned()).collect();
     assert!(left.is_empty(), "no call or end row stays: {left:?}");
+    assert!(vault.large_bytes_holding(b"marker-word-osprey").is_empty(), "the staged program is kept as no large bytes");
 }
 
 /// A cancelled run has no next try: cancel by its starter ends a stopped run, a resume and a second cancel are

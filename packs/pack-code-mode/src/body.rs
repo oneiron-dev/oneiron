@@ -12,7 +12,7 @@ use core_pack_api::declaration::ContentHash;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
 use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, KindDecl, RowKey, View};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::runner::{self, ImportAnswer, RunnerDrop, RunnerStart, RunnerStep};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
 use std::collections::BTreeMap;
@@ -162,17 +162,20 @@ impl CodeModeBody {
             let draft = Draft::in_form(key.clone(), kinds::CALL, cx.place, entry).map_err(unwritable)?;
             let mut rows = core.memory().put_table_row_in_batch(view, self.kind(&kinds::CALL), &wcx, draft, source, &batch)?;
             if let Some(hash) = blob {
-                rows = rows.use_blob(key, *hash);
+                rows = rows.use_blob(key.clone(), *hash);
             }
-            batch = batch.and(rows);
+            // Two resumes at once have one holder: a call row is new, so a second act's commit of the same number
+            // is refused whole.
+            batch = batch.and(rows).expect(key, Expected::Absent);
         }
         let key = end_key(stored.run);
+        let end_was = view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
         let draft = Draft::in_form(key.clone(), kinds::RESULT, cx.place, end).map_err(unwritable)?;
         let mut rows = core.memory().put_table_row_in_batch(view, self.kind(&kinds::RESULT), &wcx, draft, source, &batch)?;
         if let Some((hash, _)) = end.kept {
-            rows = rows.use_blob(key, hash);
+            rows = rows.use_blob(key.clone(), hash);
         }
-        Ok(batch.and(rows))
+        Ok(batch.and(rows).expect(key, end_was))
     }
 
     /// The guest started on the stored program and run to its end. Import `n` (from 0) is answered from the journal
