@@ -345,6 +345,7 @@ fn a_rename_of_a_file_document_keeps_its_symbols_ids_and_their_edges_across_the_
     let after = symbols_seen(&mut vault, repository, renamed);
     let kept = |seen: &[SymbolSeen]| seen.iter().map(|symbol| (symbol.symbol, symbol.name.clone(), symbol.neighbours.clone())).collect::<Vec<_>>();
     assert_eq!(kept(&after), kept(&before), "the rename kept each symbol's id and its edges");
+    assert!(after.iter().all(|symbol| symbol.path == "src/new.rs"), "each symbol stands at the new path: {after:?}");
 }
 
 /// `code.diff` leaves out a path only when its pin names the same file at the same mode with the same text: another

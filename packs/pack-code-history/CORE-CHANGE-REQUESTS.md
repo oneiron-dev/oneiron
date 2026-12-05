@@ -11,6 +11,12 @@ Filed by the mend run after the third reading:
 
 - CODEH-N3 | a receipt of a pack's act can carry ids the pack names (a field of the Receipt the body's answer fills, kept with the receipt's word) | the receipt of a pointer's move names no commit | 6.2, its half "its receipt names both commits": NOT PASSED (the answer names both)
 
+Filed by the mend run of 6 Dec (the outside readings of the door half):
+
+- CODEH-N7 | a pack rewrites the label and the fields of an Entity of its own kind in a batch (the old fields' history kept as Memory keeps it) | a renamed file document answers at its new path | sentence 5 (a rename by a commit leaves `code.file.open` at the new path making a second document)
+- CODEH-N8 | the door gives the length in bytes of a document's text at a version without the text (`read_len_at(view, document, version) -> Option<u64>`) | a file past the ceiling is never read whole | none (the ceiling is kept; the read is not)
+- CODEH-N9 | a body draws a value no reader can guess (a salt) that its batch keeps in a row it writes | a path's fingerprint that the file's erase makes unreadable | none (`code.verify` binds a name row's id, not its text)
+
 The needs the pack's brief lists by their id, as they stand against the core today:
 
 - G37 | a document with versions, cursors and forks, and a read of many documents each at a named version as one moment | a file as a document is the pack's second half | 6.1, 6.5, 6.7 (NOT PASSED)

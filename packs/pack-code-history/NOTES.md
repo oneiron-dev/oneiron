@@ -45,7 +45,7 @@ reads each at its pin and live, and the file's erase takes its document, forks, 
 | 4 | Closed after a commit and before its advance: the commit stands, the same advance lands once, the ingest owed for the newest green runs once | PASSED on one machine; across two machines NOT PASSED: G86 | `gate::closed_after_a_commit_and_before_its_advance_the_commit_stands_the_same_advance_lands_once_and_the_ingest_owed_for_the_newest_green_runs_once` |
 | 5 | A file renamed while a fork of it is open; the blame names each actor for its own unit | PASSED IN PART: renamed (a commit names its ONE document at a new path) while a fork by the real `documents.fork` is open, the fork accepted by `documents.accept`: the edit is in the renamed file and `code.blame` follows the document across the rename. "Each actor for its own unit": NOT PASSED, DOCED-WRITER (`read_at` reaches no writer of an operation; the call that would end it: a read of a version's operations with each one's writer, as shown to the act's reader). The blame names the commit's recorder | `commit_over_documents::a_file_renamed_while_a_fork_of_it_is_open_takes_the_accepted_fork_and_its_blame_follows_the_document_across_the_rename` |
 | 6 | A reader who may not read the project gets nothing from `code.read`, `code.diff`, `code.blame`, `code.verify` | PASSED (also `code.pointer.read`; in the project without the power, in another place with it) | `gate::a_reader_who_may_not_read_the_repositorys_project_gets_nothing_from_read_diff_blame_and_verify_no_path_no_symbol_no_commits_receipt` |
-| 7 | Erase one file: its document, forks, symbols, edges and index entries go; a read at an older commit answers `code.version_missing` for that path | PASSED for the document, its fork, its symbols and their edges, with the body switched off, the store scanned at the erase's own commit (the tick whose receipt is the erase's; every table, then the large bytes, before any reopen) for a marker in the file's text, the fork's text and a symbol's name; the older commit answers `code.version_missing` for the path and serves the rest. A symbol is written from the file's entity, so Memory's erase takes it: no delete of the pack's. "Index entries": NOT PROVED with content, need CODEH-N6: the pack's kinds declare no index (the brief names `indexed: graph` for symbols and edges; declared, the ingest's batch is refused `gate.not_your_table` for Memory's own graph index rows), so Memory makes no entry to take; the test checks that no index row names them | `commit_over_documents::an_erase_of_one_file_takes_its_document_its_fork_its_symbols_and_their_edges_in_the_erases_own_commit_and_an_older_commit_answers_version_missing_for_that_path_and_serves_the_rest` |
+| 7 | Erase one file: its document, forks, symbols, edges and index entries go; a read at an older commit answers `code.version_missing` for that path | PASSED for the document, its fork, its symbols and their edges, with the body switched off, the store scanned at the erase's own commit (the tick whose receipt is the erase's; every table, then the large bytes, before any reopen) for a marker in the file's text, the fork's text, a symbol's name and BOTH PATHS the file had (a second commit renames it; as written and in hex), with a conflict and its resolution that copied those paths; each older commit answers `code.version_missing` for the path the caller names and serves the rest, and no answer of `code.read`, `code.blame` or `code.diff` at either commit names a marker (`commit_over_documents::an_erase_of_one_file_...`). A symbol is written from the file's entity, so Memory's erase takes it: no delete of the pack's. "Index entries": NOT PROVED with content, need CODEH-N6: the pack's kinds declare no index (the brief names `indexed: graph` for symbols and edges; declared, the ingest's batch is refused `gate.not_your_table` for Memory's own graph index rows), so Memory makes no entry to take; the test checks that no index row names them | `commit_over_documents::an_erase_of_one_file_takes_its_document_its_fork_its_symbols_and_their_edges_in_the_erases_own_commit_and_an_older_commit_answers_version_missing_for_that_path_and_serves_the_rest` |
 | 8 | A repository kept by pointer says so in its row; after `code.repo.capture` every path is read from the vault. No paid call, nothing sends | PASSED | `gate::a_repository_kept_by_pointer_says_so_in_its_row_and_after_a_capture_every_path_of_its_snapshot_is_read_from_the_vault`, and `tests::no_verb_moves_money_calls_a_port_or_sends_and_no_key_is_risky` |
 | 9 | A conflict recorded; an edit of a conflicted path still lands; a resolve writes a newer claim and the first stays readable | PASSED (the evidence is rows the act is shown; a row it is not shown is refused) | `gate::a_conflict_is_recorded_over_evidence_the_act_is_shown_an_edit_of_a_conflicted_path_still_lands_and_resolve_writes_a_newer_claim_while_the_first_stays_readable` |
 
@@ -105,13 +105,25 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   commit answers `code.fold_differs` and names the commit that is gone. The erase of one FILE at every commit is
   sentence 7 (below).
 - After the erase of ONE FILE's document (sentence 7): its document and every fork of it, the symbols read from it
-  and their edges are gone in the erase's own commit. The tree Records of every older commit that pinned it KEEP
-  the file's PATH, its entity's id and the ids of the operations of the pinned version (`<mode> doc:<id> <version>
-  <path>`): no word of its text (the door's scan). The path stays so that the tree still hashes to its commit and
-  `code.verify` still folds; a read of that path answers `code.version_missing`.
+  and their edges, EVERY PATH a commit's tree gave it (its name rows, kind `code.path_name`, written from the file)
+  and every conflict claim and resolution whose paths name it (written from the file) are gone in the erase's own
+  commit. The tree Records of every older commit that pinned it keep the file's entity id, the ids of the
+  operations of the pinned version and the id of the name row that is gone (`<mode> doc:<file> <version> <name row>`):
+  no word of its text and no path (the door's scan, as written and in hex). The tree hash binds the name row's id,
+  never the path, so the tree still hashes to its commit and `code.verify` still folds. How a commit knows that an
+  entry of its own lost its name: the entry stands with no name row; a path the caller names that matches no live
+  name of a commit holding such an entry answers `code.version_missing`, and the rest is served (the tree, the diff
+  and the blame give the paths whose names stand). What `code.verify` no longer binds: the TEXT of a name row (it
+  binds the row's id); a salted fingerprint that the erase makes unreadable needs a value no reader can guess, which
+  a body cannot draw (need CODEH-N9), and an unsalted one would outlive the erase (the lead's ruling).
+- OPEN LINE for the lead: a path of BYTES (`TreePath::Bytes`) stays in its tree Record after the erase of its
+  bytes' row (`code.blob`): the bytes are kept once by their hash for every path and commit that names the same
+  content, so a name row written from them would go with every path of that content. The pack holds the names of
+  bytes paths as the repository's (they go with its erase); the brief does not say so in these words.
 - After the erase of an ACTOR: the stamp of every row they wrote keeps their id (the core's; need CODEH-N2).
-  `code.blame` and `code.read` name them no more; the versions answered to `artifacts` still do (its form holds an
-  id: the lead line CODEH-VERSIONS-WRITER).
+  `code.blame`, `code.read` and the versions answered to `artifacts` name them no more: the versions' form holds an
+  id, not an optional one, so a version whose writer the act is not shown names `reads::writer_withheld()` (an id
+  made from the purpose `code.writer.withheld` alone, no person's). This ends the lead line CODEH-VERSIONS-WRITER.
 - A write's kept answer holds ids and counts. A refusal's text holds a rule or the short form of an id, never a
   path, a message or a pointer's name. The ingest's row (`code.ingest`) holds an id and three counts.
 - A row a body DELETED comes back from another machine at the next exchange (the guide's limit): the symbols and
@@ -122,7 +134,10 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 - A file as a document, beyond a commit over documents, a live read, a rename by a commit and the erase of one file
   (all built since 0.2.0): forks under a change (`documents.fork` under a `code.change`), blame and diff by operation
   (DOCED-WRITER), a path's mode and presence as operations, the file's own path after a rename (the entity keeps
-  the path it was opened at: `code.file.open` at the new path makes a second document). A file's document is
+  the path it was opened at: `code.file.open` at the new path makes a second document; the commit's name row holds
+  the new path, but the core has no call that rewrites an Entity's label and fields: need CODEH-N7). A document past
+  `code.file.document_bytes` is read whole before the ceiling is compared (the door gives a version's text, not its
+  length: need CODEH-N8). A file's document is
   written from its repository, so the repository's erase takes it by Memory's lineage: its path and its text are
   in the scan of `owed::an_erase_of_the_repository_takes_...` (body switched off). The erase of ONE file is sentence 7. The key `code.file.document_bytes` is read (a file past it
   is not read as text by the ingest, the diff and the blame, and nothing is refused) and is offered at the vault
@@ -213,7 +228,15 @@ longer `Copy`; a tree of bytes alone hashes as before, so 0.1.0's commits verify
 answering the standing file of a path, and two reads of `code.read` asked for by `code-workspace` (variants
 appended, so an older caller's bytes read as before): `ReadWhat::Commit` -> `ReadAnswer::Commit(CommitSeen)` (a commit
 alone, no tree) and `ReadWhat::Change { change }` -> `ReadAnswer::Change(ChangeSeen { change, base, intent, withdrawn })`
-(`workspace_reads::a_commit_is_read_alone_...`). How a vault of 0.1.0 reads on after `pack.upgrade`:
+(`workspace_reads::a_commit_is_read_alone_...`). Since the run of 6 Dec (still 0.2.0, the one rise since the landing): the kind `code.path_name` (a file
+document's path at one commit, a Record written from the file); a document's line of a tree Record is
+`<mode> doc:<file> <version> <name row's id>` and the tree hash keys a document by that id, never by its path (a
+tree of bytes alone hashes as before); one file named under two paths of one tree is refused; a symbol read from a
+file document takes its id from the file's entity (`doc:` and its stored id), not from its path, so a rename keeps
+it (FIX 7809); a symbol of bytes keeps the path rule of 0.1.0. A tree Record of a document written by the run
+before (its last part a path, not an id) does not read, and its commit answers `code.version_missing`; a symbol of a
+document written by that run has the path rule's id, and the next ingest puts it under the file's id and deletes the
+old one with its edges, once. No vault outside tests holds either. How a vault of 0.1.0 reads on after `pack.upgrade`:
 - every row of 0.1.0 (repository, snapshots, commits, pointers, changes, conflicts, bytes, symbols, edges, the
   ingest's row `<id>/ingest`) is CARRIED OVER: its form is unchanged and reads as written;
 - the chain's ceiling: a value the Owner set is carried over; no value reads as the default, no ceiling;
@@ -256,3 +279,4 @@ tree's hash (64 hex characters in LOWER case only, in a conflict as in a locator
 (at the vault and at a project), `code.file.document_bytes` (at the vault alone). The error word
 `code.chain_too_long` joined. THE WRITER of a commit (`CommitSeen.writer`, `UnitBlame.writer`) is answered only to a
 caller whose view shows that person's row; until need CODEH-N2 that is the Owner: a project member is told `None`.
+The versions entry (`VersionSeen.writer`, the form of `artifacts`) holds `reads::writer_withheld()` in that case.
