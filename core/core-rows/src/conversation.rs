@@ -1,0 +1,135 @@
+//! Need G50: the four kinds of a person's conversation: the conversation, its sessions, its turns and a turn's
+//! later messages. The CORE declares them in Memory's band (`core_memory::kinds`); ONE installed pack writes them,
+//! the pack that fills [`PORT_CONVERSATION_KEEPER`] (the keeper, admitted by its pin through
+//! [`crate::store::KindDecl::keeper_port`]), and only by [`OPERATION_CREATE_ONCE`]: each row is born once and never
+//! rewritten. Erase and receive stay the core's.
+//!
+//! Every form carries the band its keeper stamped (`level`, as a record's), and the Gate's view reads it
+//! ([`level_of_kept`]); a row whose form does not read is SEALED. The four tables are Memory content tables, so a row
+//! written from turns (a fold's stub, an epoch, a summary, a claim) names them as its sources, at their bands, and
+//! goes with their erase.
+//!
+//! The shape (the conversation's thread of turns): a turn stores its own text and the turn it follows; a fork is a
+//! second turn that follows the same turn; nothing copies a prefix. The keeper's own fields (an end, a once-for, an
+//! ask-again) travel in `kept`, its own stored form, which the core never reads.
+
+use crate::scope::Moment;
+use crate::store::Row;
+use core_base::fingerprint::Id;
+use core_base::register::Name;
+use serde::{Deserialize, Serialize};
+
+core_base::typed_id!(
+    /// The id of a conversation: one person's one conversation, with its forks.
+    pub ConversationId, "memory.conversation"
+);
+core_base::typed_id!(
+    /// The id of a session of a conversation.
+    pub SessionId, "memory.session"
+);
+core_base::typed_id!(
+    /// The id of a turn.
+    pub TurnId, "memory.turn"
+);
+core_base::typed_id!(
+    /// The id of a later message of a turn.
+    pub MessageId, "memory.message"
+);
+
+/// The port whose one filler is the keeper of the four kinds.
+pub const PORT_CONVERSATION_KEEPER: Name = Name::new("memory.conversation_keeper");
+/// The one operation the keeper is admitted for: a row born once (expected absent), never rewritten, never deleted.
+pub const OPERATION_CREATE_ONCE: Name = Name::new("memory.conversation_keeper.create_once");
+
+/// The tables, one kind each (the kind's name is its table's).
+pub const TABLE_CONVERSATION: Name = Name::new("memory.conversation");
+pub const TABLE_SESSION: Name = Name::new("memory.session");
+pub const TABLE_TURN: Name = Name::new("memory.turn");
+pub const TABLE_MESSAGE: Name = Name::new("memory.message");
+/// The four tables of the keeper's kinds.
+pub const KEPT_TABLES: [Name; 4] = [TABLE_CONVERSATION, TABLE_SESSION, TABLE_TURN, TABLE_MESSAGE];
+
+/// A conversation: one person's thread of turns, with its forks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationBody {
+    /// The person it is of.
+    pub person: Id,
+    pub at: Moment,
+    /// The band its keeper stamped (see `crate::scope::level`).
+    pub level: u8,
+    /// The keeper's own fields, in its own stored form; the core reads none of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<u8>,
+}
+
+/// A session of a conversation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionBody {
+    pub conversation: ConversationId,
+    pub at: Moment,
+    /// The turn a child run spawned this sub-session at; `None` for an ordinary session.
+    pub anchor: Option<TurnId>,
+    /// The route the person answers on in this session and the first turn that route has seen (the design of a
+    /// person's window, sections a and c). `None` when written; no judge reads it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seated: Option<Seated>,
+    pub level: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<u8>,
+}
+
+/// Where a session is seated: the route the person answers on, and the first turn that route has seen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seated {
+    pub route: Name,
+    pub from: TurnId,
+}
+
+/// A turn: its own text and the turn it follows. A fork is a second turn that follows the same turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnBody {
+    pub conversation: ConversationId,
+    pub session: SessionId,
+    /// The person or agent who wrote it.
+    pub author: Id,
+    pub at: Moment,
+    /// The turn it follows; `None` for the conversation's first turn.
+    pub follows: Option<TurnId>,
+    /// The trunk turn whose thread it sits in; `None` on the trunk.
+    pub thread: Option<TurnId>,
+    /// Its own text: never a copy of the turns before it.
+    pub text: String,
+    /// The band its keeper stamped.
+    pub level: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<u8>,
+}
+
+/// A later message of a turn: one ordered part after the turn's own text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageBody {
+    pub turn: TurnId,
+    /// Its place among the turn's later messages, from 0.
+    pub order: u32,
+    pub text: String,
+    pub level: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<u8>,
+}
+
+/// The band stamped on a row of one of the four tables: `None` for a row of another table; SEALED (`u8::MAX`) for a
+/// row whose form does not read.
+pub fn level_of_kept(table: &Name, row: &Row) -> Option<u8> {
+    let level = if *table == TABLE_CONVERSATION {
+        row.read::<ConversationBody>().map(|b| b.level)
+    } else if *table == TABLE_SESSION {
+        row.read::<SessionBody>().map(|b| b.level)
+    } else if *table == TABLE_TURN {
+        row.read::<TurnBody>().map(|b| b.level)
+    } else if *table == TABLE_MESSAGE {
+        row.read::<MessageBody>().map(|b| b.level)
+    } else {
+        return None;
+    };
+    Some(level.unwrap_or(u8::MAX))
+}

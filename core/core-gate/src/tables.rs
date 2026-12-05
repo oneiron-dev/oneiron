@@ -364,8 +364,12 @@ fn memory_part() -> NotionPart {
     p.part.kinds = core_memory::kinds(); // the index kinds are in it since Memory's second pass
     p.part.jobs = vec![deadline_job(jobs::ERASE_SWEEP)];
     p.part.effects = vec![effect(effects::MEMORY)];
-    p.part.ports_offered =
-        vec![PortDecl::new(ports::EMBEDDER, Name::new("memory.index.text"), Name::new("memory.index.vector"))];
+    // Need G50: the keeper port; the one pack that fills it writes the four kinds of a conversation.
+    use core_rows::conversation::{PORT_CONVERSATION_KEEPER, TABLE_TURN};
+    p.part.ports_offered = vec![
+        PortDecl::new(ports::EMBEDDER, Name::new("memory.index.text"), Name::new("memory.index.vector")),
+        PortDecl::new(PORT_CONVERSATION_KEEPER, TABLE_TURN, TABLE_TURN),
+    ];
     p.part.words.error_words = core_memory::words();
     p.part.words.purposes = purpose_names(&memory_purposes());
     p
