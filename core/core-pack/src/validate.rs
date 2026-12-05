@@ -71,6 +71,10 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         if !kind.reader_rule_fits() {
             return Err(Refusal::new(words::READER_RULE_UNFIT, format!("the pack {pack} declares the kind {} with the reader rule {:?}, which does not fit its shape {:?}", kind.name, kind.readers, kind.shape)));
         }
+        // Need G48: ONE layout per kind, pinned with the declaration, and only on an entity whose document is text.
+        if !kind.document_layout_fits() {
+            return Err(Refusal::new(words::DOCUMENT_LAYOUT_UNFIT, format!("the pack {pack} declares the kind {} with the layout {:?}, which does not fit its shape {:?}", kind.name, kind.document_layout, kind.shape)));
+        }
     }
     for verb in &decl.verbs {
         if !under_own(&prefixes, &verb.name) {

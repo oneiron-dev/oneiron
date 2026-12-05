@@ -128,14 +128,21 @@ pub fn pointer_served<V: PartialEq>(
     reader: &ReaderProof<'_>,
     pointer: impl Fn(PointerName) -> Option<(V, ServeTier)>,
 ) -> Option<(PointerName, V)> {
+    pointer_admitted(selector, |name| pointer(name).map(|(pinned, tier)| (pinned, tier_admits(&tier, reader).then_some(())))).map(|(name, pinned, ())| (name, pinned))
+}
+
+/// [`pointer_served`] for a caller whose pointer answers its own admission: `pointer` gives what the pointer pins and,
+/// when it lets the caller through, what the caller keeps of it (`None` when it does not). The same pointers are
+/// looked at in the same order, a pinned value is matched the same way, and no tier or proof is made up.
+pub fn pointer_admitted<V: PartialEq, T>(selector: &ServeSelector<V>, pointer: impl Fn(PointerName) -> Option<(V, Option<T>)>) -> Option<(PointerName, V, T)> {
     pointers_looked_at(selector).iter().find_map(|&name| {
-        let (pinned, tier) = pointer(name)?;
+        let (pinned, admitted) = pointer(name)?;
         if let ServeSelector::Pinned(asked) = selector
             && *asked != pinned
         {
             return None;
         }
-        tier_admits(&tier, reader).then_some((name, pinned))
+        admitted.map(|kept| (name, pinned, kept))
     })
 }
 
@@ -172,9 +179,19 @@ pub fn serve_passes_taint(state: TaintState, pointer_stamped: bool, stale_publis
     state != TaintState::TaintedStale || (pointer_stamped && stale_publish_allowed)
 }
 
-/// The most bytes of a path one serve reads: a ceiling that keeps the process alive, not a policy (the old 4,096
-/// is not carried).
+/// The most bytes of a path one serve reads: a ceiling that keeps the process alive, not a policy. A path a tree
+/// STORES is bounded at the pin by [`PINNED_PATH_MAX_BYTES`].
 pub const PATH_BYTES_CEILING: usize = 1 << 16;
+
+/// The most bytes of a path a pinned tree stores: the old route's bound (OLD `validate_artifact_path` in
+/// crates/oneiron/src/artifact_hosting/pointer_rows.rs, `CODEBASE_FILE_PATH_MAX_BYTES` in
+/// crates/oneiron-store/src/code_snapshot/snapshot.rs).
+pub const PINNED_PATH_MAX_BYTES: usize = 4096;
+
+/// The most entries one pinned tree names, judged before any entry is asked of the filler or staged. The old
+/// snapshot asked the Owner past 100,000 files and never refused (FIX 8678); here a tree is pinned in one act, one
+/// port call and one stage per entry, so the act is bounded before it starts.
+pub const TREE_ENTRIES_MAX: usize = 100_000;
 
 /// Why a path inside an artifact was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

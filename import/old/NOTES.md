@@ -1,0 +1,14 @@
+check_s 0.36 | test_s 2.29 | rust_lines 4359 (tools/crate_seconds.sh import-old, JOBS=5, on the builders' host at load 27; test_s is the build and the run of `cargo test -p import-old` after a one-line edit)
+
+# import-old: notes (brief 25), one line per point: id | kind | weight | one line
+
+io-1 | CONTRACT-GAP | heavy | 32 of the 49 kinds of the old signed log are refused by name (NotCheckedYet): their payloads (slip_mint and its slip_wire.rs, owner_root (its hybrid recovery key needs the ML-KEM check), owner_work_*, world_*, federation_*, setting_*, frontier_join, ...) are each a codec of their own file in crates/oneiron-authority/src/authority; seventeen are read (CHECKED_LOG_KINDS), and the owner act that eighteen of them carry is read once (OldOwnerAct)
+io-2 | CONTRACT-GAP | medium | a P-256 key and a raw P-256 signature (r || s, s low) are checked through p256 0.13.2 (the old lock's version); a passkey's assertion in its envelope (webauthn_assertion.rs) is refused by name: NotCheckedYet("a passkey assertion of the old signed log")
+io-3 | CONTRACT-GAP | medium | the genesis is not yet located in the archive's kept rows (records/entity/authority_log.jsonl, each entry an ExportBody::MessagePack value to be read back into its exact signed bytes), so check_identity answers NotCheckedYet("the archive's identity ...") by name, never an id; a manifest that names no vault or another one is refused
+io-4 | TYPE-GAP | medium | the archive's rows are ExportBody JSON; the claim and Grant bodies here are read from MessagePack (the old store's and the old sync's bytes); the JSON readers of each record kind are not built
+io-5 | SILENT | medium | the manifest is held to its old key set, but only records, files, format, version and source_vault are read; serializer, storage, the omissions and the withheld lists are copied as they are and read by nobody yet
+io-6 | SILENT | light | a copy cut short by a crash leaves the claimed destination EMPTY beside a <destination>.partial-<n> folder (the members go there and are renamed onto the destination only when the last one holds); a later read into the empty destination is refused (it exists), and nothing removes the leftover sibling
+io-7 | SILENT | light | a removal that fails after a fault of the copy is not reported beside the refusal: the partial folder (owner-only) stays
+io-8 | DOCS-DIFFER | light | the old reader allowed a type byte followed by fifteen 0xFF as an entity id when the type had no short prefix; this reader refuses it for every type byte (stricter, never wider)
+io-9 | DOCS-DIFFER | light | the old six-axis Scope was read through serde from MessagePack, which also accepts a struct as an array; this reader takes the named map the encoder wrote and refuses the array form
+io-10 | CONTRACT-GAP | light | the map's properties FP2, SC15, SC18, SC22, VA7, GR29 and GR30 are proved here by example tests, not yet as proptest properties under their ids
