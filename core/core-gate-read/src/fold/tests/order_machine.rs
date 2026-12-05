@@ -446,3 +446,28 @@ fn s3_a_raise_on_one_of_two_bindings_of_a_key_reads_as_on_its_own_ancestry_in_an
     }
     eprintln!("the order machine, S3: {} sequences, {} states", walked.sequences, walked.states);
 }
+
+/// The invitee's accept carries its key's own pins (S1 and S2 for the accept, piece 1a): under line 2 an accept that
+/// brings the new key's own proof of its post-quantum keys pins the key AT the accept; one that brings another key's
+/// proof counts (the invitee's key is no Owner's: a fresh invitee is no Owner as the fold knows the Grants) and pins
+/// nothing.
+#[test]
+fn an_invitees_accept_pins_its_key_by_its_own_proof_alone_under_line_2() {
+    for own in [true, false] {
+        let (mut m, mut a, _, _) = super::enrolment_pins::raised_by_the_pinned_root();
+        let owner = a.owner;
+        let invitation = invite_by_link(&mut m, &mut a, &owner, 1);
+        let (new, new_pub, plain) = invitee_accept(&m, &mut a, invitation);
+        let prover = if own { new } else { a.s.key().0 };
+        let pinned = core_vault::signer_pinned(&a.s.ks, &prover, a.vault).expect("the prover's keys");
+        let accepted = people_acts::InviteeAcceptedPinned { accepted: plain.read().expect("People's payload"), pinned };
+        a.s.seq.insert(new_pub, 0);
+        let accept = a.s.next(&m, &new, a.vault, people_acts::KIND_INVITEE_ACCEPTED, bytes(&accepted));
+        assert_eq!(m.take(&accept), FoldOutcome::Counted, "the accept binds the invitee's key");
+        assert_eq!(m.folded.people.key_bound_by(&new_pub), Some(accept.id()));
+        match own {
+            true => assert_eq!(m.folded.vault.pinned_by(&new_pub.id()), Some(accept.id()), "its own proof pins it at the accept"),
+            false => assert!(m.folded.vault.pins_of(&new_pub).is_none(), "another key's proof pins nothing"),
+        }
+    }
+}
