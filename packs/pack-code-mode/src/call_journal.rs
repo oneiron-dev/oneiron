@@ -31,6 +31,9 @@ pub enum CallAnswer {
     Failed { word: String },
     /// The call's answer was erased: its effect ran, so it is always a stop.
     Erased,
+    /// The inner act is done and its answer is not at hand (not kept, or withheld from this reader, #9225), with the
+    /// runner's word: replayed as that same answer, never as a refusal or an empty output.
+    NotAtHand { word: String },
 }
 
 /// One settled call of a run (`codemode.call`).

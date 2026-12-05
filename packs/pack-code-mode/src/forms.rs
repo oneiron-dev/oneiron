@@ -3,6 +3,7 @@
 
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -104,7 +105,10 @@ pub struct GuestInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunEnd {
     pub state: RunState,
+    /// The output inline, empty when it is kept as large bytes the row uses.
     pub output: Vec<u8>,
+    /// The output kept as large bytes (longer than `codemode.result.inline_bytes`): its hash and length.
+    pub kept: Option<(BlobHash, u64)>,
 }
 
 /// The value a form of this pack reads as: only the bytes `encode` wrote.
