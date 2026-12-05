@@ -3681,6 +3681,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "pack-artifacts",
+ "pack-document-editing",
  "postcard",
  "proofs-host",
  "proptest",

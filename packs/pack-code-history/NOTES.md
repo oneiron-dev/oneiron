@@ -17,23 +17,29 @@ declaration, 26 through the base host); the check after a one-line edit 0.43 s (
 the edits 5.3 s); the tests by `tools/test_change.py pack-code-history` 9.1 s with an 8.0 s build, 1.1 s the run;
 6,054 lines of Rust (4,996 under `src/` with the modules' own tests, 1,058 under `tests/`).
 
+After the run after the landing (0.2.0, on `rebuild` with the Gate's text door, J3): see "From 0.1.0 to 0.2.0"
+below; the numbers of this run are in its hand-in.
+
 What the pack keeps today: a repository (an Entity), its commits and their trees (Records written from the repository),
 the bytes of its files (rows by hash that use large bytes), its pointers (rows one writer moves), changes, conflicts
 (Claims), and the symbols of the tree its green pointer names with the edges between them (Entities and Memory's
-edges, made again by the job that hears the pointer). A FILE AS A DOCUMENT is not built: it waits for the core's
-document handles (G37), and the code says where it joins (`NEED[G37]`). No second store of file text was made.
+edges, made again by the job that hears the pointer). A FILE AS A DOCUMENT is begun since 0.2.0: the kind
+`code.file` (an Entity with a text document, written from its repository) admits the pack `documents` by
+`writer_admission`, `code.file.open` makes one with its first text, and the REAL `documents.edit` edits it through
+the Gate's door (`document_door::a_code_files_kind_admits_the_documents_pack_...`). A commit does not yet pin file
+documents: its tree is bytes by hash, so sentences 1, 5 and 7 stay NOT PASSED (below). No second store of file text.
 
 ## The gate, sentence by sentence (the brief's section 6)
 
 | # | The sentence, short | State | The test (`tests/code_history/`) |
 | --- | --- | --- | --- |
-| 1 | Three files edited as documents, committed, edited again: the read at the commit and the live read differ | NOT PASSED: G37 | none |
+| 1 | Three files edited as documents, committed, edited again: the read at the commit and the live read differ | NOT PASSED: the door is there (G37's Gate half, J3) and a file is a document the real `documents.edit` edits; `code.commit.record` over documents (a tree that pins each file's document version, `read_at` at it) is NOT DONE | `document_door::a_code_files_kind_admits_the_documents_pack_so_documents_edit_of_the_real_pack_edits_the_files_document_through_the_door` (the first clause only) |
 | 2 | Two advances from one old value: one lands naming both commits, the other answers `code.pointer_moved` and loses nothing; a repeat gets the first answer | PASSED IN PART (by the answer): the answer names both commits. The receipt half ("its receipt names both commits") is NOT PASSED: need CODEH-N3 (a receipt holds the keys of the rows that changed and the pack's word `code.advanced`, no id the pack names; the test asserts that it names no commit) | `gate::of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_answers_pointer_moved_and_loses_nothing_and_a_repeat_gets_the_first_answer` |
 | 3 | A revert: the head's tree is the old tree, every commit stays, `code.verify` folds the chain; one commit row changed below the Gate answers `code.fold_differs` | PASSED, on trees of bytes | `gate::after_a_revert_the_heads_tree_is_the_old_tree_every_commit_is_still_there_verify_folds_the_chain_and_a_commit_row_changed_below_the_gate_answers_fold_differs` |
 | 4 | Closed after a commit and before its advance: the commit stands, the same advance lands once, the ingest owed for the newest green runs once | PASSED on one machine; across two machines NOT PASSED: G86 | `gate::closed_after_a_commit_and_before_its_advance_the_commit_stands_the_same_advance_lands_once_and_the_ingest_owed_for_the_newest_green_runs_once` |
-| 5 | A file renamed while a fork of it is open; the blame names each actor for its own unit | NOT PASSED: G37. Built without it: the blame by unit over commits (`owed::a_blame_names_for_each_unit_the_commit_that_last_changed_it_and_who_recorded_it`) | none |
+| 5 | A file renamed while a fork of it is open; the blame names each actor for its own unit | NOT PASSED: NOT DONE on the door (a rename of a `code.file`, a fork by `documents.fork`, its accept); the writer of each operation: DOCED-WRITER. Built without it: the blame by unit over commits (`owed::a_blame_names_for_each_unit_the_commit_that_last_changed_it_and_who_recorded_it`) | none |
 | 6 | A reader who may not read the project gets nothing from `code.read`, `code.diff`, `code.blame`, `code.verify` | PASSED (also `code.pointer.read`; in the project without the power, in another place with it) | `gate::a_reader_who_may_not_read_the_repositorys_project_gets_nothing_from_read_diff_blame_and_verify_no_path_no_symbol_no_commits_receipt` |
-| 7 | Erase one file: its document, forks, symbols, edges and index entries go; a read at an older commit answers `code.version_missing` for that path | NOT PASSED: G37. Its edge part needs no second act: G45 is met by Memory's edge move. Built without it: the erase of a whole repository (below), and the erase of one file's BYTES with the symbols read from them and their edges (`owed::an_erase_of_one_files_bytes_takes_the_symbols_read_from_them_and_their_edges_and_a_read_of_that_path_answers_version_missing_while_the_rest_is_served`) | none |
+| 7 | Erase one file: its document, forks, symbols, edges and index entries go; a read at an older commit answers `code.version_missing` for that path | NOT PASSED: NOT DONE on the door (needs sentence 1's commit over documents first). Its edge part needs no second act: G45 is met by Memory's edge move. Built without it: the erase of a whole repository (below), and the erase of one file's BYTES with the symbols read from them and their edges (`owed::an_erase_of_one_files_bytes_takes_the_symbols_read_from_them_and_their_edges_and_a_read_of_that_path_answers_version_missing_while_the_rest_is_served`) | none |
 | 8 | A repository kept by pointer says so in its row; after `code.repo.capture` every path is read from the vault. No paid call, nothing sends | PASSED | `gate::a_repository_kept_by_pointer_says_so_in_its_row_and_after_a_capture_every_path_of_its_snapshot_is_read_from_the_vault`, and `tests::no_verb_moves_money_calls_a_port_or_sends_and_no_key_is_risky` |
 | 9 | A conflict recorded; an edit of a conflicted path still lands; a resolve writes a newer claim and the first stays readable | PASSED (the evidence is rows the act is shown; a row it is not shown is refused) | `gate::a_conflict_is_recorded_over_evidence_the_act_is_shown_an_edit_of_a_conflicted_path_still_lands_and_resolve_writes_a_newer_claim_while_the_first_stays_readable` |
 
@@ -101,8 +107,10 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 
 ## What is NOT done, each with its reason
 
-- A file as a document: the kind `code.file`, a live read, forks under a change, blame and diff by operation, a
-  path's mode and presence as operations. G37 (and G192). The key `code.file.document_bytes` is read (a file past it
+- A file as a document, beyond its kind and its first open: a commit over documents, a live read by `code.read`,
+  forks under a change, blame and diff by operation, a rename, a path's mode and presence as operations, the erase of
+  one file's document. The door is there (J3); NOT DONE in the minutes of the run after the landing. A file's document is
+  written from its repository, so the repository's erase takes it by lineage: declared, NOT yet proved by a door. The key `code.file.document_bytes` is read (a file past it
   is not read as text by the ingest, the diff and the blame, and nothing is refused) and is offered at the vault
   ALONE: the ingest is a job that hears at the vault and reads the values of its one act.
 - The brief's key `code.index.at` is NOT declared until G37: no code would read it (the ingest reads the tree green
@@ -149,8 +157,9 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 - A walk of a chain is refused only past a ceiling the OWNER set: `code.chain.commits` is 0, no ceiling, by default
   (the old rule: never refused past a step count). With a value over 0 a longer walk answers `code.chain_too_long`
   and names the key: a verify, an advance's fold, a blame that is still following a unit, a revert's ancestor rule,
-  the versions of a repository. The key is declared as a bound that refuses work (a count; its carrier is the walk's
-  own bound). A call from a wider place than the repository's project reads that place's value of a key.
+  the versions of a repository. Since 0.2.0 the key declares NO work-refusal (its default refuses nothing, and the
+  core's `RefusesWork` is said by a key whose default refuses work) and its strictest value is its default, 0: an
+  unreadable Setting row reads as no ceiling, never as a ceiling of one commit. A call from a wider place than the repository's project reads that place's value of a key.
 - With no ceiling a walk still ends: a revert's ancestor walk and the versions of a repository end at a commit they
   met before (rows changed below the Gate, or another machine's, can name each other as parents; no verb writes
   such rows), as the verify and the blame did. The door changes a commit's parent below the Gate and asks all four
@@ -160,7 +169,10 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
   hashes may name another length, and such a file is then never read as text (a line for the lead).
 - A stranded advance does not become a change by itself: the caller that was answered `code.pointer_moved` opens one.
 - An ingest that Memory refuses for one repository leaves that repository as it was and is not tried again until its
-  green pointer moves again (one refusal would stop the stretch for every other repository).
+  green pointer moves again (one refusal would stop the stretch for every other repository). Since 0.2.0 its word is
+  KEPT: a row of `code.ingest` keyed `<the repository's stored id>/refused` (`IngestRefused`: the green commit and
+  the word, no path), taken out by the next run that lands for that repository. No door makes Memory refuse inside
+  the ingest today (the refusal that hid T1 is mended): the row is proved by the code path only.
 - The evidence of a commit is kept, never judged (`CHOICE[CODEH-2]`).
 - The three undo verbs stay as the brief names them (the lead's ruling). What each undo does NOT take back:
   `code.repo.archive` after a capture puts the repository out of reach and leaves the captured bytes in the vault;
@@ -169,6 +181,23 @@ Old paths as in `PORTED.md` (`CD/`, `CR/`, `CS/`, `SN/`). Lines of this build ar
 - `PACK.md`, the text for models: the brief declares no file; none is shipped.
 - No test on two machines. The door for a row changed below the Gate opens the closed Store itself (six lines of the
   test): the set-up has no helper for it.
+
+## From 0.1.0 to 0.2.0 (the rule for every run on a landed pack)
+
+0.1.0 landed in batch 119 (commit 8136a511a). 0.2.0 raises the MINOR number because a key changed meaning:
+`code.chain.commits` reads an unreadable row as 0 (no ceiling) where 0.1.0 read it as 1, and it no longer declares a
+work-refusal. It gains the kind `code.file`, the verb `code.file.open`, the receipt word `code.file_opened` (also in
+the member's preset) and the row of a refused ingest. How a vault of 0.1.0 reads on after `pack.upgrade`:
+- every row of 0.1.0 (repository, snapshots, commits, pointers, changes, conflicts, bytes, symbols, edges, the
+  ingest's row `<id>/ingest`) is CARRIED OVER: its form is unchanged and reads as written;
+- the chain's ceiling: a value the Owner set is carried over; no value reads as the default, no ceiling;
+- the refused-ingest row and file documents are OFF until written: no row of them stands after the upgrade.
+Proved by `upgrade::a_vault_holding_the_landed_version_takes_the_new_one_by_upgrade_and_its_test_run_and_every_stored_row_of_the_old_form_reads_by_the_said_rule`
+(the landed declaration rebuilt field for field in the test, its body the pack's code under the landed pin; the
+vault reopened under a build of 0.2.0, then `pack.upgrade` and its test run). NOT PASSED in it: the candidate
+coming INTO FORCE. No step of the Gate calls `accept_upgrade` yet (the core's own TRIAL[join-T17-upgrade]), so the
+pin in force stays 0.1.0's; a verb of 0.2.0 is still dispatched (the build's verb table) and its act is refused only
+at its receipt word, `gate.receipt_word_not_declared`. Need CODEH-N4.
 
 ## Choices built and marked (the brief's section 9)
 
@@ -182,7 +211,9 @@ archive's true undo). `CHOICE[CODEH-10]` bytes that are gone are a missing versi
 
 `src/forms.rs` holds every form; `src/lib.rs` every name. Other packs call `code.pointer.read` (head and green),
 `code.commit.record`, `code.pointer.advance`, `code.revert`, `code.read`, `code.diff`, `code.conflict.record`,
-`code.conflict.resolve`, `code.change.open`, `code.repo.register`, `code.repo.capture`; they hear the kind
+`code.conflict.resolve`, `code.change.open`, `code.repo.register`, `code.repo.capture`, `code.file.open` (since
+0.2.0: `FileOpenArgs { repository, path, text }` -> `FileOpened { file }`; the file's document is
+`DocumentId::head(EntityId(file))`, edited by the pack `documents`, the one writer its kind admits); they hear the kind
 `code.pointer`, the ONE kind with a reader rule (`code.blob` and `code.ingest` declare none: a pack that lists them
 in `hears` is told nothing); `artifacts` calls the entry `code.artifact.versions` once the Owner names this pack as the filler
 of the kind `code.repository`. A pointer's row: table `code.pointer`, key the repository's stored id, `/`, the name.

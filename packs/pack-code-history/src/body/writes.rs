@@ -78,6 +78,17 @@ impl Act<'_> {
         done(&RepositoryNamed { repository }, batch, words::REGISTERED)
     }
 
+    /// A file of a repository made a document with its first text, at the repository's own place and written from
+    /// it. Its key is made from the act, as a repository's: Memory makes no id from a row's content (the path).
+    pub(super) fn file_open(&self, args: FileOpenArgs) -> Result<Answer, Refusal> {
+        check_repository_path(&args.path).map_err(invalid)?;
+        let (at, repository) = self.in_repository(args.repository)?;
+        let fields = BTreeMap::from([("repository".to_owned(), id_text(args.repository)), ("path".to_owned(), args.path.clone())]);
+        let new = NewEntity { origin: at.cx.act.to_stored().to_vec(), place: at.place, label: args.path, fields, level: level::PRIVATE, document: Some(args.text), source: Source::UserStated, written_from: vec![repository] };
+        let (EntityId(file), batch) = at.core.memory().put_entity(at.view, at.kind(&kinds::FILE), &at.writer(), new)?;
+        done(&FileOpened { file }, batch, words::FILE_OPENED)
+    }
+
     /// The archive of a repository (nothing is deleted), and its restore.
     pub(super) fn archive(&self, named: RepositoryNamed, archive: bool) -> Result<Answer, Refusal> {
         let key = Self::repository_key(named.repository);

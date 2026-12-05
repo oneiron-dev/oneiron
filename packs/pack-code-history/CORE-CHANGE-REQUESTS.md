@@ -19,3 +19,5 @@ The needs the pack's brief lists by their id, as they stand against the core tod
 - G192 | a kind says when its document is indexed again | the index at the tested version | none (waits for G37)
 - G45 | edges between entities of the pack's own kinds in the batch that puts them | MET by the core as it stands (Memory's edge move): the ingest writes symbols and edges in one act | none
 - G1, G2, G3, MARK, and "a body writes an Entity and a Claim" | MET: the filled port is called, the ingest hears the pointer's move, file bytes are large bytes, the key carries its mark, the repository is an Entity and the conflict a Claim | none
+
+CODEH-N4 | a step of the Gate that brings an upgrade candidate into force once its test run passed (and its ask, where it widens, settled): the caller of `core_pack::accept_upgrade_given` that core-gate-bodies `core_body/pack.rs` marks TRIAL[join-T17-upgrade] | a landed pack's next version never comes into force | the rule for every run on a landed pack (a vault of 0.1.0 takes 0.2.0)

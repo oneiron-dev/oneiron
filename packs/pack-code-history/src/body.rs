@@ -46,6 +46,7 @@ impl CompiledBody for CodeBody {
             _ if name == &verbs::REPO_CAPTURE => act.capture(read(&args)?),
             _ if name == &verbs::REPO_ARCHIVE => act.archive(read(&args)?, true),
             _ if name == &verbs::REPO_RESTORE => act.archive(read(&args)?, false),
+            _ if name == &verbs::FILE_OPEN => act.file_open(read(&args)?),
             _ if name == &verbs::CHANGE_OPEN => act.change_open(read(&args)?),
             _ if name == &verbs::CHANGE_WITHDRAW => act.change_withdraw(read(&args)?),
             _ if name == &verbs::COMMIT_RECORD => act.commit_record(read(&args)?),

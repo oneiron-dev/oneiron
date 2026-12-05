@@ -1,10 +1,12 @@
 //! The code pack in a real, rooted vault through the base host and the Gate (`proofs-host`): the sentences of its
 //! gate, each one test named as the sentence, and what every pack owes. ONE test binary.
 
+mod document_door;
 mod gate;
 mod hearer;
 mod mends;
 mod owed;
+mod upgrade;
 
 use core_gate::types::CallAnswer;
 use core_pack_api::ActInput;

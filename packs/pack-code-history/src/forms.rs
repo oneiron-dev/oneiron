@@ -376,3 +376,18 @@ pub struct IngestRefused {
     pub word: core_pack_api::base::register::Name,
 }
 
+/// `code.file.open`: a file of the repository made a document (`code.file`) with its first text. Since 0.2.0. A
+/// second open of one path makes a second document: nothing reads a repository's files by path yet (CODEH-N1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileOpenArgs {
+    pub repository: Id,
+    pub path: String,
+    pub text: String,
+}
+
+/// The answer of `code.file.open`: the file's entity; its document is `DocumentId::head(EntityId(file))`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileOpened {
+    pub file: Id,
+}
+
