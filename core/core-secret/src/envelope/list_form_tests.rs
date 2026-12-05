@@ -147,6 +147,7 @@ fn part_span(bytes: &[u8], count: u8, index: usize) -> (usize, usize) {
 /// sealed on one machine in the list form through the leaf's combiner, with the class byte and the reference to
 /// each of the recipient's active key records, and open on the other machine. The capsule is registered with its
 /// list, its revision and its records, and the registration reads back against it. The pair's door does not open it.
+/// A seal that cannot name an active record for every part waits and seals nothing.
 #[test]
 fn a_capsule_of_three_or_four_parts_is_sealed_in_the_list_form_on_one_machine_and_opens_on_the_other() {
     for list in [&TRIPLE[..], &EVERY_ROW[..]] {
@@ -167,10 +168,17 @@ fn a_capsule_of_three_or_four_parts_is_sealed_in_the_list_form_on_one_machine_an
         let claims_the_other = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
         assert_eq!(here.keystore.open_sealed_to_key_records(&policy, &claims_the_other, SEALED, b"bound", &capsule).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
     }
-    // A list-form seal names a record for every part: with no state of records handed it is refused, nothing sealed.
-    let there = machine("the opening machine", &TRIPLE);
+    // A list-form seal names an active record for every part: with no state of records handed, or with a part
+    // whose record is only staged, it waits and seals nothing; a record that contradicts the key is refused.
+    let mut there = machine("the opening machine", &TRIPLE);
+    let policy = settled(&revision_2(&TRIPLE));
     let none = CapsuleContext::between_machines(Protects::Payload);
-    assert_eq!(seal_for(&settled(&revision_2(&TRIPLE)), &none, &there.receiving, SEALED, b"bound", b"plain").unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET);
+    assert_eq!(seal_for(&policy, &none, &there.receiving, SEALED, b"bound", b"plain"), Ok(Sealing::Waits(WaitsFor::NotBuilt)));
+    there.records.0[2].state = State::Staged;
+    assert_eq!(seal_to(&policy, &there, b"plain"), Ok(Sealing::Waits(WaitsFor::NotBuilt)));
+    there.records.0[2].state = State::Active;
+    there.records.0[0].public = vec![0x5a; 32];
+    assert_eq!(seal_to(&policy, &there, b"plain").unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET);
 }
 
 /// The second proof: revision 1 seals the pair `0x0101` and nothing else, and a capsule it sealed opens after
@@ -305,16 +313,22 @@ fn a_capsule_with_any_one_part_changed_is_refused_alike_whichever_part() {
     assert_eq!(refusals[0].0, words::NOT_SEALED_FOR_THIS_MACHINE);
 }
 
-/// Piece 2, hostile bytes: every byte of a list-form capsule's header, set to 0, to 255 and flipped, is read by the
-/// reader of stored bytes, of borrowed bytes and of a stored form, and by the open, with no panic: every length
-/// and count is bounded before use (the leaf's parser), and the core reads no length of its own past the frame's.
+/// Piece 2, hostile bytes: every byte of a list-form capsule's framing and header (the format, the seal id, the
+/// frame's length, the leaf's header fields, the class, count and extent, and every part's id, reference and
+/// length; the first part's encapsulation too), set to 0, to 255 and flipped, is read by the reader of stored
+/// bytes, of borrowed bytes and of a stored form, and by the open, with no panic: every length and count is bounded
+/// before use (the leaf's parser), and the core reads no length of its own past the frame's.
 #[test]
 fn a_list_form_capsule_with_any_header_byte_changed_reads_and_opens_without_a_panic() {
     let there = machine("the opening machine", &TRIPLE);
     let policy = settled(&revision_2(&TRIPLE));
     let bytes = sealed(&policy, &there, b"plain").0.into_bytes();
-    let (_, header_end) = part_span(&bytes, 3, 0);
-    for at in 0..header_end {
+    let (_, first_end) = part_span(&bytes, 3, 0);
+    let framing = |index| {
+        let (from, _) = part_span(&bytes, 3, index);
+        from..from + 22
+    };
+    for at in (0..first_end).chain(framing(1)).chain(framing(2)) {
         for value in [0u8, 0xff, bytes[at] ^ 0x5a] {
             let mut changed = bytes.clone();
             changed[at] = value;

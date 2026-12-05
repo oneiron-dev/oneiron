@@ -339,14 +339,14 @@ impl HybridSecretKey {
     /// the key from, so each part's provider opens what was sealed to that part of
     /// [`Self::public_key`]: what a list's open takes ([`crate::PartKey`]) for a part whose
     /// key is this seed's. An all-zero seed is refused.
+    /// The stack below it is wiped afterwards, as [`Self::from_seed`] wipes its own.
     pub fn part_secrets_from_seed(seed: &[u8; 32], label: &[u8]) -> Result<[PartSecret; 2]> {
         if seed == &[0u8; 32] {
             return Err(Error::Primitive("zero seed"));
         }
-        let mut mlkem_seed = Zeroizing::new([0u8; 64]);
-        let mut x25519 = Zeroizing::new([0u8; 32]);
-        expand_seed(seed, label, &mut mlkem_seed, &mut x25519)?;
-        Ok([PartSecret::from_slice(&*x25519), PartSecret::from_slice(&*mlkem_seed)])
+        let secrets = part_secrets_inner(seed, label);
+        zeroize::zeroize_stack::<SEED_KEY_STACK_WIPE>();
+        secrets
     }
 
     /// The matching public key.
@@ -378,6 +378,16 @@ fn from_seed_inner(seed: &[u8; 32], label: &[u8]) -> Result<HybridSecretKey> {
     let mut x25519 = Zeroizing::new([0u8; 32]);
     expand_seed(seed, label, &mut mlkem_seed, &mut x25519)?;
     Ok(HybridSecretKey::from_seeds(&mlkem_seed, &x25519))
+}
+
+/// Out of line, so the stack wipe in [`HybridSecretKey::part_secrets_from_seed`] covers the
+/// expanded seeds and the HKDF state.
+#[inline(never)]
+fn part_secrets_inner(seed: &[u8; 32], label: &[u8]) -> Result<[PartSecret; 2]> {
+    let mut mlkem_seed = Zeroizing::new([0u8; 64]);
+    let mut x25519 = Zeroizing::new([0u8; 32]);
+    expand_seed(seed, label, &mut mlkem_seed, &mut x25519)?;
+    Ok([PartSecret::from_slice(&*x25519), PartSecret::from_slice(&*mlkem_seed)])
 }
 
 fn expand_seed(

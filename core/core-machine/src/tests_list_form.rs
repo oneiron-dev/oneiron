@@ -15,8 +15,8 @@ const TRIPLE: [AlgorithmId; 3] = [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024,
 
 /// A machine whose receiving key gives the two records of generation 1, and which stages and an Owner activates a
 /// record of a third algorithm, whose key its own keystore made: under a revision that writes the three parts,
-/// Secret seals in the list form to the three ACTIVE records, and the machine opens by the references its capsule
-/// carries. By reference, Machine answers the active record with its bytes, a staged record as opening nothing,
+/// Secret seals in the list form to the three ACTIVE records (while the third is staged the seal waits), and the
+/// machine opens by the references its capsule carries. By reference, Machine answers the active record with its bytes, a staged record as opening nothing,
 /// and a reference no record of the recipient has, or another recipient's, as not the recipient's.
 #[test]
 fn a_list_form_capsule_sealed_to_the_active_records_opens_by_the_references_it_carries() {
@@ -50,8 +50,8 @@ fn a_list_form_capsule_sealed_to_the_active_records_opens_by_the_references_it_c
         let context = CapsuleContext { key_records: Some(part), expected_slot: Some(slot), ..CapsuleContext::between_machines(Protects::Payload) };
         core_secret::seal_for(&policy, &context, &key, PURPOSE_SEALED_HERE, b"bound", b"plain").and_then(core_secret::Sealing::sealed).map(|sealed| sealed.into_parts())
     };
-    // Staged: no active record of the third part, so no seal of the three.
-    assert_eq!(seal(&w.part).unwrap_err().word, core_secret::words::KEY_RECORDS_NOT_ONE_ACTIVE_SET);
+    // Staged: no active record of the third part, so the seal of the three waits and seals nothing.
+    assert_eq!(seal(&w.part).unwrap_err().word, core_secret::words::SEAL_WAITS_FOR_POLICY);
     assert_eq!(w.part.record_named(laptop.0, core_secret::key_record_reference(&third.id().0)), NamedRecord::OpensNothing, "a staged record opens nothing");
 
     let activate = w.sign_next(&owner, key_activation_draft(third.id()));

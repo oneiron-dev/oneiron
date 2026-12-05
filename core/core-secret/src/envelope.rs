@@ -544,9 +544,14 @@ pub(crate) fn resolved(policy: &PolicyRead, by_role: CapsuleClass, declared: Opt
 /// outside the crate reaches that.
 ///
 /// In the list form every part is sealed to the recipient's ACTIVE key record of its algorithm, and the capsule
-/// carries each record's reference: so a list-form seal needs the state of key records. With none handed it is
-/// refused with `secret.key_records_not_one_active_set`, and nothing is sealed.
+/// carries each record's reference ([`list_form_waits`]): where no state of records is handed, or the slot holds no
+/// active record of an algorithm of the list, the seal WAITS as for a list this build cannot seal (`NotBuilt`):
+/// nothing is sealed, nothing is hashed, and the work stays owed. A state that answers records that contradict the
+/// list or the key is refused with `secret.key_records_not_one_active_set`, as for the pair.
 pub(crate) fn seal_resolved((class, written): (CapsuleClass, WrittenUnder), context: &CapsuleContext, to: &ReceivingKey, purpose: Purpose, binding: &[u8], plain: &[u8], plain_is_the_key: bool, rng: &mut (impl TryCryptoRng + ?Sized)) -> Result<Sealing, Refusal> {
+    if list_form_waits(&written, context) {
+        return Ok(Sealing::Waits(WaitsFor::NotBuilt));
+    }
     if plain_is_the_key {
         must_wrap_its_key(context, plain)?;
     }
@@ -556,9 +561,6 @@ pub(crate) fn seal_resolved((class, written): (CapsuleClass, WrittenUnder), cont
     let key_records = inventory::key_records_of(context, &list, to)?;
     let header = header(FOR_A_MACHINE, under.cipher, under.epoch);
     let capsule = if under.exchange == leaf_crypto::CapsuleList::EXCHANGE {
-        if key_records.is_empty() {
-            return Err(Refusal::new(words::KEY_RECORDS_NOT_ONE_ACTIVE_SET, "a capsule in the list form names the recipient's signed key record of every part, and no state of key records was handed to the seal; nothing was sealed. Hand the state that holds the active record of every part with the slot they are of"));
-        }
         let rows = list.iter().map(|id| leaf_crypto::algorithm(*id)).collect::<Result<Vec<_>, _>>().map_err(unreadable)?;
         let recipients: Vec<leaf_crypto::PartRecipient<'_>> = rows.iter().zip(&key_records).map(|(part, record)| leaf_crypto::PartRecipient { part, public_key: &record.public, key_record: inventory::key_record_reference(&record.id) }).collect();
         seal_parts(&header, &|| leaf_crypto::SealKey::Parts { class, recipients: &recipients }, purpose, binding, plain, leaf_crypto::MAX_PLAINTEXT_LEN, rng)
@@ -568,6 +570,20 @@ pub(crate) fn seal_resolved((class, written): (CapsuleClass, WrittenUnder), cont
     .map_err(unreadable)?;
     let ids = key_records.into_iter().map(|record| record.id).collect();
     Ok(Sealing::Sealed(inventory::register(capsule, context, class, &under, &list, ids, to, purpose, binding)))
+}
+
+/// True when a seal in the list form cannot name a record for every part yet: no state of key records is handed (a
+/// door that hands none, such as [`seal_for_machine`]), or the slot the caller names holds no ACTIVE record of an
+/// algorithm of the list (a key of that algorithm is staged, or not made). It reads ids and algorithms alone. A
+/// state handed with no slot named does not wait: [`inventory::key_records_of`] refuses it.
+fn list_form_waits(written: &WrittenUnder, context: &CapsuleContext) -> bool {
+    if written.under.exchange != leaf_crypto::CapsuleList::EXCHANGE {
+        return false;
+    }
+    let Some(holder) = context.key_records else { return true };
+    let Some((recipient, purpose)) = context.expected_slot else { return false };
+    let active = holder.active_set(recipient, purpose);
+    written.list.iter().any(|algorithm| !active.iter().any(|record| record.algorithm == *algorithm))
 }
 
 /// Opens what [`seal_for_machine`] sealed for the machine whose receiving key `key_of` gives. `key_of` is asked

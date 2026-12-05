@@ -295,8 +295,7 @@ fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed(
         (with(Value::Absent), WaitsFor::Unreadable),
         (with(later_grammar()), WaitsFor::Unreadable),
         (with(fails_its_rule.to_value()), WaitsFor::Unreadable),
-        // The pair carries no class byte: "kept for years" is never written as `0x0101`.
-        (at(PolicyStanding::Settled), WaitsFor::NotBuilt),
+        (with(window().to_value()), WaitsFor::NotBuilt),
         (with(other_cipher.to_value()), WaitsFor::NotBuilt),
     ];
     for (read, why) in waits {
@@ -305,10 +304,6 @@ fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed(
         let refusal = seal_for(&read, &CapsuleContext { by_role: role, declared: years, protects: Protects::Payload, key_records: None, expected_slot: None }, &to, T, b"thing", b"plain").unwrap().sealed().unwrap_err();
         assert!(refusal.word == words::SEAL_WAITS_FOR_POLICY && refusal.why.contains("vault.crypto_policy"), "a caller that cannot wait is told the key");
     }
-    // The window's list F is sealed in the list form, which names the recipient's key record of every part: with no
-    // state of key records handed the seal is refused by name, and nothing is sealed.
-    let years = CapsuleContext { by_role: CapsuleClass::KeptForYears, declared: Some(CapsuleClass::KeptForYears), protects: Protects::Payload, key_records: None, expected_slot: None };
-    assert_eq!(seal_for(&with(window().to_value()), &years, &to, T, b"thing", b"plain").unwrap_err().word, words::KEY_RECORDS_NOT_ONE_ACTIVE_SET);
     // The window is open in "kept for years" only: between machines today's list is still written, at epoch 2.
     assert!(matches!(seal_for_machine(&with(window().to_value()), &to, T, b"thing", b"plain").unwrap(), Sealing::Sealed(_)));
     // Every entry of Secret that seals to a public key goes through the one read.

@@ -144,7 +144,8 @@ pub trait KeyRecordsToOpen {
 /// ([`crate::policy::class_of`] of the recipient's role and the purpose's declaration, as the seal did), the state
 /// of key records each part's reference is resolved in, and the slot the open expects: this machine, by its id in
 /// that notion, and the purpose of its key there. A part whose record is of another recipient, purpose or
-/// algorithm, or opens nothing, is refused by name before any private key is touched.
+/// algorithm, or opens nothing, is refused by name before any private key is touched. It can NOT reach a private
+/// key: the keystore that opens holds those, and only for the records this context answers.
 #[derive(Clone, Copy)]
 pub struct OpenContext<'a> {
     pub by_role: CapsuleClass,

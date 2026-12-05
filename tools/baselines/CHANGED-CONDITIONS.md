@@ -508,11 +508,6 @@ another hash under them is refused at install, for a removed pack too.
 - core-grant `tests::tests_second::tests_rule::t2_each_kind_of_grant_says_which_standing_it_ends_and_agrees_with_the_act`:
   the new kind `grant.act.pact_end_v2` (need G52) ends a pact's standing, so it joins the list of ending kinds the
   test checks (with an end by this vault's Owner); before, every kind outside the list ended nothing. The name is kept.
-- core-secret `policy::tests::a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed`: the core
-  now seals the list form (encryption switch v2, design part 3), so the window's list F no longer makes a seal of
-  "kept for years" wait as NotBuilt; its case is replaced by the case that still waits as NotBuilt (the pair, which
-  carries no class byte, for "kept for years"), and the test adds that F with no key records handed is refused by
-  name with nothing sealed. The name is kept.
 - core-secret `policy::tests::a_hand_made_list_capsule_over_any_roster_is_refused_at_the_reader`: the reader admits
   a well-formed list other than the pair, which the policy names as `0x0101` alone; the pair in the list form is
   still refused at the reader, and every other hand-made roster is refused at the open by the policy's read of its
