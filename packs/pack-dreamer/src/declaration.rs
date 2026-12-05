@@ -7,7 +7,7 @@
 
 use crate::{PACK, agent, cadence_keys, cleanup_modes, files, jobs, keys, kinds, line_when_empty, model, model_switch, resident_dreaming};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
+use core_pack_api::decls::schedule::{ArgSource, JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
@@ -33,9 +33,11 @@ pub fn declaration() -> Declaration {
     d.kinds = vec![note(), finding(), suggestion()];
     d.keys = declared_keys();
     d.files = files::ALL.iter().map(|(path, bytes)| FileDecl::of(path, bytes)).chain([FileDecl::of(model::FILE, model::table_text().as_bytes())]).collect();
-    // NEED[G22]: `let (jobs, cadences) = jobs_when_a_job_names_its_verb(); d.jobs = jobs; d.keys.extend(cadences);` and
-    // `d.grant_asked.powers.insert(jobs::CALLS)` the day a bodyless pack may declare a job that calls another pack's verb.
-    // A job of `jobs::WAIT_FOR_A_VERB` ships switched off: it is left out of `d.jobs` until what it waits for stands.
+    // NEED[G30], NEED[DREAM-WAKE-CAUSE], NEED[DREAM-JOB-WAKE-FORM]: `let (jobs, cadences) = jobs_when_a_job_names_its_verb();`
+    // with `d.jobs` = those not in `jobs::WAIT_FOR_A_VERB`, `d.keys.extend(cadences)` and
+    // `d.grant_asked.powers.insert(jobs::CALLS)` the day a job's call to `dispatch.wake` can be spelt from the core's
+    // sources (G22 gave the call; its fields wait for those three). A job of `jobs::WAIT_FOR_A_VERB` stays out until
+    // what it waits for stands.
     // NEED[G30] and NEED[CORE-WRITES-PACK-ROWS], BOTH: `d.agents = vec![agent_when_a_bodyless_pack_brings_one()]` only
     // when a pack with no body may bring an agent AND the core narrows a write power to a kind. Until both stand
     // `d.agents` stays unset: the Grant kept ready holds `memory.write`, which words alone would narrow.
@@ -132,33 +134,41 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// The ten jobs and the keys their declarations alone read, ready for the day G22 lands. Eight fire at their cadence
-/// key and the weave at its own trigger (below), all nine on the home machine, and may be taken again; when late
-/// each runs once and counts on from now (`Late::Run`, the
-/// default). The resident's is armed once for each resident whose dreaming is not off, by the Owner or the resident
-/// under the power of the job's own name, and fires on the machine where it was armed. When due each calls
-/// [`jobs::CALLS`]: the target verb and its input are G22's to declare (`JobDecl` names neither today). The build
-/// refuses a bodyless pack that declares them (`pack.nothing_runs_it`); the declaration does not call this.
+/// The ten jobs and the keys their declarations alone read. Eight fire at their cadence key and the weave at the
+/// period of its Int key of milliseconds `dreamer.weave.longest_ms` (G22's `When::Setting`), all nine on the home
+/// machine, and may be taken again; when late each runs once and counts on from now (`Late::Run`, the default). The
+/// resident's is armed for one resident by a person who holds, at the subject, the power its call is judged under
+/// (`dispatch.wake`): declared under that power and armed under it, as the core's page 43 asks. Each calls
+/// [`jobs::CALLS`] with the agent it wakes: the Dreamer by [`ArgSource::Agent`] (need G30), the resident by the
+/// arming's subject.
+///
+/// THE DECLARATION DOES NOT CALL THIS, for three needs of the core (the crate's notes, "The jobs"): G30 (the install
+/// refuses a call that names an agent the pack does not bring, and `d.agents` stays unset), DREAM-WAKE-CAUSE (no
+/// source gives a cause of each occurrence's own, and `dispatch.wake` answers a second wake for the same agent and
+/// cause with the first) and DREAM-JOB-WAKE-FORM (no source fills `JobWake { recipe: RowKey, wrap_at: Moment,
+/// planned_share: u32 }`: a pin is a `ContentHash`, a Setting Int reaches a call as an `i64`, and no source gives the
+/// firing's moment plus the wrap time). So each call carries its first field and stops there (NEED markers below),
+/// and a test pins today's refusal of the install.
 pub fn jobs_when_a_job_names_its_verb() -> (Vec<JobDecl>, Vec<KeyDecl>) {
     let every = |key: Name, period_ms: u64| {
         let value = Trigger::Every { period_ms, first: None }.to_value();
         KeyDecl::new(key, value.clone(), value, CompareRule::NotComparable)
     };
-    let job = |name: Name, cadence: Name| JobDecl::new(name, When::Setting(cadence)).on_the_home_machine().may_be_taken_again();
+    // NEED[DREAM-WAKE-CAUSE] and NEED[DREAM-JOB-WAKE-FORM]: `WakeArgs`' cause, line, class, job and from follow the
+    // agent the day a source fills them; until then the call is its first field alone.
+    let wakes_the_dreamer = || vec![ArgSource::Agent(agent::DREAMER)];
+    let job = |name: Name, when: When| JobDecl::new(name, when).on_the_home_machine().may_be_taken_again().calls(jobs::CALLS, wakes_the_dreamer());
     let jobs = vec![
-        job(jobs::CONTINUOUS, cadence_keys::CONTINUOUS_EVERY),
-        job(jobs::NIGHT, cadence_keys::NIGHT_EVERY),
-        // NEED[G22]: the weave's own trigger. The brief's key `dreamer.weave.longest_ms` is an Int of milliseconds
-        // that the recipe reads; a job whose period is read from an Int key is G22's to give. Until then the job
-        // fires at the key's default and the recipe decides by the key's value in force whether a weave is due.
-        JobDecl::new(jobs::WEAVE, When::Every { period_ms: DAY_MS }).on_the_home_machine().may_be_taken_again(),
-        job(jobs::CURATE, cadence_keys::CURATE_EVERY),
-        job(jobs::PARKED, cadence_keys::PARKED_EVERY),
-        job(jobs::ARCHIVE, cadence_keys::ARCHIVE_EVERY),
-        job(jobs::CLEANUP, cadence_keys::CLEANUP_EVERY),
-        job(jobs::STEWARDSHIP, cadence_keys::STEWARDSHIP_EVERY),
-        job(jobs::SUGGEST, cadence_keys::SUGGEST_EVERY),
-        JobDecl::new(jobs::RESIDENT, When::PerArming).at_its_subject().armed_under(jobs::RESIDENT),
+        job(jobs::CONTINUOUS, When::Setting(cadence_keys::CONTINUOUS_EVERY)),
+        job(jobs::NIGHT, When::Setting(cadence_keys::NIGHT_EVERY)),
+        job(jobs::WEAVE, When::Setting(keys::WEAVE_LONGEST_MS)),
+        job(jobs::CURATE, When::Setting(cadence_keys::CURATE_EVERY)),
+        job(jobs::PARKED, When::Setting(cadence_keys::PARKED_EVERY)),
+        job(jobs::ARCHIVE, When::Setting(cadence_keys::ARCHIVE_EVERY)),
+        job(jobs::CLEANUP, When::Setting(cadence_keys::CLEANUP_EVERY)),
+        job(jobs::STEWARDSHIP, When::Setting(cadence_keys::STEWARDSHIP_EVERY)),
+        job(jobs::SUGGEST, When::Setting(cadence_keys::SUGGEST_EVERY)),
+        JobDecl::new(jobs::RESIDENT, When::PerArming).at_its_subject().under_power(jobs::CALLS).armed_under(jobs::CALLS).calls(jobs::CALLS, vec![ArgSource::Subject]),
     ];
     let cadences = vec![
         every(cadence_keys::CONTINUOUS_EVERY, MINUTE_MS),

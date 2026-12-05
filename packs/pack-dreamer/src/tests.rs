@@ -76,6 +76,16 @@ fn the_table_holds_the_measured_values_and_the_second_position_runs_one_request_
     assert!(text.lines().any(|l| l.starts_with(&format!("{} | ", model_switch::SECOND)) && l.contains("| schema held (answer_schema) | 1 |")), "{text}");
 }
 
+/// Need DREAM-JOB-WAKE-FORM, proved on the two forms: a Setting's Int reaches a call as an `i64` (the core's firing
+/// encodes it so and converts nothing), and `JobWake::planned_share` is a `u32`, so 400 thousandths of a line set in
+/// a key would be read as 800. (The pin against `JobWake::recipe`, a `RowKey`, is a difference of types: the notes.)
+#[test]
+fn a_settings_int_read_as_the_u32_share_of_a_job_wake_is_another_number_need_dream_job_wake_form() {
+    let as_the_firing_writes_it = postcard::to_allocvec(&400_i64).expect("an i64");
+    let read: u32 = postcard::from_bytes(&as_the_firing_writes_it).expect("a u32 reads it");
+    assert_ne!(read, 400, "the share would reach dispatch.wake as another number");
+}
+
 proptest! {
     /// A value of the switch that names no position, or is no name at all, reads as the default's row: the core takes
     /// no list of the values a key may hold.
@@ -90,9 +100,9 @@ proptest! {
     }
 }
 
-/// The ten jobs kept ready for G22 are the brief's: eight at their cadence key and the weave at its own trigger (the
-/// default of the Int key `dreamer.weave.longest_ms`), all nine on the home machine, taken again, late once then on
-/// from now; the resident's per arming at its subject under the power of its own name; each has its
+/// The ten jobs kept ready are the brief's: eight at their cadence key and the weave at the period of its Int key
+/// `dreamer.weave.longest_ms`, all nine on the home machine, taken again, late once then on from now; the
+/// resident's per arming at its subject, declared and armed under `dispatch.wake`; each calls `dispatch.wake`; each has its
 /// file; the keys they alone read are declared with them and not before.
 #[test]
 fn the_ten_jobs_kept_ready_fire_at_their_cadence_keys_on_the_home_machine_and_the_residents_is_armed_for_one_resident() {
@@ -101,20 +111,22 @@ fn the_ten_jobs_kept_ready_fire_at_their_cadence_keys_on_the_home_machine_and_th
     for job in &ready {
         assert!(files::of_job(&job.name).is_some_and(|path| files::ALL.iter().any(|(p, _)| *p == path)), "{} has its file", job.name);
         if job.name == jobs::RESIDENT {
-            assert_eq!((job.when.clone(), job.arm_by.clone(), job.place.clone()), (When::PerArming, ArmBy::Power(jobs::RESIDENT), JobPlace::Subject));
+            assert_eq!((job.when.clone(), job.arm_by.clone(), job.place.clone()), (When::PerArming, ArmBy::Power(jobs::CALLS), JobPlace::Subject));
+            assert_eq!(job.power, Some(jobs::CALLS), "declared under the power its call is judged under, the one it is armed under");
             assert_ne!(job.runs_on, RunsOn::HomeMachine, "it fires on the machine where it was armed");
         } else {
             match &job.when {
-                When::Setting(cadence) => assert!(their_keys.iter().any(|k| k.name == *cadence), "{cadence} is declared with its job"),
-                When::Every { period_ms } => {
+                When::Setting(key) if job.name == jobs::WEAVE => {
                     let longest = declaration().keys.into_iter().find(|k| k.name == keys::WEAVE_LONGEST_MS).expect("the weave's longest wait is declared today");
-                    assert_eq!((job.name.clone(), Value::Int(i64::try_from(*period_ms).expect("a day fits"))), (jobs::WEAVE, longest.default), "the weave alone has its own trigger, at the default of its Int key");
+                    assert_eq!((key.clone(), longest.default), (keys::WEAVE_LONGEST_MS, Value::Int(86_400_000)), "the weave's period is its Int key of milliseconds");
                 }
+                When::Setting(cadence) => assert!(their_keys.iter().any(|k| k.name == *cadence), "{cadence} is declared with its job"),
                 other => panic!("{} fires at {other:?}", job.name),
             }
             assert_eq!((job.runs_on, job.may_be_taken_again, job.late.clone()), (RunsOn::HomeMachine, true, Late::Run), "{}", job.name);
         }
         assert!(!job.wakes_stopped_vault, "no job wakes a stopped vault");
+        assert_eq!(job.verb_called(), &jobs::CALLS, "{} calls dispatch.wake", job.name);
     }
     assert_eq!(their_keys.len(), 11, "nine cadences and the two digest keys");
     assert!(their_keys.iter().all(|k| k.name != keys::WEAVE_LONGEST_MS), "the weave's longest wait is an Int declared today, not a cadence");
@@ -122,8 +134,21 @@ fn the_ten_jobs_kept_ready_fire_at_their_cadence_keys_on_the_home_machine_and_th
     assert!(their_keys.iter().all(|k| k.name.is_under(&PACK) && k.set_by.is_normal() && !declared.keys.iter().any(|d| d.name == k.name)), "not declared before G22");
     let mut with_jobs = declaration();
     with_jobs.keys.extend(their_keys);
-    with_jobs.jobs = ready;
-    assert_eq!(core_pack::validate(&with_jobs).map_err(|r| r.word), Err(core_pack::words::NOTHING_RUNS_IT), "today's build refuses a bodyless pack's job");
+    with_jobs.jobs = ready.clone();
+    with_jobs.grant_asked.powers.insert(jobs::CALLS);
+    let refusal = core_pack::validate(&with_jobs).expect_err("today's build refuses the Dreamer's jobs");
+    assert_eq!(refusal.word, core_pack::words::JOB_CALL, "{refusal}");
+    assert!(refusal.to_string().contains(agent::DREAMER.as_str()), "refused for the agent the pack does not bring (G30): {refusal}");
+    // The resident's job alone names no agent of the pack's: the install takes it under dispatch.wake's power, and
+    // refuses it armed under any other power (the chief's line: whoever arms it holds the power its call is judged under).
+    let resident = ready.iter().find(|j| j.name == jobs::RESIDENT).expect("the resident's job").clone();
+    let mut alone = declaration();
+    alone.grant_asked.powers.insert(jobs::CALLS);
+    alone.keys.extend(jobs_when_a_job_names_its_verb().1);
+    alone.jobs = vec![resident.clone()];
+    assert_eq!(core_pack::validate(&alone).map_err(|r| r.word), Ok(()), "the resident's job under dispatch.wake installs");
+    alone.jobs = vec![resident.armed_under(jobs::RESIDENT)];
+    assert_eq!(core_pack::validate(&alone).map_err(|r| r.word), Err(core_pack::words::JOB_CALL), "armed under the job's own name: refused");
     assert_eq!(jobs::CALLS.as_str(), "dispatch.wake");
 }
 
