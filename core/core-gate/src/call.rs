@@ -517,6 +517,9 @@ pub(crate) struct FromOuter {
     /// The seed of this act's own random bytes, once its body ran and used it ([`Flight::random_seed`]): a refusal
     /// after the body keeps it with the call id ([`seed_kept`]).
     pub(crate) drawn: std::cell::Cell<Option<[u8; 32]>>,
+    /// Need G34: set once this act's body began ([`run_body`]). The forward that started the act reads it when the act
+    /// ends: a refusal from then on is the target's, and the step is handed the Gate's word in its place.
+    pub(crate) body_began: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// What an inner act read, handed up to the act whose body called it (need G1, the second reading's fourth heavy
@@ -1526,6 +1529,7 @@ enum Ran {
 /// The body, with no lock held: the view is a snapshot of its own; the Gate holds `&mut` only so
 /// that a pack's body can enter `call` again through its `CoreCalls`.
 fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Result<Ran, Refusal> {
+    f.from_outer.body_began.store(true, std::sync::atomic::Ordering::Relaxed);
     let read = gate.read_state(times);
     let view = judged.view(&read);
     let cx = judged.context();

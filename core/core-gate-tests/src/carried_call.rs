@@ -200,11 +200,19 @@ impl CompiledBody for Relay {
         let session = core.carry_session().is_some();
         let note = |text: String| Batch::new().put(Draft::of(RowKey::new(of(own.as_str(), "seen"), tr.key.clone()), of(own.as_str(), "seen"), cx.place, &text));
         let first = core.forward(&Name::parse(&ask.verb).map_err(|_| bad())?, &inner.encode(), &Narrowing::default());
-        // Handed the first answer, the step forwards the next verb with its bytes: its act ends refused by that
-        // forward's word, or applied with nothing of its own.
-        if let (Some(then), InnerCall::Done(answer)) = (&ask.then, &first) {
-            let next = ActInput { args: answer.clone(), ..ActInput::default() };
-            return match core.forward(&Name::parse(then).map_err(|_| bad())?, &next.encode(), &Narrowing::default()) {
+        hand_note(&tr.key, &first);
+        // Handed the first answer (or the first refusal's word), the step forwards the next verb with those bytes:
+        // its act ends refused by that forward's word, or applied with nothing of its own.
+        let carried = match &first {
+            InnerCall::Done(answer) => Some(answer.clone()),
+            InnerCall::Refused(refusal) => Some(refusal.word.as_str().as_bytes().to_vec()),
+            _ => None,
+        };
+        if let (Some(then), Some(bytes)) = (&ask.then, carried) {
+            let next = ActInput { args: bytes, ..ActInput::default() };
+            let second = core.forward(&Name::parse(then).map_err(|_| bad())?, &next.encode(), &Narrowing::default());
+            hand_note(&[tr.key.as_slice(), b"+then"].concat(), &second);
+            return match second {
                 InnerCall::Refused(refusal) => Err(refusal),
                 _ => Ok(Answer { next: NextMove::Done, ..Answer::default() }),
             };
@@ -227,6 +235,23 @@ impl CompiledBody for Relay {
     fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
+}
+
+thread_local! {
+    /// What each step of this test's thread was handed by a refused forward, by the work's key: the word and the text
+    /// as the bridge's body saw them, also when its later write of them is refused.
+    static HANDED: std::cell::RefCell<std::collections::BTreeMap<Vec<u8>, Refusal>> = Default::default();
+}
+
+fn hand_note(key: &[u8], answer: &InnerCall) {
+    if let InnerCall::Refused(refusal) = answer {
+        HANDED.with(|handed| handed.borrow_mut().insert(key.to_vec(), refusal.clone()));
+    }
+}
+
+/// The refusal the step of `key` was handed by its forward, in this test's thread.
+pub(crate) fn handed(key: &[u8]) -> Option<Refusal> {
+    HANDED.with(|handed| handed.borrow().get(key).cloned())
 }
 
 struct Listener;
@@ -421,7 +446,11 @@ fn the_owners_forwarded_send_asks_as_a_members_and_is_refused_would_hold() {
     owner_runs(&mut gate, "start", b"send", ask("target.send", b"s"), 2_000);
     assert_eq!(noted(&gate, b"send").as_deref(), Some("gate.carry_would_hold|true"));
     owner_runs(&mut gate, "start", b"deep", ask("target.write", b"send"), 3_000);
-    assert_eq!(noted(&gate, b"deep").as_deref(), Some("gate.carry_would_hold|true"), "an ask under the mark at depth is refused");
+    // The target's body ends with the nested refusal: the step is handed the Gate's word for a target's refusal, and
+    // the word stands on the Owner's receipt of the forward.
+    assert_eq!(handed(b"deep").map(|r| r.word), Some(core_gate_read::carry::words::CARRY_TARGET_REFUSED), "an ask under the mark at depth is refused");
+    assert_eq!(noted(&gate, b"deep"), None, "the step keeps nothing of the target's refusal");
+    assert_eq!(carried_words(&gate, "target.write"), vec![Some(core_gate_read::carry::words::CARRY_WOULD_HOLD)]);
     let sends: Vec<_> = receipts_of(&gate, &of("target", "send")).into_iter().map(|r| (r.end, r.word)).collect();
     assert!(sends.iter().all(|(end, word)| *end == crate::types::ReceiptEnd::Refused && *word == Some(core_gate_read::carry::words::CARRY_WOULD_HOLD)), "no send landed or was held: {sends:?}");
 }
@@ -476,7 +505,11 @@ fn a_write_nested_under_a_reads_only_forward_is_refused_not_a_read() {
     done(call(&mut gate, "start reader", "reader.start", &(b"nested".to_vec(), ask("target.read", b"write inside")), home(), at(2_000)));
     let _ = gate.tick(at(2_010), TickBudget::default());
     let seen: Option<String> = gate.store.snapshot().get(&RowKey::new(of("reader", "seen"), b"nested".to_vec())).and_then(|row| postcard::from_bytes(&row.body).ok());
-    assert_eq!(seen.as_deref(), Some("gate.carry_not_a_read|true"));
+    // The target's read ends with the nested refusal: its word stands on the Owner's receipt, and the step is handed
+    // the Gate's word alone and keeps nothing.
+    assert_eq!(carried_words(&gate, "target.read"), vec![Some(core_gate_read::carry::words::CARRY_NOT_A_READ)]);
+    assert_eq!(handed(b"nested").map(|r| r.word), Some(core_gate_read::carry::words::CARRY_TARGET_REFUSED));
+    assert_eq!(seen, None);
     assert_eq!(written(&gate, b"inside"), None, "the write nested under the read did not land");
 }
 
@@ -494,4 +527,61 @@ fn a_forward_whose_place_has_a_line_of_its_own_is_refused_payer_not_bound() {
     owner_runs(&mut gate, "start", b"pay", Ask { place: Some(inner), ..ask("target.pay", b"pay") }, 2_000);
     assert_eq!(noted(&gate, b"pay").as_deref(), Some("gate.carry_payer_not_bound|true"));
     assert_eq!(written(&gate, b"pay"), None);
+}
+
+/// The words on the receipts of the forwards of `verb`, in the order they landed.
+pub(crate) fn carried_words(gate: &Gate, verb: &str) -> Vec<Option<Name>> {
+    let mut receipts: Vec<Receipt> = receipts_of(gate, &Name::parse(verb).expect("a verb")).into_iter().filter(|r| r.carried.is_some()).collect();
+    receipts.sort_by_key(|r| r.at);
+    receipts.into_iter().map(|r| r.word).collect()
+}
+
+/// THE SECOND MEND'S HIGH: a refused forward is a carried answer too. The target's read looks for the Owner's file
+/// under the Owner's power and refuses with a word and a text of its own. The step is handed the Gate's one word
+/// `gate.carry_target_refused` with its fixed text; the target's word stands on the Owner's receipt of the forward;
+/// the step's note of what it was handed lands nowhere, and a next forward is refused `gate.carry_answer_not_kept`.
+/// A forward the Gate refuses before the target ran still hands its own word (`a_forward_outside_the_targets...`).
+#[test]
+fn a_forward_the_target_refuses_hands_the_step_the_gates_word_alone() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let owner = owner(&gate);
+    let absent = postcard::to_allocvec(&"absent".to_string()).expect("encodes");
+    owner_runs(&mut gate, "start", b"probe", ask("target.read", &absent), 2_000);
+    let got = handed(b"probe").expect("the step was handed a refusal");
+    assert_eq!((got.word, got.why.as_str()), (core_gate_read::carry::words::CARRY_TARGET_REFUSED, core_gate_read::carry::TARGET_REFUSED_WHY), "the step is handed the Gate's word alone");
+    assert_eq!(noted(&gate, b"probe"), None, "the step keeps nothing of the refusal");
+    assert_eq!(step_ends(&gate), vec![(crate::types::ReceiptEnd::Refused, Some(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT))], "its note is refused");
+    let reads: Vec<_> = receipts_of(&gate, &of("target", "read")).into_iter().filter(|r| r.carried.is_some()).map(|r| (r.actor, r.word)).collect();
+    assert_eq!(reads, vec![(owner, Some(Name::new("target.no_row")))], "the target's own word stands on the Owner's receipt");
+    owner_runs(&mut gate, "start", b"probe-on", Ask { then: Some("target.write".into()), ..ask("target.read", &absent) }, 3_000);
+    assert_eq!(handed(b"probe-on+then").map(|r| r.word), Some(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT), "the step forwards nothing more");
+    assert_eq!(receipts_of(&gate, &of("target", "write")).len(), 0, "no write was forwarded with the refusal's word");
+}
+
+/// THE SECOND MEND'S HIGH OF THE OUTSIDE READING: a forward pays only from the line `line_of_place` chooses for the
+/// SESSION's place. One line stands at the session's place and one at the root project, the parent of a project
+/// placed inside the session's place. A forward at the project's place would pay from the root's line (the nearest
+/// along the project's parents): it is refused `gate.carry_payer_not_bound` and nothing lands. A forward at the
+/// session's place is never refused for its payer.
+#[test]
+fn a_forward_pays_only_from_the_line_of_the_sessions_place() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let (_, inner) = crate::tick::declared_call_tests::a_project_in(&mut gate, home().world);
+    let parent = {
+        let snapshot = gate.store.snapshot();
+        let root = core_project::read::root_project(&snapshot).expect("the root project");
+        core_project::read::read_in_force(&snapshot, root).expect("in force").place
+    };
+    assert!(inner.is_inside(&home()) && inner != home() && !parent.is_inside(&home()), "the project lies inside the session's place, its parent outside it");
+    for (n, place) in [home(), parent].into_iter().enumerate() {
+        let spec = core_line::LineSpec { payer: owner(&gate).id, unit: core_line::Unit::new(core_line::UnitClass::Credit, of("target", "credit")), place, issuer: Some(core_machine::MachineId(gate.machine)) };
+        done(call(&mut gate, &format!("line {n}"), "line.open", &spec, crate::open::vault_place(), at(1_900 + n as u64)));
+    }
+    owner_runs(&mut gate, "start", b"pay", Ask { place: Some(inner), ..ask("target.pay", b"pay") }, 2_000);
+    assert_eq!(noted(&gate, b"pay").as_deref(), Some("gate.carry_payer_not_bound|true"));
+    assert_eq!(written(&gate, b"pay"), None, "nothing was paid from the parent project's line");
+    owner_runs(&mut gate, "start", b"pay-home", Ask { place: Some(home()), ..ask("target.pay", b"pay-home") }, 3_000);
+    assert_eq!((noted(&gate, b"pay-home"), written(&gate, b"pay-home").map(|seen| seen.place)), (None, Some(home())), "at the session's place the session's own line pays");
 }

@@ -383,7 +383,11 @@ mod forward {
         let dir = tempfile::tempdir().expect("a temporary folder");
         let mut gate = installed(&dir);
         owner_runs(&mut gate, "start", b"deep", ask("target.write", b"give"), 2_000);
-        assert_eq!(noted(&gate, b"deep").as_deref(), Some("gate.direct_only|true"), "the nested grant.give was refused direct-only");
+        // The target's body ends with the nested refusal: its word stands on the Owner's receipt of the forward, and
+        // the step is handed the Gate's word for a target's refusal (the second mend of run 1c).
+        assert_eq!(crate::carried_call::carried_words(&gate, "target.write"), vec![Some(Name::new("gate.direct_only"))], "the nested grant.give was refused direct-only");
+        assert_eq!(crate::carried_call::handed(b"deep").map(|r| r.word), Some(core_gate_read::carry::words::CARRY_TARGET_REFUSED));
+        assert_eq!(noted(&gate, b"deep"), None);
         assert!(receipts_of(&gate, &Name::new("grant.give")).iter().all(|r| r.end != crate::types::ReceiptEnd::Applied), "no Grant was given");
     }
 

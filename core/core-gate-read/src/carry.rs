@@ -41,10 +41,18 @@ pub mod words {
     /// The step read a forward's answer and its batch writes a row: the bridge keeps nothing of a carried answer
     /// until the answer's way back is built (run 3).
     pub const CARRY_ANSWER_NOT_KEPT: Name = Name::new("gate.carry_answer_not_kept");
+    /// The target refused the forward once its body began (its own word, or a refusal of an act nested in it, or of
+    /// its batch): the step that forwarded is handed this word and [`super::TARGET_REFUSED_WHY`] alone, and holds a
+    /// carried answer from then on. The target's own word stands on the caller's receipt of the forward.
+    pub const CARRY_TARGET_REFUSED: Name = Name::new("gate.carry_target_refused");
     pub fn words() -> Vec<Name> {
-        vec![NOT_A_CARRY_ENTRY, CARRY_SESSION_ENDED, CARRY_NOT_THIS_TARGET, CARRY_OUTSIDE_PLACE, DIRECT_ONLY, CARRY_NOT_A_READ, CARRY_PAYER_NOT_BOUND, CARRY_WOULD_HOLD, CARRY_ANSWER_NOT_KEPT]
+        vec![NOT_A_CARRY_ENTRY, CARRY_SESSION_ENDED, CARRY_NOT_THIS_TARGET, CARRY_OUTSIDE_PLACE, DIRECT_ONLY, CARRY_NOT_A_READ, CARRY_PAYER_NOT_BOUND, CARRY_WOULD_HOLD, CARRY_ANSWER_NOT_KEPT, CARRY_TARGET_REFUSED]
     }
 }
+
+/// The one text a step is handed with [`words::CARRY_TARGET_REFUSED`]: the Gate's, the same for every target and
+/// every refusal, so neither the target's word nor its text reaches the bridge.
+pub const TARGET_REFUSED_WHY: &str = "the target refused the forward; its word stands on the caller's receipt";
 
 /// One carry session, as stored (a form with names). It binds the PROVED person who called the entry, how the
 /// proof stood (a sign-in alone stays one on every forward), the bridge and its pin at opening, the run (its work
@@ -164,17 +172,19 @@ pub fn input_bound(read: &ReadState, carried: &CarriedBy, work: WorkId, input: &
     Ok(())
 }
 
-/// THE MONEY RULE on the line Line chose (`OfPlace`: the nearest to the act's place, at it or along its scope chain):
-/// under the mark it never sits at a place inside the session's place other than the session's own, where a line of
-/// a narrower place would pay in place of the session place's line. Asked once the money is judged.
+/// THE MONEY RULE on the line Line chose: under the mark the hold's line IS the one `line_of_place` chooses for the
+/// SESSION's place (at it, or the nearest along that place's own parents), the line the caller's direct call there
+/// pays from. A line Line found along the act's own place's parents (a project's link, a parent project) or inside
+/// the session's place is refused, and so is any line when the session's place has none. Asked once the money is judged.
 pub fn line_bound(read: &ReadState, carried: &CarriedBy, work: WorkId, money: &crate::judge::Money) -> Result<(), Refusal> {
-    let crate::judge::Money::Hold { line, .. } = money else { return Ok(()) };
+    let crate::judge::Money::Hold { line, unit, .. } = money else { return Ok(()) };
     let session = live_session(read, work)?;
     if session.id != carried.session {
         return Err(Refusal::new(words::CARRY_SESSION_ENDED, "the forward names a session that is not the live one of its run"));
     }
-    match line.place != session.place && line.place.is_inside(&session.place) {
-        true => Err(Refusal::new(words::CARRY_PAYER_NOT_BOUND, format!("the line {} sits at a place inside the session's place of {}: a forward pays only from the line of the session's place", line.line.0, session.bridge))),
-        false => Ok(()),
+    let above = crate::judge::parent_chain_of(read, &session.place)?;
+    match core_line::line_of_place(&read.snapshot, &session.place, &above.ancestors, unit)? {
+        Some(bound) if bound.line == line.line => Ok(()),
+        _ => Err(Refusal::new(words::CARRY_PAYER_NOT_BOUND, format!("the line {} is not the line of the session's place of {}: a forward pays only from that line", line.line.0, session.bridge))),
     }
 }

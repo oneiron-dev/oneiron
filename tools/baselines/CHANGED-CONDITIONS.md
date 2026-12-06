@@ -574,3 +574,11 @@ another hash under them is refused at install, for a removed pack too.
   log of this machine's acts, and it stays on one machine; the test's list of the kinds that stay names it. What the
   test proves is unchanged: each kind is declared once and every kind travels unless it is one named to stay. The name
   is kept.
+- core-gate-tests `carried_call::{the_owners_forwarded_send_asks_as_a_members_and_is_refused_would_hold,
+  a_write_nested_under_a_reads_only_forward_is_refused_not_a_read}` and
+  `carried_probe::forward::a_grant_change_nested_inside_a_forward_is_refused_direct_only` (need G34, the carried
+  call's second short mend: a refused forward is a carried answer too): in each, the TARGET's body ends with the
+  refusal of an act nested in it, so the step is now handed the Gate's one word `gate.carry_target_refused` and keeps
+  nothing; the nested word (`gate.carry_would_hold`, `gate.carry_not_a_read`, `gate.direct_only`) is read on the
+  caller's receipt of the forward in place of the bridge's own row. What the tests prove is unchanged: the nested act
+  is refused by that word and nothing lands. The names are kept.
