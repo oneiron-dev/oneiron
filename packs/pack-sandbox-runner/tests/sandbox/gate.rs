@@ -173,3 +173,24 @@ fn the_three_risky_keys_are_changed_by_the_owner_only() {
         proofs_host::done(vault.set(None, key, value), &setting_verbs::SET);
     }
 }
+
+/// The guide's fourth (what stays): this pack writes no row, and a guest's run leaves its input and output in no
+/// stored row and no large bytes after the act, with the pack's body switched off (scanned over EVERY stored row,
+/// the scan first shown to see the guest's output where a verb whose answer is kept leaves it).
+#[test]
+fn a_guests_input_and_output_stay_in_no_stored_row_after_its_run_with_the_body_switched_off() {
+    let program = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Bytes(b"marker-kite".to_vec()), Op::Concat, Op::Import(ECHO), Op::Done]);
+    let mut control = vault();
+    let asked = Run { program: program.encode(), input: b"marker-wren".to_vec(), imports: vec![ECHO] };
+    let _: Ran = control.owner(caller::RUN_KEPT, &asked, home());
+    assert!(!control.tables_holding(b"marker-kite").is_empty(), "the scan sees the guest's output in a kept answer");
+    let mut vault = vault();
+    let ran = run(&mut vault, &program, b"marker-wren", vec![ECHO]);
+    assert_eq!(ran.ended, RunnerStep::Done { output: b"echo:marker-wrenmarker-kite".to_vec() }, "the markers ran through the guest");
+    proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_sandbox_runner::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
+    vault.reopen();
+    for marker in [b"marker-wren".as_slice(), b"marker-kite".as_slice()] {
+        assert_eq!(vault.tables_holding(marker), Vec::<String>::new(), "a row holds {}", String::from_utf8_lossy(marker));
+        assert_eq!(vault.large_bytes_holding(marker), Vec::<String>::new(), "large bytes hold {}", String::from_utf8_lossy(marker));
+    }
+}

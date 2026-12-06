@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 
 pub const PACK: Name = Name::new("caller");
 pub const RUN: Name = Name::new("caller.run");
+/// The same run, its answer KEPT by the Gate for a repeat: the scan's positive control (the answer's row holds the
+/// guest's output).
+pub const RUN_KEPT: Name = Name::new("caller.run_kept");
 /// The import the caller answers: `echo:` followed by the arguments.
 pub const ECHO: Name = Name::new("caller.import.echo");
 /// An import the caller never names in a START.
@@ -44,8 +47,9 @@ pub fn declaration() -> Declaration {
         .calling(runner::PORT, runner::START)
         .calling(runner::PORT, runner::RESUME)
         .calling(runner::PORT, runner::DROP);
+    let kept = VerbDecl { name: RUN_KEPT, ..run.clone() };
     run.answer_not_kept = true;
-    d.verbs = vec![run];
+    d.verbs = vec![run, kept];
     d.words.error_words = vec![UNREADABLE];
     d
 }
