@@ -640,17 +640,19 @@ fn through_the_installed_loop_a_pass_verdict_admits_and_a_fail_verdict_is_refuse
     assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE_ANSWER), answers - 2, "the incumbent's and the candidate's answer to the erased probe are gone");
 }
 
-/// The Owner is sovereign in his own vault: a candidate at an offer with a host he chose is asked his probe, though
-/// the person's book is empty (a new person, the usual first seat): the request reaches the hosted offer's slot and
-/// its answer is kept.
+/// The Owner is sovereign in his own vault (the lane's page, point 7): the seat's probe is not refused at an offer with
+/// a host he chose, though the person's book is empty (a new person, the usual first seat). No `persona.probe_not_asked`
+/// and no `persona.may_leave_not_built`: the request reaches the hosted offer's slot and its answer is kept.
 #[test]
-fn a_probe_is_asked_of_an_offer_with_a_host_when_the_persons_book_is_empty() {
+fn seat_probe_of_a_hosted_offer_is_not_refused() {
     let mut vault = campaign_vault();
     let bed = campaign_with_book(&mut vault, false);
     let shown: mr::OffersShown = vault.owner(pack_model_routing::verbs::OFFERS, &mr::OffersAsked { bind: mr::Bind::Role("chat".into()), kind: mr::CallKind::Generate }, home());
     assert!(shown.able.iter().any(|offer| offer.offer == "offer-far" && offer.locality == mr::Locality::ThirdParty), "the hosted offer is able, at a third party: {shown:?}");
     let (version, candidate) = bed.fork(&mut vault, MODEL_B, "offer-far");
-    let _: xp::Measured = vault.owner(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home());
+    let answer = vault.owner_answer(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home());
+    assert!(!matches!(answer, CallAnswer::Refused { .. } | CallAnswer::Held { .. }), "the probe of a hosted offer is neither refused nor held: {answer:?}");
+    let _: xp::Measured = decode(&done(answer, &pack_experiment_loop::verbs::MEASURE).0);
     assert!(CALLS_OF_THE_HOSTED_MODEL.load(Ordering::SeqCst) > 0, "the request reached the hosted offer's slot");
     let hosted = core_pack_api::base::hex::encode(&version.hash);
     assert!(answers_by_version(&mut vault).iter().any(|(by, _)| by == &hosted), "an answer of the hosted candidate was kept");

@@ -30,3 +30,5 @@ proptest = { workspace = true }
 # The Owner's own push in `owner_sovereign` (tests/code_mode/owner_sovereign.rs).
 pack-git-bridge = { path = "../pack-git-bridge" }
 pack-code-history = { path = "../pack-code-history" }
+# The Owner's own open of a sealed row in `owner_sovereign_opens_a_sealed_row`.
+core-secret = { workspace = true }
