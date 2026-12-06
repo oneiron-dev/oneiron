@@ -48,7 +48,7 @@ pub fn is_full_commit(revision: &str) -> bool {
 }
 
 /// One plain segment: not only dots; letters, digits, `.`, `_`, `-` only.
-fn is_plain_segment(segment: &str) -> bool {
+pub(crate) fn is_plain_segment(segment: &str) -> bool {
     segment.len() <= NAME_BYTES_AT_MOST
         && segment.bytes().any(|byte| byte != b'.')
         && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))

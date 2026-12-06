@@ -1,1 +1,153 @@
-//! (written in the next commit)
+// PORTED FROM crates/oneiron-server/src/model_artifacts/install.rs (lines 198-216 the install's order, 499-530
+// `stage`, 691-712 `check`) @ fc850abbb26; REWRITE of the life of `local.weights` (brief section 3, the design's
+// part 4)
+//! THE HASH AND THE STATE. A row of `local.weights` is `Wanted`, `Present` or `Failed`. A file counts as checked
+//! only when its length AND its SHA-256 are the pin's (the length first: the old `check`); a file that does not
+//! check ends the row `Failed` with `local.hash_mismatch` naming that file, and nothing of the pin is loaded. The
+//! row is `Present` only when EVERY pinned file was checked, in the pin's order, in ONE run of the fetch: a fetch
+//! cut by a close starts again and checks every file from its first byte (the old record went in last; a list of
+//! checked files from a cut run is trusted for nothing). A want of a pin that is present changes nothing; a want
+//! of a failed one wants it again. A drop removes the row; a want and one fetch bring the same hashes back (the key
+//! is the pin's digest).
+//! Not kept: the stamps of verified files and the reuse of an installed directory without hashing (a cache: none;
+//! the organ hashes at each fetch), the quarantine of a mismatched install (the organ's files), the token.
+
+use crate::checkpoint_files::check_checkpoint_content;
+use crate::forms::{ModelPin, WeightsRow, WeightsState};
+use crate::weights_pin::sha256_bytes;
+use crate::words;
+
+/// A new row for a checked pin, wanted, its licence line shown or not needed.
+pub fn wanted(pin: ModelPin, pin_digest: String, licence_shown: bool) -> WeightsRow {
+    WeightsRow { pin, pin_digest, licence_shown, state: WeightsState::Wanted, checked: Vec::new() }
+}
+
+/// What a want does to the row that stands (None: no row). `None` back: the want changes nothing (already wanted or
+/// present: the fetch job is not armed again).
+pub fn want_again(row: &WeightsRow) -> Option<WeightsRow> {
+    match row.state {
+        WeightsState::Wanted | WeightsState::Present => None,
+        WeightsState::Failed { .. } => Some(WeightsRow { state: WeightsState::Wanted, checked: Vec::new(), ..row.clone() }),
+    }
+}
+
+/// The start of one run of the fetch: nothing a cut run checked is trusted.
+pub fn fetch_begins(row: &WeightsRow) -> WeightsRow {
+    WeightsRow { state: WeightsState::Wanted, checked: Vec::new(), ..row.clone() }
+}
+
+/// The next file this run must check (the pin's order), or None when every file is checked.
+pub fn next_file(row: &WeightsRow) -> Option<&crate::forms::PinnedFile> {
+    row.pin.files.get(row.checked.len())
+}
+
+/// One file held at `held_len` bytes whose SHA-256 the spine computed as `held_sha256`. The file must be the next
+/// one of the pin; a match adds it to the checked list (and makes the row `Present` when it was the last), a
+/// mismatch ends the row `Failed` with `local.hash_mismatch` and that file's path.
+pub fn file_held(row: &WeightsRow, path: &str, held_len: u64, held_sha256: &[u8; 32]) -> WeightsRow {
+    let mut next = row.clone();
+    let failed = |file: &str| WeightsState::Failed { word: words::HASH_MISMATCH.as_str().to_string(), file: Some(file.to_string()) };
+    let Some(file) = next_file(row).filter(|file| file.path == path) else {
+        // A file out of order or not of the pin is not the pinned file.
+        next.state = failed(path);
+        next.checked.clear();
+        return next;
+    };
+    let pinned = sha256_bytes(&file.sha256);
+    match pinned.map(|pinned| check_checkpoint_content(held_len, held_sha256, file.bytes, &pinned)) {
+        Some(Ok(())) => {
+            next.checked.push(file.path.clone());
+            if next.checked.len() == next.pin.files.len() {
+                next.state = WeightsState::Present;
+            }
+        }
+        _ => {
+            next.state = failed(path);
+            next.checked.clear();
+        }
+    }
+    next
+}
+
+/// Whether the organ may load the weights of this row: present, and every file of the pin checked in order.
+pub fn loadable(row: &WeightsRow) -> bool {
+    row.state == WeightsState::Present && row.checked.len() == row.pin.files.len() && row.checked.iter().zip(&row.pin.files).all(|(checked, file)| *checked == file.path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::weights_pin::tests::{DIGEST_A, DIGEST_B, pin};
+    use proptest::prelude::*;
+
+    fn digest(hex: &str) -> [u8; 32] {
+        sha256_bytes(hex).unwrap()
+    }
+
+    fn fetched_whole(row: &WeightsRow) -> WeightsRow {
+        let row = file_held(row, "LICENSE", 11, &digest(DIGEST_A));
+        file_held(&row, "model.safetensors", 1024, &digest(DIGEST_B))
+    }
+
+    #[test]
+    fn every_hash_matches_and_the_state_is_present() {
+        let row = fetched_whole(&fetch_begins(&wanted(pin(), "d".into(), true)));
+        assert_eq!(row.state, WeightsState::Present);
+        assert!(loadable(&row));
+    }
+
+    #[test]
+    fn a_wrong_byte_ends_in_hash_mismatch_and_nothing_is_loaded() {
+        let row = file_held(&wanted(pin(), "d".into(), true), "LICENSE", 11, &digest(DIGEST_A));
+        let row = file_held(&row, "model.safetensors", 1024, &digest(DIGEST_A));
+        assert_eq!(row.state, WeightsState::Failed { word: "local.hash_mismatch".into(), file: Some("model.safetensors".into()) });
+        assert!(!loadable(&row));
+        // The length is checked as well: the right digest at another length is no match.
+        let row = file_held(&wanted(pin(), "d".into(), true), "LICENSE", 12, &digest(DIGEST_A));
+        assert!(matches!(row.state, WeightsState::Failed { .. }));
+    }
+
+    #[test]
+    fn a_fetch_cut_by_a_close_checks_every_file_again_from_the_first() {
+        let half = file_held(&wanted(pin(), "d".into(), true), "LICENSE", 11, &digest(DIGEST_A));
+        assert_eq!(half.state, WeightsState::Wanted);
+        assert!(!loadable(&half), "half of the pin is not loaded");
+        let again = fetch_begins(&half);
+        assert_eq!(next_file(&again).map(|f| f.path.as_str()), Some("LICENSE"));
+        // The second file alone does not make it present: the first is asked again.
+        assert!(matches!(file_held(&again, "model.safetensors", 1024, &digest(DIGEST_B)).state, WeightsState::Failed { .. }));
+        assert!(loadable(&fetched_whole(&again)));
+    }
+
+    #[test]
+    fn a_want_of_a_failed_pin_wants_it_again_and_of_a_present_one_changes_nothing() {
+        let failed = file_held(&wanted(pin(), "d".into(), true), "LICENSE", 1, &digest(DIGEST_A));
+        assert_eq!(want_again(&failed).map(|r| r.state), Some(WeightsState::Wanted));
+        assert_eq!(want_again(&fetched_whole(&wanted(pin(), "d".into(), true))), None);
+    }
+
+    proptest! {
+        /// Present only after every file matched: any sequence of holds ends present exactly when it was the pin's
+        /// files in order with their lengths and digests, and present is never reached past a mismatch.
+        #[test]
+        fn present_only_when_every_file_matched_in_order(holds in proptest::collection::vec((0usize..3, 0u64..2, any::<bool>()), 0..6)) {
+            let pins = pin();
+            let mut row = fetch_begins(&wanted(pins.clone(), "d".into(), false));
+            let mut clean = true;
+            for (index, (which, len_off, right_digest)) in holds.iter().enumerate() {
+                if matches!(row.state, WeightsState::Failed { .. }) { break; }
+                let (path, len, hex) = match which {
+                    0 => ("LICENSE", 11, DIGEST_A),
+                    1 => ("model.safetensors", 1024, DIGEST_B),
+                    _ => ("stray.bin", 1, DIGEST_A),
+                };
+                let good = *which < 2 && *which == index && *len_off == 0 && *right_digest;
+                clean &= good;
+                let held = if *right_digest { digest(hex) } else { [0u8; 32] };
+                row = file_held(&row, path, len + len_off, &held);
+            }
+            prop_assert_eq!(loadable(&row), row.state == WeightsState::Present);
+            if row.state == WeightsState::Present { prop_assert!(clean); }
+        }
+    }
+}

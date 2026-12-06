@@ -12,6 +12,7 @@ pub mod weights_licence;
 pub mod weights_pin;
 pub mod weights_state;
 pub mod slot_failure;
+pub mod this_machine;
 pub mod served_at_home;
 
 // The pure modules ported ahead of the first build (`PORTED.md`).

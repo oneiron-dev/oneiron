@@ -22,32 +22,23 @@ pub struct PinnedFile {
     pub bytes: u64,
 }
 
-/// Where the files are fetched from: a hub repository at ONE full commit (a hub ref resolves to one commit).
+/// Where the files are fetched from: a repository of the hub (the declared source host) at ONE full commit (a hub
+/// ref resolves to one commit before a pin is made: `hub_revision`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WeightsSource {
-    /// The model's source host, e.g. `huggingface.co`: the one outside request is a GET there.
-    pub host: String,
-    /// `owner/name`.
+    /// `org/name`.
     pub repo: String,
     /// A full 40-hex commit.
     pub revision: String,
 }
 
-/// What the licence says of use for money: the person reads the line; the pack decides nothing from it but whether
-/// the line is shown before the want (ruling (b)).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum CommercialUse {
-    Allowed,
-    NonCommercial,
-    Unknown,
-}
-
-/// A model's licence: its name (`apache-2.0`), the one plain line shown to the person, and its commercial use.
+/// A model's licence as its model card declares it: the id (`apache-2.0`) and the pinned file that carries its text.
+/// Its class comes from `weights_licence`'s table alone, never from the pin: a pin cannot call its own licence
+/// permissive.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Licence {
-    pub name: String,
-    pub line: String,
-    pub commercial_use: CommercialUse,
+    pub id: String,
+    pub file: String,
 }
 
 /// THE RECIPE: the pin of a model's weights. `model` is the `model.model` id of `model-routing`'s catalogue and the
