@@ -119,7 +119,8 @@ digest as an argument and never computes one.
 - The score read: `decision_read/` tests (used as cases here in part), `decision_read/host.rs`,
   `M/native_call_capture.rs` (the receipt's evidence: the spine's).
 - Drafter and media: `M/drafter_serving.rs`, `W/drafter_binding.rs`, `W/evaluator_incarnation.rs`,
-  `W/media_worker.rs` (not read in this run).
+  `W/media_worker.rs` (its probe's tone and judgement are in `runtime_probe` since the first build; the activity
+  read and the launch stay the organ host's).
 - A loaded model as the port's form: `crates/oneiron-llm/src/local/` (the backend trait is `model-wire`'s row).
 - COPY, the embedder's model code (`E/qwen3_embedding.rs` and nine more): Candle and its tensors, a leaf of the
   organ's build; its first build must be measured on its own.

@@ -1,5 +1,6 @@
 // PORTED FROM crates/oneiron-server/src/models/worker_host/probe.rs (lines 1-32 the rules, 61-87 the two
-// qualification inputs, 521-638 the judgement of the pins) @ fc850abbb26
+// qualification inputs, 521-638 the judgement of the pins) and media_worker.rs (lines 13-21, 48-67, 318-325,
+// 343-361 the render's check, 425-442 the tone) @ fc850abbb26
 //! THE PROBE. A runtime is ready only after one actual answer, one token long, whose identity is judged against the
 //! pins (INFERENCE R2 of the old code). A pinned value the answer contradicts is `Failed` (model or tokenizer:
 //! `ModelMismatch`; runtime: `BuildMismatch`; template: `TemplateMismatch`; a draft that another draft answers:
@@ -7,8 +8,12 @@
 //! tokenizer too when it is pinned, the draft when one is pinned), an epoch, and artifacts that were verified;
 //! anything less is `Unverified`. A chat runtime requires model, runtime and template; a reranker (L9-15) needs no
 //! chat template unless one is pinned, and a pinned one still binds it.
+//! A speech runtime (a render or a transcription) is qualified by one actual inference over a synthetic TONE, never
+//! a person's voice and never silence (FIX 11374: a silent clip cannot tell a rendered answer from a dropped one),
+//! and judged with model and runtime required, no template; a render must be mono PCM16, not empty.
 //! Not kept: the HTTP and socket exchanges, the manifest fetched from the runtime's origin and its hash (the organ
-//! host's channel and the core's fingerprint), the media workers' probe (`W/media_worker.rs`, not read in this run).
+//! host's channel and the core's fingerprint), the WAV wrapping of the tone (the old `pcm16_wav`, the organ's), the
+//! media worker's activity read.
 //! Digests and epochs are plain text here: the spine checks their form where it reads them.
 
 use serde_json::{Value as JsonValue, json};
@@ -37,6 +42,36 @@ pub fn rerank_qualification_request() -> JsonValue {
         "top_n": 1,
         "return_documents": false,
     })
+}
+
+/// The text a speech runtime's qualification renders, and what its reference clip is said to hold.
+pub const MEDIA_PROBE_TEXT: &str = "Ready.";
+/// The qualification clip's length, in milliseconds of synthetic tone. CHOICE[recipe-constants].
+pub const MEDIA_PROBE_WAV_MS: u32 = 1_000;
+/// The tone's pitch: a plain sine, no person's voice.
+pub const MEDIA_PROBE_TONE_HZ: f64 = 440.0;
+/// The tone's peak, below full scale so no sample clips.
+pub const MEDIA_PROBE_TONE_PEAK: f64 = 0.5;
+/// The clip's rate: Whisper's own, and one the speech runtime takes.
+pub const MEDIA_PROBE_SAMPLE_RATE: u32 = 16_000;
+/// The synthetic identity a qualification render names: no banked voice's.
+pub const PROBE_VOICE: &str = "oneiron-qualification";
+
+/// The qualification clip's samples: mono PCM16, little-endian, of the synthetic tone.
+pub fn qualification_tone_pcm16() -> Vec<u8> {
+    let rate = f64::from(MEDIA_PROBE_SAMPLE_RATE);
+    let samples = u64::from(MEDIA_PROBE_SAMPLE_RATE) * u64::from(MEDIA_PROBE_WAV_MS) / 1_000;
+    (0..samples)
+        .flat_map(|index| {
+            let wave = (2.0 * std::f64::consts::PI * MEDIA_PROBE_TONE_HZ * index as f64 / rate).sin() * MEDIA_PROBE_TONE_PEAK;
+            ((wave.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()
+        })
+        .collect()
+}
+
+/// Whether a qualification render is mono PCM16 audio at all: not empty, a whole number of samples.
+pub fn render_is_pcm16(pcm: &[u8]) -> bool {
+    !pcm.is_empty() && pcm.len().is_multiple_of(2)
 }
 
 /// A runtime's identity, as pinned or as an answer names it (old `CacheIdentity`).
@@ -96,6 +131,11 @@ pub enum Readiness {
 /// A chat runtime's judgement: model, runtime and template required.
 pub fn judge_chat(observed: &Observed, config: &RuntimeIdentity, launch: Option<&RuntimeIdentity>) -> Readiness {
     judge_pins(observed, config, launch, &[IdentityField::Model, IdentityField::Runtime, IdentityField::Template])
+}
+
+/// A speech runtime's judgement: model and runtime required, no template.
+pub fn judge_media(observed: &Observed, config: &RuntimeIdentity, launch: Option<&RuntimeIdentity>) -> Readiness {
+    judge_pins(observed, config, launch, &[IdentityField::Model, IdentityField::Runtime])
 }
 
 /// A reranker's judgement: model and runtime required, the template only where the config or the launch pins one.
@@ -192,6 +232,17 @@ mod tests {
         assert_eq!(judge_chat(&answer, &pinned(digest('c')), Some(&launch)), Readiness::Failed(ProbeFailure::ModelMismatch));
         answer.identity.draft_weights_digest = digest('9');
         assert_eq!(judge_chat(&answer, &pinned(digest('c')), Some(&launch)), Readiness::Ready);
+    }
+
+    #[test]
+    fn a_speech_runtime_is_probed_with_a_tone_and_judged_without_a_template() {
+        let tone = qualification_tone_pcm16();
+        assert_eq!(tone.len(), 32_000, "one second of mono PCM16 at 16 kHz");
+        assert!(tone.chunks(2).any(|s| i16::from_le_bytes([s[0], s[1]]) != 0), "a tone, not silence (FIX 11374)");
+        let peak = tone.chunks(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap();
+        assert!(peak <= 16_384, "below full scale");
+        assert!(render_is_pcm16(&[0, 1]) && !render_is_pcm16(&[]) && !render_is_pcm16(&[0, 1, 2]));
+        assert_eq!(judge_media(&answered(None), &pinned(None), None), Readiness::Ready);
     }
 
     proptest! {
