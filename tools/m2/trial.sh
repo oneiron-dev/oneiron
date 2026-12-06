@@ -16,6 +16,9 @@
 #            before. It writes the three unit files as this tree states them. Only this verb restarts the units.
 #   status   says what runs and stops nothing: green when A and B answer on the program of one commit, put there by an
 #            upgrade, and the marker note written before that upgrade is read on both.
+# ONE AT A TIME (row m2-trial-upgrade-lock): start and upgrade hold one lock on A for their whole run, the file ja-ocr-trial.lock
+# beside the vault's folder (flock). A second start or upgrade waits for the first to end and then runs; it says on the standard
+# error that it waits. Two rows that land in the same minutes each run their upgrade, one after the other.
 # The commit is M1_COMMIT (the starter's word, for a tree copied without its history: the commit of rebuild it is), else the
 # git tree this script is in; a tree with changes is "<commit>+changes", and status is red on it.
 # ON EACH MACHINE, the folder ~/.local/share/oneiron/ja-ocr-trial (mode 700; never in the repo, a log or a hand-in):
@@ -39,13 +42,23 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
-case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,36p' "$0"; exit 2 ;; esac
+case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,39p' "$0"; exit 2 ;; esac
 # No input of its own: each ssh to B would read the caller's standard input.
 exec < /dev/null
 m1_config
 UNIT=oneiron-ja-ocr-trial
 REL=.local/share/oneiron/ja-ocr-trial
 DA=$HOME/$REL
+# one start or upgrade at a time on A: the lock is held on fd 9 until this script ends (no child of it outlives it)
+if [ "$VERB" != status ]; then
+  mkdir -p "$(dirname "$DA")" && exec 9>> "$DA.lock" \
+    || { echo "trial vault red: the lock file $DA.lock cannot be opened"; exit 1; }
+  if ! flock -n 9; then
+    echo "trial.sh $VERB: another start or upgrade of the trial vault runs on this machine (the lock $DA.lock); this one waits for it to end" >&2
+    flock 9 || { echo "trial vault red: the lock $DA.lock was not taken"; exit 1; }
+    echo "trial.sh $VERB: the other one ended at $(date '+%T'); this one runs now" >&2
+  fi
+fi
 DB=""; COMMIT=""; NEW=""; NEW_SHA=""; CHANGED=""
 T=$(mktemp -d /tmp/m2-trial.XXXXXX)
 trap 'rm -rf "$T"' EXIT
