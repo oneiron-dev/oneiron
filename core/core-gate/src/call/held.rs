@@ -175,22 +175,22 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::Host => Origin::Host,
             FrozenOrigin::Job { pack, job, work } => Origin::Job { pack: pack.clone(), job: job.clone(), work: *work },
-            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new() },
-            FrozenOrigin::NestedCarrying { outer, chain, in_fill, audience } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: *in_fill, audience: audience.clone(), bound: Vec::new(), read: Vec::new() },
+            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new(), carried: None },
+            FrozenOrigin::NestedCarrying { outer, chain, in_fill, audience } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: *in_fill, audience: audience.clone(), bound: Vec::new(), read: Vec::new(), carried: None },
             FrozenOrigin::Fills { outer, chain, port, operation, by_pack, by_verb, depth, asked, power, reach, audience } => {
                 let on_the_way = crate::types::OnTheWay { asked: asked.clone(), power: power.clone(), reach: *reach };
                 let fill = crate::types::Fill { line: core_pack_api::PortCall::new(port.clone(), operation.clone()), by_pack: by_pack.clone(), by_verb: by_verb.clone(), depth: *depth, on_the_way };
-                Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone(), bound: Vec::new(), read: Vec::new() }
+                Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone(), bound: Vec::new(), read: Vec::new(), carried: None }
             }
             FrozenOrigin::BoundFill { fill, row, revision } => match fill.thaw() {
-                Origin::Nested { outer, chain, fills, in_fill, audience, mut bound, read } => {
+                Origin::Nested { outer, chain, fills, in_fill, audience, mut bound, read, carried } => {
                     bound.push((row.clone(), *revision));
-                    Origin::Nested { outer, chain, fills, in_fill, audience, bound, read }
+                    Origin::Nested { outer, chain, fills, in_fill, audience, bound, read, carried }
                 }
                 other => other,
             },
             FrozenOrigin::ReadRows { act, rows } => match act.thaw() {
-                Origin::Nested { outer, chain, fills, in_fill, audience, bound, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read: rows.clone() },
+                Origin::Nested { outer, chain, fills, in_fill, audience, bound, carried, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read: rows.clone(), carried },
                 other => other,
             },
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.thaw(),

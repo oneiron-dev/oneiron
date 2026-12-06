@@ -518,6 +518,7 @@ mod tests {
             end,
             word: None,
             made_with: None,
+            carried: None,
             changed: Vec::new(),
             acts: Vec::new(),
             outer: None,
