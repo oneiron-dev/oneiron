@@ -626,7 +626,11 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             out.acts = acts;
             Ok(out)
         }
-        Step::ListVerbs => Ok(plain(part_b::output(&pack_verbs::verbs_here(&gate.verbs)), Batch::new(), &view)),
+        // Each verb says whether the caller's Grant gives its power here, by the judgement every call gets.
+        Step::ListVerbs => {
+            let granted = |verb: &core_pack_api::VerbDecl| crate::judge::judge_power(read, verb, &judged.actor, None, &f.place).is_ok();
+            Ok(plain(part_b::output(&pack_verbs::verbs_here(&gate.verbs, granted)), Batch::new(), &view))
+        }
         Step::ListCatalogue => {
             let bodies: Vec<core_pack::BodyHere> = gate.bodies.iter().map(|b| b.pin()).map(|p| core_pack::BodyHere { name: p.name, version: p.version, hash: p.hash }).collect();
             Ok(plain(part_b::output(&pack_verbs::listing_here(&view, &gate.verbs, &bodies)), Batch::new(), &view))

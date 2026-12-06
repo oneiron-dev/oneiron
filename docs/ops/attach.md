@@ -18,9 +18,12 @@ Each command below reads `ONEIRON_DOOR` (for an agent: `<seat door>`), `ONEIRON_
 
 ## MCP: the door's verbs as tools (tools/m2/step2.sh)
 
-`oneiron mcp` is a server on stdio. Its tools are the door's own verbs (`pack.list_verbs`, asked as the person), each with
-`.` written `_` (`notes_create`), its arguments `{"args": <the verb's input form as JSON>, "place": <a place>}`; a refusal is
-the tool's error in the Gate's words. Claude Code (`.mcp.json` in the workspace) and Antigravity take the same block:
+`oneiron mcp` is a server on stdio. Its tools are the door's own verbs (`pack.list_verbs`, asked as the person): the list
+holds the verbs that person's Grant can call at `ONEIRON_PLACE` (the Owner's key lists them all; a verb that is not listed
+can still be called by its dotted name, and the Gate judges it). Each is named with `.` written `_` (`notes_create`), its
+arguments `{"args": <the verb's input form as JSON>, "place": <a place>}`, and the schema of `args` gives the fields of
+that form with their types and which are required; a refusal is the tool's error in the Gate's words. Claude Code
+(`.mcp.json` in the workspace) and Antigravity take the same block:
 
     {"mcpServers": {"oneiron": {"command": "<path of oneiron>", "args": ["--as", "<key folder>", "mcp"],
       "env": {"ONEIRON_DOOR": "<seat door>", "ONEIRON_PLACE": "<place JSON>"}}}}

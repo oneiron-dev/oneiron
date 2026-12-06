@@ -247,6 +247,10 @@ pub struct VerbListed {
     pub power: Name,
     pub effects: Vec<Name>,
     pub holds_on_silence: bool,
+    /// Whether the caller's Grant gives the verb's power at the place the list was asked at, by the Gate's own
+    /// judgement of that power (`judge::judge_power`, the same that judges the call). A list of tools for the
+    /// caller is the granted verbs; every call is still judged when it is made. On a bench with no Gate: true.
+    pub granted: bool,
 }
 
 /// The catalogue as an agent is told it. With the bodies this machine has, each pack says whether
@@ -645,11 +649,13 @@ pub fn listing_here(view: &dyn View, verbs: &crate::verbs::VerbTable, bodies: &[
 
 /// Every verb that can be called on this machine: the table of verbs, without a verb whose body is
 /// not here (DESIGN.md 4.3 item 12: such a verb would be passed on, which is not built).
-pub fn verbs_here(verbs: &crate::verbs::VerbTable) -> Vec<VerbListed> {
+/// `granted` says of each verb whether the caller's Grant gives its power where the list is asked.
+pub fn verbs_here(verbs: &crate::verbs::VerbTable, granted: impl Fn(&VerbDecl) -> bool) -> Vec<VerbListed> {
     verbs
         .iter()
         .filter(|row| !matches!(row.body, crate::verbs::VerbBody::NotHere))
         .map(|row| VerbListed {
+            granted: granted(&row.entry.decl),
             name: row.entry.decl.name.clone(),
             owner: row.owner.clone(),
             input: row.entry.decl.input.clone(),
@@ -675,6 +681,7 @@ fn list_verbs(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts
         .verbs
         .iter()
         .map(|d| VerbListed {
+            granted: true,
             name: d.name.clone(),
             owner: d.owner.clone(),
             input: d.what.decl.input.clone(),

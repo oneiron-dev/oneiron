@@ -6,7 +6,7 @@ mod linked;
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(code) = host_mcp::command(&args) {
+    if let Some(code) = host_mcp::command(&args, || linked::linked().forms) {
         return code;
     }
     host_node::program::main("oneiron", linked::linked)

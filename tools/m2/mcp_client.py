@@ -15,7 +15,9 @@ import subprocess
 import sys
 import time
 
-NEEDED = ["notes_create", "notes_brief_view", "notes_find", "talk_turn_post", "talk_read_room", "grant_give_role"]
+# The list holds the verbs the person's Grant can call (row hole-seat-tools): grant_give_role, outside a member's Grant,
+# is not in it, and is still called by its name below for the Gate to refuse.
+NEEDED = ["notes_create", "notes_brief_view", "notes_find", "talk_turn_post", "talk_read_room"]
 
 
 class Red(Exception):

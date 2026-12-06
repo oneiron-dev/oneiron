@@ -31,11 +31,18 @@ pub const DOOR_FRAME: &str = "host.door_frame";
 /// One pack's list of its forms, as a host is handed it: the pack's `forms::<Forms>`.
 pub type WalkForms = fn(&mut Forms);
 
+/// A form's name from its text, when the text is a name.
+pub fn form_name(text: &str) -> Option<Name> {
+    Name::parse(text).ok()
+}
+
 /// The steps of one typed form.
 #[derive(Clone, Copy)]
 struct Typed {
     to_bytes: fn(Value) -> Result<Vec<u8>, String>,
     to_text: fn(&[u8]) -> Result<Value, String>,
+    /// The form's fields as a JSON Schema, read off its type ([`crate::shape::schema`]).
+    schema: fn() -> Value,
 }
 
 /// Every form this host reads, by name, and the input and output form of every verb it knows.
@@ -83,7 +90,7 @@ fn bytes_to_text<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<Value,
 
 impl FormWalker for Forms {
     fn form<T: Serialize + DeserializeOwned + 'static>(&mut self, name: Name) {
-        self.typed.insert(name, Typed { to_bytes: text_to_bytes::<T>, to_text: bytes_to_text::<T> });
+        self.typed.insert(name, Typed { to_bytes: text_to_bytes::<T>, to_text: bytes_to_text::<T>, schema: crate::shape::schema::<T> });
     }
     fn bytes(&mut self, name: Name) {
         self.bytes.insert(name);
@@ -108,11 +115,7 @@ impl Forms {
     /// The core's forms and the forms of the packs `walks` lists, each walked once, with the verbs of the core's
     /// declaration and of `compiled`.
     pub fn of(core: &Declaration, compiled: &[Declaration], walks: &[WalkForms]) -> Forms {
-        let mut forms = Forms::default();
-        core_gate_bodies::forms::all(&mut forms);
-        for walk in walks {
-            walk(&mut forms);
-        }
+        let mut forms = Forms::walked(walks);
         for verb in core.verbs.iter().chain(compiled.iter().flat_map(|d| &d.verbs)) {
             forms.verbs.insert(verb.name.clone(), (verb.input.clone(), verb.output.clone()));
         }
@@ -122,6 +125,27 @@ impl Forms {
             }
         }
         forms
+    }
+
+    /// The core's forms and the forms of the packs `walks` lists, each walked once, with no verb and no kind: what a
+    /// program that only names forms needs (the door over MCP, for [`Forms::schema`]).
+    pub fn walked(walks: &[WalkForms]) -> Forms {
+        let mut forms = Forms::default();
+        core_gate_bodies::forms::all(&mut forms);
+        for walk in walks {
+            walk(&mut forms);
+        }
+        forms
+    }
+
+    /// The JSON Schema of the form `form` as the door reads it from JSON text: the fields of its type, each with its
+    /// type, and which are required; a form that is bytes is their hex text or a list of numbers. `None`: this host
+    /// walked no such form.
+    pub fn schema(&self, form: &Name) -> Option<Value> {
+        if self.bytes.contains(form) {
+            return Some(serde_json::json!({"anyOf": [{"type": "string", "description": "the bytes as hex text"}, {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}}]}));
+        }
+        self.typed.get(form).map(|typed| (typed.schema)())
     }
 
     /// A row's body as the JSON of its kind's open form; `None` when the kind declares none here or the body does not
@@ -306,6 +330,23 @@ mod tests {
         let core = core_gate::tables::core_decl().expect("the core's declaration");
         let unread: Vec<&Name> = core.verbs.iter().flat_map(|v| [&v.input, &v.output]).filter(|f| !forms.typed.contains_key(*f) && !forms.bytes.contains(*f)).collect();
         assert!(unread.is_empty(), "forms of core verbs the door does not read: {unread:?}");
+    }
+
+    /// Every form of the core has its schema, read off its type; the form of a note's source in Memory's write has its
+    /// fields, and all of them are read in well under a second.
+    #[test]
+    fn every_core_form_has_the_schema_of_its_type() {
+        let forms = forms();
+        let started = std::time::Instant::now();
+        let schemas: Vec<(&Name, Value)> = forms.typed.keys().map(|name| (name, forms.schema(name).expect("a walked form"))).collect();
+        let with_fields = schemas.iter().filter(|(_, s)| s.get("properties").is_some()).count();
+        println!("core forms: {} schemas, {with_fields} with fields, in {:?}", schemas.len(), started.elapsed());
+        assert!(with_fields > 20, "the core's argument forms are structs with fields: {with_fields}");
+        let give = forms.schema(&Name::new("grant.give")).expect("grant.give");
+        let names: Vec<&String> = give["properties"].as_object().expect("the fields of grant.give").keys().collect();
+        assert!(names.iter().any(|n| *n == "holder") && names.iter().any(|n| *n == "powers") && names.iter().any(|n| *n == "reach"), "{names:?}");
+        assert!(give["required"].as_array().is_some_and(|r| r.iter().any(|n| n == "holder")), "{give}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "reading every core form's schema took {:?}", started.elapsed());
     }
 
     #[test]

@@ -5,13 +5,19 @@
 //! person, and as nobody else.
 //!
 //! The tools are the door's own verbs: `tools/list` is the door's `pack.list_verbs`, asked as that person, so a verb
-//! linked or installed later is a tool with no change here. A tool's name is its verb's with each `.` written `_`
-//! (harnesses take no dot in a tool's name); its arguments are `{"args": <the verb's input form as JSON>, "place":
-//! <a place as JSON>}`. A done call comes back as its answer, output and receipt; a held one as its hold; a refused
-//! one as the tool's error in the Gate's own words. The surface keeps no list, session or rule of its own and adds no
-//! refusal, confirm or cap: every refusal is the Gate's (or the door's, for arguments that are not the verb's form).
+//! linked or installed later is a tool with no change here. The list holds the verbs that person's Grant can call:
+//! the Gate says of each listed verb whether the caller's Grant gives its power (`granted`), and the Owner's key
+//! lists them all. Nothing is refused here for it: a call of a verb that is not listed, by its name, goes to the
+//! door as any other and the Gate judges it. A tool's name is its verb's with each `.` written `_` (harnesses take
+//! no dot in a tool's name); its arguments are `{"args": <the verb's input form as JSON>, "place": <a place as
+//! JSON>}`, and the schema of `args` is the fields of that form with their types and which are required, read off
+//! the form's own type (`host_node::forms::Forms::schema`; the program hands its linked packs' forms). A done call
+//! comes back as its answer, output and receipt; a held one as its hold; a refused one as the tool's error in the
+//! Gate's own words. The surface keeps no list, session or rule of its own and adds no refusal, confirm or cap:
+//! every refusal is the Gate's (or the door's, for arguments that are not the verb's form).
 
 use host_node::door::{self, OwnKey};
+use host_node::forms::{Forms, WalkForms};
 use host_node::hook::{AS_VAR, PLACE_VAR};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -32,8 +38,9 @@ pub const LIST_VERBS: &str = "pack.list_verbs";
 /// other command line, which is the host program's. The key folder is `--as`, else `ONEIRON_AS` (as the hooks read
 /// it); with neither, each call is proved by this machine's key, on the Owner's side of the door, as `call` is. The
 /// place is the one a tool call takes when it names none (also `ONEIRON_PLACE`); the door is `ONEIRON_DOOR` unless
-/// `--door` names it.
-pub fn command(args: &[String]) -> Option<ExitCode> {
+/// `--door` names it. `walks` gives the forms of the packs the program links (the core's are walked always): a
+/// tool's schema is read off them.
+pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Option<ExitCode> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let (folder, rest) = match words.as_slice() {
         ["mcp", rest @ ..] => (None, rest),
@@ -71,7 +78,7 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
             return Some(ExitCode::from(1));
         }
     };
-    let server = Server { door: at, key, place };
+    let server = Server { door: at, key, place, forms: Forms::walked(&walks()) };
     let stdin = io::stdin();
     match server.serve(stdin.lock(), io::stdout().lock()) {
         Ok(()) => Some(ExitCode::SUCCESS),
@@ -82,12 +89,13 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
     }
 }
 
-/// One server: the door it asks, the key its calls are proved by (none: this machine's), and the place a call takes
-/// when it names none.
+/// One server: the door it asks, the key its calls are proved by (none: this machine's), the place a call takes
+/// when it names none, and the forms a tool's schema is read off.
 pub struct Server {
     pub door: PathBuf,
     pub key: Option<OwnKey>,
     pub place: Option<String>,
+    pub forms: Forms,
 }
 
 /// One message from the client.
@@ -146,7 +154,7 @@ impl Server {
         let answered = match message.method.as_deref() {
             Some("initialize") => Ok(initialized(serde_json::from_str::<InitializeParams>(params).unwrap_or_default().protocol_version.as_deref())),
             Some("ping") => Ok(json!({})),
-            Some("tools/list") => self.tools().map(|tools| json!({"tools": tools.into_values().collect::<Vec<_>>()})),
+            Some("tools/list") => self.verbs().map(|verbs| json!({"tools": tools_of(&granted(&verbs), &self.forms).into_values().collect::<Vec<_>>()})),
             Some("tools/call") => match serde_json::from_str::<CallParams>(params) {
                 Ok(call) => self.call_tool(&call),
                 Err(e) => Err((-32602, format!("the params of tools/call do not read: {e}"))),
@@ -170,8 +178,8 @@ impl Server {
         }
     }
 
-    /// Every tool, by its name: the verbs in force the door lists to this server's person.
-    fn tools(&self) -> Result<BTreeMap<String, Value>, Failed> {
+    /// Every verb in force, as the door lists them to this server's person.
+    fn verbs(&self) -> Result<Vec<Value>, Failed> {
         let request = match &self.place {
             Some(place) => format!("{{\"verb\":{},\"place\":{place},\"args\":null}}", json!(LIST_VERBS)),
             None => format!("{{\"verb\":{},\"args\":null}}", json!(LIST_VERBS)),
@@ -181,17 +189,16 @@ impl Server {
             let message = error.get("message").and_then(Value::as_str).unwrap_or("the door gave no answer");
             return Err((-32603, format!("{LIST_VERBS}, which lists the tools, was refused: {message}")));
         }
-        let verbs = answer.pointer("/result/output").and_then(Value::as_array).cloned().unwrap_or_default();
-        Ok(tools_of(&verbs))
+        Ok(answer.pointer("/result/output").and_then(Value::as_array).cloned().unwrap_or_default())
     }
 
     fn call_tool(&self, call: &CallParams) -> Result<Value, Failed> {
         let verb = if call.name.contains('.') {
             call.name.clone()
         } else {
-            let tools = self.tools()?;
-            let tool = tools.get(&call.name).ok_or_else(|| (-32602, format!("no tool {}: tools/list names the verbs in force at the door", call.name)))?;
-            tool.pointer("/_meta/verb").and_then(Value::as_str).unwrap_or(&call.name).to_string()
+            // The name is looked for among every verb in force, listed to this person or not: the Gate judges the call.
+            let names = names_of(&self.verbs()?);
+            names.get(&call.name).cloned().ok_or_else(|| (-32602, format!("no tool {}: tools/list names the verbs in force at the door", call.name)))?
         };
         let arguments: CallArguments = match call.arguments.as_deref() {
             Some(raw) if raw.get().trim() != "null" => serde_json::from_str(raw.get()).map_err(|e| (-32602, format!("the arguments of {} are {{\"args\": <the verb's input>, \"place\": <a place>}}: {e}", call.name)))?,
@@ -228,15 +235,27 @@ pub fn tool_name(verb: &str) -> String {
     verb.replace('.', "_")
 }
 
-/// The tools of the verbs `pack.list_verbs` answered, by name. Two verbs whose names would meet keep their own
-/// dotted names.
-pub fn tools_of(verbs: &[Value]) -> BTreeMap<String, Value> {
+/// The verbs of a listing that the caller's Grant can call: each the Gate marked `granted`. A listing that says
+/// nothing of it (a host older than the mark) is kept whole.
+pub fn granted(verbs: &[Value]) -> Vec<Value> {
+    verbs.iter().filter(|v| v.get("granted").and_then(Value::as_bool).unwrap_or(true)).cloned().collect()
+}
+
+/// The verb of each tool name, over the verbs `pack.list_verbs` answered. Two verbs whose names would meet keep
+/// their own dotted names.
+pub fn names_of(verbs: &[Value]) -> BTreeMap<String, String> {
     let names: Vec<&str> = verbs.iter().filter_map(|v| v.get("name").and_then(Value::as_str)).collect();
+    names.iter().map(|name| (if names.iter().filter(|n| tool_name(n) == tool_name(name)).count() > 1 { (*name).to_string() } else { tool_name(name) }, (*name).to_string())).collect()
+}
+
+/// The tools of `verbs` (verbs `pack.list_verbs` answered), by name: each with the schema of its input form, read
+/// off the form's type in `forms`. A form this program walked no type for keeps the form's name alone.
+pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
+    let tool_names: BTreeMap<String, String> = names_of(verbs).into_iter().map(|(tool, verb)| (verb, tool)).collect();
     let mut tools = BTreeMap::new();
     for verb in verbs {
         let Some(name) = verb.get("name").and_then(Value::as_str) else { continue };
-        let short = tool_name(name);
-        let tool = if names.iter().filter(|n| tool_name(n) == short).count() > 1 { name.to_string() } else { short };
+        let tool = tool_names.get(name).cloned().unwrap_or_else(|| name.to_string());
         let text = |field: &str| verb.get(field).and_then(Value::as_str).unwrap_or("-").to_string();
         let writes = verb.get("writes").and_then(Value::as_bool).unwrap_or(false);
         let description = format!(
@@ -247,18 +266,24 @@ pub fn tools_of(verbs: &[Value]) -> BTreeMap<String, Value> {
             text("input"),
             text("output"),
         );
+        let mut args = verb.get("input").and_then(Value::as_str).and_then(|form| host_node::forms::form_name(form)).and_then(|form| forms.schema(&form)).unwrap_or_else(|| json!({}));
+        if let Some(fields) = args.as_object_mut() {
+            let own = fields.get("description").and_then(Value::as_str).map(|says| format!(": {says}")).unwrap_or_default();
+            fields.insert("description".into(), json!(format!("the input of {name}: the JSON of the form {}{own}", text("input"))));
+        }
         tools.insert(tool.clone(), json!({
             "name": tool,
             "description": description,
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "args": {"description": format!("the input of {name}: the JSON of the form {}", text("input"))},
+                    "args": args,
                     "place": {"type": "object", "description": "the place the call is made at, as the door's `id` prints it (default: the server's)"},
                 },
+                "required": ["args"],
             },
             "annotations": {"readOnlyHint": !writes},
-            "_meta": {"verb": name},
+            "_meta": {"verb": name, "power": text("power"), "input": text("input")},
         }));
     }
     tools
@@ -304,7 +329,7 @@ mod tests {
     use super::*;
 
     fn server() -> Server {
-        Server { door: PathBuf::from("/nonexistent/door"), key: None, place: None }
+        Server { door: PathBuf::from("/nonexistent/door"), key: None, place: None, forms: Forms::walked(&[]) }
     }
 
     #[test]
@@ -325,10 +350,30 @@ mod tests {
             json!({"name": "a.b_c", "owner": "a"}),
             json!({"name": "a_b.c", "owner": "a"}),
         ];
-        let tools = tools_of(&verbs);
+        let tools = tools_of(&verbs, &Forms::walked(&[]));
         assert_eq!(tools["notes_create"]["_meta"]["verb"], "notes.create");
         assert_eq!(tools["notes_create"]["annotations"]["readOnlyHint"], false);
         assert!(tools.contains_key("a.b_c") && tools.contains_key("a_b.c"), "verbs whose names would meet keep their own: {:?}", tools.keys());
+        assert_eq!(names_of(&verbs)["notes_create"], "notes.create");
+    }
+
+    /// The list is the verbs the Gate marked granted, each with the fields of its form and the required ones; a verb
+    /// that is not granted is still found by its name, for the Gate to judge its call.
+    #[test]
+    fn the_list_is_the_granted_verbs_each_with_the_fields_of_its_form() {
+        let verbs = vec![
+            json!({"name": "grant.give_role", "owner": "grant", "input": "grant.role_args", "output": "grant.grant_id", "writes": true, "power": "grant.give", "granted": false}),
+            json!({"name": "grant.show", "owner": "grant", "input": "grant.holder", "output": "grant.shown", "writes": false, "power": "memory.read", "granted": true}),
+        ];
+        let tools = tools_of(&granted(&verbs), &Forms::walked(&[]));
+        assert_eq!(tools.keys().collect::<Vec<_>>(), ["grant_show"], "the verb the Grant does not give is not listed");
+        assert_eq!(names_of(&verbs)["grant_give_role"], "grant.give_role", "and is still found by its name");
+        let whole = tools_of(&verbs, &Forms::walked(&[]));
+        let args = &whole["grant_give_role"]["inputSchema"]["properties"]["args"];
+        let fields: Vec<&String> = args["properties"].as_object().expect("the fields of grant.role_args").keys().collect();
+        assert_eq!(fields, ["holder", "reach", "role"]);
+        assert_eq!(args["required"], json!(["holder", "role", "reach"]));
+        assert_eq!(whole["grant_give_role"]["inputSchema"]["required"], json!(["args"]));
     }
 
     #[test]

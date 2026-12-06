@@ -63,6 +63,16 @@ post that opens the turn), where it was two for each of up to 19 calls. What sti
 call commits, and a commit of core-store copies the whole map of rows (`State::steps`, `Arc::make_mut` on a map a snapshot
 shares), so the check stays red on its time with 2000 notes until that is mended (row store-commit-copies-rows).
 
+`bash tools/m2/seat_tools.sh` (row hole-seat-tools): a seat's MCP tools are exactly the verbs its Grant can call, each with
+the fields of its form. Alone, in its own vault on A only (the seats' side of the door; the packs notes and talk), with a
+seat given a narrow Grant by hand (`grant.give`: the powers of `pack.list_verbs`, `notes.create`, `notes.brief.view` and
+`notes.find`, no role); it prints `seat tools: green (...)` or `seat tools: red (...)`. Over MCP
+(`seat_tools_client.py`) the seat's `tools/list` must name exactly the verbs of the Owner's whole list whose power is in
+that Grant, every tool's `args` schema must give its form's fields with the required ones marked, `notes_brief_view`
+called with the one field its schema requires reads the Owner's note as the seat, `notes_create` with the fields of its
+schema is answered by the Gate (done, or held for the Owner), `grant.give_role` by its dotted name is refused by the Gate,
+and the Owner's own list over MCP is whole.
+
 `bash tools/m2/run_beside.sh` (row m2-run-beside): a builder's program runs beside the host's loop and the door answers while it
 runs. Alone, in its own vault on A and on B; it prints `beside green: ...` or `beside red: ...`. The port `program.process` is
 wrapped in the same piece as the model call (`hosts/node/src/outside/beside.rs`; the opener names it in `Opening::beside`,
