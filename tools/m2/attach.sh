@@ -71,13 +71,14 @@ attached() {
   [ -n "$LEAD" ] && [ -n "$COMPANY" ] && [ -n "$ROOM" ] || { WHY="the record lead-$1.made names no person, place or room"; return 1; }
 }
 # speaks <a|b> <secs>: people.read at the company's place (where the lead's Grant reaches) with the lead's key on that machine
-# is answered as the lead (on B once the enrolment is there)
+# is answered as the lead (on B once the enrolment is there). A call that gives no answer at all (its seconds ran out on a busy
+# machine, or its host is starting) is waited for too; a refusal in words is the first answer
 speaks() {
   local side=$1 secs=$2 out=$T/$1.speaks t0; t0=$(date +%s)
   while :; do
-    M1_CALL_SECS=10 "lead_$side" call people.read --place "$COMPANY" null > "$out" 2> "$out.err" && break
-    grep -q 'people.key_not_bound' "$out.err" "$out" && [ $(( $(date +%s) - t0 )) -lt "$secs" ] \
-      || { WHY="people.read on ${side^^} with the lead's key was refused: $(first "$out.err" "$out")"; return 1; }
+    M1_CALL_SECS=20 "lead_$side" call people.read --place "$COMPANY" null > "$out" 2> "$out.err" && break
+    { [ ! -s "$out.err" ] && [ ! -s "$out" ] || grep -q 'people.key_not_bound' "$out.err" "$out"; } && [ $(( $(date +%s) - t0 )) -lt "$secs" ] \
+      || { WHY="people.read on ${side^^} with the lead's key was refused: $(first "$out.err" "$out")$( [ -s "$out.err" ] || [ -s "$out" ] || echo "no answer in $secs s")"; return 1; }
     sleep 0.5
   done
   [ "$(actor "$out")" = "$LEAD" ] || { WHY="people.read on ${side^^} with the lead's key was answered as $(actor "$out"), not the lead $LEAD"; return 1; }
@@ -237,7 +238,7 @@ turn_kept() {
     if [ "$s" = a ]; then oa status > "$T/a.status" 2> "$T/a.status.err"; else ob status > "$T/b.status" 2> "$T/b.status.err"; fi \
       || { WHY="the door on ${s^^} does not answer status: $(first "$T/$s.status.err" "$T/$s.status")"; return 1; }
     grep -q "$A_VAULT" "$T/$s.status" || { WHY="\`status\` on ${s^^} does not show the vault ${A_VAULT:0:12}: $(first "$T/$s.status")"; return 1; }
-    speaks "$s" 30 || return 1
+    speaks "$s" 90 || return 1
   done
   room_of a "$T/a.room" && notes_of a "$T/a.notes" || return 1
   got=$(real_turn "$T/a.room" "$T/a.notes") || { TURN=""; return 0; }
