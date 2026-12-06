@@ -9,16 +9,24 @@ digest as an argument and never computes one.
 
 ## Modules (old lines they stand for; code lines without tests)
 
-- `hub_revision` (126) from `crates/oneiron-server/src/embedder/local/model_manager/revision.rs` (255) and
+- `hub_revision` (about 70) from `crates/oneiron-server/src/embedder/local/model_manager/revision.rs` (255) and
   `model_manager.rs` lines 386-405 (`check_cache_identity`). Public: `is_full_commit(&str) -> bool`,
   `check_plain_repo_and_revision(&str, &str) -> Result<(), RevisionRefusal>`, `pinned_commit(&str) -> Option<&str>`,
   `bind_transform_to_commit(&str, &str, bool) -> String`,
-  `plan_revision(repo, revision, operator_folder: bool, pinned_transform: Option<&str>) -> Result<RevisionPlan, RevisionRefusal>`,
-  `hub_revision_path(&str, &str) -> Result<String, RevisionRefusal>`,
-  `read_hub_revision_answer(&[u8]) -> Result<String, RevisionRefusal>`,
-  `ref_moved_warning(repo, requested, serving, now) -> Option<String>`. Not kept: the HTTP client, its timeouts and
-  the log lines (the spine's declared request); the warning names a re-embed in words, not the old command. Added: a
-  ceiling of 256 bytes on a repository part and a revision.
+  `plan_revision(repo, revision, operator_folder: bool, pinned_transform: Option<&str>) -> Result<RevisionPlan, RevisionRefusal>`
+  (`AsConfigured` or `FromPin`; never a request). Not kept (mend run 1, on the second readings): the hub lookup of a
+  ref (`/api/models/{repo}/revision/{ref}`), its answer's reader and the later moved-ref warning of FIX 9489. The
+  request table holds one GET, a pinned file at a commit; a pin names its commit, so a ref no pinned transform
+  resolves is refused (`NotACommit`), and every name must be plain, an operator folder's too (the old code took a
+  folder's names unchecked). Not kept either: the HTTP client, its timeouts and the log lines. Added: a ceiling of
+  256 bytes on a repository part and a revision.
+- THE MODEL CARD'S LICENCE (mend run 1): `weights_licence::card_licence(&[u8]) -> Option<String>` reads the
+  top-level `license:` of the card's front matter; `weights_pin::card_path(&ModelPin) -> Option<String>` is the
+  declared GET `/{repo}/resolve/{commit}/README.md`. The old build read no card at run time: its catalogue
+  (`crates/oneiron-server/src/model_artifacts/catalog.rs` lines 11-13) pinned "the licence evidence: the
+  repository's licence file, or its model card where the card is the only place the licence is declared", and a
+  manifest named "the id its model card declares" (`model_artifacts/licence.rs` line 8), checked by the people who
+  pinned it. Here a caller makes the pin, so the card at the pinned commit is read instead of the caller's id.
 - `exl3_frame` (164) from `crates/oneiron-server/src/models/native_exl3/wire.rs` (175) and the frame reading of
   `transport.rs`. Public: `encode_frame(&OutgoingFrame) -> serde_json::Result<Vec<u8>>`,
   `decode_payload(&[u8]) -> Option<IncomingFrame>`, `read_frame(&[u8]) -> Result<Option<(IncomingFrame, usize)>, FrameRefusal>`,

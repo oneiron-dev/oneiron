@@ -89,6 +89,37 @@ The pure modules of the earlier run: `PORTED.md`.
   from the first byte"); the organ's files and their partials are the organ's (G67).
 - PROCESS: the old endpoint read a loopback server as on-device; now no route with a host is this machine.
 
+### Mend run 1 (Sun 6 Dec 2026, on the two second readings)
+
+- LICENCE FROM THE CARD: `want` classes the licence the hub's model card declares AT THE PINNED COMMIT (`README.md`,
+  fetched by the declared resolve GET `weights_pin::card_path`; the want verb now calls `local.source.file`), never
+  the id the caller put in the pin. A card that names none, or names one the table does not class, is `Unknown`:
+  asked (shown with "none named on the card"), never taken as permissive; `local.licences.noncommercial` true takes
+  it with no yes, as the old setting took an unknown licence. The card's bytes are bound to the commit by the GET's
+  path; the value function cannot see the path, so the body must GET `card_path(pin)` and nothing else (G32).
+- ONE PIN A ROW, ONE PIN A MODEL: a want whose pin is not the standing row's is refused (`NotTheStandingPin`); a
+  want of a model that another pin of this machine holds is refused (`ModelPinnedOtherwise`: drop the other first).
+  `model.slot` names a model, not a revision, so describe calls two pins of one model never ready.
+- WANT AND DROP, UNDONE HONESTLY: a want of present weights answers `Unchanged`: nothing written, nothing armed,
+  nothing to undo. A want that is taken puts a new row, or wants again a row that holds no present weights (wanted
+  or failed): its undo, drop, removes no weights it did not bring. Drop's answer is now the want that brings the
+  row back (`local.form.want_asked`: the pin it dropped and the yes given to its licence line), the input of its
+  undo `local.weights.want`; so drop stays undoable (the gate's sentence 9: a want and one fetch bring the same
+  hashes back), not OneWay.
+- A FETCH RUN: `file_held` and `fetch_next` take a `FetchRun`, which only `fetch_begins` makes and which clears the
+  `checked` list: a list read back from a cut run makes nothing present and plans no later file.
+- GRANTS: the pack's own Grant holds its fetch job only (serve and describe are answered for a caller). A member
+  reads status only: the brief gives a member want and drop "on a machine they hold", and no act names its machine
+  yet: NEEDS[GITB-N2] (filed by git-bridge). Until then want and drop are the Owner's.
+- BACK-OFF: the fetch job backs off 5 s first, doubling, at most 60 s, the defaults of `local.fetch.retry_first_secs`
+  and `local.fetch.retry_longest_secs`. A job cannot read a Setting for its back-off yet: a changed key changes no
+  retry until it can (TAG-N1 in the needs list).
+- WORDS: `local.no_such_weights` is no longer declared (no verb ended in it). `local.update` is declared and read by
+  no code: no change hook of the season is declared, and no comment says one reads it.
+- NOT THE PACK'S (the lead files them): NEEDS[LOCAL-FETCH-REDIRECT] (the hub answers the resolve GET with a redirect
+  to its file host, which the host does not follow) and NEEDS[G67] (a weights file is larger than the base host's
+  1 MiB answer). No follow of redirects and no chunked GET is written here.
+
 ## What stays after an erase
 
 `local.weights` holds pins of public models (ids, a hub repository, a commit, file paths, digests and lengths, a
