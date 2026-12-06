@@ -62,7 +62,7 @@ compiled body or none (`with_declaration` refuses a declaration with verbs).
 
 | new module | lines | old file, lines it stands for |
 |------------|-------|-------------------------------|
-| `weights_licence` | 142 | `crates/oneiron-server/src/model_artifacts/licence.rs` (231) |
+| `weights_licence` | 143 | `crates/oneiron-server/src/model_artifacts/licence.rs` (231) |
 | `weights_pin` | 123 | `crates/oneiron-server/src/model_artifacts/manifest.rs` (213); `embedder/local/model_manager.rs` lines 31, 936-942 |
 | `weights_state` | 78 | `crates/oneiron-server/src/model_artifacts/install.rs` lines 198-216, 499-530, 691-712 (about 75 of 799) |
 | `this_machine` | 58 | DROP rows: `oneironer/endpoint.rs` lines 9-11, 154-170; the supervisor's "ready after the probe" |
@@ -90,7 +90,7 @@ The pure modules of the earlier run: `PORTED.md`.
   left inside after the pair, stays in the id (no table id: asked). A card names none (asked) when a second key a
   YAML reader reads as `license` stands in it (spaced, quoted, escaped, explicit, aliased, anchored or tagged), when
   the value goes on in an indented next line, or when the `license:` line sits inside a quoted or flow value an
-  earlier line left open. A "none named" card is still taken on the yes to that line, so no card is stuck.
+  earlier line left open, or after a document end (`...`) or a directive (`%`). A "none named" card is still taken on the yes to that line, so no card is stuck.
 - PIN: the old `class`, `format`, `quant` and `base_models` fields are not in the pin (the catalogue's model row and
   the organ's loader hold them). Added ceilings: 4,096 files, 256 bytes and no control character in a licence id.
   "Listed twice" is one ordered set (the old scan of the earlier files per file was quadratic).
