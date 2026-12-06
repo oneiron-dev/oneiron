@@ -119,7 +119,8 @@ digest as an argument and never computes one.
 - The score read: `decision_read/` tests (used as cases here in part), `decision_read/host.rs`,
   `M/native_call_capture.rs` (the receipt's evidence: the spine's).
 - Drafter and media: `M/drafter_serving.rs` (its identities, fit and load set's check are `drafter_load_set` since
-  the first build; the serving seam and the restart stay the organ host's), `W/drafter_binding.rs`, `W/evaluator_incarnation.rs`,
+  the first build, with `W/drafter_binding.rs`'s choice of the seat; the serving seam and the restart stay the organ
+  host's), the rest of `W/drafter_binding.rs`, `W/evaluator_incarnation.rs`,
   `W/media_worker.rs` (its probe's tone and judgement are in `runtime_probe` since the first build; the activity
   read and the launch stay the organ host's).
 - A loaded model as the port's form: `crates/oneiron-llm/src/local/` (the backend trait is `model-wire`'s row).

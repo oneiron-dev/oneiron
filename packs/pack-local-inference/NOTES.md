@@ -3,7 +3,7 @@
 THE THREE NUMBERS (on the builders' machine, loaded by other work; `tools/crate_seconds.sh`, one run of three
 checks, the median): `cargo check -p pack-local-inference` after a one-line edit 0.95 s (the workspace's check after
 it 6.64 s), its tests 7.49 s; 4,681 lines of Rust in the crate when measured. This build
-added about 1,850 lines of code and 900 of tests (about 5,800 lines in the crate at the hand-in). 119 tests, all pure.
+added about 1,850 lines of code and 900 of tests (about 5,800 lines in the crate at the hand-in). 120 tests, all pure.
 
 ## What this build is
 
@@ -24,7 +24,8 @@ licence/hash/state/failover and offline-no-payment rules, organ-side logic in is
 - `bundle_ustar`: a tagger bundle's ustar archive read header by header, every old refusal kept;
 - `llama_launch_identity`: which launch answered (the one alias parser, the manifest's header check, a call's
   execution settings in canonical form);
-- `drafter_load_set`: a drafter beside its target (identities, the fit, the load set's whole listing);
+- `drafter_load_set`: a drafter beside its target (identities, the fit, the load set's whole listing, which runtime
+  takes a vault's draft);
 - `evidence_tie`: an answer keeps its claim of verified artifacts only with this launch's manifest and epoch;
 - `runtime_probe`: the one-token qualification, the speech runtimes' synthetic tone, and the judgement of a
   runtime's pins (ready, unverified, failed);
@@ -65,7 +66,7 @@ compiled body or none (`with_declaration` refuses a declaration with verbs).
 | `organ_entry` | 98 | REWRITE of `embedder/local/mod.rs` (722), `oneironer/mod.rs` (659), `oneironer/wire.rs` (73): the decisions only |
 | `bundle_ustar` | 200 | `oneironer/bundle/archive/ustar.rs` (278; the reads and the hasher left out) |
 | `llama_launch_identity` | 106 | `models/llama_identity.rs` (408; about 150 of it) and `oneiron-model/src/llm/backend_identity.rs` lines 1-55 |
-| `drafter_load_set` | 114 | `models/drafter_serving.rs` lines 60-188 (about 130 of 696); `oneiron/src/drafter/load_set.rs` lines 43, 55-68 |
+| `drafter_load_set` | 184 | `models/drafter_serving.rs` lines 60-188 (about 130 of 696); `oneiron/src/drafter/load_set.rs` lines 43, 55-68; `worker_host/drafter_binding.rs` lines 51-158 (about 80 of 385) |
 | `evidence_tie` | 22 | `models/exl3_evidence.rs` (109; the tie, lines 1-82) |
 | `runtime_probe` | 177 | `models/worker_host/probe.rs` lines 1-32, 61-87, 521-638 (about 180 of 714); `media_worker.rs` lines 13-21, 48-67, 318-325, 343-361, 425-442 (about 60 of 453) |
 | `settings_read` | 107 | the old constants the keys replace (each module's own row) |
