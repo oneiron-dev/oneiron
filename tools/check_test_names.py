@@ -6,7 +6,7 @@ What it does
   per test: target, test path, state, ignore reason) and the output of `cargo test --workspace --no-fail-fast`.
   A baseline test is found when a test of the same path (module path and function name) is in the target the cut
   sent it to, in the same state (ok or ignored) with the same ignore reason. The cut is the table MOVED below:
-  the two rules of form are modules of core-base, and the Gate's tests sit in the Gate's three crates under the
+  the two rules of form are modules of core-base, and the Gate's tests sit in the Gate's crates under the
   module path they had. A doc test is matched by the item it documents (its file and line change with a move).
   Tests that are new since the baseline are counted, not judged.
 
@@ -14,7 +14,7 @@ What it does
   `members run: <member>=<its test targets> ...`. When the log holds that line, the baseline tests of THOSE members
   are held by name and state, and the others are counted as not looked at. A baseline test that is not in the log
   is not looked at when no crate the cut may have sent it to ran. Where the cut may have sent it to one of several
-  crates (the Gate's three) and only some of them ran, the sources decide: it is not looked at when a crate that did
+  crates (the Gate's) and only some of them ran, the sources decide: it is not looked at when a crate that did
   not run still holds its name, and MISSING otherwise (it was in a crate that ran, and is gone). The whole
   workspace's log after the merge judges every baseline test. A log without that line is a whole workspace's log.
 
@@ -37,13 +37,15 @@ from test_change import members_run, ran_line  # noqa: E402  (the one place of t
 MOVED = {
     "core_fingerprint": (["core_base"], "fingerprint::"),
     "core_register": (["core_base"], "register::"),
-    "core_gate": (["core_gate", "core_gate_read", "core_gate_bodies"], ""),
+    "core_gate": (["core_gate", "core_gate_read", "core_gate_bodies", "core_gate_tests"], ""),
     "core_fingerprint[doc]": (["core-base[doc]", "core_base[doc]"], ""),
     # core-memory's integration tests are one test binary since the core wave (one link, not eight): a file is a module.
     "rows[tests/rows.rs]": (["memory[tests/memory/main.rs]"], "rows::"),
     "second_pass[tests/second_pass.rs]": (["memory[tests/memory/main.rs]"], "second_pass::"),
     "third_pass[tests/third_pass.rs]": (["memory[tests/memory/main.rs]"], "third_pass::"),
     "fourth_pass[tests/fourth_pass.rs]": (["memory[tests/memory/main.rs]"], "fourth_pass::"),
+    # The stub of the notes pack is the test client since the core wave of 4 Dec 2026: the crate moved, its tests as they were.
+    "pack_notes": (["proofs_test_client"], ""),
     "core_gate[doc]": (["core_gate[doc]", "core-gate[doc]", "core_gate_read[doc]", "core-gate-read[doc]", "core_gate_bodies[doc]", "core-gate-bodies[doc]"], ""),
 }
 
@@ -123,7 +125,7 @@ def self_test():
     gate = [run("unittests src/lib.rs", "core_gate_read"), "test tests::judges ... ok"]
     some = lambda *members: [ran_line(sorted(m for m, _ in members), dict(members))]
     a, b = ("alpha", ["alpha", "alpha[doc]"]), ("beta", ["beta", "walk[tests/walk.rs]"])
-    top, all_gate = ("core-gate", ["core_gate"]), [("core-gate", ["core_gate"]), ("core-gate-read", ["core_gate_read"]), ("core-gate-bodies", ["core_gate_bodies"])]
+    top, all_gate = ("core-gate", ["core_gate"]), [("core-gate", ["core_gate"]), ("core-gate-read", ["core_gate_read"]), ("core-gate-bodies", ["core_gate_bodies"]), ("core-gate-tests", ["core_gate_tests"])]
     gone, in_read = (lambda target, name: False), (lambda target, name: target == "core_gate_read")
     cases = [  # what, the log's lines, exit code, missing, not looked at (None: a whole workspace's log)
         ("the whole workspace, every baseline test there", alpha + beta + gate, 0, 0, None),
@@ -137,7 +139,7 @@ def self_test():
         ("some members: a test the cut sent to one of three crates, held by one that did not run: not looked at", some(a, top) + alpha, 0, 0, 3, in_read),
         ("some members: the same test, held by no crate that did not run: MISSING", some(a, top) + alpha, 1, 1, 2, gone),
         ("some members: none of the three crates ran: not looked at, the sources are not asked", some(a) + alpha, 0, 0, 3, gone),
-        ("some members: the same test, all three crates ran and none holds it: MISSING", some(a, *all_gate) + alpha, 1, 1, 2),
+        ("some members: the same test, all the Gate's crates ran and none holds it: MISSING", some(a, *all_gate) + alpha, 1, 1, 2),
         ("some members: the same test, found in the crate the cut sent it to", some(*all_gate) + gate, 0, 0, 4),
     ]
     held = []

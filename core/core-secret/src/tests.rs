@@ -206,9 +206,12 @@ fn se_1_secret_bytes_exist_only_in_custody_or_where_a_lend_or_a_reveal_put_them(
 
 #[test]
 fn se_2_custody_rows_stay_on_one_machine() {
+    // The custody's two kinds stay; the one kind of Secret's that travels is a capsule's registration (the
+    // encryption switch's inventory), which holds no key byte and no plain byte.
     let ks = kinds();
-    assert_eq!(ks.len(), 2);
-    assert!(ks.iter().all(|k| !k.stays_on_one_machine.is_empty()));
+    let custody: Vec<_> = ks.iter().filter(|k| k.name != inventory::KIND_CAPSULE_REGISTRATION).collect();
+    assert_eq!((ks.len(), custody.len()), (3, 2));
+    assert!(custody.iter().all(|k| !k.stays_on_one_machine.is_empty()));
 }
 
 #[test]

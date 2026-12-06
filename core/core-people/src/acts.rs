@@ -25,6 +25,8 @@ use std::collections::BTreeSet;
 pub const KIND_PERSON_ADMITTED: Name = Name::new("people.person_admitted");
 /// A person put out (left, or removed).
 pub const KIND_PERSON_PUT_OUT: Name = Name::new("people.person_put_out");
+/// A person who left or was put out comes back in, as the same identity, by an Owner's owner key.
+pub const KIND_PERSON_LET_BACK_IN: Name = Name::new("people.person_let_back_in");
 /// A key enrolled for a person.
 pub const KIND_KEY_ENROLLED: Name = Name::new("people.key_enrolled");
 /// A key removed.
@@ -54,6 +56,7 @@ pub const KIND_INVITEE_ACCEPTED_BY_ACCOUNT: Name = Name::new("people.invitee_acc
 pub const ACT_KINDS: &[Name] = &[
     KIND_PERSON_ADMITTED,
     KIND_PERSON_PUT_OUT,
+    KIND_PERSON_LET_BACK_IN,
     KIND_KEY_ENROLLED,
     KIND_KEY_REMOVED,
     KIND_HUMAN_BINDING,
@@ -64,7 +67,24 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_SIGN_IN_SWITCH,
     KIND_INVITEE_ACCEPTED,
     KIND_INVITEE_ACCEPTED_BY_ACCOUNT,
+    KIND_SUDO_MARK,
 ];
+
+/// Card T23-FIRST-KEY: the mark "made in a sudo mode opened by a fresh login (or a key) at `opened_at`", signed by
+/// the machine that may sign people in, for the person as its actor, right before the risky change it covers (the
+/// change names it as its one parent). It changes no standing; the fold of the change reads it in place of a key
+/// ([`crate::PeoplePart::sudo_mark_stands_in`]). It can NOT stand in for anything but the act signed right after it.
+pub const KIND_SUDO_MARK: Name = Name::new("people.sudo_mark");
+
+/// The payload of [`KIND_SUDO_MARK`]: whose mode, when it was opened and how, and its last use before this change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SudoMark {
+    pub person: PersonId,
+    /// True when a key of the person's own opened the mode; false for a fresh login.
+    pub opened_by_key: bool,
+    pub opened_at: Moment,
+    pub last_use: Moment,
+}
 
 // CHOICE[T2]: an end reaches every act it had not seen. People says, per kind, which standing it ends; the Gate's fold proves each end on its own branch and judges every other act against the proved ends.
 /// The standing of a key of a person: ended by its removal.
@@ -212,6 +232,13 @@ pub struct Handed {
     pub power: Power,
     /// Grant's: is the person the act is about an Owner, at the act's parents.
     pub person_is_owner: bool,
+    /// Grant's: was the person whose power is judged ([`power_judged_for`]; else the person the signer
+    /// proves) an Owner as the act knew the Grants, at its own parents. Read only by the two owning
+    /// acts on an Owner: a put-out of an Owner, and another person's removal of a key of an Owner.
+    /// `Some(false)`: such an act counts for nothing, also from a key of owner grade: a key keeps
+    /// its grade when its person's role as Owner is taken back.
+    // TRIAL[fo-c-people-2]: `None` is "the Gate's fold does not say yet": the rule then asks the grade of the proof alone. When `fold_people` fills it, this is a `bool` and the strictest value is `false`.
+    pub signer_is_owner: Option<bool>,
     /// Grant's: is the person the act puts out the vault's last Owner (GR-5).
     pub person_is_last_owner: bool,
     /// Machine's: is the signer a machine of this vault.
@@ -251,6 +278,7 @@ impl Handed {
             rooting,
             power: Power::Lacks,
             person_is_owner: false,
+            signer_is_owner: None,
             person_is_last_owner: false,
             signer_is_machine: false,
             signer_machine: None,
@@ -292,6 +320,13 @@ pub enum PutOutHow {
 pub struct PutOut {
     pub person: PersonId,
     pub how: PutOutHow,
+}
+
+/// `people.person_let_back_in`: the person the Owner lets back in. Their role is Grant's act in the
+/// same commit; the Grants that ended when they went out stay ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LetBackIn {
+    pub person: PersonId,
 }
 
 /// What kind of key it is (ARCH-0096 1.3: "a device's key, their passkey, or the authority key of
@@ -342,6 +377,16 @@ pub struct RecoveryRootSet {
     /// box: an act of the authority key counts as the kit's only with this key's signature beside
     /// it ([`kit_second_verifies`]). A root names both keys, or its act does not read (card T24).
     pub anchor: PublicKey,
+}
+
+/// `people.invitee_accepted` carrying the new key's own pins (the encryption switch's piece 11): [`InviteeAccepted`]'s
+/// fields, then the key's proof of its post-quantum keys (`core_vault::signer_pinned`, made on the invitee's device).
+/// The accept's signer is the key it binds, so the act vouches for its own pins and the fold pins them at it. A reader
+/// of [`InviteeAccepted`] reads the leading fields as before.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteeAcceptedPinned {
+    pub accepted: InviteeAccepted,
+    pub pinned: core_vault::part::SignerPinned,
 }
 
 /// `people.way_back_held`: the new key's enrolment and the lost keys' removal, as one attempt
@@ -575,6 +620,8 @@ pub fn person_about(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
         act.read::<Admitted>().map(|a| a.person)
     } else if *k == KIND_PERSON_PUT_OUT {
         act.read::<PutOut>().map(|a| a.person)
+    } else if *k == KIND_PERSON_LET_BACK_IN {
+        act.read::<LetBackIn>().map(|a| a.person)
     } else if *k == KIND_KEY_ENROLLED {
         act.read::<KeyEnrolment>().map(|a| a.person)
     } else if *k == KIND_KEY_REMOVED {
@@ -595,6 +642,8 @@ pub fn person_about(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
         act.read::<InviteeAccepted>().map(|a| a.admission.terms.person)
     } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
         act.read::<InviteeAcceptedByAccount>().map(|a| a.admission.terms.person)
+    } else if *k == KIND_SUDO_MARK {
+        act.read::<SudoMark>().map(|a| a.person)
     } else {
         None
     }
@@ -644,6 +693,8 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
         admitted(p, act, read(act)?, h)
     } else if *k == KIND_PERSON_PUT_OUT {
         put_out(p, act, read(act)?, h)
+    } else if *k == KIND_PERSON_LET_BACK_IN {
+        let_back_in(p, act, read(act)?, h, ancestry)
     } else if *k == KIND_KEY_ENROLLED {
         key_enrolled(p, act, read(act)?, h)
     } else if *k == KIND_KEY_REMOVED {
@@ -660,6 +711,8 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
         way_back_ended(p, act, read(act)?, h, ancestry)
     } else if *k == KIND_SIGN_IN_SWITCH {
         sign_in_switch(p, act, read(act)?, h)
+    } else if *k == KIND_SUDO_MARK {
+        sudo_mark(p, act, read(act)?, h)
     } else if *k == KIND_INVITEE_ACCEPTED {
         invitee_accepted(p, act, read(act)?, h)
     } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
@@ -676,6 +729,36 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
 fn host_vouches(p: &PeoplePart, h: &Handed, act: &SignedAct, person: &PersonId) -> bool {
     h.rooting.is_host(&act.body.signer) && act.body.actor.is_none_or(|actor| actor == person.0) && (!h.person_is_owner || !p.owner_key_required())
 }
+
+/// True when the signer acts AS AN OWNER for one of the two owning acts on an Owner (a put-out of
+/// an Owner; another person's removal of a key of an Owner). Two answers, and both are asked:
+/// - Grant's, handed in: the signer's person IS an Owner at the act's own parents
+///   ([`Handed::signer_is_owner`]). A key keeps its owner grade when its person's role as Owner is
+///   taken back, so the grade alone would let a former Owner reach an Owner with the old key.
+/// - People's one answer ([`crate::whom::whom_signer_proves`]) of the part as it stands: the proof
+///   is of owner grade: a bound owner key that is not limited, the kit, or on our host the first
+///   Owner's own sign-in while the vault holds no owner key (PE-7). Never the word of a machine for
+///   a signed-in member.
+fn signs_as_an_owner(p: &PeoplePart, h: &Handed, act: &SignedAct) -> bool {
+    h.signer_is_owner != Some(false)
+        && crate::whom::whom_signer_proves(p, &h.rooting, &crate::whom::SignerSeen::as_folded(p, act)).is_some_and(|w| w.owner_grade())
+}
+
+/// [`signs_as_an_owner`] for an end that is already proved and lands on a later state. The grade is
+/// read of the roster's record of the signing key WHATEVER ITS STATE: an end of the same moment
+/// may have removed that key or put its person out, and the proof judged its standing (card T2).
+/// A key the roster never held is our host's, for the first Owner's own sign-in while the vault
+/// holds no owner key (PE-7); a machine's word for any other actor is never of owner grade.
+fn proved_as_an_owner(p: &PeoplePart, h: &Handed, act: &SignedAct) -> bool {
+    let key = &act.body.signer;
+    h.signer_is_owner != Some(false)
+        && match p.roster.get(key) {
+            Some(r) => r.owner_grade && !r.limited,
+            None => h.rooting.is_host(key) && !p.owner_key_required() && p.first.is_some_and(|first| act.body.actor.is_none_or(|actor| actor == first.0)),
+        }
+}
+
+const NO_OWNERS_OWNER_KEY: &str = "an Owner is put out only by an Owner, with an owner key: no former Owner's key, no passkey, no other key, no sign-in once the vault has held an owner key";
 
 fn require_in(p: &PeoplePart, person: &PersonId) -> Result<(), Refusal> {
     match p.standing(person) {
@@ -768,17 +851,46 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
     };
     PERSON_LIFE.go(state_in(p, &x.person), by, PersonState::Out)?;
     if h.person_is_last_owner {
-        return refuse(words::LAST_OWNER, "the last Owner can never be removed");
+        return Err(Refusal::new(words::LAST_OWNER, format!("the vault would lose its last Owner; {}", crate::start::LOCK_OUT_WAY)));
     }
     let signer = act.body.signer;
     let allowed = match x.how {
         PutOutHow::Leave => p.person_of_key(&signer) == Some(x.person) || host_vouches(p, h, act, &x.person),
-        PutOutHow::Remove => h.power == Power::Holds,
+        PutOutHow::Remove => {
+            // Putting an Owner out is an owning act, as removing an Owner's key is (PE-11): the power
+            // to remove, which the default roles give an Admin and a Deputy, does not carry it alone.
+            if h.person_is_owner && !signs_as_an_owner(p, h, act) {
+                return refuse(words::NOT_AN_OWNER_KEY, NO_OWNERS_OWNER_KEY);
+            }
+            h.power == Power::Holds
+        }
     };
     if !allowed {
         return refuse(words::SIGNER_LACKS_POWER, "a person leaves on their own proof; a removal needs the power to remove");
     }
     p.put_out(&x.person);
+    Ok(())
+}
+
+/// A person who left or was put out comes back in (the owner's ruling on removal; ARCH-0043: what
+/// they wrote stayed theirs). An owning act, as putting out an Owner is: only an Owner, with an
+/// owner key ([`signs_as_an_owner`]); the power to add or remove people does not carry it. Their
+/// keys that were not removed speak for them again; a removed key stays removed (PE-9).
+fn let_back_in(p: &mut PeoplePart, act: &SignedAct, x: LetBackIn, h: &Handed, ancestry: Option<&Ancestry>) -> Result<(), Refusal> {
+    use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
+    let from = state_in(p, &x.person);
+    if from == PersonState::In {
+        return refuse(words::ALREADY_ON_ROSTER, "the person is already in");
+    }
+    if from == PersonState::Outside {
+        return refuse(words::PERSON_UNKNOWN, "only a person who was in the vault is let back in");
+    }
+    if !signs_as_an_owner(p, h, act) {
+        return refuse(words::NOT_AN_OWNER_KEY, "a person is let back in only by an Owner, with an owner key");
+    }
+    PERSON_LIFE.go(from, PersonMove::LetBackIn, PersonState::In)?;
+    // Folded without the log's ancestry (in order, one act after another), it lifts every open put-out.
+    p.let_back_in(&x.person, act.id(), |out| ancestry.is_none_or(|a| crate::had_seen(out, &act.body.parents, a)));
     Ok(())
 }
 
@@ -933,8 +1045,10 @@ fn key_removed(p: &mut PeoplePart, act: &SignedAct, r: KeyRemoval, h: &Handed) -
         if s.person == r.person {
             true
         } else {
-            if held_owner_key && !s.owner_grade {
-                return refuse(words::NOT_AN_OWNER_KEY, "only an owner key removes an owner key");
+            // PE-11, and its reach to every key of an Owner: one who came in as a member holds keys
+            // of no owner grade, and the power to remove alone must not leave them keyless.
+            if (held_owner_key || h.person_is_owner) && !signs_as_an_owner(p, h, act) {
+                return refuse(words::NOT_AN_OWNER_KEY, "another person removes an owner key, or any key of an Owner, only as an Owner, with an owner key");
             }
             h.power == Power::Holds
         }
@@ -967,14 +1081,24 @@ fn end_key(p: &mut PeoplePart, r: &KeyRemoval, rec: KeyRecord) -> Result<(), Ref
 }
 
 /// For the Gate's fold of an end that is already proved (card T2; a key's removal or a
-/// put-out): it writes what the end writes WITHOUT judging its signer again, since an end of the
-/// same moment may have removed that signer. The roster's key state, the binding, the recovery
-/// root and its anchor, the person's standing and the end's act are written as [`fold_act_at`]
-/// writes them, so two ends of one moment give the same part in either order. `handed` and
-/// `ancestry` are the values of the ordinary fold; the proof judged them. On a refusal the part
-/// is unchanged.
+/// put-out): it writes what the end writes WITHOUT judging its signer's standing again, since an
+/// end of the same moment may have removed that signer. The roster's key state, the binding, the
+/// recovery root and its anchor, the person's standing and the end's act are written as
+/// [`fold_act_at`] writes them, so two ends of one moment give the same part in either order. On a
+/// refusal the part is unchanged.
+///
+/// ONE RULE IS JUDGED AGAIN, against the state the end LANDS on: a removal of a person who is an
+/// Owner there. The signer of an end picks its parents, so a removal can be proved on a branch from
+/// before the give that made its person an Owner. `handed` says it of the landing:
+/// - `person_is_owner`: Grant's answer of the state the end lands on (not of the end's own branch);
+/// - `signer_is_owner`: Grant's answer for the signer at the act's own parents, as in the ordinary fold.
+///
+/// With `person_is_owner`, the removal lands only when its signer was an Owner and the roster's
+/// record of the signing key is of owner grade ([`proved_as_an_owner`]); else it counts for nothing
+/// with `people.not_an_owner_key`. With the strictest values ([`Handed::new`]) nothing is asked,
+/// and the end lands as it was proved.
 pub fn fold_proved_end(part: &mut PeoplePart, act: &SignedAct, handed: &Handed, ancestry: &Ancestry) -> Result<(), Refusal> {
-    let _ = (handed, ancestry);
+    let _ = ancestry;
     use crate::person::{PERSON_LIFE, PersonMove, PersonState, state_in};
     let mut next = part.clone();
     let k = &act.body.kind;
@@ -992,6 +1116,9 @@ pub fn fold_proved_end(part: &mut PeoplePart, act: &SignedAct, handed: &Handed, 
             PutOutHow::Leave => PersonMove::Leave,
             PutOutHow::Remove => PersonMove::Remove,
         };
+        if x.how == PutOutHow::Remove && handed.person_is_owner && !proved_as_an_owner(&next, handed, act) {
+            return refuse(words::NOT_AN_OWNER_KEY, NO_OWNERS_OWNER_KEY);
+        }
         let from = state_in(&next, &x.person);
         if from != PersonState::Out {
             PERSON_LIFE.go(from, by, PersonState::Out)?;
@@ -1270,6 +1397,20 @@ fn invitation_still_open(p: &PeoplePart, act: &SignedAct, admission: &InviterAdm
     if crate::person::state_in(p, &t.person) != crate::person::PersonState::Outside {
         return refuse(words::ALREADY_ON_ROSTER, "the person is on the roster already: one record per person");
     }
+    Ok(())
+}
+
+/// `people.sudo_mark` (card T23-FIRST-KEY): it counts only on a hosted vault, signed by our host for the first Owner
+/// (the act names no actor: our host's key speaks for them), or by a machine that holds the power to sign people in
+/// at the act's parents, for the person as its actor; with a last use not later than the act and not before the mode
+/// opened. It is kept with its signer, for the change signed right after it.
+fn sudo_mark(p: &mut PeoplePart, act: &SignedAct, m: SudoMark, h: &Handed) -> Result<(), Refusal> {
+    let by_host = matches!(h.rooting, Rooting::Hosted { host } if host == act.body.signer) && act.body.actor.is_none() && p.first_person() == Some(m.person);
+    let by_machine = matches!(h.rooting, Rooting::Hosted { .. }) && h.signs_people_in.is_some() && act.body.actor == Some(m.person.0);
+    if !(by_host || by_machine) || m.last_use > act.body.at || m.opened_at > m.last_use {
+        return refuse(words::NOT_SIGNED_IN_HERE, "a sudo mode's mark is signed on a hosted vault by the machine that may sign people in, for the person as its actor");
+    }
+    p.note_sudo_mark(act.id(), m, act.body.signer);
     Ok(())
 }
 

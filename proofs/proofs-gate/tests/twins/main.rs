@@ -5,5 +5,6 @@
 
 mod commit_number;
 mod every_read_verb;
+mod owner_standing;
 mod receipt;
 mod removal;

@@ -1,8 +1,10 @@
 # core-scope: notes of the builder (notion 3, Scope)
 
-`cargo check -p core-scope` after a warm one-line edit: 0.22 s | `cargo test -p core-scope`: 1.03 s | lines of Rust: 4,925
+`cargo check -p core-scope` after a warm one-line edit: 1.00 s | `cargo test -p core-scope`: 1.36 s | lines of Rust: 4,955
 
-(`tools/crate_seconds.sh core-scope` at the end of the second core wave's run on a plain table's reader rule, on the builders' host at 5 jobs, beside other builders. Before it: 0.23 s, 1.18 s, 4,830 lines.)
+(`tools/crate_seconds.sh core-scope` at the last code commit of the fan-out's fourth Memory run, on the builders' host at 5 jobs, beside other builders, load average over 50. At the end of the second core wave's run on a plain table's reader rule: 0.22 s, 1.03 s, 4,925 lines. Before it: 0.23 s, 1.18 s, 4,830 lines.)
+
+- scope-fo-1 | CROSS-NOTION | medium | "a sealed row is sealed from everyone else": besides an Owner, the WRITER of a row at the sealed band opens it (`reader::sealed_row_opened_by_its_writer`; the fan-out's need CLIP-N4). The rule reads the reader's NAME, so it is asked with ONE reader's own value, once for every reader an answer reaches, and never with a value met into one (`met_into_one` keeps the caller's name). `reader_scope` is unchanged: nobody but an Owner is given a sight at the sealed band. Which row is a reader's own, and that a row sealed by its lineage is not, is the caller's (Memory's) to say.
 
 (`tools/crate_seconds.sh core-scope` at the end of the sixth run of the core wave, on a shared build machine at 4 jobs; the whole workspace checks again in 2.56 s. At the end of the fifth run: 0.28 s, 1.08 s, 4,575 lines (by this run's count 2,839 above the test modules, `test_values.rs` counted with the tests). At the end of the fourth run: 0.28 s, 1.45 s, 4,305 lines, of which 2,512 above the test modules; at the end of the third run: 0.41 s, 1.02 s, 4,051 lines, of which 2,380 above the test modules by the same count; at the end of the second: 0.25 s, 0.85 s, 3,739 lines.)
 

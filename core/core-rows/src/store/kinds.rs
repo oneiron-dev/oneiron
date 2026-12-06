@@ -89,6 +89,14 @@ pub enum ReaderRule {
     /// Whoever may read the row's place and every row it names as a source. A row that names no
     /// source is read by the Owner alone.
     ReadersOfSources,
+    /// The row's named HOLDERS read it, and the vault's Owner (the row only named holders read: NOTE-N9 and its
+    /// family; the owner's ruling PERSONBAND-OWNER-READ: the Owner opens, reads and may edit every row, and his
+    /// access to a row he does not hold is the access record's, `core_scope::reader::owner_access`): Memory's move
+    /// writes the list (`core_rows::memory::Holders`) beside the row, the writer its first holder; the place,
+    /// moment, band and sources still admit each holder (the rule narrows, never widens). Fits a Memory entity or
+    /// record only (`KindDecl::reader_rule_fits`). It can NOT open a row to another member the row's list does not
+    /// name, nor to anyone the row's place, band or sources keep out, nor to a holder named by a body at the write.
+    Holders,
 }
 
 impl ReaderRule {
@@ -119,6 +127,38 @@ pub fn key_in_parts(key: &[u8]) -> bool {
     ids == 0 || key.get(ids).is_none_or(|next| *next == KEY_PART)
 }
 
+/// The names of the nineteen notions of the core: the prefixes the core's own declaration declares under, and that
+/// no pack may take. Every table of the core sits under one of them.
+// TRIAL[fo-c-memory-3]: the same list as `core_pack::CORE_PREFIXES`, held here so that a notion below Pack can ask it; that constant becomes a re-export of this one (a test of `proofs-host` holds the two equal until then).
+pub const CORE_PREFIXES: &[Name] = &[
+    Name::new("fingerprint"),
+    Name::new("register"),
+    Name::new("scope"),
+    Name::new("secret"),
+    Name::new("store"),
+    Name::new("vault"),
+    Name::new("memory"),
+    Name::new("people"),
+    Name::new("setting"),
+    Name::new("grant"),
+    Name::new("machine"),
+    Name::new("project"),
+    Name::new("line"),
+    Name::new("schedule"),
+    Name::new("replica"),
+    Name::new("run"),
+    Name::new("checkin"),
+    Name::new("pack"),
+    Name::new("gate"),
+];
+
+/// The notion whose tables only the core's own moves write and take out, when `table` is one of them: every notion
+/// but Memory, whose tables hold the packs' own rows. `None` for a table of Memory's and for a pack's table.
+/// It reads the table's name alone and no row.
+pub fn core_only_table(table: &Name) -> Option<&'static Name> {
+    CORE_PREFIXES.iter().find(|notion| **notion != crate::memory::MEMORY && table.is_under(notion))
+}
+
 /// The declaration of one kind of row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KindDecl {
@@ -147,12 +187,52 @@ pub struct KindDecl {
     /// declaration written before the field keeps its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub personal_export_setting: Option<Name>,
+    /// Kinds with whose rows a row of THIS kind goes: `erased_with`, declared from the other side, for a kind
+    /// whose declaration this pack cannot write (the core's `people.person`: a row about a person or an agent
+    /// goes with the erase of that person). A row of this kind goes with the erase or the delete of a row of a
+    /// named kind when its key hangs on that row's whole key (`<person id>/charter`) or its lineage names it. It
+    /// takes no row of any other kind with it, and gives nobody a read. Left out of the stored form when empty,
+    /// so a declaration written before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goes_with: Vec<Name>,
+    /// Need DOCED-KIND (run J3, need G45): the acts of ANOTHER pack that write rows of this kind through Memory's
+    /// doors: an entity's text document (`MemoryCalls::edit`, `fork_at`, `fork_at_and_edit`, `import`) and a record
+    /// (`MemoryCalls::put_record`). Each entry is a power (`documents.edit`), or a pack's name for every power under
+    /// it (`documents`); the act must have been judged on such a power of the calling pack. Empty (the default):
+    /// only the declaring pack writes. It gives nobody a read, and no other move (an entity's facts, a claim, an
+    /// edge, a delete, an archive) of another pack. Left out of the stored form when empty, so a declaration
+    /// written before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writer_admission: Vec<Name>,
+    /// Need G48: the ONE layout of this kind's documents (marked text, map, movable list or tree). Only an entity
+    /// with a document declares one ([`KindDecl::document_layout_fits`]). Left out of the stored form when absent,
+    /// so a declaration written before the field keeps its bytes; a declaration that names a layout this build
+    /// does not know does not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_layout: Option<crate::layout::DocumentLayout>,
+    /// Need G50: the core-only admission of ONE pack as the writer of this kind of the core's: the one installed
+    /// pack that fills the port, by its pin, doing the one operation (`crate::conversation`). Only the core's own
+    /// declaration sets it (a pack's declaration that does is refused). It gives nobody a read, admits no other
+    /// pack, no other kind of the core's, no delete and no erase; erase and receive stay the core's. Left out of
+    /// the stored form when absent, so a declaration written before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeper_port: Option<KeeperPort>,
+}
+
+/// Need G50: the port whose ONE filler writes a kind of the core's, and the one operation it may do there
+/// ([`KindDecl::keeper_port`]). Core-only: no pack declares one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeeperPort {
+    /// The port the core offers; the pack that fills it is the keeper.
+    pub port: Name,
+    /// What the keeper may do to a row of the kind (`crate::conversation::OPERATION_CREATE_ONCE`).
+    pub operation: Name,
 }
 
 impl KindDecl {
     /// A kind with the defaults: it travels, a restore takes the image's rows, the owner's own
     /// archive brings it back live, nothing is erased with it, nothing is indexed, no reader
-    /// rule is declared, its rows are personal to nobody.
+    /// rule is declared, its rows are personal to nobody and go with no other kind's rows.
     pub fn new(name: Name, table: Name, shape: Shape) -> KindDecl {
         KindDecl {
             name,
@@ -166,7 +246,32 @@ impl KindDecl {
             indexed: Indexed::default(),
             readers: ReaderRule::Undeclared,
             personal_export_setting: None,
+            goes_with: Vec::new(),
+            writer_admission: Vec::new(),
+            document_layout: None,
+            keeper_port: None,
         }
+    }
+    /// This kind with its documents declared of `layout` (need G48).
+    pub fn laid_out_as(mut self, layout: crate::layout::DocumentLayout) -> KindDecl {
+        self.document_layout = Some(layout);
+        self
+    }
+    /// True when the kind's layout fits its shape: none, or an entity whose document is text (a marked text's words
+    /// are the entity's text document; a map, a list and a tree are its layout's rows alone). A pack's declaration
+    /// that fails this is refused where declarations are validated.
+    pub fn document_layout_fits(&self) -> bool {
+        self.document_layout.is_none() || self.shape == Shape::Entity { document: Some(DocumentForm::Text) }
+    }
+    /// Need DOCED-KIND: true when an act judged on `power` of the pack `pack` writes this kind's rows by
+    /// [`KindDecl::writer_admission`]: the power is the pack's own, and an entry names it or the pack.
+    pub fn admits_writer(&self, pack: &Name, power: &Name) -> bool {
+        power.is_under(pack) && self.writer_admission.iter().any(|admitted| power.is_under(admitted))
+    }
+    /// This kind with its rows declared as going with the rows of `kinds` (see the field `goes_with`).
+    pub fn goes_with(mut self, kinds: &[Name]) -> KindDecl {
+        self.goes_with = kinds.to_vec();
+        self
     }
     /// This kind with its rows declared personal to the person their place names; `setting` is the
     /// key that lets an Owner's whole-vault export carry another member's rows of it.
@@ -179,8 +284,15 @@ impl KindDecl {
     /// `ReaderRule::SubjectAndOwner` fits NO kind for now: the rule compares the reader with the first stored id
     /// of the row's key, an id the pack chose, and which id a pack puts there is not settled.
     // TRIAL[cw2-m1-memory-2]: `SubjectAndOwner` fits a plain table again once the subject's id is settled (the person's id as the Gate proves it, or a mapping in the Gate).
+    /// `ReaderRule::Holders` fits a Memory entity or record (Memory's move writes the holders row beside such a
+    /// row) and no plain table: the Gate's view judges a plain table's rows by its own rule (a later run).
     pub fn reader_rule_fits(&self) -> bool {
-        self.readers.is_undeclared() || (self.shape == Shape::Table && self.readers != ReaderRule::SubjectAndOwner)
+        match self.readers {
+            ReaderRule::Undeclared => true,
+            ReaderRule::Holders => matches!(self.shape, Shape::Entity { .. } | Shape::Record),
+            ReaderRule::SubjectAndOwner => false,
+            ReaderRule::AnyoneInThePlace | ReaderRule::ReadersOfSources => self.shape == Shape::Table,
+        }
     }
     /// This kind with a reader rule declared (a plain table's; need G95).
     pub fn read_by(mut self, readers: ReaderRule) -> KindDecl {

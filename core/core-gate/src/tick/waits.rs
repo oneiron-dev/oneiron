@@ -73,7 +73,10 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
         }
     }
     drop(view);
-    let only_own = page.items.iter().all(|i| i.entry.kind == crate::kinds::KIND_RECEIPT);
+    // Need C-3: a page of the Gate's own receipts moves a cursor idle for longer than the feed is kept.
+    // A receipt's signature row is the Gate's own too: it comes with every receipt that travels.
+    let own = [crate::kinds::KIND_RECEIPT, crate::commit::KIND_RECEIPT_SIGNATURE];
+    let only_own = page.items.iter().all(|i| own.contains(&i.entry.kind)) && !super::upkeep::idle_past_retention(gate, FEED_READER, pass.times.recording);
     if woke == 0 && (!whole || only_own) {
         return;
     }
@@ -215,22 +218,24 @@ fn held_act_of(view: &dyn core_rows::store::View, tr: &TryRow) -> Option<crate::
 /// True when the firing `work` may not go on: its latest try was closed as revoked, or the Grant
 /// its record names was taken back since (the tick's steps run the settled asks before this
 /// step's recheck, so a go and a take-back that land between two ticks meet here first). What
-/// `markers::settle_one` asks before it resumes a firing's held act.
-pub(super) fn firing_revoked(gate: &Gate, work: core_run::WorkId) -> bool {
+/// `markers::settle_one` asks before it resumes a firing's held act. Need G22: also true when the person who armed
+/// the firing's row may no longer have it fire, or its job's switch is off where it fires (`due::held_firing_may_go`).
+pub(super) fn firing_revoked(gate: &Gate, work: core_run::WorkId, times: crate::types::Times) -> bool {
     let view = gate.store.snapshot();
     let Some(tr) = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id)).and_then(|t| core_run::read_try(&view, t)) else {
         return false;
     };
     tr.closed_as() == Some(&core_run::ClosedAs::Revoked)
         || tr.record().grant.is_some_and(|grant| !grant_stands(&gate.folded.grant, &GrantId(grant)))
+        || !super::due::held_firing_may_go(gate, work, times)
 }
 
 /// Why the firing `work` may not run its body again, if it may not, in Run's words: the ruling's
 /// check ([`firing_revoked`]), then Run's own fence for a try that may be parked
 /// (`core_run::latest_try_stands`, RN-3). What `markers::inner_acts_decided` asks before a waiting
 /// act's body runs again.
-pub(super) fn firing_stopped(gate: &Gate, work: core_run::WorkId) -> Option<core_base::register::Name> {
-    if firing_revoked(gate, work) {
+pub(super) fn firing_stopped(gate: &Gate, work: core_run::WorkId, times: crate::types::Times) -> Option<core_base::register::Name> {
+    if firing_revoked(gate, work, times) {
         return Some(core_run::words::GRANT_GONE);
     }
     core_run::latest_try_stands(&gate.store.snapshot(), core_machine::MachineId(gate.machine), work).err().map(|r| r.word)

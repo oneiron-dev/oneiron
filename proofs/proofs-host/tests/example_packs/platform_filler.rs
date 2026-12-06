@@ -11,7 +11,7 @@ use super::platforms::{Described, EncodeRequest, Encoded, port};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, Undo, VerbDecl, Version};
 
 /// What the entry for `encode` is, which is the filler's own choice: the operation's declaration does not say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,12 +22,19 @@ pub enum Encodes {
     Counting,
     /// The same count, declared as a send: a member's call of it is held for the Owner.
     Sending,
+    /// A send whose verb says its answer is NOT KEPT (a paid call whose words must not stay): held for the Owner
+    /// like every send; its answer is handed once to the act that waits on it.
+    SendingUnkept,
+    /// A relay: reversible work that hands the text on to the platform of this name through the same port, and
+    /// waits on that platform's entry when it is held.
+    RelayingTo(&'static str),
 }
 
 pub struct Filler {
     declaration: Declaration,
     describe: Name,
     counts: bool,
+    relays_to: Option<Name>,
 }
 
 /// The longest text every example platform takes.
@@ -52,6 +59,13 @@ pub fn filler(pack: &'static str, encodes: Encodes) -> (Declaration, Filler) {
         Encodes::Reading => VerbDecl::read(encode.clone(), port::FORM_ENCODE_REQUEST, port::FORM_ENCODED),
         Encodes::Counting => VerbDecl::write(encode.clone(), port::FORM_ENCODE_REQUEST, port::FORM_ENCODED, classes::REVERSIBLE_WORK, Undo::Unstated, &[effect.clone()]),
         Encodes::Sending => VerbDecl::write(encode.clone(), port::FORM_ENCODE_REQUEST, port::FORM_ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[effect.clone()]),
+        Encodes::SendingUnkept => VerbDecl { answer_not_kept: true, ..VerbDecl::write(encode.clone(), port::FORM_ENCODE_REQUEST, port::FORM_ENCODED, classes::OUTBOUND_SEND, Undo::OneWay, &[effect.clone()]) },
+        // An entry that calls the port again lists the operation, as every verb that calls one does.
+        Encodes::RelayingTo(_) => VerbDecl::write(encode.clone(), port::FORM_ENCODE_REQUEST, port::FORM_ENCODED, classes::REVERSIBLE_WORK, Undo::Unstated, &[effect.clone()]).calling(port::PLATFORM, port::ENCODE),
+    };
+    let relays_to = match encodes {
+        Encodes::RelayingTo(next) => Some(Name::new(next)),
+        _ => None,
     };
     if entry.is_write() {
         d.kinds = vec![KindDecl::new(table_encoded(pack), table_encoded(pack), Shape::Table)];
@@ -63,7 +77,7 @@ pub fn filler(pack: &'static str, encodes: Encodes) -> (Declaration, Filler) {
     d.ports_filled = vec![port::PLATFORM];
     d.grant_asked.powers = [describe.clone(), encode].into_iter().collect();
     d.words.error_words = vec![name_under(pack, "unreadable")];
-    (d.clone(), Filler { declaration: d, describe, counts })
+    (d.clone(), Filler { declaration: d, describe, counts, relays_to })
 }
 
 impl CompiledBody for Filler {
@@ -71,13 +85,21 @@ impl CompiledBody for Filler {
         self.declaration.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let pack = self.declaration.name.clone();
         let unreadable = || Refusal::new(name_under(pack.as_str(), "unreadable"), format!("the request of {name} does not read as the port's form"));
         // The entry's own name says the operation. The request is the `args` of the frame; nothing else is in it.
         let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         if name == &self.describe {
             return Ok(Answer { output: postcard::to_allocvec(&Described { platform: pack, longest_text: LONGEST_TEXT }).expect("plain data"), ..Answer::default() });
+        }
+        if let Some(next) = &self.relays_to {
+            // The relay: the request goes on as it came; an entry that is held there is waited on by this one.
+            return match core.call_port(&PortCall::new(port::PLATFORM, port::ENCODE).filled_by(next.clone()), &request, None) {
+                PortAnswer::Answered(output) => Ok(Answer { output, ..Answer::default() }),
+                PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+                other => Err(other.answered().err().unwrap_or_else(|| unreadable())),
+            };
         }
         let EncodeRequest { text } = postcard::from_bytes(&request).map_err(|_| unreadable())?;
         let encoded = Encoded { frame: format!("{pack}:{text}").into_bytes(), platform: pack.clone() };

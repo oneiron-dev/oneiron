@@ -8,7 +8,7 @@
 //! not a way to commit.
 
 pub mod kinds;
-pub use kinds::{DocumentForm, FromOwnArchive, Indexed, KEY_PART, KindDecl, OverLive, ReaderRule, Shape, Travel, key_in_parts, subject_of_key};
+pub use kinds::{CORE_PREFIXES, DocumentForm, FromOwnArchive, Indexed, KEY_PART, KeeperPort, KindDecl, OverLive, ReaderRule, Shape, Travel, core_only_table, key_in_parts, subject_of_key};
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -28,6 +28,9 @@ pub mod words {
     pub const FORMAT_MISMATCH: Name = Name::new("store.format_mismatch");
     /// The files could not be read or written.
     pub const IO: Name = Name::new("store.io");
+    /// A staging write of large bytes failed (a full disk, a folder that cannot be written) and nothing of the part
+    /// is left on the disk: the act that staged it is refused and the store stays open.
+    pub const STAGING_NOT_WRITTEN: Name = Name::new("store.staging_not_written");
     /// A reader's cursor is older than the feed that is kept (ST-8).
     pub const FEED_GAP: Name = Name::new("store.feed_gap");
     /// The key handed in does not open this store's files.
@@ -55,6 +58,43 @@ pub mod words {
     pub const RAW_VIEW_ONLY: Name = Name::new("store.raw_view_only");
 }
 
+/// The refusals of a materialized folder (need G38; the Store's `folder.rs`).
+pub mod folder_words {
+    use core_base::register::Name;
+    /// A relative path is empty, absolute, or names `.`, `..`, an empty part, a backslash or a NUL.
+    pub const PATH_ESCAPES: Name = Name::new("store.folder_path_escapes");
+    /// The lease named is not the one the folder was laid for (another row, machine or try), or
+    /// the folder is to be laid for a machine that is not this one.
+    pub const NOT_YOUR_LEASE: Name = Name::new("store.folder_not_your_lease");
+    /// No live folder holds this lease (never laid, or ended).
+    pub const NO_FOLDER: Name = Name::new("store.folder_none");
+    /// A folder is already laid for this lease.
+    pub const ALREADY_LAID: Name = Name::new("store.folder_already_laid");
+    /// The lease's row does not stand, or an entry's bytes are not a blob its row uses now: not an
+    /// admitted source.
+    pub const NOT_ADMITTED: Name = Name::new("store.folder_source_not_admitted");
+    /// Two entries name one path, or one entry's path is a folder of another's.
+    pub const PATHS_CLASH: Name = Name::new("store.folder_paths_clash");
+    /// The store keeps no files (the engine in memory opened with none): it lays no folder.
+    pub const NO_DISK: Name = Name::new("store.folder_needs_disk");
+    /// A file is over the Store's bound for one file of a folder at the moment of the act: a
+    /// holder's file is not read, so not staged (remove or shorten it, then save again); a source is not laid.
+    pub const FILE_TOO_LARGE: Name = Name::new("store.folder_file_too_large");
+    /// The host has not said that every process of the lease's holder is stopped: the Store
+    /// reads nothing in a folder a holder may write.
+    pub const HOLDER_NOT_STOPPED: Name = Name::new("store.folder_holder_not_stopped");
+    /// An erase revoked the lease (a row it was laid from, or its own row, was erased while it
+    /// was live): it is neither mounted nor resumed until its end, even when a row of that key
+    /// is put back later; it is saved and ended.
+    pub const REVOKED_BY_ERASE: Name = Name::new("store.folder_revoked_by_erase");
+    /// An erase is not done in every folder yet: a lease live at the erase stands (stop its
+    /// holder and end it), or bytes of an ended folder or of a save are not removed.
+    pub const ERASE_OWED: Name = Name::new("store.folder_erase_owed");
+    /// A change applied as an erase binds bytes that a row it erases uses: an erase moves no
+    /// erased byte to another row (the same move in an ordinary change stands).
+    pub const ERASE_BINDS_ERASED_BYTES: Name = Name::new("store.erase_binds_erased_bytes");
+}
+
 /// Every word of [`mod@words`], for the build's check that no word is declared twice.
 pub fn words() -> Vec<Name> {
     use words::*;
@@ -76,11 +116,30 @@ pub fn words() -> Vec<Name> {
         NOT_IN_OVERLAY,
         BLOB_ROW_MISSING,
         RAW_VIEW_ONLY,
+        folder_words::PATH_ESCAPES,
+        folder_words::NOT_YOUR_LEASE,
+        folder_words::NO_FOLDER,
+        folder_words::ALREADY_LAID,
+        folder_words::NOT_ADMITTED,
+        folder_words::PATHS_CLASH,
+        folder_words::NO_DISK,
+        folder_words::FILE_TOO_LARGE,
+        folder_words::HOLDER_NOT_STOPPED,
+        folder_words::REVOKED_BY_ERASE,
+        folder_words::ERASE_OWED,
+        folder_words::ERASE_BINDS_ERASED_BYTES,
     ]
 }
 
 pub const PURPOSE_ROW_VERSION: Purpose = Purpose::new("store.row_version");
 pub const PURPOSE_MARKER: Purpose = Purpose::new("store.marker");
+/// The purpose of the id of a materialized folder's lease (need G38).
+pub const PURPOSE_FOLDER_LEASE: Purpose = Purpose::new("store.folder_lease");
+
+/// Every purpose of the Store's ids, for the Gate's registry of purposes.
+pub fn purposes() -> Vec<Purpose> {
+    vec![PURPOSE_ROW_VERSION, PURPOSE_MARKER, PURPOSE_FOLDER_LEASE]
+}
 
 /// The key of one row: a table and a key inside it. A pack's tables sit under the pack's own
 /// name as a prefix (`mail.message`); the Gate checks that, the Store does not judge.
@@ -297,6 +356,20 @@ pub trait View {
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)>;
     /// The number of the last commit this view sees.
     fn seq(&self) -> u64;
+    /// The act's CALLER alone, as this view judges the row at `key` for a read: that reader's own scope value for
+    /// the row (made over the row's worlds and its sources', as the view makes it for each reader), never one met
+    /// with another holder on the way or the audience. What a core body's write judges its target by (the row a
+    /// caller is not shown is a row that caller cannot write: `core_memory::write_target`). `None` from a view that
+    /// judges no caller (the Store's snapshot, a test bench), and for a key with no row. It can NOT give a row.
+    fn callers_value(&self, _key: &RowKey) -> Option<crate::scope::ScopeValue> {
+        None
+    }
+    /// The reader rule the kind named declares, as the kinds in force here say (`None`: a view that knows no
+    /// kinds, or a kind not in force). What Memory's one judge reads to hold a row of a `ReaderRule::Holders` kind
+    /// that has no holders row by NO member (the Owner alone), never open. It can NOT give a row.
+    fn kind_of(&self, _kind: &Name) -> Option<ReaderRule> {
+        None
+    }
     /// The rows of `table` with a key from `from` (included) up to `to` (left out; `None`: to
     /// the end of the table), at most `limit` of them, in key order (schedule-8: "what is due"
     /// is a range of an index keyed by time, not a prefix).
@@ -487,6 +560,12 @@ mod tests_reader_rule;
 mod tests_second_reading;
 #[cfg(test)]
 mod tests_personal_export;
+#[cfg(test)]
+mod tests_core_only_table;
+#[cfg(test)]
+mod tests_goes_with;
+#[cfg(test)]
+mod tests_document_layout;
 
 #[cfg(test)]
 mod tests {

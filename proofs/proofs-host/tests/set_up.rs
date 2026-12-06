@@ -1,10 +1,19 @@
 //! Each helper of the crate, used once on the core alone: what a pack's test leans on holds before a pack is there.
 
+mod access_ends;
+mod default_end;
 mod asked_by_packs;
+mod erase_wait;
 mod example_packs;
+mod grant_pause;
+mod owner_reach;
+mod project_on_a_second_machine;
+mod person_let_back_in;
 mod renewal;
+mod roster_read;
 mod second_reading;
 mod sign_in;
+mod sudo_mode;
 
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};

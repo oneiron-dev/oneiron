@@ -72,19 +72,30 @@ pub struct Tables {
     /// (card T15: "the five get their verb, or move under the pack that will bring it").
     // TRIAL[pack-core-powers]: shown, not refused, until each gets its verb (`machine.hold` is the first); a pack's power that resolves nowhere is refused.
     pub core_powers_without_verb: Vec<NameUsed>,
+    /// Whether this build allows an act on `vault.crypto_policy` to ask a signature line above format 1 (the Gate's
+    /// open sets it from its host's option `line_raise_allowed`; false here, from declarations alone). Off, such an
+    /// act counts for nothing in the fold and the signer refuses it (`secret.policy_line_raise_not_built`).
+    pub line_raise_allowed: bool,
+    /// Need G50: the one pack, by its pin, that fills each keeper port a kind of the core's names
+    /// (`KindDecl::keeper_port`). A port nobody fills is not here: its kinds stay unwritten. A second filler is
+    /// refused where it is added (`pack.keeper_port_filled_twice`); an upgrade of the filler keeps the port.
+    pub keepers: BTreeMap<Name, Pin>,
 }
 
 /// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
 /// (`core_decls::checkin::classes`); an effect, a port and a Setting key resolve where one declaration declares them;
 /// a power is a verb's name, or one of the core's powers of the role table.
-fn holds_name(table: NameTable, name: &Name, effect: bool, verb: bool, port: bool, key: bool) -> bool {
+fn holds_name(table: NameTable, name: &Name, effect: bool, verb: bool, port: bool, key: bool, kind: bool) -> bool {
     match table {
         NameTable::CheckinClass => core_decls::checkin::classes::ALL.contains(name),
         NameTable::Effect => effect,
         // TRIAL[pack-powers]: card T15 wants every power to be a verb's; the core's powers that no core verb declares yet (memory.derive and four more) stay powers until they get their verb.
-        NameTable::Power => verb || core_decls::grant::powers::CORE.contains(name),
+        // A power to run before a verb is the power of no verb and needs no declaration (`hooks::run_before`).
+        NameTable::Power => verb || core_decls::grant::powers::CORE.contains(name) || crate::hooks::verb_run_before(name).is_some(),
         NameTable::Port => port,
         NameTable::SettingKey => key,
+        NameTable::Verb => verb,
+        NameTable::Kind => kind,
     }
 }
 
@@ -97,6 +108,7 @@ impl NameTables for Tables {
             self.verbs.get(name).is_some(),
             self.ports.get(name).is_some(),
             self.keys.get(name).is_some(),
+            self.kinds.get(name).is_some(),
         )
     }
 }
@@ -163,7 +175,7 @@ impl Tables {
         let declares = |table: NameTable, name: &Name| {
             let own = |t: NameTable| newcomer.declares(t, name);
             let key = newcomer.keys.iter().any(|k| &k.name == name);
-            holds_name(table, name, own(NameTable::Effect), own(NameTable::Power), own(NameTable::Port), key)
+            holds_name(table, name, own(NameTable::Effect), own(NameTable::Power), own(NameTable::Port), key, own(NameTable::Kind))
         };
         let calls_answered = |w: &NameUsed| {
             let Some(port) = newcomer.ports_offered.iter().find(|p| p.name == w.name) else { return true };
@@ -289,19 +301,57 @@ pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<Vec<NameUsed
 /// not run for goes on unguarded. So a pack that declares one on a verb that is not its own asks for that verb's
 /// power (`grant_asked.powers`), or the install, the replace and the upgrade are refused: for a verb its selector
 /// names exactly, the power the verb in force declares, else the verb's own name; for a prefix, the power of
-/// every verb in force under it. It can NOT see a verb that arrives later under a prefix, and it does not give
+/// every verb in force under it. It does not give
 /// the Grant: the Owner still may narrow it, and the hook is then passed over with its note on the act.
+/// A verb that arrives later, named exactly or under a prefix, is checked when its pack is installed ([`hooks_that_waited_ask_the_power`]).
 fn blocking_hooks_ask_their_powers(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> {
     let own = |verb: &Name| decl.verbs.iter().any(|v| &v.name == verb);
     for hook in decl.hooks.iter().filter(|hook| crate::hooks::blocks(hook)) {
         let (HookAt::Before(on) | HookAt::After(on)) = &hook.at else { continue };
+        // For each verb the hook binds to: the verb, the power its acts are judged under, and whether it is the core's.
         let named = on.verbs.iter().filter_map(|pattern| match pattern {
-            VerbPattern::Exact(verb) if !own(verb) => Some(tables.verbs.get(verb).map_or(verb.clone(), |entry| entry.decl.power.clone())),
+            VerbPattern::Exact(verb) if !own(verb) => {
+                let in_force = tables.verbs.iter().find(|entry| entry.what.decl.name == *verb);
+                Some((verb.clone(), in_force.map_or(verb.clone(), |entry| entry.what.decl.power.clone()), in_force.is_some_and(|entry| entry.owner == CORE)))
+            }
             _ => None,
         });
-        let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name && on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Under(_)) && pattern.matches(&entry.what.decl.name))).map(|entry| entry.what.decl.power.clone());
-        if let Some(power) = named.chain(in_force).find(|power| !decl.grant_asked.powers.contains(power)) {
-            return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act (it declares Skip or Ask) and binds to a verb whose power {power} the pack does not ask for: a hook is run only inside its pack's own Grant, so add {power} to grant_asked.powers", hook.name, decl.name)));
+        let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name && on.verbs.iter().any(|pattern| matches!(pattern, VerbPattern::Under(_)) && pattern.matches(&entry.what.decl.name))).map(|entry| (entry.what.decl.name.clone(), entry.what.decl.power.clone(), entry.owner == CORE));
+        if let Some((verb, power, of_the_core)) = named.chain(in_force).find(|(verb, power, of_the_core)| !asks_the_power(&decl.grant_asked.powers, &hook.at, verb, power, *of_the_core)) {
+            let narrower = if of_the_core { "the power to run before a verb is taken for a verb of a pack, not for one of the core".to_string() } else { format!("or, for a hook before the verb, the narrower {}", crate::hooks::run_before(&verb)) };
+            return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act (it declares Skip or Ask) and binds to the verb {verb}, whose power {power} the pack does not ask for: a hook is run only inside its pack's own Grant, so add {power} to grant_asked.powers; {narrower}", hook.name, decl.name)));
+        }
+    }
+    Ok(())
+}
+
+/// What a blocking hook at `at` must have asked for to be run for the acts of `verb`: the power those acts are
+/// judged under; or, BEFORE a verb that is not the core's, the narrower power to run before it
+/// (`hooks::run_before`). A hook after the verb is handed the verb's result and needs the verb's own power.
+fn asks_the_power(asked: &BTreeSet<Name>, at: &HookAt, verb: &Name, power: &Name, of_the_core: bool) -> bool {
+    asked.contains(power) || (!of_the_core && matches!(at, HookAt::Before(_)) && asked.contains(&crate::hooks::run_before(verb)))
+}
+
+/// The same check for the blocking hooks IN FORCE that waited for a verb the declaration `decl` now brings (a hook
+/// may name exactly a verb of a pack that is not installed): each is checked against the power that verb is judged
+/// under, which nobody knew when the hook's pack was installed. The same for a verb in force that `decl` (a replace or
+/// an upgrade of its pack) gives ANOTHER power: every blocking hook in force that binds to it, by its name or by a
+/// pattern, is checked against the new power. `asked_by`: the powers the declaration in force of
+/// a pack asks for (the caller reads the catalogue). A hook whose pack asks neither that power nor, before the
+/// verb, the power to run before it would be passed over on every act: the install of `decl` is refused, and the
+/// word's line names the hook's pack and what it must ask.
+pub fn hooks_that_waited_ask_the_power(tables: &Tables, decl: &Declaration, asked_by: &dyn Fn(&Name) -> BTreeSet<Name>) -> Result<(), Refusal> {
+    for hook in tables.hooks.iter().filter(|hook| hook.owner != decl.name && crate::hooks::blocks(&hook.decl)) {
+        let (HookAt::Before(on) | HookAt::After(on)) = &hook.decl.at else { continue };
+        let brought = decl.verbs.iter().filter(|verb| match tables.verbs.get(&verb.name) {
+            // A verb that arrives: a hook that names it, exactly or by a prefix, waited for it.
+            None => on.verbs.iter().any(|pattern| pattern.matches(&verb.name)),
+            // A verb in force that a replace or an upgrade gives another power: every hook that binds to it.
+            Some(in_force) => in_force.decl.power != verb.power && on.verbs.iter().any(|pattern| pattern.matches(&verb.name)),
+        });
+        let asked = asked_by(&hook.owner);
+        if let Some(verb) = brought.into_iter().find(|verb| !asks_the_power(&asked, &hook.decl.at, &verb.name, &verb.power, false)) {
+            return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act and waited for the verb {}, which the pack {} brings under the power {}: the pack {} asks neither for it nor for {}, so its hook would be passed over on every such act; upgrade it to ask for one of them, or remove it, and install again", hook.decl.name, hook.owner, verb.name, decl.name, verb.power, hook.owner, crate::hooks::run_before(&verb.name))));
         }
     }
     Ok(())
@@ -330,12 +380,17 @@ struct TablesBuilder {
     work: BTreeMap<Name, (Name, core_pack_api::WorkDecl)>,
     /// References kept until the end, when every declaration is in: (pack, sort, name).
     references: Vec<(Name, &'static str, Name)>,
+    /// The two references that may WAIT for a pack that is not here (`check_references`), each with its pack: the
+    /// verb a hook names exactly (used by the hook) and a kind a pack hears (used by the pack).
+    may_wait: Vec<(Name, NameUsed)>,
     /// Values for keys, checked against the table of keys at the end.
     values: Vec<(Name, Name, core_decls::setting::Value)>,
     /// The declarations taken, whose names are resolved at the end, when every declaration is in (card T15).
     taken: Vec<Declaration>,
     /// The role presets of the tables this builder started from, without those of the pack being installed.
     presets_kept: BTreeMap<Name, BTreeSet<Name>>,
+    /// Need G50: the filler of each keeper port taken so far (`Tables::keepers`).
+    keepers: BTreeMap<Name, Pin>,
 }
 
 impl NameTables for TablesBuilder {
@@ -347,6 +402,7 @@ impl NameTables for TablesBuilder {
             self.verbs.contains_key(name),
             self.ports.contains_key(name),
             self.keys.contains_key(name),
+            self.kinds.contains_key(name),
         )
     }
 }
@@ -386,9 +442,11 @@ impl TablesBuilder {
             hears: BTreeMap::new(),
             work: BTreeMap::new(),
             references: Vec::new(),
+            may_wait: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
             presets_kept: BTreeMap::new(),
+            keepers: BTreeMap::new(),
         };
         b.add(core)?;
         Ok(b)
@@ -416,9 +474,11 @@ impl TablesBuilder {
             hears: t.hears.iter().filter(|(n, _)| *n != without).map(|(n, kinds)| (n.clone(), kinds.clone())).collect(),
             work: t.work.iter().filter(|(_, (owner, _))| owner != without).map(|(n, w)| (n.clone(), w.clone())).collect(),
             references: Vec::new(),
+            may_wait: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
             presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| !t.verbs.iter().any(|d| &d.owner == without && &d.what.decl.power == *p)).cloned().collect())).collect(),
+            keepers: t.keepers.iter().filter(|(_, pin)| &pin.name != without).map(|(port, pin)| (port.clone(), pin.clone())).collect(),
         }
     }
 
@@ -431,8 +491,10 @@ impl TablesBuilder {
     /// are not declared again (Setting's `check_pack_install` checked them).
     fn add_without_keys(&mut self, decl: &Declaration) -> Result<Vec<NameUsed>, Refusal> {
         self.add_inner(decl, false)?;
-        self.check_references()?;
-        self.resolve_names().map(|(waiting, _)| waiting)
+        let references_that_wait = self.check_references()?;
+        let (mut waiting, _) = self.resolve_names()?;
+        waiting.extend(references_that_wait);
+        Ok(waiting)
     }
 
     fn add_inner(&mut self, decl: &Declaration, with_keys: bool) -> Result<(), Refusal> {
@@ -490,6 +552,7 @@ impl TablesBuilder {
         )?;
         let mut purposes = Vec::new();
         stage(&self.purposes, "purpose", owner, decl.words.purposes.iter().map(|p| (p.clone(), ())).collect(), &mut purposes)?;
+        let keeps = self.keeper_ports_filled(decl)?;
 
         // Everything fits: take it.
         fn put<T>(map: &mut BTreeMap<Name, (Name, T)>, owner: &Name, items: Vec<(Name, T)>) {
@@ -498,6 +561,7 @@ impl TablesBuilder {
             }
         }
         put(&mut self.kinds, owner, kinds);
+        self.keepers.extend(keeps.into_iter().map(|port| (port, decl.pin())));
         put(&mut self.keys, owner, keys);
         put(&mut self.jobs, owner, jobs);
         put(&mut self.verbs, owner, verbs);
@@ -527,6 +591,11 @@ impl TablesBuilder {
             for e in &k.erased_with {
                 self.references.push((owner.clone(), "kind", e.clone()));
             }
+            // A row that goes with a row of a named kind: a name no kind of the build carries would be taken
+            // without a word, and the pack's rows about a person would then stand after that person's erase.
+            for g in &k.goes_with {
+                self.references.push((owner.clone(), "kind", g.clone()));
+            }
         }
         for j in &decl.jobs {
             for key in j.keys() {
@@ -537,7 +606,7 @@ impl TablesBuilder {
             if let HookAt::Before(s) | HookAt::After(s) = &h.at {
                 for p in &s.verbs {
                     if let VerbPattern::Exact(v) = p {
-                        self.references.push((owner.clone(), "verb", v.clone()));
+                        self.may_wait.push((owner.clone(), NameUsed { table: NameTable::Verb, name: v.clone(), by: h.name.clone() }));
                     }
                 }
                 for key in &s.keys {
@@ -546,7 +615,7 @@ impl TablesBuilder {
             }
         }
         for k in &decl.hears {
-            self.references.push((owner.clone(), "kind", k.clone()));
+            self.may_wait.push((owner.clone(), NameUsed { table: NameTable::Kind, name: k.clone(), by: owner.clone() }));
         }
         if !decl.hears.is_empty() {
             self.hears.insert(owner.clone(), decl.hears.clone());
@@ -562,8 +631,25 @@ impl TablesBuilder {
         Ok(())
     }
 
-    /// Every name a declaration refers to is declared by someone in the build.
-    fn check_references(&self) -> Result<(), Refusal> {
+    /// Every name a declaration refers to is declared by someone in the build. Two references WAIT for a pack that
+    /// is not here, as the names of card T15 do (`resolve_names`): the verb a hook names exactly, and a kind a pack
+    /// hears. The hook stays idle and the hearing tells nothing until a pack that declares the name is installed;
+    /// the tables are built again then, and the hook and the hearing take up by the name alone. A name under the
+    /// core's prefixes, the pack's own name or a pack of this build that nobody declares still stops the build.
+    /// The answer: the references that wait, for the list the Owner is shown (`Tables::waiting`).
+    fn check_references(&self) -> Result<Vec<NameUsed>, Refusal> {
+        let mut waiting = Vec::new();
+        for (owner, used) in &self.may_wait {
+            let under = |p: &Name| used.name.is_under(p);
+            if self.holds(used.table, &used.name) {
+                continue;
+            }
+            if used.name == CORE || CORE_PREFIXES.iter().any(under) || self.owners.iter().any(under) {
+                let sort = if used.table == NameTable::Verb { "verb" } else { "kind" };
+                return Err(Refusal::new(words::UNKNOWN_REFERENCE, format!("the pack {owner} names the {sort} {} (in {}), which nobody in this build declares", used.name, used.by)));
+            }
+            waiting.push(used.clone());
+        }
         for (owner, sort, name) in &self.references {
             let found = match *sort {
                 "effect" => self.effects.contains_key(name),
@@ -594,7 +680,7 @@ impl TablesBuilder {
                 return Err(Refusal::new(words::KEY_AT_ROW_UNFIT, why));
             }
         }
-        Ok(())
+        Ok(waiting)
     }
 
     /// Card T15: every class, effect, power, port and Setting key a declaration names resolves in the table that owns
@@ -639,6 +725,8 @@ impl TablesBuilder {
         let names: Vec<&Name> = match table {
             NameTable::Effect => self.effects.keys().collect(),
             NameTable::Power => self.verbs.keys().chain(core_decls::grant::powers::CORE).collect(),
+            NameTable::Verb => self.verbs.keys().collect(),
+            NameTable::Kind => self.kinds.keys().collect(),
             NameTable::Port => self.ports.keys().collect(),
             NameTable::SettingKey => self.keys.keys().collect(),
             NameTable::CheckinClass => core_decls::checkin::classes::ALL.iter().collect(),
@@ -668,8 +756,9 @@ impl TablesBuilder {
     }
 
     fn close(self, supplied: SuppliedRules<'_>) -> Result<Tables, Refusal> {
-        self.check_references()?;
-        let (waiting, core_powers_without_verb) = self.resolve_names()?;
+        let references_that_wait = self.check_references()?;
+        let (mut waiting, core_powers_without_verb) = self.resolve_names()?;
+        waiting.extend(references_that_wait);
         let role_presets = self.role_presets();
         fn register<T>(list: &'static str, map: BTreeMap<Name, (Name, T)>) -> Register<T> {
             let mut b = RegisterBuilder::new(list);
@@ -715,7 +804,32 @@ impl TablesBuilder {
             role_presets,
             waiting,
             core_powers_without_verb,
+            line_raise_allowed: false,
+            keepers: self.keepers,
         })
+    }
+
+    /// Need G50: the keeper ports `decl` fills (a port a kind of the core's names in `keeper_port`), each refused when
+    /// another pack already fills it. The same pack's newer pin keeps its port.
+    fn keeper_ports_filled(&self, decl: &Declaration) -> Result<Vec<Name>, Refusal> {
+        let keeper_port = |port: &Name| self.kinds.values().any(|(_, kind)| kind.keeper_port.as_ref().is_some_and(|k| &k.port == port));
+        let mut keeps = Vec::new();
+        for port in decl.ports_filled.iter().filter(|port| keeper_port(port)) {
+            if let Some(other) = self.keepers.get(port).filter(|pin| pin.name != decl.name) {
+                let why = format!("the pack {} fills the keeper port {port}, which the pack {} fills: one pack writes the kinds it keeps", decl.name, other.name);
+                return Err(Refusal::new(words::KEEPER_PORT_FILLED_TWICE, why));
+            }
+            keeps.push(port.clone());
+        }
+        Ok(keeps)
+    }
+}
+
+impl Tables {
+    /// Need G50: the pin of the one pack that fills `port`, the keeper of the kinds that name it; `None` when no
+    /// pack in force fills it (those kinds stay unwritten).
+    pub fn keeper_of(&self, port: &Name) -> Option<&Pin> {
+        self.keepers.get(port)
     }
 }
 

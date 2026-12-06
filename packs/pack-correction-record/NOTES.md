@@ -111,7 +111,10 @@ CORR-SETTLED-ASK). A write answers ids, a state and a flag, never words.
   carries the three settlement counts beside the mean, not how the task ended.
 - The old reservoir's single check of every pair before a byte is read: the records come from one view, but each end
   is a nested read judged on its own.
-- The model pin and the type of task are the caller's labels until G15 and G61.
+- The model pin stays the caller's label (`CaptureArgs.model_pin`), so the tally by model keeps counting new drafts.
+  It goes, and the pin is read from the receipt of the act that wrote the proposed version (need N4, landed at 116),
+  in the run after the core lands CORR-MADE-WITH; the core wave's run R5 dropped the label too early and its mend run
+  put it back. The type of task stays the caller's label until G15.
 - The two old cases of the text lane below (they stay NOT DONE until the lanes are ported).
 
 ## Two old cases not brought with the COPY
@@ -131,3 +134,6 @@ Changed by the mend run (a new `NAMES` line): `CaptureArgs` (no outcome, agent o
 optional, `left_out_of_mean`), `CarriedPrior.from_model` (an id), `PairsArgs.after` and `Pairs.next`, `Lane` (one
 variant), the key `correction.pairs.page`, the words `correction.no_such_settlement` and
 `correction.settlement_not_readable`. Ports offered: none; ports filled: none; kinds heard: none.
+The core wave's run R5 dropped `CaptureArgs.model_pin`; its mend run put it back as it was (a new `NAMES` line): the
+form is again `{ settlement, proposed, final_version, model_pin, task_type }`. `DraftedBy.model_pin` and
+`TallyArgs.model_pin` stand as they did.

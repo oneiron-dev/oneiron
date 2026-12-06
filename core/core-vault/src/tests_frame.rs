@@ -16,8 +16,12 @@ use core_rows::store::{Batch, Change, Stamp};
 use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
+mod pins_among_ancestors;
+mod pins_in_log;
 mod proof;
 mod refusal_words;
+mod root_hand_over;
+mod root_pins;
 
 const P: Purpose = Purpose::new("test.vault");
 const OTHER_KIND: Name = Name::new("people.key_bound");
@@ -77,6 +81,15 @@ fn signed(ks: &Keystore, h: &KeyHandle, vault: VaultId, kind: Name, payload: &im
         actor: None,
     };
     SignedAct::sign(body, ks, h).unwrap()
+}
+
+/// A hand-over of the root by `h` to `to` as a root whose keys are pinned signs one (the switch's piece 11): in
+/// format 2 under the root's rule, naming the incoming root's pins with that root's proof (`to` is a key of `ks`).
+fn handed_on(ks: &Keystore, h: &KeyHandle, vault: VaultId, to: PublicKey, seq: u64, mut parents: Vec<ActId>) -> SignedAct {
+    parents.sort();
+    let pinned = part::PinnedRootHandedOn { handed: RootHandedOn { to }, pinned: signer_pinned(ks, &KeyHandle(to.id()), vault).unwrap() };
+    let body = ActBody { vault: Some(vault), kind: part::KIND_ROOT_HANDED_ON, payload: postcard::to_allocvec(&pinned).unwrap(), signer: ks.public(h).unwrap(), seq, parents, at: Moment(seq), actor: None };
+    SignedAct::sign_for_use(body, ks, h, core_secret::SignatureUse::Root).unwrap()
 }
 
 /// A rooted vault on one machine: the owner's key `k` signed the first act.
@@ -157,6 +170,10 @@ fn va_1_a_vaults_id_is_fixed_by_its_first_act_and_one_key_makes_two_vaults() {
     let a = start::start_a(&ks, &k, [1; 32], Moment(1)).unwrap();
     let b = start::start_a(&ks, &k, [2; 32], Moment(1)).unwrap();
     assert_ne!(a.vault(), b.vault(), "the nonce keeps two first acts of one key apart");
+    // Apart by what they sign, not by the signature's hedge alone: the signed bodies bind the two nonces.
+    let nonce = |chain: &Chain| chain.first().read::<part::FirstAct>().map(|first| first.nonce);
+    assert_eq!((nonce(&a), nonce(&b)), (Some([1; 32]), Some([2; 32])));
+    assert_ne!(a.first().body.canonical(), b.first().body.canonical());
     assert_eq!(a.vault(), vault_id_of(a.first()));
     let mut m = Machine::new();
     m.apply(a.rooting_batch(&m.view()).unwrap());
@@ -456,6 +473,10 @@ fn a_first_act_with_no_vault_and_the_vault_id_as_its_fingerprint_serves_all_thre
     let a = start::start_a(&ks, &k, [6; 32], Moment(1)).unwrap();
     let b = start::start_b(&ks, &k, [6; 32], Moment(1)).unwrap();
     assert_ne!(a.vault(), b.vault(), "how it is rooted is part of the first act");
+    // Apart by what they sign, not by the signature's hedge alone: the signed bodies bind the two ways of rooting.
+    let rooted_by = |chain: &Chain| chain.first().read::<part::FirstAct>().map(|first| first.rooted_by);
+    assert_eq!((rooted_by(&a), rooted_by(&b)), (Some(RootedBy::OwnerKey), Some(RootedBy::OurHost)));
+    assert_ne!(a.first().body.canonical(), b.first().body.canonical());
     // Start C: made, not rooted; later rooted as in start A over the rows it holds.
     let mut part = start::start_c();
     let mut c = start::start_a(&ks, &k, [8; 32], Moment(50)).unwrap();
@@ -483,9 +504,9 @@ fn the_root_is_handed_on_by_the_root_alone() {
     let chain = start::start_a(&ks, &k, [9; 32], Moment(1)).unwrap();
     let v = chain.vault();
     let f = chain.first().id();
-    let h1 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f]);
-    let not_root = signed(&ks, &n, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 1, vec![h1.id()]);
-    let h2 = signed(&ks, &l, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 1, vec![h1.id()]);
+    let h1 = handed_on(&ks, &k, v, lp, 2, vec![f]);
+    let not_root = handed_on(&ks, &n, v, np, 1, vec![h1.id()]);
+    let h2 = handed_on(&ks, &l, v, np, 1, vec![h1.id()]);
     let acts = vec![chain.first().clone(), h1.clone(), not_root.clone(), h2.clone()];
     let (part, verdicts) = fold(&acts, None);
     let verdict = |id: ActId| verdicts.iter().find(|(x, _)| *x == id).unwrap().1.clone();
@@ -511,9 +532,9 @@ fn va_11_an_act_of_the_root_counts_only_when_the_act_that_made_it_the_root_is_am
     };
     let v = chain.vault();
     let f = chain.first().id();
-    let h1 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f]);
+    let h1 = handed_on(&ks, &k, v, lp, 2, vec![f]);
     // L hands on as if it were the root, on parents that leave out the act that made it the root.
-    let early = signed(&ks, &l, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 1, vec![f]);
+    let early = handed_on(&ks, &l, v, np, 1, vec![f]);
     m.receive(&h1).unwrap();
     assert_eq!(m.receive(&early).unwrap(), Arrival::Framed, "the frame judges no standing; the fold does");
     let all = log::acts(&m.view());
@@ -545,8 +566,8 @@ fn va_6_two_hand_overs_of_the_root_that_shut_each_other_out_install_neither() {
     // One root key on two copies signs two hand-overs that do not see each other. The frame
     // never lets both into one log (the second reuses the number: TRIAL[vault-8]), so the rule
     // is shown at the fold, on the whole set the two copies hold together.
-    let h1 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f.id()]);
-    let h2 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 2, vec![f.id()]);
+    let h1 = handed_on(&ks, &k, v, lp, 2, vec![f.id()]);
+    let h2 = handed_on(&ks, &k, v, np, 2, vec![f.id()]);
     for set in [vec![f.clone(), h1.clone(), h2.clone()], vec![h2.clone(), f.clone(), h1.clone()]] {
         let ancestry = Ancestry::of(&set);
         let handed = Handed { ancestry: &ancestry, kit_anchor: None };
@@ -579,8 +600,8 @@ fn vault_8_two_hand_overs_by_one_root_key_on_two_copies_split_the_log_today() {
     let (_, np) = key(&mut ks);
     let chain = start::start_a(&ks, &k, [12; 32], Moment(1)).unwrap();
     let (v, f) = (chain.vault(), chain.first().id());
-    let h1 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f]);
-    let h2 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 2, vec![f]);
+    let h1 = handed_on(&ks, &k, v, lp, 2, vec![f]);
+    let h2 = handed_on(&ks, &k, v, np, 2, vec![f]);
     let by_l = signed(&ks, &l, v, OTHER_KIND, &1u8, 1, vec![h1.id()]);
     let (mut one, mut two) = (Machine::new(), Machine::new());
     for m in [&mut one, &mut two] {
@@ -614,7 +635,7 @@ fn t1_vaults_rule_reads_an_acts_parts_and_keeps_the_root_by_key_id() {
     let (m, _) = key(&mut ks);
     let chain = start::start_a(&ks, &k, [13; 32], Moment(1)).unwrap();
     let (v, f) = (chain.vault(), chain.first().clone());
-    let h = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f.id()]);
+    let h = handed_on(&ks, &k, v, lp, 2, vec![f.id()]);
     let not_root = signed(&ks, &m, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: kp }, 1, vec![h.id()]);
     let acts = [f.clone(), h.clone()];
     let ancestry = Ancestry::of(&[f.clone(), h.clone(), not_root.clone()]);
@@ -622,7 +643,7 @@ fn t1_vaults_rule_reads_an_acts_parts_and_keeps_the_root_by_key_id() {
     let mut by_parts = VaultPart::made();
     for a in &acts {
         let parts = fold_frame(&mut by_parts, a).unwrap();
-        assert_eq!(Some(&parts), a.parts().as_ref(), "the frame hands on the parts it verified");
+        assert_eq!(parts, a.parts_as_framed(), "the frame hands on the parts it verified (a format-2 act has none without its signer's pins)");
         assert!(VaultRule.kinds().contains(&a.body.kind));
         VaultRule.fold_act(&mut by_parts, &parts, &handed).unwrap();
     }
@@ -649,8 +670,8 @@ fn va_7_a_root_is_appointed_only_by_the_owners_kit_on_a_vault_he_roots_and_never
     let chain = start::start_a(&ks, &k, [12; 32], Moment(1)).unwrap();
     let v = chain.vault();
     let f = chain.first().clone();
-    let h1 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f.id()]);
-    let h2 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 2, vec![f.id()]);
+    let h1 = handed_on(&ks, &k, v, lp, 2, vec![f.id()]);
+    let h2 = handed_on(&ks, &k, v, np, 2, vec![f.id()]);
     let set = vec![f.clone(), h1.clone(), h2.clone()];
     let ancestry = Ancestry::of(&set);
     let handed = Handed { ancestry: &ancestry, kit_anchor: Some(ap) };
@@ -675,7 +696,7 @@ fn va_7_a_root_is_appointed_only_by_the_owners_kit_on_a_vault_he_roots_and_never
     let h = Handed { ancestry: &hosted_ancestry, kit_anchor: Some(ap) };
     assert!(fold_act(&mut hp, &appoint, &h).is_err());
     // A hosted root cannot hand itself on: the table has no such row.
-    let hand = signed(&ks, &host, hosted.vault(), part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: newp }, 2, vec![hosted.first().id()]);
+    let hand = handed_on(&ks, &host, hosted.vault(), newp, 2, vec![hosted.first().id()]);
     let hand_ancestry = Ancestry::of([hosted.first(), &hand]);
     let h = Handed { ancestry: &hand_ancestry, kit_anchor: None };
     assert_eq!(fold_act(&mut hp, &hand, &h).unwrap_err().word, core_base::register::WORD_NO_SUCH_MOVE);
@@ -921,7 +942,7 @@ fn the_holder_of_the_root_always_stays_when_two_owners_remove_each_other() {
         }
     }
     // Once the root is handed on to j, the root's holder is j.
-    let handed = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: jp }, 2, vec![f.id()]);
+    let handed = handed_on(&ks, &k, v, jp, 2, vec![f.id()]);
     let (part, _) = fold(&[f, handed], None);
     assert_eq!(end_spares_root(&part, &[jp]).unwrap_err().word, words::ROOT_STAYS);
     assert!(end_spares_root(&part, &[kp]).is_ok());
@@ -1113,8 +1134,8 @@ fn own_open_a_root_key_or_a_way_to_appoint_one_remains_after_a_change() {
         let (made, _) = fold(&[f.clone()], None);
         assert!(made.root_way_remains(None).is_ok(), "a rooted vault with its root key");
         // Two hand-overs of one moment fence each other (VA-6): no root key is left.
-        let h1 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: lp }, 2, vec![f.id()]);
-        let h2 = signed(&ks, &k, v, part::KIND_ROOT_HANDED_ON, &RootHandedOn { to: np }, 2, vec![f.id()]);
+        let h1 = handed_on(&ks, &k, v, lp, 2, vec![f.id()]);
+        let h2 = handed_on(&ks, &k, v, np, 2, vec![f.id()]);
         let set = [f.clone(), h1, h2];
         let ancestry = Ancestry::of(&set);
         let handed = Handed { ancestry: &ancestry, kit_anchor: None };
@@ -1156,4 +1177,21 @@ fn va8_the_same_folded_state_seals_to_the_head_and_a_moved_root_policy_seals_ane
     let moved = seal(QuorumPolicy::owner_roots([p1, p2]).at_least(2));
     assert_ne!(moved.header.id(), head.header.id());
     assert!(!moved.header.quorum.is_met(&moved.header, &attested));
+}
+
+/// The door of a key's own pins in the act that binds it (an invitee's accept, `part::pin_at_own_binding`): the key's
+/// own proof over this vault pins it, once; another key's proof, or a second pin, pins nothing.
+#[test]
+fn a_key_pins_its_own_keys_in_the_act_that_binds_it_by_its_own_proof_only() {
+    let (mut ks, _, chain, _) = rooted();
+    let (part, _) = fold(chain.acts(), None);
+    let ((k, k_pub), (other, _)) = (key(&mut ks), key(&mut ks));
+    let binding = ActId(Id::of(Purpose::new("test.own_pins"), &[b"the accept"]));
+    let mut forged = part.clone();
+    assert!(!part::pin_at_own_binding(&mut forged, &k_pub, &signer_pinned(&ks, &other, chain.vault()).unwrap(), binding), "another key's proof pins nothing");
+    assert!(forged.pins_of(&k_pub).is_none());
+    let mut own = part.clone();
+    assert!(part::pin_at_own_binding(&mut own, &k_pub, &signer_pinned(&ks, &k, chain.vault()).unwrap(), binding), "the key's own proof pins it");
+    assert_eq!(own.pinned_by(&k_pub.id()), Some(binding));
+    assert!(!part::pin_at_own_binding(&mut own, &k_pub, &signer_pinned(&ks, &k, chain.vault()).unwrap(), binding), "a pin is never made twice");
 }

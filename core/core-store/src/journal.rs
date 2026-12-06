@@ -391,9 +391,9 @@ impl Engine for JournalEngine {
 
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal> {
         self.seam.alive()?;
-        // A write of large bytes that failed may be on the disk in part, or there and not durable:
-        // the store stops, and the next open sweeps what no row uses.
-        self.blobs.stage(hash, plain).inspect_err(|_| self.seam.stop())
+        // A write of large bytes that failed and whose files could not be removed may be on the disk in part, or
+        // there and not durable: the store stops, and the next open sweeps what no row uses.
+        self.blobs.stage(hash, plain).inspect_err(|e| if e.word != crate::files::STAGING_NOT_WRITTEN { self.seam.stop() })
     }
 
     fn has_blob(&self, hash: &BlobHash) -> bool {

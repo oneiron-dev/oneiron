@@ -81,19 +81,21 @@ fn each_public_call_that_commits_ends_once_for_the_store_s_files() {
     assert_eq!(ended(), 5, "a judgement that refused");
 }
 
-/// The fail-stop of large bytes (ST-2): after the rename of a blob landed and the flush of its
-/// folder failed, the store is stopped, and a retry of the SAME bytes is refused, not answered as
-/// kept through the file that is there but may not be durable.
+/// After the rename of large bytes landed and the flush of its folder failed, the file that is there but may not be
+/// durable is removed: a retry of the SAME bytes writes them again, never answered as kept through that file (ST-2).
 #[test]
-fn a_retry_of_the_same_large_bytes_after_a_failed_flush_of_their_folder_is_refused() {
+fn a_retry_of_the_same_large_bytes_after_a_failed_flush_of_their_folder_writes_them_again() {
     let dir = tempfile::tempdir().unwrap();
     let fk = Arc::new(FileKey::generate());
     let files = Arc::new(RefusingFiles::new(dir.path()));
     let (store, mut w) = Store::open_on(files.clone(), fk.clone(), BUILD).unwrap();
     commit(&mut w, put("a", "1"));
     files.refuse_in(3); // the temporary file, the rename, then the flush of the folder
-    assert_eq!(w.stage_blob(b"large bytes").unwrap_err().word, words::IO);
-    assert_eq!(w.stage_blob(b"large bytes").unwrap_err().word, words::STOPPED);
+    let blobs = || std::fs::read_dir(dir.path().join("blobs")).unwrap().count();
+    assert_eq!(w.stage_blob(b"large bytes").unwrap_err().word, crate::files::STAGING_NOT_WRITTEN);
+    assert_eq!(blobs(), 0, "the file that may not be durable is removed");
+    w.stage_blob(b"large bytes").expect("the retry writes them again");
+    assert_eq!(blobs(), 1);
     drop((store, w));
     let (store, _w) = Store::open(dir.path(), fk, BUILD).unwrap();
     assert_eq!(value(&store.snapshot(), "a").as_deref(), Some("1"));
@@ -117,10 +119,10 @@ fn a_files_value_makes_a_folder_inside_the_store_only_while_its_store_is_open() 
     files.make_folder("open").unwrap(); // there already: nothing is made
 }
 
-/// A write of large bytes whose rename the files refuse leaves a temporary file in the folder of
-/// large bytes; the next open removes it, on every engine on disk.
+/// A write of large bytes whose rename the files refuse leaves no temporary file in the folder of large bytes: it is
+/// removed at once, on every engine on disk, and the store goes on.
 #[test]
-fn a_temporary_file_of_large_bytes_left_by_a_refused_rename_is_gone_after_the_next_open() {
+fn a_temporary_file_of_large_bytes_of_a_refused_rename_is_removed_at_once() {
     for disk in disks() {
         let (name, open) = (disk.name, disk.open_on);
         let dir = tempfile::tempdir().unwrap();
@@ -129,14 +131,13 @@ fn a_temporary_file_of_large_bytes_left_by_a_refused_rename_is_gone_after_the_ne
         let (store, mut w) = open(files.clone(), fk.clone(), BUILD).unwrap();
         commit(&mut w, put("a", "1"));
         files.refuse_in(2); // the temporary file is written, its rename refused
-        assert_eq!(w.stage_blob(b"large bytes").unwrap_err().word, words::IO, "{name}");
+        assert_eq!(w.stage_blob(b"large bytes").unwrap_err().word, crate::files::STAGING_NOT_WRITTEN, "{name}");
         let blobs = dir.path().join("blobs");
-        let temporary = |dir: &Path| std::fs::read_dir(dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp")).count();
-        assert_eq!(temporary(&blobs), 1, "{name}: the refused rename left its temporary file");
+        assert_eq!(std::fs::read_dir(&blobs).unwrap().count(), 0, "{name}: no temporary file, no file");
+        commit(&mut w, put("b", "1"));
         drop((store, w));
         let (store, _w) = open(Arc::new(FolderFiles::new(dir.path())), fk, BUILD).unwrap();
-        assert_eq!(temporary(&blobs), 0, "{name}: the open removed it");
-        assert_eq!(value(&store.snapshot(), "a").as_deref(), Some("1"), "{name}");
+        assert_eq!(value(&store.snapshot(), "b").as_deref(), Some("1"), "{name}");
     }
 }
 

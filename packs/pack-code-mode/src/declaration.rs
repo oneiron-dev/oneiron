@@ -1,0 +1,91 @@
+//! The declaration of the code mode pack: data the core carries it by.
+
+use crate::forms::names as form;
+use crate::{EFFECT_ROWS, PACK, keys, kinds, purposes, verbs, words};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::roles::MEMBER;
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
+use core_pack_api::runner;
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
+
+/// The version of this pack's declaration.
+pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models (`PACK.md`).
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Today's values (brief code-mode, section 2; the old `code_run` constants).
+pub mod defaults {
+    /// `codemode.result.inline_bytes`: 512 KiB.
+    pub const RESULT_INLINE_BYTES: i64 = 524_288;
+    /// `codemode.result.search_context_bytes`: the old `code_run.result_search.max_context` default.
+    pub const RESULT_SEARCH_CONTEXT_BYTES: i64 = 1_024;
+    /// `codemode.typecheck`: a type check gives feedback and refuses nothing.
+    pub const TYPECHECK: &str = "feedback";
+}
+
+/// The pack's declaration.
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    let mut run = KindDecl::new(kinds::RUN, TABLE_RECORD, Shape::Record);
+    run.erased_with = vec![kinds::CALL, kinds::RESULT, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    // R6: the saved program (`codemode.program`, OF-624) has no settled home: not declared (CHOICE[CMODE-5] waits).
+    d.kinds = vec![run, from_the_run(kinds::CALL), from_the_run(kinds::RESULT)];
+    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    d.verbs = declared_verbs();
+    d.keys = declared_keys();
+    // CHOICE[CMODE-2]: the pack asks for no Grant of its own; it adds no power to a call and takes none away (G34).
+    d.words = Words {
+        purposes: vec![Name::new(purposes::RUN_SEED.as_str())],
+        receipt_words: Vec::new(),
+        error_words: words::ERROR_ALL.to_vec(),
+        role_presets: vec![RolePreset { role: MEMBER, powers: [verbs::EXECUTE, verbs::RESUME, verbs::CANCEL, verbs::STATUS, verbs::RESULT_READ].into_iter().collect() }],
+    };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// A row written from the run's record: shown to the run's readers, taken with its erase and its delete.
+fn from_the_run(name: Name) -> KindDecl {
+    KindDecl::new(name.clone(), name, Shape::Table).read_by(ReaderRule::ReadersOfSources)
+}
+
+fn declared_verbs() -> Vec<VerbDecl> {
+    let fx = [EFFECT_ROWS];
+    // CHOICE[CMODE-UNDO]: the brief names `codemode.cancel` as the undo of execute and resume; cancel ends a run
+    // that has not ended and takes back no call's effect, so it undoes neither: the undo is `Unstated`.
+    let runs = |name: Name, input: Name| {
+        let mut verb = VerbDecl::write(name, input, form::RUN_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &fx)
+            .calling(runner::PORT, runner::START)
+            .calling(runner::PORT, runner::RESUME)
+            .calling(runner::PORT, runner::DROP);
+        // The answer carries the program's output, content: the Gate keeps it for no repeat.
+        verb.answer_not_kept = true;
+        verb
+    };
+    vec![
+        // CHOICE[CMODE-1]: the entry is execute and resume with the caller's own code.
+        runs(verbs::EXECUTE, form::EXECUTE),
+        runs(verbs::RESUME, form::RUN_NAMED),
+        VerbDecl::write(verbs::CANCEL, form::RUN_NAMED, form::RUN_STATUS, REVERSIBLE_WORK, Undo::OneWay, &fx),
+        VerbDecl::read(verbs::STATUS, form::RUN_NAMED, form::RUN_STATUS),
+        VerbDecl::read(verbs::RESULT_READ, form::RESULT_READ, form::RESULT_SLICE),
+    ]
+}
+
+fn declared_keys() -> Vec<KeyDecl> {
+    let int = |name: Name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(default), CompareRule::NotComparable);
+    vec![
+        // Ruling (a): RISKY (outside text steering an agent); on is the strictest.
+        KeyDecl::new(keys::OUTSIDE_CODE_REVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter)
+            .at(&[PlaceKind::Vault, PlaceKind::Project])
+            .risky(),
+        KeyDecl::new(keys::TYPECHECK, Value::Name(Name::new(defaults::TYPECHECK)), Value::Name(Name::new(defaults::TYPECHECK)), CompareRule::NotComparable),
+        int(keys::RESULT_INLINE_BYTES, defaults::RESULT_INLINE_BYTES),
+        int(keys::RESULT_SEARCH_CONTEXT_BYTES, defaults::RESULT_SEARCH_CONTEXT_BYTES),
+    ]
+}

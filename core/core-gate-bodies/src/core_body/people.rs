@@ -9,7 +9,7 @@
 //! landing) in the commit of the act that starts it: People sits below Schedule and declares no
 //! job, the core's declaration holds both (`tables::jobs`).
 
-use super::{act, args, effects, needs_root, output, person_of, read, write, words};
+use super::{act, args, draft, effects, needs_root, output, person_of, read, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_decls::grant::powers;
@@ -33,7 +33,11 @@ pub use core_people::invitee::{ACCEPT_INVITE, AcceptArgs, AcceptWith};
 pub const DECLINE: Name = Name::new("people.decline");
 pub const WITHDRAW: Name = Name::new("people.withdraw_invitation");
 pub const PUT_OUT: Name = Name::new("people.put_out");
+/// An Owner lets a person who left or was put out back in, as the same identity (the undo of a put-out).
+pub const LET_BACK_IN: Name = Name::new("people.let_back_in");
 pub const ENROL_KEY: Name = Name::new("people.enrol_key");
+/// A person binds a key our host enrolled for them (PE-6), signed by that key, which offers its pins before it.
+pub const BIND_OWN_KEY: Name = Name::new("people.bind_own_key");
 pub const REMOVE_KEY: Name = Name::new("people.remove_key");
 pub const SET_RECOVERY_ROOT: Name = Name::new("people.set_recovery_root");
 pub const START_WAY_BACK: Name = Name::new("people.start_way_back");
@@ -47,42 +51,22 @@ const RECOVERY_WAIT_DEFAULT_MS: u64 = 24 * 3_600_000;
 
 // --- Input and output forms -------------------------------------------------------------------
 
-/// `people.invite`: one verb for a human and for an agent (DESIGN.md "What a bare node can do", 2).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InviteArgs {
-    pub kind: PersonKind,
-    pub label: String,
-    /// How long it waits, on the recording clock.
-    // TRIAL[verbs-b-5]: People's `invite` is handed `lasts` "a Setting", and no key declares it; the caller names it.
-    pub lasts: u64,
-    /// True: an invitation by a link (`core_people::invitee::invite_by_link`), which the invitee
-    /// accepts on their own proof with `people.accept_invite`; the Gate makes the link's secret and
-    /// hands it to the inviter once, beside the answer (`call::hands::HandedValue`), never kept.
-    /// False: the first pass's invitation, which a holder of `people.accept` accepts for them.
-    pub by_link: bool,
-    /// True (card T23): the invitation asks for the invitee's ACCOUNT at the machine that admits it,
-    /// and no key (`core_people::invitee::LinkInviteDraft::asking_account`): an invitation by a
-    /// link whose accept that machine signs for the invitee. Refused with no root
-    /// (`people.no_root`) and for an invitation to be an Owner at the accept.
-    pub asks_account: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Invited {
-    pub invitation: InvitationId,
-    /// The id the person will have once in.
-    pub person: PersonId,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InvitationArgs {
-    pub invitation: InvitationId,
-}
+/// The forms of `people.invite` and of the accept are the seam's, where a pack's body names them for a nested call
+/// (the packs' need ADEF-NEW-2): defined once there.
+pub use core_decls::people::{InvitationArgs, InviteArgs, Invited};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PutOutArgs {
     pub person: PersonId,
     pub how: PutOutHow,
+}
+
+/// `people.let_back_in`: the person, and the role of the role table they come back with, at the
+/// whole vault. The Owner role is not given here: it is a hand-over of ownership, `grant.make_owner`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LetBackInArgs {
+    pub person: PersonId,
+    pub role: Name,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +75,28 @@ pub struct EnrolKeyArgs {
     pub key: PublicKey,
     pub class: KeyClass,
     pub possession: Option<Signature>,
+}
+
+/// `people.enrol_key` for a key this machine does NOT keep (a key vouched by a key of the person's own, on another
+/// device): [`EnrolKeyArgs`]'s fields, then the new key's own proof of its post-quantum keys, made where it is kept
+/// (`core_vault::signer_pinned(&keystore, &key, vault)`). The enrolment is signed on top of an act that offers them, so
+/// the enroller vouches for exactly these pins. What it can NOT do: pin a key with pins its own key did not prove.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnrolPinnedKeyArgs {
+    pub person: PersonId,
+    pub key: PublicKey,
+    pub class: KeyClass,
+    pub possession: Option<Signature>,
+    pub pinned: core_vault::part::SignerPinned,
+}
+
+/// `people.bind_own_key`: the person and the key our host enrolled for them, with the key's own proof of its
+/// post-quantum keys when the key is on the caller's own device (the Gate makes it where it keeps the key).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindOwnKeyArgs {
+    pub person: PersonId,
+    pub key: PublicKey,
+    pub pinned: Option<core_vault::part::SignerPinned>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +122,18 @@ pub struct WayBackArgs {
     pub class: KeyClass,
     pub possession: Signature,
     pub remove: Vec<PublicKey>,
+}
+
+/// `people.start_way_back` with the new key's own proof of its post-quantum keys, made on the new device
+/// (`core_vault::signer_pinned`): the hold is signed on top of their offer, so the landing that enrols the key pins it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WayBackPinnedArgs {
+    pub person: PersonId,
+    pub new_key: PublicKey,
+    pub class: KeyClass,
+    pub possession: Signature,
+    pub remove: Vec<PublicKey>,
+    pub pinned: core_vault::part::SignerPinned,
 }
 
 /// What the start of a way back in answers: the end of the wait (the Gate writes Schedule's due row
@@ -161,11 +179,22 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         },
         CoreVerb { decl: write(DECLINE, "people.invitation_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &roster, &[], DECLINE), run: decline },
         CoreVerb { decl: write(WITHDRAW, "people.invitation_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &roster, &[], powers::INVITE), run: withdraw },
+        // One-way: an Owner may let the person back in (`people.let_back_in`, the Owner's verb alone),
+        // which gives back their standing, their keys not removed and their account binding, but not
+        // the Grants the put-out ended, a removed key, or their rooms.
         CoreVerb {
-            decl: write(PUT_OUT, "people.put_out_args", "people.nothing", classes::MEMBER_REMOVE, Undo::ByVerb { verb: INVITE }, &[effects::ROSTER, effects::GRANTS], &locked, powers::REMOVE),
+            decl: write(PUT_OUT, "people.put_out_args", "people.nothing", classes::MEMBER_REMOVE, Undo::OneWay, &[effects::ROSTER, effects::GRANTS], &locked, powers::REMOVE),
             run: put_out,
         },
+        // The owner's ruling on removal: an owning act, judged as the Owner's (the power only the Owner
+        // role holds, `grant.make_owner`), and People's fold counts it only from an Owner's owner key or kit.
+        CoreVerb {
+            decl: write(LET_BACK_IN, "people.let_back_in_args", "people.nothing", classes::MEMBER_ADD, Undo::ByVerb { verb: PUT_OUT }, &[effects::ROSTER, effects::GRANTS], &[Loss::SecretLeaving], super::grant::MAKE_OWNER),
+            run: let_back_in,
+        },
         CoreVerb { decl: write(ENROL_KEY, "people.enrol_key_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: REMOVE_KEY }, &keys, &locked, ENROL_KEY), run: enrol_key },
+        // The hosted binding (PE-6): the key itself signs, after its offer of its pins; its standing changes, as an enrolment's.
+        CoreVerb { decl: write(BIND_OWN_KEY, "people.bind_own_key_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: REMOVE_KEY }, &keys, &locked, ENROL_KEY), run: bind_own_key },
         CoreVerb { decl: write(REMOVE_KEY, "people.remove_key_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, REMOVE_KEY), run: remove_key },
         CoreVerb {
             decl: write(SET_RECOVERY_ROOT, "people.recovery_root_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::OneWay, &keys, &locked, SET_RECOVERY_ROOT),
@@ -294,7 +323,7 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     let a: PutOutArgs = args(&PUT_OUT, input)?;
     let f = facts.folded;
     if core_grant::would_leave_no_owner(a.person, &f.grant, &f.people) {
-        return Err(Refusal::new(core_grant::words::LAST_OWNER, "the last Owner can never be removed"));
+        return Err(Refusal::new(core_grant::words::LAST_OWNER, format!("the vault would lose its last Owner; {}", core_people::start::LOCK_OUT_WAY)));
     }
     let by = person_of(cx)?;
     if a.how == PutOutHow::Leave && by != a.person {
@@ -317,10 +346,9 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     }
     // One machine with no root: Grant's rule on rows, one take-back after the other.
     let mut part = f.grant.clone();
-    let mut grants_batch = Batch::new();
     for grant in standing {
         let payload = core_grant::fold::payload(&core_grant::fold::TakeBack { grant });
-        let (next, batch) = core_grant::rows::apply_on_one_machine(
+        let (next, _) = core_grant::rows::apply_on_one_machine(
             view,
             &part,
             Some(by),
@@ -334,16 +362,85 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
             &super::vault_place(),
         )?;
         part = next;
-        grants_batch = batch;
     }
+    // The rooted fold's rule on a put-out, on the rows: the yeses over someone's own data the person held end too.
+    // Each take-back's batch rewrote the whole part against this view; one rewrite of the last part holds them all.
+    core_grant::fold::holder_went_out(&mut part, a.person, None);
+    let grants_batch = core_grant::rows::rewrite_rows(view, &part, &super::vault_place());
     Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch), acts: Vec::new() })
 }
 
+/// An Owner lets a person who left or was put out back in (the owner's ruling on removal): the same
+/// record, and the role the Owner names, given by Grant's act in the same commit. The Grants that
+/// ended when the person went out stay ended. It reaches no Grant but the one it gives.
+fn let_back_in(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: LetBackInArgs = args(&LET_BACK_IN, input)?;
+    let f = facts.folded;
+    let by = person_of(cx)?;
+    if !core_grant::is_owner(by, &f.grant, &f.people) {
+        return Err(Refusal::new(core_people::words::NOT_AN_OWNER_KEY, "a person is let back in only by an Owner"));
+    }
+    super::grant::not_the_owner_role(&Some(a.role.clone()))?;
+    let moved = core_people::person::let_back_in(view, &f.people, a.person, cx.place, f.rooted)?;
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(a.person),
+        role: Some(a.role),
+        powers: Default::default(),
+        reach: core_grant::Reach::Vault,
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    // The vault's end for a person, as any give to a person gets it.
+    let give = core_grant::fold::Give { kind: super::grant::kind_at_give(cx, view, facts, &give)?, ..give };
+    if f.rooted {
+        let acts = moved.act.map(act).into_iter().chain([super::draft(core_grant::act_kinds::GIVE, &give)]).collect();
+        return Ok(CoreAnswer { output: Vec::new(), batch: moved.batch, acts });
+    }
+    // One machine with no root: Grant's rule on rows, over the roster with the person in again.
+    let mut people = f.people.clone();
+    people.admit(a.person, f.people.kind(&a.person).unwrap_or(PersonKind::Human));
+    let (_, grants_batch) = core_grant::rows::apply_on_one_machine(
+        view,
+        &f.grant,
+        Some(by),
+        &core_grant::act_kinds::GIVE,
+        &core_grant::fold::payload(&give),
+        super::act_id(cx),
+        cx.at,
+        &people,
+        &super::grant::role_table(cx),
+        &super::chain_of(&core_grant::Reach::Vault),
+        &super::vault_place(),
+    )?;
+    Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch), acts: Vec::new() })
+}
+
+/// Enrol a key. With the key's own pins ([`EnrolPinnedKeyArgs`]) the enroller first signs the offer of them, and the
+/// enrolment builds on it (the pin bound to the enrolment, Vault's `take_pins_at_binding`); where this machine keeps
+/// the key the Gate signs that offer itself (`call::sign`).
 fn enrol_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&ENROL_KEY, facts)?;
-    let a: EnrolKeyArgs = args(&ENROL_KEY, input)?;
+    let (a, pinned) = match args::<EnrolPinnedKeyArgs>(&ENROL_KEY, input) {
+        Ok(p) => (EnrolKeyArgs { person: p.person, key: p.key, class: p.class, possession: p.possession }, Some(p.pinned)),
+        Err(_) => (args::<EnrolKeyArgs>(&ENROL_KEY, input)?, None),
+    };
     let d = core_people::keys::enrol_key(&facts.folded.people, a.person, a.key, a.class, a.possession)?;
-    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: pins_offered(a.key, pinned).into_iter().chain([act(d)]).collect() })
+}
+
+/// The offer of `key`'s own pins, signed before the act that binds the key (Vault's `PinOffered`).
+fn pins_offered(key: PublicKey, pinned: Option<core_vault::part::SignerPinned>) -> Option<crate::types::ActDraft> {
+    pinned.map(|pinned| draft(core_vault::part::KIND_SIGNER_PINNED, &core_vault::part::PinOffered { pinned, key }))
+}
+
+/// The person's own binding of a key our host enrolled (PE-6), signed by that key, on top of its offer of its pins
+/// (handed in from the caller's device, or made by the Gate where it keeps the key).
+fn bind_own_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    needs_root(&BIND_OWN_KEY, facts)?;
+    let a: BindOwnKeyArgs = args(&BIND_OWN_KEY, input)?;
+    let d = core_people::keys::bind_own_key(&facts.folded.people, a.person, a.key)?;
+    Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: pins_offered(a.key, a.pinned).into_iter().chain([act(d)]).collect() })
 }
 
 fn remove_key(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -366,7 +463,11 @@ fn set_recovery_root(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &C
 /// step arms the landing's due row once the act has its id (`call/hands.rs`, `Step::WayBack`).
 pub(crate) fn start_way_back(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&START_WAY_BACK, facts)?;
-    let a: WayBackArgs = args(&START_WAY_BACK, input)?;
+    let (a, pinned) = match args::<WayBackPinnedArgs>(&START_WAY_BACK, input) {
+        Ok(p) => (WayBackArgs { person: p.person, new_key: p.new_key, class: p.class, possession: p.possession, remove: p.remove }, Some(p.pinned)),
+        Err(_) => (args::<WayBackArgs>(&START_WAY_BACK, input)?, None),
+    };
+    let new_key = a.new_key;
     let wait = match cx.settings.get(&RECOVERY_WAIT_KEY) {
         Some(core_decls::setting::Value::Int(ms)) if *ms >= 0 => *ms as u64,
         _ => RECOVERY_WAIT_DEFAULT_MS,
@@ -383,7 +484,7 @@ pub(crate) fn start_way_back(cx: &ActContext, _view: &dyn View, input: &[u8], fa
         return Err(Refusal::new(core_people::words::HOLD_NAMES_NO_SETTLER, "the vault names no machine at its root to settle the hold"));
     }
     let started = WayBackStarted { due: start.due, may_cancel: start.ask };
-    Ok(CoreAnswer { output: output(&started), batch: Batch::new(), acts: vec![act(start.act)] })
+    Ok(CoreAnswer { output: output(&started), batch: Batch::new(), acts: pins_offered(new_key, pinned).into_iter().chain([act(start.act)]).collect() })
 }
 
 fn cancel_way_back(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -553,5 +654,30 @@ mod tests {
         let reached = crate::core_body::reaches(&START_WAY_BACK, &bed.cx(person("ann"), "way back"), &bed.store.snapshot(), &[], &bed.facts()).unwrap();
         assert!(reached.is_empty(), "and this call reaches none");
         assert!(verb("people.cancel_way_back").decl.effects.contains(&guarded::KEYS_OR_RECOVERY_CHANGE), "the cancel stays guarded");
+    }
+
+    /// On one machine with no root, the put-out ends the yeses over someone's
+    /// own data that the person held, as the rooted fold's `holder_went_out` does; let back in, they stay ended.
+    #[test]
+    fn with_no_root_a_put_out_ends_the_own_data_yeses_the_person_held() {
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false, asks_account: false }).unwrap();
+        let invited: Invited = decode(&a.output);
+        bed.apply(a.batch);
+        let acc = bed.run(&verb("people.accept"), invited.person, "acc", &InvitationArgs { invitation: invited.invitation }).unwrap();
+        bed.apply(acc.batch);
+        bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot());
+        let bob = invited.person;
+        let yes = core_grant::fold::OwnDataGive { holder: core_decls::grant::Holder::person(bob), powers: [core_decls::grant::powers::READ].into(), reach: core_grant::Reach::Vault };
+        let given = bed.run(&verb("grant.give_own_data"), ann, "yes", &yes).expect("ann's yes over her own data");
+        bed.apply(given.batch);
+        let id = core_grant::GrantId::of(&[&super::super::act_id(&bed.cx(ann, "yes")).to_stored()]);
+        let state = |bed: &Bed| core_grant::rows::part_from_rows(&bed.store.snapshot()).0.own_data_grant(&id).map(|(_, s)| s);
+        assert_eq!(state(&bed), Some(core_grant::GrantState::Standing));
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0;
+        let out = bed.run(&verb("people.put_out"), ann, "out", &PutOutArgs { person: bob, how: PutOutHow::Remove }).expect("bob is removed");
+        bed.apply(out.batch);
+        assert_eq!(state(&bed), Some(core_grant::GrantState::Ended), "the put-out ended the yes he held");
     }
 }

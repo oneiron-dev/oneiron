@@ -66,7 +66,7 @@ pub mod effects {
 /// The ports the core declares and works without (DESIGN.md 4.3 item 14; step 2, R14: the
 /// embedder added, the predictor dropped). No notion names its port, so the names are here, each
 /// under the notion that reads what the port answers.
-// TRIAL[gate-g2-2]: no lower crate names its port and `Ports` (types.rs) has no path and no sandbox runner; the five names and their forms are this module's.
+// TRIAL[gate-g2-2]: no lower crate names its port and `Ports` (types.rs) has no path; the names and their forms are this module's, but the runner's (need G23), which the contract declares.
 pub mod ports {
     use core_base::register::Name;
     /// The model that says sure or unsure (empty: unsure, so it asks).
@@ -77,8 +77,13 @@ pub mod ports {
     pub const EMBEDDER: Name = Name::new("memory.index.embedder");
     /// Further paths between machines (empty: the driver in memory of `core_replica::path`).
     pub const PATH: Name = Name::new("replica.path");
-    /// The runner for sandboxed bodies (empty: a sandboxed pack's verbs are not available here).
-    pub const SANDBOX_RUNNER: Name = Name::new("gate.sandbox_runner");
+    /// The slot a model is asked through, offered by the pack that routes models (need N4). Only a verb of that
+    /// pack, or an entry that fills an operation of the slot when that pack called it, names the model that made an
+    /// act's words (`call::made_with`); with no such pack in the build, no receipt names a model.
+    pub const MODEL_SLOT: Name = Name::new("model.slot");
+    /// The runner of guests (need G23), declared once by the contract (`core_pack_api::runner::port_decl`); the Gate
+    /// fills it with the host's local runner (empty: every call of it is refused).
+    pub const SANDBOX_RUNNER: Name = core_pack_api::runner::PORT;
 }
 
 /// The Setting keys the Gate declares for notions that cannot name `KeyDecl`.
@@ -161,9 +166,15 @@ fn scope_kind(k: core_scope::ScopeKind) -> KindDecl {
     decl
 }
 
-/// Secret cannot name `KindDecl` (TRIAL[secret-1]): every kind of Secret stays on one machine (SE-2).
+/// Secret cannot name `KindDecl` (TRIAL[secret-1]): the custody's kinds stay on one machine (SE-2) and a capsule's
+/// registration travels (Secret's `kinds()` says which, by the reason it gives or leaves empty). At a restore over a
+/// live vault the LIVE vault's rows stand for every kind of Secret's: for the inventory too, since an image's rows
+/// would bring back the registration of a capsule that ended since and drop the one of a capsule sealed since.
 fn secret_kind(k: core_secret::KindOfRow) -> KindDecl {
-    let mut decl = KindDecl::new(k.name, k.table, Shape::Table).stays_on_one_machine(k.stays_on_one_machine);
+    let mut decl = KindDecl::new(k.name, k.table, Shape::Table);
+    if !k.stays_on_one_machine.is_empty() {
+        decl = decl.stays_on_one_machine(k.stays_on_one_machine);
+    }
     decl.over_live = OverLive::Live;
     decl
 }
@@ -192,6 +203,12 @@ fn feed_retention_key() -> KeyDecl {
 pub const COMPACTION_THRESHOLD_DEFAULT_BYTES: i64 = 64 * 1024 * 1024;
 /// The default lease of a try: 60 s, what `tick` and `effect` used.
 pub const TRY_LEASE_DEFAULT_MS: i64 = 60_000;
+
+/// Need TASK-DEL: each entity kind a pack of this build names with its parent field (`Declaration::parent_fields`),
+/// kept only where that pack holds the kind in force (`CoreFacts::parent_fields`).
+pub(crate) fn parent_fields(gate: &crate::Gate, tables: &core_pack::Tables) -> Vec<(core_base::register::Name, String)> {
+    gate.compiled.iter().flat_map(|d| d.parent_fields.iter().filter(move |(kind, _)| tables.kinds.owner_of(kind) == Some(&d.name))).cloned().collect()
+}
 /// The default recovery wait: 24 h (identity `#way-back-recovery-wait`).
 pub const RECOVERY_WAIT_DEFAULT_MS: i64 = 24 * 3_600_000;
 /// The longest recovery wait the page offers: 72 h.
@@ -241,33 +258,40 @@ fn invitation_lasts_key() -> KeyDecl {
 }
 
 /// The default bound on one staging of large bytes: 64 MiB.
-// TRIAL[cw2-g3-bounds]: neither the design nor today's engine gives a bound on large bytes in a body's hands (the design's 8 MiB is where a body moves to the file tier, not a limit), and the Store has none; built: 64 MiB for one staging and 256 MiB for an act, both Settings.
+// TRIAL[cw2-g3-bounds]: neither the design nor today's engine gives a bound on large bytes in a body's hands (the design's 8 MiB is where a body moves to the file tier, not a limit), and the Store has none; built: 64 MiB for one staging, as the working memory it takes; an act's sum has none unless a Setting sets one.
 pub const LARGE_BYTES_ONE_DEFAULT: i64 = 64 * 1024 * 1024;
-/// The default bound on what one act's body stages in all: 256 MiB.
-pub const LARGE_BYTES_ACT_DEFAULT: i64 = 256 * 1024 * 1024;
 
-/// The two bounds on large bytes in a body's hands: the smaller is the stricter. They refuse work, and name what
-/// they stand before: staged bytes wait in this machine's working memory until the act's commit.
+/// The two bounds on large bytes in a body's hands: the smaller is the stricter. One staging is held in this
+/// machine's working memory while it is sealed to the disk, so its bound refuses work by default and names that. What
+/// one act stages in all waits on the disk, part by part: its key's default is the absent value, no bound, and a
+/// Setting may set one (disk space is the only limit until then).
 pub(crate) fn large_bytes_keys() -> [KeyDecl; 2] {
-    use core_decls::setting::{Carrier, WorkBound};
-    let key = |name: Name, default: i64| {
-        let carrier = Carrier::ProofOrFact { what: "bytes a body stages wait in this machine's working memory until its act's commit; the bound is what one act may hold there".into() };
-        KeyDecl::new(name, Value::Int(default), Value::Int(1), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Machine]).refuses_work(WorkBound::Cap, Some(carrier))
-    };
-    [key(keys::LARGE_BYTES_ONE_MAX, LARGE_BYTES_ONE_DEFAULT), key(keys::LARGE_BYTES_ACT_MAX, LARGE_BYTES_ACT_DEFAULT)]
+    use core_decls::setting::{AbsentEnd, Carrier, ValueType, WorkBound};
+    let carrier = Carrier::ProofOrFact { what: "one staging of large bytes is held in this machine's working memory while it is sealed to the disk; the bound is what one staging may hold there".into() };
+    let at = [PlaceKind::Vault, PlaceKind::Machine];
+    let one = KeyDecl::new(keys::LARGE_BYTES_ONE_MAX, Value::Int(LARGE_BYTES_ONE_DEFAULT), Value::Int(1), CompareRule::SmallerIsStricter).at(&at).refuses_work(WorkBound::Cap, Some(carrier));
+    let act = KeyDecl::new(keys::LARGE_BYTES_ACT_MAX, Value::Absent, Value::Int(1), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int).at(&at);
+    [one, act]
 }
 
 /// The rules the core's notions supply for keys they own (Setting's seam 2), handed to the table of keys beside the
 /// declarations at every build of the Gate's tables. Today one: Secret's order and check of the encryption policy
 /// (`vault.crypto_policy`, the encryption switch's join line C1). A key of a pack cannot name one.
 pub(crate) fn supplied_rules() -> Vec<(Name, Name, core_decls::setting::SuppliedRule)> {
-    core_secret::policy::supplied_rules()
+    // The switch's piece 11: the policy's line is judged by each act's own signature in the fold (`fold.rs`).
+    // Secret's one call for it, in the same build as the fold's check and the policy act's signing (`call/sign.rs`).
+    core_secret::policy::supplied_rules_by_verdict()
 }
 
 /// Pack's build of the tables with the supplied rules of the core's notions: the Gate's one way to put tables
 /// together, since the core's own declaration names a supplied rule.
 pub(crate) fn put_together(core: &Declaration, compiled: &[Declaration]) -> Result<Tables, Refusal> {
     core_pack::put_together_with(core, compiled, &supplied_rules())
+}
+
+/// A Setting's value in force at the vault; none when the tables declare no such key or its rows do not read.
+pub(crate) fn value_at_vault(view: &dyn View, keys: &KeyTable, key: &Name) -> Option<Value> {
+    core_setting::value_in_force(view, keys, key, &core_setting::ReadAt::vault()).ok().map(|in_force| in_force.value)
 }
 
 /// "Keep what was sent": a normal Setting, off by default. It refuses no work and stands before no loss: off, the
@@ -305,7 +329,7 @@ fn scope_part() -> NotionPart {
 fn secret_part() -> NotionPart {
     let mut p = empty("secret");
     p.part.kinds = core_secret::kinds().into_iter().map(secret_kind).collect();
-    p.part.keys = core_secret::settings::setting_keys().into_iter().chain([core_secret::renewal::renew_ahead_key()]).collect();
+    p.part.keys = core_secret::settings::setting_keys().into_iter().chain([core_secret::renewal::renew_ahead_key(), core_secret::scan::scan_allows_pattern_key()]).collect();
     p.part.effects = vec![effect(effects::SECRET)];
     p.part.words.error_words = core_secret::words();
     p.part.words.purposes = purpose_names(&core_secret::purposes());
@@ -340,8 +364,12 @@ fn memory_part() -> NotionPart {
     p.part.kinds = core_memory::kinds(); // the index kinds are in it since Memory's second pass
     p.part.jobs = vec![deadline_job(jobs::ERASE_SWEEP)];
     p.part.effects = vec![effect(effects::MEMORY)];
-    p.part.ports_offered =
-        vec![PortDecl::new(ports::EMBEDDER, Name::new("memory.index.text"), Name::new("memory.index.vector"))];
+    // Need G50: the keeper port; the one pack that fills it writes the four kinds of a conversation.
+    use core_rows::conversation::{PORT_CONVERSATION_KEEPER, TABLE_TURN};
+    p.part.ports_offered = vec![
+        PortDecl::new(ports::EMBEDDER, Name::new("memory.index.text"), Name::new("memory.index.vector")),
+        PortDecl::new(PORT_CONVERSATION_KEEPER, TABLE_TURN, TABLE_TURN),
+    ];
     p.part.words.error_words = core_memory::words();
     p.part.words.purposes = purpose_names(&memory_purposes());
     p
@@ -371,7 +399,7 @@ fn setting_part() -> NotionPart {
 fn grant_part() -> NotionPart {
     let mut p = empty("grant");
     p.part.kinds = core_grant::kinds();
-    p.part.keys = vec![role_table_key()];
+    p.part.keys = [role_table_key()].into_iter().chain(core_grant::access::setting_keys()).collect();
     p.part.effects = vec![effect(effects::GRANT)];
     p.part.words.error_words = core_grant::words();
     p.part.words.purposes = purpose_names(&grant_purposes());
@@ -465,8 +493,9 @@ fn gate_part() -> NotionPart {
     // The undo-send window (`Undo::ByVerbWithin` names it): Setting declares the key, the Gate owns its name.
     p.part.keys = vec![core_setting::undo_send_window_key(), keep_what_was_sent_key()];
     p.part.keys.extend(large_bytes_keys());
-    p.part.effects = vec![effect(effects::GATE)];
-    p.part.ports_offered = vec![PortDecl::new(ports::SANDBOX_RUNNER, Name::new("gate.sandboxed_call"), Name::new("gate.sandboxed_answer"))];
+    // Need N4: the two effects a pack's verb lists to say that a model answers it, or that it compiles a kit.
+    p.part.effects = vec![effect(effects::GATE), effect(core_pack_api::body::EFFECT_A_MODEL_ANSWERS), effect(core_pack_api::body::EFFECT_COMPILES_A_KIT)];
+    p.part.ports_offered = vec![core_pack_api::runner::port_decl()];
     p.part.words.error_words = gate_words();
     p.part.words.receipt_words = crate::open::receipt_words();
     p.part.words.purposes = purpose_names(&gate_purposes());
@@ -506,10 +535,9 @@ fn effect_words() -> Vec<Name> {
 fn receive_words() -> Vec<Name> {
     crate::receive::words()
 }
-/// `call.rs` has no `purposes()` in this copy and makes no id under a purpose of its own (its ids
-/// are the lead's `CallId`, `HeldId`, `ReceiptId`): switch to `crate::call::purposes()` at the merge.
+/// The purposes `call.rs` makes ids under of its own (an act's random bytes).
 fn call_purposes() -> Vec<Purpose> {
-    Vec::new()
+    crate::call::purposes()
 }
 /// `tick.rs` has no `purposes()` in this copy: its one constant, switched to
 /// `crate::tick::purposes()` at the merge.
@@ -908,6 +936,21 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         }
     }
     pending.sort_by(|a, b| a.name.cmp(&b.name));
+    // Need G50: an installed keeper in force keeps its keeper port at the open; a compiled pack that fills the same port
+    // is left out whole, with a line the Owner is shown, never chosen by the build's order.
+    let keeper_ports: Vec<&Name> = core.kinds.iter().filter_map(|k| k.keeper_port.as_ref().map(|p| &p.port)).collect();
+    let installed_keeps = |port: &Name| pending.iter().find(|d| d.ports_filled.contains(port)).map(|d| d.name.clone());
+    let mut compiled_in_use: Vec<Declaration> = Vec::new();
+    for c in compiled {
+        match keeper_ports.iter().filter(|port| c.ports_filled.contains(port)).find_map(|port| installed_keeps(port).map(|keeper| (*port, keeper))) {
+            Some((port, keeper)) => left_out.push((
+                c.pin(),
+                Refusal::new(core_pack::words::KEEPER_PORT_FILLED_TWICE, format!("the compiled pack {} fills the keeper port {port}, which the installed pack {keeper} keeps", c.name)),
+            )),
+            None => compiled_in_use.push(c.clone()),
+        }
+    }
+    let compiled = &compiled_in_use[..];
 
     // TRIAL[gate-g2-8]: `core_pack::open_tables` refuses the whole open for an installed pack's reference that does not resolve (PK-5); each is tried here first with the build and those taken.
     let mut taken: Vec<Declaration> = Vec::new();
@@ -981,6 +1024,14 @@ pub(crate) mod tests {
     use core_store::{Store, WriteHandle};
 
     const P: Purpose = Purpose::new("test.gate.tables");
+
+    /// The promise (need G23): the Gate offers the runner port exactly as the contract declares it, under the
+    /// contract's name, so the two can never drift apart.
+    #[test]
+    fn the_gate_offers_the_runner_port_the_contract_declares() {
+        assert_eq!(gate_part().part.ports_offered, vec![core_pack_api::runner::port_decl()]);
+        assert_eq!(ports::SANDBOX_RUNNER, core_pack_api::runner::PORT);
+    }
 
     pub(crate) fn n(s: &'static str) -> Name {
         Name::new(s)

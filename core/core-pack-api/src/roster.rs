@@ -1,0 +1,68 @@
+//! The core's read of who is in a room or a private thread (need "Roster"; the read of Scope's folded rosters, design
+//! chapter 6, "Rooms and private threads"). A pack's body asks it by a nested call of [`READ_ROSTER`] with a
+//! [`ScopeRosterQuery`] and is answered `Option<ScopeRoster>`.
+//!
+//! The Gate answers from Scope's fold, for the act's proved actor only: the caller must be in the room or the private
+//! thread NOW (the vault's Owner reads a room's roster from outside it, never a private thread's people). Each member is
+//! shown with only the part of their membership that falls inside BOTH the asked window and the caller's own sight of
+//! that roster (the windows of the caller's own membership), so a join before what the caller may read of the history
+//! is never dated, and someone in only outside that stretch is not listed at all.
+//!
+//! It can NOT: tell "no such room or thread" from "a roster the caller may not read" (both are `None`); show a private
+//! thread's people to anyone outside the thread, the room's members and the vault's Owner included; give the room's
+//! roster for a thread's id; hand out a roster line, who added whom, an authority or history row, or a membership
+//! moment outside the caller's own sight; read a roster whose place is outside the act's place.
+
+use core_base::fingerprint::Id;
+use core_base::register::Name;
+use core_rows::scope::Window;
+use serde::{Deserialize, Serialize};
+
+/// The core's read of the people of a room or a private thread, as the act's proved actor may see them. Input:
+/// [`ScopeRosterQuery`]. Output: `Option<ScopeRoster>` (`None`: no such roster, or one the caller may not read).
+pub const READ_ROSTER: Name = Name::new("scope.read_roster");
+
+/// The input of [`READ_ROSTER`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeRosterQuery {
+    /// The room or the private thread, by its id.
+    pub of: Id,
+    /// The stretch of history the caller asks about: [`Window::ALWAYS`] for all it may see; a window from the act's
+    /// moment on for "who is in now".
+    pub within: Window,
+}
+
+/// The answer of [`READ_ROSTER`]: the people of one room or one private thread, ordered by id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeRoster {
+    /// The room or the private thread asked about.
+    pub of: Id,
+    /// True for a private thread, false for a room.
+    pub private_thread: bool,
+    pub members: Vec<ScopeRosterMember>,
+}
+
+/// One person of a [`ScopeRoster`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeRosterMember {
+    /// The person's id (People's `PersonId`).
+    pub who: Id,
+    /// True for an agent, false for a human (People's answer for the person now).
+    pub agent: bool,
+    /// True while the person is in now.
+    pub in_now: bool,
+    /// The role in the room now (`None` in a private thread, which has no roles, and for one who is out).
+    pub role: Option<Name>,
+    /// The stretches the person was in (Scope's name), cut to the asked window and to the caller's own sight; never
+    /// empty. Not what the person may SEE: a stretch is a time they were in. They are the roster's own log: a person
+    /// People put out of the vault, whom no move of the roster took out, keeps a last stretch with no end while
+    /// `in_now` is false, and one let back in shows one stretch across the time they were out of the vault.
+    pub stretches: Vec<Window>,
+}
+
+impl ScopeRoster {
+    /// The person, when listed.
+    pub fn member(&self, who: &Id) -> Option<&ScopeRosterMember> {
+        self.members.iter().find(|m| &m.who == who)
+    }
+}
