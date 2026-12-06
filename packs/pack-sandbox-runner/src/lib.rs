@@ -1,7 +1,8 @@
 //! The **sandbox** pack (`pack-sandbox-runner`): behind which fence a piece of code runs. Since the core's runner
 //! join (J1) the Gate serves the runner port itself; this pack gives the port ONE interpreter, [`InProgram`], that a
-//! host hands in under `core_pack_api::runner::FENCE_IN_PROGRAM`, the guest format it runs
-//! ([`forms::GuestProgram`]), and a read verb, [`verbs::FENCES`], that answers which fence a guest of each origin
+//! host hands in under `core_pack_api::runner::FENCE_IN_PROGRAM` and that FAILS CLOSED in this build (its load
+//! refuses every guest, `words::FENCE_NOT_ADMITTED_HERE`, until the core hands it the START's origin and the Owner's
+//! keys: SBX-N2, SBX-N3), the guest format it runs ([`forms::GuestProgram`]), and a read verb, [`verbs::FENCES`], that answers which fence a guest of each origin
 //! gets here under this pack's Settings. It starts no guest, no process, no thread and no clock: no verb of it runs
 //! a guest beside the Gate's runner.
 //!

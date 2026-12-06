@@ -1,7 +1,8 @@
 //! The sandbox pack in a real, rooted vault through the base host and the Gate (`proofs-host`), with this pack's
-//! own interpreter (`InProgram`) handed to the host under `runner::FENCE_IN_PROGRAM` and a small test caller of the
-//! runner port (`caller`): the sentences of its gate the core can pass today, each one test named as the sentence.
-//! Every guest is a real program of the pack's guest format, run by the pack's interpreter. ONE test binary.
+//! own fence (`InProgram`) handed to the host under `runner::FENCE_IN_PROGRAM` and a small test caller of the runner
+//! port (`caller`): the sentences of its gate the core can pass today, each one test named as the sentence. This
+//! pack's fence admits no guest in this build (it fails closed, SBX-N2); a door that needs a guest to run through
+//! the host runs one of the test's own kind (`gate::OneImport`) and says so. ONE test binary.
 
 mod caller;
 mod gate;
