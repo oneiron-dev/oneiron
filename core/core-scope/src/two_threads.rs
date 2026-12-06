@@ -70,6 +70,29 @@ fn two_threads_of_one_room_with_different_rosters_never_share_a_reader() {
     assert_eq!(by_the_other_roster.unseen.iter().map(|u| u.reader).collect::<Vec<_>>(), vec![id("second")]);
 }
 
+/// F08 of the batch read of M1: the value the Gate's reader is made from keeps every thread's own id. At a place
+/// two threads share, a row may be of either, so only someone both threads show it to reads there; the showing's
+/// roster holds everyone of both. A thread alone at its place is read and shown by its own roster.
+#[test]
+fn a_reader_made_from_every_thread_reads_at_a_shared_place_only_what_both_threads_show_them() {
+    use crate::thread::{destination_at, sights_of_every_thread};
+    let room = room_of_three().2.roster;
+    let (a, b) = (thread_with(&room, 4, "second").1.roster, thread_with(&room, 5, "third").1.roster);
+    let alone_at = Place { relationship: Axis::One(id("a place of its own")), ..world() };
+    let alone = PrivateThread::start_in(&room, alone_at, &human(id("first")), VaultStanding::Other, Moment(4)).unwrap().roster;
+    let alone = alone.add_by(&human(id("first")), VaultStanding::Other, id("second"), History::Full, Moment(6)).unwrap().roster;
+    let threads = [a.clone(), b.clone(), alone.clone()];
+    let sees = |who: &str, place: &Place| reader_scope(id(who), Moment(8), Proved::Sights(&sights_of_every_thread(&threads, &id(who)))).admits(place, Moment(7), level::RESTRICTED);
+    for (who, at_shared, at_alone) in [("first", true, true), ("second", false, true), ("third", false, false), ("nobody of the room", false, false)] {
+        assert_eq!((sees(who, &shared()), sees(who, &alone_at)), (at_shared, at_alone), "{who}");
+    }
+    assert_eq!(destination_at(&threads, &alone_at), Some(alone.roster()));
+    let both = destination_at(&threads, &shared()).unwrap();
+    assert!(both.of != a.thread() && both.of != b.thread());
+    assert_eq!(both.members.iter().map(|m| m.who).collect::<BTreeSet<Id>>(), BTreeSet::from([id("first"), id("second"), id("third")]));
+    assert_eq!(destination_at(&threads, &world()), None);
+}
+
 /// The act number `seq` of the one key of `by`. The acts of this file are one chain: each is
 /// written after the one before it, so a key's numbers rise along its own ancestry.
 pub(crate) fn act(seq: u8, by: &str, (kind, payload): (Name, Vec<u8>), parents: &[&ActParts]) -> ActParts {

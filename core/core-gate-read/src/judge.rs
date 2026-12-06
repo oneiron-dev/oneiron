@@ -711,7 +711,7 @@ pub fn setting_at_row(
 /// for each); a scan of every room row and every private thread row, each decoded and its log
 /// folded; a scan of Project's state in force (twice: once for the links, once per project).
 // TRIAL[gate-g3-10]: a Grant carries no clearance (band) for its reader, so a sight made from a Grant or a project seat sits at the highest band, as Scope's own room and thread sights do (level::RESTRICTED).
-// TRIAL[gate-g3-11]: a narrowing inside a Grant's reach has no form in a ScopeValue (sights only add): the sight at the reach still admits the narrowed place.
+// TRIAL[gate-g3-11]: a ScopeValue has no form for "this reach but for that place" (sights only add). A Grant with one of the narrowings that take the read power away below its reach gives NO sight, so the narrowed place is never shown through it; what it still names outside the narrowed place is not shown through it either, until a sight can say "but for".
 pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader {
     let at = read.times.authority;
     let (grant, people) = (&read.folded.grant, &read.folded.people);
@@ -729,7 +729,7 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
                 Err(_) => continue,
             },
         };
-        if !judge(holder, &powers::READ, &g.reach, grant, role_table, people, &chain, at).is_yes() {
+        if !judge(holder, &powers::READ, &g.reach, grant, role_table, people, &chain, at).is_yes() || read_narrowed_below(grant, g) {
             continue;
         }
         match g.reach {
@@ -743,11 +743,7 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
             sights.extend(room.sights_of(&holder.id));
         }
     }
-    for (_, row) in read.snapshot.scan(&core_scope::TABLE_THREAD, b"") {
-        if let Ok(thread) = PrivateThread::from_bytes(&row.body) {
-            sights.extend(thread.sights_of(&holder.id));
-        }
-    }
+    sights.extend(core_scope::thread::sights_of_every_thread(&private_threads(read), &holder.id));
     if let Some(person) = holder.as_person() {
         for project in core_project::read::links(&read.snapshot).keys() {
             let (Some(f), Some(roster)) = (core_project::read_in_force(&read.snapshot, *project), core_project::roster(&read.snapshot, *project)) else {
@@ -759,6 +755,30 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
         }
     }
     Reader::Value(reader_scope(holder.id, at, ProvedReader::Sights(&sights)))
+}
+
+/// True when the read power judged at `g`'s reach does not hold all over that reach: one of the narrowings of `g`,
+/// or of a Grant it is a Delegate of (a Delegate is met with its parent at each use), takes the read power away at a
+/// place that shares something with the reach. A narrowing at the reach itself or above it is the judgement's own no.
+fn read_narrowed_below(grant: &core_grant::GrantPart, g: &core_grant::Grant) -> bool {
+    let shares = |at: &Reach| match (at, &g.reach) {
+        (Reach::At(narrowed), Reach::At(reach)) => narrowed.stricter(reach).is_some(),
+        _ => true,
+    };
+    let mut of = Some(g);
+    for _ in 0..8 {
+        let Some(one) = of else { break };
+        if one.narrowings.iter().any(|n| n.removes.contains(&powers::READ) && shares(&n.at)) {
+            return true;
+        }
+        of = one.parent.and_then(|parent| grant.grant(&parent)).map(|(parent, _)| parent);
+    }
+    false
+}
+
+/// Every private thread of the vault, as Scope's own rows hold them, each with its own id.
+fn private_threads(read: &ReadState) -> Vec<PrivateThread> {
+    read.snapshot.scan(&core_scope::TABLE_THREAD, b"").into_iter().filter_map(|(_, row)| PrivateThread::from_bytes(&row.body).ok()).collect()
 }
 
 /// [`scope_of`] for a holder at one place, under the role table in force along that place's chain: the reader a
@@ -825,14 +845,10 @@ pub struct Audience {
 
 /// The roster of the destination at `place`: a private thread or a room whose place it is, from
 /// Scope's own rows; else an empty roster.
-// TRIAL[gate-g3-12]: the frame of an input names no destination, only a place and people; the destination is found as the private thread or room whose place is the act's place.
+// TRIAL[gate-g3-12]: the frame of an input names no destination, only a place and people; the destination is found as the private thread or room whose place is the act's place. Where several private threads sit at that place, Scope's rule gives the roster of them all (`core_scope::thread::destination_at`).
 fn destination_roster(read: &ReadState, place: &Place) -> Roster {
-    for (_, row) in read.snapshot.scan(&core_scope::TABLE_THREAD, b"") {
-        if let Ok(thread) = PrivateThread::from_bytes(&row.body)
-            && thread.place() == place
-        {
-            return thread.roster();
-        }
+    if let Some(roster) = core_scope::thread::destination_at(&private_threads(read), place) {
+        return roster;
     }
     for (_, row) in read.snapshot.scan(&core_scope::TABLE_ROOM, b"") {
         if let Ok(room) = RoomRoster::from_bytes(&row.body)
@@ -2348,6 +2364,28 @@ mod tests {
         let rows = view.scan(&core_rows::memory::TABLE_RECORD, b"");
         assert_eq!(rows.len(), 1);
         assert_eq!(RowKey::new(core_rows::memory::TABLE_RECORD, rows[0].0.clone()), v.memo_b);
+    }
+
+    /// F07 of the batch read of M1: the reader made from a Grant that is narrowed for the read power below its reach
+    /// shows its holder nothing of the narrowed place; a Grant of the same holder that is not narrowed keeps its sight.
+    #[test]
+    fn f07_a_grant_narrowed_for_read_below_its_reach_never_shows_the_narrowed_place() {
+        use core_scope::ScopeValueRules;
+        let v = vault();
+        let mut p = People::new(&["ann", "bob"], &[]);
+        let bob = p.holder("bob");
+        let grant = p.give(bob, &[powers::READ], Reach::At(world("a")));
+        p.give(bob, &[powers::READ], Reach::At(world("b")));
+        let narrowed = Place { project: Axis::One(id("the narrowed project")), ..world("a") };
+        let shows = |p: &People, place: &Place| {
+            let read = read_state(&v, p, MachinePart::default(), true);
+            scope_of(&read, &bob, read.folded.role_value()).value_over(&[place.world].into_iter().collect()).admits(place, Moment(10), level::PRIVATE)
+        };
+        assert!(shows(&p, &world("a")) && shows(&p, &narrowed) && shows(&p, &world("b")), "before the narrowing the Grant shows its whole reach");
+        let narrow = core_grant::fold::Narrow { grant, at: Reach::At(narrowed), removes: [powers::READ].into_iter().collect(), lower_maxima: BTreeMap::new() };
+        p.fold("ann", act_kinds::NARROW, payload(&narrow)).expect("the Owner narrows the Grant she gave");
+        assert!(!shows(&p, &narrowed), "the narrowed place is not shown through the narrowed Grant");
+        assert!(shows(&p, &world("b")), "a Grant that is not narrowed still gives its sight");
     }
 
     #[test]

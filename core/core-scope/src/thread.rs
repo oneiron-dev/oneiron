@@ -84,6 +84,46 @@ pub fn sights_in_thread(of_every_thread: &[ThreadSight], thread: &Id) -> Vec<Sig
     of_every_thread.iter().filter_map(|s| s.in_thread(thread)).collect()
 }
 
+const PURPOSE_THREADS_AT_ONE_PLACE: Purpose = Purpose::new("scope.threads.at_one_place");
+
+/// What being in private threads lets `who` see, from every private thread of the vault, each kept by its own id.
+/// A row carries a place and no thread, so a row at a place where several threads sit may be a row of any of them:
+/// there `who` is shown only the moments that EVERY one of those threads shows them, and nothing when they are out
+/// of one. So nobody reads a row of a thread they are not a party of through another thread at the same place. A
+/// thread alone at its place gives its own sights unchanged.
+pub fn sights_of_every_thread(threads: &[PrivateThread], who: &Id) -> Vec<Sight> {
+    use crate::stricter::Meet;
+    let of_every_thread: Vec<ThreadSight> = threads.iter().flat_map(|t| t.thread_sights_of(who)).collect();
+    let mut out = Vec::new();
+    for thread in threads {
+        let mut sights = sights_in_thread(&of_every_thread, &thread.thread);
+        for other in threads.iter().filter(|o| o.thread != thread.thread && o.place == thread.place) {
+            let theirs = sights_in_thread(&of_every_thread, &other.thread);
+            sights = sights.iter().flat_map(|a| theirs.iter().filter_map(move |b| a.meet(b))).collect();
+        }
+        out.extend(sights);
+    }
+    out
+}
+
+/// The roster a showing at `place` is judged by, among `threads`: the roster of the one private thread that sits
+/// there, under that thread's id. Where several threads sit at the place the showing may be in any of them, so it
+/// is judged by everyone who is in any of them (a reader more only narrows), under an id that is no thread's.
+/// `None`: no private thread sits at the place.
+pub fn destination_at(threads: &[PrivateThread], place: &Place) -> Option<Roster> {
+    let mut there = threads.iter().filter(|t| t.place == *place);
+    let mut roster = there.next()?.roster();
+    for other in there {
+        roster.of = Id::of(PURPOSE_THREADS_AT_ONE_PLACE, &[&encode(place)]);
+        for member in other.roster().members {
+            if roster.member(&member.who).is_none() {
+                roster.members.push(member);
+            }
+        }
+    }
+    Some(roster)
+}
+
 /// The stored audience of one private thread.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivateThread {
