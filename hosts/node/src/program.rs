@@ -399,7 +399,10 @@ fn call(as_folder: Option<&str>, verb: &str, rest: &[&str]) -> ExitCode {
         if let Err(e) = std::io::stdin().read_to_string(&mut text) {
             return bad(&format!("the standard input does not read: {e}"));
         }
-        args = Some(with_field(args.as_deref(), field, &text));
+        args = match with_field(args.as_deref(), field, &text) {
+            Some(args) => Some(args),
+            None => return bad("--stdin adds its field to arguments that are a JSON object"),
+        };
         params.insert("stdin".into(), json!(field));
     }
     // The arguments travel as the text they were written in, so the order of their fields is kept.
@@ -440,16 +443,14 @@ fn call(as_folder: Option<&str>, verb: &str, rest: &[&str]) -> ExitCode {
     }
 }
 
-/// The arguments with one more text field, set to `text`, written last.
-fn with_field(args: Option<&str>, field: &str, text: &str) -> String {
+/// The arguments, a JSON object, with one more text field, set to `text`, written last; `None` when they are no
+/// object. Only the object's own closing brace is moved: a nested object that ends it keeps its own.
+fn with_field(args: Option<&str>, field: &str, text: &str) -> Option<String> {
     let added = format!("{}:{}", json!(field), json!(text));
-    match args.map(str::trim) {
-        None | Some("{}") | Some("") => format!("{{{added}}}"),
-        Some(object) => {
-            let body = object.trim_end().trim_end_matches('}');
-            format!("{body},{added}}}")
-        }
-    }
+    let Some(args) = args else { return Some(format!("{{{added}}}")) };
+    let fields = serde_json::from_str::<Map<String, Value>>(args).ok()?;
+    let body = args.trim_end().strip_suffix('}')?;
+    Some(if fields.is_empty() { format!("{{{added}}}") } else { format!("{body},{added}}}") })
 }
 
 fn no_door() -> ExitCode {

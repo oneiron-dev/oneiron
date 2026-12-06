@@ -536,6 +536,8 @@ pub fn ask(door: &Path, method: &str, params: &Value) -> io::Result<Value> {
 /// The same, with the params as JSON text: the order of an object's fields is kept as written.
 pub fn ask_raw(door: &Path, method: &str, params: &str) -> io::Result<Value> {
     serde_json::from_str::<&RawValue>(params).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("the params are no JSON: {e}")))?;
+    // A request is one line. JSON that reads holds a line break only between its tokens, where a space reads the same.
+    let params = params.replace(['\n', '\r'], " ");
     let mut stream = UnixStream::connect(door).map_err(|e| io::Error::new(e.kind(), format!("no host answers at the door {}: {e}", door.display())))?;
     writeln!(stream, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":{},\"params\":{params}}}", json!(method))?;
     stream.flush()?;
