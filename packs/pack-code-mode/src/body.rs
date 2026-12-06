@@ -140,18 +140,25 @@ impl CodeModeBody {
         let (RecordId(run), batch) = core.memory().put_record(view, self.kind(&kinds::RUN), &wcx, new)?;
         let stored = StoredRun { run, key: record_key(RecordId(run)), starter: cx.actor.id, code, vault_own, imports: args.imports, framed: args.framed, guest_input };
         if review_waits(cx) {
-            // CHOICE[CMODE-4]: the yes is Check-in's ask, stored on this run (G171, G110 not built): the run is kept,
-            // unrun, awaiting review, and nothing else releases it.
-            let end = RunEnd { state: RunState::AwaitingReview, output: Vec::new(), kept: None };
-            let batch = self.end_rows(view, core, cx, &stored, &[], &end, batch)?;
-            return Ok(run_answer(run, RunState::AwaitingReview, 0, Vec::new(), batch));
+            return self.park_for_review(cx, view, core, &stored, 0, batch);
         }
         self.run_and_record(cx, view, core, &stored, &[], batch)
     }
 
+    /// The run kept, unrun, awaiting review: its end row says so and no guest is started. CHOICE[CMODE-4]: the yes is
+    /// Check-in's ask, stored on this run (G171, G110 not built), and nothing else releases it. `calls` is the
+    /// number of call rows its journal already holds.
+    fn park_for_review(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, stored: &StoredRun, calls: u64, batch: Batch) -> Result<Answer, Refusal> {
+        let end = RunEnd { state: RunState::AwaitingReview, output: Vec::new(), kept: None };
+        let batch = self.end_rows(view, core, cx, stored, &[], &end, batch)?;
+        Ok(run_answer(stored.run, RunState::AwaitingReview, calls, Vec::new(), batch))
+    }
+
     /// `codemode.resume`: the stored program run again; every call the journal holds is answered from it (a read
     /// and a write alike: the write is not done again), the first call past it is live, and a call that differs
-    /// from its entry stops the act with `codemode.diverged` (CHOICE[CMODE-3]).
+    /// from its entry stops the act with `codemode.diverged` (CHOICE[CMODE-3]). A resume reads the review key as
+    /// an opening does: while it is on, a run with no reviewer's yes stored on it is parked for review, never run,
+    /// whatever the key was when the run was opened (the reading of code-mode-4).
     fn resume(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RunNamed) -> Result<Answer, Refusal> {
         let stored = shown_run(cx, view, core, args.run)?;
         if stored.starter != cx.actor.id {
@@ -170,6 +177,10 @@ impl CodeModeBody {
             _ => {}
         }
         let journal = journal_of(cx, view, args.run)?;
+        // No reviewer's yes can be stored on a run yet (G171), so while the key is on every resume parks the run.
+        if review_waits(cx) {
+            return self.park_for_review(cx, view, core, &stored, journal.len() as u64, Batch::new());
+        }
         self.run_and_record(cx, view, core, &stored, &journal, Batch::new())
     }
 
@@ -341,8 +352,9 @@ impl CodeModeBody {
     }
 }
 
-/// While `codemode.outside_code.review` is on, EVERY program waits on a review: the free lane is closed until the
-/// core stamps that no body chose a record's text (CMODE-BODY-WROTE). The Owner's yes runs it (G171).
+/// While `codemode.outside_code.review` is on, EVERY program waits on a review, at its opening and at each resume:
+/// the free lane is closed until the core stamps that no body chose a record's text (CMODE-BODY-WROTE). The Owner's
+/// yes runs it (G171).
 fn review_waits(cx: &ActContext) -> bool {
     !matches!(cx.settings.get(&keys::OUTSIDE_CODE_REVIEW), Some(Value::Bool(false)))
 }

@@ -6,6 +6,7 @@ mod gate;
 mod mend;
 mod mend_two;
 mod mend_three;
+mod mend_four;
 
 use core_gate::types::{CallAnswer, Receipt};
 use core_pack_api::base::fingerprint::{Id, Purpose};
