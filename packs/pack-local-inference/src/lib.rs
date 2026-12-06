@@ -35,6 +35,7 @@ pub mod launch_identity;
 pub mod runtime_probe;
 pub mod llama_launch_identity;
 pub mod evidence_tie;
+pub mod drafter_load_set;
 
 #[cfg(test)]
 mod tests;
