@@ -400,6 +400,23 @@ pub fn reveal_outside_body(cx: &ActContext, view: &dyn View, input: &[u8], facts
     Ok((CoreAnswer { output: receipt(&opened.receipt), batch, acts: Vec::new() }, opened.pending))
 }
 
+/// The Owner's export with his kept values, first step (Secret's `prepare_export`): every kept value's record with
+/// the reveal counted, for the export act's own commit, and the ticket the Gate spends after that commit against its
+/// witness (`core_secret::custody::export_values`, which seals the values for the archive `archive`). `view` is the
+/// whole vault; `act` is the Owner's own act the receipts stand on. Nothing is opened here.
+pub fn export_values_outside_body(view: &dyn View, owner: Id, act: Id, archive: Id) -> Result<(Batch, core_secret::custody::PendingExport), Refusal> {
+    let read: Vec<(CustodyRecord, Id)> = view.scan(&TABLE_CUSTODY, b"").into_iter().filter_map(|(_, row)| Some((custody_record_of(&row)?, row.version()))).collect();
+    let records: Vec<CustodyRecord> = read.iter().map(|(record, _)| record.clone()).collect();
+    let ask = core_secret::custody::ExportAsk { basis: core_secret::custody::ExportBasis::OwnersOwn { owner, act }, archive };
+    let opened = core_secret::custody::prepare_export(&records, ask)?;
+    let mut batch = Batch::new();
+    for counted in &opened.records {
+        let (_, version) = read.iter().find(|(record, _)| record.id == counted.id).expect("a counted record is one that was read");
+        batch = batch.expect(custody_key(counted.id), Expected::Version(*version)).put(record_draft(counted));
+    }
+    Ok((batch, opened.pending))
+}
+
 fn reveal(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     reveal_outside_body(cx, view, input, facts).map(|(a, _)| a)
 }

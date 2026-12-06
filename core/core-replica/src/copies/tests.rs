@@ -249,7 +249,7 @@ fn an_archive_taken_out_and_brought_into_an_empty_store_gives_the_same_rows() {
 #[test]
 fn a_changed_byte_in_any_file_lands_nothing() {
     let s = source();
-    let archive = take(&s, Fullness::ProvedFull, &[Attached { hash: core_rows::store::BlobHash::of(b"file"), bytes: Some(b"file".to_vec()) }]);
+    let archive = take(&s, Fullness::ProvedFull, &[Attached { hash: core_rows::store::BlobHash::of(b"file"), bytes: Some(b"file".to_vec()), rows: Vec::new() }]);
     let (target, _) = new_store("target");
     let kinds = kinds_here();
     let keys = owner_keys(&s);
@@ -312,7 +312,7 @@ fn an_archive_from_someone_else_is_retained_until_the_owner_approves() {
 fn the_owners_export_names_what_is_missing_and_is_never_held_back() {
     let s = source();
     let lost = core_rows::store::BlobHash::of(b"lost");
-    let archive = take(&s, Fullness::NotProved("the copy holds three months".into()), &[Attached { hash: lost, bytes: None }]);
+    let archive = take(&s, Fullness::NotProved("the copy holds three months".into()), &[Attached { hash: lost, bytes: None, rows: Vec::new() }]);
     let manifest: serde_json::Value = serde_json::from_slice(&archive.files()["manifest.json"]).expect("the manifest is JSON");
     let missing = manifest["missing"].to_string();
     assert!(missing.contains("gone.pack_row"), "a kind no declaration names");

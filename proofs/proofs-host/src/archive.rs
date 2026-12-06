@@ -3,7 +3,7 @@
 //! Owner's key.
 
 use crate::{Machine, NO_STARTED_PROCESS_RUNS, Vault};
-use core_gate::core_body::part_b::replica::EXPORT;
+use core_gate::core_body::part_b::replica::{EXPORT, EXPORT_WITH_SECRETS};
 use core_gate::types::{CallId, Clock};
 use core_people::Presented;
 use core_secret::{KeyHandle, Keystore};
@@ -19,11 +19,30 @@ impl Vault {
         self.owner(EXPORT, &(), core_vault::log::log_place())
     }
 
+    /// The Owner's archive with his kept values (`replica.export_with_secrets`): the files of [`Vault::archive`], and
+    /// beside them Secret's sealed bundle (`secrets.sealed`) and the key that opens it (`secrets.key`).
+    pub fn archive_with_kept_values(&mut self) -> BTreeMap<String, Vec<u8>> {
+        self.owner(EXPORT_WITH_SECRETS, &(), core_vault::log::log_place())
+    }
+
+    /// `text` as this machine's keystore masks it (`Keystore::mask_known_values`): a kept value the keystore knows
+    /// is replaced by its handle. What proves that a restored copy keeps a value again. The vault is closed while its
+    /// keystore is read, and opened again.
+    pub fn masked_by_the_keystore(&mut self, text: &str) -> String {
+        self.close();
+        let masked = {
+            let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
+            Keystore::open(&self.machine.keys()).expect("this machine's keystore opens again").mask_known_values(text)
+        };
+        self.reopen();
+        masked
+    }
+
     /// A NEW machine (folders of its own, the same clock and build) whose empty copy, opened by the base host, takes
     /// in `archive` by the host's door of the bring-in (`Host::bring_in_archive`), proved by the Owner's key that
     /// this machine keeps over the new copy's challenge: "restored, not joined". What comes back: every row the archive holds, a pack's rows among
-    /// them, with the stamp each had here. What does NOT: a secret or an attached file (the bring-in refuses an
-    /// archive that carries one), anything written here after the archive, a join with this machine, and the
+    /// them, with the stamp each had here, every attached file bound to the rows that used it, and the kept values of
+    /// [`Vault::archive_with_kept_values`]. What does NOT: anything written here after the archive, a join with this machine, and the
     /// Owner's calls on the restored copy (its keystore keeps no key of his: read it by the scan,
     /// [`Vault::stored_rows`], [`Vault::rows_of`]). This vault is closed while its keystore signs, and opened again.
     pub fn restore_on_a_new_machine(&mut self, archive: BTreeMap<String, Vec<u8>>) -> Vault {

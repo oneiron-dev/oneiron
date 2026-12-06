@@ -113,7 +113,7 @@ pub(crate) const ROUTES: &[HandRoute] = &[
     route("secret.lend", Hands::Ticket, Step::Lend, false, "secret::lend_outside_body", "custody::hand_over_to against Writer::last_proof(); the bytes to the host's sandbox port only"),
     route("secret.reveal", Hands::Ticket, Step::Reveal, false, "secret::reveal_outside_body", "custody::hand_reveal_to against Writer::last_proof(); the bytes to the host's recipient port only"),
     route("replica.export", Hands::WholeView, Step::Export, false, "replica::export_outside_body", "the archive to the host, not kept"),
-    route("replica.export_with_secrets", Hands::WholeView, Step::ExportWithSecrets, false, "replica::export_outside_body (with the owner's secrets)", "not built: no door opens the owner's values for an archive"),
+    route("replica.export_with_secrets", Hands::WholeView, Step::ExportWithSecrets, false, "replica::export_outside_body; secret::export_values_outside_body", "custody::export_values against Writer::last_proof(); the archive, the sealed values and their key to the host, not kept"),
     route("replica.import", Hands::WholeView, Step::Import, false, "replica::import_outside_body", "the archive's rows in the act's one commit; its secrets and files not built"),
     route("replica.seal_image", Hands::WholeView, Step::SealImage, false, "replica::seal_image_outside_body", "the sealed image to the host, not kept"),
     route("replica.hand_over_home", Hands::WholeView, Step::HandOverHome, true, "replica::hand_over_on_compare_outside_body", "copies::offer_leaves in a commit of its own, then the sealed image to the host"),
@@ -209,6 +209,10 @@ pub(crate) enum After {
     Reveal { secret: SecretId, pending: PendingReveal },
     /// Bytes for the host (an archive, an image), never kept as the act's answer.
     ForHost(Vec<u8>),
+    /// The Owner's archive with his kept values: the archive's files, and Secret's export ticket, spent with
+    /// `custody::export_values` against the proof of the commit that counted each value's reveal. The host is handed
+    /// the files, the sealed values and their key; none of it is kept as the act's answer.
+    ArchiveWithValues { files: std::collections::BTreeMap<String, Vec<u8>>, pending: core_secret::custody::PendingExport },
     /// A hand-over's sealed image for the host, given only after the old home's signed word that the offer left
     /// has landed in a commit of its own (Replica's `offer_leaves`: the next home adopts only an offer with it).
     OfferLeaves(Box<core_replica::copies::HandedOver>),
@@ -219,6 +223,63 @@ pub(crate) enum After {
     /// A link's secret, handed to the host beside the invite's answer and never kept
     /// (`HandedValue`; People: "give `secret` back to the inviter in the link, never store it").
     Link([u8; 32]),
+}
+
+/// The attached files of the snapshot's moment for an archive: every large bytes some row uses there, read from the
+/// Store by hash. Bytes this machine does not hold are handed as none, and the manifest names them missing.
+fn attached_at(gate: &Gate, read: &ReadState) -> Result<Vec<core_replica::copies::Attached>, Refusal> {
+    // The rows that use each file by a use that names the row: the archive names them, and the file comes back bound.
+    let mut users: std::collections::BTreeMap<core_rows::store::BlobHash, Vec<RowKey>> = std::collections::BTreeMap::new();
+    for (key, _) in core_rows::store::WholeView::raw_rows(&read.snapshot) {
+        for hash in read.snapshot.blobs_of_row(key) {
+            users.entry(hash).or_default().push(key.clone());
+        }
+    }
+    read.snapshot.blobs_in_use().into_iter().map(|(hash, _)| Ok(core_replica::copies::Attached { hash, bytes: gate.store.blob_at(&read.snapshot, &hash)?, rows: users.remove(&hash).unwrap_or_default() })).collect()
+}
+
+/// The Owner's archive of the whole vault (`replica.export`): every row, and every file a row uses. With
+/// `with_values` (`replica.export_with_secrets`) his kept values go with it in Secret's sealed form: the reveal of
+/// each is counted on its record in this act's commit (`custody::prepare_export`), and the ticket is spent after the
+/// commit ([`After::ArchiveWithValues`]). No value is opened before that commit, and none is ever in the open here.
+fn export_step(gate: &Gate, read: &ReadState, judged: &Judged, cx: &core_pack_api::ActContext, view: &crate::view::NarrowedView, times: Times, with_values: bool) -> Result<BodyOut, Refusal> {
+    let key = gate.signing_key.ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "no key here signs the archive's manifest"))?;
+    let kinds = kinds_of(read);
+    let records: Vec<CustodyRecord> = read.snapshot.scan(&TABLE_CUSTODY, b"").into_iter().filter_map(|(_, r)| secret::custody_record_of(&r)).collect();
+    // The manifest names every value the archive leaves behind: each one for an export without the values, and with
+    // them only a value custody no longer keeps (taken back or erased: nothing is revealed from it).
+    let left: Vec<core_base::fingerprint::Id> = records.iter().filter(|r| !with_values || r.state != core_secret::ValueState::Kept).map(|r| r.id.0).collect();
+    // TRIAL[gate-j1-7]: no notion says whether this copy is full; built: proved full when this machine is the home in force by the one rule (`open::arms_as_home`: the pick, else the machine that made the vault while it is in), else "not proved".
+    let full = read.folded.machine.effective_home() == Some(core_machine::MachineId(read.machine)); // the act's own values, the same rule as `open::arms_as_home`
+    let fullness = if full {
+        core_replica::copies::Fullness::ProvedFull
+    } else {
+        core_replica::copies::Fullness::NotProved("this machine is not the home and keeps no proof that it holds every row".into())
+    };
+    // Every file a row of this moment uses, read from the Store by its hash (replica-28): carried once each.
+    let attached = attached_at(gate, read)?;
+    let out = core_replica::copies::TakeOut {
+        kinds: &kinds,
+        open_forms: &core_replica::copies::NoOpenForms,
+        secrets: &[],
+        secrets_not_opened: &left,
+        attached: &attached,
+        fullness,
+        at: times.authority,
+        by: judged.actor.holder().id,
+    };
+    let (archive, answer) = replica::export_outside_body(&read.snapshot, &out, &gate.keystore, &key)?;
+    if !with_values {
+        let mut body = plain(Vec::new(), answer.batch, view);
+        body.after = After::ForHost(postcard::to_allocvec(&archive.into_files()).expect("an archive's files encode"));
+        return Ok(body);
+    }
+    // The sealed values are bound to this archive's id, so no other archive opens them.
+    let id = archive.id().expect("an archive taken out holds its manifest");
+    let (counted, pending) = secret::export_values_outside_body(&read.snapshot, judged.actor.holder().id, cx.act, id)?;
+    let mut body = plain(Vec::new(), answer.batch.and(counted), view);
+    body.after = After::ArchiveWithValues { files: archive.into_files(), pending };
+    Ok(body)
 }
 
 /// The word of a route whose step is not built, with why.
@@ -460,38 +521,15 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             Ok(out)
         }
         // The archive or the image is the act's whole snapshot, handed to the host: never to a body that called.
-        Step::Export | Step::SealImage if matches!(f.origin, crate::types::Origin::Nested { .. }) => {
+        Step::Export | Step::ExportWithSecrets | Step::SealImage if matches!(f.origin, crate::types::Origin::Nested { .. }) => {
             Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, "an archive or a sealed image is not made by a call from a body: it holds the whole vault and is handed to the host alone, and a body's inner call would be handed it"))
         }
         Step::Export => {
-            let key = gate.signing_key.ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "no key here signs the archive's manifest"))?;
-            let kinds = kinds_of(read);
-            // An export without secrets names every value it leaves behind.
-            let left: Vec<core_base::fingerprint::Id> = read.snapshot.scan(&TABLE_CUSTODY, b"").into_iter().filter_map(|(_, r)| secret::custody_record_of(&r)).map(|r| r.id.0).collect();
-            // TRIAL[gate-j1-7]: no notion says whether this copy is full; built: proved full when this machine is the home in force by the one rule (`open::arms_as_home`: the pick, else the machine that made the vault while it is in), else "not proved".
-            let full = read.folded.machine.effective_home() == Some(core_machine::MachineId(read.machine)); // the act's own values, the same rule as `open::arms_as_home`
-            let fullness = if full {
-                core_replica::copies::Fullness::ProvedFull
-            } else {
-                core_replica::copies::Fullness::NotProved("this machine is not the home and keeps no proof that it holds every row".into())
-            };
-            let out = core_replica::copies::TakeOut {
-                kinds: &kinds,
-                open_forms: &core_replica::copies::NoOpenForms,
-                secrets: &[],
-                secrets_not_opened: &left,
-                attached: &[],
-                fullness,
-                at: times.authority,
-                by: judged.actor.holder().id,
-            };
-            let (archive, answer) = replica::export_outside_body(&read.snapshot, &out, &gate.keystore, &key)?;
-            let mut body = plain(Vec::new(), answer.batch, &view);
-            body.after = After::ForHost(postcard::to_allocvec(&archive.into_files()).expect("an archive's files encode"));
-            Ok(body)
+            export_step(gate, read, judged, &cx, &view, times, false)
         }
-        // TRIAL[gate-j1-8]: Secret has no door that opens the owner's values for an archive (`CarriedSecret` is made from bytes; the only opening is `reveal`, whose bytes come after its own commit, so an archive made inside the act cannot carry them).
-        Step::ExportWithSecrets => Err(not_built(route, "Secret has no door that opens the owner's values for an archive; only reveal opens a value, and only after its commit")),
+        // The Owner's export with his kept values: Secret's two steps. Each kept value's reveal is counted in this act's
+        // commit; after it, against its witness, the values are sealed in one bundle for the archive (`after_commit`).
+        Step::ExportWithSecrets => export_step(gate, read, judged, &cx, &view, times, true),
         Step::Import => {
             let kinds = kinds_of(read);
             let owner_keys = proved_owner_key(&judged.actor);
@@ -700,6 +738,16 @@ pub(super) fn after_commit(gate: &mut Gate, after: After, output: Vec<u8>, times
     match after {
         After::Nothing => Ok(output),
         After::ForHost(bytes) => Ok(bytes),
+        After::ArchiveWithValues { mut files, pending } => {
+            // Every counted record as the commit wrote it: Secret checks each against the ticket and the commit's
+            // witness before it opens a value, and seals them all under a key drawn here and handed over once.
+            let records: Vec<CustodyRecord> = gate.store.snapshot().scan(&TABLE_CUSTODY, b"").into_iter().filter_map(|(_, r)| secret::custody_record_of(&r)).collect();
+            let key: [u8; 32] = core_secret::Keystore::random(32).try_into().expect("32 bytes were asked for");
+            let sealed = core_secret::custody::export_values(&gate.keystore, &records, pending, proof()?, &core_secret::custody::ArchiveKey::from_bytes(key))?;
+            files.insert(replica::FILE_SEALED_VALUES.to_string(), sealed.to_bytes());
+            files.insert(replica::FILE_VALUES_KEY.to_string(), key.to_vec());
+            Ok(postcard::to_allocvec(&files).expect("an archive's files encode"))
+        }
         After::RetireKeys(_) | After::RetireRotated(_) | After::OfferLeaves(_) => Ok(output),
         After::Link(secret) => Ok(postcard::to_allocvec(&HandedValue { answer: output, value: secret.to_vec() }).expect("plain data encodes")),
         After::Lend { secret, pending } => {

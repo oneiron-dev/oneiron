@@ -45,6 +45,13 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const EXPORT: Name = Name::new("replica.export");
 pub const EXPORT_WITH_SECRETS: Name = Name::new("replica.export_with_secrets");
 pub const IMPORT: Name = Name::new("replica.import");
+
+/// The Owner's kept values beside the files of an archive taken with [`EXPORT_WITH_SECRETS`]: Secret's sealed bundle
+/// (`core_secret::custody::SealedValues`, bound to the archive's id), and the 32 bytes that open it. Neither is in
+/// the archive's signed manifest (the bundle is bound to the manifest's fingerprint); the Owner keeps the key where
+/// he likes, and puts it back beside the bundle for the bring-in.
+pub const FILE_SEALED_VALUES: &str = "secrets.sealed";
+pub const FILE_VALUES_KEY: &str = "secrets.key";
 pub const SEAL_IMAGE: Name = Name::new("replica.seal_image");
 pub const HAND_OVER_HOME: Name = Name::new("replica.hand_over_home");
 pub const NO_OTHER_MACHINE_LEFT: Name = Name::new("replica.no_other_machine_left");

@@ -176,8 +176,20 @@ pub(crate) struct Manifest {
     pub files: Vec<FileEntry>,
     pub kinds: Vec<KindEntry>,
     pub attached: Vec<String>,
+    /// Each carried row that uses an attached file by a use that names the row. An archive made before this field
+    /// reads with none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_to: Vec<FileUse>,
     pub missing: Vec<Missing>,
     pub signature: Option<Signature>,
+}
+
+/// One row's use of an attached file: the row's table, its key in hex, and the file's hash in hex.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FileUse {
+    pub table: Name,
+    pub key: String,
+    pub file: String,
 }
 
 pub(crate) fn file_hash_hex(bytes: &[u8]) -> String {

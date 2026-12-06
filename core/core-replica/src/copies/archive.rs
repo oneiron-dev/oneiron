@@ -2,7 +2,7 @@
 //! the owner, in the fixed order of step 2, 3.2 item 4.
 
 use super::open_form::{FullAsOf, 
-    ACT_LAYOUT_NAMES_ACTOR, ActLine, FileEntry, KindEntry, Manifest, NOTE_BODY_NOT_READ, RowLine, SecretLine, blob_file_name, file_hash_hex, from_lines,
+    ACT_LAYOUT_NAMES_ACTOR, ActLine, FileEntry, FileUse, KindEntry, Manifest, NOTE_BODY_NOT_READ, RowLine, SecretLine, blob_file_name, file_hash_hex, from_lines,
     hex, id_hex, id_unhex, kind_file_name, to_lines, unhex,
 };
 use super::pending::Pending;
@@ -61,6 +61,11 @@ impl VaultArchive {
     pub fn into_files(self) -> BTreeMap<String, Vec<u8>> {
         self.files
     }
+    /// The archive's own id, the fingerprint of its manifest's bytes (Replica's record of the take-out names it);
+    /// none for files with no manifest. What goes beside an archive is bound to it by this id.
+    pub fn id(&self) -> Option<Id> {
+        self.files.get(FILE_MANIFEST).map(|manifest| Id::of(PURPOSE_ARCHIVE_ID, &[manifest]))
+    }
 }
 
 impl fmt::Debug for VaultArchive {
@@ -99,6 +104,9 @@ impl fmt::Debug for CarriedSecret {
 pub struct Attached {
     pub hash: BlobHash,
     pub bytes: Option<Vec<u8>>,
+    /// The rows that use these bytes by a use that names the row (the Store's `blobs_of_row`): the manifest names
+    /// each, so that the file comes back bound to its row and the row's reader reads it again.
+    pub rows: Vec<RowKey>,
 }
 
 /// The attached files an export carries, from the bytes the Gate read from the Store's blob store
@@ -107,7 +115,7 @@ pub struct Attached {
 /// archive still verifies. Which hashes to read is the Gate's: no row says which blob it uses.
 // TRIAL[replica-28]: no row names the blob it uses (store-10), so the files an export carries are the ones handed in, each carried once, and each comes back with one use: a file two rows used comes back with one.
 pub fn attached_files(files: &BTreeMap<BlobHash, Vec<u8>>) -> Vec<Attached> {
-    files.iter().map(|(hash, bytes)| Attached { hash: *hash, bytes: (BlobHash::of(bytes) == *hash).then(|| bytes.clone()) }).collect()
+    files.iter().map(|(hash, bytes)| Attached { hash: *hash, bytes: (BlobHash::of(bytes) == *hash).then(|| bytes.clone()), rows: Vec::new() }).collect()
 }
 
 /// Whether the copy the archive is read from was proved full: the home now, or another copy as of
@@ -368,6 +376,7 @@ pub fn take_out_judged(
     files.insert(FILE_CATALOGUE.to_string(), to_lines(out.kinds));
 
     let mut by_kind: BTreeMap<Name, (Vec<RowLine>, u64)> = BTreeMap::new();
+    let mut carried_keys: BTreeSet<RowKey> = BTreeSet::new();
     let mut rows = 0u64;
     let every_row = view.every_row();
     let judged = judge_personal(view, &every_row, out, facts);
@@ -392,6 +401,7 @@ pub fn take_out_judged(
             *carried.entry((setting.clone(), judged_as(&key, &row).0, *person)).or_default() += 1;
         }
         let body = out.open_forms.open_form(&row.kind, &row.body).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        carried_keys.insert(key.clone());
         let entry = by_kind.entry(row.kind.clone()).or_default();
         entry.1 += u64::from(body.is_some());
         entry.0.push(RowLine {
@@ -432,6 +442,7 @@ pub fn take_out_judged(
         missing.push(Missing::PersonalRowsWithheld { kind, person: person.map(|p| id_hex(&p)), rows: count, setting });
     }
     let mut attached = Vec::new();
+    let mut attached_to = Vec::new();
     // With no facts nothing says which file a row left out uses: then no file goes out, and each is listed.
     let no_file = facts.is_none() && !judged.withheld.is_empty();
     for a in out.attached.iter().filter(|a| !judged.large_bytes.contains(&a.hash)) {
@@ -441,6 +452,8 @@ pub fn take_out_judged(
             Some(bytes) => {
                 files.insert(blob_file_name(&a.hash), bytes.clone());
                 attached.push(a.hash.to_hex());
+                // Each carried row that uses the file, so that it comes back bound to that row.
+                attached_to.extend(a.rows.iter().filter(|k| carried_keys.contains(*k)).map(|k| FileUse { table: k.table.clone(), key: hex(&k.key), file: a.hash.to_hex() }));
             }
             None => missing.push(Missing::AttachedFileNotHere { hash: a.hash.to_hex() }),
         }
@@ -468,6 +481,7 @@ pub fn take_out_judged(
         files: entries,
         kinds,
         attached,
+        attached_to,
         missing,
         signature: None,
     };
@@ -507,6 +521,7 @@ pub(crate) struct Verified {
     rows: Vec<(RowKey, Row)>,
     secrets: Vec<CarriedSecret>,
     attached: Vec<(BlobHash, Vec<u8>)>,
+    attached_to: Vec<(RowKey, BlobHash)>,
 }
 
 fn unreadable(why: impl Into<String>) -> Refusal {
@@ -610,8 +625,14 @@ pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
         }
         attached.push((hash, bytes.clone()));
     }
+    let mut attached_to = Vec::new();
+    for u in &manifest.attached_to {
+        let key = unhex(&u.key).ok_or_else(|| unreadable("the key of a row that uses a file does not read"))?;
+        let (hash, _) = attached.iter().find(|(h, _)| h.to_hex() == u.file).ok_or_else(|| unreadable("a row uses a file the archive does not carry"))?;
+        attached_to.push((RowKey::new(u.table.clone(), key), *hash));
+    }
     let id = Id::of(PURPOSE_ARCHIVE_ID, &[manifest_bytes]);
-    Ok(Verified { manifest, id, vault, storage, catalogue, acts, rows, secrets, attached })
+    Ok(Verified { manifest, id, vault, storage, catalogue, acts, rows, secrets, attached, attached_to })
 }
 
 /// What the Gate hands to the bringing in of an archive.
@@ -668,6 +689,9 @@ pub struct BroughtIn {
     pub steps: Vec<(BringInStep, Batch)>,
     pub secrets: Vec<CarriedSecret>,
     pub attached: Vec<(BlobHash, Vec<u8>)>,
+    /// The rows the manifest names as using an attached file: the Gate binds each file to those of them that land
+    /// (`Op::UseBlobFor`), so the row's reader reads its bytes again.
+    pub attached_to: Vec<(RowKey, BlobHash)>,
     /// The stamp each landed row had in the copy it came from (second pass).
     pub first_stamps: BTreeMap<RowKey, Stamp>,
     /// For each secret the archive carries (by its id), the custody record the archive carried for
@@ -877,7 +901,7 @@ pub fn bring_in_with_zones(view: &dyn WholeView, archive: &VaultArchive, cx: &Br
         let draft = brought_back_draft(&record);
         steps.push((BringInStep::Record, p.take(Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft))));
         let custody = custody_of(&v);
-        return Ok(BroughtIn { report: l.report, steps, secrets: v.secrets, attached: v.attached, first_stamps: BTreeMap::new(), custody });
+        return Ok(BroughtIn { report: l.report, steps, secrets: v.secrets, attached: v.attached, attached_to: v.attached_to, first_stamps: BTreeMap::new(), custody });
     }
 
     if !is_empty_place(view) {
@@ -952,7 +976,7 @@ pub fn bring_in_with_zones(view: &dyn WholeView, archive: &VaultArchive, cx: &Br
     let b = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft).expect(state_key, state_is).put(copy_state_draft(&state));
     steps.push((BringInStep::Record, p.take(b)));
     let custody = custody_of(&v);
-    Ok(BroughtIn { report: l.report, steps, secrets: v.secrets, attached: v.attached, first_stamps: l.first_stamps, custody })
+    Ok(BroughtIn { report: l.report, steps, secrets: v.secrets, attached: v.attached, attached_to: v.attached_to, first_stamps: l.first_stamps, custody })
 }
 
 /// The custody record the archive carried for each of its secrets, by the secret's id.

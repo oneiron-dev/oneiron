@@ -3,6 +3,7 @@
 
 mod gate;
 mod owed;
+mod restore;
 mod sketches;
 mod trees;
 

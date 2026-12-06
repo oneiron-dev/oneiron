@@ -129,6 +129,38 @@ fn keep_and_use_a_login_once(vault: &mut Vault) {
     done(vault.owner_answer(secret_verbs::USE, &UseArgs { secret: kept.secret, binding, request }, vault_place()), &secret_verbs::USE);
 }
 
+/// The Owner's export with his kept values (the batch read's F14): by his own key and unasked, the archive comes
+/// with the values sealed beside it, no file holds a value in the open, the reveal is counted on the record, and a
+/// restore on a new machine keeps the value again under the id it had.
+#[test]
+fn the_owners_export_with_kept_values_carries_them_sealed_and_a_restore_keeps_them_again() {
+    const VALUE: &str = "stand-in-token-0001";
+    let mut vault = Vault::open(Build::default());
+    let binding = Binding { account: Id::of(Purpose::new("proofs.host_test"), &[b"an account"]), destination: Destination { host: "mail.example".into(), subdomains: false }, purpose: secret_verbs::USE };
+    let put = PutArgs { bindings: vec![binding], placement: Placement::BearerHeader, paid: false, value: VALUE.as_bytes().to_vec() };
+    let kept: PutDone = vault.owner(secret_verbs::PUT, &put, vault_place());
+    let custody_of = |vault: &mut Vault| -> Vec<core_secret::CustodyRecord> {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        rows.into_iter().filter(|(key, _)| key.table == core_secret::custody::TABLE_CUSTODY).filter_map(|(_, row)| secret_verbs::custody_record_of(&row)).collect()
+    };
+    let reveals_before = custody_of(&mut vault)[0].reveals;
+
+    let files = vault.archive_with_kept_values();
+    assert_eq!(files.get("secrets.key").map(|key| key.len()), Some(32));
+    let sealed = files.get("secrets.sealed").and_then(|bytes| core_secret::custody::SealedValues::from_bytes(bytes)).expect("the sealed values");
+    assert_eq!(sealed.count(), 1);
+    assert!(files.values().all(|bytes| !holds(bytes, VALUE.as_bytes())), "no file of the export holds the value in the open");
+    let counted = custody_of(&mut vault);
+    assert_eq!((counted.len(), counted[0].id, counted[0].reveals), (1, kept.secret, reveals_before + 1), "the export is a counted reveal of the value");
+
+    let mut restored = vault.restore_on_a_new_machine(files);
+    let back = custody_of(&mut restored);
+    assert_eq!((back.len(), back[0].id, back[0].state), (1, kept.secret, core_secret::ValueState::Kept), "the value is kept again under its id");
+    let masked = restored.masked_by_the_keystore(&format!("Bearer {VALUE}"));
+    assert!(!masked.contains(VALUE) && masked != format!("Bearer {VALUE}"), "the restored machine's keystore knows the value: {masked}");
+}
+
 fn sends() -> Vec<Route> {
     vec![Route::new("POST", "/send", |_| Answer::new(200, "queued"))]
 }

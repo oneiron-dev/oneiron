@@ -12,7 +12,7 @@
 //! through the door: every row Replica lands with the stamp it had in the copy it came from
 //! (`BroughtIn::first_stamps`, replica-copies-13), the rest under this act's stamp, with this
 //! act's receipt. The copy is then "restored, not joined" (Replica's record).
-// TRIAL[gate-jb-11]: the bring-in into an empty store is a step of its own beside `call` (an entry the four do not list), because `call` judges a caller only against this store's fold and an empty store folds nobody; its secrets and attached files are refused as `call`'s route refuses them (gate-j1-9).
+// TRIAL[gate-jb-11]: the bring-in into an empty store is a step of its own beside `call` (an entry the four do not list), because `call` judges a caller only against this store's fold and an empty store folds nobody; its secrets in the open are refused as `call`'s route refuses them (gate-j1-9); its attached files come back, each bound to the rows the manifest names.
 
 use super::overlay::Overlay;
 use super::{MadeWith, plan_of, read_back, read_local, rebuild_with};
@@ -25,7 +25,7 @@ use core_people::Presented;
 use core_base::register::Refusal;
 use core_replica::copies::{BringIn, BringInReport, BroughtIn, VaultArchive};
 use core_secret::PublicKey;
-use core_rows::store::{Batch, KindDecl, Op, Row, Want};
+use core_rows::store::{Batch, KindDecl, Op, Row, RowKey, Want};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The words a refusal of the bring-in can end in (joined by `open::words`).
@@ -44,7 +44,7 @@ impl Gate {
     /// Brings the owner's own archive (`files`, as `replica.export` gave them) into this copy, which
     /// must be one that joins later and holds nothing yet (opened with `Start::Joining`: Replica's
     /// empty place). `presented` proves the owner for `call` against [`Gate::challenge_for`].
-    pub fn bring_in_archive(&mut self, files: BTreeMap<String, Vec<u8>>, call: CallId, presented: &Presented, times: Times) -> Result<BringInReport, Refusal> {
+    pub fn bring_in_archive(&mut self, mut files: BTreeMap<String, Vec<u8>>, call: CallId, presented: &Presented, times: Times) -> Result<BringInReport, Refusal> {
         let view = self.store.snapshot();
         let joining = read_local(&view).is_none_or(|l| l.made_with == MadeWith::Joining);
         if !joining || self.folded.rooted {
@@ -61,6 +61,10 @@ impl Gate {
             }
             _ => return Err(Refusal::new(words::PROOF_NOT_A_KEY, "on an empty store only a key's signature can prove the owner")),
         };
+        // The Owner's kept values travel beside the archive's files, sealed and outside its manifest
+        // (`replica.export_with_secrets`): the bundle, and the key that opens it.
+        use crate::core_body::part_b::replica::{FILE_SEALED_VALUES, FILE_VALUES_KEY};
+        let (sealed_values, values_key) = (files.remove(FILE_SEALED_VALUES), files.remove(FILE_VALUES_KEY));
         let archive = VaultArchive::from_files(files);
         let kinds: Vec<KindDecl> = self.tables.kinds.iter().map(|d| d.what.clone()).collect();
         let owner_keys: BTreeSet<PublicKey> = [key].into_iter().collect();
@@ -84,13 +88,50 @@ impl Gate {
         drop(laid);
         // Again, by the Owner the log names (the rows' stamps name who brought them in).
         let brought = core_replica::copies::bring_in(&view, &archive, &BringIn { kinds: &kinds, owner_keys: &owner_keys, now: times.authority, by: owner.0 })?;
-        if !brought.secrets.is_empty() || !brought.attached.is_empty() {
-            return Err(Refusal::new(words::ARCHIVE_CARRIES_VALUES, "an archive that carries secrets or files cannot be brought in (TRIAL[gate-j1-9])"));
+        if !brought.secrets.is_empty() {
+            return Err(Refusal::new(words::ARCHIVE_CARRIES_VALUES, "an archive that carries secrets in the open cannot be brought in (TRIAL[gate-j1-9])"));
         }
-        let (batch, arrived) = with_first_stamps(&brought);
+        let (mut batch, mut arrived) = with_first_stamps(&brought);
+        // His kept values: the bundle opens only with its key and only for this archive, and Secret keeps each value
+        // again in this machine's keystore under the id it had, so the handles in the archive's rows name it again.
+        // The keystore is saved before the commit that writes the custody records.
+        if let Some(sealed) = sealed_values {
+            let unreadable = |why: &str| Refusal::new(core_secret::words::ARCHIVE_UNREADABLE, why.to_string());
+            let values = core_secret::custody::SealedValues::from_bytes(&sealed).ok_or_else(|| unreadable("the sealed values beside the archive do not read"))?;
+            let key: [u8; 32] = values_key.and_then(|key| key.try_into().ok()).ok_or_else(|| unreadable("the sealed values came without the 32 bytes that open them (the file secrets.key beside them)"))?;
+            let id = archive.id().ok_or_else(|| unreadable("the archive has no manifest"))?;
+            let ask = core_secret::custody::ImportAsk { archive: id, by: owner.0, now: times.authority };
+            for kept in core_secret::custody::import_values(&mut self.keystore, &values, &core_secret::custody::ArchiveKey::from_bytes(key), ask)? {
+                batch = batch.put(crate::core_body::part_b::secret::record_draft(&kept.record));
+            }
+        }
+        // The archive's files: each staged in the Store before the commit, which binds one use of it (replica-28:
+        // no row of an archive names the file it uses); the staging's hold is given back once the commit ended.
+        let mut staged = Vec::new();
+        for (_, bytes) in brought.files_to_stage() {
+            match commit::stage_blob(self, bytes) {
+                Ok(hash) => staged.push(hash),
+                Err(refusal) => {
+                    staged.iter().for_each(|hash| commit::unstage_blob(self, hash));
+                    return Err(refusal);
+                }
+            }
+        }
+        // Bound to each row the manifest names that lands here, so that the row's reader reads its bytes again; a
+        // file with no such row keeps one use of its own, and its bytes stay.
+        let landed: BTreeSet<RowKey> = arrived.iter().filter_map(|op| if let Op::Put { key, .. } = op { Some(key.clone()) } else { None }).collect();
+        for hash in &staged {
+            let rows: Vec<&RowKey> = brought.attached_to.iter().filter(|(key, h)| h == hash && landed.contains(key)).map(|(key, _)| key).collect();
+            if rows.is_empty() {
+                arrived.push(Op::UseBlob { hash: *hash });
+            }
+            arrived.extend(rows.into_iter().map(|key| Op::UseBlobFor { key: key.clone(), hash: *hash }));
+        }
         let mut plan = plan_of(call, crate::core_body::part_b::replica::IMPORT, Holder::person(owner), Origin::Host, ReceiptEnd::Applied, batch);
         plan.arrived = arrived;
-        commit::commit_at(self, plan, times)?;
+        let committed = commit::commit_at(self, plan, times);
+        staged.iter().for_each(|hash| commit::unstage_blob(self, hash));
+        committed?;
         rebuild_with(self, &core_decl()?)?;
         read_back(self, times)?;
         Ok(brought.report)

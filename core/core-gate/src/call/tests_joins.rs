@@ -456,12 +456,15 @@ fn an_export_goes_out_of_the_whole_view_and_an_image_is_sealed_for_the_host() {
 #[test]
 fn the_steps_not_built_are_refused_with_the_word_that_names_what_is_missing() {
     let mut b = open_a();
-    for (verb, what) in [("replica.export_with_secrets", "no door opens the owner's values")] {
-        let (refusal, receipt) = refused(b.call(verb, Name::new(verb), &(), at(2_000)));
-        assert_eq!(refusal.word, words::HANDS_NOT_BUILT, "{verb}: {}", refusal.why);
-        assert!(refusal.why.contains(what), "{verb}: {}", refusal.why);
-        assert!(receipt.is_some(), "{verb}: a refusal after the proof leaves a receipt");
-    }
+    // The Owner's export with his kept values is built: the archive's files, and beside them, outside the signed
+    // manifest, Secret's sealed bundle and the 32 bytes that open it.
+    let (with_values, _) = done(b.call("export with values", Name::new("replica.export_with_secrets"), &(), at(2_000)));
+    let mut files: BTreeMap<String, Vec<u8>> = postcard::from_bytes(&with_values).expect("the archive's files");
+    let sealed = files.remove("secrets.sealed").and_then(|bytes| core_secret::custody::SealedValues::from_bytes(&bytes)).expect("the sealed values");
+    assert_eq!(files.remove("secrets.key").map(|key| key.len()), Some(32));
+    let archive = core_replica::copies::VaultArchive::from_files(files);
+    core_replica::copies::verify_archive(&archive).expect("the archive verifies without the two files beside it");
+    assert_eq!((Some(sealed.archive()), sealed.count()), (archive.id(), 0), "bound to this archive; this vault keeps no value");
     // The hand-over's step is built (card T26, the record of the compare): an input that is no such record is
     // refused by the step itself, in the word of an input that does not read, and no longer as a step not built.
     let (refusal, receipt) = refused(b.call("hand over", Name::new("replica.hand_over_home"), &(), at(2_000)));
