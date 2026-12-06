@@ -31,6 +31,7 @@ pub mod session_policy;
 pub mod session_planner;
 pub mod checkpoint_files;
 pub mod launch_identity;
+pub mod runtime_probe;
 
 #[cfg(test)]
 mod tests;

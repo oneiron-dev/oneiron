@@ -113,8 +113,8 @@ digest as an argument and never computes one.
   sends), `evaluator_ops.rs` (async calls); `mod.rs` (not read in this run).
 - Sessions: `commit.rs` (the compare and swap of the one successor), `registry.rs`, `lifecycle.rs`, `restore.rs`,
   `turn.rs`, `append.rs`, `tail.rs`, `control.rs` (not read in this run); the park's seal and open are Secret's.
-- Launch: `M/worker_host.rs`, `W/launcher.rs` (spawn: replaced), `W/probe.rs` (the one-token probe: its request and
-  answer reading may be pure), `W/routes.rs`, `W/reporting.rs`, `M/llama_identity.rs`, `M/exl3_evidence.rs` (not read
+- Launch: `M/worker_host.rs`, `W/launcher.rs` (spawn: replaced), `W/probe.rs` (its pure part is `runtime_probe`
+  since the first build; the exchanges and the manifest fetched from the runtime stay the organ host's), `W/routes.rs`, `W/reporting.rs`, `M/llama_identity.rs`, `M/exl3_evidence.rs` (not read
   in this run); `W/llama_metrics.rs` binds a bearer key to the metrics route: a key, the organ host's.
 - The score read: `decision_read/` tests (used as cases here in part), `decision_read/host.rs`,
   `M/native_call_capture.rs` (the receipt's evidence: the spine's).
