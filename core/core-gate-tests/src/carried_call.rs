@@ -69,8 +69,9 @@ fn target() -> Declaration {
     d.effects = vec![EffectDecl { name: of("target", "keep"), guarded: false }];
     d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
-    // Its body's own nested send is judged within this pack's Grant too (the meet of the holders on the way).
+    // Its body's own nested send and write are judged within this pack's Grant too (the meet of the holders on the way).
     d.grant_asked.powers.insert(of("target", "send"));
+    d.grant_asked.powers.insert(of("target", "write"));
     let form = of("target", "form");
     let write = |verb: &str| VerbDecl::write(of("target", verb), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of("target", verb) }, &[of("target", "keep")]);
     let send = VerbDecl::write(of("target", "send"), form.clone(), form.clone(), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[of("target", "keep")]);
@@ -85,20 +86,30 @@ fn target() -> Declaration {
 /// `relay.again` (enqueues the same kind, and is no carry entry), the step (the work's entry, which forwards), and a
 /// kind where the step notes what it was told. It asks for NO power of the target's.
 fn relay() -> Declaration {
-    let mut d = Declaration::new(Name::new("relay"), Version::new(1, 0, 0));
+    bridge("relay", vec![VerbPattern::Under(Name::new("target"))], false)
+}
+
+/// A bridge named `name` (the relay's shape) whose carry reaches `targets`, reads only when `reads_only`.
+fn bridge(name: &'static str, targets: Vec<VerbPattern>, reads_only: bool) -> Declaration {
+    let mut d = Declaration::new(Name::new(name), Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(of("relay", "seen"), of("relay", "seen"), Shape::Table)];
-    d.effects = vec![EffectDecl { name: of("relay", "keep"), guarded: false }];
+    d.kinds = vec![KindDecl::new(of(name, "seen"), of(name, "seen"), Shape::Table)];
+    d.effects = vec![EffectDecl { name: of(name, "keep"), guarded: false }];
     d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
-    d.grant_asked.powers.insert(of("relay", "step"));
-    let form = of("relay", "form");
-    let starts = |verb: &str| VerbDecl::write(of("relay", verb), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[of("relay", "keep")]);
-    let step = VerbDecl::write(of("relay", "step"), form.clone(), form.clone(), core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[of("relay", "keep")]);
+    d.grant_asked.powers.insert(of(name, "step"));
+    let form = of(name, "form");
+    let starts = |verb: &str| VerbDecl::write(of(name, verb), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[of(name, "keep")]);
+    let step = VerbDecl::write(of(name, "step"), form.clone(), form.clone(), core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[of(name, "keep")]);
     d.verbs = vec![starts("start"), starts("again"), VerbDecl { callers: Callers::CoreOnly, ..step }];
-    d.work = vec![WorkDecl::new(of("relay", "step"))];
-    d.carries = vec![CarryDecl { entry: of("relay", "start"), targets: vec![VerbPattern::Under(Name::new("target"))], reads_only: false, live: CarryLive::Run }];
+    d.work = vec![WorkDecl::new(of(name, "step"))];
+    d.carries = vec![CarryDecl { entry: of(name, "start"), targets, reads_only, live: CarryLive::Run }];
     d
+}
+
+/// A bridge that carries reads only: the target's read.
+fn reader() -> Declaration {
+    bridge("reader", vec![VerbPattern::Exact(of("target", "read"))], true)
 }
 
 /// A pack that hears every write of the target after the verb and enqueues work of its own from what it is handed.
@@ -126,6 +137,12 @@ impl CompiledBody for Target {
     }
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| Refusal::new(Name::new("target.bad_input"), "no frame"))?;
+        if name.as_str() == "target.read" && frame.args == b"write inside" {
+            return match core.call_verb(&of("target", "write"), &ActInput { args: b"inside".to_vec(), ..ActInput::default() }.encode()) {
+                InnerCall::Refused(refusal) => Err(refusal),
+                _ => Ok(Answer { output: b"wrote inside a read".to_vec(), ..Answer::default() }),
+            };
+        }
         if name.as_str() == "target.read" {
             let row = view.get(&RowKey::new(of("target", "file"), frame.args)).ok_or_else(|| Refusal::new(Name::new("target.no_row"), "no such file"))?;
             return Ok(Answer { output: row.body.clone(), ..Answer::default() });
@@ -151,19 +168,20 @@ impl CompiledBody for Target {
     }
 }
 
-struct Relay;
+struct Relay(fn() -> Declaration);
 
 impl CompiledBody for Relay {
     fn pin(&self) -> Pin {
-        relay().pin()
+        (self.0)().pin()
     }
     fn call(&self, name: &Name, cx: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let bad = || Refusal::new(Name::new("relay.bad_input"), "no forward");
-        if name.as_str() != "relay.step" {
+        let own = (self.0)().name;
+        if *name != of(own.as_str(), "step") {
             // A person's call: one run of the step, under the key, with the forward asked for.
             let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad())?;
             let (key, ask): (Vec<u8>, Ask) = postcard::from_bytes(&frame.args).map_err(|_| bad())?;
-            return Ok(Answer { work: vec![EnqueueWork { kind: of("relay", "step"), key, bytes: postcard::to_allocvec(&ask).expect("a test value encodes") }], ..Answer::default() });
+            return Ok(Answer { work: vec![EnqueueWork { kind: of(own.as_str(), "step"), key, bytes: postcard::to_allocvec(&ask).expect("a test value encodes") }], ..Answer::default() });
         }
         let tr = WorkTry::read(input)?;
         let ask: Ask = postcard::from_bytes(&tr.bytes).map_err(|_| bad())?;
@@ -172,7 +190,7 @@ impl CompiledBody for Relay {
         }
         let inner = ActInput { args: ask.args.clone(), place: ask.place, payer: ask.payer, amount: ask.amount, ..ActInput::default() };
         let session = core.carry_session().is_some();
-        let note = |text: String| Batch::new().put(Draft::of(RowKey::new(of("relay", "seen"), tr.key.clone()), of("relay", "seen"), cx.place, &text));
+        let note = |text: String| Batch::new().put(Draft::of(RowKey::new(of(own.as_str(), "seen"), tr.key.clone()), of(own.as_str(), "seen"), cx.place, &text));
         let first = core.forward(&Name::parse(&ask.verb).map_err(|_| bad())?, &inner.encode(), &Narrowing::default());
         // Handed the first answer, the step forwards the next verb with its bytes: its act ends refused by that
         // forward's word, or applied with nothing of its own.
@@ -189,7 +207,7 @@ impl CompiledBody for Relay {
             InnerCall::Done(answer) if ask.echo => Ok(Answer { output: answer, next: NextMove::Done, ..Answer::default() }),
             InnerCall::Done(answer) if ask.requeue => {
                 let next = Ask { args: answer, ..ask.clone() };
-                Ok(Answer { work: vec![EnqueueWork { kind: of("relay", "step"), key: [tr.key.as_slice(), b"+"].concat(), bytes: postcard::to_allocvec(&next).expect("a test value encodes") }], next: NextMove::Done, ..Answer::default() })
+                Ok(Answer { work: vec![EnqueueWork { kind: of(own.as_str(), "step"), key: [tr.key.as_slice(), b"+"].concat(), bytes: postcard::to_allocvec(&next).expect("a test value encodes") }], next: NextMove::Done, ..Answer::default() })
             }
             InnerCall::Done(answer) if ask.keep => Ok(Answer { batch: note(String::from_utf8_lossy(&answer).to_string()), next: NextMove::Done, ..Answer::default() }),
             InnerCall::Done(answer) if ask.leave => Ok(Answer { next: NextMove::TryAgainAfter { after_ms: 1, left: answer }, ..Answer::default() }),
@@ -225,12 +243,12 @@ impl CompiledBody for Listener {
 
 /// The rooted vault with the target, the relay and the listener installed by the Owner and in force.
 pub(crate) fn installed(dir: &tempfile::TempDir) -> Gate {
-    let decls = [target(), relay(), listener()];
+    let decls = [target(), relay(), listener(), reader()];
     let args = OpenArgs {
         store: StoreAt::Folder(dir.path().join("vault")),
         keystore: Keystore::open(&dir.path().join("keys")).expect("the keystore opens"),
         compiled: decls.to_vec(),
-        bodies: vec![Arc::new(Target), Arc::new(Relay), Arc::new(Listener)],
+        bodies: vec![Arc::new(Target), Arc::new(Relay(relay)), Arc::new(Listener), Arc::new(Relay(reader))],
         ports: Ports::default(),
         start: Start::OwnersKey,
         first_person: "Owner".to_string(),
@@ -434,4 +452,17 @@ fn a_before_hooks_rewrite_of_a_forwards_place_is_refused() {
     owner_runs(&mut gate, "start", b"move", Ask { place: Some(home()), ..ask("target.write_at", b"move") }, 2_000);
     assert_eq!(noted(&gate, b"move").as_deref(), Some("gate.carry_outside_place|true"));
     assert_eq!(written(&gate, b"move"), None);
+}
+
+/// THE MEND'S LOW 5: a carry of reads only is asked of every act nested under its forward, not of the forward alone:
+/// the target's read whose body writes under it is refused `gate.carry_not_a_read`, and nothing is written.
+#[test]
+fn a_write_nested_under_a_reads_only_forward_is_refused_not_a_read() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    done(call(&mut gate, "start reader", "reader.start", &(b"nested".to_vec(), ask("target.read", b"write inside")), home(), at(2_000)));
+    let _ = gate.tick(at(2_010), TickBudget::default());
+    let seen: Option<String> = gate.store.snapshot().get(&RowKey::new(of("reader", "seen"), b"nested".to_vec())).and_then(|row| postcard::from_bytes(&row.body).ok());
+    assert_eq!(seen.as_deref(), Some("gate.carry_not_a_read|true"));
+    assert_eq!(written(&gate, b"inside"), None, "the write nested under the read did not land");
 }
