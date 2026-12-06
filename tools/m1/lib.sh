@@ -1,0 +1,268 @@
+# tools/m1/lib.sh: what two_machines.sh and day.sh share; sourced, never run. Host A is the machine this runs on; host B is
+# reached by ssh at $M1_HOST_B (unset: a second host on this machine, which no step counts as a second machine).
+# The commands are the door's (plan HOST-DOOR-DESIGN.md (b) and (e)): make, run, call, status, stop, id, install, key new,
+# pair answer; each client finds its door by ONEIRON_DOOR. Every function that checks something sets WHY and returns 1 at the
+# first answer that is not the expected one, and names the piece that is missing when the answer shows it.
+
+# ---- THE ARGUMENT TEXTS, from the Rust forms (notes CreateArgs and FindArgs, memory StateClaimInput, talk PostArgs and
+# ReadThreadArgs, machine ShowLinkArgs and ResidenceArgs, model-routing Provider and Offer). @X@ is replaced before the call.
+# A row whose step is red only because one of these texts is not the real form mends it HERE.
+M1_NOTE='{"kind":"observation","title":"@TITLE@","text":"@TEXT@","tags":[],"about":[],"overrides":{"extraction":null,"level":null,"retention":null,"archive_after_days":null},"source":"UserStated","written_from":[],"origin":null}'
+M1_FIND='{"words":"@WORDS@","kind":null,"count":null}'
+M1_SHOW_LINK='{"reach":"Vault","answer":{"owner":"@OWNER@","class":"Yours"},"temporary":null}'
+M1_RESIDENCE='{"machine":"@MACHINE@","level":"FullCopy"}'
+M1_TURN='{"placing":{"room":"@ROOM@","thread":@THREAD@,"head":@HEAD@,"answers":null,"addressed":[],"once_for":null,"continues":null,"regenerates":null,"started_session":null},"parts":[{"text":"@TEXT@","quote":null}],"end":"Complete"}'
+M1_THREAD='{"room":"@ROOM@","thread":"@TURN@","after":null,"rows":null}'
+M1_POLICY_READ='{"key":"vault.crypto_policy","place":"Vault"}'
+M1_OWN_SERVER_SET='{"key":"wire_chat.own_server","place":"Vault","value":{"Text":"@SERVER@"}}'
+M1_PROVIDER='{"name":"own-server","filler":"wire_chat","locality":"OwnServer","host":"@SERVER@","base_path":"/v1","login":null,"codecs":{"Generate":"openai.chat"},"requests_a_minute":0,"cache":{"short_warm_secs":0,"long_warm_secs":0,"blocks":0},"prepaid":false,"sends_output_cap":false,"max_output_tokens":0}'
+M1_MODEL_ROW='{"id":"own/@MODEL@","family":"own","kinds":["Generate"],"context_tokens":32768,"max_output_tokens":4096,"prices":{"input":0,"output":0,"cache_read":0},"retires_at":null,"abilities":[]}'
+M1_OFFER='{"name":"offer-own-server","model":"own/@MODEL@","provider":"own-server","wire_model":"@MODEL@","kinds":["Generate"],"paid":"Free"}'
+M1_ROLES_SET='{"key":"model.roles","place":"Vault","value":{"Map":{"dreamer.model.first":{"List":[{"Text":"offer-own-server"}]}}}}'
+M1_PASS='{"rows":[@NOTE@]}'
+
+M1_SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10)
+WHY=""
+
+# ---- configuration: the environment, then the file $M1_CONFIG (default ~/.config/oneiron/m1.env) for what is still empty.
+# Its names: M1_HOST_B, M1_MODEL_SERVER (host:port of a chat-completions server of our own), M1_MODEL_ID, M1_DAY_DIR.
+m1_config() {
+  local conf=${M1_CONFIG:-$HOME/.config/oneiron/m1.env} k v
+  if [ -f "$conf" ]; then
+    while IFS='=' read -r k v; do
+      case "$k" in M1_HOST_B|M1_MODEL_SERVER|M1_MODEL_ID|M1_DAY_DIR|M1_DAY_HOURS|M1_DAY_EVERY) ;; *) continue ;; esac
+      [ -z "${!k:-}" ] && printf -v "$k" '%s' "${v%\"}" && printf -v "$k" '%s' "${!k#\"}"
+    done < "$conf"
+  fi
+  M1_HOST_B=${M1_HOST_B:-}; M1_MODEL_SERVER=${M1_MODEL_SERVER:-}; M1_MODEL_ID=${M1_MODEL_ID:-}
+  M1_DAY_DIR=${M1_DAY_DIR:-$HOME/.local/state/oneiron-m1/day}
+  M1_CONF_FILE=$conf
+}
+
+# ---- small readers
+first() { cat "$@" 2>/dev/null | head -c 300 | tr '\n\t' '  '; }
+fill() { local t=$1; shift; while [ $# -ge 2 ]; do t=${t//@$1@/$2}; shift 2; done; printf '%s' "$t"; }
+# jget <file> <key>...: the first value under any of the keys, anywhere in the file's JSON (a string printed bare)
+jget() { python3 -I -c '
+import json, sys
+try: d = json.load(open(sys.argv[1]))
+except Exception: sys.exit(1)
+keys = sys.argv[2:]
+def walk(x):
+    if isinstance(x, dict):
+        for k in keys:
+            if k in x: return x[k]
+        for v in x.values():
+            r = walk(v)
+            if r is not None: return r
+    if isinstance(x, list):
+        for v in x:
+            r = walk(v)
+            if r is not None: return r
+    return None
+r = walk(d)
+if r is None: sys.exit(1)
+print(r if isinstance(r, str) else json.dumps(r))' "$@" 2>/dev/null; }
+# jhas <file> <json value>: the file's JSON holds that value somewhere
+jhas() { python3 -I -c '
+import json, sys
+want = json.loads(sys.argv[2])
+def walk(x):
+    if x == want: return True
+    if isinstance(x, dict): return any(walk(v) for v in x.values())
+    if isinstance(x, list): return any(walk(v) for v in x)
+    return False
+sys.exit(0 if walk(json.load(open(sys.argv[1]))) else 1)' "$1" "$2" 2>/dev/null; }
+# unwrap: a printed {"output": ...} gives its output
+unwrap() { python3 -I -c 'import json, sys; d = json.load(sys.stdin); d = d["output"] if isinstance(d, dict) and "output" in d else d; print(json.dumps(d))' 2>/dev/null; }
+# firststr <json text>: the first string inside (a world's id inside a place)
+firststr() { python3 -I -c '
+import json, sys
+def walk(x):
+    if isinstance(x, str): return x
+    for v in (x.values() if isinstance(x, dict) else x if isinstance(x, list) else []):
+        r = walk(v)
+        if r is not None: return r
+r = walk(json.loads(sys.argv[1]))
+if r is None: sys.exit(1)
+print(r)' "$1" 2>/dev/null; }
+# the piece an answer shows to be missing
+missing_of() {
+  case "$(cat "$@" 2>/dev/null)" in
+    *door_frame*) echo " (missing: text forms at the door, row door-text-forms)";;
+    *no_such_verb*|*not_installed*|*passed_on*|*not_linked*) echo " (missing: the pack in the program, row host-home)";;
+    *keeper_missing*) echo " (missing: talk 0.2.0, row talk-keeper-port)";;
+    *answer_not_at_hand*) echo " (missing: a model call that leaves, rows mw1-gate-send and mw1-wire)";;
+    *"usage: host-node"*|*"unknown command"*|*"no such command"*) echo " (missing: the door's commands, row door)";;
+    *) echo "";;
+  esac
+}
+# ask <what> <out> <command...>: run it; a non-zero exit sets WHY
+ask() {
+  local what=$1 out=$2; shift 2
+  "$@" > "$out" 2> "$out.err"; local rc=$?
+  [ "$rc" = 0 ] && return 0
+  WHY="$what gave exit $rc: $(first "$out.err" "$out")$(missing_of "$out.err" "$out")"; return 1
+}
+
+# ---- host A: this machine, in $T
+oa() { ( cd "$T" && ONEIRON_DOOR=$T/a.keys/door timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" "$@" ); }
+A_PID=""; A_UP=no; A_VAULT=""; A_MACHINE=""; OWNER=""; PLACE=""
+start_a() {  # start_a [run flags...]: run A in the background until its door answers status
+  ( cd "$T" && exec "$M1_PROGRAM" run "$T/a.data" "$T/a.keys" "$@" ) >> "$T/a.run.log" 2>&1 & A_PID=$!
+  local i; for i in $(seq 1 60); do
+    [ -S "$T/a.keys/door" ] && oa status > "$T/a.status" 2> "$T/a.status.err" && return 0
+    kill -0 "$A_PID" 2>/dev/null || break; sleep 0.5
+  done
+  WHY="\`$(basename "$M1_PROGRAM") run <data> <keys>$( [ $# -gt 0 ] && printf ' %s' "$@")\` on A opened no door that answers status in 30 s: $(first "$T/a.run.log" "$T/a.status")$(missing_of "$T/a.run.log")"; return 1
+}
+stop_a() {
+  [ -n "$A_PID" ] || return 0
+  oa stop > "$T/a.stop" 2>&1
+  local i; for i in $(seq 1 40); do kill -0 "$A_PID" 2>/dev/null || break; sleep 0.5; done
+  kill "$A_PID" 2>/dev/null; wait "$A_PID" 2>/dev/null; A_PID=""
+}
+# need_a: A made, running, its status read, the owner and a world drawn (once)
+need_a() {
+  [ "$A_UP" = yes ] && return 0
+  [ "$A_UP" = no ] || { WHY=$A_UP; return 1; }
+  if [ -z "${M1_PROGRAM:-}" ] || [ ! -x "$M1_PROGRAM" ]; then A_UP="no program: M1_PROGRAM names none that runs (${M1_PROGRAM:-unset})"; WHY=$A_UP; return 1; fi
+  if ! ask "\`$(basename "$M1_PROGRAM") make <data> <keys> --first-person Ann\` on A" "$T/a.make" oa make "$T/a.data" "$T/a.keys" --first-person Ann \
+     || ! grep -q '^made vault' "$T/a.make"; then
+    [ -n "$WHY" ] || WHY="make on A printed no 'made vault <id> on machine <id>': $(first "$T/a.make")"
+    A_UP="the program has no door: $WHY"; WHY=$A_UP; return 1
+  fi
+  A_VAULT=$(sed -n 's/^made vault \([^ ,]*\).*/\1/p' "$T/a.make" | head -1)
+  A_MACHINE=$(sed -n 's/.* on machine \([^ ,]*\).*/\1/p' "$T/a.make" | head -1)
+  start_a || { A_UP=$WHY; return 1; }
+  if ! grep -q "$A_VAULT" "$T/a.status"; then A_UP="\`status\` on A does not show the vault $A_VAULT: $(first "$T/a.status")"; WHY=$A_UP; return 1; fi
+  OWNER=$(jget "$T/a.status" owner first_person person)
+  if [ -z "$OWNER" ]; then
+    oa call people.read 'null' > "$T/a.people" 2>&1
+    OWNER=$(jget "$T/a.people" person id)
+  fi
+  [ -n "$OWNER" ] || { A_UP="neither \`status\` nor people.read on A names the owner: $(first "$T/a.status" "$T/a.people")"; WHY=$A_UP; return 1; }
+  if ! ask "\`id\` on A" "$T/a.id" oa id || ! PLACE=$(head -1 "$T/a.id") || [ -z "$PLACE" ]; then
+    A_UP="\`id\` on A drew no place: ${WHY:-empty}"; WHY=$A_UP; return 1
+  fi
+  A_UP=yes
+}
+# need_pack <name> on A: installed at the door (once)
+declare -A M1_PACKS
+need_pack() {
+  local p=$1
+  [ "${M1_PACKS[$p]:-}" = yes ] && return 0
+  ask "\`install $p\` at A's door" "$T/a.install.$p" oa install "$p" || return 1
+  M1_PACKS[$p]=yes; sleep "${M1_TURN_SECS:-2}"   # the install comes into force at the host's next turn
+}
+# a_note <title> <text>: notes.create on A; NOTE is the note's id as JSON
+NOTE=""
+a_note() {
+  oa call notes.create --place "$PLACE" "$(fill "$M1_NOTE" TITLE "$1" TEXT "$2")" > "$T/a.nc" 2> "$T/a.nc.err" \
+    || { WHY="notes.create on A was refused: $(first "$T/a.nc.err" "$T/a.nc")$(missing_of "$T/a.nc.err" "$T/a.nc")"; return 1; }
+  NOTE=$(unwrap < "$T/a.nc" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["note"]))' 2>/dev/null) \
+    || { WHY="notes.create on A answered no note: $(first "$T/a.nc")"; return 1; }
+}
+
+# ---- host B: by ssh at $M1_HOST_B, else a second host on this machine
+B_UP=no; B_PID=""; B_MACHINE=""; TB=""; FWD_PID=""
+on_b() { if [ -n "$M1_HOST_B" ]; then "${M1_SSH[@]}" "$M1_HOST_B" "$1"; else bash -c "$1"; fi; }
+ob() {  # ob <args...>: the program on B at B's door; standard input is passed on
+  local q; q=$(printf '%q ' "$@")
+  on_b "cd $TB && ONEIRON_DOOR=$TB/b.keys/door timeout ${M1_CALL_SECS:-60} $TB/o $q"
+}
+b_where() { [ -n "$M1_HOST_B" ] && echo "B (by ssh)" || echo "B (on this machine)"; }
+# need_b_made: B's folder, its program, and `make --joining` (once)
+need_b_made() {
+  [ -n "$TB" ] && return 0
+  if [ -n "$M1_HOST_B" ]; then
+    TB=$("${M1_SSH[@]}" "$M1_HOST_B" 'mktemp -d /tmp/m1-b.XXXXXX' 2>"$T/b.ssh.err") || { WHY="ssh to M1_HOST_B failed: $(first "$T/b.ssh.err")"; TB=""; return 1; }
+    scp -q -o BatchMode=yes "$M1_PROGRAM" "$M1_HOST_B:$TB/o" 2>"$T/b.scp.err" || { WHY="the program does not copy to B: $(first "$T/b.scp.err")"; return 1; }
+  else
+    TB=$T/b; mkdir -p "$TB"; ln -s "$M1_PROGRAM" "$TB/o"
+  fi
+  ask "\`make <data> <keys> --joining\` on $(b_where)" "$T/b.make" ob make "$TB/b.data" "$TB/b.keys" --joining || return 1
+  B_MACHINE=$(sed -n 's/.*machine \([0-9a-f]\{16,\}\).*/\1/p' "$T/b.make" | head -1)
+  [ -n "$B_MACHINE" ] || { WHY="make --joining on B printed no machine id: $(first "$T/b.make")"; return 1; }
+}
+start_b() {  # start_b [run flags...]
+  local q; q=$(printf '%q ' "$@")
+  B_PID=$(on_b "cd $TB; nohup $TB/o run $TB/b.data $TB/b.keys $q >> $TB/run.log 2>&1 < /dev/null & echo \$!")
+  local i; for i in $(seq 1 60); do
+    on_b "test -S $TB/b.keys/door" && ob status > "$T/b.status" 2> "$T/b.status.err" && return 0
+    on_b "kill -0 $B_PID" 2>/dev/null || break; sleep 0.5
+  done
+  WHY="\`run <data> <keys>\` on $(b_where) opened no door that answers status in 30 s: $(on_b "head -c 300 $TB/run.log" | tr '\n' ' ')"; return 1
+}
+stop_b() {
+  [ -n "$B_PID" ] || return 0
+  ob stop > /dev/null 2>&1; sleep 1; on_b "kill $B_PID 2>/dev/null"; B_PID=""
+}
+# the carrier of the path: OpenSSH's forward of the two doors (design (d)3); with no M1_HOST_B the doors are local
+peer_door_of_b() { [ -n "$M1_HOST_B" ] && echo "$T/b.door" || echo "$TB/b.keys/door"; }
+peer_door_of_a() { [ -n "$M1_HOST_B" ] && echo "$TB/a.door" || echo "$T/a.keys/door"; }
+start_forward() {
+  [ -n "$M1_HOST_B" ] || return 0
+  "${M1_SSH[@]}" -N -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes \
+    -L "$T/b.door:$TB/b.keys/door" -R "$TB/a.door:$T/a.keys/door" "$M1_HOST_B" 2> "$T/fwd.err" & FWD_PID=$!
+  sleep 2; kill -0 "$FWD_PID" 2>/dev/null || { WHY="the ssh forward of the two doors failed: $(first "$T/fwd.err")"; return 1; }
+}
+# need_b: the second machine joined (design (d)5 and (e)2), its rows carried both ways by the path (once)
+need_b() {
+  [ "$B_UP" = yes ] && return 0
+  [ "$B_UP" = no ] || { WHY=$B_UP; return 1; }
+  if _need_b; then B_UP=yes; else B_UP=$WHY; return 1; fi
+}
+_need_b() {
+  need_a || return 1
+  ask "machine.show_link on A" "$T/a.offer" oa call machine.show_link "$(fill "$M1_SHOW_LINK" OWNER "$OWNER")" || return 1
+  need_b_made || return 1
+  start_forward || return 1
+  start_b --peer "$A_MACHINE=$(peer_door_of_a)" || return 1
+  unwrap < "$T/a.offer" > "$T/a.offer.json" || cp "$T/a.offer" "$T/a.offer.json"
+  ob pair answer < "$T/a.offer.json" > "$T/b.answer" 2> "$T/b.answer.err" \
+    || { WHY="\`pair answer\` on B gave: $(first "$T/b.answer.err" "$T/b.answer")$(missing_of "$T/b.answer.err" "$T/b.answer")"; return 1; }
+  ask "machine.redeem on A" "$T/a.redeem" oa call machine.redeem "$(unwrap < "$T/b.answer" || cat "$T/b.answer")" || return 1
+  grep -q "$B_MACHINE" "$T/a.redeem" || { WHY="machine.redeem on A did not answer B's machine $B_MACHINE: $(first "$T/a.redeem")"; return 1; }
+  stop_a; start_a --peer "$B_MACHINE=$(peer_door_of_b)" || return 1
+  ask "machine.set_residence on A" "$T/a.res" oa call machine.set_residence "$(fill "$M1_RESIDENCE" MACHINE "$B_MACHINE")" || return 1
+  local i ok=no; for i in $(seq 1 60); do
+    ob status > "$T/b.status" 2> "$T/b.status.err" && grep -q "$A_VAULT" "$T/b.status" && grep -Eq '"?joined"?: *true' "$T/b.status" && { ok=yes; break; }
+    sleep 1
+  done
+  [ "$ok" = yes ] || { WHY="\`status\` on B does not show the vault $A_VAULT joined in 60 s: $(first "$T/b.status")"; return 1; }
+  # a row written on B needs the owner proved on B: a key of his own there, enrolled from A
+  ask "\`key new <folder> --person <owner>\` on B" "$T/b.key" ob key new "$TB/ann" --person "$OWNER" || return 1
+  oa call people.enrol_key "$(cat "$T/b.key")" > "$T/a.enrol" 2> "$T/a.enrol.err"; local rc=$?
+  case "$rc" in
+    0) ;;
+    3) WHY="people.enrol_key on A was held for a confirm (exit 3): the owner's own act at his own door asks no confirm: $(first "$T/a.enrol")"; return 1 ;;
+    *) WHY="people.enrol_key on A gave exit $rc: $(first "$T/a.enrol.err" "$T/a.enrol")$(missing_of "$T/a.enrol.err")"; return 1 ;;
+  esac
+}
+# b_note <title> <text>: notes.create on B with the owner's key there; NOTE is the note's id as JSON
+b_note() {
+  ob --as "$TB/ann" call notes.create --place "$PLACE" "$(fill "$M1_NOTE" TITLE "$1" TEXT "$2")" > "$T/b.nc" 2> "$T/b.nc.err" \
+    || { WHY="notes.create on B (--as the owner's key there) was refused: $(first "$T/b.nc.err" "$T/b.nc")$(missing_of "$T/b.nc.err" "$T/b.nc")"; return 1; }
+  NOTE=$(unwrap < "$T/b.nc" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["note"]))' 2>/dev/null) \
+    || { WHY="notes.create on B answered no note: $(first "$T/b.nc")"; return 1; }
+}
+# found_on <a|b> <word> <note json> <seconds>: notes.find on that machine finds the note within the time
+found_on() {
+  local side=$1 word=$2 note=$3 secs=$4 i out=$T/$1.find
+  for i in $(seq 1 "$secs"); do
+    if [ "$side" = a ]; then oa call notes.find --place "$PLACE" "$(fill "$M1_FIND" WORDS "$word")" > "$out" 2>&1
+    else ob --as "$TB/ann" call notes.find --place "$PLACE" "$(fill "$M1_FIND" WORDS "$word")" > "$out" 2>&1; fi
+    jhas "$out" "$note" && return 0
+    sleep 1
+  done
+  WHY="notes.find on ${side^^} does not find the note $note in $secs s: $(first "$out")$(missing_of "$out")"; return 1
+}
+
+m1_cleanup() {
+  stop_a; stop_b
+  [ -n "$FWD_PID" ] && kill "$FWD_PID" 2>/dev/null
+  if [ "${M1_KEEP:-0}" = 1 ]; then echo "kept: A in $T, B in ${M1_HOST_B:-this machine}:$TB" >&2; return; fi
+  [ -n "$TB" ] && [ -n "$M1_HOST_B" ] && "${M1_SSH[@]}" "$M1_HOST_B" "rm -rf $TB" 2>/dev/null
+  rm -rf "$T"
+}

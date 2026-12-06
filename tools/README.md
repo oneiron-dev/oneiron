@@ -19,6 +19,10 @@ with the name check on it, which then judges every baseline test.
 | `python3 -I tools/check_test_names.py <log>` | Every test of the trial core (`tools/baselines/trial-tests.tsv`: 1,028 passing, 9 ignored since card T23 is joined; 1,027 and 10 before the join; 1,026 and 11 at the end of the core wave) is still there by name, in the same state, with the same ignore reason. The log is the output of `test_change.py` (its line `members run:` names the members that ran: the baseline tests of those members are held, and the check says how many of the others it did not look at) or of `cargo test --workspace --exclude leaf-crypto --no-fail-fast` (every baseline test is held). `--self-test` runs both modes over fixed lines. |
 | `python3 -I tools/workspace_hack.py` | `workspace-hack/Cargo.toml` names, as dev- and build-dependencies, every outside crate that one member's selection would build with other features than the whole workspace, each with the workspace's features; `test_change.py` selects it in every build, so no selection builds an outside crate (and the crates above it) again. Exit 1 when stale; `--write` writes it (the land step, after any change of a `Cargo.toml` or of `Cargo.lock`, then `cargo metadata --offline` so that `Cargo.lock` holds it). A shipped build and `cargo check` never see it. |
 
+`bash tools/m1/two_machines.sh --steps 2,4,5,6,8` is THE TEST OF M1 as the door's commands on two machines (host B by ssh at
+`M1_HOST_B`, the program `M1_PROGRAM`): one line per step, `step N green: ...` or `step N red: <the first answer that was not
+the expected one>`; `tools/m1/day.sh` is step 8's 24-hour loop, whose record step 8 reads. Their headers give the configuration.
+
 `python3 -I tools/list_marks.py` lists every `TRIAL[...]`, `CHOICE[...]` and `OPEN[...]` mark; `tools/rust_workspace.py` is the
 module the Python tools share (members, sources, which lines are test code).
 
