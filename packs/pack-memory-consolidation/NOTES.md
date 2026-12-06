@@ -1,14 +1,15 @@
 # pack-memory-consolidation: notes of the first build and its first mend run (pack `consolidate`)
 
 ## The three numbers (on the builders' machine, shared with other builders)
-- Lines of Rust: 3,177 of code (`src/` without its test modules) and 2,234 of tests (1,244 in the test modules of
-  `src/`, 990 in the one test binary `tests/memory_consolidation/`: `main.rs`, `settle.rs`, `markers.rs`). The first mend run of Sun 6 Dec added 4 lines of
+- Lines of Rust: 3,206 of code (`src/` without its test modules) and 2,326 of tests (1,266 in the test modules of
+  `src/`, 1,060 in the one test binary `tests/memory_consolidation/`: `main.rs`, `settle.rs`, `markers.rs`). The first mend run of Sun 6 Dec added 4 lines of
   code (net) and 595 of tests; the second added 62 of code (net: `heads` went, 103 lines; `paging` came, 38) and 190
-  of tests. The old lines this build stands for: the table below.
+  of tests; the third added 29 of code (net) and 92 of tests. The old lines this build stands for: the table below.
 - `cargo check -p pack-memory-consolidation` after a one-line edit: see "Seconds" at the end of this page.
 - `python3 -I tools/test_change.py pack-memory-consolidation` after a one-line edit: 19.7 to 22.3 s at a load of 12
-  to 46 (88 tests: 68 of the pure parts and the declaration, 20 doors through the base host; the doors' binary runs
-  in 14 s, two at a time).
+  to 46 (88 tests then). After the third mend run: 91 tests (69 of the pure parts and the declaration, 22 doors
+  through the base host), the doors' binary in 33.2 s two at a time at a load of 44 to 80 (the door of a pass over
+  4,097 claims takes about 7 s of it); that run's build, the first after a merge of the core, 236 s.
 
 ## The gate, sentence by sentence (the brief's section 6)
 What stands today: the reads (`consolidate.cohorts`, `consolidate.strength.page`, `consolidate.conflict.page`,
