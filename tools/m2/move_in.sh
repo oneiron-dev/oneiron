@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# move_in.sh: THE TEST OF M2 ("the builders move in") on two of our machines: it runs each step's own check, tools/m2/stepN.sh,
+# move_in.sh: THE TEST OF M2 ("one company moves in") on two of our machines: it runs each step's own check, tools/m2/stepN.sh,
 # and prints its one line. Host A is the machine it runs on; host B is reached by ssh at M1_HOST_B, as in tools/m1.
 #   M1_PROGRAM=<oneiron or host-node> [M1_NODE=<host-node>] [M1_HOST_B=<ssh name>] bash tools/m2/move_in.sh [--steps 1,..,7]
 # For each step asked, in order, one line: the step file's own "step N green: ..." or "step N red: ...". A step file that is not
@@ -15,7 +15,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
 
-ROW=(- m2-builder-key m2-table m2-ask m2-run m2-land m2-own-seat m2-first-row)
+ROW=(- m2-builder-key m2-mcp m2-ask m2-hooks m2-memory m2-own-seat m2-company-turn)
 STEPS=1,2,3,4,5,6,7
 while [ $# -gt 0 ]; do
   case "$1" in
