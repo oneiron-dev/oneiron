@@ -4,25 +4,32 @@
 # with notes.find on A and on B, for M1_DAY_HOURS hours (24). Once, it calls with a key nobody enrolled and expects
 # people.key_not_bound. At the end: `status` on both, and the last note of each machine found on the other.
 #   M1_PROGRAM=<oneiron> [M1_HOST_B=<ssh name>] bash tools/m1/day.sh
-# Its record, in M1_DAY_DIR (default ~/.local/state/oneiron-m1/day): pid while it runs, day.log (one line a round), and result
-# ("green: ..." or "red: ...") at the end, which `two_machines.sh --steps 8` reads. Exit 0 green, 1 red, 2 usage.
+# Its record, in M1_DAY_DIR (default ~/.local/state/oneiron-m1/day): pid while it runs, commit (the commit of the tree the
+# program was built from), day.log (one line a round), and result ("green: ..." or "red: ...", ending "; the program of commit
+# <commit>") at the end, which `two_machines.sh --steps 8` reads. The commit is M1_COMMIT (the starter's word, for a program and
+# a script copied out of their tree), else the git tree this script is in. Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib.sh
 . "$HERE/lib.sh"
-case "${1:-}" in "") ;; *) sed -n '2,9p' "$0"; exit 2 ;; esac
+case "${1:-}" in "") ;; *) sed -n '2,11p' "$0"; exit 2 ;; esac
 m1_config
 M1_PROGRAM=${M1_PROGRAM:-}
 HOURS=${M1_DAY_HOURS:-24}; EVERY=${M1_DAY_EVERY:-300}
+COMMIT=${M1_COMMIT:-}
+if [ -z "$COMMIT" ] && COMMIT=$(git -C "$HERE" rev-parse --short=10 HEAD 2>/dev/null); then
+  [ -z "$(git -C "$HERE" status --porcelain --untracked-files=no 2>/dev/null)" ] || COMMIT="$COMMIT+changes"
+fi
+COMMIT=${COMMIT:-unnamed}
 mkdir -p "$M1_DAY_DIR"; LOG=$M1_DAY_DIR/day.log
-rm -f "$M1_DAY_DIR/result"; echo $$ > "$M1_DAY_DIR/pid"; : > "$LOG"
+rm -f "$M1_DAY_DIR/result"; echo $$ > "$M1_DAY_DIR/pid"; : > "$LOG"; echo "$COMMIT" > "$M1_DAY_DIR/commit"
 T=$(mktemp -d /tmp/m1-day.XXXXXX)
 trap 'm1_cleanup; rm -f "$M1_DAY_DIR/pid"' EXIT
-end_with() { echo "$1" > "$M1_DAY_DIR/result"; echo "$1"; [ "${1%%:*}" = green ]; exit $?; }
+end_with() { local l="$1; the program of commit $COMMIT"; echo "$l" > "$M1_DAY_DIR/result"; echo "$l"; [ "${1%%:*}" = green ]; exit $?; }
 say() { echo "$(date '+%F %T') $*" >> "$LOG"; }
 
 need_a && need_pack notes && need_b || end_with "red: the two machines did not come up: $WHY"
-say "up: vault $A_VAULT, A machine $A_MACHINE, B machine $B_MACHINE on ${M1_HOST_B:-this machine}; $HOURS h, a round every $EVERY s"
+say "up: vault $A_VAULT, A machine $A_MACHINE, B machine $B_MACHINE on ${M1_HOST_B:-this machine}; $HOURS h, a round every $EVERY s; the program of commit $COMMIT (sha256 $(sha256sum "$M1_PROGRAM" | cut -c1-16))"
 
 # the one call the script means to be refused: a key nobody enrolled
 ob key new "$TB/stranger" --person "$OWNER" > /dev/null 2>&1

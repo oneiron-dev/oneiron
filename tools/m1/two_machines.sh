@@ -144,19 +144,24 @@ step6() {
 
 # ---- STEP 8: 24 hours with a call every few minutes, on both machines: the record of tools/m1/day.sh
 step8() {
-  local res=$M1_DAY_DIR/result h
+  local res=$M1_DAY_DIR/result h c line rec up
+  # the commit of the tree the day's program was built from (day.sh writes it when it starts): shown in every line of the step
+  c=$(head -1 "$M1_DAY_DIR/commit" 2>/dev/null)
   if [ -f "$res" ]; then
-    case "$(head -1 "$res")" in
+    line=$(head -1 "$res"); line=${line%"; the program of commit $c"}
+    rec="record of $(stat -c %y "$res" | cut -c1-16)${c:+, the program of commit $c}"
+    case "$line" in
       green:*)  # the day is 24 hours: a green record counts only when day.sh's line says it ran "over N h" with N of 24 or more
-        h=$(head -1 "$res" | sed -n 's/.* over \([0-9][0-9]*\) h .*/\1/p')
-        if [ -z "$h" ]; then WHY="the last day run's record is green and names no hours (no \"over N h\"), so it is not the day: $(head -1 "$res" | cut -c1-200) (record of $(stat -c %y "$res" | cut -c1-16))"; return 1; fi
-        if [ "$h" -lt 24 ]; then WHY="the last day run is green over $h h, and a run of $h h is not the day (24 h): $(head -1 "$res" | cut -c1-200) (record of $(stat -c %y "$res" | cut -c1-16))"; return 1; fi
-        WHY="$(head -1 "$res" | sed 's/^green: *//') (record of $(stat -c %y "$res" | cut -c1-16))"; return 0 ;;
-      *) WHY="the last day run ended $(head -1 "$res" | cut -c1-240) (record of $(stat -c %y "$res" | cut -c1-16))"; return 1 ;;
+        h=$(sed -n 's/.* over \([0-9][0-9]*\) h .*/\1/p' <<< "$line")
+        if [ -z "$h" ]; then WHY="the last day run's record is green and names no hours (no \"over N h\"), so it is not the day: $(cut -c1-200 <<< "$line") ($rec)"; return 1; fi
+        if [ "$h" -lt 24 ]; then WHY="the last day run is green over $h h, and a run of $h h is not the day (24 h): $(cut -c1-200 <<< "$line") ($rec)"; return 1; fi
+        WHY="$(sed 's/^green: *//' <<< "$line") ($rec)"; return 0 ;;
+      *) WHY="the last day run ended $(cut -c1-240 <<< "$line") ($rec)"; return 1 ;;
     esac
   fi
   if [ -f "$M1_DAY_DIR/pid" ] && kill -0 "$(cat "$M1_DAY_DIR/pid")" 2>/dev/null; then
-    WHY="the day run is at $(tail -1 "$M1_DAY_DIR/day.log" 2>/dev/null | cut -c1-160) (it began $(stat -c %y "$M1_DAY_DIR/pid" | cut -c1-16))"; return 1
+    up=$(sed -n 's/.*; \([0-9][0-9]*\) h, a round every .*/\1/p' "$M1_DAY_DIR/day.log" 2>/dev/null | head -1)
+    WHY="the day run is under way, ${up:+not yet $up h, }at: $(tail -1 "$M1_DAY_DIR/day.log" 2>/dev/null | cut -c1-160) (it began $(stat -c %y "$M1_DAY_DIR/pid" | cut -c1-16), $(( ($(date +%s) - $(stat -c %Y "$M1_DAY_DIR/pid")) / 3600 )) h ago${c:+; the program of commit $c})"; return 1
   fi
   need_a && need_pack notes || return 1
   a_note "Day" "a first note of the day run" && found_on a "first" "$NOTE" 10 || return 1
