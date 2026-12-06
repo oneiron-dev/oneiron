@@ -1607,7 +1607,12 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             calls.end_guests(matches!(&answer, Ok(answered) if answered.waits_on.is_none()));
             let carried_answer = calls.read_a_carried_answer();
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
-            let answer = answer?;
+            // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
+            // end would keep where the bridge's later step reads them.
+            let answer = match answer {
+                Err(_) if carried_answer => return Err(Refusal::new(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT, "a step that was handed a forward's answer ends with no word or text of its own")),
+                answer => answer?,
+            };
             // Need G34, until the answer's way back is built (run 3; DESIGN-READING lines 7 and 12): a step that was
             // handed a forward's answer keeps nothing of it ([`keeps_nothing`]).
             if carried_answer && !keeps_nothing(&answer) {
