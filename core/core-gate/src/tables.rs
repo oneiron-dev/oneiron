@@ -946,21 +946,44 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         }
     }
     // Need G50: an installed keeper in force keeps its keeper port at the open; a compiled pack that fills the same port
-    // is left out whole, with a line the Owner is shown, never chosen by the build's order.
-    let installed_keeps = |port: &Name| pending.iter().find(|d| d.ports_filled.contains(port)).map(|d| d.name.clone());
-    let mut compiled_in_use: Vec<Declaration> = Vec::new();
-    for c in compiled {
-        match keeper_ports.iter().filter(|port| c.ports_filled.contains(port)).find_map(|port| installed_keeps(port).map(|keeper| (*port, keeper))) {
-            Some((port, keeper)) => left_out.push((
-                c.pin(),
-                Refusal::new(core_pack::words::KEEPER_PORT_FILLED_TWICE, format!("the compiled pack {} fills the keeper port {port}, which the installed pack {keeper} keeps", c.name)),
-            )),
-            None => compiled_in_use.push(c.clone()),
+    // is left out whole, with a line the Owner is shown, never chosen by the build's order. The keeper is judged by what
+    // is TAKEN: an installed keeper left out after all (a clash, a reference that does not resolve) gives the port back
+    // to the compiled filler, and the tables are tried again without it as a keeper.
+    let mut not_taken: BTreeSet<Name> = BTreeSet::new();
+    let (compiled_in_use, taken) = loop {
+        let installed_keeps = |port: &Name| pending.iter().find(|d| d.ports_filled.contains(port) && !not_taken.contains(&d.name)).map(|d| d.name.clone());
+        let (mut compiled_in_use, mut out_here, mut displacing) = (Vec::new(), Vec::new(), BTreeSet::new());
+        for c in compiled {
+            match keeper_ports.iter().filter(|port| c.ports_filled.contains(port)).find_map(|port| installed_keeps(port).map(|keeper| (*port, keeper))) {
+                Some((port, keeper)) => {
+                    let why = format!("the compiled pack {} fills the keeper port {port}, which the installed pack {keeper} keeps", c.name);
+                    out_here.push((c.pin(), Refusal::new(core_pack::words::KEEPER_PORT_FILLED_TWICE, why)));
+                    displacing.insert(keeper);
+                }
+                None => compiled_in_use.push(c.clone()),
+            }
         }
-    }
+        let (taken, rest) = take_what_fits(core, &compiled_in_use, pending.clone());
+        let failed: Vec<Name> = displacing.into_iter().filter(|keeper| !taken.iter().any(|d| &d.name == keeper)).collect();
+        if failed.is_empty() {
+            left_out.extend(out_here.into_iter().chain(rest));
+            break (compiled_in_use, taken);
+        }
+        not_taken.extend(failed);
+    };
     let compiled = &compiled_in_use[..];
 
-    // TRIAL[gate-g2-8]: `core_pack::open_tables` refuses the whole open for an installed pack's reference that does not resolve (PK-5); each is tried here first with the build and those taken.
+    let (mut tables, more) = core_pack::open_tables_with(core, compiled, &taken, &supplied_rules())?;
+    left_out.extend(more);
+    tables.kinds = with_kept_kinds(&tables.kinds, kept_kinds);
+    left_out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(OpenedTables { tables, left_out, unreadable, no_pin_in_force, core_row })
+}
+
+/// Each installed declaration of `pending` that fits with the build and those taken before it, tried again until no
+/// more fits; the rest with their refusals (PK-5: the vault opens without them).
+// TRIAL[gate-g2-8]: `core_pack::open_tables` refuses the whole open for an installed pack's reference that does not resolve (PK-5); each is tried here first with the build and those taken.
+fn take_what_fits(core: &Declaration, compiled: &[Declaration], mut pending: Vec<Declaration>) -> (Vec<Declaration>, Vec<(Pin, Refusal)>) {
     let mut taken: Vec<Declaration> = Vec::new();
     loop {
         let before = taken.len();
@@ -974,17 +997,10 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
             }
         }
         if taken.len() == before {
-            left_out.extend(rest.into_iter().map(|(d, r)| (d.pin(), r)));
-            break;
+            return (taken, rest.into_iter().map(|(d, r)| (d.pin(), r)).collect());
         }
         pending = rest.into_iter().map(|(d, _)| d).collect();
     }
-
-    let (mut tables, more) = core_pack::open_tables_with(core, compiled, &taken, &supplied_rules())?;
-    left_out.extend(more);
-    tables.kinds = with_kept_kinds(&tables.kinds, kept_kinds);
-    left_out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(OpenedTables { tables, left_out, unreadable, no_pin_in_force, core_row })
 }
 
 /// Need G50, two keepers through two machines: of the installed packs in force (`pending`) that fill the keeper port
