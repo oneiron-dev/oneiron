@@ -46,6 +46,10 @@ pub(crate) struct Ask {
     pub amount: Option<u64>,
     /// Handed the first forward's answer, the step forwards this verb next with the answer as its args.
     pub then: Option<String>,
+    /// Handed the answer, the step answers it as its own result.
+    pub echo: bool,
+    /// Handed the answer, the step enqueues its next step with it.
+    pub requeue: bool,
 }
 
 /// What a target's write was judged for, as its body saw it: kept in the row it writes.
@@ -102,14 +106,15 @@ fn listener() -> Declaration {
     let mut d = Declaration::new(Name::new("listener"), Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl { name: of("listener", "keep"), guarded: false }];
-    for power in [core_decls::grant::powers::READ, core_decls::grant::powers::WORK, of("listener", "heard"), of("target", "write")] {
+    for power in [core_decls::grant::powers::READ, core_decls::grant::powers::WORK, of("listener", "heard"), of("target", "write"), of("target", "write_at")] {
         d.grant_asked.powers.insert(power);
     }
     let form = of("listener", "form");
     let heard = VerbDecl::write(of("listener", "heard"), form.clone(), form, core_checkin::classes::STANDING_GRANT_WORK, Undo::Unstated, &[of("listener", "keep")]);
     d.verbs = vec![VerbDecl { callers: Callers::CoreOnly, ..heard }];
     d.work = vec![WorkDecl::new(of("listener", "heard"))];
-    d.hooks = vec![HookDecl { name: of("listener", "after_write"), at: HookAt::After(VerbSelector { verbs: vec![VerbPattern::Exact(of("target", "write"))], keys: Vec::new() }), actors: Vec::new(), priority: 0, outcomes: vec![OutcomeKind::Enqueue] }];
+    let before_write_at = HookDecl { name: of("listener", "before_write_at"), at: HookAt::Before(VerbSelector { verbs: vec![VerbPattern::Exact(of("target", "write_at"))], keys: Vec::new() }), actors: Vec::new(), priority: 0, outcomes: vec![OutcomeKind::Rewrite] };
+    d.hooks = vec![HookDecl { name: of("listener", "after_write"), at: HookAt::After(VerbSelector { verbs: vec![VerbPattern::Exact(of("target", "write"))], keys: Vec::new() }), actors: Vec::new(), priority: 0, outcomes: vec![OutcomeKind::Enqueue] }, before_write_at];
     d
 }
 
@@ -165,7 +170,7 @@ impl CompiledBody for Relay {
         if ask.fail {
             return Err(Refusal::new(Name::new("relay.failed"), "asked to fail"));
         }
-        let inner = ActInput { args: ask.args, place: ask.place, payer: ask.payer, amount: ask.amount, ..ActInput::default() };
+        let inner = ActInput { args: ask.args.clone(), place: ask.place, payer: ask.payer, amount: ask.amount, ..ActInput::default() };
         let session = core.carry_session().is_some();
         let note = |text: String| Batch::new().put(Draft::of(RowKey::new(of("relay", "seen"), tr.key.clone()), of("relay", "seen"), cx.place, &text));
         let first = core.forward(&Name::parse(&ask.verb).map_err(|_| bad())?, &inner.encode(), &Narrowing::default());
@@ -181,6 +186,11 @@ impl CompiledBody for Relay {
         match first {
             InnerCall::Refused(refusal) => Ok(Answer { batch: note(format!("{}|{session}", refusal.word)), next: NextMove::Done, ..Answer::default() }),
             InnerCall::Held(_) => Ok(Answer { batch: note(format!("held|{session}")), next: NextMove::Done, ..Answer::default() }),
+            InnerCall::Done(answer) if ask.echo => Ok(Answer { output: answer, next: NextMove::Done, ..Answer::default() }),
+            InnerCall::Done(answer) if ask.requeue => {
+                let next = Ask { args: answer, ..ask.clone() };
+                Ok(Answer { work: vec![EnqueueWork { kind: of("relay", "step"), key: [tr.key.as_slice(), b"+"].concat(), bytes: postcard::to_allocvec(&next).expect("a test value encodes") }], next: NextMove::Done, ..Answer::default() })
+            }
             InnerCall::Done(answer) if ask.keep => Ok(Answer { batch: note(String::from_utf8_lossy(&answer).to_string()), next: NextMove::Done, ..Answer::default() }),
             InnerCall::Done(answer) if ask.leave => Ok(Answer { next: NextMove::TryAgainAfter { after_ms: 1, left: answer }, ..Answer::default() }),
             _ => Ok(Answer { next: NextMove::Done, ..Answer::default() }),
@@ -200,8 +210,15 @@ impl CompiledBody for Listener {
     fn call(&self, _: &Name, _: &ActContext, _: &dyn View, _: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
         Ok(Answer { next: NextMove::Done, ..Answer::default() })
     }
-    // It enqueues the result it is handed, or a mark that it was handed none.
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    // Before `target.write_at` of the file `move`, it rewrites the frame's place to the far world. After a write, it
+    // enqueues the result it is handed, or a mark that it was handed none.
+    fn hook(&self, name: &Name, _: &ActContext, _: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        if name.as_str() == "listener.before_write_at" {
+            return Ok(match postcard::from_bytes::<ActInput>(&point.args) {
+                Ok(frame) if frame.args == b"move" => vec![HookOutcome::Rewrite(ActInput { place: Some(far()), ..frame }.encode())],
+                _ => vec![HookOutcome::Continue],
+            });
+        }
         Ok(vec![HookOutcome::Enqueue { verb: of("listener", "heard"), input: point.result.clone().unwrap_or_else(|| b"no result".to_vec()) }])
     }
 }
@@ -392,4 +409,29 @@ fn a_forward_to_a_schedule_write_is_refused_direct_only() {
     let mut gate = gate;
     owner_runs(&mut gate, "start", b"arm", ask(arming.as_str(), b""), 2_000);
     assert_eq!(noted(&gate, b"arm").as_deref(), Some("gate.direct_only|true"));
+}
+
+/// THE MEND'S HIGH, the next step starts clean: a step handed a carried answer neither answers it as its own result
+/// nor enqueues work with it; each such act is refused `gate.carry_answer_not_kept` (its kept row and what it leaves
+/// for a next try: `carried_probe`), so no byte of the answer reaches the run's next step.
+#[test]
+fn a_step_handed_a_carried_answer_neither_answers_nor_enqueues_it() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    owner_runs(&mut gate, "start", b"echo", Ask { echo: true, ..ask("target.write", b"echo") }, 2_000);
+    owner_runs(&mut gate, "start", b"requeue", Ask { requeue: true, ..ask("target.write", b"requeue") }, 3_000);
+    let refused = (crate::types::ReceiptEnd::Refused, Some(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT));
+    assert_eq!(step_ends(&gate), vec![refused.clone(), refused], "both steps are refused by the word, and no next step ran");
+    assert!(core_run::read_work(&gate.store.snapshot(), relay_work(b"requeue+")).is_none(), "no work was enqueued with the answer");
+}
+
+/// THE MEND'S LOW 7: a before-hook that rewrites a forward's place to outside its session's place is judged again
+/// and refused `gate.carry_outside_place`; nothing lands at either place.
+#[test]
+fn a_before_hooks_rewrite_of_a_forwards_place_is_refused() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    owner_runs(&mut gate, "start", b"move", Ask { place: Some(home()), ..ask("target.write_at", b"move") }, 2_000);
+    assert_eq!(noted(&gate, b"move").as_deref(), Some("gate.carry_outside_place|true"));
+    assert_eq!(written(&gate, b"move"), None);
 }
