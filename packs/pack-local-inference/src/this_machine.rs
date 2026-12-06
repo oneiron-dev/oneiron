@@ -37,11 +37,18 @@ pub fn model_here(model: &str, state: &WeightsState, process: OrganProcess, kind
     ModelHere { model: model.to_string(), ready, kinds }
 }
 
-/// Describe's answer: the lines in model order, and the Gate keeps no answer of `serve` (it is declared so).
-pub fn described(mut models: Vec<ModelHere>) -> SlotDescribed {
-    models.sort_by(|a, b| a.model.cmp(&b.model));
-    models.dedup_by(|a, b| a.model == b.model);
-    SlotDescribed { models, serve_keeps_no_answer: true }
+/// Describe's answer: one line per model, in model order (two pins of one model, two revisions, make one line: ready
+/// when either is, with the kinds of both), and the Gate keeps no answer of `serve` (it is declared so).
+pub fn described(lines: Vec<ModelHere>) -> SlotDescribed {
+    let mut by_model: std::collections::BTreeMap<String, ModelHere> = std::collections::BTreeMap::new();
+    for line in lines {
+        let merged = by_model.entry(line.model.clone()).or_insert_with(|| ModelHere { model: line.model.clone(), ready: false, kinds: Vec::new() });
+        merged.ready |= line.ready;
+        merged.kinds.extend(line.kinds);
+        merged.kinds.sort();
+        merged.kinds.dedup();
+    }
+    SlotDescribed { models: by_model.into_values().collect(), serve_keeps_no_answer: true }
 }
 
 /// Whether an answer given under `answered_in` is this process's: the same epoch of a ready process.
@@ -77,6 +84,11 @@ mod tests {
         assert!(!model_here("m", &present, OrganProcess::NotStarted, vec![]).ready);
         assert!(!model_here("m", &WeightsState::Wanted, OrganProcess::Ready { epoch: 1 }, vec![]).ready);
         assert!(described(vec![]).serve_keeps_no_answer);
+        let two_pins = described(vec![
+            model_here("m", &WeightsState::Wanted, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Embed]),
+            model_here("m", &present, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Rerank]),
+        ]);
+        assert_eq!(two_pins.models, vec![ModelHere { model: "m".into(), ready: true, kinds: vec![CallKind::Embed, CallKind::Rerank] }]);
     }
 
     proptest! {

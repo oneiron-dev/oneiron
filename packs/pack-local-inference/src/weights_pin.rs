@@ -8,8 +8,8 @@
 //! `/<repo>/resolve/<revision>/<path>` at the declared source host, no body, for a file of the pin only.
 //! Not kept: the old `class`, `format`, `quant` and `base_models` fields (the catalogue's `model.model` row holds
 //! what a model is; a format is the organ's loader), the JSON digest (the spine fingerprints the pin's stored form).
-//! Added: ceilings of 4,096 files and 256 bytes for a licence id; a licence id holds no control character (it is
-//! shown in one line).
+//! Added: ceilings of 4,096 files, 256 bytes for each part of a path, the model id, the repository and a licence id
+//! (`hub_revision::NAME_BYTES_AT_MOST`); a licence id holds no control character (it is shown in one line).
 
 use crate::checkpoint_files::CHECKPOINT_FILES_AT_MOST;
 use crate::forms::{ModelPin, PinnedFile};
