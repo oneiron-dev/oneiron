@@ -8,7 +8,7 @@
 //! its lineage row, its archive mark and its index entries, each naming that row by Memory's own
 //! keys and bodies (J7-C). Nothing else of any notion.
 
-use super::words::{KEPT_ROW_BORN_ONCE, KIND_NOT_DECLARED, NO_KEEPER, NOT_THE_KEEPER, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
+use super::words::{KEPT_ROW_BELOW_ITS_READING, KEPT_ROW_BORN_ONCE, KIND_NOT_DECLARED, NO_KEEPER, NOT_THE_KEEPER, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
 use crate::words::{NOT_YOUR_TABLE, READ_WROTE};
 use core_base::fingerprint::Id;
 use core_rows::scope::Moment;
@@ -435,7 +435,7 @@ pub(crate) fn check_side_rows_over(view: &dyn View, within: Within, owner: &Name
         // kinds (the kind its mark keeps: the shared tables do not prove it) and every reader of the act could have
         // been shown it at the place its mark keeps (`view::erase_word_seen`); else the one word.
         let could_see = |kind: Option<&Name>, place: &Place| kind.and_then(|kind| tables.kinds.owner_of(kind)) == Some(owner) && crate::view::erase_word_seen(readers, owner, kind, place);
-        if CONTENT_TABLES.contains(&d.key.table) || core_rows::conversation::KEPT_TABLES.contains(&d.key.table) {
+        if core_memory::shapes::is_content_table(&d.key.table) && d.key.table != core_memory::shapes::TABLE_DOCUMENT {
             // A put over a row of another owner's kind replaces that row (commit/hook.rs `values_leaving` reads it as
             // the row leaving): taken only as a step of a move the door admitted for that row, held whole, whatever
             // kind the put names and whether or not `MemorySide` counted the put as the pack's own.
@@ -501,11 +501,37 @@ fn check_kept_put(owner: &Name, port: &core_rows::store::KeeperPort, d: &Draft, 
         return refuse(NOT_THE_KEEPER, format!("a row of {} is written only by {}, the pack that fills {}; {owner} does not", d.kind, keeper.name, port.port));
     }
     let born = batch.expects.iter().any(|e| e.key == d.key && e.is == core_rows::store::Expected::Absent);
-    if port.operation != core_rows::conversation::OPERATION_CREATE_ONCE || !born {
+    let puts_here = batch.wants.iter().filter(|want| matches!(want, Want::Put(other) if other.key == d.key)).count();
+    if port.operation != core_rows::conversation::OPERATION_CREATE_ONCE || !born || puts_here > 1 {
         return refuse(KEPT_ROW_BORN_ONCE, format!("a row of {} is born once: its put expects its key absent, and it is never rewritten", d.kind));
     }
     if !core_rows::conversation::fits_its_form(&d.key, &d.body) {
         return refuse(core_memory::words::WRONG_SHAPE, format!("a row of {} is its kind's stored form with names at the key that form names (core_rows::conversation), and this one is not", d.kind));
+    }
+    Ok(())
+}
+
+/// Need G50, what the keeper's put needs of the act around it (the commit's view and what the act's view served):
+/// - a row of the four kinds is stamped at or above the strictest band its act's view served (`shown`: each row given
+///   and every source of its words), so a turn is never stamped lower than what the act that wrote it read
+///   ([`KEPT_ROW_BELOW_ITS_READING`]);
+/// - the session, the turn followed and a message's turn it names stand under its own conversation, or are put in the
+///   same batch (`core_rows::conversation::names_under_its_conversation`; else `memory.wrong_shape`).
+///
+/// It can NOT judge a row of another table, nor a reading the view did not serve (a row the body was handed in its
+/// input is the caller's word, judged where the caller read it).
+pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core_scope::audience::Shown]) -> Result<(), Refusal> {
+    let strictest = shown.iter().map(|s| s.level).max();
+    let put_here = |key: &RowKey| batch.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == *key));
+    for want in &batch.wants {
+        let Want::Put(d) = want else { continue };
+        let Some(stamped) = core_rows::conversation::stamped_level(&d.key.table, &d.body) else { continue };
+        if let Some(read) = strictest.filter(|read| stamped < *read) {
+            return refuse(KEPT_ROW_BELOW_ITS_READING, format!("a row of {} is stamped at band {stamped}, below band {read}, the strictest its act read", d.kind));
+        }
+        if let Some(missing) = core_rows::conversation::names_under_its_conversation(&d.key, &d.body).into_iter().find(|key| !put_here(key) && view.get(key).is_none()) {
+            return refuse(core_memory::words::WRONG_SHAPE, format!("a row of {} names a row of {} that does not stand under its own conversation", d.kind, missing.table));
+        }
     }
     Ok(())
 }

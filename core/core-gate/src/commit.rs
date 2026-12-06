@@ -67,7 +67,7 @@ pub(crate) use call_key::find_call;
 pub(crate) use call_key::{request_digest, same_request};
 #[allow(unused_imports)]
 pub(crate) use check::check_batch;
-pub(crate) use check::{Within, check_side_rows_over, owner_access_records};
+pub(crate) use check::{Within, check_kept_rows_over, check_side_rows_over, owner_access_records};
 pub(crate) use hook::hook_rows;
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
 pub use receipt::{
@@ -111,9 +111,11 @@ pub mod words {
     pub const NOT_THE_KEEPER: Name = Name::new("gate.not_the_keeper");
     /// Need G50: a put of a kind a keeper port keeps that is not the row's birth (expected absent): born once, never rewritten.
     pub const KEPT_ROW_BORN_ONCE: Name = Name::new("gate.kept_row_born_once");
+    /// Need G50: a put of a kind a keeper port keeps, stamped at a band below the strictest its act's view served.
+    pub const KEPT_ROW_BELOW_ITS_READING: Name = Name::new("gate.kept_row_below_its_reading");
 
     pub fn words() -> Vec<Name> {
-        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED, OUTSIDE_THE_PLACE, NO_KEEPER, NOT_THE_KEEPER, KEPT_ROW_BORN_ONCE]
+        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED, OUTSIDE_THE_PLACE, NO_KEEPER, NOT_THE_KEEPER, KEPT_ROW_BORN_ONCE, KEPT_ROW_BELOW_ITS_READING]
     }
 }
 

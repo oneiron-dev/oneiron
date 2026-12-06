@@ -63,7 +63,7 @@ fn declaration(pack: Name) -> Declaration {
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["begin", "say", "say_again", "say_astray", "message", "roster", "grant", "record", "forge_index", "summary"].into_iter().map(write).collect();
+    d.verbs = ["begin", "say", "reply", "say_twice", "say_again", "say_astray", "message", "roster", "grant", "record", "forge_index", "summary"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
@@ -120,6 +120,16 @@ impl CompiledBody for TalkBody {
                 born(b, turn_key(&ask.name), cx, &a_turn(cx, &ask))
             }
             "say" => born(Batch::new(), turn_key(&ask.name), cx, &a_turn(cx, &ask)),
+            // A turn written after the turn it follows was read through the act's view.
+            "reply" => {
+                view.get(&turn_key(ask.follows.as_deref().ok_or_else(bad)?)).ok_or_else(bad)?;
+                born(Batch::new(), turn_key(&ask.name), cx, &a_turn(cx, &ask))
+            }
+            // The turn's birth, and a second put at its key in the same batch.
+            "say_twice" => {
+                let other = TurnBody { text: format!("{}, twice", ask.text), ..a_turn(cx, &ask) };
+                born(Batch::new(), turn_key(&ask.name), cx, &a_turn(cx, &ask)).put(Draft::in_form(turn_key(&ask.name), TABLE_TURN, cx.place, &other).expect("a form encodes"))
+            }
             // A turn at a key that does not hang on its conversation's: an erase of the conversation would miss it.
             "say_astray" => born(Batch::new(), RowKey::by_id(TABLE_TURN, turn(&ask.name).0), cx, &a_turn(cx, &ask)),
             // The same turn put again over the one that stands: a rewrite.
@@ -249,6 +259,7 @@ fn g50_a_second_packs_turn_and_a_rewrite_are_refused_and_without_a_keeper_nothin
 fn g50_the_keepers_roster_grant_hidden_record_and_forged_index_row_are_refused() {
     let f = Folders::new();
     let mut gate = vault(&f, &[BYSTANDER, TALKER]);
+    done(ask(&mut gate, "talker.begin", &said("t0", None, "the conversation and its session"), 3_900));
     for (n, verb) in ["talker.roster", "talker.grant", "talker.record", "talker.forge_index"].into_iter().enumerate() {
         let ms = 4_000 + n as u64 * 10;
         let (refusal, _) = refused(ask(&mut gate, verb, &said(verb, None, "beside a forgery"), ms));
@@ -274,7 +285,11 @@ fn g50_the_keeper_switched_off_keeps_its_rows_readable_and_nothing_writes() {
     tick_quiet(&mut gate, 4_200, 8);
     assert!(ask(&mut gate, "talker.say", &said("t2", Some("t1"), "after the switch"), 4_300).is_refused(), "the keeper switched off writes nothing");
     let (refusal, _) = refused(ask(&mut gate, "bystander.say", &said("t3", Some("t1"), "in its place"), 4_400));
-    assert!([core_gate::commit::words::NOT_THE_KEEPER, core_gate::commit::words::NO_KEEPER].contains(&refusal.word), "{refusal}");
+    assert_eq!(refusal.word, core_gate::commit::words::NOT_THE_KEEPER, "the keeper switched off still holds the port: {refusal}");
+    let mut second = declaration(Name::new("zeta"));
+    second.ports_filled = vec![PORT_CONVERSATION_KEEPER];
+    let (refusal, _) = refused(call_raw(&mut gate, me, "a second filler while the keeper is off", "pack.install", second.encode(), vault_place(), at(4_450)));
+    assert_eq!(refusal.word, core_pack::words::KEEPER_PORT_FILLED_TWICE, "{refusal}");
     let read: Option<String> = done_as(ask(&mut gate, "bystander.read", &said("t1", None, ""), 4_500));
     assert_eq!(read.as_deref(), Some("hello"), "the turn stays and reads");
     assert!(stored_turn(&gate, "t2").is_none() && stored_turn(&gate, "t3").is_none());
@@ -449,4 +464,27 @@ fn g50_a_compiled_filler_does_not_take_the_port_from_the_installed_keeper_at_the
     let report = gate.open_report().expect("the open report");
     let told: Vec<_> = report.left_out.iter().filter(|(pin, _)| pin.name == TALKER).map(|(_, refusal)| refusal.word.clone()).collect();
     assert_eq!(told, vec![core_pack::words::KEEPER_PORT_FILLED_TWICE], "the compiled filler is left out with its line");
+}
+
+/// A turn is never stamped lower than what the act that wrote it read (the med of the second reading of c-keeper-1):
+/// the keeper reads a turn at RESTRICTED through its act's view and writes the next turn at PRIVATE: refused by word;
+/// the same reply stamped RESTRICTED lands. A batch that puts one turn twice is refused as a rewrite, and a turn that
+/// follows a turn its conversation does not hold, or sits in a session of no conversation, is refused by its shape.
+#[test]
+fn g50_a_turn_below_what_its_act_read_or_named_astray_is_refused() {
+    let f = Folders::new();
+    let mut gate = vault(&f, &[BYSTANDER, TALKER]);
+    done(ask(&mut gate, "talker.begin", &Ask { level: level::RESTRICTED, ..said("t1", None, "the harbour plans") }, 4_000));
+    let (refusal, _) = refused(ask(&mut gate, "talker.reply", &said("t2", Some("t1"), "a lower answer"), 4_100));
+    assert_eq!(refusal.word, core_gate::commit::words::KEPT_ROW_BELOW_ITS_READING, "{refusal}");
+    assert!(stored_turn(&gate, "t2").is_none());
+    done(ask(&mut gate, "talker.reply", &Ask { level: level::RESTRICTED, ..said("t2", Some("t1"), "an answer at its band") }, 4_110));
+    let (refusal, _) = refused(ask(&mut gate, "talker.say_twice", &said("t3", Some("t1"), "one turn"), 4_200));
+    assert_eq!(refusal.word, core_gate::commit::words::KEPT_ROW_BORN_ONCE, "{refusal}");
+    let (refusal, _) = refused(ask(&mut gate, "talker.say", &said("t4", Some("a turn nobody wrote"), "astray"), 4_300));
+    assert_eq!(refusal.word, core_memory::words::WRONG_SHAPE, "{refusal}");
+    let g = Folders::new();
+    let mut fresh = vault(&g, &[BYSTANDER, TALKER]);
+    let (refusal, _) = refused(ask(&mut fresh, "talker.say", &said("t1", None, "in a session of no conversation"), 4_000));
+    assert_eq!(refusal.word, core_memory::words::WRONG_SHAPE, "{refusal}");
 }
