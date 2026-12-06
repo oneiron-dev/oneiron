@@ -139,8 +139,10 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = vec![JobDecl::new(JOB_UPKEEP, When::Setting(keys::UPKEEP_EVERY)).on_the_home_machine().may_be_taken_again(), JobDecl::hearing(verbs::UPKEEP_HEARD).under_power(verbs::UPKEEP_HEARD)];
-    // Claims and their evidence edges, Memory's kinds (names, not items of the core).
-    d.hears = vec![TABLE_CLAIM, Name::new("memory.edge")];
+    // Claims, Memory's kind. A claim's evidence edges are its sources, written in the batch that writes the claim (no
+    // move of Memory adds a source to a standing claim), so hearing the claim hears its edges; `memory.edge` is an
+    // entity's relationship, which the upkeep does not count.
+    d.hears = vec![TABLE_CLAIM];
     let reads = [verbs::COHORTS, verbs::CONFLICT_PAGE, verbs::STRENGTH_PAGE, verbs::HEALTH];
     d.words = Words {
         purposes: crate::body::PURPOSES.iter().map(|p| Name::new(p.as_str())).collect(),
