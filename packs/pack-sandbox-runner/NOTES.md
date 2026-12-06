@@ -2,11 +2,11 @@
 
 ## The three numbers (on the builders' machine)
 
-- SMALL CODE: this build adds 523 lines of Rust code (lib 151, forms 168, interpreter 186, body 119, declaration 50,
-  minus the old lib's 13) beside the 1,493 of the pure modules ported ahead (`PORTED.md`); tests added 575 (unit 244,
-  through the host 331).
-- GOOD FOR CI: `cargo check -p pack-sandbox-runner` after a one-line edit and the tests: see `HAND-IN` (measured with
-  `tools/crate_seconds.sh`, three runs).
+- SMALL CODE: this build adds 680 lines of Rust code (lib 139, forms 199, interpreter 186, body 119, declaration 50,
+  less the old lib's 13) beside the 1,493 of the pure modules ported ahead (`PORTED.md`); tests added 533 (in the
+  crate and through the host).
+- GOOD FOR CI: `cargo check -p pack-sandbox-runner` after a one-line edit 0.26 to 0.28 s, its tests 2.95 to 3.13 s
+  (`tools/crate_seconds.sh`, three runs); the crate 4,012 lines.
 - UNTANGLED: the crate names `core-pack-api` and no other crate of the core (dev-dependencies: `proofs-host`, the core
   crates the tests name, `proptest`). Files opened outside the folder: 24.
 
