@@ -17,6 +17,7 @@
 
 pub mod child;
 pub mod door;
+pub mod forms;
 pub mod outside;
 pub mod runner;
 
@@ -55,6 +56,9 @@ pub struct Opening {
     /// The packs compiled into this build: their declarations and their bodies.
     pub compiled: Vec<Declaration>,
     pub bodies: Vec<Arc<dyn CompiledBody + Send + Sync>>,
+    /// The forms of the packs compiled into this build, one walk each (a pack's `forms::<Forms>`): the door reads a
+    /// verb's arguments as JSON text through them. The core's forms are walked always.
+    pub forms: Vec<forms::WalkForms>,
     pub clock: Arc<dyn Clock + Send + Sync>,
     pub random: Arc<dyn FreshSource>,
     pub path: SharedPath,
@@ -85,6 +89,7 @@ impl Opening {
             first_person: String::new(),
             compiled: Vec::new(),
             bodies: Vec::new(),
+            forms: Vec::new(),
             clock: Arc::new(SystemClock),
             random: Arc::new(OsRandom),
             path: SharedPath::new(NoPath),
@@ -115,6 +120,8 @@ pub struct Host {
     /// The verbs whose place is read from their input (`PlaceFrom::Input`), from the core's declaration and the
     /// ones handed in: the door puts the call's place in such a call's frame, as the core's own calls do.
     place_from_input: BTreeSet<Name>,
+    /// The forms the door reads a verb's arguments and output through, walked once at open.
+    forms: forms::Forms,
 }
 
 /// What one turn of the loop did.
@@ -127,10 +134,11 @@ pub struct Turn {
 impl Host {
     /// Opens the vault in the folders given; on an empty folder, makes it.
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
-        let Opening { data, keys, start, first_person, compiled, bodies, clock, random, path, network, mut ports, line_raise_allowed } = opening;
+        let Opening { data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network, mut ports, line_raise_allowed } = opening;
         let keystore = Keystore::open(&keys)?;
         let core = core_gate::tables::core_decl()?;
         let place_from_input = core.verbs.iter().chain(compiled.iter().flat_map(|d| &d.verbs)).filter(|v| v.place == core_pack_api::PlaceFrom::Input).map(|v| v.name.clone()).collect();
+        let forms = forms::Forms::of(&core, &compiled, &forms);
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(path.clone()));
         ports.steady.get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
@@ -148,7 +156,7 @@ impl Host {
             .fresh(random)
             .line_raise_allowed(line_raise_allowed)
             .open()?;
-        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input })
+        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, forms })
     }
 
     /// The challenge a caller's key signs for the call `call`. The clock is read once, here, and the moment is kept
@@ -266,6 +274,11 @@ impl Host {
     /// The open Gate, to read from: its commit number, its report of the open, this machine's id.
     pub fn gate(&self) -> &Gate {
         &self.gate
+    }
+
+    /// The forms the door reads arguments and outputs through.
+    pub fn forms(&self) -> &forms::Forms {
+        &self.forms
     }
 
     fn machine(&self) -> MachineId {

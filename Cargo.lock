@@ -2015,6 +2015,7 @@ dependencies = [
  "core-base",
  "core-checkin",
  "core-gate",
+ "core-gate-bodies",
  "core-grant",
  "core-machine",
  "core-pack",

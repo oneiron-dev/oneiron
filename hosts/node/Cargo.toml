@@ -17,6 +17,7 @@ test = false
 [dependencies]
 core-base = { workspace = true }
 core-gate = { workspace = true }
+core-gate-bodies = { workspace = true }
 core-machine = { workspace = true }
 core-pack = { workspace = true }
 core-pack-api = { workspace = true }

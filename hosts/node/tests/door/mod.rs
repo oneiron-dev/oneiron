@@ -2,6 +2,7 @@
 //! any verb through it, found by `ONEIRON_DOOR`. Each test runs the real program as a second process.
 
 mod caller_key;
+mod text_forms;
 
 use host_node::door::{ask_raw, plain_bytes};
 use proofs_host::output_of;

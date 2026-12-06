@@ -6,10 +6,13 @@
 //!
 //! - `status`: the vault, this machine, the commit number and the first person.
 //! - `challenge` (`call`: the call's name): the challenge a caller's key signs for that call, and its `message`.
-//! - `call` (`verb`; `args` as JSON or `args_raw` in hex; `place` as the JSON of a place; `call`: the call's name;
+//! - `call` (`verb`; `args` as the JSON of the verb's input form (`crate::forms`), or `args_raw` in hex; `stdin`: the
+//!   field of `args` the caller filled from its standard input; `place` as the JSON of a place; `call`: the call's name;
 //!   `as`: `"this_machine"` or none for the key this machine signs with, else `{key, signature}`, a key's signature
-//!   over the challenge of that call): one call through the Gate. A done call gives its output in hex
-//!   (`output_raw`) and its receipt; a held one its hold; a refused one is an error whose `data` is the refusal.
+//!   over the challenge of that call): one call through the Gate. A done call gives its output as the JSON of the
+//!   verb's output form (`output`) and in hex (`output_raw`), and its receipt; a held one its hold; a refused one is
+//!   an error whose `data` is the refusal. Arguments that are not the form are refused at the door
+//!   (`host.door_frame`, with the form's name and serde's sentence) and never reach the Gate.
 //! - `acts_to_sign` (`call`): the acts the Gate asked the caller's own device to sign after it answered that call
 //!   `gate.sign_this_first`, as JSON (`acts`) and as the bytes that are signed (`acts_raw`, postcard in hex).
 //! - `hand_signed_acts` (`call`, `acts_raw`: each signed act, postcard in hex): handed to the Gate for the next telling
@@ -223,7 +226,11 @@ impl Host {
         let verb = Name::parse(&verb).map_err(|e| bad(format!("the verb {verb} is no name: {e:?}")))?;
         let args = match (params.args_raw, params.args) {
             (Some(text), _) => core_base::hex::decode_vec_any_case(&text).ok_or_else(|| bad(format!("args_raw is not hex: {text}")))?,
-            (None, Some(args)) => plain_bytes(args.get()).map_err(bad)?,
+            (None, Some(args)) => match self.forms.args(&verb, args.get(), params.stdin.as_deref()) {
+                Some(Ok(bytes)) => bytes,
+                Some(Err(not)) => return Err(not_the_form(&not)),
+                None => plain_bytes(args.get()).map_err(bad)?,
+            },
             (None, None) => Vec::new(),
         };
         let place = match params.place {
@@ -232,6 +239,7 @@ impl Host {
         };
         let frame_place = self.place_from_input.contains(&verb).then_some(place);
         let input = core_pack_api::ActInput { place: frame_place, args, ..core_pack_api::ActInput::default() }.encode();
+        let called = verb.clone();
         let answer = match presented {
             Some(presented) => self.call(CallReq { call, verb, input, presented, for_whom: None, place }),
             None => match self.call_with_this_machines_key(call, verb, input, place) {
@@ -242,6 +250,7 @@ impl Host {
         match answer {
             CallAnswer::Done { output, receipt } => Ok(json!({
                 "answer": "done",
+                "output": self.forms.output(&called, &output),
                 "output_raw": core_base::hex::encode(&output),
                 "receipt": serde_json::to_value(receipt).unwrap_or(Value::Null),
             })),
@@ -278,6 +287,8 @@ struct Params {
     #[serde(rename = "as")]
     as_: Option<Value>,
     acts_raw: Option<Vec<String>>,
+    /// The field of `args` the caller filled from its standard input, as a text.
+    stdin: Option<String>,
 }
 
 /// A caller proved by its own key: the key, and its signature over the challenge of the call.
@@ -290,6 +301,11 @@ struct Caller {
 /// The carriage's refusal of a call the seats' side does not take: nothing reaches the Gate.
 fn not_the_owners_side(why: &str) -> (i64, String, Option<Value>) {
     (1, format!("{NOT_THE_OWNERS_SIDE}: {why}"), Some(json!({"word": NOT_THE_OWNERS_SIDE, "why": why})))
+}
+
+/// The carriage's refusal of arguments that are not the verb's form: nothing reaches the Gate.
+fn not_the_form(not: &crate::forms::NotTheForm) -> (i64, String, Option<Value>) {
+    (-32602, not.to_string(), Some(json!({"word": crate::forms::DOOR_FRAME, "verb": not.verb.as_str(), "form": not.form.as_str(), "why": not.why})))
 }
 
 /// Binds the socket at `at`: a door file that no host answers is taken over; one a living host answers is refused.
@@ -504,7 +520,7 @@ fn with_first(first: &Value, params: &str) -> String {
 /// A verb's arguments written as JSON, in the plain bytes of the verb's form: an object's fields in the order they
 /// are written, a number as a variable-length integer, a text and a list with their lengths, `null` as an absent
 /// value, a list of numbers that is not a field as it reads.
-// TRIAL[door-1]: the verb's declared form is not walked here; the FormWalker seam (row form-walker) gives each field its declared type, and this stand-in reads the JSON by its shape alone.
+// TRIAL[door-1]: a verb whose form this host has no line for (a pack that lists no `forms` yet, a verb it does not know) is read by its shape alone; `crate::forms` reads every verb whose form is walked.
 pub fn plain_bytes(args_json: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut reader = serde_json::Deserializer::from_str(args_json);

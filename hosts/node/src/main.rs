@@ -170,6 +170,7 @@ fn call(as_folder: Option<&str>, verb: &str, rest: &[&str]) -> ExitCode {
             return bad(&format!("the standard input does not read: {e}"));
         }
         args = Some(with_field(args.as_deref(), field, &text));
+        params.insert("stdin".into(), json!(field));
     }
     // The arguments travel as the text they were written in, so the order of their fields is kept.
     let mut request = Value::Object(params).to_string();
