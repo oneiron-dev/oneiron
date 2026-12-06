@@ -4,6 +4,9 @@ THE THREE NUMBERS (on the builders' machine, loaded by other work; `tools/crate_
 checks, the median): `cargo check -p pack-local-inference` after a one-line edit 0.95 s (the workspace's check after
 it 6.64 s), its tests 7.49 s; 4,681 lines of Rust in the crate when measured. This build
 added about 1,930 lines of code and 940 of tests (5,912 lines in the crate at the hand-in). 120 tests, all pure.
+MEND RUN 1 (Sun 6 Dec 2026): +67 lines of code and +113 of tests (lines that are not blank, comments counted;
+`hub_revision` lost its hub lookup, `weights_licence` gained the card's reader); the check after a one-line edit
+0.46 s (median of 3); 134 tests, all pure.
 
 ## What this build is
 
