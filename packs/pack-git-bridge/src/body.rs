@@ -42,7 +42,8 @@ impl CompiledBody for GitBody {
             _ if name == &verbs::ORIGIN_MOVE => act.origin_move(read(&args)?),
             _ if name == &verbs::LFS_PUT => act.lfs_put(read(&args)?),
             _ if name == &verbs::LFS_GET => act.lfs_get(read(&args)?),
-            _ => act.lfs_verify(read(&args)?),
+            _ if name == &verbs::LFS_VERIFY => act.lfs_verify(read(&args)?),
+            _ => Err(invalid("this build has no body for that verb")),
         }
     }
 

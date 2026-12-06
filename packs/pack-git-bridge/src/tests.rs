@@ -126,10 +126,10 @@ fn git_origin_move_declares_no_undo_because_a_move_back_does_not_restore_the_num
     assert!(matches!(&verb.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", verb.access);
 }
 
-/// The reading's LOW line on `git.keep`: no declared verb writes a kept id on the caller's word; a keep row comes
-/// only with the objects it names (the export, a push's pack: G32, G3).
+/// The reading's LOW line: `git.keep`, which wrote a kept id on the caller's word, is not declared; a keep row comes
+/// only with the objects it names (the export, a push's pack: G32, G3). The body has no code that writes one.
 #[test]
-fn no_declared_verb_writes_a_kept_id_on_the_callers_word() {
+fn the_verb_git_keep_is_not_declared() {
     let names: Vec<String> = declaration().verbs.iter().map(|verb| verb.name.to_string()).collect();
     assert!(!names.iter().any(|name| name == "git.keep"), "{names:?}");
 }
