@@ -8,7 +8,7 @@
 //! its lineage row, its archive mark and its index entries, each naming that row by Memory's own
 //! keys and bodies (J7-C). Nothing else of any notion.
 
-use super::words::{KEPT_ROW_BELOW_ITS_READING, KEPT_ROW_BORN_ONCE, KIND_NOT_DECLARED, NO_KEEPER, NOT_THE_KEEPER, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
+use super::words::{KEPT_ROW_BELOW_ITS_READING, KEPT_ROW_BORN_ONCE, KEPT_ROW_OUTSIDE_ITS_READING, KIND_NOT_DECLARED, NO_KEEPER, NOT_THE_KEEPER, OUTSIDE_THE_PLACE, WRITER_MISMATCH};
 use crate::words::{NOT_YOUR_TABLE, READ_WROTE};
 use core_base::fingerprint::Id;
 use core_rows::scope::Moment;
@@ -511,23 +511,40 @@ fn check_kept_put(owner: &Name, port: &core_rows::store::KeeperPort, d: &Draft, 
     Ok(())
 }
 
-/// Need G50, what the keeper's put needs of the act around it (the commit's view and what the act's view served):
-/// - a row of the four kinds is stamped at or above the strictest band its act's view served (`shown`: each row given
-///   and every source of its words), so a turn is never stamped lower than what the act that wrote it read
-///   ([`KEPT_ROW_BELOW_ITS_READING`]);
+/// Need G50, what the keeper's put needs of the act around it (the commit's view and what the act was served):
+/// - a row of the four kinds is stamped at or above the strictest band its act was served (`shown`, each row its own
+///   view gave and every source of its words, AND `sources`, what the acts it called read and handed back), so a turn
+///   is never stamped lower than what the act that wrote it read ([`KEPT_ROW_BELOW_ITS_READING`]); sources that are
+///   unproved admit only a put stamped SEALED;
+/// - its place sits inside the place of every room's or private thread's roster that holds a row the act was served
+///   (`view`'s rosters), so a turn of a thread's words is never written at the room's place or at home
+///   ([`KEPT_ROW_OUTSIDE_ITS_READING`]);
 /// - the session, the turn followed and a message's turn it names stand under its own conversation, or are put in the
 ///   same batch (`core_rows::conversation::names_under_its_conversation`; else `memory.wrong_shape`).
 ///
-/// It can NOT judge a row of another table, nor a reading the view did not serve (a row the body was handed in its
-/// input is the caller's word, judged where the caller read it).
-pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core_scope::audience::Shown]) -> Result<(), Refusal> {
-    let strictest = shown.iter().map(|s| s.level).max();
+/// It can NOT judge a row of another table, nor a reading no view served (a row the body was handed in its input is
+/// the caller's word, judged where the caller read it).
+pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core_scope::audience::Shown], sources: &core_scope::reader::Sources) -> Result<(), Refusal> {
+    use core_scope::reader::Sources;
+    let inner: &[core_scope::reader::Source] = match sources {
+        Sources::Proved(inner) => inner,
+        Sources::Unproved => &[],
+    };
+    let read = || shown.iter().chain(inner.iter().map(|s| &s.shown));
+    let strictest = read().map(|s| s.level).max();
+    let rosters: Vec<Place> = [core_scope::TABLE_ROOM, core_scope::TABLE_THREAD].iter().flat_map(|table| view.scan(table, b"")).map(|(_, r)| r.place).collect();
     let put_here = |key: &RowKey| batch.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == *key));
     for want in &batch.wants {
         let Want::Put(d) = want else { continue };
         let Some(stamped) = core_rows::conversation::stamped_level(&d.key.table, &d.body) else { continue };
+        if matches!(sources, Sources::Unproved) && stamped != core_rows::scope::level::SEALED {
+            return refuse(KEPT_ROW_BELOW_ITS_READING, format!("a row of {} is stamped at band {stamped}, and what its act was handed by an inner call is unproved: only a sealed row is taken", d.kind));
+        }
         if let Some(read) = strictest.filter(|read| stamped < *read) {
             return refuse(KEPT_ROW_BELOW_ITS_READING, format!("a row of {} is stamped at band {stamped}, below band {read}, the strictest its act read", d.kind));
+        }
+        if let Some(roster) = read().flat_map(|s| rosters.iter().filter(move |at| s.place.is_inside(at))).find(|at| !d.place.is_inside(at)) {
+            return refuse(KEPT_ROW_OUTSIDE_ITS_READING, format!("a row of {} is put outside the place {roster:?} of a roster that holds a row its act read", d.kind));
         }
         if let Some(missing) = core_rows::conversation::names_under_its_conversation(&d.key, &d.body).into_iter().find(|key| !put_here(key) && view.get(key).is_none()) {
             return refuse(core_memory::words::WRONG_SHAPE, format!("a row of {} names a row of {} that does not stand under its own conversation", d.kind, missing.table));

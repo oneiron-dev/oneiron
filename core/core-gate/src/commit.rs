@@ -113,9 +113,12 @@ pub mod words {
     pub const KEPT_ROW_BORN_ONCE: Name = Name::new("gate.kept_row_born_once");
     /// Need G50: a put of a kind a keeper port keeps, stamped at a band below the strictest its act's view served.
     pub const KEPT_ROW_BELOW_ITS_READING: Name = Name::new("gate.kept_row_below_its_reading");
+    /// Need G50: a row of the four kinds is put at a place outside the roster's place of a row its act was served (a
+    /// turn of a private thread's words written at the room's place, or at home).
+    pub const KEPT_ROW_OUTSIDE_ITS_READING: Name = Name::new("gate.kept_row_outside_its_reading");
 
     pub fn words() -> Vec<Name> {
-        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED, OUTSIDE_THE_PLACE, NO_KEEPER, NOT_THE_KEEPER, KEPT_ROW_BORN_ONCE, KEPT_ROW_BELOW_ITS_READING]
+        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED, OUTSIDE_THE_PLACE, NO_KEEPER, NOT_THE_KEEPER, KEPT_ROW_BORN_ONCE, KEPT_ROW_BELOW_ITS_READING, KEPT_ROW_OUTSIDE_ITS_READING]
     }
 }
 
