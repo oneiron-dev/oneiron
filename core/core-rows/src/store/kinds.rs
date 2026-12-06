@@ -210,6 +210,23 @@ pub struct KindDecl {
     /// does not know does not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_layout: Option<crate::layout::DocumentLayout>,
+    /// Need G50: the core-only admission of ONE pack as the writer of this kind of the core's: the one installed
+    /// pack that fills the port, by its pin, doing the one operation (`crate::conversation`). Only the core's own
+    /// declaration sets it (a pack's declaration that does is refused). It gives nobody a read, admits no other
+    /// pack, no other kind of the core's, no delete and no erase; erase and receive stay the core's. Left out of
+    /// the stored form when absent, so a declaration written before the field keeps its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeper_port: Option<KeeperPort>,
+}
+
+/// Need G50: the port whose ONE filler writes a kind of the core's, and the one operation it may do there
+/// ([`KindDecl::keeper_port`]). Core-only: no pack declares one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeeperPort {
+    /// The port the core offers; the pack that fills it is the keeper.
+    pub port: Name,
+    /// What the keeper may do to a row of the kind (`crate::conversation::OPERATION_CREATE_ONCE`).
+    pub operation: Name,
 }
 
 impl KindDecl {
@@ -232,6 +249,7 @@ impl KindDecl {
             goes_with: Vec::new(),
             writer_admission: Vec::new(),
             document_layout: None,
+            keeper_port: None,
         }
     }
     /// This kind with its documents declared of `layout` (need G48).

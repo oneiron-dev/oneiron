@@ -131,10 +131,12 @@ fn a_guest_behind_the_landlock_fence_spends_no_processor_time_between_its_steps(
 /// The door of the time before the first request: a guest behind the Landlock fence whose program would spin from
 /// its first instruction runs no instruction of it before its first request. Until then it waits at its gate, still
 /// the host's own program (its exec not made), and spends no processor time; at its first request its program runs.
+/// After its answer the guest waits for a second request that never comes, so it cannot have ended (and left a
+/// zombie whose program no longer reads) when the test reads its program; the lease ends it.
 #[test]
 fn a_guest_behind_the_landlock_fence_runs_no_instruction_before_its_first_request() {
     let Some(fence) = proved() else { return not_proved_here() };
-    let spins = python("import select\nwhile not select.select([0], [], [], 0)[0]:\n    pass\ntag = ask(); answer(tag, b'ran')\n");
+    let spins = python("import select\nwhile not select.select([0], [], [], 0)[0]:\n    pass\ntag = ask(); answer(tag, b'ran'); ask()\n");
     let supervisor = Supervisor::new(vec![spins.clone()], vec![fence]);
     let spec = ChildSpec { policy: ChildPolicy::Guest, fence: LANDLOCK_FENCE, ..organ(&spins, "a", 10_000, 1 << 20) };
     let mut lease = supervisor.start(&spec).expect("the pinned build starts");
