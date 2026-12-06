@@ -3,10 +3,12 @@
 //! number, and the only one that opens a socket, asks a resolver for a name, makes a TLS session or runs a program on
 //! this machine.
 
+mod beside;
 mod door_path;
 mod http;
 mod process;
 
+pub use beside::Beside;
 pub use door_path::{DoorPath, Given, give};
 pub use http::{ACT_HEADER, Address, CERTIFICATE_REFUSED, HttpPort, NAME_NOT_RESOLVED, NO_TLS_SESSION, Network, Reached, Resolver};
 pub use process::ProcessPort;

@@ -27,3 +27,11 @@ vault, then the Owner's two commands for the room's asks, kept apart in `attach-
 its own keyed door (row m2-seat-door): the seats' side of the door (`run --seats`), where a call is proved by the caller's own
 key or not carried. `seat.sh` opens it in a step's own vault; the trial vault's units open it beside the vault's folder. `bash tools/m2/rehearse.sh` runs the whole kit with a company
 named rehearsal in a throwaway vault and prints `rehearsal green: ...` or `rehearsal red: ...`; it counts for nothing in step 7.
+
+`bash tools/m2/model_beside.sh` (row m2-model-beside): the door answers while a model call is open. Alone, in its own vault on A
+and on B, with a model server of its own that holds its answer 30 seconds (`held_model.py`); it prints `model beside green: ...`
+or `model beside red: ...`. The piece that runs an effect beside the host's loop is `hosts/node/src/outside/beside.rs`: a port
+wrapped in it starts its send on a thread and says "it left" (`OutsidePort::send_beside`), the Gate's effect step leaves the
+try running and asks at each tick how the send stands (`OutsidePort::beside`), and it takes the answer once and records it as
+the outcome of that send, told to the pack as every outcome. `fill_leaving_ports` (hosts/node/src/lib.rs) wraps the ports with
+an awaited send (the model call) and no other; another long effect moves beside the loop by wrapping its port there.

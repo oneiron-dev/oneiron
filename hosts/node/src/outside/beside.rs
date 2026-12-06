@@ -1,0 +1,125 @@
+//! An effect run beside the host's loop: the one piece of the host that takes a long effect off the loop.
+//!
+//! The host's loop is one thread: it serves the door, ticks and carries the exchange with the other machines. A port
+//! whose send waits for a far side that takes minutes (a model that answers on a CPU) would hold all of that up for
+//! as long. [`Beside`] wraps such a port: the Gate's send of an effect (`OutsidePort::send_beside`) starts the
+//! inner port's send on a thread of its own and answers "it left"; the loop goes on, and at each tick the Gate asks
+//! how that send stands (`OutsidePort::beside`). Once the far side answered, the Gate asks again under the same act
+//! and is handed the answer, once, which it strips and records as the answer of any send. Nothing is kept on disk:
+//! after a stop of the host, a send that had no answer is an open try of an earlier boot, as before.
+//!
+//! There is something beside the loop only while a loop serves: until the host's loop says it serves
+//! (`Host::serve_with_seats`), a send is the inner port's, inside its caller's turn, so a host that is turned by hand
+//! (a count of turns and then closed) has every answer before it closes.
+//!
+//! Every other request of the port (a read outside, a look-up, a login's renewal) is the inner port's, in the loop.
+
+use core_base::fingerprint::Id;
+use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use zeroize::Zeroize;
+
+/// A port whose effects are sent beside the host's loop.
+pub struct Beside {
+    inner: Arc<dyn OutsidePort + Send + Sync>,
+    /// Set by the host's loop once it serves: only then is a send run beside it.
+    serving: Arc<AtomicBool>,
+    /// The sends started here and not yet handed back, by act: `None` while the far side has not answered.
+    sends: Arc<Mutex<BTreeMap<Id, Option<SendOutcome>>>>,
+}
+
+impl Beside {
+    pub fn new(inner: Arc<dyn OutsidePort + Send + Sync>, serving: Arc<AtomicBool>) -> Beside {
+        Beside { inner, serving, sends: Arc::default() }
+    }
+    fn sends(&self) -> MutexGuard<'_, BTreeMap<Id, Option<SendOutcome>>> {
+        self.sends.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl OutsidePort for Beside {
+    fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
+        self.inner.send(act, request)
+    }
+    fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
+        self.inner.look_up(act, request)
+    }
+    fn send_beside(&self, act: Id, request: &[u8]) -> Option<SendOutcome> {
+        let mut sends = self.sends();
+        match sends.get(&act) {
+            Some(None) => None,
+            Some(Some(_)) => sends.remove(&act).flatten(),
+            None if !self.serving.load(Ordering::SeqCst) => {
+                drop(sends);
+                Some(self.inner.send(act, request))
+            }
+            None => {
+                sends.insert(act, None);
+                let (inner, kept, mut request) = (self.inner.clone(), self.sends.clone(), request.to_vec());
+                std::thread::spawn(move || {
+                    let outcome = inner.send(act, &request);
+                    // The request carries the login the broker placed: this copy is wiped as the broker wipes its own.
+                    request.zeroize();
+                    kept.lock().unwrap_or_else(PoisonError::into_inner).insert(act, Some(outcome));
+                });
+                None
+            }
+        }
+    }
+    fn beside(&self, act: Id) -> core_gate::effect::Beside {
+        match self.sends().get(&act) {
+            None => core_gate::effect::Beside::No,
+            Some(None) => core_gate::effect::Beside::Open,
+            Some(Some(_)) => core_gate::effect::Beside::Answered,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::Purpose;
+    use core_gate::effect::Beside as Stands;
+    use std::sync::mpsc;
+
+    /// A far side that answers when the test lets it.
+    struct Held(Mutex<mpsc::Receiver<()>>);
+
+    impl OutsidePort for Held {
+        fn send(&self, _act: Id, request: &[u8]) -> SendOutcome {
+            let _ = self.0.lock().unwrap().recv();
+            SendOutcome::Sent { answer: request.to_vec() }
+        }
+        fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
+            LookUp::CannotTell
+        }
+    }
+
+    /// Before a loop serves a send answers inside the call. Once one serves, a send beside the loop answers "it left"
+    /// at once, is not sent a second time while it is open, and its answer is handed back once.
+    #[test]
+    fn a_send_beside_the_loop_leaves_at_once_and_its_answer_is_handed_back_once() {
+        let (let_go, held) = mpsc::channel();
+        let serving = Arc::new(AtomicBool::new(false));
+        let port = Beside::new(Arc::new(Held(Mutex::new(held))), serving.clone());
+        // No loop serves yet: the send is the inner port's, answered inside the call.
+        let_go.send(()).unwrap();
+        let before = Id::of(Purpose::new("host.beside.test"), &[b"before the loop serves"]);
+        assert_eq!(port.send_beside(before, b"asked"), Some(SendOutcome::Sent { answer: b"asked".to_vec() }));
+        assert_eq!(port.beside(before), Stands::No);
+        serving.store(true, Ordering::SeqCst);
+        let act = Id::of(Purpose::new("host.beside.test"), &[b"one"]);
+        assert_eq!(port.beside(act), Stands::No);
+        assert_eq!(port.send_beside(act, b"asked"), None);
+        assert_eq!((port.beside(act), port.send_beside(act, b"asked")), (Stands::Open, None));
+        let_go.send(()).unwrap();
+        while port.beside(act) == Stands::Open {
+            std::thread::yield_now();
+        }
+        assert_eq!(port.beside(act), Stands::Answered);
+        assert_eq!(port.send_beside(act, b"asked"), Some(SendOutcome::Sent { answer: b"asked".to_vec() }));
+        assert_eq!(port.beside(act), Stands::No);
+    }
+}

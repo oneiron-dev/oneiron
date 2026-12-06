@@ -20,7 +20,7 @@ use super::rows::{
     AskRef, IntentKey, IntentOutcome, IntentRow, IntentState, KIND_SEND_WORK, PURPOSE_ASKED_EFFECT, PURPOSE_SENDER, intent_draft,
     intents_of_act, marker_of, read_intent,
 };
-use super::{EffectReport, LookUp, OutsidePort, SendOutcome, words};
+use super::{Beside, EffectReport, LookUp, OutsidePort, SendOutcome, words};
 use crate::Gate;
 use crate::commit;
 use crate::life::{ActMove as M, ActState as S, GATE_LIFE};
@@ -273,7 +273,7 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             }
             Err(refusal) => return Err(refusal),
         }
-        return send_on_started(gate, row, open, port, times, sent_now, report);
+        return send_on_started(gate, row, open, port, times, sent_now, report, false);
     };
 
     // RN-13 and step 3, 1.14: only the executor's machine makes and runs tries of the work.
@@ -346,6 +346,13 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, None, batch, Vec::new(), None, times)?);
             Ok(Next::Again)
         }
+        // This process's send that its port runs beside the loop: while the far side has not answered the try is
+        // live whatever its lease says and nothing is sent again; its answer is taken as the answer of that send.
+        TryState::Running if port.beside(row.key.sent_under()) == Beside::Open => {
+            report.waiting.push(row.key);
+            Ok(Next::Stop)
+        }
+        TryState::Running if port.beside(row.key.sent_under()) == Beside::Answered => send_on_started(gate, row, open, port, times, sent_now, report, true),
         TryState::Running => {
             // This process's send whose outcome was not recorded (its outcome commit was refused).
             // A live try is left alone; once its lease is over Run marks it unconfirmed.
@@ -419,12 +426,15 @@ fn start_and_send(gate: &mut Gate, mut row: IntentRow, open: TryId, port: Port, 
         Err(refusal) => return Err(refusal),
     }
 
-    send_on_started(gate, row, open, port, times, sent_now, report)
+    send_on_started(gate, row, open, port, times, sent_now, report, false)
 }
 
 /// The send of a try that is "started" here: the fence check, the send through the broker, its
-/// outcome recorded.
-fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, times: Times, sent_now: &mut bool, report: &mut EffectReport) -> Result<Next, Refusal> {
+/// outcome recorded. A port that runs the send beside the loop says "it left" (`OutsidePort::send_beside`): the
+/// try stays running, and this is called again with `left` once the port says the answer is here. Then nothing
+/// leaves: the checks before a send are not made again, and the answer is recorded as the send's.
+#[allow(clippy::too_many_arguments)]
+fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, times: Times, sent_now: &mut bool, report: &mut EffectReport, left: bool) -> Result<Next, Refusal> {
     // RN-13: right before the send, on this machine's newest copy of the rows and its clock.
     // CHOICE[C50]: one machine executes the work; the fence of the try is checked before every effect outside the vault.
     let times = now(gate, times);
@@ -432,7 +442,7 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     let tr = core_run::read_try(&view, open).ok_or_else(|| Refusal::new(core_run::words::NO_SUCH_TRY, "the started try is not here"))?;
     let holder = tr.holder().ok_or_else(|| Refusal::new(core_run::words::NOT_THE_HOLDER, "a started try names no holder"))?;
     let mut row = row;
-    if let Err(refusal) = core_run::fence_check(&view, &run_here(gate, times), tr.reference()) {
+    if !left && let Err(refusal) = core_run::fence_check(&view, &run_here(gate, times), tr.reference()) {
         report.fenced.push(row.key);
         report.refused.push(refusal);
         return Ok(Next::Stop);
@@ -441,12 +451,12 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     // The envelope a send to people was admitted with is compared again here, right before the request leaves:
     // a send whose outgoing row another act wrote since, or whose account differs, is not sent under the earlier approval. Its intent ends
     // failed with the word of its own, and that outcome is told to the pack like every final outcome.
-    if let Some(Err(refusal)) = row.bound.as_ref().map(|bound| bound.still_holds(&view, &row.request, &row.key.call)) {
+    if !left && let Some(Err(refusal)) = row.bound.as_ref().map(|bound| bound.still_holds(&view, &row.request, &row.key.call)) {
         return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
     }
     // The design's rule "an erase leaves nothing" (chapter 3, 1.5): a request made from a row erased or redacted
     // since it was served does not leave, whatever family carries the intent; it ends as the erase's sweep ends it.
-    if row.read.iter().any(|(key, served)| !crate::call::read_stands(&view, key, served)) {
+    if !left && row.read.iter().any(|(key, served)| !crate::call::read_stands(&view, key, served)) {
         let refusal = Refusal::new(words::ENVELOPE_CHANGED, "a row the request was made from was erased or redacted since it was served; nothing is sent");
         return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
     }
@@ -457,21 +467,33 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     if let Some(since) = awaited {
         let end = since.saturating_add(crate::tables::awaited_send_wait_ms(&view, &gate.tables.keys));
         let now = times.authority.0.max(times.recording.0);
-        if now >= end {
+        if now >= end && !left {
             let refusal = Refusal::new(words::SEND_PAST_DEADLINE, "the awaited send's wait ran out before it left; nothing is sent");
             return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
         }
-        within_ms = Some(end - now);
+        within_ms = Some(end.saturating_sub(now));
     }
     *sent_now = true;
-    report.sends += 1;
-    let sent = broker::send(gate, &view, &broker::Leaving { within_ms, ..broker::Leaving::of(&row) }, port.as_ref());
+    report.sends += usize::from(!left);
+    let sent = broker::send_beside(gate, &view, &broker::Leaving { within_ms, ..broker::Leaving::of(&row) }, port.as_ref());
     // A login the issuer ended at this send's renewal is ended in custody now, before anything else is tried.
     if let Err(refusal) = super::renewal::settle(gate, times) {
         report.refused.push(refusal);
     }
     let sent = match sent {
-        Ok(sent) => sent,
+        Ok(Some(sent)) => sent,
+        // The port runs the send beside the loop: it left, the try stays running, and its answer is taken at a later tick.
+        Ok(None) => {
+            report.waiting.push(row.key);
+            return Ok(Next::Stop);
+        }
+        // The request left at an earlier tick and its answer cannot be taken now: nobody can tell.
+        Err(refusal) if left => {
+            report.refused.push(refusal);
+            GATE_LIFE.go(S::IntentWritten, M::Send, S::Unknown)?;
+            row.state = IntentState::Unknown;
+            return look_up(gate, row, at, port, times, report);
+        }
         Err(refusal) => return refused_before_send(gate, row, at, Batch::new(), refusal, times, report),
     };
     row.used = sent.used.or(row.used);

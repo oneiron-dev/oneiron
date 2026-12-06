@@ -127,6 +127,8 @@ impl Host {
     pub fn serve_with_seats(&mut self, door: &Path, seats: Option<&Path>) -> io::Result<()> {
         // Before the door opens: what a caller reads at the door is never changed under it by this statement.
         self.state_keys_once();
+        // From here a loop serves: a model call is sent beside it, and the door answers while the model works.
+        self.serving.store(true, Ordering::SeqCst);
         let listeners = [Some((door, Side::Owners)), seats.map(|at| (at, Side::Seats))].into_iter().flatten().map(|(at, side)| bind(at).map(|l| (at.to_path_buf(), l, side))).collect::<io::Result<Vec<_>>>()?;
         let stopped = Arc::new(AtomicBool::new(false));
         let (send, asked) = mpsc::channel::<Asked>();

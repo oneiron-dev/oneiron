@@ -238,7 +238,20 @@ fn with_wire<T>(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn Outs
 
 /// One send, its answer stripped. The placed request wipes its copy of the value when it is dropped here.
 pub(super) fn send(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort) -> Result<Sent, Refusal> {
-    let mut sent = with_wire(gate, view, leaving, port, false, |wire| port.send(leaving.sent_under, wire))?;
+    Ok(send_or_later(gate, view, leaving, port, false)?.expect("a send that is not run beside the loop answers"))
+}
+
+/// [`send`] for an effect's own send, which its port may run beside the loop (`OutsidePort::send_beside`): `None`
+/// when the request left and its answer comes later. Asked again once the port says the answer is here, it gives
+/// that answer, stripped as every answer.
+pub(super) fn send_beside(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort) -> Result<Option<Sent>, Refusal> {
+    send_or_later(gate, view, leaving, port, true)
+}
+
+fn send_or_later(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort, beside: bool) -> Result<Option<Sent>, Refusal> {
+    let (said, placed, used) = with_wire(gate, view, leaving, port, false, |wire| if beside { port.send_beside(leaving.sent_under, wire) } else { Some(port.send(leaving.sent_under, wire)) })?;
+    let Some(said) = said else { return Ok(None) };
+    let mut sent = (said, placed, used);
     // A login that renews itself: "not authorized" forces one renewal and one more send (`renewal.rs`).
     if renewal::sends_once_more(gate, leaving, sent.1.as_ref(), &mut sent.0) {
         sent = with_wire(gate, view, leaving, port, true, |wire| port.send(leaving.sent_under, wire))?;
@@ -259,7 +272,7 @@ pub(super) fn send(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn O
         }
         SendOutcome::Unknown => SendOutcome::Unknown,
     };
-    Ok(Sent { outcome, used, withheld })
+    Ok(Some(Sent { outcome, used, withheld }))
 }
 
 /// What a look-up found, its answer stripped; and the broker's receipt of the use of a secret.

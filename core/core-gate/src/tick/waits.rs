@@ -130,9 +130,11 @@ pub(super) fn lapsed_claims(gate: &mut Gate, pass: &mut Pass<'_>) {
         super::due::answer_started(gate, pass);
     }
     earlier_boots(gate, pass);
+    // A send its port runs beside the loop is live while the far side has not answered: its try is the effect step's.
+    let beside = crate::effect::beside_now(gate);
     let lapsed: Vec<TryId> = tries_here(gate)
         .iter()
-        .filter(|tr| tr.state().is_open() && tr.lease_end().is_some_and(|end| end <= now))
+        .filter(|tr| tr.state().is_open() && tr.lease_end().is_some_and(|end| end <= now) && !beside.contains(&tr.work()))
         .map(|tr| tr.id())
         .collect();
     for try_id in lapsed {

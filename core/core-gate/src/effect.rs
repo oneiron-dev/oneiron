@@ -140,6 +140,39 @@ pub trait OutsidePort {
     /// - false: the SEND's request, built again as for its send (the request carried no look-up). The port asks
     ///   the far side its own question by the act's id and answers `Sent`, `NotThere` or `CannotTell`.
     fn look_up(&self, act: Id, request: &[u8]) -> LookUp;
+    /// [`OutsidePort::send`] for an effect's own send, by a port that may run it beside its caller's loop: `None`
+    /// says the request left and its answer comes later. The caller then sends nothing again: while
+    /// [`OutsidePort::beside`] says `Open` it waits, and once it says `Answered` the same call under the same `act`
+    /// gives the answer, once. A port that runs nothing beside the loop answers as `send` does.
+    fn send_beside(&self, act: Id, request: &[u8]) -> Option<SendOutcome> {
+        Some(self.send(act, request))
+    }
+    /// How the send this port runs beside the loop under `act` stands in this process.
+    fn beside(&self, _act: Id) -> Beside {
+        Beside::No
+    }
+}
+
+/// How a send that a port runs beside its caller's loop stands ([`OutsidePort::send_beside`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// This port runs no send beside the loop under that act.
+    No,
+    /// The request left and the far side has not answered yet.
+    Open,
+    /// The answer is here, and `send_beside` under the same act gives it.
+    Answered,
+}
+
+/// The works of the sends a port runs beside the loop now, open or answered: their tries are live whatever their
+/// lease says, and [`work`] takes their answers. The tick's sweep of lapsed claims leaves them alone.
+pub(crate) fn beside_now(gate: &Gate) -> std::collections::BTreeSet<core_run::WorkId> {
+    let view = gate.store.snapshot();
+    let open = gate.store.markers(&WORK_INTENT_OPEN).into_iter().filter_map(|marker| IntentKey::from_bytes(&marker.key));
+    open.filter_map(|key| rows::read_intent(&view, &key).ok().flatten())
+        .filter(|row| gate.ports.outside.get(&row.port).is_some_and(|port| port.beside(row.key.sent_under()) != Beside::No))
+        .map(|row| row.work)
+        .collect()
 }
 
 /// The words this module adds to the Gate's (`crate::words` joins them at the merge). The first

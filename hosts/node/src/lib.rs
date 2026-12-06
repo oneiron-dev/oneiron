@@ -47,6 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use zeroize::Zeroizing;
 
@@ -227,11 +228,14 @@ impl Opening {
 
 /// Fills every declared port that has an operation which leaves the vault, and the core's own port of a login's use,
 /// with `port`; a name the opener filled keeps the opener's value. The names are read from the declarations handed
-/// in: no list of ports is kept by hand.
-fn fill_leaving_ports(outside: &mut BTreeMap<Name, Arc<dyn OutsidePort + Send + Sync>>, compiled: &[Declaration], port: Arc<dyn OutsidePort + Send + Sync>) {
+/// in: no list of ports is kept by hand. A port with an awaited send (the act that sends waits for the far side's
+/// answer: a model call) sends its effects beside the host's loop ([`outside::Beside`]) once that loop serves
+/// (`serving`), so the loop serves the door and the other machines while the far side works.
+fn fill_leaving_ports(outside: &mut BTreeMap<Name, Arc<dyn OutsidePort + Send + Sync>>, compiled: &[Declaration], port: Arc<dyn OutsidePort + Send + Sync>, serving: &Arc<AtomicBool>) {
+    let beside: Arc<dyn OutsidePort + Send + Sync> = Arc::new(outside::Beside::new(port.clone(), serving.clone()));
     let leaving = compiled.iter().flat_map(|d| &d.ports_offered).filter(|p| p.operations.iter().any(PortOperation::leaves_vault));
-    for name in leaving.map(|p| p.name.clone()).chain([OUTSIDE_USE]) {
-        outside.entry(name).or_insert_with(|| port.clone());
+    for (name, awaited) in leaving.map(|p| (p.name.clone(), p.operations.iter().any(PortOperation::is_awaited_send))).chain([(OUTSIDE_USE, false)]) {
+        outside.entry(name).or_insert_with(|| if awaited { beside.clone() } else { port.clone() });
     }
 }
 
@@ -272,6 +276,9 @@ pub struct Host {
     keys_tried_at: Option<u64>,
     /// The text of the recovery kit of the vault this open made, until the opener takes it.
     kit: Option<Zeroizing<String>>,
+    /// Set once the host's loop serves ([`Host::serve_with_seats`]): from then on the ports with an awaited send run
+    /// their sends beside it ([`outside::Beside`]).
+    serving: Arc<AtomicBool>,
 }
 
 /// What the loop knows of its hand-overs to one machine.
@@ -318,10 +325,11 @@ impl Host {
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(UnitFrames(path.clone())));
         ports.steady.get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
+        let serving = Arc::new(AtomicBool::new(false));
         // A host that reaches no destination fills no leaving port: the Gate then refuses a verb that needs one at
         // the call ("not available here"), before anything is journalled.
         if !network.leads_to.is_empty() {
-            fill_leaving_ports(&mut ports.outside, &compiled, Arc::new(HttpPort::new(network)));
+            fill_leaving_ports(&mut ports.outside, &compiled, Arc::new(HttpPort::new(network)), &serving);
         }
         let linked = compiled.clone();
         let gate = OpenArgs::new(StoreAt::Folder(data), keystore, clock.now())
@@ -339,7 +347,7 @@ impl Host {
         files.keep = kit_key.is_some() && gate.first_recovery_root() == kit_key;
         let kit = kit.filter(|_| files.keep).map(|seed| kit_text(&seed));
         let (met, handed, owed, pieces, waiting) = Default::default();
-        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None, keys_stated: false, keys_tried_at: None, kit })
+        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None, keys_stated: false, keys_tried_at: None, kit, serving })
     }
 
     /// The text of the recovery kit of the vault this open made, once: the kit's seed is in no file this program
@@ -672,7 +680,7 @@ mod tests {
         let mine: Arc<dyn OutsidePort + Send + Sync> = Arc::new(HttpPort::new(Network::reaching_nothing()));
         let hosts: Arc<dyn OutsidePort + Send + Sync> = Arc::new(HttpPort::new(Network::reaching_nothing()));
         let mut outside = BTreeMap::from([(Name::new("p.reads"), mine.clone())]);
-        fill_leaving_ports(&mut outside, &[pack], hosts.clone());
+        fill_leaving_ports(&mut outside, &[pack], hosts.clone(), &Arc::default());
         assert_eq!(outside.keys().map(Name::as_str).collect::<Vec<_>>(), ["p.reads", "p.wire", OUTSIDE_USE.as_str()]);
         assert!(Arc::ptr_eq(&outside[&Name::new("p.reads")], &mine) && Arc::ptr_eq(&outside[&Name::new("p.wire")], &hosts));
     }
