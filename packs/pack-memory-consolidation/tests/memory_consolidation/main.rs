@@ -256,10 +256,12 @@ fn after_a_close_a_reopen_and_a_tick_the_upkeep_has_counted_the_claims_and_sourc
         decode(&done(answer.expect("this machine keeps the Owner's key"), &verbs::UPKEEP).0)
     };
     let once = tell(&mut vault, b"one upkeep");
-    assert_eq!(once.claims, 2, "a run by hand at a place keeps its own cursor: a full pass of that place");
+    assert_eq!(once.claims, 2, "a run by hand reads no cursor: a full pass of that place");
     claim(&mut vault, ana, "water", Source::UserStated, &[], "water", home());
     assert_eq!(tell(&mut vault, b"one upkeep"), once, "the repeat answers the first answer");
-    assert_eq!(tell(&mut vault, b"another upkeep").claims, 1, "a new act counts what was written since the cursor");
+    assert_eq!(tell(&mut vault, b"another upkeep").claims, 3, "a manual act reads no cursor: a full pass of what its caller is shown");
+    // Line 13 of the reading: a manual act moves no cursor the job reads; the job's row stands as its run left it.
+    assert_eq!(cursor(&mut vault), later, "the job's cursor is the job's alone");
 }
 
 /// Sentence 6: a reader who may not read every source behind a strength row gets no such row; and no cohort joins
@@ -311,10 +313,11 @@ fn a_reader_who_may_not_read_every_source_behind_a_strength_row_gets_no_such_row
     assert!(found.cohorts.iter().all(|c| c.place == home() || c.place == project) && found.cohorts[0].place != found.cohorts[1].place);
 }
 
-/// Sentence 8, its first half: a weak, quiet, generated claim of the caller is archived and restored and the next
-/// pass leaves it alone; a stated claim with the same score is untouched; no row is deleted.
+/// Sentence 8, its first half, as far as it stands: a weak, quiet, generated claim of the caller is offered and passes
+/// every fence of the pack (its archive then waits for MC-3), is restored, and the next pass leaves it alone; a stated
+/// claim with the same score is untouched; no row is deleted.
 #[test]
-fn a_weak_quiet_generated_claim_of_the_caller_is_archived_and_restored_and_the_next_pass_leaves_it_alone_and_no_row_is_deleted() {
+fn a_weak_quiet_generated_claim_of_the_caller_passes_every_fence_and_is_restored_and_the_next_pass_leaves_it_alone_and_no_row_is_deleted() {
     let mut vault = vault();
     let ana = entity(&mut vault, "ana", home());
     let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
@@ -342,7 +345,11 @@ fn a_weak_quiet_generated_claim_of_the_caller_is_archived_and_restored_and_the_n
         rows.into_iter().map(|(key, _)| key).filter(|key| key.table == TABLE_CLAIM).collect()
     };
     let before = claims_stored(&mut vault);
-    agent_does(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() });
+    // Past every fence of the pack its archive answers "not built" and archives nothing (need MC-3: the body cannot
+    // see a replacement that waits where its caller is not shown it). Memory's own archive takes the claim away.
+    assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_BUILT, "past every fence: waits for MC-3");
+    assert!(page(&mut vault, false).iter().any(|row| row.claim == generated), "nothing archived by the pack");
+    memorys_archive(&mut vault, Some(&agent), &generated);
     assert!(page(&mut vault, false).iter().all(|row| row.claim != generated), "an archived claim is shown no more");
     assert_eq!(claims_stored(&mut vault), before, "no row is deleted: the archived claim's row stands");
 
@@ -370,7 +377,7 @@ fn the_declared_undo_of_a_restore_takes_the_restored_claim_back_to_the_archive()
     let generated = generated_claim(&mut vault, &agent, ana, "tea", &[said]);
     vault.tick_after(HOUR);
     vault.tick_after(31 * DAY);
-    agent_does(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() });
+    memorys_archive(&mut vault, Some(&agent), &generated);
     agent_does(&mut vault, &agent, verbs::RESTORE, &ClaimNamed { claim: generated.clone() });
     assert!(page(&mut vault, false).iter().any(|row| row.claim == generated), "restored and shown");
     assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_ARCHIVABLE, "the pack's archive refuses it");
@@ -464,7 +471,7 @@ fn an_erase_of_a_source_takes_the_strength_row_and_the_mark_of_a_restore_with_th
     let generated = generated_claim(&mut vault, &agent, ana, "tea", &[said.clone()]);
     vault.tick_after(HOUR);
     vault.tick_after(31 * DAY);
-    agent_does(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() });
+    memorys_archive(&mut vault, Some(&agent), &generated);
     agent_does(&mut vault, &agent, verbs::RESTORE, &ClaimNamed { claim: generated.clone() });
     let holding = |vault: &mut Vault| -> Vec<String> { vault.tables_holding(&generated.key).into_iter().filter(|table| table.starts_with("consolidate.")).collect() };
     let mut before = holding(&mut vault);
@@ -477,4 +484,111 @@ fn an_erase_of_a_source_takes_the_strength_row_and_the_mark_of_a_restore_with_th
     vault.reopen();
     let cursors: Vec<(RowKey, CursorRow)> = stored(&mut vault, &kinds::TABLE_CURSOR);
     assert!(!cursors.is_empty(), "the cursor stays: a moment and two totals, no key of any claim");
+}
+
+/// The quiet time a vault ships with, read from the declaration's own default.
+fn quiet_ms() -> u64 {
+    let key = declaration().keys.into_iter().find(|k| k.name == keys::ARCHIVE_QUIET_MS).expect("declared");
+    key.default.as_int().and_then(|n| u64::try_from(n).ok()).expect("a count of milliseconds")
+}
+
+/// Memory's own archive of the row at `key`, called at `home()` by the agent (`Some`) or by the Owner (`None`).
+fn memorys_archive(vault: &mut Vault, who: Option<&LetIn>, key: &RowKey) {
+    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(key).expect("plain data"), ..ActInput::default() };
+    let answer = vault.call(who.map(|w| w.key.clone()), powers::ARCHIVE, frame, home());
+    applied(vault, answer, &powers::ARCHIVE);
+}
+
+/// The agent archives its generated claim with Memory's own verb and restores it with this pack's: the mark's moment.
+fn archived_then_restored(vault: &mut Vault, agent: &LetIn, claim: &RowKey) -> u64 {
+    memorys_archive(vault, Some(agent), claim);
+    agent_does(vault, agent, verbs::RESTORE, &ClaimNamed { claim: claim.clone() });
+    let marks: Vec<(RowKey, RestoredRow)> = stored(vault, &kinds::TABLE_RESTORED);
+    assert_eq!(marks.len(), 1, "one mark of the restore");
+    marks[0].1.restored_at
+}
+
+/// Sentence 8 (lines 1 to 3 of the reading): a restore at T with the quiet time Q makes the claim quiet again at
+/// exactly T+Q, for the page and for the archive alike (one deadline). There every fence of the pack passes, and
+/// the archive is still refused, by the word for "not built", and archives nothing: the body sees the replacements
+/// its caller is shown, not every one that waits, so it cannot prove that nothing waits; Memory's archive that
+/// refuses while a replacement waits (need MC-3) turns this refusal into the archive.
+#[test]
+fn a_restored_claim_is_quiet_again_at_restore_plus_quiet_not_twice_that_and_an_archive_past_every_fence_is_refused_until_mc3() {
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
+    let agent = dreamer(&mut vault);
+    let generated = generated_claim(&mut vault, &agent, ana, "tea", &[said]);
+    vault.tick_after(HOUR);
+    vault.tick_after(31 * DAY);
+    let restored_at = archived_then_restored(&mut vault, &agent, &generated);
+    vault.tick_after(HOUR);
+    let until = restored_at + quiet_ms();
+    // Each call moves the vault's clock on a little: a minute before T+Q, then T+Q passed (the exact moment is the
+    // unit test `the_one_deadline_of_quiet_is_the_later_of_activity_plus_quiet_and_a_restores_window`).
+    let wait = until - 60_000 - vault.now();
+    vault.tick_after(wait);
+    assert!(page(&mut vault, true).is_empty(), "a minute before T+Q the page offers nothing");
+    assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_ARCHIVABLE, "a minute before T+Q: not quiet");
+    vault.tick_after(60_000);
+    assert!(vault.now() >= until && vault.now() < until + quiet_ms());
+    assert_eq!(page(&mut vault, true).into_iter().map(|row| row.claim).collect::<Vec<_>>(), vec![generated.clone()], "at T+Q the page offers it");
+    assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_BUILT, "at T+Q every fence of the pack passes: the archive waits for MC-3");
+    vault.tick_after(DAY);
+    assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_BUILT, "after T+Q the same");
+    assert!(page(&mut vault, false).iter().any(|row| row.claim == generated), "nothing was archived");
+}
+
+/// Line 4 of the reading: a mark of a restore goes only in the batch that folds it into a strength row. A manual
+/// upkeep that is not shown the restored claim (archived again by Memory's own verb) leaves the mark for the job.
+#[test]
+fn a_manual_upkeep_that_is_not_shown_a_restored_claim_leaves_the_mark_of_its_restore() {
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
+    let agent = dreamer(&mut vault);
+    let generated = generated_claim(&mut vault, &agent, ana, "tea", &[said]);
+    vault.tick_after(HOUR);
+    archived_then_restored(&mut vault, &agent, &generated);
+    memorys_archive(&mut vault, Some(&agent), &generated);
+    let _run: UpkeepRun = vault.owner(verbs::UPKEEP, &(), home());
+    assert_eq!(stored::<RestoredRow>(&mut vault, &kinds::TABLE_RESTORED).len(), 1, "the mark of a claim the act is not shown stays");
+}
+
+/// Sentence 6 (line 6 of the reading): a live claim whose source is archived NOW: the claim is still shown, and its
+/// strength row is on no page and in no count, though the row was written while every source was shown.
+#[test]
+fn a_live_claim_whose_source_is_archived_now_has_no_strength_row_on_the_page_and_none_in_the_count() {
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let (open, other) = (record(&mut vault, "open", "Ana ordered tea.", level::PRIVATE), record(&mut vault, "other", "Ana asked for tea again.", level::PRIVATE));
+    let tea = claim(&mut vault, ana, "tea", Source::UserStated, &[open, other.clone()], "tea", home());
+    vault.tick_after(HOUR);
+    assert_eq!(page(&mut vault, false).into_iter().map(|row| row.claim).collect::<Vec<_>>(), vec![tea.clone()]);
+    memorys_archive(&mut vault, None, &other);
+    let subject = RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ana.0.to_stored().to_vec());
+    let found: CohortsFound = vault.owner(verbs::COHORTS, &CohortsAsked { subject }, home());
+    assert_eq!(found.cohorts.iter().flat_map(|c| c.claims.clone()).collect::<Vec<_>>(), vec![tea], "the claim itself is still shown");
+    assert!(page(&mut vault, false).is_empty(), "no strength row over a source that is not shown now");
+    let health: Health = vault.owner(verbs::HEALTH, &(), home());
+    assert_eq!(health.strength_rows, 0, "{health:?}");
+}
+
+/// Sentence 6 (line 7 of the reading): two SIBLING projects of one world with equal claims, under one read that may
+/// see both: two cohorts, each of the claims of one project. (Two relationship places: the proofs' host has no
+/// helper that starts a relationship place; that clause is NOT PASSED for want of one.)
+#[test]
+fn equal_claims_at_two_sibling_projects_under_one_read_are_two_cohorts_each_of_one_project() {
+    let mut vault = vault();
+    let (garden, kitchen) = (vault.start_project("garden", world()), vault.start_project("kitchen", world()));
+    let ben = entity(&mut vault, "ben", home());
+    let at_garden = claim(&mut vault, ben, "tea", Source::UserStated, &[], "g", garden);
+    let at_kitchen = claim(&mut vault, ben, "Tea", Source::UserStated, &[], "k", kitchen);
+    let found: CohortsFound = vault.owner(verbs::COHORTS, &CohortsAsked { subject: RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ben.0.to_stored().to_vec()) }, home());
+    let mut seen: Vec<(Place, Vec<RowKey>)> = found.cohorts.iter().map(|c| (c.place, c.claims.clone())).collect();
+    seen.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut wanted = vec![(garden, vec![at_garden]), (kitchen, vec![at_kitchen])];
+    wanted.sort_by(|a, b| a.1.cmp(&b.1));
+    assert_eq!(seen, wanted, "one cohort for each project, its members asserted");
 }

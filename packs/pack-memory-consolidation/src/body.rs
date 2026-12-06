@@ -9,7 +9,6 @@ use crate::trust::{TurnRole, source_meet, turn_trust_class};
 use crate::{PACK, cohort, evidence, keys, kinds, lanes, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityId, Filter, NewClaim, RecordBody, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, claim_of_key};
 use core_pack_api::rows::scope::{Moment, Place, Window};
@@ -59,8 +58,22 @@ pub fn restored_key(claim: &RowKey) -> RowKey {
     RowKey::new(kinds::TABLE_RESTORED, [claim.key.as_slice(), b"/restored"].concat())
 }
 
-fn cursor_key(place: &Place) -> RowKey {
-    RowKey::by_id(kinds::TABLE_CURSOR, Id::of(CURSOR_KEY, &[&encode(place)]))
+/// The key of the job's one cursor. Only the job's own act writes it (a manual upkeep reads and moves no cursor).
+fn job_cursor_key() -> RowKey {
+    RowKey::by_id(kinds::TABLE_CURSOR, Id::of(CURSOR_KEY, &[b"the upkeep's job"]))
+}
+
+/// The claims one run of the upkeep counts: written from the cursor's moment (inclusive) until the moment its pass
+/// began (exclusive). The cutoff is fixed when the pass begins and kept in the cursor row while the pass goes on, so
+/// a claim written after the pass began is counted by the next pass, once, whatever its key.
+pub fn pass_window(cursor: &CursorRow, at: u64) -> Window {
+    Window { from: Some(Moment(cursor.counted_until)), until: Some(Moment(cursor.pass_began.unwrap_or(at))) }
+}
+
+/// The one moment from which a claim is quiet: its last activity plus the quiet time, or the end of a restore's
+/// fresh quiet window when that is later. The strength page and the archive read this one deadline.
+pub fn quiet_from(last_activity: u64, quiet_until: Option<u64>, quiet_ms: u64) -> u64 {
+    last_activity.saturating_add(quiet_ms).max(quiet_until.unwrap_or(0))
 }
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
@@ -152,6 +165,12 @@ impl ConsolidateBody {
             return Err(Refusal::new(words::OVER_CEILING, format!("at most {CLAIMS_OF_ONE_READ_AT_MOST} claims about one subject in one call")));
         }
         Ok(seen.into_iter().filter_map(|s| s.row.read::<ClaimBody>().map(|claim| (s.key, s.row, claim))).collect())
+    }
+
+    /// True when the act's view gives every source the row at `key` names, as it stands NOW (an archived source, or
+    /// one at a place the reader is not shown, is a source not given).
+    fn every_source_shown(&self, view: &dyn View, core: &dyn CoreCalls, key: &RowKey) -> bool {
+        core.memory().sources_of(view, key).is_none_or(|sources| sources.not_shown == 0)
     }
 
     /// A claim the caller is shown inside the call's place; one answer for "not there" and "not shown".
@@ -269,9 +288,9 @@ impl ConsolidateBody {
 
     /// The strength row of one believed claim, written from the claim and every source it names: only a reader of
     /// all of them is given the row, and an erase of any of them takes it. `None` when the act's view does not give
-    /// every source (a row over sources its writer cannot name would be read by people who may not read them), and
-    /// when Memory does not take the row.
-    fn strength_put(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row, claim: &ClaimBody, quiet_until: Option<u64>) -> Result<Option<(Batch, usize)>, Refusal> {
+    /// every source (a row over sources its writer cannot name would be read by people who may not read them).
+    /// Memory's refusal of the row is the caller's to tell: it is never swallowed.
+    fn strength_put(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row, claim: &ClaimBody, quiet_until: Option<u64>) -> Result<Option<Batch>, Refusal> {
         let sources = core.memory().sources_of(view, key).unwrap_or_default();
         if sources.not_shown > 0 {
             return Ok(None);
@@ -289,23 +308,36 @@ impl ConsolidateBody {
         };
         let draft = Draft::in_form(strength_key(key), kinds::STRENGTH, row.place, &strength).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("a strength row does not encode: {e}")))?;
         let from: Vec<RowKey> = [key.clone()].into_iter().chain(sources.shown.iter().cloned()).collect();
-        // A row Memory does not take (a source that is no row of Memory's) is left out: one claim's refusal does not
-        // stop the run for every other claim.
-        Ok(core.memory().put_table_row(view, self.kind(&kinds::STRENGTH), &self.write_context(cx, core), draft, &from).ok().map(|batch| (batch, sources.shown.len())))
+        core.memory().put_table_row(view, self.kind(&kinds::STRENGTH), &self.write_context(cx, core), draft, &from).map(Some)
     }
 
-    /// `consolidate.upkeep`: counts the claims written since the cursor of the act's place and the sources they name,
-    /// keeps a strength row for each believed one, folds in the restores since the last run, and opens a marker
-    /// where one claim has two live replacements. No model. With no cursor row it is a full pass.
+    /// `consolidate.upkeep`: counts the claims written since the job's cursor and the sources they name, keeps a
+    /// strength row for each believed one, folds in the restores since the last run, and finds where one claim has
+    /// two live replacements at one place. No model. With no cursor row it is a full pass. The job's cursor is the
+    /// job's alone: a manual act (narrowed to its caller) reads no cursor and moves none, a full pass of what its
+    /// caller is shown. A write Memory refuses is never swallowed: the cursor stops before the subject of the first
+    /// such claim, and the run's answer, the cursor row and `consolidate.health` tell it.
     fn upkeep(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let cursor: CursorRow = view.get(&cursor_key(&cx.place)).and_then(|row| row.read_in_form().ok()).unwrap_or_default();
+        let job = cx.is_own_act_of(&PACK);
+        let cursor: CursorRow = if job { view.get(&job_cursor_key()).and_then(|row| row.read_in_form().ok()).unwrap_or_default() } else { CursorRow::default() };
         let quiet_ms = self.archive_policy(cx)?.quiet_ms;
-        let filter = Filter { inside: self.cut(cx), written: Window { from: Some(Moment(cursor.counted_until)), until: None }, ..Filter::default() };
+        // A manual act's pass has no cutoff: it counts every claim its caller is shown, up to its own moment.
+        let window = if job { pass_window(&cursor, cx.at.0) } else { Window::ALWAYS };
+        let filter = Filter { inside: self.cut(cx), written: window, ..Filter::default() };
         let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &[], cursor.after.as_deref(), CLAIMS_PER_RUN_AT_MOST);
         let mut run = UpkeepRun::default();
         let mut batch = Batch::new();
         let mut replaced: BTreeSet<(EntityId, Id)> = BTreeSet::new();
-        for s in &seen {
+        // The claims whose strength row this batch writes with the fresh quiet window of their restore's mark.
+        let mut folded: BTreeSet<RowKey> = BTreeSet::new();
+        let refused = |run: &mut UpkeepRun, refusal: Refusal| {
+            run.refused += 1;
+            run.refused_word.get_or_insert_with(|| refusal.word.as_str().to_string());
+        };
+        // The index in `seen` of the first claim of the subject at which a refused write stopped the run, and that subject.
+        let mut stopped_at: Option<usize> = None;
+        let mut stopped_subject: Option<EntityId> = None;
+        for (i, s) in seen.iter().enumerate() {
             let Some(claim) = s.row.read::<ClaimBody>().filter(|_| !s.row.kind.is_under(&PACK)) else { continue };
             run.claims += 1;
             run.edges += core.memory().sources_of(view, &s.key).map_or(0, |sources| sources.shown.len() as u32);
@@ -313,70 +345,115 @@ impl ConsolidateBody {
             if claim.belief != BeliefState::Believed {
                 continue;
             }
-            // A claim restored since the last run and counted in this one starts its fresh quiet window here: the
-            // loop over the marks below leaves it to this one and deletes the mark.
+            // A claim restored since the last run and counted in this one starts its fresh quiet window here; the
+            // mark goes only in the batch that writes it into the row.
             let fresh = view.get(&restored_key(&s.key)).and_then(|mark| mark.read_in_form::<RestoredRow>().ok()).map(|mark| mark.restored_at.saturating_add(quiet_ms));
-            if let Some((put, _)) = self.strength_put(cx, view, core, &s.key, &s.row, &claim, fresh)? {
-                batch = batch.and(put);
-                run.strength_rows += 1;
-            }
-        }
-        // A claim restored since the last run starts a fresh quiet window; the mark of the restore goes either way.
-        for (stored, mark) in view.scan(&kinds::TABLE_RESTORED, &[]) {
-            let (Some(claim_key), Ok(restored)) = (stored.strip_suffix(b"/restored").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())), mark.read_in_form::<RestoredRow>()) else { continue };
-            if !self.reaches(cx, &mark.place) {
-                continue;
-            }
-            if let Some(row) = core.memory().read_row(view, &claim_key) {
-                if let (Some(claim), false) = (row.read::<ClaimBody>(), seen.iter().any(|s| s.key == claim_key)) {
-                    if let Some((put, _)) = self.strength_put(cx, view, core, &claim_key, &row, &claim, Some(restored.restored_at.saturating_add(quiet_ms)))? {
-                        batch = batch.and(put);
+            match self.strength_put(cx, view, core, &s.key, &s.row, &claim, fresh) {
+                Ok(Some(put)) => {
+                    batch = batch.and(put);
+                    run.strength_rows += 1;
+                    if fresh.is_some() {
+                        folded.insert(s.key.clone());
                     }
                 }
-            }
-            batch = batch.delete(RowKey::new(kinds::TABLE_RESTORED, stored));
-        }
-        // A subject with more claims than one read takes opens no marker here; it does not stop the run (a refusal
-        // here would refuse every later run too: the cursor would never move).
-        for (subject, old) in replaced {
-            let Ok(about) = self.claims_about(cx, view, core, subject) else { continue };
-            let live: Vec<(RowKey, Row)> = about.into_iter().filter(|(_, row, claim)| claim.supersedes.map(|c| c.0) == Some(old) && is_head(row, claim)).map(|(key, row, _)| (key, row)).collect();
-            if let Some(marker) = self.marker_for_two_live(cx, view, core, subject, old, &live) {
-                batch = batch.and(marker);
-                run.markers_opened += 1;
+                Ok(None) => {}
+                Err(refusal) => {
+                    refused(&mut run, refusal);
+                    let subject = claim_of_key(&s.key).map(|(subject, _)| subject);
+                    stopped_subject = subject;
+                    stopped_at = Some(seen[..i].iter().rposition(|before| claim_of_key(&before.key).map(|(other, _)| other) != subject).map_or(0, |last| last + 1));
+                    break;
+                }
             }
         }
-        // More claims than one run counts: the pass goes on after the last key at the next run, and the cursor moves
-        // only when the pass ends, to the moment it began (rows are read in key order, not in the order written).
-        let unfinished = seen.len() == CLAIMS_PER_RUN_AT_MOST;
-        let began = cursor.pass_began.unwrap_or(cx.at.0);
+        // What the run took in: the claims before the subject it stopped at, or every claim it read.
+        let taken = &seen[..stopped_at.unwrap_or(seen.len())];
+        // A claim restored since the last run starts a fresh quiet window. A mark is deleted ONLY in the batch that
+        // writes it into a strength row: the mark of a claim this act is not shown, or whose row is not written,
+        // stays for the job.
+        for (stored, mark) in view.scan(&kinds::TABLE_RESTORED, &[]) {
+            let (Some(claim_key), Ok(restored)) = (stored.strip_suffix(b"/restored").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())), mark.read_in_form::<RestoredRow>()) else { continue };
+            let mark_key = RowKey::new(kinds::TABLE_RESTORED, stored);
+            if folded.contains(&claim_key) {
+                batch = batch.delete(mark_key);
+                continue;
+            }
+            if !self.reaches(cx, &mark.place) || seen.iter().any(|s| s.key == claim_key) {
+                continue;
+            }
+            let Some((row, claim)) = core.memory().read_row(view, &claim_key).and_then(|row| row.read::<ClaimBody>().map(|claim| (row, claim))) else { continue };
+            match self.strength_put(cx, view, core, &claim_key, &row, &claim, Some(restored.restored_at.saturating_add(quiet_ms))) {
+                Ok(Some(put)) => batch = batch.and(put).delete(mark_key),
+                Ok(None) => {}
+                Err(refusal) => refused(&mut run, refusal),
+            }
+        }
+        // The markers: one for each place at which one claim has two live replacements or more.
+        for (subject, old) in replaced.into_iter().filter(|(subject, _)| Some(*subject) != stopped_subject) {
+            let about = match self.claims_about(cx, view, core, subject) {
+                Ok(about) => about,
+                Err(refusal) => {
+                    refused(&mut run, refusal);
+                    continue;
+                }
+            };
+            let live: Vec<(RowKey, Row)> = about.iter().filter(|(_, row, claim)| claim.supersedes.map(|c| c.0) == Some(old) && is_head(row, claim)).map(|(key, row, _)| (key.clone(), row.clone())).collect();
+            for members in two_live_replacements(live.iter().map(|(key, row)| (key.clone(), row.place))) {
+                if about.iter().any(|(key, row, _)| row.kind == kinds::CONFLICT_OPEN && core.memory().sources_of(view, key).is_some_and(|s| s.shown == members)) {
+                    continue;
+                }
+                // NEED[CORE-WRITES-PACK-ROWS]: the marker is a claim of this pack's kind in Memory's claim table (the
+                // brief's section 2); Memory takes a claim labelled Inferred from no writer of the class the Gate
+                // proves for a pack's own job. The job writes none and counts it; it picks no writer class.
+                if job {
+                    run.markers_owed += 1;
+                    continue;
+                }
+                let group: Vec<&(RowKey, Row)> = live.iter().filter(|(key, _)| members.contains(key)).collect();
+                match self.marker(cx, view, core, subject, old, &members, &group) {
+                    Ok(put) => {
+                        batch = batch.and(put);
+                        run.markers_opened += 1;
+                    }
+                    Err(refusal) => refused(&mut run, refusal),
+                }
+            }
+        }
+        // A pass goes on at the next run after the last key it took in when it read a full run's claims, and from
+        // before the subject a refused write stopped at; it ends at its fixed cutoff.
+        let cutoff = window.until.map_or(cx.at.0, |until| until.0);
+        let unfinished = stopped_at.is_some() || seen.len() == CLAIMS_PER_RUN_AT_MOST;
+        let after = match stopped_at {
+            Some(0) => cursor.after.clone(),
+            Some(_) => taken.last().map(|last| last.key.key.clone()),
+            None => seen.last().filter(|_| unfinished).map(|last| last.key.key.clone()),
+        };
+        run.cursor = Moment(if unfinished { cursor.counted_until } else { cutoff });
+        if !job {
+            return Ok(Answer { output: encode(&run), batch, ..Answer::default() });
+        }
         let next = CursorRow {
-            counted_until: if unfinished { cursor.counted_until } else { began },
+            counted_until: run.cursor.0,
             claims: run.claims,
             edges: run.edges,
-            after: seen.last().filter(|_| unfinished).map(|last| last.key.key.clone()),
-            pass_began: unfinished.then_some(began),
+            after,
+            pass_began: unfinished.then_some(cutoff),
+            refused: run.refused,
+            refused_word: run.refused_word.clone(),
+            markers_owed: cursor.markers_owed.saturating_add(run.markers_owed),
         };
-        let draft = Draft::in_form(cursor_key(&cx.place), kinds::CURSOR, cx.place, &next).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the cursor does not encode: {e}")))?;
-        run.cursor = Moment(next.counted_until);
+        let draft = Draft::in_form(job_cursor_key(), kinds::CURSOR, cx.place, &next).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the cursor does not encode: {e}")))?;
         Ok(Answer { output: encode(&run), batch: batch.put(draft), ..Answer::default() })
     }
 
-    /// The marker over the live replacements of one claim, when there are two or more, they sit at one place and no
-    /// marker over the same members stands. `None` also where Memory does not take the claim from this writer: the
-    /// run goes on, and a later run looks again only when another replacement of the same claim is written since its
-    /// cursor (a full pass, with no cursor row, looks at every claim again).
-    fn marker_for_two_live(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, subject: EntityId, old: Id, live: &[(RowKey, Row)]) -> Option<Batch> {
-        let members: Vec<RowKey> = two_live_replacements(live.iter().map(|(key, row)| (key.clone(), row.place)))?;
-        let stands = self.claims_about(cx, view, core, subject).ok()?.into_iter().any(|(key, row, _)| row.kind == kinds::CONFLICT_OPEN && core.memory().sources_of(view, &key).is_some_and(|s| s.shown == members));
-        if stands {
-            return None;
-        }
+    /// The marker over the live replacements `members` of one claim, at their one place, written by a person's act.
+    #[allow(clippy::too_many_arguments)]
+    fn marker(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, subject: EntityId, old: Id, members: &[RowKey], live: &[&(RowKey, Row)]) -> Result<Batch, Refusal> {
         let stored: Vec<&[u8]> = members.iter().map(|m| m.key.as_slice()).collect();
         let origin = Id::of(MARKER_ORIGIN, &[&[old.to_stored().as_slice()], stored.as_slice()].concat()).to_stored().to_vec();
         let level = live.iter().filter_map(|(_, row)| row.read::<ClaimBody>()).map(|c| c.level).max().unwrap_or(0);
-        let new = NewClaim { subject, predicate: TWO_LIVE_REPLACEMENTS, value: String::new(), holds: Window::ALWAYS, place: live[0].1.place, source: Source::Inferred, stake: Stake::Ordinary, level, written_from: members, origin };
-        core.memory().state_claim(view, self.kind(&kinds::CONFLICT_OPEN), &self.write_context(cx, core), new).ok().map(|(_, batch)| batch)
+        let new = NewClaim { subject, predicate: TWO_LIVE_REPLACEMENTS, value: String::new(), holds: Window::ALWAYS, place: live[0].1.place, source: Source::Inferred, stake: Stake::Ordinary, level, written_from: members.to_vec(), origin };
+        core.memory().state_claim(view, self.kind(&kinds::CONFLICT_OPEN), &self.write_context(cx, core), new).map(|(_, batch)| batch)
     }
 
     /// The score of a strength row at the act's moment, per mille, and whether the page offers it to the archive
@@ -387,7 +464,7 @@ impl ConsolidateBody {
         let signals = signals_from_evidence(predicate, u64::from(row.distinct_sources), row.last_activity, u64::from(row.sittings_and_speakers), cx.at.0, &scales(policy.quiet_ms));
         let weights = self.weights(cx)?;
         let score = signals.and_then(|s| strength_score(s, &weights)).map_err(|e| Refusal::new(words::SETTING_UNREADABLE, format!("the strength weights or scales are refused: {e:?}")))?;
-        let quiet = cx.at.0.saturating_sub(row.last_activity) >= policy.quiet_ms && row.quiet_until.is_none_or(|until| cx.at.0 >= until);
+        let quiet = cx.at.0 >= quiet_from(row.last_activity, row.quiet_until, policy.quiet_ms);
         let restored_since = view.get(&restored_key(claim)).is_some();
         Ok(((score * 1000.0).round() as u16, row.generated && quiet && !restored_since && offered_to_archive(score, &policy)))
     }
@@ -406,6 +483,11 @@ impl ConsolidateBody {
             let (Some(claim_key), Ok(strength)) = (stored.strip_suffix(b"/strength").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())), row.read_in_form::<StrengthRow>()) else { continue };
             // A strength row whose claim the caller is not shown (archived, closed to him) is not answered.
             let Ok((_, claim)) = self.claim_shown(cx, view, core, &claim_key) else { continue };
+            // Every source of the claim as it stands NOW (one archived since the row was written, or at a place the
+            // reader is not shown, withholds the row).
+            if !self.every_source_shown(view, core, &claim_key) {
+                continue;
+            }
             let (score, offered) = self.scored(cx, view, &claim_key, claim.predicate.as_str(), &strength)?;
             if asked.offered_to_archive && !offered {
                 continue;
@@ -461,7 +543,17 @@ impl ConsolidateBody {
                 _ => {}
             }
         }
-        health.strength_rows = view.scan(&kinds::TABLE_STRENGTH, &[]).into_iter().filter(|(_, row)| row.kind == kinds::STRENGTH && row.place.is_inside(&cx.place)).count() as u32;
+        // A strength row is counted as the page gives it: its claim shown and every source of it shown now.
+        health.strength_rows = view
+            .scan(&kinds::TABLE_STRENGTH, &[])
+            .into_iter()
+            .filter(|(_, row)| row.kind == kinds::STRENGTH && row.place.is_inside(&cx.place))
+            .filter_map(|(stored, _)| stored.strip_suffix(b"/strength").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())))
+            .filter(|claim_key| self.claim_shown(cx, view, core, claim_key).is_ok() && self.every_source_shown(view, core, claim_key))
+            .count() as u32;
+        if let Some(told) = view.get(&job_cursor_key()).and_then(|row| row.read_in_form::<CursorRow>().ok()) {
+            (health.upkeep_refused, health.upkeep_refused_word, health.markers_owed) = (told.refused, told.refused_word, told.markers_owed);
+        }
         Ok(read_only(&health))
     }
 
@@ -477,21 +569,24 @@ impl ConsolidateBody {
 
     /// `consolidate.archive`: Memory's archive, only for the caller's own generated claim that is live, approved,
     /// with nothing pending, and quiet (old `dreamer_consolidation/strength.rs`, lines 367 to 371). Nothing is deleted.
+    /// The body reads through its caller's view: a replacement or a marker that waits where the caller is not shown
+    /// it is not there for the body, and the old fence asked the store. So it archives only where it can prove that
+    /// nothing waits, and through no view of any caller can it: past every fence it answers the word for "not
+    /// built" and archives nothing, until Memory's archive refuses by itself, judged on every row and in the same
+    /// move, while a replacement of the claim is proposed or held or a conflict names it (need MC-3). No nested
+    /// archive is started, so none can be held and applied after a replacement arrives.
     fn archive(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: ClaimNamed) -> Result<Answer, Refusal> {
-        // A run again after a hold: the archive this act started before is asked first, since the claim it archived
-        // is no longer shown to the reads below.
-        match core.inner_outcome(&powers::ARCHIVE, &memorys_frame(cx, &asked.claim)) {
-            Some(InnerCall::Done(_) | InnerCall::DoneNotAtHand(_)) => return Ok(read_only(&ArchiveDone { claim: asked.claim, state: ArchiveState::Archived })),
-            Some(InnerCall::Held(held)) => return Ok(Answer::waiting_on(held)),
-            Some(InnerCall::Refused(_)) | None => {}
-        }
         let (row, claim) = self.claim_shown(cx, view, core, &asked.claim)?;
         let (subject, id) = claim_of_key(&asked.claim).expect("a claim's key was read");
         let others = self.claims_about(cx, view, core, subject)?;
-        // Pending: a replacement of it that waits as proposed, or an open marker written from it.
+        // Pending, as far as the caller is shown: a replacement of it that waits as proposed, or an open marker
+        // written from it.
         let proposed = others.iter().any(|(_, _, other)| other.supersedes == Some(id) && other.approval == ApprovalState::Proposed);
         let in_marker = others.iter().any(|(key, other, _)| other.kind == kinds::CONFLICT_OPEN && core.memory().sources_of(view, key).is_some_and(|s| s.shown.contains(&asked.claim) || s.not_shown > 0));
         let strength: Option<StrengthRow> = view.get(&strength_key(&asked.claim)).and_then(|row| row.read_in_form().ok());
+        let policy = self.archive_policy(cx)?;
+        let last_activity = strength.as_ref().map_or(row.stamp.when.0, |s| s.last_activity.max(row.stamp.when.0));
+        let quiet = cx.at.0 >= quiet_from(last_activity, strength.as_ref().and_then(|s| s.quiet_until), policy.quiet_ms);
         let candidate = ArchiveCandidate {
             own_generated: claim.source == Source::Generated && claim.writer.id == cx.actor.id,
             active: claim.belief == BeliefState::Believed,
@@ -501,16 +596,15 @@ impl ConsolidateBody {
             confirmations_settled: true,
             ask_pending: proposed || in_marker,
             learned_at_ms: row.stamp.when.0,
-            last_activity_ms: strength.as_ref().map(|s| s.last_activity.max(s.quiet_until.unwrap_or(0))),
+            last_activity_ms: Some(last_activity),
         };
         let restored_since = view.get(&restored_key(&asked.claim)).is_some();
-        if let Some(fence) = archive_fence(&candidate, cx.at.0, &self.archive_policy(cx)?).or(restored_since.then_some(crate::strength::ArchiveFence::NotQuiet)) {
+        if let Some(fence) = archive_fence(&candidate, cx.at.0, &policy).or((!quiet || restored_since).then_some(crate::strength::ArchiveFence::NotQuiet)) {
             return Err(Refusal::new(words::NOT_ARCHIVABLE, format!("the archive is only for the caller's own generated claim that is live, approved, with nothing pending and quiet for {}: {fence:?}", keys::ARCHIVE_QUIET_MS)));
         }
-        if let Some(waiting) = self.memorys_verb(cx, core, &powers::ARCHIVE, &asked.claim)? {
-            return Ok(waiting);
-        }
-        Ok(read_only(&ArchiveDone { claim: asked.claim, state: ArchiveState::Archived }))
+        // NEED[MC-3]: Memory's archive of a claim, refused by Memory itself while a replacement of that claim is
+        // proposed or held or a conflict names it, judged on every row and not on the caller's view, in the same move.
+        Err(Refusal::new(words::NOT_BUILT, "every fence of this pack passes and nothing was archived: the body sees only what its caller is shown, so it cannot prove that no replacement or conflict waits; the archive waits for Memory's archive that refuses while one waits (need MC-3)"))
     }
 
     /// `consolidate.restore`: Memory's restore, and a mark of the moment, which the next run of the upkeep folds
@@ -547,12 +641,17 @@ pub fn candidate_evidence(speaker: Speaker, imported: bool, label: Option<Source
     label.map_or(spoken, |label| source_meet(spoken, label))
 }
 
-/// The members of a marker over the live replacements of one claim: `None` unless two or more are live and all sit
-/// at one place (a marker sits at the place of its members; it never joins two). In key order.
-pub fn two_live_replacements(live: impl IntoIterator<Item = (RowKey, Place)>) -> Option<Vec<RowKey>> {
-    let live: BTreeMap<RowKey, Place> = live.into_iter().collect();
-    let place = *live.values().next()?;
-    (live.len() >= 2 && live.values().all(|p| *p == place)).then(|| live.into_keys().collect())
+/// The members of each marker over the live replacements of one claim: grouped by place first, one group for each
+/// place at which two or more are live (a marker sits at the place of its members; it never joins two). Each group
+/// in key order, the groups in the order of their first key.
+pub fn two_live_replacements(live: impl IntoIterator<Item = (RowKey, Place)>) -> Vec<Vec<RowKey>> {
+    let mut by_place: BTreeMap<Place, BTreeSet<RowKey>> = BTreeMap::new();
+    for (key, place) in live {
+        by_place.entry(place).or_default().insert(key);
+    }
+    let mut groups: Vec<Vec<RowKey>> = by_place.into_values().filter(|keys| keys.len() >= 2).map(|keys| keys.into_iter().collect()).collect();
+    groups.sort();
+    groups
 }
 
 impl CompiledBody for ConsolidateBody {

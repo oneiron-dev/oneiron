@@ -71,12 +71,49 @@ fn a_marker_is_due_for_two_live_replacements_at_one_place_and_never_across_two()
     let id = |n: u8| Id::of(Purpose::new("consolidate.test"), &[&[n]]);
     let (a, b) = (RowKey::by_id(TABLE_CLAIM, id(1)), RowKey::by_id(TABLE_CLAIM, id(2)));
     let (here, there) = (Place::whole_world(id(8)), Place::whole_world(id(9)));
-    assert_eq!(two_live_replacements([(a.clone(), here)]), None, "one live replacement is no conflict");
-    assert_eq!(two_live_replacements([]), None);
+    assert_eq!(two_live_replacements([(a.clone(), here)]), Vec::<Vec<RowKey>>::new(), "one live replacement is no conflict");
+    assert_eq!(two_live_replacements([]), Vec::<Vec<RowKey>>::new());
     let mut both = vec![a.clone(), b.clone()];
     both.sort();
-    assert_eq!(two_live_replacements([(b.clone(), here), (a.clone(), here), (a.clone(), here)]), Some(both), "the members once each, in key order");
-    assert_eq!(two_live_replacements([(a, here), (b, there)]), None, "a marker sits at one place and joins no two");
+    assert_eq!(two_live_replacements([(b.clone(), here), (a.clone(), here), (a.clone(), here)]), vec![both], "the members once each, in key order");
+    assert_eq!(two_live_replacements([(a.clone(), here), (b.clone(), there)]), Vec::<Vec<RowKey>>::new(), "a marker sits at one place and joins no two");
+    // Line 16 of the reading: a third live replacement at another place leaves the two of one place their marker.
+    let c = RowKey::by_id(TABLE_CLAIM, id(3));
+    let mut two = vec![a.clone(), b.clone()];
+    two.sort();
+    assert_eq!(two_live_replacements([(a, here), (b, here), (c, there)]), vec![two], "grouped by place first");
+}
+
+/// Line 3 of the reading: one deadline of quiet, read by the page and the archive alike. A restore at T with the
+/// quiet time Q makes a claim whose activity is long past quiet again at exactly T+Q, not at T+2Q.
+#[test]
+fn the_one_deadline_of_quiet_is_the_later_of_activity_plus_quiet_and_a_restores_window() {
+    use crate::body::quiet_from;
+    let (restore, quiet) = (1_000_000u64, 30u64);
+    let until = Some(restore + quiet);
+    assert_eq!(quiet_from(10, until, quiet), restore + quiet, "activity long past: the restore's window decides");
+    let quiet_at = |at: u64| at >= quiet_from(10, until, quiet);
+    assert_eq!((quiet_at(restore + quiet - 1), quiet_at(restore + quiet), quiet_at(restore + quiet + 1)), (false, true, true), "just before T+Q, at it, after it");
+    assert_eq!(quiet_from(restore + 5, until, quiet), restore + 5 + quiet, "later activity: activity plus Q decides");
+    assert_eq!(quiet_from(10, None, quiet), 10 + quiet, "no restore: activity plus Q");
+}
+
+/// Line 9 of the reading: an unfinished pass has a fixed, exclusive cutoff kept in the cursor row. A claim written
+/// after the pass began, whatever its key, is outside every run of that pass and inside the next pass: counted once.
+#[test]
+fn a_pass_counts_up_to_its_fixed_cutoff_and_the_next_pass_counts_what_was_written_after_it_once() {
+    use crate::body::pass_window;
+    use crate::forms::CursorRow;
+    use core_pack_api::rows::scope::Moment;
+    let first = pass_window(&CursorRow::default(), 100);
+    assert!(first.contains(Moment(0)) && first.contains(Moment(99)) && !first.contains(Moment(100)), "the first run's cutoff is its own moment, exclusive");
+    // The pass goes on at a later run (a key to go on after, the moment it began): the cutoff stays where it began.
+    let going_on = CursorRow { after: Some(vec![7]), pass_began: Some(100), ..CursorRow::default() };
+    let later = pass_window(&going_on, 500);
+    assert!(later.contains(Moment(99)) && !later.contains(Moment(100)) && !later.contains(Moment(250)), "a claim written at 250 is not this pass's");
+    // The pass ended: the cursor moved to the cutoff, and the next pass counts from it.
+    let next = pass_window(&CursorRow { counted_until: 100, ..CursorRow::default() }, 600);
+    assert!(next.contains(Moment(100)) && next.contains(Moment(250)) && !next.contains(Moment(99)), "counted by the next pass, once");
 }
 
 proptest::proptest! {
