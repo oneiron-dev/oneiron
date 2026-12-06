@@ -58,6 +58,7 @@ use serde::de;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -118,7 +119,8 @@ const STOP_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 impl Host {
     /// Serves the door at `door` until a `stop` comes in: between two turns of the loop, every line that came in is
-    /// answered. A door file that no host answers is taken over; one a living host answers is refused.
+    /// answered. A socket that no host answers is taken over; one a living host answers is refused; anything else at
+    /// the door's path stays, and the error says what it is.
     pub fn serve(&mut self, door: &Path) -> io::Result<()> {
         self.serve_with_seats(door, None)
     }
@@ -171,7 +173,10 @@ impl Host {
             // The acceptor waits in `accept`: one knock lets it see the stop.
             let _ = UnixStream::connect(&at);
             let _ = thread.join();
-            let _ = std::fs::remove_file(&at);
+            // The host removes the socket it bound, and nothing that came to stand at the path since.
+            if std::fs::symlink_metadata(&at).is_ok_and(|found| found.file_type().is_socket()) {
+                let _ = std::fs::remove_file(&at);
+            }
         }
         Ok(())
     }
@@ -435,9 +440,24 @@ fn not_the_form(not: &crate::forms::NotTheForm) -> (i64, String, Option<Value>) 
     (-32602, not.to_string(), Some(json!({"word": crate::forms::DOOR_FRAME, "verb": not.verb.as_str(), "form": not.form.as_str(), "why": not.why})))
 }
 
-/// Binds the socket at `at`: a door file that no host answers is taken over; one a living host answers is refused.
+/// Binds the socket at `at`. Only a socket that no host answers is a stale door, and it is taken over; a socket a
+/// living host answers is refused. Anything else at the path (a file, a folder, a link) stays as it is, and the
+/// error says what is in the way.
 fn bind(at: &Path) -> io::Result<UnixListener> {
-    if at.exists() {
+    if let Ok(found) = std::fs::symlink_metadata(at) {
+        let kind = found.file_type();
+        if !kind.is_socket() {
+            let what = if kind.is_file() {
+                "an ordinary file"
+            } else if kind.is_dir() {
+                "a folder"
+            } else if kind.is_symlink() {
+                "a link"
+            } else {
+                "something that is no socket"
+            };
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{what} is in the way of the door at {}: it is no door of a host, so it stays as it is; move it away and start again", at.display())));
+        }
         if UnixStream::connect(at).is_ok() {
             return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("a host already serves the door {}", at.display())));
         }
