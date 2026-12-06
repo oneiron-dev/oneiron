@@ -57,6 +57,8 @@ pub struct Filler {
     kept_from: Option<u64>,
     /// The entry for `serve` writes one byte after its answer's form.
     byte_after_answer: bool,
+    /// The entry for `serve` takes only a request whose route goes to this host and carries no login.
+    route_at: Option<&'static str>,
 }
 
 fn name_under(pack: &str, last: &str) -> Name {
@@ -99,7 +101,7 @@ pub fn filler_of(offer: &Offered) -> (Declaration, Filler) {
     d.ports_filled = vec![port::SLOT];
     d.grant_asked.powers = [describe.clone(), serve].into_iter().collect();
     d.words.error_words = vec![name_under(pack, "unreadable")];
-    (d.clone(), Filler { declaration: d, describe, script, keeps_no_answer, refuses_with: offer.refuses_with, kept_from: offer.describes_its_answer_as_kept_from, byte_after_answer: offer.byte_after_answer })
+    (d.clone(), Filler { declaration: d, describe, script, keeps_no_answer, refuses_with: offer.refuses_with, kept_from: offer.describes_its_answer_as_kept_from, byte_after_answer: offer.byte_after_answer, route_at: offer.route_at })
 }
 
 impl CompiledBody for Filler {
@@ -120,6 +122,9 @@ impl CompiledBody for Filler {
         // The request carries its route's name after the `SlotRequest`'s bytes: read whole and exactly.
         let SlotRequestOnRoute { request, route_name } = postcard::from_bytes::<SlotRequestOnRoute>(&request).ok().filter(|heard| postcard::to_allocvec(heard).ok().as_deref() == Some(&request[..])).ok_or_else(unreadable)?;
         if request.model != model_of(pack.as_str()) || (request.limits.context_tokens, request.limits.max_output_tokens) != (MODEL_CONTEXT_TOKENS, MODEL_MAX_OUTPUT_TOKENS) {
+            return Err(unreadable());
+        }
+        if self.route_at.is_some_and(|host| request.route.host.as_deref() != Some(host) || request.route.login.is_some()) {
             return Err(unreadable());
         }
         if let Some(word) = self.refuses_with {
@@ -181,10 +186,12 @@ pub struct Offered {
     pub byte_after_answer: bool,
     /// From this moment (ms) on the filler's DESCRIBE says that its entry's answer is kept, whatever it said before.
     pub describes_its_answer_as_kept_from: Option<u64>,
+    /// The filler takes only a request whose route goes to this host and carries no login.
+    pub route_at: Option<&'static str>,
 }
 
 pub fn offered(pack: &'static str, script: Script) -> Offered {
-    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false, keeps_answer: false, asks_and_keeps_no_answer: false, refuses_with: None, byte_after_answer: false, describes_its_answer_as_kept_from: None }
+    Offered { pack, script, paid: PaidBy::Free, locality: Locality::ThirdParty, on_this_machine: false, prepaid: false, asks_first: false, keeps_answer: false, asks_and_keeps_no_answer: false, refuses_with: None, byte_after_answer: false, describes_its_answer_as_kept_from: None, route_at: None }
 }
 
 pub fn offer_of(pack: &str) -> String {
