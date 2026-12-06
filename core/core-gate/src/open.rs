@@ -541,9 +541,15 @@ impl Gate {
             after_restart(&mut gate, times)?;
         }
 
-        // 8. The rooting commit of start A or B, in the same open.
-        if empty && matches!(start, Start::OwnersKey | Start::HostedFor { .. }) {
-            rooting::root(&mut gate, start, times, &extra)?;
+        // 8. The rooting commit of start A or B, in the same open. A store whose first commit was made for start A
+        // or B and that holds no root yet (an earlier open's rooting was refused, or the process ended before it)
+        // is rooted by this open: an open of start A or B ends rooted or with the rooting's refusal, never Ok
+        // with no root. Starts C and `Joining` root nothing, on an empty store and on a later open.
+        if matches!(start, Start::OwnersKey | Start::HostedFor { .. }) {
+            let start = if empty { Some(start) } else { rooting_left_undone(&gate) };
+            if let Some(start) = start {
+                rooting::root(&mut gate, start, times, &extra)?;
+            }
         }
         Ok(gate)
     }
@@ -597,6 +603,22 @@ impl Gate {
         }
         self.signing_key = Some(key);
         Ok(answer)
+    }
+}
+
+/// The start of a rooting an earlier open left undone: the store's first commit was made for start A or B (the
+/// Gate's local row keeps which, and the account of start B) and the vault holds no root. `None` on a vault made
+/// with no root (start C: `Gate::root` roots it when its owner says so), on a copy that joins, on a rooted vault.
+fn rooting_left_undone(gate: &Gate) -> Option<Start> {
+    let view = gate.store.snapshot();
+    if gate.folded.rooted || core_vault::log::identity(&view).is_some() {
+        return None;
+    }
+    let local = read_local(&view)?;
+    match local.made_with {
+        MadeWith::OwnersKey => Some(Start::OwnersKey),
+        MadeWith::HostedFor => local.account.map(|account| Start::HostedFor { account }),
+        MadeWith::NoRootYet | MadeWith::Joining => None,
     }
 }
 
