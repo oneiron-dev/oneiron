@@ -10,13 +10,15 @@ answered as no fence (`sandbox.fence.none`), never the in-program fence in its p
 
 ## The three numbers (on the builders' machine)
 
-- SMALL CODE: this build adds 680 lines of Rust code (lib 139, forms 199, interpreter 186, body 119, declaration 50,
-  less the old lib's 13) beside the 1,493 of the pure modules ported ahead (`PORTED.md`); tests added 533 (in the
-  crate and through the host).
-- GOOD FOR CI: `cargo check -p pack-sandbox-runner` after a one-line edit 0.26 to 0.28 s, its tests 2.95 to 3.13 s
-  (`tools/crate_seconds.sh`, three runs); the crate 4,012 lines.
+- SMALL CODE: the first build added 680 lines of Rust code (lib 139, forms 199, interpreter 186, body 119,
+  declaration 50, less the old lib's 13) beside the 1,493 of the pure modules ported ahead (`PORTED.md`). The first
+  mend adds 116 lines of code and 200 of tests (the crate's code 2,178 lines, its tests 2,150; the crate 4,328).
+  `guest_frame` is split: the codec 256 lines, `proposal_receiver` 782.
+- GOOD FOR CI: `cargo check -p pack-sandbox-runner` after a one-line edit 1.04 s, its tests 13.49 s
+  (`tools/crate_seconds.sh`, three runs, the median, with the machine's load near 20 at the time; the first build
+  measured 0.26 to 0.28 s and 2.95 to 3.13 s on a quieter machine).
 - UNTANGLED: the crate names `core-pack-api` and no other crate of the core (dev-dependencies: `proofs-host`, the core
-  crates the tests name, `proptest`). Files opened outside the folder: 24.
+  crates the tests name, `proptest`). Files opened outside the folder: 24 in the first build, 10 in the first mend.
 
 ## Where this pack stands in a guest's run (the core since the runner join, J1)
 
