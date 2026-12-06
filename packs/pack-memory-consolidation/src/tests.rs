@@ -138,3 +138,27 @@ proptest::proptest! {
         }
     }
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(16))]
+    /// Line 14 of the second reading: on a subject of up to 4,096 claims replacing up to 1,000 claims, the one pass
+    /// lists under each replaced claim exactly the heads that replace it, in order: what a filter of the whole subject
+    /// for each replaced claim gave, with one walk of the subject instead of one for each.
+    #[test]
+    fn one_pass_over_a_large_subject_lists_the_live_replacements_of_each_claim_as_a_filter_per_claim_would(olds in proptest::collection::vec(proptest::option::of(0u16..1_000), 0..4_096)) {
+        use core_pack_api::base::Id;
+        use core_pack_api::rows::scope::Place;
+        use core_pack_api::rows::store::RowKey;
+        let purpose = core_pack_api::base::fingerprint::Purpose::new("consolidate.test");
+        let old_id = |n: u16| Id::of(purpose, &[&n.to_be_bytes()]);
+        let place = Place::whole_world(Id::of(purpose, &[b"world"]));
+        let keys: Vec<RowKey> = (0..olds.len() as u32).map(|i| RowKey::new(core_pack_api::rows::memory::TABLE_CLAIM, i.to_be_bytes().to_vec())).collect();
+        let by_old = crate::body::live_replacements_by_old(keys.iter().zip(&olds).map(|(key, old)| (key, place, old.map(old_id))));
+        let replaced: std::collections::BTreeSet<u16> = olds.iter().flatten().copied().collect();
+        proptest::prop_assert_eq!(by_old.len(), replaced.len());
+        for n in replaced {
+            let filtered: Vec<&RowKey> = keys.iter().zip(&olds).filter(|(_, old)| **old == Some(n)).map(|(key, _)| key).collect();
+            proptest::prop_assert_eq!(by_old[&old_id(n)].iter().map(|(key, _)| *key).collect::<Vec<_>>(), filtered);
+        }
+    }
+}

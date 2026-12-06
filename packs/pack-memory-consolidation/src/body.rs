@@ -3,6 +3,7 @@
 
 use crate::declaration::declaration;
 use crate::forms::*;
+use crate::paging::page_in_windows;
 use crate::plan::{PlanCandidate, PlanHead, PlanRules, Planned, SourceRead, plan_round, quote_at_span};
 use crate::strength::{ArchiveCandidate, ArchivePolicy, StrengthScales, StrengthWeights, archive_fence, offered_to_archive, signals_from_evidence, strength_score};
 use crate::trust::{TurnRole, source_meet, turn_trust_class};
@@ -390,6 +391,7 @@ impl ConsolidateBody {
         // A claim restored since the last run starts a fresh quiet window. A mark is deleted ONLY in the batch that
         // writes it into a strength row: the mark of a claim this act is not shown, or whose row is not written,
         // stays for the job.
+        let seen_keys: BTreeSet<&RowKey> = seen.iter().map(|s| &s.key).collect();
         for (stored, mark) in view.scan(&kinds::TABLE_RESTORED, &[]) {
             let (Some(claim_key), Ok(restored)) = (stored.strip_suffix(b"/restored").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())), mark.read_in_form::<RestoredRow>()) else { continue };
             let mark_key = RowKey::new(kinds::TABLE_RESTORED, stored);
@@ -397,7 +399,7 @@ impl ConsolidateBody {
                 batch = batch.delete(mark_key);
                 continue;
             }
-            if !self.reaches(cx, &mark.place) || seen.iter().any(|s| s.key == claim_key) {
+            if !self.reaches(cx, &mark.place) || seen_keys.contains(&claim_key) {
                 continue;
             }
             let Some((row, claim)) = core.memory().read_row(view, &claim_key).and_then(|row| row.read::<ClaimBody>().map(|claim| (row, claim))) else { continue };
@@ -407,8 +409,14 @@ impl ConsolidateBody {
                 Err(refusal) => refused(&mut run, refusal),
             }
         }
-        // The markers: one for each place at which one claim has two live replacements or more.
+        // The markers: one for each place at which one claim has two live replacements or more. Each subject is read
+        // ONCE, its live replacements grouped by the claim they replace and its open markers' members indexed in one
+        // pass (line 14 of the second reading: no read or scan of a subject per replaced claim).
+        let mut olds_by_subject: BTreeMap<EntityId, BTreeSet<Id>> = BTreeMap::new();
         for (subject, old) in replaced.into_iter().filter(|(subject, _)| Some(*subject) != stopped_subject) {
+            olds_by_subject.entry(subject).or_default().insert(old);
+        }
+        for (subject, olds) in olds_by_subject {
             let about = match self.claims_about(cx, view, core, subject) {
                 Ok(about) => about,
                 Err(refusal) => {
@@ -416,25 +424,31 @@ impl ConsolidateBody {
                     continue;
                 }
             };
-            let live: Vec<(RowKey, Row)> = about.iter().filter(|(_, row, claim)| claim.supersedes.map(|c| c.0) == Some(old) && is_head(row, claim)).map(|(key, row, _)| (key.clone(), row.clone())).collect();
-            for members in two_live_replacements(live.iter().map(|(key, row)| (key.clone(), row.place))) {
-                if about.iter().any(|(key, row, _)| row.kind == kinds::CONFLICT_OPEN && core.memory().sources_of(view, key).is_some_and(|s| s.shown == members)) {
-                    continue;
-                }
-                // NEED[CORE-WRITES-PACK-ROWS]: the marker is a claim of this pack's kind in Memory's claim table (the
-                // brief's section 2); Memory takes a claim labelled Inferred from no writer of the class the Gate
-                // proves for a pack's own job. The job writes none and counts it; it picks no writer class.
-                if job {
-                    run.markers_owed += 1;
-                    continue;
-                }
-                let group: Vec<&(RowKey, Row)> = live.iter().filter(|(key, _)| members.contains(key)).collect();
-                match self.marker(cx, view, core, subject, old, &members, &group) {
-                    Ok(put) => {
-                        batch = batch.and(put);
-                        run.markers_opened += 1;
+            let by_old = live_replacements_by_old(about.iter().map(|(key, row, claim)| (key, row.place, claim.supersedes.map(|c| c.0).filter(|_| is_head(row, claim)))));
+            let opened: BTreeSet<Vec<RowKey>> = about.iter().filter(|(_, row, _)| row.kind == kinds::CONFLICT_OPEN).filter_map(|(key, _, _)| core.memory().sources_of(view, key).map(|s| s.shown)).collect();
+            let rows: BTreeMap<&RowKey, &Row> = about.iter().map(|(key, row, _)| (key, row)).collect();
+            for old in olds {
+                let live: Vec<(RowKey, Row)> = by_old.get(&old).into_iter().flatten().map(|(key, _)| ((*key).clone(), rows[*key].clone())).collect();
+                for members in two_live_replacements(live.iter().map(|(key, row)| (key.clone(), row.place))) {
+                    if opened.contains(&members) {
+                        continue;
                     }
-                    Err(refusal) => refused(&mut run, refusal),
+                    // NEED[CORE-WRITES-PACK-ROWS]: the marker is a claim of this pack's kind in Memory's claim table (the
+                    // brief's section 2); Memory takes a claim labelled Inferred from no writer of the class the Gate
+                    // proves for a pack's own job. The job writes none and counts it; it picks no writer class.
+                    if job {
+                        run.markers_owed += 1;
+                        continue;
+                    }
+                    let in_group: BTreeSet<&RowKey> = members.iter().collect();
+                    let group: Vec<&(RowKey, Row)> = live.iter().filter(|(key, _)| in_group.contains(key)).collect();
+                    match self.marker(cx, view, core, subject, old, &members, &group) {
+                        Ok(put) => {
+                            batch = batch.and(put);
+                            run.markers_opened += 1;
+                        }
+                        Err(refusal) => refused(&mut run, refusal),
+                    }
                 }
             }
         }
@@ -492,32 +506,28 @@ impl ConsolidateBody {
     /// narrowed them to the readers of every source), each with its claim shown to the caller.
     fn strength_page(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: StrengthPageAsked) -> Result<Answer, Refusal> {
         let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(PAGE_AT_MOST) };
-        // A page goes on from the first key after the last one answered: a range read, not the table again per page.
-        let from = asked.after.as_ref().map(|after| [strength_key(after).key, vec![0]].concat()).unwrap_or_default();
-        let mut page = StrengthPage { rows: Vec::new(), next: None };
-        for (stored, row) in view.scan_range(&kinds::TABLE_STRENGTH, &from, None, usize::MAX) {
+        // A page goes on after the last key answered, read in bounded windows: never the rest of the table.
+        let read = |after: Option<&[u8]>, window: usize| view.scan_range(&kinds::TABLE_STRENGTH, &after.map(|a| [a, &[0]].concat()).unwrap_or_default(), None, window);
+        let (rows, more, _) = page_in_windows(read, asked.after.as_ref().map(|after| strength_key(after).key), limit, |stored, row: Row| -> Result<Option<StrengthSeen>, Refusal> {
             if row.kind != kinds::STRENGTH || !row.place.is_inside(&cx.place) {
-                continue;
+                return Ok(None);
             }
-            let (Some(claim_key), Ok(strength)) = (stored.strip_suffix(b"/strength").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())), row.read_in_form::<StrengthRow>()) else { continue };
+            let (Some(claim_key), Ok(strength)) = (stored.strip_suffix(b"/strength").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())), row.read_in_form::<StrengthRow>()) else { return Ok(None) };
             // A strength row whose claim the caller is not shown (archived, closed to him) is not answered.
-            let Ok((_, claim)) = self.claim_shown(cx, view, core, &claim_key) else { continue };
+            let Ok((_, claim)) = self.claim_shown(cx, view, core, &claim_key) else { return Ok(None) };
             // Every source of the claim as it stands NOW (one archived since the row was written, or at a place the
             // reader is not shown, withholds the row).
             if !self.every_source_shown(view, core, &claim_key) {
-                continue;
+                return Ok(None);
             }
             let (score, offered) = self.scored(cx, view, &claim_key, claim.predicate.as_str(), &strength)?;
             if asked.offered_to_archive && !offered {
-                continue;
+                return Ok(None);
             }
-            if page.rows.len() == limit {
-                page.next = page.rows.last().map(|last: &StrengthSeen| last.claim.clone());
-                break;
-            }
-            page.rows.push(StrengthSeen { claim: claim_key, distinct_sources: strength.distinct_sources, sittings_and_speakers: strength.sittings_and_speakers, last_activity: Moment(strength.last_activity), quiet_until: strength.quiet_until.map(Moment), score, offered_to_archive: offered });
-        }
-        Ok(read_only(&page))
+            Ok(Some(StrengthSeen { claim: claim_key, distinct_sources: strength.distinct_sources, sittings_and_speakers: strength.sittings_and_speakers, last_activity: Moment(strength.last_activity), quiet_until: strength.quiet_until.map(Moment), score, offered_to_archive: offered }))
+        })?;
+        let next = rows.last().filter(|_| more).map(|last| last.claim.clone());
+        Ok(read_only(&StrengthPage { rows, next }))
     }
 
     /// `consolidate.conflict.page`: the open markers about one subject that the caller may read, each with its
@@ -526,19 +536,16 @@ impl ConsolidateBody {
     fn conflict_page(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: ConflictPageAsked) -> Result<Answer, Refusal> {
         let subject = EntityId(Id::from_stored(&asked.subject.key).filter(|_| asked.subject.table == TABLE_ENTITY).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "the subject is an entity's key"))?);
         let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(PAGE_AT_MOST) };
-        let mut page = ConflictPage { markers: Vec::new(), next: None };
-        for (key, row, claim) in self.claims_about(cx, view, core, subject)? {
-            if asked.after.as_ref().is_some_and(|after| key <= *after) {
-                continue;
-            }
-            let Some(members) = self.open_marker_members(cx, view, core, &key, &row, &claim) else { continue };
-            if page.markers.len() == limit {
-                page.next = page.markers.last().map(|last: &MarkerSeen| last.marker.clone());
-                break;
-            }
-            page.markers.push(MarkerSeen { marker: key, members, opened_at: row.stamp.when, answer: None });
-        }
-        Ok(read_only(&page))
+        // The subject's claims after the last marker answered, in bounded windows (line 15 of the second reading).
+        let filter = Filter { inside: self.cut(cx), ..Filter::default() };
+        let prefix = subject.0.to_stored();
+        let read = |after: Option<&[u8]>, window: usize| core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &prefix, after, window).into_iter().map(|s| (s.key.key.clone(), s)).collect();
+        let (markers, more, _) = page_in_windows(read, asked.after.as_ref().map(|after| after.key.clone()), limit, |_, s: core_pack_api::rows::memory::Seen| {
+            let members = s.row.read::<ClaimBody>().and_then(|claim| self.open_marker_members(cx, view, core, &s.key, &s.row, &claim));
+            Ok::<_, Refusal>(members.map(|members| MarkerSeen { marker: s.key.clone(), members, opened_at: s.row.stamp.when, answer: None }))
+        })?;
+        let next = markers.last().filter(|_| more).map(|last| last.marker.clone());
+        Ok(read_only(&ConflictPage { markers, next }))
     }
 
     /// The members of a marker while it is OPEN, for the page and the count alike: the marker believed, every member
@@ -670,6 +677,19 @@ pub fn candidate_evidence(speaker: Speaker, imported: bool, labels: &[Source]) -
     };
     let spoken = turn_trust_class(role, imported).unwrap_or(Source::ToolOutput);
     labels.iter().fold(spoken, |trust, label| source_meet(trust, *label))
+}
+
+/// The live replacements of each replaced claim, in ONE pass over a subject's claims: each claim that is a head and
+/// replaces `old` is listed under `old` with its place, in the order given. A claim given with no replaced claim
+/// (none, or not a head) is in no list.
+pub fn live_replacements_by_old<'a>(claims: impl IntoIterator<Item = (&'a RowKey, Place, Option<Id>)>) -> BTreeMap<Id, Vec<(&'a RowKey, Place)>> {
+    let mut by_old: BTreeMap<Id, Vec<(&'a RowKey, Place)>> = BTreeMap::new();
+    for (key, place, old) in claims {
+        if let Some(old) = old {
+            by_old.entry(old).or_default().push((key, place));
+        }
+    }
+    by_old
 }
 
 /// The members of each marker over the live replacements of one claim: grouped by place first, one group for each
