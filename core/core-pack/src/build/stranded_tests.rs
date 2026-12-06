@@ -8,7 +8,7 @@ use core_base::register::Name;
 fn calendar(operations: &[&'static str]) -> Declaration {
     let mut d = Declaration::new(Name::new("calendar"), Version::new(1, 0, 0));
     let mut port = PortDecl::new(Name::new("calendar.free"), Name::new("calendar.in"), Name::new("calendar.out"));
-    let op = |name| PortOperation { name: Name::new(name), reach: Reach::Inside, request: Name::new("calendar.in"), answer: Name::new("calendar.out"), look_up: false, safe_to_repeat: false };
+    let op = |name| PortOperation { name: Name::new(name), reach: Reach::Inside, request: Name::new("calendar.in"), answer: Name::new("calendar.out"), look_up: false, safe_to_repeat: false, awaited: false };
     port.operations = operations.iter().map(|o| op(*o)).collect();
     d.ports_offered = vec![port];
     d

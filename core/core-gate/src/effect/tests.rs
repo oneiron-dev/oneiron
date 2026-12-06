@@ -151,6 +151,7 @@ fn tables_declaring(send: bool) -> Tables {
         answer: Name::new("mail.sent"),
         look_up: false,
         safe_to_repeat: true,
+        awaited: false,
     }];
     mail.ports_offered = vec![smtp];
     // The pack's table of request classes (D10): its send, and the one request it reads outside with.

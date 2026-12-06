@@ -993,3 +993,93 @@ fn the_words_and_purposes_of_call_and_effect_join_the_cores_declaration() {
         assert!(purposes.iter().any(|(_, q)| *q == p), "the purpose {p:?} is in the core's list");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// MW-1: an awaited send
+// ---------------------------------------------------------------------------------------------
+
+const ASKER: Name = Name::new("asker");
+const ASKER_ASK: Name = Name::new("asker.ask");
+const ASKER_ASKED: Name = Name::new("asker.asked");
+const ASKER_WIRE: Name = Name::new("asker.wire");
+const ASKER_WIRE_SEND: Name = Name::new("asker.wire.send");
+
+/// A pack whose one verb sends a request out and waits for the far side's answer (an awaited send).
+fn asker() -> Declaration {
+    let mut d = Declaration::new(ASKER, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.effects = vec![EffectDecl { name: ASKER_ASKED, guarded: false }];
+    d.verbs = vec![VerbDecl::write(ASKER_ASK, Name::new("asker.text"), Name::new("asker.answer"), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[ASKER_ASKED]).calling(ASKER_WIRE, ASKER_WIRE_SEND)];
+    let send = core_pack_api::PortOperation::new(ASKER_WIRE_SEND, core_pack_api::Reach::EffectOutside, Name::new("asker.request"), Name::new("asker.reply")).awaited();
+    d.ports_offered = vec![PortDecl::new(ASKER_WIRE, Name::new("asker.request"), Name::new("asker.reply")).with(send)];
+    d.requests.shapes = vec![core_decls::secret::RequestShape { host: "model.example".into(), method: "POST".into(), path: "/generate".into(), class: core_decls::secret::RequestClass::Send }];
+    d
+}
+
+struct AskerBody;
+
+impl CompiledBody for AskerBody {
+    fn pin(&self) -> Pin {
+        asker().pin()
+    }
+    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if *name != ASKER_ASK {
+            return Err(Refusal::new(Name::new("asker.no_such_verb"), "not a verb of asker"));
+        }
+        let frame: ActInput = postcard::from_bytes(input).map_err(|_| Refusal::new(Name::new("asker.bad_input"), "no frame"))?;
+        let text: String = postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(Name::new("asker.bad_input"), "no text"))?;
+        let request = RequestFrame { host: "model.example".into(), method: "POST".into(), path: "/generate".into(), body: text.into_bytes(), ..RequestFrame::default() };
+        match core.call_port(&core_pack_api::PortCall::new(ASKER_WIRE, ASKER_WIRE_SEND), &request.encode(), None) {
+            core_pack_api::PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+            core_pack_api::PortAnswer::Answered(answer) => Ok(Answer { output: answer, ..Answer::default() }),
+            other => Err(Refusal::new(Name::new("asker.answered_otherwise"), format!("{other:?}"))),
+        }
+    }
+    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// A vault with `asker` installed and on, its port filled with `script`.
+fn open_with_asker(script: &Arc<Script>) -> Bench {
+    let mut ports = Ports::default();
+    ports.outside.insert(ASKER_WIRE, Arc::new(ScriptedPort(script.clone())));
+    let mut b = open_with(vec![asker()], vec![Arc::new(AskerBody)], ports);
+    let (_, batch) = core_pack::install(&b.gate.store.snapshot(), &asker(), place()).expect("the install's rows");
+    commit_rows(&mut b.gate, batch, at(1_100));
+    let verdict = Verdict { hash: asker().content_hash(), passed: true };
+    let batch = core_pack::record_verdict(&b.gate.store.snapshot(), &ASKER, verdict, place()).expect("the verdict's rows");
+    commit_rows(&mut b.gate, batch, at(1_101));
+    crate::open::rebuild_tables(&mut b.gate, at(1_102)).expect("the tables built again");
+    assert!(matches!(b.gate.verbs.get(&ASKER_ASK).map(|r| &r.body), Some(VerbBody::Pack(_))), "asker is on, its body here");
+    b
+}
+
+/// MW-1, T1: a body that calls an awaited send is told to wait (`PortAnswer::Held`); its caller is answered Held,
+/// and ONE commit keeps the act waiting on the send and journals the send's intent, with nothing handed to the port.
+/// The send leaves at the tick after that commit, once, under the act's id.
+#[test]
+fn an_awaited_send_leaves_at_the_tick_after_the_commit() {
+    let script = Script::answering(Vec::new());
+    let mut b = open_with_asker(&script);
+    let before = b.gate.seq();
+    let (held, receipt) = held_of(b.call("ask one", ASKER_ASK, &"hello".to_string(), at(2_000)));
+    assert_eq!(receipt.end, ReceiptEnd::Held, "the caller is answered Held");
+    assert_eq!(held, crate::judge::held_of(receipt.call), "named by the held id of its own call");
+    assert_eq!(b.gate.seq(), before + 1, "the wait and the intent land in the act's one commit");
+    let key = crate::effect::IntentKey { call: receipt.call, number: 0 };
+    let view = b.gate.store.snapshot();
+    let intent = crate::effect::rows::read_intent(&view, &key).expect("reads").expect("the journalled intent");
+    assert_eq!(intent.state, IntentState::IntentWritten);
+    assert_eq!(view.get(&key.row_key()).map(|r| r.stamp.basis), Some(receipt.id.0), "stamped by the act's receipt");
+    let (waiting, _) = waiting::read_waiting(&view, &key.awaited()).expect("the act waits on its send");
+    assert_eq!((waiting.call, waiting.verb), (receipt.call, ASKER_ASK));
+    assert_eq!(script.sends(), 0, "nothing leaves before the commit's tick");
+
+    let report = b.gate.tick(at(3_000), crate::tick::TickBudget::default());
+    assert_eq!(script.sends_under(receipt.call.0), 1, "one send under the act's id, at the tick after the commit: {:?}", report.refused);
+    let intent = crate::effect::rows::read_intent(&b.gate.store.snapshot(), &key).expect("reads").expect("the intent");
+    assert_eq!(intent.state, IntentState::Closed, "the outcome recorded");
+    b.gate.tick(at(4_000), crate::tick::TickBudget::default());
+    assert_eq!(script.sends(), 1, "never sent twice");
+}

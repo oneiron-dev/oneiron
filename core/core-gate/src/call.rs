@@ -1341,7 +1341,7 @@ fn to_the_end(gate: &mut Gate, mut f: Flight, times: Times, asked: &mut Vec<Aske
             let r = Refusal::new(words::WORK_ENTRY_GUARDED, format!("the entry {} of a kind of work would wait on an inner act that is held; a try ends in one commit", judged.verb.name));
             return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
         }
-        Ok(Ran::WaitsOn(inner, random)) => return waiting::keep(gate, &f, &judged, inner, random, times),
+        Ok(Ran::WaitsOn(inner, random, awaited)) => return waiting::keep(gate, &f, &judged, inner, random, awaited, times),
         // The encryption switch: a seal that must wait for the policy parks its act; it is never refused for good.
         Err(r) if waiting::parks_for_policy(&f, &judged, &r) => return waiting::park_for_policy(gate, &f, &judged, times),
         Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
@@ -1523,7 +1523,7 @@ enum Ran {
     Answered(BodyOut),
     /// The body cannot finish before the held inner act is decided (`Answer::waits_on`).
     /// With the seed of the random bytes its body drew, kept with the waiting act.
-    WaitsOn(HeldId, [u8; 32]),
+    WaitsOn(HeldId, [u8; 32], Option<waiting::Awaited>),
 }
 
 /// The body, with no lock held: the view is a snapshot of its own; the Gate holds `&mut` only so
@@ -1624,7 +1624,23 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             }
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             if let Some(held) = answer.waits_on {
-                return Ok(Ran::WaitsOn(HeldId(held.0), random));
+                let held = HeldId(held.0);
+                // MW-1: a body that waits on its own awaited send hands the requests on, to be journalled with the
+                // commit that keeps it waiting, with what the journal records of them (as `write` does).
+                let awaited = waiting::Awaited::of(f.call, &held, outside, || {
+                    let above: &[(RowKey, Id)] = if let Origin::Nested { read, .. } = &f.origin { read } else { &[] };
+                    let inside = inside.iter().flat_map(|inner| inner.served.iter()).filter_map(|key| read.snapshot.get(key).map(|row| (key.clone(), row.version())));
+                    JournalFacts {
+                        carried: judged.audience.route.clone().map(|route| Carried { route, rows: view.shown().iter().map(CarriedRow::from_shown).collect() }),
+                        told: judged.verb.on_outcome.clone().map(|entry| crate::effect::rows::ToldTo { pack: judged.owner.clone(), entry }),
+                        judged_for: Some(judged.input.recipients.clone()),
+                        reads_recipients: judged.verb.reads_recipients,
+                        pack: Some(judged.owner.clone()),
+                        called_by: f.from_outer.by_pack.clone().filter(|pack| judged.owner == core_pack::CORE && *pack != core_pack::CORE),
+                        read: view.served().into_iter().map(|s| (s.key, s.version)).chain(inside).chain(above.iter().cloned()).collect(),
+                    }
+                });
+                return Ok(Ran::WaitsOn(held, random, awaited));
             }
             let read_inside = inside.iter().flat_map(|inner| inner.served.iter().cloned()).collect();
             Ok(Ran::Answered(BodyOut { output: answer.output, batch: answer.batch, acts: Vec::new(), outside, bound, shown: view.shown(), sources: InnerRead::joined(view.sources(), &inside), served: view.served(), read_inside, asked: answer.asked, after: hands::After::Nothing, staged, read_bytes, arms: answer.arms, work: answer.work, work_about: answer.work_about, next: answer.next, made: view.made_by_memory(), ends_in: answer.ends_in, named: made_with::Named { model: answer.served_by_model, kit: answer.handed_kit } }))

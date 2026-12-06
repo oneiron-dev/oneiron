@@ -153,7 +153,15 @@ pub fn read_waiting(view: &dyn View, inner: &HeldId) -> Option<(WaitingAct, Id)>
 
 /// The body of `f` answered that it waits on `inner`: ONE commit keeps the act, with its receipt and
 /// the key of its call at the stage "held" (GA-1). Nothing the body answered is applied.
-pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, random: [u8; 32], times: Times) -> CallAnswer {
+pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, random: [u8; 32], awaited: Option<Awaited>, times: Times) -> CallAnswer {
+    // MW-1: an act that waits on its own awaited send is kept waiting on it, and the same commit journals the send.
+    if awaited.is_some() {
+        if !judged.verb.is_write() {
+            let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the read {} waits on a send: a read sends nothing", judged.verb.name));
+            return refuse(gate, f, Some(judged), r, Stage::Body, times);
+        }
+        return keep_under(gate, f, judged, inner, random, awaited, times);
+    }
     let view = gate.store.snapshot();
     // The inner act is held for its ask, or (a wait two deep, the packs' need MR-5) is itself kept waiting on a
     // held act of its own: its end owes this act's next run the same way (`Flight::ends_the_wait`).
@@ -167,7 +175,24 @@ pub(super) fn keep(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, 
         let r = Refusal::new(super::words::NESTED_ACT_HELD, format!("the body of {verb} waits on the act {}, which the Gate cannot keep it waiting on (no held inner act of this act, or a read)", inner.0));
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
-    keep_under(gate, f, judged, inner, random, times)
+    keep_under(gate, f, judged, inner, random, None, times)
+}
+
+/// MW-1, an awaited send: what the body of an act that waits on its own send asked to leave, with what the journal
+/// records beside it. The commit that keeps the act waiting journals it, so it leaves at the tick after that commit.
+pub(crate) struct Awaited {
+    pub(super) outside: Vec<crate::effect::OutsideRequest>,
+    pub(super) facts: crate::effect::JournalFacts,
+}
+
+impl Awaited {
+    /// `Some` when `inner`, the held act the body answered it waits on, is the awaited send of one of the requests
+    /// its act asked to leave (`IntentKey::awaited`); `facts` is called only then.
+    pub(super) fn of(call: CallId, inner: &HeldId, outside: Vec<crate::effect::OutsideRequest>, facts: impl FnOnce() -> crate::effect::JournalFacts) -> Option<Awaited> {
+        let count = u16::try_from(outside.len()).unwrap_or(u16::MAX);
+        let waits_on_its_send = (0..count).any(|number| crate::effect::IntentKey { call, number }.awaited() == *inner);
+        waits_on_its_send.then(|| Awaited { outside, facts: facts() })
+    }
 }
 
 /// The id a PARKED act's row is kept under in `gate.waiting`: of its call, and apart from the held id of that call
@@ -197,7 +222,7 @@ pub(super) fn parks_for_policy(f: &Flight, judged: &Judged, refusal: &Refusal) -
 /// its next run, which reads the policy again. A run that must still wait parks again on the same row.
 pub(super) fn park_for_policy(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> CallAnswer {
     let random = f.random_seed(gate);
-    keep_under(gate, f, judged, parked_of(f.call), random, times)
+    keep_under(gate, f, judged, parked_of(f.call), random, None, times)
 }
 
 /// For the commit that changes the encryption policy's row, or that joins this copy: the same commit owes the tick
@@ -209,7 +234,7 @@ pub(crate) fn wake_parked(view: &dyn View, batch: Batch) -> Batch {
 }
 
 /// The one commit that keeps the act of `f` under `inner` ([`keep`], [`park_for_policy`]).
-fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, random: [u8; 32], times: Times) -> CallAnswer {
+fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, random: [u8; 32], awaited: Option<Awaited>, times: Times) -> CallAnswer {
     let view = gate.store.snapshot();
     if let Err(r) = GATE_LIFE.go(ActState::Go, ActMove::WaitOnInner, ActState::Held).and_then(|_| super::refused_for_a_packs_input(&gate.read_state(times), f).map_or(Ok(()), Err)) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
@@ -250,11 +275,22 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
         },
     };
+    let header = f.header(row.at, judged.under());
+    // MW-1: the awaited send is journalled in this, the commit that keeps the act waiting on it ("bind and journal"),
+    // with the act's one hold; `tick` sends it after this commit (`effect::work`).
+    // TRIAL[mw1-resumed-bind]: an act resumed from its own ask spends its answer above, before the send leaves, where an act that is not kept waiting binds it in the journal (C29); the journal is handed the act's own origin, so it binds nothing.
+    let journalled = match &awaited {
+        Some(awaited) => match crate::effect::journal_with(&view, &header, &awaited.outside, f.hold, &awaited.facts, times) {
+            Ok(batch) => batch,
+            Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+        },
+        None => Batch::new(),
+    };
     let plan = CommitPlan {
-        header: f.header(row.at, judged.under()),
+        header,
         end: ReceiptEnd::Held,
         word: None,
-        batch: before.put(Draft::of(key, KIND_WAITING, row.at, &row)).and(super::seed_spent(&view, &f.call)),
+        batch: before.put(Draft::of(key, KIND_WAITING, row.at, &row)).and(super::seed_spent(&view, &f.call)).and(journalled),
         arrived: Vec::new(),
         acts: Vec::new(),
         clear: f.clear.clone(),

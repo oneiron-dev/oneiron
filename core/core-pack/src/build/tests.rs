@@ -68,7 +68,7 @@ fn t15_a_newcomer_that_does_not_declare_what_waits_for_it_strands_the_waiter_and
 #[test]
 fn pk6_an_upgrade_that_moves_an_operation_of_its_own_port_outside_the_vault_widens() {
     use crate::declaration::{PortDecl, PortOperation, Reach};
-    let op = |reach, safe_to_repeat| PortOperation { name: n("notes.sync.push"), reach, request: n("notes.in"), answer: n("notes.out"), look_up: false, safe_to_repeat };
+    let op = |reach, safe_to_repeat| PortOperation { name: n("notes.sync.push"), reach, request: n("notes.in"), answer: n("notes.out"), look_up: false, safe_to_repeat, awaited: false };
     let with = |reach, safe| {
         let mut d = notes();
         let mut port = PortDecl::new(n("notes.sync"), n("notes.in"), n("notes.out"));

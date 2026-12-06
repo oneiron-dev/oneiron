@@ -66,6 +66,12 @@ impl IntentKey {
     pub fn id(&self) -> Id {
         Id::of(PURPOSE_INTENT, &[&self.call.0.to_stored(), &self.number.to_be_bytes()])
     }
+    /// MW-1, an awaited send: the held id its act is kept waiting on in `gate.waiting` until the far side's answer is
+    /// recorded, and the id the body is handed (`PortAnswer::Held`). Apart from the act's own held id and from the
+    /// intent's id that an ask about an unknown send names.
+    pub fn awaited(&self) -> crate::types::HeldId {
+        crate::types::HeldId::of(&[b"an awaited send", &self.id().to_stored()])
+    }
     /// The id the far side is sent and asked under. The first request of an act goes under the
     /// act's id itself (GA-5: "a send is first looked up by the act's id"); a later request of the
     /// same act under an id made from the act's id and its number, so that a look-up can tell the

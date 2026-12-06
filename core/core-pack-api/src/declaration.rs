@@ -583,13 +583,27 @@ pub struct PortOperation {
     /// Sent again under the same key, it does no more (GA-5).
     #[serde(default, skip_serializing_if = "is_false")]
     pub safe_to_repeat: bool,
+    /// MW-1, an awaited send: the body that calls this effect outside waits for its answer. The request is journalled
+    /// with the act's commit, which keeps the act waiting (`PortAnswer::Held`); it leaves at the tick after that
+    /// commit, and the act runs again with the far side's answer. Read only for an effect outside. Left out of the
+    /// bytes when false, so a declaration written before it keeps its hash.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub awaited: bool,
 }
 
 impl PortOperation {
     /// An operation of this reach with these forms: the far side cannot be asked what became of it, and it is not
     /// declared safe to send again.
     pub fn new(name: Name, reach: Reach, request: Name, answer: Name) -> PortOperation {
-        PortOperation { name, reach, request, answer, look_up: false, safe_to_repeat: false }
+        PortOperation { name, reach, request, answer, look_up: false, safe_to_repeat: false, awaited: false }
+    }
+    /// The same operation, whose caller waits for the far side's answer (MW-1): see [`PortOperation::awaited`].
+    pub fn awaited(self) -> PortOperation {
+        PortOperation { awaited: true, ..self }
+    }
+    /// An effect outside whose body waits for its answer.
+    pub fn is_awaited_send(&self) -> bool {
+        self.reach == Reach::EffectOutside && self.awaited
     }
     /// A read outside or inside is safe to repeat by what it is; an effect outside only when it says so.
     pub fn repeats_safely(&self) -> bool {

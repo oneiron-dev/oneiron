@@ -1060,6 +1060,13 @@ impl GateCalls<'_> {
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;
                 outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up), never_sent_again: never_sent_again(&gate, &self.pack, call) });
+                // MW-1: an awaited send is journalled the same way; the body is told to wait on it, and the commit
+                // that keeps its act waiting journals it (`waiting::keep`).
+                // TRIAL[mw1-run2]: the act run again after the answer is recorded is not built: the same call would be journalled again.
+                if operation.is_some_and(|o| o.is_awaited_send()) {
+                    let key = crate::effect::IntentKey { call: self.outer, number: u16::try_from(number).map_err(|_| Refusal::new(crate::effect::words::TOO_MANY_REQUESTS, "one act makes at most 65,535 outside requests"))? };
+                    return Ok(PortAnswer::Held(core_pack_api::HeldAct(key.awaited().0)));
+                }
                 return Ok(PortAnswer::Journalled(RequestKey { act: self.outer.0, number }));
             }
             reach

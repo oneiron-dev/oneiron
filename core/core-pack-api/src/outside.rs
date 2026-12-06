@@ -169,7 +169,12 @@ pub enum PortAnswer {
     /// An operation inside whose filler's act waits (for an ask, for a decision): no answer yet. The body answers
     /// [`crate::Answer::waiting_on`] with this id, as for [`crate::InnerCall::Held`]; when the act is decided, the
     /// same call from the same outer act answers for that same act of the filler, and no second one is started.
+    ///
+    /// MW-1, an awaited send ([`crate::PortOperation::awaited`]): the request is journalled with the act's commit and
+    /// leaves at the tick after it; the body answers [`crate::Answer::waiting_on`] with this id, the act is kept
+    /// waiting, and the far side's answer is what the same call answers when the act runs again.
     // CHOICE[G1-held]: a held filler is a fourth answer of a port call, beside the card's three by reach: an entry that fills is judged like every verb, so it can be held like one.
+    // CHOICE[MW-1]: an awaited send answers with the same case as a held filler: to the body both are "no answer yet, wait on this act".
     Held(crate::HeldAct),
     /// An effect outside: journalled with the act and sent after its commit. The outcome reaches the pack later,
     /// under this key, at the entry its verb names in `on_outcome`.
