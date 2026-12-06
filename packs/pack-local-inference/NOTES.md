@@ -2,7 +2,7 @@
 
 THE THREE NUMBERS (on the builders' machine, loaded by other work; `tools/crate_seconds.sh`, one run of three
 checks, the median): `cargo check -p pack-local-inference` after a one-line edit 0.95 s (the workspace's check after
-it 6.64 s), its tests 7.49 s; 4,681 lines of Rust in the crate when measured (4,878 at the hand-in). This build
+it 6.64 s), its tests 7.49 s; 4,681 lines of Rust in the crate when measured. This build
 added about 1,610 lines of code and 785 of tests (5,444 lines in the crate at the hand-in). 110 tests, all pure.
 
 ## What this build is
