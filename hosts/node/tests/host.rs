@@ -25,6 +25,7 @@ use std::process::{Command, Output};
 mod child;
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod child_elsewhere;
+mod carriage;
 mod declared_job;
 mod door;
 mod outside;

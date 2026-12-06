@@ -2,8 +2,10 @@
 //! open: this file and `outside/http.rs` are the only place of the workspace that reads a clock or a random number, and
 //! the only one that opens a socket, asks a resolver for a name or makes a TLS session.
 
+mod door_path;
 mod http;
 
+pub use door_path::{DoorPath, Given, give};
 pub use http::{ACT_HEADER, Address, CERTIFICATE_REFUSED, HttpPort, NAME_NOT_RESOLVED, NO_TLS_SESSION, Network, Reached, Resolver};
 
 use core_base::register::Refusal;

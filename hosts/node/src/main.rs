@@ -1,10 +1,16 @@
 //! The program of the base host. Its commands:
 //!
 //! - `host-node make <data> <keys> [--first-person <name>]`: makes the vault in the empty data folder (its Owner
-//!   holds the key on this machine) and prints `made vault <id> on machine <id>, commit N`.
-//! - `host-node run <data> <keys> [--seats <path>]`: opens the vault and serves its door, the socket `<keys>/door`,
-//!   until `stop`; with `--seats`, also the seats' side of the door at that path, where a caller is proved by its
-//!   own key alone.
+//!   holds the key on this machine) and prints `made vault <id> on machine <id>, commit N`. With `--joining`, it
+//!   makes an empty copy that joins a vault by a pairing (`pair answer`, which names its machine), and prints `made a
+//!   copy to join a vault, commit N; ...`.
+//! - `host-node run <data> <keys> [--seats <path>] [--peer <machine>=<door>]...`: opens the vault and serves its
+//!   door, the socket `<keys>/door`, until `stop`; with `--seats`, also the seats' side of the door at that path,
+//!   where a caller is proved by its own key alone. Each `--peer` names another machine of the vault and the socket
+//!   its door is reached at on this machine (its own door, or the Owner's ssh forward of it): the path door to door.
+//! - `host-node pair answer`: the offer `machine.show_link` gave on a machine of the vault, read from the standard
+//!   input (that call's answer as printed, or the offer's JSON, or its hex), is answered by this joining host through
+//!   its door; the answer is printed, to be redeemed there with `machine.redeem`.
 //! - `host-node [--as <folder>] call <verb> [<arguments as JSON>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>]`:
 //!   one call through the door; the answer is printed as JSON. With `--as`, the call is proved by the key in that
 //!   folder: it signs the Gate's challenge, and each act the Gate asks it to sign first, and the call is told again.
@@ -19,7 +25,11 @@
 //! code is 1; a command line that does not read gives 2.
 
 use core_gate::tick::TickBudget;
+use core_base::fingerprint::Id;
+use core_gate::open::Start;
+use core_machine::MachineId;
 use host_node::door::{self, DOOR_VAR, OwnKey};
+use host_node::outside::{DoorPath, SharedPath};
 use host_node::{Host, Opening};
 use serde_json::{Map, Value, json};
 use std::io::Read;
@@ -27,15 +37,15 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const USAGE: &str = "usage: host-node make <data> <keys> [--first-person <name>] | run <data> <keys> [--seats <path>] | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | key new <folder> [--person <id>] | status | stop | id | <data folder> <keys folder> <turns>";
+const USAGE: &str = "usage: host-node make <data> <keys> [--first-person <name>] [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | key new <folder> [--person <id>] | status | stop | id | <data folder> <keys folder> <turns>";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["make", data, keys, rest @ ..] => make(data, keys, rest),
-        ["run", data, keys] => run(data, keys, None),
-        ["run", data, keys, "--seats", seats] => run(data, keys, Some(seats)),
+        ["run", data, keys, rest @ ..] => run(data, keys, rest),
+        ["pair", "answer"] => pair_answer(),
         ["call", verb, rest @ ..] => call(None, verb, rest),
         ["--as", folder, "call", verb, rest @ ..] => call(Some(folder), verb, rest),
         ["key", "new", folder] => key_new(folder, None),
@@ -64,31 +74,70 @@ fn open(opening: Opening) -> Result<Host, ExitCode> {
 }
 
 fn make(data: &str, keys: &str, rest: &[&str]) -> ExitCode {
-    let first_person = match rest {
-        [] => String::new(),
-        ["--first-person", name] => (*name).to_string(),
-        _ => return usage(),
-    };
+    let (mut first_person, mut start) = (String::new(), Start::OwnersKey);
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        match (*word, words.clone().next()) {
+            ("--first-person", Some(name)) => {
+                first_person = (*name).to_string();
+                words.next();
+            }
+            ("--joining", _) => start = Start::Joining,
+            _ => return usage(),
+        }
+    }
+    let joining = matches!(start, Start::Joining);
     let full = std::fs::read_dir(data).map(|mut entries| entries.next().is_some()).unwrap_or(false);
     if full {
         eprintln!("host.not_empty: the folder {data} already holds a vault; `host-node run {data} {keys}` opens it");
         return ExitCode::from(1);
     }
-    let host = match open(Opening { first_person, ..Opening::on_this_machine(data.into(), keys.into()) }) {
+    let host = match open(Opening { first_person, start, ..Opening::on_this_machine(data.into(), keys.into()) }) {
         Ok(host) => host,
         Err(code) => return code,
     };
+    if joining {
+        // The machine's own key, and so its id, is made when it answers a pairing: `pair answer` names it.
+        println!("made a copy to join a vault, commit {}; its machine is named by `pair answer`", host.gate().seq());
+        host.close();
+        return ExitCode::SUCCESS;
+    }
     let vault = host.gate().open_report().ok().and_then(|report| report.vault).map_or_else(|| "-".to_string(), |v| v.0.to_hex());
     println!("made vault {vault} on machine {}, commit {}", host.gate().machine().to_hex(), host.gate().seq());
     host.close();
     ExitCode::SUCCESS
 }
 
-fn run(data: &str, keys: &str, seats: Option<&str>) -> ExitCode {
-    let mut host = match open(Opening::on_this_machine(data.into(), keys.into())) {
+/// A machine as its id is printed (66 hex characters).
+fn machine_of(text: &str) -> Option<MachineId> {
+    core_base::hex::decode_vec_any_case(text).and_then(|bytes| Id::from_stored(&bytes)).map(MachineId)
+}
+
+fn run(data: &str, keys: &str, rest: &[&str]) -> ExitCode {
+    let path = DoorPath::new();
+    let mut peers = Vec::new();
+    let mut seats = None;
+    for pair in rest.chunks(2) {
+        match pair {
+            ["--seats", at] => seats = Some(*at),
+            ["--peer", peer] => {
+                let Some((machine, at)) = peer.split_once('=') else { return bad(&format!("--peer takes <machine>=<door>: {peer}")) };
+                let Some(machine) = machine_of(machine) else { return bad(&format!("--peer names no machine id: {machine}")) };
+                path.peer(machine, at);
+                peers.push(machine);
+            }
+            _ => return usage(),
+        }
+    }
+    let opening = Opening { path: SharedPath::new(path.clone()), ..Opening::on_this_machine(data.into(), keys.into()) };
+    let mut host = match open(opening) {
         Ok(host) => host,
         Err(code) => return code,
     };
+    host.hear_at_door(path.given());
+    for machine in peers {
+        host.meet(machine);
+    }
     let at = door::door_in(&PathBuf::from(keys));
     println!("serving at {} (export {DOOR_VAR}={})", at.display(), at.display());
     if let Some(seats) = seats {
@@ -135,6 +184,22 @@ fn key_new(folder: &str, person: Option<&str>) -> ExitCode {
     }
     println!("{made}");
     ExitCode::SUCCESS
+}
+
+fn pair_answer() -> ExitCode {
+    let mut text = String::new();
+    if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+        return bad(&format!("the standard input does not read: {e}"));
+    }
+    let text = text.trim();
+    let params = match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(answer)) if answer.contains_key("output_raw") => json!({"offer_raw": answer["output_raw"]}),
+        Ok(Value::Object(answer)) if answer.contains_key("output") => json!({"offer": answer["output"]}),
+        Ok(Value::String(hex)) => json!({"offer_raw": hex}),
+        Ok(offer) => json!({"offer": offer}),
+        Err(_) => json!({"offer_raw": text}),
+    };
+    through_door("answer_pairing", params)
 }
 
 fn call(as_folder: Option<&str>, verb: &str, rest: &[&str]) -> ExitCode {

@@ -18,6 +18,12 @@
 //! - `hand_signed_acts` (`call`, `acts_raw`: each signed act, postcard in hex): handed to the Gate for the next telling
 //!   of that call.
 //! - `stop`: the host answers, stops serving, and closes the vault.
+//! - `answer_pairing` (`offer` as the JSON of the offer `machine.show_link` gave, or `offer_raw` in hex): the joining
+//!   machine's answer to it, in the shape of a done call (`output`, `output_raw`), to be redeemed on the machine that
+//!   showed the link.
+//! - `give` (`from`: a machine; `units`: each in hex): another machine hands this one what the path carries
+//!   ([`crate::outside::DoorPath`]). It is answered on the door's own thread, beside the host's loop, so that two
+//!   hosts that hand each other units at the same moment never wait on each other.
 //!
 //! One door, two sides. The OWNER'S SIDE is `<keys>/door`, reached by whoever may read the keys folder: there `as`
 //! may be this machine's key, and only there is `stop` taken. The SEATS' SIDE is a second socket at a path the
@@ -26,6 +32,7 @@
 //! what the caller presents, and every refusal of a call is the Gate's.
 
 use crate::Host;
+use crate::outside::Given;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::tick::TickBudget;
@@ -80,6 +87,14 @@ struct Asked {
     reply: mpsc::Sender<Answer>,
 }
 
+impl Host {
+    /// What other machines hand to this machine's door from now on is kept in `given`, which the path the host was
+    /// opened with takes from (`outside::DoorPath::given`). A host that hears nothing at its door refuses a `give`.
+    pub fn hear_at_door(&mut self, given: Given) {
+        self.given = Some(given);
+    }
+}
+
 /// An answer for the conversation to write, and a token it drops once the line is written (or cannot be).
 struct Answer {
     line: String,
@@ -103,14 +118,18 @@ impl Host {
         let (send, asked) = mpsc::channel::<Asked>();
         let mut accepting = Vec::new();
         for (at, listener, side) in listeners {
-            let (send, stopped) = (send.clone(), stopped.clone());
-            accepting.push((at, std::thread::spawn(move || accept(listener, side, send, stopped))));
+            let (send, stopped, given) = (send.clone(), stopped.clone(), (side == Side::Owners).then(|| self.given.clone()).flatten());
+            accepting.push((at, std::thread::spawn(move || accept(listener, side, send, stopped, given))));
         }
         drop(send);
         let budget = TickBudget::default();
         let mut stop = false;
         while !stop {
             let turn = self.turn(budget);
+            // A machine the path did not reach is said once per try, with the path's word (its next try waits out a pause).
+            for (machine, refusal) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().err().map(|refusal| (machine, refusal))) {
+                eprintln!("host.path: the machine {} was not reached: {}: {}", machine.0.to_hex(), refusal.word.as_str(), refusal.why);
+            }
             let wait = if turn.tick.more || self.gate.owes_work() { Duration::ZERO } else { self.until(turn.tick.next_wake).min(LONGEST_SLEEP) };
             let mut next = match asked.recv_timeout(wait) {
                 Ok(one) => Some(one),
@@ -160,6 +179,9 @@ impl Host {
             "call" => self.door_call(params, side),
             "acts_to_sign" => Ok(self.door_acts_to_sign(&params)),
             "hand_signed_acts" => self.door_hand_signed_acts(params),
+            "answer_pairing" if side == Side::Owners => self.door_answer_pairing(&params),
+            "give" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it was opened with no path door to door".into(), None)),
+            "answer_pairing" | "give" => Err(not_the_owners_side("answer_pairing and give are taken on the Owner's side of the door alone")),
             "stop" if side == Side::Owners => return (result(id, json!({"stopping": true, "commit": self.gate.seq()})), true),
             "stop" => Err(not_the_owners_side("stop is taken on the Owner's side of the door alone")),
             other => Err((-32601, format!("no method {other} at the door"), None)),
@@ -177,7 +199,30 @@ impl Host {
             "machine": self.gate.machine().to_hex(),
             "commit": self.gate.seq(),
             "first_person": self.gate.first_person().map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
+            "joined": self.gate.open_report().is_ok_and(|r| r.joined),
+            "rooted": self.gate.open_report().is_ok_and(|r| r.rooted),
         })
+    }
+
+    fn door_answer_pairing(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+        let bad = |message: String| (-32602, message, None);
+        let offer: core_machine::pairing::ChallengeBoundPin = match (&params.offer_raw, &params.offer) {
+            (Some(text), _) => {
+                let bytes = core_base::hex::decode_vec_any_case(text).ok_or_else(|| bad(format!("offer_raw is not hex: {text}")))?;
+                postcard::from_bytes(&bytes).map_err(|e| bad(format!("offer_raw is no offer: {e}")))?
+            }
+            (None, Some(offer)) => serde_json::from_value(offer.clone()).map_err(|e| bad(format!("the offer does not read: {e}")))?,
+            (None, None) => return Err(bad("answer_pairing names no offer".into())),
+        };
+        match self.answer_pairing(&offer) {
+            Ok(answer) => Ok(json!({
+                "answer": "done",
+                "machine": self.gate.machine().to_hex(),
+                "output": serde_json::to_value(&answer).unwrap_or(Value::Null),
+                "output_raw": core_base::hex::encode(&postcard::to_allocvec(&answer).unwrap_or_default()),
+            })),
+            Err(refusal) => Err((1, refusal.to_string(), Some(json!({"word": refusal.word.as_str(), "why": refusal.why})))),
+        }
     }
 
     fn door_challenge(&mut self, params: &Params) -> Value {
@@ -287,6 +332,8 @@ struct Params {
     #[serde(rename = "as")]
     as_: Option<Value>,
     acts_raw: Option<Vec<String>>,
+    offer: Option<Value>,
+    offer_raw: Option<String>,
     /// The field of `args` the caller filled from its standard input, as a text.
     stdin: Option<String>,
 }
@@ -352,22 +399,44 @@ fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> String {
 }
 
 /// Takes every connection to the door, each on a thread of its own that hands its lines to the host's loop.
-fn accept(listener: UnixListener, side: Side, send: mpsc::Sender<Asked>, stopped: Arc<AtomicBool>) {
+fn accept(listener: UnixListener, side: Side, send: mpsc::Sender<Asked>, stopped: Arc<AtomicBool>, given: Option<Given>) {
     for stream in listener.incoming() {
         if stopped.load(Ordering::SeqCst) {
             return;
         }
         let Ok(stream) = stream else { continue };
-        let send = send.clone();
-        std::thread::spawn(move || converse(stream, side, send));
+        let (send, given) = (send.clone(), given.clone());
+        std::thread::spawn(move || converse(stream, side, send, given));
     }
 }
 
-fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>) {
+/// The answer to a `give`, made on the door's thread when this host hears other machines at its door; `None` for
+/// every other line.
+fn given_here(line: &str, given: Option<&Given>) -> Option<String> {
+    let given = given?;
+    let request: Request = serde_json::from_str(line).ok()?;
+    if request.method.as_deref() != Some("give") {
+        return None;
+    }
+    let id = request.id.unwrap_or(Value::Null);
+    let params = request.params.as_deref().and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok());
+    Some(match given.give(params.as_ref()) {
+        Ok(taken) => result(id, taken),
+        Err(why) => error(id, -32602, &why, None),
+    })
+}
+
+fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>, given: Option<Given>) {
     let Ok(mut out) = stream.try_clone() else { return };
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
         if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(answer) = given_here(&line, given.as_ref()) {
+            if writeln!(out, "{answer}").and_then(|()| out.flush()).is_err() {
+                return;
+            }
             continue;
         }
         let (reply, answer) = mpsc::channel();
@@ -394,6 +463,22 @@ pub fn ask_raw(door: &Path, method: &str, params: &str) -> io::Result<Value> {
     stream.flush()?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
+    serde_json::from_str(&line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the door's answer is no JSON: {e}")))
+}
+
+/// One request through the door at `door`, waiting at most `wait` to connect, write and read: the path's hand-over
+/// to another machine's door, which must not hold the host's loop up for longer.
+pub fn ask_waiting(door: &Path, method: &str, params: &Value, wait: Duration) -> io::Result<Value> {
+    let mut stream = UnixStream::connect(door)?;
+    stream.set_read_timeout(Some(wait))?;
+    stream.set_write_timeout(Some(wait))?;
+    writeln!(stream, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))?;
+    stream.flush()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line)?;
+    if line.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the door closed without an answer"));
+    }
     serde_json::from_str(&line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the door's answer is no JSON: {e}")))
 }
 

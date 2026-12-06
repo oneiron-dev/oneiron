@@ -33,10 +33,52 @@ The first run came before the mend of the Gate's entries (brief 22) and of Repli
 on the four entries as the trial left them, and the marks `TRIAL[host-2]` to `TRIAL[host-6]` say what each mend changes.
 `TRIAL[host-1]` is gone: the outside port is handed in.
 
+## The loop carries the exchange (core wave of 4 Dec, builder cw-c-hostloop-1)
+
+Before this run `Host::run` only took what arrived and ticked: it never sent, and it called the plain `receive`, so two
+machines that ran the host program exchanged nothing. One turn is now: take what arrived and hand it in (`carry_in`), one
+tick, then hand each machine what the Gate says it is owed (`carry_out`). THE HOST DECIDES NOTHING: what a machine is handed
+is `Gate::units_for(peer)`, every piece of large bytes is `Gate::piece_for(peer, ask)`, and every unit and piece is judged
+by the Gate's `receive_asking`. The loop keeps carrier state only:
+- the frames on the path: every message is a kind byte and its bytes (unit 0, ask 1, piece 2: the ask's length in 4 bytes,
+  the ask, the piece). The Gate's own sends through the path (Replica's retry, an erase's marks) go through `UnitFrames`,
+  which frames them as units. A message of a kind not known here is handed to the Gate as it came: it refuses it with its word;
+- the asks: an ask of the Gate that no piece kept here answers is owed to the sending machine, the row waits (the report
+  counts it in `waiting`, nothing of it written), and the run is handed in again in the turn its piece arrives; a newer run of
+  the same sender replaces it (there is no cursor per peer: every run is the whole state its sender gives). A piece is kept
+  only from a machine whose run waits here, until that run lands. A refused ask is answered with nothing;
+- the hand-overs: per machine, the commit its units were last handed at (`units_for` is asked again only after a commit),
+  and the pause after the path refused it: 1 s, doubled with each refusal in a row up to 60 s. Everything owed is kept while
+  it lasts; `run` sleeps until the earliest of the tick's next wake and the next try (never longer than `longest_sleep`);
+- the work of one turn: at most `Carriage::machines_a_turn` (16) machines are looked at, in turn from where the last turn
+  stopped, each with at most one `units_for` and one send. The units a machine is handed are the Gate's whole answer (no
+  cursor yet); a piece is bounded by the Gate's Setting for the bytes of one staging; a turn takes everything that arrived.
+  The three numbers are `Opening::carriage` (`Carriage::default`).
+- TRIAL[cw-c-hostloop-1]: the Gate has no call that names the machines to exchange with (NEED-NOW `Gate::peers` to the
+  lead). Until it has, the loop offers units to the machines it met at its doors: the machine a redeem on this machine
+  paired (read from the Gate's answer to `machine.redeem`), the machine whose offer this machine answered, and every machine
+  a unit of which the Gate took or knew. They are kept in memory only.
+
+Found on the way (for the core): between two loops that tick, the exchange never comes to rest. The receipts of
+`gate.tick` and `gate.receive` (`gate.receipt`, `gate.receipt_signature`) travel; each one taken leaves work that the next
+tick ends with a receipt of its own, which travels back: two units a turn each way, for ever, on two idle machines. The
+hand-driven exchange (`exchange_until_quiet`) never ticks, so it came to rest. The tests run a fixed number of rounds.
+
+Tests of this run (five, `tests/carriage/`, a module of `tests/host.rs`; two hosts on two temporary folders, a path in
+memory that can be taken down and counts what it carries, paired the real way, then moved by `Host::run` alone):
+- `carriage::the_two_loops_alone_carry_the_vault_both_ways_and_a_record_written_on_one_is_on_the_other` (piece 1);
+- `carriage::large_bytes::a_row_that_names_large_bytes_is_on_the_second_machine_with_them_after_the_loops_ran` (piece 2:
+  the row waits for the piece asked, then lands with its bytes);
+- `carriage::a_path_that_refuses_loses_nothing_and_the_pause_between_tries_doubles_to_its_bound` (piece 3: one try per
+  pause, 1, 2, 4, 8, 16, 32, 60, 60, 60 s, and the record written meanwhile arrives once the path is back);
+- `carriage::a_machine_removed_after_its_pairing_is_handed_nothing_more` (piece 4);
+- `carriage::with_no_path_the_loop_turns_as_before_and_a_turn_costs_no_error` (piece 5: `NoPath`, the base host as it ships).
+Pieces 1 to 4 fail on the host before this run; piece 5 holds before and after.
+
 Where a stopwatch or a counter of the engine will hang in this crate (named, not built; the meter is a value handed in at
 open beside the ports, and the host owns the stopwatch because nothing below it reads a clock):
 After the second core wave's join of large bytes between machines (builder g8-joins-4): `cargo check -p host-node` **0.42 s** | `cargo test -p host-node` **4.92 s** | **3,365** lines of Rust (`RUNS=1 JOBS=5 tools/crate_seconds.sh host-node`, on the builders' host beside other builds).
-- cw2-g8-host-1 | CONTRACT-GAP | medium | `Host::receive_asking(ask)` hands the Gate a carrier of one encoded ask to the sending machine, and `Host::piece_for(peer, ask)` answers a peer's ask. The host's own loop (`turn`, `run`) still calls the plain `receive`: the path between machines (`core_replica::Port`) sends and takes and carries no request with its answer, so in the loop a row that names large bytes this machine lacks waits (`ReceiveReport::waiting`), nothing of it written, until a receive that can ask takes it. A driver between machines with a request and an answer, handed in at open, ends it.
+- cw2-g8-host-1 | CONTRACT-GAP | medium | `Host::receive_asking(ask)` hands the Gate a carrier of one encoded ask to the sending machine, and `Host::piece_for(peer, ask)` answers a peer's ask. The host's own loop (`turn`, `run`) still calls the plain `receive`: the path between machines (`core_replica::Port`) sends and takes and carries no request with its answer, so in the loop a row that names large bytes this machine lacks waits (`ReceiveReport::waiting`), nothing of it written, until a receive that can ask takes it. A driver between machines with a request and an answer, handed in at open, ends it. MENDED in the core wave (cw-c-hostloop-1): the loop carries the ask and its answer as frames of its own on the same path (below, "The loop carries the exchange").
 
 - `Host::open`: seconds to open, and to make, a vault in a folder (the Gate's own figure of `open` is inside it);
 - `Host::call`, `Host::tick`, `Host::receive`: seconds per entry as the host sees them, the Gate's seconds apart from the host's;

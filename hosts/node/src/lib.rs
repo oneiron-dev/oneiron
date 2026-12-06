@@ -2,9 +2,11 @@
 //! works without", and chapter 16).
 //!
 //! A host does five things and decides nothing: it opens a vault in a folder on disk ([`Host::open`]), carries a call
-//! in and its answer out ([`Host::call`]), ticks with the time it reads ([`Host::tick`]), hands what arrived from
-//! another machine to the Gate ([`Host::receive`]), and closes ([`Host::close`]). [`Host::run`] is the one loop over
-//! the last three. Admission, intent and settlement stay the Gate's; no rule of a notion is here.
+//! in and its answer out ([`Host::call`]), ticks with the time it reads ([`Host::tick`]), carries the exchange with
+//! the other machines of the vault ([`Host::receive`], [`Host::send_to`]), and closes ([`Host::close`]).
+//! [`Host::run`] is the one loop: each turn takes what arrived, ticks, and hands each machine what the Gate says it
+//! is owed, through the path handed in at open ([`Carriage`] bounds a turn). Admission, intent, settlement and what
+//! is sent to whom stay the Gate's; no rule of a notion is here.
 //!
 //! Everything the engine reads from outside itself is a value handed in at open ([`Opening`]): the two folders, the
 //! clock, the random numbers, the path between machines, the network and the Gate's other ports. [`outside`] holds
@@ -29,6 +31,7 @@ use core_gate::open::{FreshSource, OpenArgs, Start, StoreAt};
 use core_gate::receive::ReceiveReport;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Ports, Times};
+use core_gate::core_body::part_b::machine::REDEEM;
 use core_machine::MachineId;
 use core_machine::pairing::{ChallengeBoundPin, PairingAnswer};
 use core_pack_api::{CompiledBody, Declaration, PortOperation};
@@ -75,6 +78,72 @@ pub struct Opening {
     /// in the base host, so no act here or from elsewhere raises the line above format 1 while the pins of a second
     /// key are not built.
     pub line_raise_allowed: bool,
+    /// The bounds of what one turn of the loop carries to the other machines of the vault.
+    pub carriage: Carriage,
+}
+
+/// The bounds of what one turn of [`Host::run`] carries between machines. Set at open ([`Opening::carriage`]); the
+/// base host keeps [`Carriage::default`]. What one machine is handed in a turn is the Gate's (`Gate::units_for`), and
+/// a piece of large bytes is bounded by the Gate's Setting for the bytes of one staging.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Carriage {
+    /// The machines one turn looks at, at most (each costs at most one `Gate::units_for` and one send); the others
+    /// are looked at in the next turns, in turn.
+    pub machines_a_turn: usize,
+    /// The pause after the path refused a machine, in milliseconds of the host's clock: the first one, doubled with
+    /// each refusal in a row up to [`Carriage::longest_pause_ms`]. While it lasts, no turn tries that machine.
+    pub first_pause_ms: u64,
+    pub longest_pause_ms: u64,
+}
+
+impl Default for Carriage {
+    /// 16 machines a turn; a pause of 1 s after the path refused, doubled up to 60 s.
+    fn default() -> Carriage {
+        Carriage { machines_a_turn: 16, first_pause_ms: 1_000, longest_pause_ms: 60_000 }
+    }
+}
+
+/// What travels on the path between two hosts: each message is one frame, a kind byte and its bytes. A unit is the
+/// Gate's (`Gate::units_for`); an ask for a piece of the large bytes a row names and its answer are the carriage of
+/// `Gate::receive_asking` between two loops. The Gate's own sends through the path (a retry, an erase's marks) are
+/// framed as units by [`UnitFrames`]. A message of no kind known here is handed to the Gate as a unit, as it came:
+/// the Gate refuses it with its own word.
+mod frame {
+    pub const UNIT: u8 = 0;
+    pub const ASK: u8 = 1;
+    /// The answer to an ask: the ask's length (4 bytes, little-endian), the ask, the piece.
+    pub const PIECE: u8 = 2;
+
+    pub fn of(kind: u8, bytes: &[u8]) -> Vec<u8> {
+        [&[kind][..], bytes].concat()
+    }
+    pub fn piece(ask: &[u8], piece: &[u8]) -> Vec<u8> {
+        let len = u32::try_from(ask.len()).unwrap_or(u32::MAX).to_le_bytes();
+        [&[PIECE][..], &len, ask, piece].concat()
+    }
+    /// The ask and the piece of a piece's frame (after its kind byte); `None` when the length does not fit.
+    pub fn split_piece(rest: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let (len, rest) = rest.split_first_chunk::<4>()?;
+        let len = usize::try_from(u32::from_le_bytes(*len)).ok()?;
+        (len <= rest.len()).then(|| (rest[..len].to_vec(), rest[len..].to_vec()))
+    }
+}
+
+/// The loop's answer to an ask of the Gate that no piece kept here answers yet: the ask goes to the machine that sent
+/// the row, and the row waits for its answer.
+const PIECE_ASKED: &str = "asked the machine that sent the row for its large bytes: the piece comes back in a later turn";
+
+/// The path as the Gate holds it: what the Gate sends itself (Replica's retry of an exchange, an erase's marks) leaves
+/// framed as units. The Gate takes nothing from the path; the host takes and hands in.
+struct UnitFrames(SharedPath);
+
+impl Port for UnitFrames {
+    fn send(&mut self, from: MachineId, to: MachineId, units: Vec<Vec<u8>>) -> Result<(), Refusal> {
+        self.0.send(from, to, units.iter().map(|unit| frame::of(frame::UNIT, unit)).collect())
+    }
+    fn take(&mut self, _at: MachineId) -> Vec<(MachineId, Vec<u8>)> {
+        Vec::new()
+    }
 }
 
 impl Opening {
@@ -96,6 +165,7 @@ impl Opening {
             network: Network::reaching_nothing(),
             ports: Ports::default(),
             line_raise_allowed: false,
+            carriage: Carriage::default(),
         }
     }
 }
@@ -122,6 +192,33 @@ pub struct Host {
     place_from_input: BTreeSet<Name>,
     /// The forms the door reads a verb's arguments and output through, walked once at open.
     forms: forms::Forms,
+    carriage: Carriage,
+    /// The machines the loop offers this machine's units to (the stand-in beside `meet_paired`).
+    met: BTreeSet<MachineId>,
+    /// For each machine met: the commit its units were last handed at, and the pause after the path refused it.
+    handed: BTreeMap<MachineId, Handed>,
+    /// The frames owed to a machine with the next hand-over: this machine's asks for large bytes, and this machine's
+    /// answers to that machine's asks. Kept while the path refuses that machine.
+    owed: BTreeMap<MachineId, Vec<Vec<u8>>>,
+    /// The pieces each machine answered this machine's asks with, by ask, kept until the run they serve lands.
+    pieces: BTreeMap<MachineId, BTreeMap<Vec<u8>, Vec<u8>>>,
+    /// For each sender, its last run whose rows wait for a piece asked of it: handed in again in the turn its pieces
+    /// arrive, and replaced by its next run.
+    waiting: BTreeMap<MachineId, Vec<Vec<u8>>>,
+    /// Where the next turn's hand-overs start among the machines met.
+    next: usize,
+    /// What other machines hand to this machine's door, when the host hears them there ([`Host::hear_at_door`]).
+    given: Option<outside::Given>,
+}
+
+/// What the loop knows of its hand-overs to one machine.
+#[derive(Clone, Copy, Debug, Default)]
+struct Handed {
+    /// The commit number this machine's units were last handed at; none since the path last refused.
+    at_commit: Option<u64>,
+    /// The pause after the path's last refusal (0: it did not refuse the last try), and the moment of the next try.
+    pause_ms: u64,
+    retry_at: u64,
 }
 
 /// What one turn of the loop did.
@@ -129,18 +226,21 @@ pub struct Host {
 pub struct Turn {
     pub received: Vec<(MachineId, ReceiveReport)>,
     pub tick: TickReport,
+    /// What the turn handed each machine: the number of units, or the path's refusal. A machine that was owed
+    /// nothing, or whose pause after a refusal lasts, is not named.
+    pub sent: Vec<(MachineId, Result<usize, Refusal>)>,
 }
 
 impl Host {
     /// Opens the vault in the folders given; on an empty folder, makes it.
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
-        let Opening { data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network, mut ports, line_raise_allowed } = opening;
+        let Opening { data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network, mut ports, line_raise_allowed, carriage } = opening;
         let keystore = Keystore::open(&keys)?;
         let core = core_gate::tables::core_decl()?;
         let place_from_input = core.verbs.iter().chain(compiled.iter().flat_map(|d| &d.verbs)).filter(|v| v.place == core_pack_api::PlaceFrom::Input).map(|v| v.name.clone()).collect();
         let forms = forms::Forms::of(&core, &compiled, &forms);
         ports.clock = Some(clock.clone());
-        ports.path = Some(Box::new(path.clone()));
+        ports.path = Some(Box::new(UnitFrames(path.clone())));
         ports.steady.get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
         // A host that reaches no destination fills no leaving port: the Gate then refuses a verb that needs one at
         // the call ("not available here"), before anything is journalled.
@@ -156,7 +256,8 @@ impl Host {
             .fresh(random)
             .line_raise_allowed(line_raise_allowed)
             .open()?;
-        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, forms })
+        let (met, handed, owed, pieces, waiting) = Default::default();
+        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None })
     }
 
     /// The challenge a caller's key signs for the call `call`. The clock is read once, here, and the moment is kept
@@ -171,7 +272,10 @@ impl Host {
     /// Carries one call in and its answer out: at the moment its challenge was made for, or now when none was asked.
     pub fn call(&mut self, req: CallReq) -> CallAnswer {
         let times = self.asked.remove(&req.call).unwrap_or_else(|| self.clock.now());
-        self.gate.call(req, times)
+        let verb = req.verb.clone();
+        let answer = self.gate.call(req, times);
+        self.meet_paired(&verb, &answer);
+        answer
     }
 
     /// One call proved by the key this machine signs with (the Owner's key on the Owner's own machine). `None`: this
@@ -180,7 +284,9 @@ impl Host {
     pub fn call_with_this_machines_key(&mut self, call: CallId, verb: Name, input: Vec<u8>, place: Place) -> Option<CallAnswer> {
         let times = self.clock.now();
         let presented = self.gate.present_signing_key(call, times)?;
-        Some(self.gate.call(CallReq { call, verb, input, presented, for_whom: None, place }, times))
+        let answer = self.gate.call(CallReq { call, verb: verb.clone(), input, presented, for_whom: None, place }, times);
+        self.meet_paired(&verb, &answer);
+        Some(answer)
     }
 
     /// Brings the Owner's own archive (`files`, as `replica.export` gave them) into this machine's empty copy, one
@@ -197,7 +303,9 @@ impl Host {
     /// answer is carried out, to be redeemed there.
     // TRIAL[host-6]: the pairing's answer is a door of the Gate beside its four entries (`Gate::answer_pairing`), and without it no second machine ever holds the vault; brief 22 says whether it becomes a verb of `call` or stays a door.
     pub fn answer_pairing(&mut self, offer: &ChallengeBoundPin) -> Result<PairingAnswer, Refusal> {
-        self.gate.answer_pairing(offer, self.clock.now())
+        let answer = self.gate.answer_pairing(offer, self.clock.now())?;
+        self.met.insert(offer.shown_on);
+        Ok(answer)
     }
 
     /// One tick at the time the host reads.
@@ -209,7 +317,7 @@ impl Host {
     /// order they arrived. This entry has no way to the sending machine: a row that names large bytes this machine
     /// lacks waits (`ReceiveReport::waiting`), nothing of it written, until [`Host::receive_asking`] takes it.
     pub fn receive(&mut self) -> Vec<(MachineId, ReceiveReport)> {
-        let arrived = self.arrived();
+        let arrived = self.arrived().0;
         arrived.into_iter().map(|(from, units)| (from, self.gate.receive(from, units, self.clock.now()))).collect()
     }
 
@@ -218,7 +326,7 @@ impl Host {
     /// row then lands with its bytes in one commit or not at all; the Gate checks every piece, the carrier moves
     /// bytes only.
     pub fn receive_asking(&mut self, ask: &mut dyn FnMut(MachineId, &[u8]) -> Result<Vec<u8>, Refusal>) -> Vec<(MachineId, ReceiveReport)> {
-        let arrived = self.arrived();
+        let arrived = self.arrived().0;
         arrived.into_iter().map(|(from, units)| (from, self.gate.receive_asking(from, units, self.clock.now(), &mut |bytes| ask(from, bytes)))).collect()
     }
 
@@ -228,33 +336,176 @@ impl Host {
         self.gate.piece_for(peer, ask, self.clock.now())
     }
 
-    /// What has arrived for this machine, as runs of units of one sender in the order they arrived.
-    fn arrived(&mut self) -> Vec<(MachineId, Vec<Vec<u8>>)> {
+    /// Takes what the path holds for this machine: the units, as runs of one sender in the order they arrived, and
+    /// the senders whose pieces arrived. An ask of another machine is answered here by the Gate ([`Host::piece_for`])
+    /// and its piece is owed to that machine (a refused ask is answered with nothing); a piece is kept for the ask it
+    /// answers only from a machine whose run waits for one here.
+    fn arrived(&mut self) -> (Vec<(MachineId, Vec<Vec<u8>>)>, BTreeSet<MachineId>) {
+        let now = self.clock.now();
         let mut runs: Vec<(MachineId, Vec<Vec<u8>>)> = Vec::new();
-        for (from, unit) in self.path.take(self.machine()) {
-            match runs.last_mut() {
-                Some((last, units)) if *last == from => units.push(unit),
-                _ => runs.push((from, vec![unit])),
+        let mut answered = BTreeSet::new();
+        for (from, message) in self.path.take(self.machine()) {
+            match message.split_first() {
+                Some((&frame::ASK, ask)) => {
+                    if let Ok(piece) = self.gate.piece_for(from, ask, now) {
+                        let owed = self.owed.entry(from).or_default();
+                        let answer = frame::piece(ask, &piece);
+                        if !owed.contains(&answer) {
+                            owed.push(answer);
+                        }
+                    }
+                }
+                Some((&frame::PIECE, rest)) => {
+                    if self.waiting.contains_key(&from)
+                        && let Some((ask, piece)) = frame::split_piece(rest)
+                    {
+                        self.pieces.entry(from).or_default().insert(ask, piece);
+                        answered.insert(from);
+                    }
+                }
+                _ => {
+                    let unit = match message.split_first() {
+                        Some((&frame::UNIT, unit)) => unit.to_vec(),
+                        _ => message,
+                    };
+                    match runs.last_mut() {
+                        Some((last, units)) if *last == from => units.push(unit),
+                        _ => runs.push((from, vec![unit])),
+                    }
+                }
             }
         }
-        runs
+        (runs, answered)
+    }
+
+    /// The loop's side of `receive_asking`: each run that arrived, and each run held back whose sender's pieces
+    /// arrived, is handed to the Gate with the pieces kept. An ask no kept piece answers is owed to the sender, the
+    /// Gate is told the piece comes later (the row is not written), and the run is held back until the piece arrives.
+    fn carry_in(&mut self) -> Vec<(MachineId, ReceiveReport)> {
+        let (runs, answered) = self.arrived();
+        // A sender's newer run replaces the one held back: there is no cursor per peer yet, so every run is the
+        // whole state its sender gives this machine (`core_gate::receive::exchange_until_quiet`).
+        for (from, _) in &runs {
+            self.waiting.remove(from);
+        }
+        let mut handed = runs;
+        handed.extend(answered.into_iter().filter_map(|from| self.waiting.remove(&from).map(|units| (from, units))));
+        let now = self.clock.now();
+        let mut received = Vec::with_capacity(handed.len());
+        for (from, units) in handed {
+            let mut missed = false;
+            let (pieces, owed) = (self.pieces.entry(from).or_default(), self.owed.entry(from).or_default());
+            let mut report = self.gate.receive_asking(from, units.clone(), now, &mut |ask| match pieces.get(ask) {
+                Some(piece) => Ok(piece.clone()),
+                None => {
+                    missed = true;
+                    let ask = frame::of(frame::ASK, ask);
+                    if !owed.contains(&ask) {
+                        owed.push(ask);
+                    }
+                    Err(Refusal::new(core_replica::words::PEER_UNREACHABLE, PIECE_ASKED))
+                }
+            });
+            // `receive_asking` has no answer "the piece comes later" (LEAD.md): the loop's own refusal above is a row
+            // that waits, nothing of it written, and is counted so.
+            let refused = report.refused.len();
+            report.refused.retain(|refusal| !(refusal.word == core_replica::words::PEER_UNREACHABLE && refusal.why == PIECE_ASKED));
+            report.waiting += refused - report.refused.len();
+            if missed {
+                self.waiting.insert(from, units);
+            } else {
+                self.pieces.remove(&from);
+            }
+            // TRIAL[cw-c-hostloop-1] (beside `meet_paired`): a sender is met once the Gate took or knew a unit of it.
+            if report.taken + report.known > 0 {
+                self.met.insert(from);
+            }
+            // A machine whose units arrive is reached again: the pause after the path last refused it ends.
+            if let Some(handed) = self.handed.get_mut(&from)
+                && handed.retry_at > 0
+            {
+                handed.retry_at = 0;
+            }
+            received.push((from, report));
+        }
+        self.owed.retain(|_, frames| !frames.is_empty());
+        received
     }
 
     /// Sends `peer` what the Gate says this machine may send it now; gives the number of units sent.
     pub fn send_to(&mut self, peer: MachineId) -> Result<usize, Refusal> {
         let units = self.gate.units_for(peer, self.clock.now());
         let sent = units.len();
-        self.path.send(self.machine(), peer, units).map(|()| sent)
+        self.path.send(self.machine(), peer, units.iter().map(|unit| frame::of(frame::UNIT, unit)).collect()).map(|()| sent)
     }
 
-    /// One turn of the loop: what arrived is handed in, then one tick.
+    /// The loop's side of `send_to`: at most [`Carriage::machines_a_turn`] machines met are looked at, from where the
+    /// last turn stopped; each whose pause after a refusal is over is handed what the Gate says it is owed now (`Gate::units_for`, asked again only after a commit since its last hand-over) with the frames owed to
+    /// it. A refusal of the path keeps everything owed and starts or doubles that machine's pause.
+    fn carry_out(&mut self) -> Vec<(MachineId, Result<usize, Refusal>)> {
+        let (me, now, commit) = (self.machine(), self.clock.now(), self.gate.seq());
+        let machines: Vec<MachineId> = self.met.iter().copied().filter(|machine| *machine != me).collect();
+        let start = self.next % machines.len().max(1);
+        let mut sent = Vec::new();
+        let mut looked = 0;
+        for peer in machines.iter().cycle().skip(start).take(machines.len().min(self.carriage.machines_a_turn)) {
+            looked += 1;
+            let handed = self.handed.entry(*peer).or_default();
+            if now.authority.0 < handed.retry_at {
+                continue;
+            }
+            let units = if handed.at_commit == Some(commit) { Vec::new() } else { self.gate.units_for(*peer, now) };
+            let owed = self.owed.remove(peer).unwrap_or_default();
+            if units.is_empty() && owed.is_empty() {
+                handed.at_commit = Some(commit);
+                continue;
+            }
+            let frames: Vec<Vec<u8>> = units.iter().map(|unit| frame::of(frame::UNIT, unit)).chain(owed.iter().cloned()).collect();
+            match self.path.send(me, *peer, frames) {
+                Ok(()) => {
+                    *handed = Handed { at_commit: Some(commit), pause_ms: 0, retry_at: 0 };
+                    sent.push((*peer, Ok(units.len())));
+                }
+                Err(refusal) => {
+                    handed.pause_ms = handed.pause_ms.saturating_mul(2).clamp(self.carriage.first_pause_ms, self.carriage.longest_pause_ms);
+                    *handed = Handed { at_commit: None, retry_at: now.authority.0.saturating_add(handed.pause_ms), ..*handed };
+                    self.owed.insert(*peer, owed);
+                    sent.push((*peer, Err(refusal)));
+                }
+            }
+        }
+        self.next = start + looked;
+        sent
+    }
+
+    // TRIAL[cw-c-hostloop-1]: the Gate has no call that names the machines this machine exchanges with (LEAD.md, NEED-NOW `Gate::peers`); until it has one, the loop offers units to the machines met at the doors it carries: the machine a redeem on this machine paired, the machine whose offer this machine answered, and every machine a unit of which the Gate took or knew in the loop. They are kept in memory only: after a close, a machine is met again when the other's units arrive. The Gate judges every hand-over (`units_for`, `piece_for`): a machine that is not in the vault, or was removed, is handed nothing.
+    /// Meets `machine`: the loop offers it this machine's units from the next turn on (the Gate judges each hand-over).
+    /// The opener names the machines it set a path to (`--peer`), so that they are met after a close.
+    pub fn meet(&mut self, machine: MachineId) {
+        self.met.insert(machine);
+    }
+
+    /// Meets the machine a redeem on this machine paired, read from the Gate's answer to `machine.redeem`.
+    fn meet_paired(&mut self, verb: &Name, answer: &CallAnswer) {
+        if *verb == REDEEM
+            && let CallAnswer::Done { output, .. } = answer
+            && let Ok(machine) = postcard::from_bytes::<MachineId>(output)
+        {
+            self.met.insert(machine);
+        }
+    }
+
+    /// One turn of the loop: what arrived is handed in, one tick, then each machine is handed what it is owed.
     pub fn turn(&mut self, budget: TickBudget) -> Turn {
-        Turn { received: self.receive(), tick: self.tick(budget) }
+        let received = self.carry_in();
+        let tick = self.tick(budget);
+        Turn { received, tick, sent: self.carry_out() }
     }
 
-    /// The one loop: a turn, then a sleep until the next moment something is due (never longer than `longest_sleep`),
-    /// for as long as `go_on` says so after each turn. No sleep while the tick's budget ran out or the Gate says that
-    /// work is owed at once (`Gate::owes_work`): a host that drives calls itself turns again after a call the same way.
+    /// The one loop: a turn, then a sleep until the next moment something is due or the path may be tried again
+    /// (never longer than `longest_sleep`), for as long as `go_on` says so after each turn. No sleep while the tick's
+    /// budget ran out or the Gate says that work is owed at once (`Gate::owes_work`): a host that drives calls itself
+    /// turns again after a call the same way.
     pub fn run(&mut self, budget: TickBudget, longest_sleep: Duration, mut go_on: impl FnMut(&Turn) -> bool) {
         loop {
             let turn = self.turn(budget);
@@ -262,7 +513,8 @@ impl Host {
                 return;
             }
             if !turn.tick.more && !self.gate.owes_work() {
-                std::thread::sleep(self.until(turn.tick.next_wake).min(longest_sleep));
+                let retry = self.handed.values().filter(|handed| handed.at_commit.is_none() && handed.retry_at > 0).map(|handed| Moment(handed.retry_at)).min();
+                std::thread::sleep(self.until(turn.tick.next_wake.into_iter().chain(retry).min()).min(longest_sleep));
             }
         }
     }

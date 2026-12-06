@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_host-node");
 
+/// The path door to door (run 3, piece 3a).
+mod path;
+
 /// Two folders in a temporary directory, and the door of the vault made there.
 struct Folders {
     dir: tempfile::TempDir,
