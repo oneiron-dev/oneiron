@@ -12,16 +12,24 @@
 //! the join on (or the whole history when they were added with it) until they left. What was written while a member
 //! was in stays readable to them after they leave; nothing written after.
 //!
-//! A source of the four tables is judged at every place it is known by: where it stands here, and where the
-//! derived row's lineage MARK says it was read. A source that does not stand here (deleted, erased, or not arrived
-//! on this machine yet) is judged by its mark alone, and only where a roster here holds the mark's place: absence
-//! never opens. A mark that cannot say its place (an unknown reading), or a place no roster here holds while the
-//! source is not here, admits the Owner alone. It can NOT reach: a row of another table that names no kept source;
-//! the band, place and holders rules beside it (it only narrows).
+//! ABSENCE NEVER OPENS. A kept row names where it belongs through its conversation
+//! (`core_rows::conversation::ConversationBody::within`): the room or private thread whose roster reads it, or none (a
+//! person's own conversation at their home). Rosters are folded here from counted acts and never taken from a peer,
+//! so a turn may land before its roster is folded. A kept row whose conversation is not here or does not read, or
+//! names a roster that is not folded here, or whose place no roster here holds while its conversation names one, is
+//! given to the Owner alone until that roster stands ([`given_to_the_owner_alone`]); only a row of a conversation
+//! that names no roster is judged by place and band where no roster holds its place.
+//!
+//! A source of the four tables is judged at every place it is known by: where it stands here (as a kept row is,
+//! above), and where the derived row's lineage MARK says it was read. A source that does not stand here (deleted,
+//! erased, or not arrived on this machine yet) is judged by its mark alone, and only where a roster here holds the
+//! mark's place. A mark that cannot say its place (an unknown reading), or a place no roster here holds while the
+//! source is not here or names a roster, admits the Owner alone. It can NOT reach: a row of another table that names
+//! no kept source; the band, place and holders rules beside it (it only narrows).
 
 use crate::lineage::{Held, SourceMark};
 use core_base::fingerprint::Id;
-use core_rows::conversation::KEPT_TABLES;
+use core_rows::conversation::{KEPT_TABLES, Within, conversation_of, within_of};
 use core_rows::scope::{Moment, Place, Sight};
 use core_rows::store::{Row, RowKey, View};
 use core_scope::room::RoomRoster;
@@ -70,7 +78,78 @@ impl<'v> Rosters<'v> {
         }
         if holding.all(|(_, sights)| sights.iter().any(|s| s.window.contains(when))) { Judged::Admits } else { Judged::Refuses }
     }
+
+    /// [`Self::judge`] for the kept row at `key`, written at `place` and `when`, by where its conversation says it
+    /// belongs: `NoRoster` only for a person's own conversation at a place no roster holds (place and band judge it);
+    /// a conversation that names a roster admits only where a roster here holds the place and admits the reader; one
+    /// not here, not read, or naming a roster not folded here refuses (absence never opens).
+    fn judge_kept(&self, key: &RowKey, place: &Place, when: Moment) -> Judged {
+        match belongs(self.view, key) {
+            Belongs::Home => self.judge(place, when),
+            Belongs::Roster => match self.judge(place, when) {
+                Judged::Admits => Judged::Admits,
+                Judged::NoRoster | Judged::Refuses => Judged::Refuses,
+            },
+            Belongs::Unknown => Judged::Refuses,
+        }
+    }
 }
+
+/// Where a kept row belongs, as a view holds its conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Belongs {
+    /// Its conversation stands here and names no room and no thread.
+    Home,
+    /// Its conversation names a room or thread whose roster row stands here.
+    Roster,
+    /// Its conversation is not here or does not read, or names a roster not folded here.
+    Unknown,
+}
+
+fn belongs(view: &dyn View, key: &RowKey) -> Belongs {
+    let within = conversation_of(key).and_then(|c| view.get(&c)).and_then(|c| within_of(&c.body));
+    match within {
+        None => Belongs::Unknown,
+        Some(None) => Belongs::Home,
+        Some(Some(roster)) if view.get(&roster_key(roster)).is_some() => Belongs::Roster,
+        Some(Some(_)) => Belongs::Unknown,
+    }
+}
+
+/// The key of the roster row a conversation names.
+pub fn roster_key(within: Within) -> RowKey {
+    match within {
+        Within::Room(room) => RowKey::by_id(TABLE_ROOM, room),
+        Within::Thread(thread) => RowKey::by_id(TABLE_THREAD, thread),
+    }
+}
+
+/// True when the row at `key`, as `view` holds it, is given to the Owner alone because a roster it needs is not
+/// folded here: a kept row that does not belong here yet (module doc), or a row whose lineage names a kept source that
+/// does not (standing), or a kept source gone from here whose mark no roster here holds or cannot say its place. The
+/// commit's two kept floors refuse a kept put whose act was served such a row. A row that is not here answers false
+/// (the view that served it judged it); it can NOT say who else reads a row.
+pub fn given_to_the_owner_alone(view: &dyn View, key: &RowKey) -> bool {
+    let Some(row) = view.get(key) else { return false };
+    let places = Rosters::of(view, Id::of(PURPOSE_NO_READER, &[]));
+    let unrostered = |key: &RowKey, place: &Place| match belongs(view, key) {
+        Belongs::Home => false,
+        Belongs::Roster => places.judge(place, Moment(0)) == Judged::NoRoster,
+        Belongs::Unknown => true,
+    };
+    if KEPT_TABLES.contains(&key.table) && unrostered(key, &row.place) {
+        return true;
+    }
+    let Held::Lineage(lineage) = crate::lineage::lineage_held(view, key) else { return false };
+    lineage.sources.iter().filter(|(source, _)| KEPT_TABLES.contains(&source.table)).any(|(source, mark)| match (view.get(source), mark) {
+        (Some(stands), _) => unrostered(source, &stands.place),
+        (None, SourceMark::Seen { place, .. }) => places.judge(place, Moment(0)) == Judged::NoRoster,
+        (None, SourceMark::Unknown) => true,
+    })
+}
+
+/// The purpose of the reader id [`given_to_the_owner_alone`] folds the rosters for: it asks only where they stand.
+const PURPOSE_NO_READER: core_base::fingerprint::Purpose = core_base::fingerprint::Purpose::new("memory.kept_readers.places_only");
 
 /// True when the reader of `own` may be given the row at `key`, as far as the rosters go: the row itself where it is
 /// one of the four kept tables, and each source its lineage (`lineage`) names of the four tables (module doc). The
@@ -80,7 +159,7 @@ pub fn roster_admits(rosters: &Rosters<'_>, own: &ScopeValue, key: &RowKey, row:
     if rosters.reader != own.reader {
         return roster_admits(&Rosters::of(rosters.view, own.reader), own, key, row, lineage);
     }
-    let own_row = !KEPT_TABLES.contains(&key.table) || core_scope::reader::owner_access(own, &row.place, row.stamp.when) || rosters.judge(&row.place, row.stamp.when) != Judged::Refuses;
+    let own_row = !KEPT_TABLES.contains(&key.table) || core_scope::reader::owner_access(own, &row.place, row.stamp.when) || rosters.judge_kept(key, &row.place, row.stamp.when) != Judged::Refuses;
     own_row && sources_admit(rosters, own, row, lineage)
 }
 
@@ -102,16 +181,20 @@ pub fn sources_admit(rosters: &Rosters<'_>, own: &ScopeValue, row: &Row, lineage
             if standing.is_none() && marked.is_none() {
                 return owner(&row.place, row.stamp.when);
             }
-            standing.into_iter().chain(marked).all(|(place, when)| {
-                owner(&place, when)
-                    || match rosters.judge(&place, when) {
-                        Judged::Admits => true,
-                        Judged::Refuses => false,
-                        // A source that stands at no roster's place is judged by place and band, as the row itself;
-                        // one that is not here is judged by no roster at all: absence never opens.
-                        Judged::NoRoster => standing.is_some(),
-                    }
-            })
+            // The source where it stands is judged as a kept row is: by where its conversation says it belongs.
+            let stands = standing.map(|(place, when)| if owner(&place, when) { Judged::Admits } else { rosters.judge_kept(source, &place, when) });
+            stands != Some(Judged::Refuses)
+                && marked.into_iter().all(|(place, when)| {
+                    owner(&place, when)
+                        || match rosters.judge(&place, when) {
+                            Judged::Admits => true,
+                            Judged::Refuses => false,
+                            // A mark at no roster's place opens only for a source that stands here and belongs to a
+                            // person's own conversation (place and band judge it, as the row itself); a source that
+                            // is not here, or names a roster, is judged by no roster at all: absence never opens.
+                            Judged::NoRoster => stands == Some(Judged::NoRoster),
+                        }
+                })
         })
 }
 

@@ -63,9 +63,23 @@ pub struct ConversationBody {
     pub at: Moment,
     /// The band its keeper stamped (see `crate::scope::level`).
     pub level: u8,
+    /// The room or private thread whose roster reads it, and through it each of its sessions, turns and messages
+    /// ([`within_of`]); `None`: a person's own conversation at their home, judged by place and band. A row of a
+    /// conversation that names a roster no machine has folded yet is given to the Owner alone (`core_memory::
+    /// kept_readers`). Rows written before this field read `None`; no pack filled the keeper port before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<Within>,
     /// The keeper's own fields, in its own stored form; the core reads none of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<u8>,
+}
+
+/// The roster a conversation belongs to: a room's or a private thread's, by the id its row is keyed by
+/// (`core_scope::TABLE_ROOM`, `core_scope::TABLE_THREAD`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Within {
+    Room(Id),
+    Thread(Id),
 }
 
 /// A session of a conversation.
@@ -164,6 +178,19 @@ fn decode_kept(table: &Name, body: &[u8]) -> Option<Option<Kept>> {
     } else {
         return None;
     })
+}
+
+/// The key of the conversation a row of the four tables at `key` hangs on (its own for a conversation): the first id of
+/// its key. `None` for another table or a key too short to name one.
+pub fn conversation_of(key: &RowKey) -> Option<RowKey> {
+    let first = key.key.get(..33).filter(|_| KEPT_TABLES.contains(&key.table))?;
+    Some(RowKey::new(TABLE_CONVERSATION, first.to_vec()))
+}
+
+/// Where the conversation whose body is `body` belongs ([`ConversationBody::within`]): `None` when the body does not
+/// read as a conversation's form, `Some(None)` for a person's own conversation.
+pub fn within_of(body: &[u8]) -> Option<Option<Within>> {
+    crate::form::decode::<ConversationBody>(body).ok().map(|c| c.within)
 }
 
 /// The key of a conversation.

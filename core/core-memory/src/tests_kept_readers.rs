@@ -1,12 +1,13 @@
 //! Need G50: a turn of a private thread is read by the thread's roster and the Owner, by no one else, through Memory's
 //! one read test (`crate::read`): the member in it, a member added later (only from the join), a member who left (what
 //! was written while they were in), a holder of vault-wide read outside it, and the Owner. A turn at a place no roster
-//! holds is judged by place and band. A row written FROM such a turn is read by the same roster, whether the turn
-//! stands, is gone, or has not arrived.
+//! holds is judged by place and band only when its conversation names no room and no thread. A row written FROM such a
+//! turn is read by the same roster, whether the turn stands, is gone, or has not arrived; a turn that has arrived
+//! before its thread's roster is the Owner's alone until the roster is folded (absence never opens).
 
 use crate::read::{read_row, read_row_by_one_reader, write_target};
 use core_base::fingerprint::{Id, Purpose};
-use core_rows::conversation::{ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId, turn_key};
+use core_rows::conversation::{ConversationBody, ConversationId, SessionId, TABLE_CONVERSATION, TABLE_TURN, TurnBody, TurnId, Within, conversation_key, turn_key};
 use core_rows::scope::{Axis, Moment, Place, Sight, Window, level};
 use core_rows::store::{Batch, Change, Draft, Expected, RowKey, Stamp};
 use core_scope::log::History;
@@ -35,12 +36,22 @@ fn apply(handle: &mut WriteHandle, at: u64, batch: Batch) {
     let stamp = Stamp { who: id("ana"), when: Moment(at), basis: id("act"), machine: id("m") };
     handle.apply(Change::from_batch(batch, &stamp)).expect("the batch applies");
 }
-fn say(handle: &mut WriteHandle, at: u64, place: Place, text: &str) -> RowKey {
-    let conversation = ConversationId::of(&[b"c"]);
+/// The private thread every test here starts, by the id its roster row is keyed by.
+fn the_thread() -> Option<Within> {
+    Some(Within::Thread(id("the thread")))
+}
+/// A turn at `place` of the conversation held in `within` (`None`: a person's own), with that conversation's row.
+fn say_in(handle: &mut WriteHandle, at: u64, within: Option<Within>, place: Place, text: &str) -> RowKey {
+    let conversation = ConversationId::of(&[b"c", format!("{within:?}").as_bytes()]);
     let key = turn_key(conversation, TurnId::of(&[text.as_bytes()]));
     let body = TurnBody { conversation, session: SessionId::of(&[b"s"]), author: id("ana"), at: Moment(at), follows: None, thread: None, text: text.into(), level: level::PRIVATE, kept: Vec::new() };
-    apply(handle, at, Batch::new().expect(key.clone(), Expected::Absent).put(Draft::in_form(key.clone(), TABLE_TURN, place, &body).expect("a form encodes")));
+    let c = ConversationBody { person: id("ana"), at: Moment(at), level: level::PRIVATE, within, kept: Vec::new() };
+    let batch = Batch::new().expect(key.clone(), Expected::Absent).put(Draft::in_form(key.clone(), TABLE_TURN, place, &body).expect("a form encodes"));
+    apply(handle, at, batch.put(Draft::in_form(conversation_key(conversation), TABLE_CONVERSATION, place, &c).expect("a form encodes")));
     key
+}
+fn say(handle: &mut WriteHandle, at: u64, place: Place, text: &str) -> RowKey {
+    say_in(handle, at, the_thread(), place, text)
 }
 /// The value a member reads with: the sights their rosters give, as the Gate's `scope_of` makes it.
 fn member(who: &str, room: &RoomRoster, thread: &PrivateThread) -> ScopeValue {
@@ -62,7 +73,7 @@ fn g50_a_private_threads_turn_is_read_by_its_roster_and_the_owner_alone() {
     thread = thread.leave(&human("dee"), Moment(8)).expect("dee leaves").roster;
     thread = thread.add(&ana, id("cy"), History::FromNow, Moment(10)).expect("cy added later").roster;
     let late = say(&mut handle, 12, place("thread"), "after cy came");
-    let plain = say(&mut handle, 13, place("elsewhere"), "at no roster's place");
+    let plain = say_in(&mut handle, 13, None, place("elsewhere"), "at no roster's place");
     let rows = |b: Batch, table, kind: &core_base::register::Name, p: Place, body: Vec<u8>, key: Id| b.put(Draft::new(RowKey::by_id(table, key), kind.clone(), p, body));
     let batch = rows(Batch::new(), TABLE_ROOM, &KIND_ROOM_ROSTER, place("room"), room.to_bytes(), id("the room"));
     apply(&mut handle, 14, rows(batch, TABLE_THREAD, &KIND_THREAD_AUDIENCE, place("thread"), thread.to_bytes(), id("the thread")));
@@ -84,7 +95,7 @@ fn g50_a_private_threads_turn_is_read_by_its_roster_and_the_owner_alone() {
     assert!(!given(&admin, &early) && !given(&admin, &late), "a holder of vault-wide read outside the thread is given nothing");
     assert!(!given(&in_room_only, &early), "a member of the room outside the thread is given nothing");
     assert!(given(&owner, &early) && given(&owner, &late), "the Owner reads them");
-    assert!(given(&admin, &plain), "a turn at no roster's place is judged by place and band alone");
+    assert!(given(&admin, &plain), "a turn of a person's own conversation at no roster's place is judged by place and band alone");
 }
 
 /// A record written from a private thread's turn (a summary, a stub) is read as the turn is: by the thread's roster
@@ -207,4 +218,70 @@ fn g50_the_source_judge_ends_on_a_row_naming_itself_two_rows_naming_each_other_a
     let gone = store.snapshot();
     assert!(!judged(&gone, &admin, &end) && !crate::kept_readers::roster_admits_row(&gone, &admin, &end), "the turn gone: the end of the chain is judged by its mark, and the outsider is given nothing");
     assert!(judged(&gone, &in_thread, &end) && judged(&gone, &owner, &end), "the turn gone: its member and the Owner still read the end of the chain");
+}
+
+/// Piece 1 of run 4 (the high of all three readings of run 3): ABSENCE NEVER OPENS. Machine 2 holds a private thread's
+/// turn and its conversation, which names the thread, before the act that starts the thread is counted there (rosters
+/// are folded from counted acts, never taken from a peer). A holder of vault-wide read outside the thread is given
+/// nothing of the turn or of a summary written from it: by Memory's read, its write target, a scan, a count and the
+/// index's judge; the thread's member is not given it either until the roster is folded; the Owner reads both. The
+/// rows are the Owner's alone (`given_to_the_owner_alone`, what the commit's kept floors refuse a put over). After the
+/// roster is folded, the member reads them and the outsider still reads nothing. A turn whose conversation is not here
+/// is the Owner's alone; only a person's own conversation is judged by place and band.
+#[test]
+fn g50_a_threads_turn_that_lands_before_its_roster_is_the_owners_alone_until_the_roster_is_folded() {
+    use crate::kept_readers::{given_to_the_owner_alone, roster_admits_row};
+    use crate::read::{count_rows, read_rows};
+    use core_rows::memory::{Filter, RecordBody, RecordId, Source, Writer, WriterClass, record_key};
+    let (store, mut handle) = Store::open_in_memory();
+    let ana = human("ana");
+    let mut room = RoomRoster::make_at(place("room"), RoomRoles::shipped(), &ana, Moment(1)).expect("a room").roster;
+    room = room.add(&ana, id("eve"), History::Full, None, Moment(2)).expect("in the room").roster;
+    let thread = PrivateThread::start_in(&room, place("thread"), &ana, VaultStanding::Other, Moment(3)).expect("a thread").roster;
+    let turn = say(&mut handle, 5, place("thread"), "the private word");
+    let summary = record_key(RecordId::of(&[b"a summary"]));
+    let lineage = crate::lineage::lineage_for(&store.snapshot(), std::slice::from_ref(&turn)).expect("the turn is a source");
+    let body = RecordBody { text: "a summary of the private word".into(), fields: Default::default(), writer: Writer { id: id("ana"), class: WriterClass::Human }, source: Source::UserStated, level: level::PRIVATE };
+    apply(&mut handle, 6, Batch::new().put(Draft::of(summary.clone(), crate::shapes::KIND_RECORD, place("room"), &body)).put(crate::lineage::lineage_draft(&summary, place("room"), &lineage)));
+
+    let owner = reader_scope(id("owner"), Moment(100), Proved::Owner { worlds: &[world()] });
+    let admin = reader_scope(id("eve"), Moment(100), Proved::Sights(&[Sight { place: Place::whole_world(world()), window: Window::ALWAYS, floor: level::RESTRICTED }]));
+    let in_thread = member("ana", &room, &thread);
+    let given = |view: &dyn core_rows::store::View, scope: &ScopeValue, key: &RowKey| {
+        let one = read_row_by_one_reader(view, scope, key).is_some();
+        assert_eq!(one, read_row(view, scope, key).is_some(), "every read path answers alike");
+        assert_eq!(one, write_target(view, scope, key, false).is_ok(), "a write's target as its read");
+        assert_eq!(one, roster_admits_row(view, scope, key) && one, "the index's judge as the read");
+        let scanned = read_rows(view, scope, &key.table, &Filter::default(), 0).iter().any(|seen| seen.key == *key);
+        assert_eq!(one, scanned, "a scan as the read");
+        one
+    };
+    let before = store.snapshot();
+    for key in [&turn, &summary] {
+        assert!(!given(&before, &admin, key) && !roster_admits_row(&before, &admin, key), "the roster not folded: the vault-wide holder is given nothing of {key:?}");
+        assert!(!given(&before, &in_thread, key), "the roster not folded: the thread's member is not given {key:?} yet");
+        assert!(given(&before, &owner, key), "the Owner reads {key:?}");
+        assert!(given_to_the_owner_alone(&before, key), "{key:?} is the Owner's alone until the roster stands");
+    }
+    assert_eq!(count_rows(&before, &admin, &TABLE_TURN, &Filter::default()), 0, "the count tells the outsider nothing stands");
+
+    let rows = |b: Batch, table, kind: &core_base::register::Name, p: Place, body: Vec<u8>, key: Id| b.put(Draft::new(RowKey::by_id(table, key), kind.clone(), p, body));
+    let batch = rows(Batch::new(), TABLE_ROOM, &KIND_ROOM_ROSTER, place("room"), room.to_bytes(), id("the room"));
+    apply(&mut handle, 7, rows(batch, TABLE_THREAD, &KIND_THREAD_AUDIENCE, place("thread"), thread.to_bytes(), id("the thread")));
+    let after = store.snapshot();
+    for key in [&turn, &summary] {
+        assert!(given(&after, &in_thread, key) && given(&after, &owner, key), "the roster folded: its member and the Owner read {key:?}");
+        assert!(!given(&after, &admin, key), "the roster folded: the outsider is still given nothing of {key:?}");
+        assert!(!given_to_the_owner_alone(&after, key), "{key:?} is judged by the roster now");
+    }
+    assert_eq!(count_rows(&after, &admin, &TABLE_TURN, &Filter::default()), 0, "and counts nothing");
+
+    let (elsewhere, mut other) = Store::open_in_memory();
+    let own = say_in(&mut other, 5, None, place("elsewhere"), "a word of one's own");
+    let orphan = turn_key(ConversationId::of(&[b"not here"]), TurnId::of(&[b"an orphan"]));
+    let body = TurnBody { conversation: ConversationId::of(&[b"not here"]), session: SessionId::of(&[b"s"]), author: id("ana"), at: Moment(6), follows: None, thread: None, text: "an orphan".into(), level: level::PRIVATE, kept: Vec::new() };
+    apply(&mut other, 6, Batch::new().put(Draft::in_form(orphan.clone(), TABLE_TURN, place("elsewhere"), &body).expect("a form encodes")));
+    let view = elsewhere.snapshot();
+    assert!(given(&view, &admin, &own) && !given_to_the_owner_alone(&view, &own), "a person's own conversation at no roster's place: place and band");
+    assert!(!given(&view, &admin, &orphan) && given(&view, &owner, &orphan) && given_to_the_owner_alone(&view, &orphan), "a turn whose conversation is not here: the Owner's alone");
 }

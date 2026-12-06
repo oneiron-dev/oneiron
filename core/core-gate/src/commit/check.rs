@@ -519,12 +519,19 @@ fn check_kept_put(owner: &Name, port: &core_rows::store::KeeperPort, d: &Draft, 
 /// - its place sits inside the place of every room's or private thread's roster that holds a row the act was served
 ///   (`view`'s rosters), so a turn of a thread's words is never written at the room's place or at home
 ///   ([`KEPT_ROW_OUTSIDE_ITS_READING`]);
+/// - its act was served (`served`: the keys its own view gave and those its inner acts were given) no row that is
+///   given to the Owner alone because the roster it needs is not folded here
+///   (`core_memory::kept_readers::given_to_the_owner_alone`): absence never opens, so a turn that arrived before its
+///   thread's roster is never copied anywhere until that roster stands ([`KEPT_ROW_OUTSIDE_ITS_READING`]);
+/// - its conversation names the room or thread whose roster holds its place, a roster folded here
+///   (`core_rows::conversation::ConversationBody::within`), so no machine judges it by place and band before that
+///   roster arrives ([`KEPT_ROW_OUTSIDE_ITS_READING`]);
 /// - the session, the turn followed and a message's turn it names stand under its own conversation, or are put in the
 ///   same batch (`core_rows::conversation::names_under_its_conversation`; else `memory.wrong_shape`).
 ///
 /// It can NOT judge a row of another table, nor a reading no view served (a row the body was handed in its input is
 /// the caller's word, judged where the caller read it).
-pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core_scope::audience::Shown], sources: &core_scope::reader::Sources) -> Result<(), Refusal> {
+pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core_scope::audience::Shown], sources: &core_scope::reader::Sources, served: &[&RowKey]) -> Result<(), Refusal> {
     use core_scope::reader::Sources;
     let inner: &[core_scope::reader::Source] = match sources {
         Sources::Proved(inner) => inner,
@@ -536,6 +543,17 @@ pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core
     let rosters = std::cell::OnceCell::new();
     let rosters = || -> &Vec<Place> { rosters.get_or_init(|| [core_scope::TABLE_ROOM, core_scope::TABLE_THREAD].iter().flat_map(|table| view.scan(table, b"")).map(|(_, r)| r.place).collect()) };
     let put_here = |key: &RowKey| batch.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == *key));
+    let owner_alone = std::cell::OnceCell::new();
+    let owner_alone = || owner_alone.get_or_init(|| served.iter().find(|key| core_memory::kept_readers::given_to_the_owner_alone(view, key)).map(|key| key.table.clone())).as_ref();
+    // The conversation a kept put hangs on, as this batch puts it or as it stands: where the put belongs.
+    let within = |key: &RowKey| -> Option<Option<core_rows::conversation::Within>> {
+        let conversation = core_rows::conversation::conversation_of(key)?;
+        let put = batch.wants.iter().find_map(|want| match want {
+            Want::Put(d) if d.key == conversation => Some(d.body.clone()),
+            _ => None,
+        });
+        core_rows::conversation::within_of(&put.or_else(|| view.get(&conversation).map(|row| row.body))?)
+    };
     for want in &batch.wants {
         let Want::Put(d) = want else { continue };
         let Some(stamped) = core_rows::conversation::stamped_level(&d.key.table, &d.body) else { continue };
@@ -548,8 +566,22 @@ pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core
         if let Some(roster) = read().flat_map(|s| rosters().iter().filter(move |at| s.place.is_inside(at))).find(|at| !d.place.is_inside(at)) {
             return refuse(KEPT_ROW_OUTSIDE_ITS_READING, format!("a row of {} is put outside the place {roster:?} of a roster that holds a row its act read", d.kind));
         }
+        if let Some(table) = owner_alone() {
+            return refuse(KEPT_ROW_OUTSIDE_ITS_READING, format!("a row of {} is put by an act that was served a row of {table} whose room's or thread's roster is not folded here: that row is the Owner's alone until it is", d.kind));
+        }
         if let Some(missing) = core_rows::conversation::names_under_its_conversation(&d.key, &d.body).into_iter().find(|key| !put_here(key) && view.get(key).is_none()) {
             return refuse(core_memory::words::WRONG_SHAPE, format!("a row of {} names a row of {} that does not stand under its own conversation", d.kind, missing.table));
+        }
+        match within(&d.key) {
+            Some(Some(named)) if view.get(&core_memory::kept_readers::roster_key(named)).is_none() => {
+                return refuse(KEPT_ROW_OUTSIDE_ITS_READING, format!("a row of {} names a room or thread whose roster is not folded here", d.kind));
+            }
+            Some(None) if rosters().iter().any(|at| d.place.is_inside(at)) => {
+                return refuse(KEPT_ROW_OUTSIDE_ITS_READING, format!("a row of {} sits at the place of a room's or thread's roster, and its conversation names no room and no thread", d.kind));
+            }
+            // Absence never opens: a put whose conversation neither stands here nor is put with it says nowhere it belongs.
+            None => return refuse(KEPT_ROW_OUTSIDE_ITS_READING, format!("a row of {} hangs on a conversation that does not stand here and is not put with it", d.kind)),
+            Some(_) => {}
         }
     }
     Ok(())
@@ -942,3 +974,7 @@ mod tests {
         assert!(refusal.word == NOT_YOUR_TABLE || refusal.word == KIND_NOT_DECLARED, "{refusal:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "kept_floor_tests.rs"]
+mod kept_floor_tests;

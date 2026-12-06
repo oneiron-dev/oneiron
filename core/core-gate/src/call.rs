@@ -1755,7 +1755,7 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key), &out.made, times.recording, &judged.readers) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
-    if let Err(r) = commit::check_kept_rows_over(&seen, &out.batch, &out.shown, &out.sources) {
+    if let Err(r) = commit::check_kept_rows_over(&seen, &out.batch, &out.shown, &out.sources, &out.served.iter().map(|s| &s.key).chain(&out.read_inside).collect::<Vec<_>>()) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     // The Gate's own row, after the check of what the body wrote: a pack writes no row of Check-in's.

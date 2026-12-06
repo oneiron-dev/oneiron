@@ -189,6 +189,35 @@ pub struct CatalogueRow {
     /// [`was_in_force`]: CatalogueRow::was_in_force
     #[serde(default)]
     pub in_force: Vec<ContentHash>,
+    /// Need G50, the ONE moment of each port this pack fills: when, in its present stay in force, it first held a
+    /// version in force that fills that port ([`fills_since`]). The write that brings such a version into force
+    /// records it as [`FillsSince::ThisWrite`] (that write's own stamp) and the next write of the row turns it into
+    /// that stamp, so it never moves again; a removal ends the stay and drops it, and a later install begins a new
+    /// one. It travels in this row, the unit that asks the tables to be rebuilt, never apart from it. Written always,
+    /// as `gives` is (the row is read by position); a row written before it holds none (no pack filled the keeper
+    /// port before it).
+    #[serde(default)]
+    pub fills_since: BTreeMap<Name, FillsSince>,
+}
+
+/// When a pack began to fill a port in its present stay in force ([`CatalogueRow::fills_since`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FillsSince {
+    /// The stamp of the write of the row that holds this value: the write that began it.
+    ThisWrite,
+    /// The stamp of that write, as the next write of the row read it.
+    At { when: core_rows::scope::Moment, machine: Id },
+}
+
+/// The one moment the pack of `body`, its catalogue row `row` as it stands, began to fill `port` in its present stay
+/// in force (`(moment, machine)`, the stamp of the write that began it): the same on every machine that holds the
+/// row. `None`: it holds no such moment (it does not fill the port in force, or the row was written before the
+/// moment was). Need G50: the keeper port goes to the filler with the earliest.
+pub fn fills_since(row: &Row, body: &CatalogueRow, port: &Name) -> Option<(core_rows::scope::Moment, Id)> {
+    match body.fills_since.get(port)? {
+        FillsSince::ThisWrite => Some((row.stamp.when, row.stamp.machine)),
+        FillsSince::At { when, machine } => Some((*when, *machine)),
+    }
 }
 
 impl CatalogueRow {
@@ -537,9 +566,22 @@ pub(crate) fn need_row(view: &dyn View, pack: &Name) -> Result<(Row, CatalogueRo
 /// force changes, the marker that has the Gate build the table of verbs again. An active row's pin in force is recorded
 /// on it as the last in force first: the one place a pin comes into force is a write of its row.
 pub(crate) fn write(found: Option<&Row>, row: &mut CatalogueRow, place: Place, rebuild: bool) -> Batch {
+    // Need G50, the one moment of each port filled (`CatalogueRow::fills_since`): the write before this one is turned
+    // into its stamp, a removal ends the stay, and a version in force that fills a port with no moment begins one here.
+    if let Some(before) = found {
+        for since in row.fills_since.values_mut().filter(|since| **since == FillsSince::ThisWrite) {
+            *since = FillsSince::At { when: before.stamp.when, machine: before.stamp.machine };
+        }
+    }
+    if row.state == S::Removed {
+        row.fills_since.clear();
+    }
     if let Some(pin) = row.pin_in_force().filter(|_| row.state == S::Active) {
         row.in_force.retain(|h| *h != pin.hash);
         row.in_force.push(pin.hash);
+        for port in row.declaration(&pin.hash).map(|d| d.ports_filled).unwrap_or_default() {
+            row.fills_since.entry(port).or_insert(FillsSince::ThisWrite);
+        }
     }
     let row = &*row;
     let key = row_key(row.name());
@@ -566,7 +608,7 @@ fn owing_test_run(batch: Batch, decl: &Declaration) -> Batch {
 
 fn new_row(decl: &Declaration, choice: PinChoice, mut held: BTreeMap<ContentHash, Vec<u8>>, state: PackState) -> CatalogueRow {
     held.insert(choice.pin.hash, decl.encode());
-    CatalogueRow { choice, apart: None, held, state, verdict: None, upgrade: None, gives: BTreeMap::new(), came_with: BTreeMap::new(), in_force: Vec::new() }
+    CatalogueRow { choice, apart: None, held, state, verdict: None, upgrade: None, gives: BTreeMap::new(), came_with: BTreeMap::new(), in_force: Vec::new(), fills_since: BTreeMap::new() }
 }
 
 /// `batch`, with the catalogue row it writes for `pack` changed by `change`. A batch that writes no such row is as it was.
