@@ -3,7 +3,7 @@
 THE THREE NUMBERS (on the builders' machine, shared with other builders): `cargo check -p pack-git-bridge` after a
 one-line edit 0.59 s (median of 3, `tools/crate_seconds.sh`; the workspace's check after it 0.72 s); its tests 19.5 s
 by `cargo test -p` and 66 tests in 11 to 38 s by `tools/test_change.py` (build 2 to 30 s, run about 9 s; the spread is
-the machine's load); lines of Rust about 3,700 in the crate (this run: about 610 of code and 450 of tests, beside the
+the machine's load); lines of Rust 3,768 in the crate (this run: 647 of code and 403 of tests, beside the
 2,039 + 682 of the pure modules, PORTED.md).
 
 ## What this build is
