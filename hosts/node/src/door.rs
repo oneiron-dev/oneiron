@@ -17,6 +17,9 @@
 //!   `gate.sign_this_first`, as JSON (`acts`) and as the bytes that are signed (`acts_raw`, postcard in hex).
 //! - `hand_signed_acts` (`call`, `acts_raw`: each signed act, postcard in hex): handed to the Gate for the next telling
 //!   of that call.
+//! - `linked`: the packs this program links (`packs`: each one's `name`, `version` and `declaration_raw`, the
+//!   declaration's canonical bytes in hex, which are the arguments of the Owner's `pack.install`). Linked is not
+//!   installed: a linked pack's verb is no verb of the vault until that install.
 //! - `stop`: the host answers, stops serving, and closes the vault.
 //! - `answer_pairing` (`offer` as the JSON of the offer `machine.show_link` gave, or `offer_raw` in hex): the joining
 //!   machine's answer to it, in the shape of a done call (`output`, `output_raw`), to be redeemed on the machine that
@@ -176,6 +179,7 @@ impl Host {
         let answered = match method.as_str() {
             "status" => Ok(self.door_status()),
             "challenge" => Ok(self.door_challenge(&params)),
+            "linked" => Ok(self.door_linked()),
             "call" => self.door_call(params, side),
             "acts_to_sign" => Ok(self.door_acts_to_sign(&params)),
             "hand_signed_acts" => self.door_hand_signed_acts(params),
@@ -202,6 +206,15 @@ impl Host {
             "joined": self.gate.open_report().is_ok_and(|r| r.joined),
             "rooted": self.gate.open_report().is_ok_and(|r| r.rooted),
         })
+    }
+
+    fn door_linked(&self) -> Value {
+        let packs: Vec<Value> = self
+            .linked
+            .iter()
+            .map(|d| json!({"name": d.name.as_str(), "version": d.version.to_string(), "declaration_raw": core_base::hex::encode(&d.encode())}))
+            .collect();
+        json!({"packs": packs})
     }
 
     fn door_answer_pairing(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {

@@ -2009,6 +2009,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "host-home"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "host-node",
+ "pack-dreamer",
+ "pack-memory-consolidation",
+ "pack-model-routing",
+ "pack-model-wire",
+ "pack-notes",
+ "pack-recall-ranking",
+ "pack-talk",
+ "postcard",
+ "proofs-host",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "host-node"
 version = "0.0.1"
 dependencies = [

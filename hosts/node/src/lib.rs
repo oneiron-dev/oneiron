@@ -13,14 +13,16 @@
 //! the values of this machine. A host whose network reaches a destination fills every port through which a declared
 //! request leaves with its one HTTP port ([`outside::HttpPort`]), read from the declarations it is handed: no list
 //! of ports is kept here. A host that reaches nothing fills none, and the Gate says "not available here" at the
-//! call. A server, MCP, a command line and the bindings are generated from the verbs' declarations and are not in
-//! this crate. [`child`] is the supervisor of the processes the host starts (an organ, a guest's runner), and
-//! [`runner`] the runner of guests inside this program.
+//! call. [`door`] carries any verb by name and names none; [`program`] is the command line of a host program, the
+//! base host's (`host-node`, no pack) and a host crate's that links packs (`hosts/home`, the program `oneiron`).
+//! [`child`] is the supervisor of the processes the host starts (an organ, a guest's runner), and [`runner`] the
+//! runner of guests inside this program.
 
 pub mod child;
 pub mod door;
 pub mod forms;
 pub mod outside;
+pub mod program;
 pub mod runner;
 
 use core_base::register::{Name, Refusal};
@@ -190,6 +192,8 @@ pub struct Host {
     /// The verbs whose place is read from their input (`PlaceFrom::Input`), from the core's declaration and the
     /// ones handed in: the door puts the call's place in such a call's frame, as the core's own calls do.
     place_from_input: BTreeSet<Name>,
+    /// The declarations of the packs this program links (`Opening::compiled`): linked, not installed.
+    linked: Vec<Declaration>,
     /// The forms the door reads a verb's arguments and output through, walked once at open.
     forms: forms::Forms,
     carriage: Carriage,
@@ -247,6 +251,7 @@ impl Host {
         if !network.leads_to.is_empty() {
             fill_leaving_ports(&mut ports.outside, &compiled, Arc::new(HttpPort::new(network)));
         }
+        let linked = compiled.clone();
         let gate = OpenArgs::new(StoreAt::Folder(data), keystore, clock.now())
             .compiled(compiled)
             .bodies(bodies)
@@ -257,7 +262,7 @@ impl Host {
             .line_raise_allowed(line_raise_allowed)
             .open()?;
         let (met, handed, owed, pieces, waiting) = Default::default();
-        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None })
+        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None })
     }
 
     /// The challenge a caller's key signs for the call `call`. The clock is read once, here, and the moment is kept
@@ -522,6 +527,12 @@ impl Host {
     /// Closes the vault: the Store's writer lock and the keystore's lock are let go, and another process may open the
     /// folders.
     pub fn close(self) {}
+
+    /// The declarations of the packs this program links. Linked is not installed: the Owner's `pack.install` of one
+    /// brings its verbs into force.
+    pub fn linked(&self) -> &[Declaration] {
+        &self.linked
+    }
 
     /// The open Gate, to read from: its commit number, its report of the open, this machine's id.
     pub fn gate(&self) -> &Gate {

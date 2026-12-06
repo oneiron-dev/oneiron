@@ -1,0 +1,33 @@
+[package]
+name = "host-home"
+description = "The program oneiron: the base host with the packs of M1 linked. Linked is not installed: each pack's verbs come into force with the Owner's `oneiron install <pack>` at the door."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "host"
+
+# The program holds no test of its own (they are in `tests/`): it is not linked a second time as a test program.
+[[bin]]
+name = "oneiron"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+host-node = { workspace = true }
+pack-dreamer = { path = "../../packs/pack-dreamer" }
+pack-memory-consolidation = { path = "../../packs/pack-memory-consolidation" }
+pack-model-routing = { path = "../../packs/pack-model-routing" }
+pack-model-wire = { path = "../../packs/pack-model-wire" }
+pack-notes = { path = "../../packs/pack-notes" }
+pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
+pack-talk = { path = "../../packs/pack-talk" }
+
+[dev-dependencies]
+core-pack-api = { workspace = true }
+postcard = { workspace = true }
+proofs-host = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
