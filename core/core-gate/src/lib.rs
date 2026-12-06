@@ -82,6 +82,7 @@ pub mod call; // G6
 pub mod open; // G6
 
 pub mod effect; // G7
+mod sealed_row; // row policy-seal: a row sealed to a machine at the door, opened there
 pub mod receive; // G7
 pub mod tick; // G7
 

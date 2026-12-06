@@ -213,6 +213,10 @@ pub struct Host {
     next: usize,
     /// What other machines hand to this machine's door, when the host hears them there ([`Host::hear_at_door`]).
     given: Option<outside::Given>,
+    /// Whether this machine stated its keys to the vault since it opened ([`Host::state_keys_once`]), and the commit
+    /// it last tried at.
+    keys_stated: bool,
+    keys_tried_at: Option<u64>,
 }
 
 /// What the loop knows of its hand-overs to one machine.
@@ -262,7 +266,7 @@ impl Host {
             .line_raise_allowed(line_raise_allowed)
             .open()?;
         let (met, handed, owed, pieces, waiting) = Default::default();
-        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None })
+        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None, keys_stated: false, keys_tried_at: None })
     }
 
     /// The challenge a caller's key signs for the call `call`. The clock is read once, here, and the moment is kept
@@ -505,6 +509,19 @@ impl Host {
         let received = self.carry_in();
         let tick = self.tick(budget);
         Turn { received, tick, sent: self.carry_out() }
+    }
+
+    /// This machine states its keys to the vault (`Gate::state_this_machines_keys`: the key it receives sealed things
+    /// with, `machine.receiving_key`, and the key its receipts are signed with), once after each open, as soon as it
+    /// can: a joining copy can once its join has arrived. Until then it is tried again after each new commit; a vault
+    /// that holds them stated already is not written to. Until a machine has stated its receiving key nothing can be
+    /// sealed for it. The door calls it before it opens and after each turn of its loop.
+    pub fn state_keys_once(&mut self) {
+        if self.keys_stated || self.keys_tried_at == Some(self.gate.seq()) {
+            return;
+        }
+        self.keys_tried_at = Some(self.gate.seq());
+        self.keys_stated = self.gate.states_its_receiving_key() || self.gate.state_this_machines_keys(self.clock.now()).is_ok();
     }
 
     /// The one loop: a turn, then a sleep until the next moment something is due or the path may be tried again

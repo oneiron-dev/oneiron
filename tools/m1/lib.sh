@@ -13,7 +13,9 @@ M1_SHOW_LINK='{"reach":"Vault","answer":{"owner":"@OWNER@","class":"Yours"},"tem
 M1_RESIDENCE='{"machine":"@MACHINE@","level":"FullCopy"}'
 M1_TURN='{"placing":{"room":"@ROOM@","thread":@THREAD@,"head":@HEAD@,"answers":null,"addressed":[],"once_for":null,"continues":null,"regenerates":null,"started_session":null},"parts":[{"text":"@TEXT@","quote":null}],"end":"Complete"}'
 M1_THREAD='{"room":"@ROOM@","thread":"@TURN@","after":null,"rows":null}'
-M1_POLICY_READ='{"key":"vault.crypto_policy","place":"Vault"}'
+M1_POLICY_READ='"vault.crypto_policy"'
+M1_POLICY_SET='{"key":"vault.crypto_policy","place":"Vault","value":@VALUE@}'
+M1_CLAIM='{"kind":"memory.claim","subject":@NOTE@,"predicate":"orchard.grows","value":"@VALUE@","holds":{"from":null,"until":null},"source":"UserStated","stake":"Ordinary","level":0,"written_from":[],"origin":[]}'
 M1_OWN_SERVER_SET='{"key":"wire_chat.own_server","place":"Vault","value":{"Text":"@SERVER@"}}'
 M1_PROVIDER='{"name":"own-server","filler":"wire_chat","locality":"OwnServer","host":"@SERVER@","base_path":"/v1","login":null,"codecs":{"Generate":"openai.chat"},"requests_a_minute":0,"cache":{"warm_secs":0,"long_warm_secs":0,"blocks":0},"prepaid":false,"sends_output_cap":false,"max_output_tokens":0}'
 M1_MODEL_ROW='{"id":"own/@MODEL@","kinds":["Generate"],"takes_images":false,"takes_audio":false,"context_tokens":32768,"max_output_tokens":4096,"prices":{"input":0,"output":0,"cache_read":0,"cache_write":0,"image":0,"audio_in_second":0,"audio_out_second":0},"descriptions":["a model of our own","","",""],"scores":[],"retires_at":null,"abilities":[]}'
@@ -75,6 +77,28 @@ def walk(x):
 sys.exit(0 if walk(json.load(open(sys.argv[1]))) else 1)' "$1" "$2" 2>/dev/null; }
 # unwrap: a printed {"output": ...} gives its output
 unwrap() { python3 -I -c 'import json, sys; d = json.load(sys.stdin); d = d["output"] if isinstance(d, dict) and "output" in d else d; print(json.dumps(d))' 2>/dev/null; }
+# next_policy <file>: the policy that setting.read printed in the file, at the next revision that changes nothing else
+# (every class reads its written list at the new epoch too; core-gate-tests walk/crypto_policy.rs, next_revision), as the
+# JSON of a Setting value; its revision on standard error
+next_policy() { python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+d = d["output"] if isinstance(d, dict) and "output" in d else d
+v = d["value"] if isinstance(d, dict) and "value" in d else d
+m = v["Map"]
+old = m["revision"]["Int"]; new = old + 1
+m["revision"] = {"Int": new}
+m.pop("closes", None)
+for held in m["classes"]["Map"].values():
+    c = held["Map"]; spans = c["read"]["List"]
+    for span in spans:
+        s = span["Map"]
+        if s["list"] == c["written"] and s["to"]["Int"] == old:
+            s["to"] = {"Int": new}; break
+    else:
+        spans.append({"Map": {"list": c["written"], "from": {"Int": new}, "to": {"Int": new}}})
+print(json.dumps(v, separators=(",", ":")))
+print(new, file=sys.stderr)' "$1"; }
 # firststr <json text>: the first string inside (a world's id inside a place)
 firststr() { python3 -I -c '
 import json, sys

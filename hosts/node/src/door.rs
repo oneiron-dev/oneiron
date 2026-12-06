@@ -24,6 +24,13 @@
 //! - `answer_pairing` (`offer` as the JSON of the offer `machine.show_link` gave, or `offer_raw` in hex): the joining
 //!   machine's answer to it, in the shape of a done call (`output`, `output_raw`), to be redeemed on the machine that
 //!   showed the link.
+//! - `seal_row` (`row`: a row's key as JSON, as `memory.read_row` takes it; `machine`: another machine of the vault, in
+//!   hex): the row stored here sealed to the receiving key that machine states in the vault, under the crypto policy
+//!   in force (`core_gate::Gate::seal_row_for`): `sealed`, the capsule in hex, with the row's key, the machine and the
+//!   registration's `capsule` and `epoch`. Nothing is written.
+//! - `open_sealed_row` (`row`, `sealed`: what `seal_row` answered on another machine): the capsule opened with this
+//!   machine's key under the policy it reads (`core_gate::Gate::open_sealed_row`): the row (`opened`), its body in its
+//!   kind's open form where this host has one. Both are the Owner's side's alone, as `answer_pairing`.
 //! - `give` (`from`: a machine; `units`: each in hex): another machine hands this one what the path carries
 //!   ([`crate::outside::DoorPath`]). It is answered on the door's own thread, beside the host's loop, so that two
 //!   hosts that hand each other units at the same moment never wait on each other.
@@ -116,6 +123,8 @@ impl Host {
 
     /// [`Host::serve`], with the seats' side of the door at `seats` when it is named.
     pub fn serve_with_seats(&mut self, door: &Path, seats: Option<&Path>) -> io::Result<()> {
+        // Before the door opens: what a caller reads at the door is never changed under it by this statement.
+        self.state_keys_once();
         let listeners = [Some((door, Side::Owners)), seats.map(|at| (at, Side::Seats))].into_iter().flatten().map(|(at, side)| bind(at).map(|l| (at.to_path_buf(), l, side))).collect::<io::Result<Vec<_>>>()?;
         let stopped = Arc::new(AtomicBool::new(false));
         let (send, asked) = mpsc::channel::<Asked>();
@@ -129,6 +138,7 @@ impl Host {
         let mut stop = false;
         while !stop {
             let turn = self.turn(budget);
+            self.state_keys_once();
             // A machine the path did not reach is said once per try, with the path's word (its next try waits out a pause).
             for (machine, refusal) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().err().map(|refusal| (machine, refusal))) {
                 eprintln!("host.path: the machine {} was not reached: {}: {}", machine.0.to_hex(), refusal.word.as_str(), refusal.why);
@@ -184,6 +194,9 @@ impl Host {
             "acts_to_sign" => Ok(self.door_acts_to_sign(&params)),
             "hand_signed_acts" => self.door_hand_signed_acts(params),
             "answer_pairing" if side == Side::Owners => self.door_answer_pairing(&params),
+            "seal_row" if side == Side::Owners => self.door_seal_row(&params),
+            "open_sealed_row" if side == Side::Owners => self.door_open_sealed_row(&params),
+            "seal_row" | "open_sealed_row" => Err(not_the_owners_side("seal_row and open_sealed_row are taken on the Owner's side of the door alone")),
             "give" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it was opened with no path door to door".into(), None)),
             "answer_pairing" | "give" => Err(not_the_owners_side("answer_pairing and give are taken on the Owner's side of the door alone")),
             "stop" if side == Side::Owners => return (result(id, json!({"stopping": true, "commit": self.gate.seq()})), true),
@@ -236,6 +249,34 @@ impl Host {
             })),
             Err(refusal) => Err((1, refusal.to_string(), Some(json!({"word": refusal.word.as_str(), "why": refusal.why})))),
         }
+    }
+
+    fn door_seal_row(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+        let key = row_key_of(params)?;
+        let text = params.machine.as_deref().ok_or_else(|| (-32602, "seal_row names no machine".to_string(), None))?;
+        let machine = core_base::hex::decode_vec_any_case(text).and_then(|bytes| Id::from_stored(&bytes)).map(core_machine::MachineId).ok_or_else(|| (-32602, format!("the machine is no machine id in hex: {text}"), None))?;
+        let (sealed, registration) = self.gate.seal_row_for(&machine, &key, self.clock.now()).map_err(refused)?;
+        Ok(json!({
+            "row": serde_json::to_value(&key).unwrap_or(Value::Null),
+            "machine": machine.0.to_hex(),
+            "sealed": core_base::hex::encode(sealed.as_bytes()),
+            "capsule": registration.capsule.to_hex(),
+            "epoch": registration.epoch,
+        }))
+    }
+
+    fn door_open_sealed_row(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+        let key = row_key_of(params)?;
+        let text = params.sealed.as_deref().ok_or_else(|| (-32602, "open_sealed_row names no sealed capsule".to_string(), None))?;
+        let sealed = core_base::hex::decode_vec_any_case(text).and_then(core_secret::Envelope::from_bytes).ok_or_else(|| (-32602, "sealed is no capsule in hex".to_string(), None))?;
+        let row = self.gate.open_sealed_row(&key, &sealed, self.clock.now()).map_err(refused)?;
+        let mut opened = serde_json::to_value(&row).unwrap_or(Value::Null);
+        match self.forms.open_body(&row.kind, &row.body) {
+            Some(open) => opened["body"] = open,
+            // A kind with no open form here: its bytes as text too, so that the words a body holds read.
+            None => opened["body_text"] = Value::String(String::from_utf8_lossy(&row.body).into_owned()),
+        }
+        Ok(json!({"row": serde_json::to_value(&key).unwrap_or(Value::Null), "machine": self.gate.machine().to_hex(), "opened": opened}))
     }
 
     fn door_challenge(&mut self, params: &Params) -> Value {
@@ -349,6 +390,23 @@ struct Params {
     offer_raw: Option<String>,
     /// The field of `args` the caller filled from its standard input, as a text.
     stdin: Option<String>,
+    /// A row's key as JSON (`seal_row`, `open_sealed_row`).
+    row: Option<Value>,
+    /// A machine of the vault, in hex (`seal_row`).
+    machine: Option<String>,
+    /// A sealed capsule, in hex (`open_sealed_row`).
+    sealed: Option<String>,
+}
+
+/// The row's key a line names.
+fn row_key_of(params: &Params) -> Result<core_rows::store::RowKey, (i64, String, Option<Value>)> {
+    let row = params.row.clone().ok_or_else(|| (-32602, "the line names no row".to_string(), None))?;
+    serde_json::from_value(row).map_err(|e| (-32602, format!("the row is no row's key: {e}"), None))
+}
+
+/// The Gate's refusal, as the door gives every refusal: the word and the why in `data`.
+fn refused(refusal: core_base::register::Refusal) -> (i64, String, Option<Value>) {
+    (1, refusal.to_string(), Some(json!({"word": refusal.word.as_str(), "why": refusal.why})))
 }
 
 /// A caller proved by its own key: the key, and its signature over the challenge of the call.

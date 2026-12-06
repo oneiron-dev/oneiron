@@ -24,6 +24,10 @@
 //!   the vault behind the door (`args_raw`, for `call people.enrol_key --args-raw`).
 //! - `<program> install <pack>`: the Owner's `pack.install` at the door, with the declaration of the linked pack of
 //!   that name (the door's `linked`); the install comes into force at the host's next turn.
+//! - `<program> seal <machine> <row's key as JSON>`: the row sealed at the door to the receiving key that machine of
+//!   the vault states, under the crypto policy in force; the capsule is printed as JSON (`sealed`, in hex).
+//! - `<program> open`: what `seal` printed on another machine, read from the standard input, opened at this machine's
+//!   door with its own key; the row is printed, its body in its kind's open form.
 //! - `<program> status` and `<program> stop`: through the door.
 //! - `<program> id`: prints a new world's place as the JSON that `--place` takes.
 //! - `<program> <data> <keys> <turns>`: opens the vault, runs that many turns of the loop, and closes.
@@ -116,6 +120,11 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
         ["key", "new", folder] => key_new(folder, None),
         ["key", "new", folder, "--person", person] => key_new(folder, Some(person)),
         ["install", pack] => program.install(pack),
+        ["seal", machine, row] => match serde_json::from_str::<Value>(row) {
+            Ok(row) => through_door("seal_row", json!({"machine": machine, "row": row})),
+            Err(e) => bad(&format!("the row's key is no JSON: {e}")),
+        },
+        ["open"] => open_sealed(),
         ["status"] => through_door("status", json!({})),
         ["stop"] => through_door("stop", json!({})),
         ["id"] => {
@@ -130,7 +139,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
-        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | key new <folder> [--person <id>] | install <pack> | status | stop | id | <data folder> <keys folder> <turns>");
+        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | key new <folder> [--person <id>] | install <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
         ExitCode::from(2)
     }
 
@@ -335,6 +344,20 @@ fn pair_answer() -> ExitCode {
         Err(_) => json!({"offer_raw": text}),
     };
     through_door("answer_pairing", params)
+}
+
+/// `open`: what `seal` printed on another machine, from the standard input, opened at this machine's door.
+fn open_sealed() -> ExitCode {
+    let mut text = String::new();
+    if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+        return bad(&format!("the standard input does not read: {e}"));
+    }
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(Value::Object(sealed)) if sealed.contains_key("row") && sealed.contains_key("sealed") => {
+            through_door("open_sealed_row", json!({"row": sealed["row"], "sealed": sealed["sealed"]}))
+        }
+        _ => bad("the standard input is not what `seal` printed (an object with `row` and `sealed`)"),
+    }
 }
 
 fn call(as_folder: Option<&str>, verb: &str, rest: &[&str]) -> ExitCode {

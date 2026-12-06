@@ -29,6 +29,9 @@ for s in ${STEPS//,/ }; do case "$s" in 2|4|5|6|8) ;; *) echo "--steps takes 2, 
 # on the build host, and an ssh here ate the rest of them); `pair answer` is handed its offer by a redirect.
 exec < /dev/null
 m1_config
+# Nothing is read from the caller's input: an ssh to B would swallow it (the grader feeds its own script to `bash -s`
+# there). What a command on B is handed is redirected in at that command (`pair answer`, `open`).
+exec < /dev/null
 M1_PROGRAM=${M1_PROGRAM:-}
 # a program named relative to where this was started is still found from each host's own folder
 case "$M1_PROGRAM" in ""|/*) ;; *) M1_PROGRAM=$PWD/$M1_PROGRAM ;; esac
@@ -103,13 +106,33 @@ step5() {
 }
 
 # ---- STEP 6: the encryption policy stated, and one seal and one open under it (design (e)6; row policy-seal)
+# The Owner states the policy at its next revision (setting.set), a claim written on A is sealed at A's door to the
+# receiving key B states in the vault (`seal`), and B opens the capsule with its own key at its door (`open`): the
+# words of the claim come back on B. The capsule is carried by this script; A's own key does not open it.
 step6() {
   need_a || return 1
   ask "setting.read of vault.crypto_policy on A" "$T/pr" oa call setting.read "$M1_POLICY_READ" || return 1
-  local policy; policy=$(unwrap < "$T/pr") || { WHY="setting.read of the policy answered no JSON: $(first "$T/pr")"; return 1; }
   need_pack notes && need_b || return 1
-  WHY="the policy reads ($(printf '%s' "$policy" | head -c 120)) and B has joined; no seal on A to B's key and open on B is scripted yet (missing: the read of one seal and one open, row policy-seal adds it here)"
-  return 1
+  local next revision
+  next=$(next_policy "$T/pr" 2> "$T/pr.rev") && revision=$(cat "$T/pr.rev") \
+    || { WHY="setting.read of the policy gave no policy to state the next revision of: $(first "$T/pr")"; return 1; }
+  ask "setting.set of vault.crypto_policy at revision $revision on A" "$T/ps" oa call setting.set "$(fill "$M1_POLICY_SET" VALUE "$next")" || return 1
+  grep -q '"held"' "$T/ps" && { WHY="setting.set of the policy on A was held: the Owner's own act at his own door: $(first "$T/ps")"; return 1; }
+  ask "setting.read of the stated policy on A" "$T/pr2" oa call setting.read "$M1_POLICY_READ" || return 1
+  grep -q "\"revision\":{\"Int\":$revision}" <(tr -d ' \n' < "$T/pr2") || { WHY="the policy read after setting.set is not revision $revision: $(first "$T/pr2")"; return 1; }
+  a_note "Orchard" "the medlar by the shed is picked after the first frost" || return 1
+  ask "memory.state_claim on A" "$T/sc" oa call memory.state_claim --place "$PLACE" "$(fill "$M1_CLAIM" NOTE "$NOTE" VALUE "medlar")" || return 1
+  local row; row=$(unwrap < "$T/sc") || { WHY="memory.state_claim on A answered no row's key: $(first "$T/sc")"; return 1; }
+  ask "\`seal <B's machine> <the claim>\` on A" "$T/seal" oa seal "$B_MACHINE" "$row" || return 1
+  local epoch; epoch=$(jget "$T/seal" epoch)
+  [ "$epoch" = "$revision" ] || { WHY="the seal on A is not under the stated revision $revision: $(first "$T/seal")"; return 1; }
+  if oa open < "$T/seal" > "$T/aopen" 2> "$T/aopen.err"; then WHY="A's own key opened the capsule sealed to B's: $(first "$T/aopen")"; return 1; fi
+  local i; for i in $(seq 1 90); do   # B opens once the stated policy has reached it (the capsule's point is read there)
+    ob open < "$T/seal" > "$T/bopen" 2> "$T/bopen.err" && grep -q medlar "$T/bopen" && break
+    sleep 1
+  done
+  grep -q medlar "$T/bopen" || { WHY="\`open\` on $(b_where) of the capsule A sealed to it does not give the claim in 90 s: $(first "$T/bopen.err" "$T/bopen")"; return 1; }
+  WHY="the Owner stated vault.crypto_policy at revision $revision (setting.set, read back); a claim on A sealed to B's key ($M1_HOST_B${M1_HOST_B:+, }machine ${B_MACHINE:0:12}, epoch $epoch, $(( $(jget "$T/seal" sealed | wc -c) / 2 )) bytes) opened on B to its words, and not with A's key ($(jget "$T/aopen" word))"
 }
 
 # ---- STEP 8: 24 hours with a call every few minutes, on both machines: the record of tools/m1/day.sh
