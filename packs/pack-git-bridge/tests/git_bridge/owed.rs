@@ -36,6 +36,8 @@ fn an_erase_of_the_repository_takes_its_origin_refs_keep_rows_and_large_files_wi
     assert_eq!(rows_of_the_pack(&mut vault), vec!["git.keep (git.keep)", "git.lfs (git.lfs)", "git.origin (git.origin)", "git.ref (git.ref)"]);
     assert!(!vault.large_bytes_holding(b"large-file-marker-heron").is_empty(), "the large file's bytes are stored before the erase");
     vault.reopen();
+    let rows_before = vault.tables_holding(b"large-file-marker-heron");
+    vault.reopen();
     assert!(!vault.tables_holding(b"distinctive-branch-name").is_empty(), "the ref's name sits in a stored row before the erase");
     vault.reopen();
     assert!(!vault.tables_holding(oid(7).as_bytes()).is_empty(), "the kept id sits in a stored row before the erase");
@@ -48,4 +50,6 @@ fn an_erase_of_the_repository_takes_its_origin_refs_keep_rows_and_large_files_wi
     assert_eq!(vault.tables_holding(oid(7).as_bytes()), Vec::<String>::new());
     vault.reopen();
     assert_eq!(vault.large_bytes_holding(b"large-file-marker-heron"), Vec::<String>::new(), "the erase took the large file's bytes");
+    vault.reopen();
+    assert_eq!(vault.tables_holding(b"large-file-marker-heron"), Vec::<String>::new(), "no row keeps the bytes the put's input carried (before the erase: {rows_before:?})");
 }
