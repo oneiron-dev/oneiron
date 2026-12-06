@@ -937,23 +937,54 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         }
     }
     pending.sort_by(|a, b| a.name.cmp(&b.name));
-    // Need G50: an installed keeper in force keeps its keeper port at the open; a compiled pack that fills the same port
-    // is left out whole, with a line the Owner is shown, never chosen by the build's order.
     let keeper_ports: Vec<&Name> = core.kinds.iter().filter_map(|k| k.keeper_port.as_ref().map(|p| &p.port)).collect();
-    let installed_keeps = |port: &Name| pending.iter().find(|d| d.ports_filled.contains(port)).map(|d| d.name.clone());
-    let mut compiled_in_use: Vec<Declaration> = Vec::new();
-    for c in compiled {
-        match keeper_ports.iter().filter(|port| c.ports_filled.contains(port)).find_map(|port| installed_keeps(port).map(|keeper| (*port, keeper))) {
-            Some((port, keeper)) => left_out.push((
-                c.pin(),
-                Refusal::new(core_pack::words::KEEPER_PORT_FILLED_TWICE, format!("the compiled pack {} fills the keeper port {port}, which the installed pack {keeper} keeps", c.name)),
-            )),
-            None => compiled_in_use.push(c.clone()),
+    for port in &keeper_ports {
+        for later in later_fillers(catalogue, &pending, port) {
+            let Some(at) = pending.iter().position(|d| d.name == later) else { continue };
+            let d = pending.remove(at);
+            let why = format!("{} fills the keeper port {port}, which a pack whose catalogue row came into force first keeps: it writes no more until the Owner removes that pack", d.name);
+            left_out.push((d.pin(), Refusal::new(core_pack::words::KEEPER_PORT_FILLED_TWICE, why)));
         }
     }
+    // Need G50: an installed keeper in force keeps its keeper port at the open; a compiled pack that fills the same port
+    // is left out whole, with a line the Owner is shown, never chosen by the build's order. The keeper is judged by what
+    // is TAKEN: an installed keeper left out after all (a clash, a reference that does not resolve) gives the port back
+    // to the compiled filler, and the tables are tried again without it as a keeper.
+    let mut not_taken: BTreeSet<Name> = BTreeSet::new();
+    let (compiled_in_use, taken) = loop {
+        let installed_keeps = |port: &Name| pending.iter().find(|d| d.ports_filled.contains(port) && !not_taken.contains(&d.name)).map(|d| d.name.clone());
+        let (mut compiled_in_use, mut out_here, mut displacing) = (Vec::new(), Vec::new(), BTreeSet::new());
+        for c in compiled {
+            match keeper_ports.iter().filter(|port| c.ports_filled.contains(port)).find_map(|port| installed_keeps(port).map(|keeper| (*port, keeper))) {
+                Some((port, keeper)) => {
+                    let why = format!("the compiled pack {} fills the keeper port {port}, which the installed pack {keeper} keeps", c.name);
+                    out_here.push((c.pin(), Refusal::new(core_pack::words::KEEPER_PORT_FILLED_TWICE, why)));
+                    displacing.insert(keeper);
+                }
+                None => compiled_in_use.push(c.clone()),
+            }
+        }
+        let (taken, rest) = take_what_fits(core, &compiled_in_use, pending.clone());
+        let failed: Vec<Name> = displacing.into_iter().filter(|keeper| !taken.iter().any(|d| &d.name == keeper)).collect();
+        if failed.is_empty() {
+            left_out.extend(out_here.into_iter().chain(rest));
+            break (compiled_in_use, taken);
+        }
+        not_taken.extend(failed);
+    };
     let compiled = &compiled_in_use[..];
 
-    // TRIAL[gate-g2-8]: `core_pack::open_tables` refuses the whole open for an installed pack's reference that does not resolve (PK-5); each is tried here first with the build and those taken.
+    let (mut tables, more) = core_pack::open_tables_with(core, compiled, &taken, &supplied_rules())?;
+    left_out.extend(more);
+    tables.kinds = with_kept_kinds(&tables.kinds, kept_kinds);
+    left_out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(OpenedTables { tables, left_out, unreadable, no_pin_in_force, core_row })
+}
+
+/// Each installed declaration of `pending` that fits with the build and those taken before it, tried again until no
+/// more fits; the rest with their refusals (PK-5: the vault opens without them).
+// TRIAL[gate-g2-8]: `core_pack::open_tables` refuses the whole open for an installed pack's reference that does not resolve (PK-5); each is tried here first with the build and those taken.
+fn take_what_fits(core: &Declaration, compiled: &[Declaration], mut pending: Vec<Declaration>) -> (Vec<Declaration>, Vec<(Pin, Refusal)>) {
     let mut taken: Vec<Declaration> = Vec::new();
     loop {
         let before = taken.len();
@@ -967,17 +998,39 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
             }
         }
         if taken.len() == before {
-            left_out.extend(rest.into_iter().map(|(d, r)| (d.pin(), r)));
-            break;
+            return (taken, rest.into_iter().map(|(d, r)| (d.pin(), r)).collect());
         }
         pending = rest.into_iter().map(|(d, _)| d).collect();
     }
+}
 
-    let (mut tables, more) = core_pack::open_tables_with(core, compiled, &taken, &supplied_rules())?;
-    left_out.extend(more);
-    tables.kinds = with_kept_kinds(&tables.kinds, kept_kinds);
-    left_out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(OpenedTables { tables, left_out, unreadable, no_pin_in_force, core_row })
+/// Need G50, two keepers through two machines: of the installed packs in force (`pending`) that fill the keeper port
+/// `port`, every one but the FIRST, the filler that came into force first ([`came_into_force`]; a tie by the machine's
+/// id, then by name): the same answer on every machine that holds the same rows, whatever order they arrived in, never
+/// the name order. Each later filler is left out of the tables whole at the open and at the rebuild after a catalogue
+/// merge (Replica's `Then::RebuildTables`), with `pack.keeper_port_filled_twice` in the open report: its verbs write
+/// nothing, and the four kinds it kept while apart stay readable as written (they are the core's kinds). The port
+/// moves only by an act of the Owner's that takes the first filler out of force (`pack.remove`); a switch off, a
+/// verdict or an upgrade of the first keeps the port where it is.
+fn later_fillers(catalogue: &dyn View, pending: &[Declaration], port: &Name) -> Vec<Name> {
+    let mut fillers: Vec<_> = pending.iter().filter(|d| d.ports_filled.contains(port)).map(|d| (came_into_force(catalogue, &d.name), d.name.clone())).collect();
+    fillers.sort();
+    fillers.into_iter().skip(1).map(|(_, name)| name).collect()
+}
+
+/// When the pack `name` first came into force, as every machine reads it: the earliest stamp of its rows of
+/// `pack.version_hash` (CF-13: a version's row is written once, in the write of its catalogue row where that version
+/// first stands in force, and travels with its stamp), else, where none is here yet, its catalogue row's stamp as it
+/// stands; a pack with neither sorts last.
+// TRIAL[cw-c-keeper-3]: a version row that has not arrived yet leaves the catalogue row's stamp to stand in, and that stamp moves with every write of the row; a moment of its own on the catalogue row is a need of core-pack (LEAD.md).
+fn came_into_force(catalogue: &dyn View, name: &Name) -> (bool, Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>) {
+    let stamp = |row: core_rows::store::Row| (row.stamp.when, row.stamp.machine);
+    let versions = catalogue.scan(&core_pack::TABLE_VERSION_HASH, format!("{name}@").as_bytes()).into_iter().map(|(_, row)| stamp(row)).min();
+    let catalogue_row = || {
+        catalogue.scan(&core_pack::TABLE_CATALOGUE, b"").into_iter().find(|(_, row)| core_pack::catalogue::read_body(&row.body).is_some_and(|c| c.name() == name)).map(|(_, row)| stamp(row))
+    };
+    let first = versions.or_else(catalogue_row);
+    (first.is_none(), first)
 }
 
 // ---------------------------------------------------------------------------------------------

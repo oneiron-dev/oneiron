@@ -139,6 +139,9 @@ pub struct NarrowedView {
     made: RefCell<MadeByMemory>,
     /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
     writer: Option<core_rows::memory::Writer>,
+    /// Need G50 (TALK-N8): the act's place, for a pack's body: its scan of the four kept kinds serves only rows whose
+    /// place holds it ([`NarrowedView::kept_rows_from`]). `None`: no bound.
+    kept_from: Option<Place>,
     /// For each of `readers`, true when it judges a write of a core verb ([`View::callers_value`]): a PERSON or a
     /// machine on the act's way (the actor, the one it acts for), never a pack's own Grant nor the audience. The
     /// caller alone until [`NarrowedView::judging_writes_by`] says more.
@@ -287,6 +290,7 @@ impl NarrowedView {
             served: RefCell::new(BTreeMap::new()),
             made: RefCell::default(),
             writer: None,
+            kept_from: None,
             judges_writes,
         }
     }
@@ -306,6 +310,22 @@ impl NarrowedView {
     pub fn written_by(mut self, writer: core_rows::memory::Writer) -> NarrowedView {
         self.writer = Some(writer);
         self
+    }
+
+    /// Need G50 (TALK-N8): the view of a pack's act at `place`, whose SCAN of the four kept kinds (`View::scan`,
+    /// `View::scan_range` of `core_rows::conversation::KEPT_TABLES`) serves only rows whose place holds `place`: a post
+    /// on a room's trunk is served the room's turns and none of a private thread inside it, a post in the thread its
+    /// turns and the trunk's. A row it does not serve is not counted either. The one wider read is by the row's KEY
+    /// (`View::get`), and the commit then judges the put by what it read (`gate.kept_row_outside_its_reading`).
+    /// It can NOT widen what any reader is shown.
+    pub fn kept_rows_from(mut self, place: Place) -> NarrowedView {
+        self.kept_from = Some(place);
+        self
+    }
+
+    /// True when the bound of [`NarrowedView::kept_rows_from`] lets a scan serve this row.
+    fn in_kept_bound(&self, table: &Name, row: &Row) -> bool {
+        self.kept_from.is_none_or(|place| !core_rows::conversation::KEPT_TABLES.contains(table) || place.is_inside(&row.place))
     }
 
     /// The proved writer of this view's act, when the view was made for one.
@@ -579,7 +599,8 @@ impl NarrowedView {
             // none is given, whoever wrote one (an entry made before its kind turned `Holders` included).
             let lineage_reads_now = core_memory::index::entry_of(key, row)
                 .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable) && !core_memory::is_held(&*self.base.borrow(), &of.row));
-            return lineage_reads_now && core_memory::index::entry_admitted(&reader.value_over(&worlds), key, row);
+            let value = reader.value_over(&worlds);
+            return lineage_reads_now && core_memory::index::entry_admitted(&value, key, row) && core_memory::index::entry_of(key, row).is_none_or(|of| core_memory::kept_readers::roster_admits_row(&*self.base.borrow(), &value, &of.row));
         }
         false
     }
@@ -641,7 +662,7 @@ impl View for NarrowedView {
             .borrow()
             .scan(table, prefix)
             .into_iter()
-            .filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row))
+            .filter(|(k, row)| self.in_kept_bound(table, row) && self.gives(&RowKey::new(table.clone(), k.clone()), row))
             .collect();
         for (k, row) in &out {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
@@ -661,7 +682,7 @@ impl View for NarrowedView {
             if let Some((last, _)) = rows.last() {
                 cursor = [last.as_slice(), &[0]].concat();
             }
-            out.extend(rows.into_iter().filter(|(k, row)| self.gives(&RowKey::new(table.clone(), k.clone()), row)));
+            out.extend(rows.into_iter().filter(|(k, row)| self.in_kept_bound(table, row) && self.gives(&RowKey::new(table.clone(), k.clone()), row)));
             if ended {
                 break;
             }
@@ -745,7 +766,7 @@ fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
     } else if *t == core_memory::shapes::TABLE_DOCUMENT {
         // An old-door edit and a text operation (need G37) alike: the level of the entity their KEY names.
         core_memory::level_of(base, key, row)
-    } else if let Some(band) = core_rows::conversation::level_of_kept(t, row) {
+    } else if let Some(band) = core_rows::conversation::stamped_level(t, &row.body) {
         // Need G50: a conversation's row at the band its keeper stamped.
         return band;
     } else {

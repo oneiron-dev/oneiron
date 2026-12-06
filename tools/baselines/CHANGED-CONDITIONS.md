@@ -574,3 +574,4 @@ another hash under them is refused at install, for a removed pack too.
   log of this machine's acts, and it stays on one machine; the test's list of the kinds that stay names it. What the
   test proves is unchanged: each kind is declared once and every kind travels unless it is one named to stay. The name
   is kept.
+- `g50_a_private_threads_turn_is_read_by_its_roster_and_the_owner_alone` (core-memory, cw-c-keeper-3): a member who left a private thread now reads the turns written while they were in and none after (Scope's SP-3, core-scope room.rs sights_of), where c-keeper-2 pinned that they read none; the assert on `dee` is turned, the rest stands.

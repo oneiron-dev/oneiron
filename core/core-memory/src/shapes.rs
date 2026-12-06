@@ -236,6 +236,6 @@ pub fn level_of(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
         let entity = view.get(&entity_key(crate::keys::entity_of_document_row(key, row)?))?;
         entity.body::<EntityBody>().map(|b| b.level)
     } else {
-        core_rows::conversation::level_of_kept(t, row)
+        core_rows::conversation::stamped_level(t, &row.body)
     }
 }
