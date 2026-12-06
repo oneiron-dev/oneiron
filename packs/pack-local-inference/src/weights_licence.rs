@@ -92,8 +92,9 @@ pub const CARD_FILE: &str = "README.md";
 pub const CARD_BYTES_AT_MOST: usize = 1 << 20;
 
 /// The licence id a model card declares: the top-level `license:` of the YAML front matter that opens the card (a
-/// line `---`, the keys, a line `---`), its quotes taken off. `None` when the card opens with no front matter, names
-/// no `license:` at the top level, names it as a list or empty, or is longer than [`CARD_BYTES_AT_MOST`].
+/// line `---`, the keys, a line `---`), its quotes taken off. `None` (the unclear case: asked) when the card opens
+/// with no front matter or never closes it, names no `license:` at the top level or names two, names it as a list or
+/// empty, or is longer than [`CARD_BYTES_AT_MOST`].
 pub fn card_licence(card: &[u8]) -> Option<String> {
     if card.len() > CARD_BYTES_AT_MOST {
         return None;
@@ -103,7 +104,13 @@ pub fn card_licence(card: &[u8]) -> Option<String> {
     if lines.next()?.trim_end() != "---" {
         return None;
     }
-    let value = lines.take_while(|line| line.trim_end() != "---").find_map(|line| line.strip_prefix("license:"))?;
+    let front: Vec<&str> = lines.by_ref().take_while(|line| line.trim_end() != "---").collect();
+    let closed = text.lines().nth(1 + front.len()).is_some_and(|line| line.trim_end() == "---");
+    let mut ids = front.iter().filter_map(|line| line.strip_prefix("license:"));
+    let (value, None) = (ids.next()?, ids.next()) else { return None };
+    if !closed {
+        return None;
+    }
     let id = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
     (!id.is_empty() && !id.starts_with('[') && !id.chars().any(char::is_control)).then(|| id.to_string())
 }
@@ -196,6 +203,12 @@ mod tests {
         }
         let long = [b"---\nlicense: mit\n---\n".to_vec(), vec![b' '; CARD_BYTES_AT_MOST]].concat();
         assert_eq!(card_licence(&long), None);
+    }
+
+    #[test]
+    fn a_card_whose_front_matter_never_closes_or_names_two_licences_names_none() {
+        assert_eq!(card_licence(b"---\n\nA model card.\nlicense: mit\n"), None, "a rule line opens no front matter");
+        assert_eq!(card_licence(b"---\nlicense: mit\nlicense: cc-by-nc-4.0\n---\n"), None, "two ids: which one holds is unclear");
     }
 
     #[test]
