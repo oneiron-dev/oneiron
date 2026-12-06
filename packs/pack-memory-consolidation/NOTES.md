@@ -22,10 +22,10 @@ below; such a test is never counted as the sentence passed.
 | 6.2 quote not at its span or source not shown is refused and named; a person's head is not closed | NOT PASSED: G49 | plan: `the_quote_is_at_its_span_only_inside_the_passage_and_exactly_once`, `a_head_a_person_stated_is_not_closed_and_the_replacement_waits_as_proposed`, properties `no_round_closes_a_persons_head_or_lifts_a_restriction`, `a_refused_candidate_is_named_and_changes_nothing_for_the_others`; the door `installed_and_used_with_no_step_by_hand` shows the round read and planned (one item for one candidate) and refused whole with `consolidate.not_one_place` for a candidate of another place |
 | 6.3 revert of one item of three | NOT PASSED: G130 (and G49: no round is written) | none |
 | 6.4 a conflict with no answer keeps its members and an open marker; a settlement appends; a revert reopens | NOT PASSED: G49 (the append), G130 (the revert), G9 (a verdict) | plan: `a_conflict_no_rule_decides_keeps_every_member_under_one_open_marker` |
-| 6.5 after a close, a reopen and a tick the upkeep has counted since its cursor, opened a marker over two live replacements; a repeat answers its first answer | PART. PASSED: the count since the cursor and the repeat, `after_a_close_a_reopen_and_a_tick_the_upkeep_has_counted_the_claims_and_sources_since_its_cursor_and_a_repeated_act_answers_its_first_answer`. NOT PASSED: the marker, MC-1 | unit: `a_marker_is_due_for_two_live_replacements_at_one_place_and_never_across_two` |
-| 6.6 no strength row for a reader who may not read every edge; no cohort across two worlds, relationships or projects | PASSED | `a_reader_who_may_not_read_every_source_behind_a_strength_row_gets_no_such_row_and_no_cohort_joins_claims_of_two_places` (a sealed source takes the row from a member; a world and a project inside it give two cohorts; a claim of another world is outside the call's place and is not read. Two relationships: the same key rule, the place, shown by no door) |
+| 6.5 after a close, a reopen and a tick the upkeep has counted since its cursor, opened a marker over two live replacements; a repeat answers its first answer | PART. PASSED: the count since the job's cursor and the repeat, `after_a_close_a_reopen_and_a_tick_the_upkeep_has_counted_the_claims_and_sources_since_its_cursor_and_a_repeated_act_answers_its_first_answer` (a manual act reads and moves no cursor: the job's row stands as its run left it); a pass's fixed, exclusive cutoff, unit `a_pass_counts_up_to_its_fixed_cutoff_and_the_next_pass_counts_what_was_written_after_it_once` (a door would need more than 4,096 claims). NOT PASSED: the marker. Two live replacements arise only from two held replacements both accepted (MC-1), and the job writes no marker: Memory takes a claim labelled Inferred from no writer of the class the Gate proves for a pack's own job (need CORE-WRITES-PACK-ROWS); the job counts each marker it finds due (`markers_owed`, in its answer, its cursor row and `consolidate.health`) and picks no writer class | unit: `a_marker_is_due_for_two_live_replacements_at_one_place_and_never_across_two` (grouped by place first) |
+| 6.6 no strength row for a reader who may not read every edge; no cohort across two worlds, relationships or projects | PART. PASSED: the strength row and the counts, `a_reader_who_may_not_read_every_source_behind_a_strength_row_gets_no_such_row_and_no_cohort_joins_claims_of_two_places` (a sealed source) and `a_live_claim_whose_source_is_archived_now_has_no_strength_row_on_the_page_and_none_in_the_count` (the claim still shown, a source archived since the row was written: no row on the page, none in `consolidate.health`); worlds and projects, the same first door (a world and a project inside it), `equal_claims_at_two_sibling_projects_under_one_read_are_two_cohorts_each_of_one_project` (two sibling projects, the memberships asserted) and `a_second_reader_who_must_not_see_is_given_no_strength_row_and_no_cohort` (another world). NOT PASSED: two relationship places, for want of a helper of the proofs' host that starts a relationship place (a line for the lead); the place is part of the cohort's key, the same rule | |
 | 6.7 an erase during a round | NOT PASSED: G49 | none |
-| 6.8, first half: a weak, quiet, generated claim of the caller archived and restored, left alone after; a stated claim with the same score untouched; no row deleted | PASSED | `a_weak_quiet_generated_claim_of_the_caller_is_archived_and_restored_and_the_next_pass_leaves_it_alone_and_no_row_is_deleted` |
+| 6.8, first half: a weak, quiet, generated claim of the caller archived and restored, left alone after; a stated claim with the same score untouched; no row deleted | NOT PASSED: MC-3. The body reads through its caller's view and cannot prove that no replacement or conflict waits where the caller is not shown it (the old fence asked the store), so past every fence of the pack `consolidate.archive` answers `consolidate.not_built` and archives nothing, for every caller. What stands, under the policy a vault ships with (the agent a steward by role, no power by name, no row of Check-in by hand): `under_the_policy_a_vault_ships_with_the_stewards_archive_is_refused_past_every_fence_until_mc3_and_as_pending_with_a_replacement_it_is_shown` (exact asks, receipts' ends, the archive mark), `a_replacement_proposed_while_the_archives_ask_is_open_refuses_the_archive_and_no_nested_archive_is_started_until_mc3`, `a_restored_claim_is_quiet_again_at_restore_plus_quiet_not_twice_that_and_an_archive_past_every_fence_is_refused_until_mc3` (one deadline; unit `the_one_deadline_of_quiet_is_the_later_of_activity_plus_quiet_and_a_restores_window`), `a_weak_quiet_generated_claim_of_the_caller_passes_every_fence_and_is_restored_and_the_next_pass_leaves_it_alone_and_no_row_is_deleted` (the data example: offered, the stated claim with the same score not offered and refused, the restore, the next pass, no row deleted; Memory's own archive takes the claim away), `a_manual_upkeep_that_is_not_shown_a_restored_claim_leaves_the_mark_of_its_restore` | |
 | 6.8, second half: a verdict by a bought model held on the caller's line before the call | NOT PASSED: G9 | no verb of this build calls a model; `typed-judgments` offers `judge.rungs`, `judge.fit.read`, `judge.fit.run` and no typed decision (its own need G1): no verb of it was called |
 | 6.9, the key: false by default, changed by the Owner only, the change in the list of changes | PASSED | `the_key_that_lets_a_settlement_lift_a_restriction_is_false_and_is_changed_by_the_owner_only_and_the_change_stands_in_the_list_of_changes` (a member who may set a normal key of the pack is refused `setting.risky_needs_owner` on this one) |
 | 6.9, no settlement lifts a restriction while the key is false | NOT PASSED: G49 (and G99: no claim is known to restrict access) | plan: `no_plan_lifts_a_restriction_while_the_key_is_false`, property `no_round_closes_a_persons_head_or_lifts_a_restriction` |
@@ -42,6 +42,19 @@ The four every pack owes:
 
 One more door: `the_declared_undo_of_a_restore_takes_the_restored_claim_back_to_the_archive` (the undo the declaration
 names for a restore is Memory's archive; the pack's own archive refuses a claim in its fresh quiet window).
+
+A departure from the brief (line 28 of the second reading): the brief names `consolidate.archive` as the undo of a
+restore; this pack names Memory's own `memory.archive`. The pack's archive refuses a claim inside the fresh quiet window
+a restore opens (and today refuses every claim, MC-3), so an undo by it would refuse the very act it undoes; the guide
+wants an undo that undoes. Memory's archive takes the claim back; the mark of the restore stays until the upkeep folds
+it into the strength row or the claim is erased (it holds a moment, no word), so the undo is of the claim's archive
+state, not of the mark.
+
+The restore commits Memory's restore as an inner act of its own and then writes its mark in the outer batch (line 27
+of the second reading): when the outer batch is refused after the inner act is applied, the outer act runs again,
+finds its inner act done and writes the mark then; a refusal of the outer act that does not run it again leaves the
+claim restored with no fresh quiet window. One commit needs Memory's restore of a claim of the core's kind as a move
+the body joins to its own batch (need MC-4).
 
 ## The old lines (old paths relative to the old repository at commit fc850abbb26)
 | New | Lines | Old it stands for | Old lines |
@@ -69,9 +82,10 @@ parallel and writer rows (the brief's section 3) wait with G49, G130 and G9: no 
 - `consolidate.restored`: keyed under its claim's key and declared to go with `memory.claim`: it goes with the claim.
 - `consolidate.conflict.open` (and `.resolved` once answered): claims in Memory's claim table, written from their
   members: an erase of a member takes the marker.
-- `consolidate.cursor` STAYS: a moment and two totals of the place it counted. While one pass covers more than 4,096
-  claims it also holds the stored key of the last claim the run counted (an id: a subject's id and a claim's id, no
-  word) until the pass ends at a later run; see `OWN READING` in the hand-in.
+- `consolidate.cursor` STAYS: the job's one row (a manual act writes none): a moment, two totals, the count and the word
+  of the writes Memory refused in its last run, the count of markers owed. While a pass is under way (more than 4,096
+  claims, or a refused write) it also holds the pass's cutoff moment and the stored key of the last claim the run took
+  in (an id: a subject's id and a claim's id, no word) until the pass ends at a later run.
 - `consolidate.round`: no row is written before G49.
 The door of the erase asserts first that the claim's key stands in the two tables, then switches the body off, erases
 the source and finds the key in no table of the pack.
@@ -87,9 +101,17 @@ the source and finds the key in no table of the pack.
 - The fill of `experiment.target` (the brief's section 2, "a claim's value written by tournament"): not in this build's
   list; its run writes a claim's value, a derived item of Memory's (G49).
 - The upkeep hears nothing yet (G2): it runs at its cadence and reads by written time.
-- A candidate's trust: the class of the speaker the caller names, never above the label of the record it was read
-  from (property `a_candidates_trust_is_never_above_its_records_label_or_its_speakers_class`). A candidate read from a
-  document (no record, no label) is bounded by its speaker's class alone until the core's read of a row's trust (G131).
+- A candidate's trust: the class of the speaker the caller names, never above the label of ANY record it cites: the
+  pinned source, the text row and each cited row (property
+  `a_candidates_trust_is_never_above_the_label_of_any_record_it_cites_or_its_speakers_class`). A cited row that is a
+  document (no record, no label) bounds nothing until the core's read of a row's trust (G131).
+- A round is at ONE place, the call's: a candidate that names another, or whose text row or a cited row stands at
+  another place than the one it names, is refused by name (`NotOnePlace`) and changes nothing for the others
+  (`a_candidate_whose_text_row_or_place_is_not_the_rounds_one_place_is_refused_by_name_and_the_other_is_planned`).
+- The archive (MC-3), the restore and its mark in one commit (MC-4), the job's marker (CORE-WRITES-PACK-ROWS): see the
+  gate above. A write Memory refuses in the upkeep stops the job's cursor before the subject of the first such claim
+  and is told (`refused`, `refused_word`) in the run's answer, the cursor row and `consolidate.health`; a subject with
+  more claims than one read takes is told the same way and does not stop the cursor (paging it is the next run's).
 - Declared for the verbs that wait and read by no code of this build (published names others build against):
   the keys `consolidate.cohort.floor` (cohorts by likeness), `consolidate.stance.oppose`,
   `consolidate.observed.min_observations` and `consolidate.observed.min_sessions` (the verdict and the preference lane
@@ -103,6 +125,10 @@ more, `consolidate.restored` (the pack's own), and the undo of `consolidate.rest
 for field (the unit test `the_candidate_reads_the_bytes_of_the_extractors_candidate` compares the bytes), all inside the
 call's place, and answers `Settled { round, items }`, each candidate alone; today it answers `consolidate.not_built` and
 changes nothing, so a caller may call again later. The kind another pack hears for a conflict: `consolidate.conflict.open`.
+Changed by the mend run of Sun 6 Dec: every candidate of a round names the call's place itself (one place, not a place
+inside it), `RefusedWhy::NotOnePlace` is appended, `UpkeepRun` and `Health` gain three trailing fields (`refused`,
+`refused_word`, `markers_owed`; `upkeep_refused`, `upkeep_refused_word`, `markers_owed`), and `consolidate.archive`
+answers `consolidate.not_built` past every fence until MC-3.
 
 ## Seconds
 Measured Sun 6 Dec on the builders' machine at a load average of 90 to 98 on 32 threads (other builders at work):
