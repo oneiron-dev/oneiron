@@ -17,6 +17,7 @@ pub mod served_at_home;
 
 // The organ's entries, as values (NEEDS[G32]: nothing calls them yet).
 pub mod organ_entry;
+pub mod settings_read;
 
 // The pure modules ported ahead of the first build (`PORTED.md`).
 pub mod hub_revision;
