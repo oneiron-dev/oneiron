@@ -189,7 +189,7 @@ fn an_agent_with_no_task_claims_no_turn_that_names_nobody_a_person_may_and_the_h
 
     // The door's question is spelt as `tasks` reads it: the same bytes as that pack's own form.
     let ours = TasksListArgs { asked: Some(agent), origin: Some(id_of(&turn)), role: Some(TASKS_ROLE_TASK), live_only: true, count: 1, after: None };
-    let theirs = ListArgs { asked: Some(agent), origin: Some(id_of(&turn)), role: Some(Role::Task), live_only: true, count: 1, after: None };
+    let theirs = ListArgs { asked: Some(agent), origin: Some(id_of(&turn)), role: Some(Role::Task), live_only: true, count: 1, after: None, ready_only: false };
     assert_eq!(postcard::to_allocvec(&ours).expect("plain data"), postcard::to_allocvec(&theirs).expect("plain data"));
 }
 
