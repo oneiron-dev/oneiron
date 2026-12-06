@@ -151,7 +151,7 @@ fn stretch_within(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl, limi
             before = ended;
         }
         last = Some(entry.seq);
-        out.others += usize::from(entry.kind != crate::kinds::KIND_RECEIPT && entry.kind != crate::commit::KIND_RECEIPT_SIGNATURE);
+        out.others += usize::from(!crate::kinds::is_receipt_kind(&entry.kind));
         // Memory's archive of a row of a heard kind is a mark beside the row: told, with the row's key, of a row
         // the pack was told of before and that still stands. Nothing of the row or of the mark is handed over.
         if entry.kind == core_rows::memory::KIND_ARCHIVE_MARK && !entry.deleted {

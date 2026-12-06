@@ -74,9 +74,11 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
     }
     drop(view);
     // Need C-3: a page of the Gate's own receipts moves a cursor idle for longer than the feed is kept.
-    // A receipt's signature row is the Gate's own too: it comes with every receipt that travels.
-    let own = [crate::kinds::KIND_RECEIPT, crate::commit::KIND_RECEIPT_SIGNATURE];
-    let only_own = page.items.iter().all(|i| own.contains(&i.entry.kind)) && !super::upkeep::idle_past_retention(gate, FEED_READER, pass.times.recording);
+    // Every row of a receipt is the Gate's own, the head and lines of an arrival's receipt too (q20: with those
+    // counted as news, two joined machines with no writer fed each other's readers through the path). A FULL page of
+    // them (more waits behind it) is passed, as Hear passes one: one commit for a full page cannot feed itself.
+    let more = page.through < gate.seq();
+    let only_own = page.items.iter().all(|i| crate::kinds::is_receipt_kind(&i.entry.kind)) && !more && !super::upkeep::idle_past_retention(gate, FEED_READER, pass.times.recording);
     if woke == 0 && (!whole || only_own) {
         return;
     }

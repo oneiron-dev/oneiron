@@ -21,6 +21,22 @@ pub const KIND_RECEIPT_LINE: Name = Name::new("gate.receipt_line");
 /// kind stays on one machine.
 pub const TABLE_RECEIPT_LINE_HERE: Name = Name::new("gate.receipt_line_here");
 pub const KIND_RECEIPT_LINE_HERE: Name = Name::new("gate.receipt_line_here");
+/// True for a row of the Gate's own receipts, whichever commit wrote it: a head (of an act, or of an arrival), a
+/// line (that travels, or that stays here), a signature, a place's opening. The tick's readers of the feed move no
+/// cursor by a commit of its own over a page of these alone: that commit writes a receipt that travels, the other
+/// machine takes it in with a receipt of arrival, its reader moves past that arrival by a commit whose receipt
+/// travels back, and a joined pair with no writer commits for ever (q20: 7 commits a second on each machine).
+pub fn is_receipt_kind(kind: &Name) -> bool {
+    [
+        KIND_RECEIPT,
+        KIND_RECEIPT_OF_ARRIVAL,
+        KIND_RECEIPT_LINE,
+        KIND_RECEIPT_LINE_HERE,
+        crate::commit::KIND_RECEIPT_SIGNATURE,
+        crate::commit::KIND_RECEIPT_PLACE_OPENING,
+    ]
+    .contains(kind)
+}
 /// Held acts: the frozen input, what it will reach, its preview; keyed by `HeldId`.
 pub const TABLE_HELD: Name = Name::new("gate.held");
 pub const KIND_HELD: Name = Name::new("gate.held");
