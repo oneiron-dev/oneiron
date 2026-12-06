@@ -144,6 +144,15 @@ impl Guest {
             // Out of fuel between two ops: the op did not run and is the next one.
             return Ok(Some(GuestStep::OutOfFuel));
         }
+        // The memory budget too is checked before the copy (`put` checks it again for every value it keeps).
+        let grows = match op {
+            Op::Input => self.input.len(),
+            Op::Bytes(bytes) => bytes.len(),
+            Op::Concat | Op::Import(_) | Op::Done => 0,
+        };
+        if self.held.saturating_add(grows as u64) > self.memory_bytes {
+            return Err(words::MEMORY_BUDGET_SPENT);
+        }
         let op = op.clone();
         self.next += 1;
         match op {

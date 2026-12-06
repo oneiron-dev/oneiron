@@ -63,7 +63,8 @@ Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
   `opaque_from_attributes([Option<&[u8]>; 2]) -> Result<bool, &str>` | NOT KEPT: the walk itself, the root's checks
   and the reading of the attributes (files: the host's); the entry's name inside a reason (reasons are fixed text;
   the caller adds the name); a file's spool is opened by the caller after `EntryStep::SpoolFile` (the old code spooled
-  before the conflict check; both refuse). NEW ceiling: a folder past 4096 bytes of path is not walked.
+  before the conflict check; both refuse), and its write is kept only after `OverlayChanges::spool_closed(&path)`, as
+  the old code kept it only after its spool. NEW ceiling: a folder past 4096 bytes of path is not walked.
 - `container_run` | `AR/microvm/container.rs` 189-238 and 321-365 (95) | `container_guest(GuestBudget, relay_armed:
   bool) -> Result<ContainerGuest, &str>`, `container_run_end(Result<GuestExit, ExchangeRefusal>, abandoned: bool,
   output_failed: bool) -> ContainerRunEnd` (`Abandoned`, `Refused`, `Exited { exit, keep_proposals }`) | NOT KEPT: the

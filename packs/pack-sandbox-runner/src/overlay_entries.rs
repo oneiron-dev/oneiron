@@ -5,7 +5,7 @@
 
 use crate::guest_path::{GuestMount, GuestPath, MAX_GUEST_PATH_BYTES, parse_guest_path};
 use crate::proposed_change::ProposedChange;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The kind of an entry as the walk saw it, without following a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,7 +27,8 @@ pub enum EntryKind {
 pub enum EntryStep {
     /// Walk into this folder (its path below the mount).
     Descend(String),
-    /// Spool this file's bytes as the body of its write.
+    /// Spool this file's bytes as the body of its write, then call [`OverlayChanges::spool_closed`]: the write is kept
+    /// only then. A spool that fails ends the walk.
     SpoolFile(GuestPath),
     /// Nothing more for this entry.
     Recorded,
@@ -59,6 +60,9 @@ pub fn opaque_from_attributes(values: [Option<&[u8]>; 2]) -> Result<bool, &'stat
 pub struct OverlayChanges {
     mount: GuestMount,
     changes: BTreeMap<OverlayKey, ProposedChange>,
+    /// The files handed back as `SpoolFile` whose spool the caller has not said closed: their writes are kept by no
+    /// list of changes (the old code spooled before it kept the write).
+    unclosed: BTreeSet<String>,
 }
 
 impl OverlayChanges {
@@ -67,6 +71,7 @@ impl OverlayChanges {
         Self {
             mount,
             changes: BTreeMap::new(),
+            unclosed: BTreeSet::new(),
         }
     }
 
@@ -133,17 +138,32 @@ impl OverlayChanges {
             }
             EntryKind::CharDevice { .. } => Err("overlay entry is not a whiteout"),
             EntryKind::Dir => Ok(EntryStep::Descend(relative)),
-            EntryKind::File { .. } => Ok(EntryStep::SpoolFile(
-                self.add(&relative, ProposedChange::Write)?,
-            )),
+            EntryKind::File { .. } => {
+                let path = self.add(&relative, ProposedChange::Write)?;
+                self.unclosed.insert(path.as_str().to_owned());
+                Ok(EntryStep::SpoolFile(path))
+            }
             EntryKind::Symlink | EntryKind::Other => Err("overlay entry is not a plain file"),
         }
     }
 
-    /// The proposals, opaque folders first, then by path.
+    /// The caller's spool of the file at `path` closed: its write is kept.
+    ///
+    /// # Errors
+    /// `overlay file is not spooling` when no spool of that path is open.
+    pub fn spool_closed(&mut self, path: &GuestPath) -> Result<(), &'static str> {
+        if self.unclosed.remove(path.as_str()) { Ok(()) } else { Err("overlay file is not spooling") }
+    }
+
+    /// The proposals, opaque folders first, then by path; a write whose spool never closed is not among them.
     #[must_use]
     pub fn into_changes(self) -> Vec<ProposedChange> {
-        self.changes.into_values().collect()
+        let unclosed = self.unclosed;
+        self.changes
+            .into_iter()
+            .filter(|(key, _)| !matches!(key, OverlayKey::File(path) if unclosed.contains(path)))
+            .map(|(_, change)| change)
+            .collect()
     }
 
     fn full_path(&self, relative: &str) -> String {
@@ -189,6 +209,7 @@ mod tests {
             overlay.entry("src", b"new.rs", EntryKind::File { len: 9 }),
             Ok(EntryStep::SpoolFile(path("/mnt/workspace/src/new.rs")))
         );
+        overlay.spool_closed(&path("/mnt/workspace/src/new.rs")).unwrap();
         assert_eq!(
             overlay.entry("src", b".wh.old.rs", empty),
             Ok(EntryStep::Recorded)
@@ -206,6 +227,7 @@ mod tests {
             overlay.entry("", b".opaque", EntryKind::File { len: 1 }),
             Ok(EntryStep::SpoolFile(_))
         ));
+        overlay.spool_closed(&path("/mnt/workspace/.opaque")).unwrap();
         assert_eq!(
             overlay.into_changes(),
             [
@@ -253,6 +275,21 @@ mod tests {
             overlay.entry("", b"a:b", EntryKind::File { len: 1 }),
             Err("sandbox virtual path contains drive or stream separator")
         );
+    }
+
+    /// The twin of SECOND-READING MED `guest_frame.rs:326` (old `overlay.rs` spooled a file before its write was
+    /// kept): a file whose spool the caller never closed is a write of no list of changes.
+    #[test]
+    fn a_file_is_a_write_only_after_its_spool_closed() {
+        let mut overlay = OverlayChanges::new(GuestMount::Workspace);
+        let Ok(EntryStep::SpoolFile(new)) = overlay.entry("", b"new.rs", EntryKind::File { len: 9 }) else {
+            panic!()
+        };
+        assert_eq!(overlay.clone().into_changes(), [], "the spool did not close: nothing is kept");
+        assert_eq!(overlay.spool_closed(&path("/mnt/workspace/other.rs")), Err("overlay file is not spooling"));
+        assert_eq!(overlay.spool_closed(&new), Ok(()));
+        assert_eq!(overlay.spool_closed(&new), Err("overlay file is not spooling"), "once");
+        assert_eq!(overlay.into_changes(), [ProposedChange::Write(new)]);
     }
 
     #[test]
