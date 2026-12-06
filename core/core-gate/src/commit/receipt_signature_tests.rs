@@ -27,6 +27,7 @@ fn receipt(at: u64, machine: &PublicKey) -> Receipt {
         outer: None,
         proved: None,
         made_with: None,
+            carried: None,
     }
 }
 

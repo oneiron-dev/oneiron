@@ -106,7 +106,13 @@ pub enum Origin {
     /// every row the acts inside that act had read by then, and the rows that act carries itself, each with the
     /// version served. Held or waiting, at any depth, the act ends refused once one of them is erased, or was
     /// redacted since, and what the Gate kept of the act leaves with that row. A change of another kind ends nothing.
-    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8, audience: Vec<core_pack_api::Audience>, bound: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>, read: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)> },
+    /// `carried` (need G34): the FORWARD MARK. `Some` on the act a bridge's step forwarded over a carry session
+    /// (`core_pack_api::CoreCalls::forward`) and on every act nested under it, at any depth: the act is judged for
+    /// the person the session's row binds (`judge::prove_forwarded`), never with owner grade, and a direct-only
+    /// verb is refused at this ONE door for nested calls (`gate.direct_only`). A forward is this origin with the
+    /// mark on: it takes its call id, its hold and its kept answer from the nested machinery, under the session.
+    // CHOICE[G34-origin]: the design's `Origin::Forwarded { session, step }` is `Origin::Nested { carried: Some(_) }`, so the mark travels down the one door for nested calls (DESIGN-READING line 1).
+    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8, audience: Vec<core_pack_api::Audience>, bound: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>, read: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>, carried: Option<CarriedBy> },
     /// The core telling a pack the outcome of one of its effects outside (card T12): an act of the
     /// pack's own, under its own Grant, at the entry its verb declared. Only `tick` makes it.
     Outcome { pack: Name },
@@ -115,6 +121,21 @@ pub enum Origin {
     Work { pack: Name, work: Id },
     FirstCommit,
     Rooting,
+}
+
+/// The carriage of a forwarded act (need G34): the session it went over, the bridge and its pin at the session's
+/// opening, and the step that forwarded it. On a receipt it names the bridge beside the caller, so the receipt chain
+/// is whole without a second row.
+/// It can NOT name the caller (the receipt's actor is the caller, from the session's row) or give any power.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CarriedBy {
+    pub session: core_pack_api::CarrySessionId,
+    pub bridge: Name,
+    pub pin: core_pack_api::Pin,
+    /// The call id of the bridge's step that forwarded.
+    pub step: CallId,
+    /// The work whose run the session lives with (`core_run::WorkId`).
+    pub work: core_base::fingerprint::Id,
 }
 
 /// A signed act that a core verb wants appended. The Gate signs it with the acting key, appends
@@ -239,6 +260,10 @@ pub struct Receipt {
     /// bytes when `None`, so a receipt stored before it reads, and is written again, unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_with: Option<core_rows::act::MadeWith>,
+    /// Need G34: the carriage of an act a bridge forwarded for its actor (bridge, pin, session, step). `None`: no
+    /// forward. Left out of the bytes when `None`, so a receipt stored before it reads, and is written again, unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carried: Option<CarriedBy>,
 }
 
 /// The header of the act a commit belongs to. `commit.rs` makes the receipt and the stamp from it.

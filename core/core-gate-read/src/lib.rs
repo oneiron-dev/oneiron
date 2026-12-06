@@ -6,6 +6,7 @@
 //! for the bodies this machine has ([`verbs`]). It takes a read-only snapshot and never a writer: the one write handle of the
 //! Store, the four entries, the ports and the signing are `core-gate`'s. It names neither of the two crates above it.
 
+pub mod carry; // need G34: the carry session's row and the one judgement of a forward
 pub mod jobs;
 pub mod types;
 pub mod words;

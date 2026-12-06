@@ -1,0 +1,568 @@
+//! The compiled body of the code mode pack: the bridge. A body does not write: every entry answers a batch the Gate
+//! applies. A run is a Record of Memory's at the call's place; its calls and its end are rows written FROM it, so
+//! they are shown to its readers and go with its erase. Every read is cut to the call's place.
+
+use crate::call_journal::{CallAnswer, JournalCursor, JournalEntry, ReplayStop, check_journal};
+use crate::forms::{self, CodeSource, Execute, GuestInput, ResultRead, ResultSlice, RunAnswer, RunEnd, RunNamed, RunState, RunStatus};
+use crate::reach_evidence::{GuestTier, Lane, SourceTrust, lane_for};
+use crate::{PACK, declaration, keys, kinds, purposes, verbs, words};
+use core_pack_api::base::{Id, hex};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::declaration::ContentHash;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, CORE_PREFIXES, Draft, Expected, KindDecl, RowKey, View};
+use core_pack_api::runner::{self, ImportAnswer, RunnerDrop, RunnerStart, RunnerStep};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
+use std::collections::BTreeMap;
+
+/// The record fields of a run (its text is the program).
+mod field {
+    pub const SOURCE: &str = "source";
+    pub const ORIGIN: &str = "origin";
+    pub const IMPORTS: &str = "imports";
+    pub const FRAMED: &str = "framed";
+    pub const INPUT: &str = "input";
+    pub const CLOCK: &str = "frozen_unix_ms";
+    pub const SEED: &str = "seed";
+}
+
+/// The key of a run's call `number`: the run's record key, `/c/`, the number big-endian (a18: the run and the
+/// call's number).
+pub fn call_key(run: Id, number: u64) -> RowKey {
+    RowKey::new(kinds::CALL, [call_prefix(run), number.to_be_bytes().to_vec()].concat())
+}
+
+fn call_prefix(run: Id) -> Vec<u8> {
+    [record_key(RecordId(run)).key, b"/c/".to_vec()].concat()
+}
+
+/// The key of a run's end.
+pub fn end_key(run: Id) -> RowKey {
+    RowKey::new(kinds::RESULT, [record_key(RecordId(run)).key, b"/end".to_vec()].concat())
+}
+
+/// A run as its record holds it.
+struct StoredRun {
+    run: Id,
+    key: RowKey,
+    /// The place the run was opened and its record put at: where its resume reads the review key.
+    place: Place,
+    starter: Id,
+    code: String,
+    /// The run's program was a record of the Owner's own hand that the body read itself (the old free lane's tier).
+    /// It buys nothing while the free lane is closed (CMODE-BODY-WROTE); the record and the status say it.
+    vault_own: bool,
+    imports: Vec<Name>,
+    /// The imports the program calls with a whole input frame of its own (`Execute::framed`).
+    framed: Vec<Name>,
+    guest_input: GuestInput,
+}
+
+/// What the program's journal answered with, or where a live run stopped.
+enum Ran {
+    Ended { state: RunState, output: Vec<u8>, calls: Vec<JournalEntry> },
+    Held(HeldAct),
+}
+
+pub struct CodeModeBody {
+    declaration: Declaration,
+    pin: Pin,
+}
+
+impl CodeModeBody {
+    pub fn new() -> CodeModeBody {
+        let declaration = declaration();
+        CodeModeBody { pin: declaration.pin(), declaration }
+    }
+
+    fn kind(&self, name: &Name) -> &KindDecl {
+        self.declaration.kinds.iter().find(|kind| &kind.name == name).expect("the pack declares its three kinds")
+    }
+
+    fn args_of<T: serde::de::DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+        let frame = read_input(decl, &cx.place, input)?;
+        forms::read(&frame.args).ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
+    }
+
+    /// `codemode.execute`: every program screened first; the run's record put at the call's place; while the review
+    /// key is on, EVERY program kept unrun for review, the Owner's own record included (the free lane is closed until
+    /// the core stamps that no body chose a record's text: CMODE-BODY-WROTE; the lead's ruling 2 of the third mend);
+    /// else the program run through the runner port, each import answered by the real nested call, journalled, and
+    /// the run's end written. Code is the vault's own ONLY when the call names a record of the vault's that the body
+    /// reads itself through the act's view; bytes handed in with the call are outside code, whatever label stands
+    /// beside them.
+    fn execute(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, mut args: Execute) -> Result<Answer, Refusal> {
+        // A program read from a record is written FROM that record: an erase of the record reaches the run's copy.
+        let (code, lane, origin, written_from) = match &args.source {
+            CodeSource::Record { record } if args.code.is_empty() => {
+                let (code, lane) = program_of_record(cx, view, core, *record)?;
+                (code, lane, format!("record {}", hex::encode(&record.to_stored())), vec![record_key(RecordId(*record))])
+            }
+            CodeSource::Record { .. } => return Err(Refusal::new(words::INPUT_UNREADABLE, "a program named by its record carries no handed bytes")),
+            CodeSource::Vault => (args.code.clone(), Lane::Review, String::new(), Vec::new()),
+            CodeSource::Outside { origin } => (args.code.clone(), Lane::Review, origin.clone(), Vec::new()),
+        };
+        if let Some(stray) = args.framed.iter().find(|name| !args.imports.contains(name)) {
+            return Err(Refusal::new(words::INPUT_UNREADABLE, format!("{stray} is marked as called with a whole frame but is not among the imports")));
+        }
+        // A program a body asked for hands its imports args only: a guest never writes the framed list of a run.
+        if core.called_by_a_body() {
+            args.framed.clear();
+        }
+        // FIX 8276: the authored program is text.
+        crate::script_program::authored_script(code.as_bytes()).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the program is no text"))?;
+        // Before anything is written: a script that would be refused is not kept for a review either.
+        screen(&code, &args.imports)?;
+        let seed = seed_of(cx.act);
+        let guest_input = GuestInput { input: args.input.clone(), frozen_unix_ms: cx.at.0, seed };
+        let vault_own = lane == Lane::Free;
+        let mut fields = BTreeMap::new();
+        fields.insert(field::SOURCE.to_owned(), if vault_own { "vault" } else { "outside" }.to_owned());
+        fields.insert(field::ORIGIN.to_owned(), origin);
+        fields.insert(field::IMPORTS.to_owned(), args.imports.iter().map(Name::as_str).collect::<Vec<_>>().join(","));
+        if !args.framed.is_empty() {
+            fields.insert(field::FRAMED.to_owned(), args.framed.iter().map(Name::as_str).collect::<Vec<_>>().join(","));
+        }
+        fields.insert(field::INPUT.to_owned(), hex::encode(&args.input));
+        fields.insert(field::CLOCK.to_owned(), cx.at.0.to_string());
+        fields.insert(field::SEED.to_owned(), hex::encode(&seed));
+        let wcx = write_context(cx, core);
+        let new = NewRecord {
+            place: cx.place,
+            text: code.clone(),
+            fields,
+            source: source_of(&wcx.writer),
+            level: level::PRIVATE,
+            written_from,
+            origin: cx.act.to_stored().to_vec(),
+        };
+        let (RecordId(run), batch) = core.memory().put_record(view, self.kind(&kinds::RUN), &wcx, new)?;
+        let stored = StoredRun { run, key: record_key(RecordId(run)), place: cx.place, starter: cx.actor.id, code, vault_own, imports: args.imports, framed: args.framed, guest_input };
+        if review_waits(cx) {
+            return self.park_for_review(cx, view, core, &stored, 0, batch);
+        }
+        self.run_and_record(cx, view, core, &stored, &[], batch)
+    }
+
+    /// The run kept, unrun, awaiting review: its end row says so and no guest is started. CHOICE[CMODE-4]: the yes is
+    /// Check-in's ask, stored on this run (G171, G110 not built), and nothing else releases it. `calls` is the
+    /// number of call rows its journal already holds.
+    fn park_for_review(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, stored: &StoredRun, calls: u64, batch: Batch) -> Result<Answer, Refusal> {
+        let end = RunEnd { state: RunState::AwaitingReview, output: Vec::new(), kept: None };
+        let batch = self.end_rows(view, core, cx, stored, &[], &end, batch)?;
+        Ok(run_answer(stored.run, RunState::AwaitingReview, calls, Vec::new(), batch))
+    }
+
+    /// `codemode.resume`: the stored program run again; every call the journal holds is answered from it (a read
+    /// and a write alike: the write is not done again), the first call past it is live, and a call that differs
+    /// from its entry stops the act with `codemode.diverged` (CHOICE[CMODE-3]). A resume reads the review key as
+    /// an opening does: while it is on, a run with no reviewer's yes stored on it is parked for review, never run,
+    /// whatever the key was when the run was opened (the reading of code-mode-4).
+    fn resume(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RunNamed) -> Result<Answer, Refusal> {
+        let stored = shown_run(cx, view, core, args.run)?;
+        if stored.starter != cx.actor.id {
+            return Err(Refusal::new(words::NOT_YOUR_RUN, "only the run's starter resumes it"));
+        }
+        match end_of(cx, view, args.run)?.map(|end| end.state) {
+            Some(RunState::Finished) | Some(RunState::Cancelled) => return Err(run_ended()),
+            // A change of the key bears on runs opened after it: it releases no parked run. Only a reviewer's yes
+            // stored on this run does, and today's core gives none (G171): the run's starter may cancel it.
+            Some(RunState::AwaitingReview) => {
+                return Err(Refusal::new(
+                    words::REVIEW_NEEDED,
+                    format!("a program parked for review while {} was on, at its opening or a resume, waits on a reviewer's yes stored on this run (none can be given yet: G171); codemode.cancel ends it", keys::OUTSIDE_CODE_REVIEW),
+                ));
+            }
+            _ => {}
+        }
+        let journal = journal_of(cx, view, args.run)?;
+        // No reviewer's yes can be stored on a run yet (G171), so while the key is on every resume parks the run:
+        // the key in force at the call's place, or at the run's own place, which may be a narrower project.
+        if review_waits(cx) || review_waits_at(core, &stored.place) {
+            return self.park_for_review(cx, view, core, &stored, journal.len() as u64, Batch::new());
+        }
+        self.run_and_record(cx, view, core, &stored, &journal, Batch::new())
+    }
+
+    fn run_and_record(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, stored: &StoredRun, journal: &[JournalEntry], batch: Batch) -> Result<Answer, Refusal> {
+        match self.run_guest(cx, view, core, stored, journal)? {
+            Ran::Held(held) => Ok(Answer::waiting_on(held)),
+            Ran::Ended { state, output, calls } => {
+                let kept = if output.len() as u64 > inline_bytes(cx) { Some((core.stage_blob(&output)?, output.len() as u64)) } else { None };
+                let end = RunEnd { state: state.clone(), output: if kept.is_some() { Vec::new() } else { output.clone() }, kept };
+                let total = journal.len() as u64 + calls.len() as u64;
+                let batch = self.end_rows(view, core, cx, stored, &calls, &end, batch)?;
+                Ok(run_answer(stored.run, state, total, output, batch))
+            }
+        }
+    }
+
+    /// The new call rows and the end row, each written from the run's record (which `batch` may put).
+    #[allow(clippy::too_many_arguments)]
+    fn end_rows(&self, view: &dyn View, core: &dyn CoreCalls, cx: &ActContext, stored: &StoredRun, calls: &[JournalEntry], end: &RunEnd, mut batch: Batch) -> Result<Batch, Refusal> {
+        let wcx = write_context(cx, core);
+        let source = std::slice::from_ref(&stored.key);
+        for entry in calls {
+            let key = call_key(stored.run, entry.number);
+            let draft = Draft::in_form(key.clone(), kinds::CALL, cx.place, entry).map_err(unwritable)?;
+            let rows = core.memory().put_table_row_in_batch(view, self.kind(&kinds::CALL), &wcx, draft, source, &batch)?;
+            // What holds: a second act that commits the same call row is refused whole, so the journal never holds
+            // two answers for one number. What does NOT hold: the live nested call ran before this row (its write
+            // commits in its own act), so two overlapping resumes can each make the call past the journal; only
+            // the first journals it (G34, CMODE-NESTED-ANSWER).
+            batch = batch.and(rows).expect(key, Expected::Absent);
+        }
+        let key = end_key(stored.run);
+        let end_was = view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        let draft = Draft::in_form(key.clone(), kinds::RESULT, cx.place, end).map_err(unwritable)?;
+        let mut rows = core.memory().put_table_row_in_batch(view, self.kind(&kinds::RESULT), &wcx, draft, source, &batch)?;
+        if let Some((hash, _)) = end.kept {
+            rows = rows.use_blob(key.clone(), hash);
+        }
+        Ok(batch.and(rows).expect(key, end_was))
+    }
+
+    /// The guest started on the stored program and run to its end. Import `n` (from 0) is answered from the journal
+    /// while it holds an entry `n`; past it, by the real nested call `core.call_verb(import, args)` under the act's
+    /// own view and Grant, and journalled.
+    fn run_guest(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, stored: &StoredRun, journal: &[JournalEntry]) -> Result<Ran, Refusal> {
+        // The one place a guest starts: on the text the screen parsed, every time (a resume too).
+        let Screened(program) = screen(&stored.code, &stored.imports)?;
+        let guest = ContentHash(core.stage_blob(program.as_bytes())?.0);
+        let by_a_body = core.called_by_a_body();
+        let start = RunnerStart::new(guest, forms::encode(&stored.guest_input), runner::FENCE_IN_PROGRAM, stored.imports.clone());
+        let call = |operation: Name, bytes: Vec<u8>| -> Result<Result<RunnerStep, HeldAct>, Refusal> {
+            match core.call_port(&PortCall::new(runner::PORT, operation), &bytes, None) {
+                PortAnswer::Held(held) => Ok(Err(held)),
+                other => other.answered().and_then(|bytes| read_step(&bytes)).map(Ok),
+            }
+        };
+        let mut cursor = JournalCursor::new(journal).answering_failed_calls();
+        let mut calls: Vec<JournalEntry> = Vec::new();
+        let mut step = match call(runner::START, start.encode())? {
+            Ok(step) => step,
+            Err(held) => return Ok(Ran::Held(held)),
+        };
+        loop {
+            let (instance, import, args) = match &step {
+                RunnerStep::Done { output } => return Ok(Ran::Ended { state: RunState::Finished, output: output.clone(), calls }),
+                RunnerStep::Trapped { word } if word == &runner::REPLAY_DIVERGED => return Err(diverged("the Gate saw the re-run's guest ask otherwise")),
+                RunnerStep::Trapped { word } => return Ok(Ran::Ended { state: RunState::Failed { word: word.clone() }, output: Vec::new(), calls }),
+                RunnerStep::OutOfBudget { setting } => return Ok(Ran::Ended { state: RunState::Failed { word: setting.clone() }, output: Vec::new(), calls }),
+                RunnerStep::Import { instance, import, args, .. } => (*instance, import.clone(), args.clone()),
+            };
+            let answer = if !cursor.is_complete() {
+                match cursor.replay_next(import.as_str()) {
+                    Ok(stored_answer) => self.replayed(view, core, stored.run, cursor.consumed() - 1, stored_answer)?,
+                    Err(ReplayStop::Diverged { number, .. }) => {
+                        let _ = call(runner::DROP, RunnerDrop { instance }.encode());
+                        return Err(diverged(&format!("call {number} differs from the journal")));
+                    }
+                    Err(stop) => {
+                        let _ = call(runner::DROP, RunnerDrop { instance }.encode());
+                        return Err(Refusal::new(words::PROGRAM_FAILED, format!("the journal stops the replay: {stop:?}")));
+                    }
+                }
+            } else {
+                let number = journal.len() as u64 + calls.len() as u64;
+                // NEEDS[G34]: the nested call is judged under the pack's own Grant until a carried call (c-carried-1).
+                let answer = match ImportAnswer::from_inner_call(core.call_verb(&import, &frame_of(&import, &args, &stored.framed, by_a_body))) {
+                    Ok(answer) => answer,
+                    Err(held) => return Ok(Ran::Held(held)),
+                };
+                // The call row keeps the verb, the number and the marker that its answer was withheld: neither the
+                // answer's bytes nor any digest of them or of the args (a reader of the run who may not read them could
+                // test a guess against a plain digest: old `replay/request_identity.rs`, 53 to 54). The guest is handed the
+                // bytes in this act only (until G100 joins what a run was served to the journal's lineage).
+                let journalled = match &answer {
+                    ImportAnswer::Answered { .. } => CallAnswer::AnswerWithheld,
+                    ImportAnswer::DoneNotAtHand { word } => CallAnswer::NotAtHand { word: word.as_str().to_owned() },
+                    ImportAnswer::Refused { word } => journalled_refusal(&import, word),
+                };
+                let entry = JournalEntry::record(number, import.as_str(), cx.at.0, cx.at.0, journalled)
+                    .map_err(|fault| Refusal::new(words::PROGRAM_FAILED, format!("the call does not journal: {fault:?}")))?;
+                calls.push(entry);
+                answer
+            };
+            let resume = step.resume_with(answer).expect("the step waits on an import");
+            step = match call(runner::RESUME, resume.encode()) {
+                Ok(Ok(step)) => step,
+                Ok(Err(held)) => return Ok(Ran::Held(held)),
+                Err(refusal) => {
+                    let _ = call(runner::DROP, RunnerDrop { instance }.encode());
+                    return Err(refusal);
+                }
+            };
+        }
+    }
+
+    /// A journalled answer, as the guest is handed it again.
+    fn replayed(&self, view: &dyn View, core: &dyn CoreCalls, run: Id, number: u64, answer: &CallAnswer) -> Result<ImportAnswer, Refusal> {
+        Ok(match answer {
+            CallAnswer::Inline(output) => ImportAnswer::Answered { output: output.clone() },
+            CallAnswer::Kept { handle, len } => {
+                let hash = hex::decode::<32>(handle).map(BlobHash).ok_or_else(|| Refusal::new(words::PROGRAM_FAILED, "a kept answer's handle does not read"))?;
+                ImportAnswer::Answered { output: core.read_blob(view, &call_key(run, number), &hash, ByteRange { from: 0, len: *len })? }
+            }
+            CallAnswer::VerbRefused { word } | CallAnswer::GateRefused { word } | CallAnswer::Failed { word } => ImportAnswer::Refused { word: name_of(word) },
+            CallAnswer::NotAtHand { word } => ImportAnswer::DoneNotAtHand { word: name_of(word) },
+            // NEEDS[CMODE-NESTED-ANSWER, CMODE-READ-OR-WRITE]: a read's answer would be asked again through the Gate
+            // under the resuming caller's view, and a write's given by the Gate; today the body cannot tell the two
+            // apart, so neither is asked again (a write is never done twice) and the guest is told it is not at hand.
+            CallAnswer::AnswerWithheld => ImportAnswer::DoneNotAtHand { word: runner::ANSWER_WITHHELD },
+            CallAnswer::Erased => return Err(Refusal::new(words::PROGRAM_FAILED, "a journalled answer was erased")),
+        })
+    }
+
+    /// `codemode.cancel`: a run that has not finished or been cancelled ends cancelled, by its starter.
+    fn cancel(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RunNamed) -> Result<Answer, Refusal> {
+        let stored = shown_run(cx, view, core, args.run)?;
+        if stored.starter != cx.actor.id {
+            return Err(Refusal::new(words::NOT_YOUR_RUN, "only the run's starter cancels it"));
+        }
+        if matches!(end_of(cx, view, args.run)?.map(|end| end.state), Some(RunState::Finished) | Some(RunState::Cancelled)) {
+            return Err(run_ended());
+        }
+        let end = RunEnd { state: RunState::Cancelled, output: Vec::new(), kept: None };
+        let batch = self.end_rows(view, core, cx, &stored, &[], &end, Batch::new())?;
+        let status = status_of(cx, view, &stored, Some(end))?;
+        Ok(Answer { output: forms::encode(&status), batch, ..Answer::default() })
+    }
+
+    /// `codemode.status`: where a run the caller is shown is (CHOICE[CMODE-7]).
+    fn status(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RunNamed) -> Result<Answer, Refusal> {
+        let stored = shown_run(cx, view, core, args.run)?;
+        let status = status_of(cx, view, &stored, end_of(cx, view, args.run)?)?;
+        Ok(Answer { output: forms::encode(&status), ..Answer::default() })
+    }
+
+    /// `codemode.result.read`: a stretch of a finished run's output, through the reader's view.
+    fn result_read(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ResultRead) -> Result<Answer, Refusal> {
+        shown_run(cx, view, core, args.run)?;
+        let end = end_of(cx, view, args.run)?.filter(|end| end.state == RunState::Finished).ok_or_else(|| Refusal::new(words::NO_RESULT, "the run has not finished"))?;
+        let total = end.kept.map_or(end.output.len() as u64, |(_, len)| len);
+        let from = args.from.min(total);
+        let len = args.len.min(total - from);
+        let bytes = match end.kept {
+            Some((hash, _)) if len > 0 => core.read_blob(view, &end_key(args.run), &hash, ByteRange { from, len })?,
+            Some(_) => Vec::new(),
+            None => end.output[from as usize..(from + len) as usize].to_vec(),
+        };
+        Ok(Answer { output: forms::encode(&ResultSlice { total, bytes }), ..Answer::default() })
+    }
+}
+
+/// While `codemode.outside_code.review` is on, EVERY program waits on a review, at its opening and at each resume:
+/// the free lane is closed until the core stamps that no body chose a record's text (CMODE-BODY-WROTE). The Owner's
+/// yes runs it (G171).
+fn review_waits(cx: &ActContext) -> bool {
+    !matches!(cx.settings.get(&keys::OUTSIDE_CODE_REVIEW), Some(Value::Bool(false)))
+}
+
+/// The key as [`review_waits`] reads it, in force at `place` (inside the act's place). A read the core refuses
+/// is read as the key's default, on: a guard that cannot read its key keeps the run unrun.
+fn review_waits_at(core: &dyn CoreCalls, place: &Place) -> bool {
+    !matches!(core.setting_at(&keys::OUTSIDE_CODE_REVIEW, place), Ok(Value::Bool(false)))
+}
+
+/// The program text that cleared the screen: a guest starts on nothing else (no other constructor).
+struct Screened(String);
+
+/// The language of the guest the pack asks the in-program fence to run, by the script's name the screen reads it
+/// under: Python. NEEDS[CMODE-FENCE-LANGUAGE]: the runner's fence names no language, so the pack cannot ask the
+/// runner to refuse a guest of another one; the screen refuses every body that is not Python as it parses it.
+const GUEST_SCRIPT: &str = "program.py";
+
+/// Every program is screened as a Python script, whoever wrote it and whatever the review key (old
+/// `script_policy.rs`; the lead's rulings 1 and 2 of the third mend): a coding declaration, a first line naming
+/// another interpreter, eval, exec, a dynamic flow, and a call the closed profile does not resolve are refused. The
+/// calls it may resolve are the run's imports.
+fn screen(code: &str, imports: &[Name]) -> Result<Screened, Refusal> {
+    let allowed = imports.iter().map(|name| name.as_str().to_owned()).collect();
+    match crate::python_screen::screen_script(GUEST_SCRIPT, code, &allowed) {
+        Ok(()) => Ok(Screened(code.to_owned())),
+        Err(why) => Err(Refusal::new(words::SCRIPT_REFUSED, format!("the program does not clear the screen: {why}"))),
+    }
+}
+
+/// The bytes the Gate is handed for an import's call. Program bytes are ALWAYS the args of a frame at the call's
+/// place: nothing here reads them to guess what they are. Only an import the run named in `Execute::framed` hands
+/// its bytes as the whole frame, unread and unchanged (the Gate judges it as the same frame called directly), and
+/// never when a body asked for this act (the lead's ruling 3 of the third mend): then every import is args.
+pub(crate) fn frame_of(import: &Name, args: &[u8], framed: &[Name], called_by_a_body: bool) -> Vec<u8> {
+    if !called_by_a_body && framed.contains(import) { args.to_vec() } else { ActInput { args: args.to_vec(), ..ActInput::default() }.encode() }
+}
+
+/// The text of a record of the vault the call names, read through the act's view at the call's place, and its lane by
+/// what the row is (the ported `lane_for`; the lead's ruling 2 of the second mend): the free lane's tier is the
+/// Owner's own hand only, never a body's call (and the lane itself is closed: [`review_waits`]). The vault's own tier is a record whose writer is a human among `core.owners()`, and not a run's record
+/// (whose text was handed in); it is trusted only when it is that human's own statement written from no other row
+/// (`sources_of` names none). A member's record, an agent's, one written from rows, a run's own, and every record
+/// when the core tells of no Owners (`pack.owners_not_told`) take the review lane.
+fn program_of_record(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, record: Id) -> Result<(String, Lane), Refusal> {
+    let key = record_key(RecordId(record));
+    let row = core.memory().read_row(view, &key).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "no record by that id is shown here"))?;
+    let body = row.read::<RecordBody>().ok_or_else(|| unreadable("the named record"))?;
+    let owners = core.owners().unwrap_or_default();
+    let owners_hand = body.writer.class == WriterClass::Human && owners.contains(&body.writer.id) && row.kind != kinds::RUN && !core.called_by_a_body();
+    let tier = if owners_hand { GuestTier::VaultOwn } else { GuestTier::Foreign };
+    // The row was read through this act's view, so `None` here is a record that names no source.
+    let from_no_row = core.memory().sources_of(view, &key).is_none_or(|sources| sources.shown.is_empty() && sources.not_shown == 0);
+    let trust = if body.source == Source::UserStated && from_no_row { SourceTrust::Trusted } else { SourceTrust::Untrusted };
+    Ok((body.text, lane_for(tier, trust)))
+}
+
+/// The source of the run's record follows the proved writer, in the classes Memory names: a human's own statement,
+/// an agent's generated work, and a tool's output for every other writer.
+pub(crate) fn source_of(writer: &Writer) -> Source {
+    match writer.class {
+        WriterClass::Human => Source::UserStated,
+        WriterClass::Agent => Source::Generated,
+        _ => Source::ToolOutput,
+    }
+}
+
+/// A word under one of the core's notions (`CORE_PREFIXES`: grant, gate, pack, memory, scope, checkin, setting and
+/// the rest) is the Gate's WHATEVER verb was called, and a replay stops on it (old `replay/cursor.rs`, 206 to 214,
+/// stopped on the gate's own word); so is any word outside the called verb's own pack. Only a word of the called
+/// verb's own pack, not a core notion's, is the verb's, which a replay hands the program again. The exact answer of
+/// whose a refusal is waits on CMODE-REFUSED-BY.
+pub(crate) fn journalled_refusal(import: &Name, word: &Name) -> CallAnswer {
+    let pack_of = |name: &Name| name.as_str().split('.').next().unwrap_or_default().to_owned();
+    let word_text = word.as_str().to_owned();
+    let core_word = CORE_PREFIXES.iter().any(|prefix| word.is_under(prefix));
+    if pack_of(import) == pack_of(word) && !core_word { CallAnswer::VerbRefused { word: word_text } } else { CallAnswer::GateRefused { word: word_text } }
+}
+
+fn inline_bytes(cx: &ActContext) -> u64 {
+    match cx.settings.get(&keys::RESULT_INLINE_BYTES) {
+        Some(Value::Int(bytes)) if *bytes >= 0 => *bytes as u64,
+        _ => crate::declaration::defaults::RESULT_INLINE_BYTES as u64,
+    }
+}
+
+/// The run's record when the act is shown it inside the call's place; else `codemode.unknown_run` (#8194: a run
+/// the caller may not see is missing, the same word as one that is not there).
+fn shown_run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<StoredRun, Refusal> {
+    let key = record_key(RecordId(run));
+    let row = core.memory().read_row(view, &key).filter(|row| row.place.is_inside(&cx.place) && row.kind == kinds::RUN).ok_or_else(unknown_run)?;
+    let body = row.read::<RecordBody>().ok_or_else(|| unreadable("the run's record"))?;
+    let get = |name: &str| body.fields.get(name).cloned().unwrap_or_default();
+    let vault_own = get(field::SOURCE) == "vault";
+    let names = |field: &str, what: &str| get(field).split(',').filter(|s| !s.is_empty()).map(Name::parse).collect::<Result<Vec<_>, _>>().map_err(|_| unreadable(what));
+    let imports = names(field::IMPORTS, "the run's imports")?;
+    let framed = names(field::FRAMED, "the run's framed imports")?;
+    let input = hex::decode_vec(&get(field::INPUT)).ok_or_else(|| unreadable("the run's input"))?;
+    let frozen_unix_ms = get(field::CLOCK).parse().map_err(|_| unreadable("the run's clock"))?;
+    let seed = hex::decode::<32>(&get(field::SEED)).ok_or_else(|| unreadable("the run's seed"))?;
+    Ok(StoredRun { run, key, place: row.place, starter: body.writer.id, code: body.text, vault_own, imports, framed, guest_input: GuestInput { input, frozen_unix_ms, seed } })
+}
+
+fn end_of(cx: &ActContext, view: &dyn View, run: Id) -> Result<Option<RunEnd>, Refusal> {
+    match view.get(&end_key(run)).filter(|row| row.place.is_inside(&cx.place)) {
+        Some(row) => row.read_in_form::<RunEnd>().map(Some).map_err(unwritable),
+        None => Ok(None),
+    }
+}
+
+/// The run's journal: its call rows in order of number, checked as one fact.
+fn journal_of(cx: &ActContext, view: &dyn View, run: Id) -> Result<Vec<JournalEntry>, Refusal> {
+    let mut entries = Vec::new();
+    for (_, row) in view.scan(&kinds::CALL, &call_prefix(run)) {
+        if row.kind == kinds::CALL && row.place.is_inside(&cx.place) {
+            entries.push(row.read_in_form::<JournalEntry>().map_err(unwritable)?);
+        }
+    }
+    check_journal(&entries).map_err(|fault| Refusal::new(words::PROGRAM_FAILED, format!("the run's journal is not one fact: {fault:?}")))?;
+    Ok(entries)
+}
+
+fn status_of(cx: &ActContext, view: &dyn View, stored: &StoredRun, end: Option<RunEnd>) -> Result<RunStatus, Refusal> {
+    let calls = view.scan(&kinds::CALL, &call_prefix(stored.run)).into_iter().filter(|(_, row)| row.kind == kinds::CALL && row.place.is_inside(&cx.place)).count() as u64;
+    Ok(RunStatus { run: stored.run, state: end.map_or(RunState::Running, |end| end.state), calls, outside: !stored.vault_own })
+}
+
+fn run_answer(run: Id, state: RunState, calls: u64, output: Vec<u8>, batch: Batch) -> Answer {
+    Answer { output: forms::encode(&RunAnswer { run, state, calls, output }), batch, ..Answer::default() }
+}
+
+/// The run's seed: from the act that started it, so a re-run of that act sees the same (CMODE-I4).
+fn seed_of(act: Id) -> [u8; 32] {
+    let stored = Id::of(purposes::RUN_SEED, &[&act.to_stored()]).to_stored();
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(&stored[1..33]);
+    seed
+}
+
+fn read_step(bytes: &[u8]) -> Result<RunnerStep, Refusal> {
+    RunnerStep::read(bytes).ok_or_else(|| Refusal::new(words::PROGRAM_FAILED, "the runner's answer does not read as a step"))
+}
+
+fn name_of(word: &str) -> Name {
+    Name::parse(word).unwrap_or(words::PROGRAM_FAILED)
+}
+
+/// The writer is the Gate's, from the proved caller.
+fn write_context(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
+    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at }
+}
+
+fn diverged(detail: &str) -> Refusal {
+    Refusal::new(words::DIVERGED, format!("the replay diverged: {detail}"))
+}
+
+fn unknown_run() -> Refusal {
+    Refusal::new(words::UNKNOWN_RUN, "no run by that id is shown here")
+}
+
+fn run_ended() -> Refusal {
+    Refusal::new(words::RUN_ENDED, "the run has finished or was cancelled")
+}
+
+fn unreadable(what: &str) -> Refusal {
+    Refusal::new(words::INPUT_UNREADABLE, format!("{what} does not read"))
+}
+
+fn unwritable(error: impl std::fmt::Debug) -> Refusal {
+    Refusal::new(words::INPUT_UNREADABLE, format!("a row of the run does not read or write in its form: {error:?}"))
+}
+
+fn no_such_entry(name: &Name) -> Refusal {
+    Refusal::new(words::NO_SUCH_ENTRY, format!("the {PACK} pack has no verb, job or hook {name}"))
+}
+
+impl Default for CodeModeBody {
+    fn default() -> CodeModeBody {
+        CodeModeBody::new()
+    }
+}
+
+impl CompiledBody for CodeModeBody {
+    fn pin(&self) -> Pin {
+        self.pin.clone()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name == &verbs::EXECUTE {
+            self.execute(cx, view, core, self.args_of(name, cx, input)?)
+        } else if name == &verbs::RESUME {
+            self.resume(cx, view, core, self.args_of(name, cx, input)?)
+        } else if name == &verbs::CANCEL {
+            self.cancel(cx, view, core, self.args_of(name, cx, input)?)
+        } else if name == &verbs::STATUS {
+            self.status(cx, view, core, self.args_of(name, cx, input)?)
+        } else if name == &verbs::RESULT_READ {
+            self.result_read(cx, view, core, self.args_of(name, cx, input)?)
+        } else {
+            Err(no_such_entry(name))
+        }
+    }
+
+    /// The pack declares no hook.
+    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Err(no_such_entry(hook))
+    }
+}

@@ -346,6 +346,19 @@ impl VerbDecl {
     pub fn can_make_money_leave(&self) -> bool {
         self.losses.contains(&Loss::MoneyLeaving)
     }
+    /// Whether this verb's SHAPE makes it direct-only (need G34, design part e): no forward reaches it, nor any call
+    /// nested inside a forward. True when holders of its power are not who calls it (the subject's own, the item's
+    /// holder rule, the core alone; a filler's entry excepted), or it reaches a guarded effect (an erase, a signature as the vault, a vault's
+    /// delete, a change of ownership, of keys or recovery, a security control off, secrets out in bulk, a
+    /// protected ref moved, a world widened: `core_decls::checkin::effects::ALL`). A declaration adds its own list
+    /// ([`Declaration::is_direct_only`]); the core's own list (Grant changes, risky Settings, mode rows, installs,
+    /// people, the crypto policy, a carry session) sits on the core's declaration.
+    // CHOICE[G34-guarded]: every guarded effect is direct-only, not the erase alone: the design names the erase and "an act of the Owner's root", and the guarded list is the one list both sit in.
+    pub fn is_direct_only(&self) -> bool {
+        // A filler's entry is only-the-core's by its shape, and is reached through its port operation alone, under
+        // the filler's own Grant on the way: whether it is direct-only is its effects'.
+        (!self.callers.is_holders_of_power() && self.fills.is_none()) || self.effects.iter().any(|e| core_decls::checkin::effects::ALL.contains(e))
+    }
 }
 
 /// An effect a pack's verbs can reach, declared once by its owner. `guarded` names a row of the
@@ -806,6 +819,22 @@ pub struct Declaration {
     /// another kind, or widen who may delete or erase: each row below is judged as its own delete or erase.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parent_fields: Vec<(Name, String)>,
+    /// The carries this pack declares as a BRIDGE (need G34, [`crate::CarryDecl`]): the entry whose run forwards
+    /// calls of the person who started it, and the verbs it may forward. The install shows the Owner one line per
+    /// carry and refuses a target that is direct-only, missing, another bridge's entry, or a write under
+    /// `reads_only`. A declaration that names none keeps the bytes and the pin it had before this item existed.
+    /// It can NOT: name a caller, a power, a payer or a place; give the bridge any power of a target (the forward
+    /// is judged for the caller alone, and the bridge's Grant is never read for it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carries: Vec<crate::CarryDecl>,
+    /// Verbs of this pack's own that no forward reaches, nor any call nested inside a forward (need G34, design
+    /// part e): the caller calls them directly. [`Declaration::is_direct_only`] adds what every verb's shape
+    /// already says ([`VerbDecl::is_direct_only`]). A declaration that names none keeps the bytes and the pin it
+    /// had before this item existed.
+    /// It can NOT: lift the mark a verb's shape sets, or mark a verb of the core's or another pack's.
+    // CHOICE[G34-direct-only]: the declared flag is a list on the declaration, not a field of `VerbDecl`: 95 verb literals across the workspace, six packs among them, name every field of `VerbDecl`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub direct_only: Vec<Name>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -873,7 +902,16 @@ impl Declaration {
             named_by_callers: Vec::new(),
             never_sent_again: Vec::new(),
             parent_fields: Vec::new(),
+            carries: Vec::new(),
+            direct_only: Vec::new(),
         }
+    }
+
+    /// Whether `verb`, a verb of this declaration, is DIRECT-ONLY (need G34, design part e): its shape says so
+    /// ([`VerbDecl::is_direct_only`]) or this declaration lists it in `direct_only`. No forward reaches it, nor any
+    /// call nested inside a forward: the Gate asks this at every forward and at every nested call under one.
+    pub fn is_direct_only(&self, verb: &VerbDecl) -> bool {
+        verb.is_direct_only() || self.direct_only.contains(&verb.name)
     }
 
     /// The same declaration with every list in one order, so that two declarations that say the
@@ -894,6 +932,8 @@ impl Declaration {
             v.losses.sort_by_key(|l| loss_rank(*l));
         }
         d.effects.sort_by(|a, b| a.name.cmp(&b.name));
+        d.carries.sort_by(|a, b| a.entry.cmp(&b.entry));
+        d.direct_only.sort();
         d.keys.sort_by(|a, b| a.name.cmp(&b.name));
         for k in &mut d.keys {
             k.places.sort();
