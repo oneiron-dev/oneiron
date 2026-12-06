@@ -81,3 +81,10 @@ its own at the host's next turn, and its end (exit code, milliseconds, last line
 told to `program.outcome` as every outcome. A caller waits for the end by asking `program.read "<work id>"` until `state` is
 `Ended` or `Cut`. Several programs run at once, and a program may ask the door of its own machine. A host that goes while a
 program runs takes the program with it; after the reopen that run reads `cut`.
+`M1_HOST_B=<host> bash tools/m2/vault_outlives.sh` (row vault-upgrade): a vault outlives the code that wrote it. Alone, in its
+own vault on A and on B: the program of an older commit of rebuild (`M2_OLD_REV`, default b9daead012; built once from
+`git archive` of a clone, `M2_OLD_CLONE` or this tree's, into `~/.cache/oneiron-m2/old-host/<commit>`, whose STAMP names the
+commit) makes the vault, writes notes, a room's thread, a claim and the crypto policy on A and a note on B; the head's program
+then opens the same folders on both machines (the Owner's accept-upgrade for each changed pack), every item reads back with
+every field the old read gave, and a new note written on each machine lands on the other. It prints `vault outlives: green
+(...)`, naming the old commit, or `vault outlives: red (...)`.
