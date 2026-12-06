@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # two_machines.sh: THE TEST OF M1 ("we can run the vault") as the commands of the door, on two of our machines. Host A is the
 # machine it runs on; host B is reached by ssh at M1_HOST_B (unset: a second host on this machine, and step 2 stays red).
-#   M1_PROGRAM=<oneiron or host-node> [M1_NODE=<host-node>] [M1_HOST_B=<ssh name>] bash tools/m1/two_machines.sh [--steps 2,4,5,6,8] [--keep]
+#   M1_PROGRAM=<oneiron or host-node> [M1_NODE=<host-node>] [M1_HOST_B=<ssh name>] bash tools/m1/two_machines.sh [--steps 2,4,5,6,7,8] [--keep]
 # It prints one line per step asked, in order: "step N green: <what ran>" or "step N red: <the first answer that was not the
-# expected one>", naming the missing piece when the answer shows it. Steps 1, 3 and 7 are the grader's (m1_steps.sh runs this
-# script for 2, 4, 5, 6 and 8). Each step stops at its first unexpected answer; the steps share one vault on A (and one on B).
+# expected one>", naming the missing piece when the answer shows it. Steps 1 and 3 are the grader's (m1_steps.sh runs this
+# script for 2, 4, 5, 6, 7 and 8; of step 7 the grader reads back its own note and claim, and this script the conversation
+# and the Dreamer's result). Each step stops at its first unexpected answer; the steps share one vault on A (and one on B).
 # Where B joins, each check of the Owner's confirm of his key enrolment (lib.sh, owners_confirm) is a line "passed: ..." first;
 # so are the enrolment's travel to B with its seconds (enrol_reaches_b, at most 30 s) and the room made before step 4's turn.
 #   step 2  a second machine joins and rows travel both ways            step 4  a turn posted and read back with its thread
 #   step 5  one Dreamer pass asks a model of our own and writes its row  step 6  the encryption policy stated, one seal, one open
+#   step 7  A is stopped and started, and the thread of step 4, the Dreamer's row of step 5 and the policy are read back
 #   step 8  the 24 hours: reads the record of tools/m1/day.sh (it runs the loop; this script never waits a day). A run under way
-#           is green after one clean hour (the owner's ruling of 7 Dec 2026) and goes on to 24 h; a failed round is red
+#           is green after one clean hour (the owner's ruling of 7 Dec 2026) and goes on to 24 h; a failed round is red; a
+#           record that names no build is red
 # Configuration beyond the environment: the file $M1_CONFIG (default ~/.config/oneiron/m1.env), lines NAME=value, for
 # M1_HOST_B, M1_MODEL_SERVER (host:port of a chat-completions server of our own), M1_MODEL_ID and M1_DAY_DIR; step 5 reads
 # M1_DREAMER_WRAP_AFTER_MS there too (the Owner's dreamer.wake.wrap_after_ms for the pass; unset, the vault's own 180000).
@@ -20,15 +23,15 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib.sh
 . "$HERE/lib.sh"
 
-STEPS=2,4,5,6,8
+STEPS=2,4,5,6,7,8
 while [ $# -gt 0 ]; do
   case "$1" in
     --steps) STEPS=${2:-}; shift 2 ;;
     --keep) M1_KEEP=1; shift ;;
-    *) sed -n '2,17p' "$0"; exit 2 ;;
+    *) sed -n '2,20p' "$0"; exit 2 ;;
   esac
 done
-for s in ${STEPS//,/ }; do case "$s" in 2|4|5|6|8) ;; *) echo "--steps takes 2, 4, 5, 6 and 8" >&2; exit 2 ;; esac; done
+for s in ${STEPS//,/ }; do case "$s" in 2|4|5|6|7|8) ;; *) echo "--steps takes 2, 4, 5, 6, 7 and 8" >&2; exit 2 ;; esac; done
 # No input of its own: each ssh to B would read the caller's standard input (the grader feeds its steps to `bash -s`
 # on the build host, and an ssh here ate the rest of them); `pair answer` is handed its offer by a redirect.
 exec < /dev/null
@@ -71,8 +74,10 @@ step4() {
   ask "talk.read.thread on A" "$T/th" oa call talk.read.thread --place "$PLACE" "$(fill "$M1_THREAD" ROOM "$room" TURN "$turn")" || return 1
   grep -q "$turn" "$T/th" && grep -q "thursday" "$T/th" \
     || { WHY="talk.read.thread does not give the turn and its reply: $(first "$T/th")"; return 1; }
+  S4_ROOM=$room; S4_TURN=$turn
   WHY="a turn and its reply posted (talk.turn.post) and read back with the thread (talk.read.thread) [$made]"
 }
+S4_ROOM=""; S4_TURN=""
 
 # ---- STEP 5: one Dreamer pass against a model of our own (design (e)5, MODEL-CALL-DESIGN (c) and (e))
 # The pass's deadline is the Owner's setting dreamer.wake.wrap_after_ms (the pack's default 180000 ms). The step states it:
@@ -117,6 +122,9 @@ step5() {
   # the step waits for the pass at least a minute past its deadline (M1_MODEL_SECS, when set, is the wait)
   local secs=${M1_MODEL_SECS:-600} t0 ends took ok=yes
   [ -n "${M1_MODEL_SECS:-}" ] || [ "$secs" -gt $(( wrap_ms / 1000 + 60 )) ] || secs=$(( wrap_ms / 1000 + 60 ))
+  # ONE TRY AT A TIME at the model server (the lane's rule for it): a pass of another run on this machine has the model
+  # first and this one waits its turn here, before it is told, so the seconds counted below are this pass's own
+  exec 6>> "${M1_MODEL_LOCK:-/tmp/oneiron-m1-model.lock}"; flock 6
   t0=$(date +%s); ends=$(( t0 + secs ))
   M1_CALL_SECS=$secs ask "dreamer.pass on A" "$T/dp" oa call dreamer.pass --place "$PLACE" --call "$name" "$pass" || ok=no
   while [ "$ok" = yes ] && grep -q '"answer":"held"' "$T/dp"; do
@@ -127,6 +135,7 @@ step5() {
     M1_CALL_SECS=$secs ask "dreamer.pass on A, the same call told again" "$T/dp" oa call dreamer.pass --place "$PLACE" --call "$name" "$pass" || ok=no
   done
   took=$(( $(date +%s) - t0 ))
+  flock -u 6; exec 6>&-
   local dn=""
   if [ "$ok" = yes ] && ! dn=$(unwrap < "$T/dp" > "$T/dp.json" && jget "$T/dp.json" note); then
     WHY="dreamer.pass answered no note: $(first "$T/dp")"; ok=no
@@ -139,15 +148,18 @@ step5() {
   fi
   ask "memory.read_row of the Dreamer's note on A" "$T/dr" oa call memory.read_row --place "$PLACE" "$(entity_key "$dn")" || return 1
   grep -q 'dreamer.note' "$T/dr" || { WHY="the Dreamer's row is no dreamer.note: $(first "$T/dr")"; return 1; }
-  # a stand-in that keeps what it saw (stand_in_model.py <port> <seen file>, named here by M1_MODEL_SEEN) saw one request
-  local posts=""
+  # The number of requests is said only where it was counted: a server that keeps what it saw (stand_in_model.py <port>
+  # <seen file>, named here by M1_MODEL_SEEN) saw one request. With no such record the line says that nothing was counted.
+  local posts asked="the vault's one offer for the Dreamer's role is $M1_MODEL_ID at $M1_MODEL_SERVER (the server's requests were not counted: M1_MODEL_SEEN names no record of them)"
   if [ -n "${M1_MODEL_SEEN:-}" ]; then
     posts=$(grep -c . "$M1_MODEL_SEEN" 2>/dev/null); posts=${posts:-0}
     [ "$posts" = 1 ] || { WHY="the model server at $M1_MODEL_SERVER saw $posts requests for one pass, not one ($M1_MODEL_SEEN)"; return 1; }
-    posts="; the server saw exactly one POST"
+    asked="$M1_MODEL_ID at $M1_MODEL_SERVER was asked once: the server's own record shows exactly one POST ($M1_MODEL_SEEN)"
   fi
-  WHY="dreamer.pass was held, the same call told again answered done, and its dreamer.note $dn was read; $M1_MODEL_ID at $M1_MODEL_SERVER was asked once$posts; the model's answer came $took s after the pass was told, $( [ $(( took * 1000 )) -le "$wrap_ms" ] && echo inside || echo past ) $wrap_line"
+  S5_NOTE=$dn
+  WHY="dreamer.pass was held, the same call told again answered done, and its dreamer.note $dn was read; $asked; the model's answer came $took s after the pass was told, $( [ $(( took * 1000 )) -le "$wrap_ms" ] && echo inside || echo past ) $wrap_line"
 }
+S5_NOTE=""
 
 # ---- STEP 6: the encryption policy stated, and one seal and one open under it (design (e)6; row policy-seal)
 # The Owner states the policy at its next revision (setting.set), a claim written on A is sealed at A's door to the
@@ -176,20 +188,70 @@ step6() {
     sleep 1
   done
   grep -q medlar "$T/bopen" || { WHY="\`open\` on $(b_where) of the capsule A sealed to it does not give the claim in 90 s: $(first "$T/bopen.err" "$T/bopen")"; return 1; }
-  WHY="the Owner stated vault.crypto_policy at revision $revision (setting.set, read back); a claim on A sealed to B's key ($M1_HOST_B${M1_HOST_B:+, }machine ${B_MACHINE:0:12}, epoch $epoch, $(( $(jget "$T/seal" sealed | wc -c) / 2 )) bytes) opened on B to its words, and not with A's key ($(jget "$T/aopen" word))"
+  if [ -z "$M1_HOST_B" ]; then
+    WHY="the policy stated at revision $revision, one seal and one open between two hosts ON THIS MACHINE (a claim on A sealed to B's key opened on B, and not with A's key); no second machine: M1_HOST_B is not set (nor in $M1_CONF_FILE)"
+    return 1
+  fi
+  WHY="the Owner stated vault.crypto_policy at revision $revision (setting.set, read back); a claim on A sealed to B's key ($M1_HOST_B, machine ${B_MACHINE:0:12}, epoch $epoch, $(( $(jget "$T/seal" sealed | wc -c) / 2 )) bytes) opened on B to its words, and not with A's key ($(jget "$T/aopen" word))"
+}
+
+# ---- STEP 7, its part here (the grader's own part reads back the note and the claim of its step 3): A is stopped and started,
+# and what steps 4 and 5 left in the vault is read back as it read before the stop: the thread, the Dreamer's row, and the
+# policy in force with them. Asked alone, it runs steps 4 and 5 first, on the same vault; a step 4 or 5 that this run
+# already saw red is not run again, and step 7 is red with that step's line.
+s7_read() {  # s7_read <before|after> <when, in words>: the three reads, each kept in $T/<th|dr|pr>.<before|after>
+  ask "talk.read.thread on A $2" "$T/th.$1" oa call talk.read.thread --place "$PLACE" "$(fill "$M1_THREAD" ROOM "$S4_ROOM" TURN "$S4_TURN")" || return 1
+  ask "memory.read_row of the Dreamer's note on A $2" "$T/dr.$1" oa call memory.read_row --place "$PLACE" "$(entity_key "$S5_NOTE")" || return 1
+  ask "setting.read of vault.crypto_policy on A $2" "$T/pr.$1" oa call setting.read "$M1_POLICY_READ" || return 1
+}
+step7() {
+  need_a || return 1
+  if [ -z "$S4_TURN" ]; then
+    [ -z "${S4_RED:-}" ] || { WHY="no conversation to read back after a restart: step 4 is red ($S4_RED)"; return 1; }
+    step4 || { WHY="no conversation to read back after a restart: $WHY"; return 1; }
+  fi
+  if [ -z "$S5_NOTE" ]; then
+    [ -z "${S5_RED:-}" ] || { WHY="no Dreamer result to read back after a restart: step 5 is red ($S5_RED)"; return 1; }
+    step5 || { WHY="no Dreamer result to read back after a restart: $WHY"; return 1; }
+  fi
+  s7_read before "before the stop" || return 1
+  local old=$A_PID w
+  stop_a; start_a "${A_FLAGS[@]}" || return 1
+  s7_read after "after the stop and the start" || return 1
+  grep -q "$S4_TURN" "$T/th.after" && grep -q thursday "$T/th.after" \
+    || { WHY="after a stop and a start talk.read.thread does not give the turn of step 4 and its reply: $(first "$T/th.after")"; return 1; }
+  grep -q 'dreamer.note' "$T/dr.after" || { WHY="after a stop and a start the Dreamer's row of step 5 is no dreamer.note: $(first "$T/dr.after")"; return 1; }
+  local -A what=([th]="talk.read.thread of step 4's thread" [dr]="memory.read_row of the Dreamer's note" [pr]="setting.read of vault.crypto_policy")
+  local was is
+  for w in th dr pr; do
+    was=$(unwrap < "$T/$w.before") && is=$(unwrap < "$T/$w.after") && [ -n "$was" ] && [ "$was" = "$is" ] && continue
+    WHY="after a stop and a start ${what[$w]} does not give what it gave before the stop: before $(unwrap < "$T/$w.before" | head -c 200); after $(unwrap < "$T/$w.after" | head -c 200)"; return 1
+  done
+  WHY="A was stopped and started (process $old, then $A_PID); the thread of step 4 (talk.read.thread: the turn ${S4_TURN:0:12} and its reply), the Dreamer's row of step 5 (memory.read_row: dreamer.note $S5_NOTE) and the policy (setting.read) each read after the start as before the stop"
 }
 
 # ---- STEP 8: 24 hours with a call every few minutes, on both machines: the record of tools/m1/day.sh
 step8() {
-  local res=$M1_DAY_DIR/result h c line rec
-  # the commit of the tree the day's program was built from (day.sh writes it when it starts): shown in every line of the step
-  c=$(head -1 "$M1_DAY_DIR/commit" 2>/dev/null)
+  local res=$M1_DAY_DIR/result h c line rec nobuild="" sha mine
+  # THE BUILD: a record is evidence for a program only when it names it. day.sh writes the commit of the tree its program was
+  # built from when it starts (the file `commit`, and the "up" line of its log, with the program's sha256). It is shown in
+  # every line of the step, and a record that names none ("unnamed" is none) is red: no green line without its build.
+  c=$(head -1 "$M1_DAY_DIR/commit" 2>/dev/null); case "$c" in unnamed*) c="" ;; esac
+  [ -n "$c" ] || c=$(sed -n 's/^[-0-9]* [:0-9]* up: .*; the program of commit \([^ ]*\).*/\1/p' "$M1_DAY_DIR/day.log" 2>/dev/null | head -1)
+  case "$c" in ""|unnamed*) c=""; nobuild="its record names no build (no commit in $M1_DAY_DIR/commit nor in the \"up\" line of its log), so it grades no program" ;; esac
+  # whether the program of this grade is that build, where both can be read (the "up" line's sha256, M1_PROGRAM)
+  sha=$(sed -n 's/^[-0-9]* [:0-9]* up: .*(sha256 \([0-9a-f]*\)).*/\1/p' "$M1_DAY_DIR/day.log" 2>/dev/null | head -1)
+  if [ -n "$c" ] && [ "${#sha}" -ge 16 ] && [ -x "${M1_PROGRAM:-}" ]; then
+    mine=$(sha256sum "$M1_PROGRAM" | cut -c1-${#sha})
+    [ "$mine" = "$sha" ] && c="$c, sha256 $sha, the same program as this grade's" || c="$c, sha256 $sha; this grade's program is another build, sha256 $mine"
+  fi
   if [ -f "$res" ]; then
-    line=$(head -1 "$res"); line=${line%"; the program of commit $c"}
+    line=$(head -1 "$res"); line=${line%"; the program of commit "*}
     rec="record of $(stat -c %y "$res" | cut -c1-16)${c:+, the program of commit $c}"
     case "$line" in
       green:*)  # the day is 24 hours: a green record counts only when day.sh's line says it ran "over N h" with N of 24 or more
         h=$(sed -n 's/.* over \([0-9][0-9]*\) h .*/\1/p' <<< "$line")
+        if [ -n "$nobuild" ]; then WHY="the last day run's record is green, and $nobuild: $(cut -c1-200 <<< "$line") ($rec)"; return 1; fi
         if [ -z "$h" ]; then WHY="the last day run's record is green and names no hours (no \"over N h\"), so it is not the day: $(cut -c1-200 <<< "$line") ($rec)"; return 1; fi
         if [ "$h" -lt 24 ]; then WHY="the last day run is green over $h h, and a run of $h h is not the day (24 h): $(cut -c1-200 <<< "$line") ($rec)"; return 1; fi
         WHY="$(sed 's/^green: *//' <<< "$line") ($rec)"; return 0 ;;
@@ -214,6 +276,8 @@ step8() {
       WHY="the day run's rounds stopped coming: its last line is round $n of $of, $(( quiet / 60 )) min ago at a round every $every s, and its process is still there ($run)"; return 1
     fi
     if [ "$hours" -lt 24 ]; then WHY="the run under way is one of $hours h, and a run of $hours h is not the day (24 h): $rec ($run)"; return 1; fi
+    if [ -n "$nobuild" ]; then WHY="the day run is under way and clean ($rec), and $nobuild ($run)"; return 1; fi
+    if grep -q '^[-0-9]* [:0-9]* up: .* on this machine; ' "$log"; then WHY="the day run is under way and clean ($rec), and both of its hosts run ON THIS MACHINE (its \"up\" line names no second machine) ($run)"; return 1; fi
     if [ "$mins" -lt 60 ] || [ "$n" -lt "$need" ]; then
       WHY="the day run is under way and clean, not yet for 1 h ($rec; $need rounds and 60 min make the hour); by the owner's ruling of 7 Dec 2026 it is green at 1 h and goes on to 24 h ($run)"; return 1
     fi
@@ -231,6 +295,6 @@ step8() {
 all=0
 for s in ${STEPS//,/ }; do
   WHY=""
-  if "step$s"; then echo "step $s green: $WHY"; else echo "step $s red: ${WHY:-no answer}"; all=1; fi
+  if "step$s"; then echo "step $s green: $WHY"; else echo "step $s red: ${WHY:-no answer}"; all=1; declare "S${s}_RED=${WHY:-no answer}"; fi
 done
 exit $all

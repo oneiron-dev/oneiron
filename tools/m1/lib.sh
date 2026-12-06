@@ -152,8 +152,9 @@ entity_key() { python3 -I -c 'import json, sys; print(json.dumps({"table": "memo
 
 # ---- host A: this machine, in $T
 oa() { ( cd "$T" && ONEIRON_DOOR=$T/a.keys/door timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" "$@" ); }
-A_PID=""; A_UP=no; A_VAULT=""; A_MACHINE=""; OWNER=""; PLACE=""
-start_a() {  # start_a [run flags...]: run A in the background until its door answers status
+A_PID=""; A_UP=no; A_VAULT=""; A_MACHINE=""; OWNER=""; PLACE=""; A_FLAGS=()
+start_a() {  # start_a [run flags...]: run A in the background until its door answers status; A_FLAGS keeps the flags (a restart)
+  A_FLAGS=("$@")
   # the model server of our own is in A's network table under the name the vault's rows give it (step 5)
   [ -z "${M1_MODEL_SERVER:-}" ] || set -- --reach "$M1_MODEL_SERVER=$M1_MODEL_SERVER" "$@"
   ( cd "$T" && exec "$M1_PROGRAM" run "$T/a.data" "$T/a.keys" "$@" ) >> "$T/a.run.log" 2>&1 & A_PID=$!
