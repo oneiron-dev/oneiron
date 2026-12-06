@@ -469,5 +469,17 @@ mod machine_retire_tests;
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<()>(Name::new("machine.nothing"));
+    w.form::<ShowLinkArgs>(Name::new("machine.show_link_args"));
+    w.form::<ChallengeBoundPin>(Name::new("machine.challenge_bound_pin"));
+    w.form::<PairingAnswer>(Name::new("machine.pairing_answer"));
+    w.form::<MachineId>(Name::new("machine.machine_id"));
+    w.form::<AnswerArgs>(Name::new("machine.answer_args"));
+    w.form::<MachineArgs>(Name::new("machine.machine_args"));
+    w.form::<ResidenceArgs>(Name::new("machine.residence_args"));
+    w.form::<AgentNamed>(Name::new("machine.agent_named"));
+    w.form::<Vec<MachineSeen>>(Name::new("machine.machines_seen"));
+    w.form::<KeyStated>(Name::new("machine.key_record_published"));
+    w.form::<core_machine::KeyRecordId>(Name::new("machine.key_record_id"));
+    w.form::<KeyRecordRef>(Name::new("machine.key_record_ref"));
 }

@@ -184,5 +184,10 @@ mod tests;
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    // A declaration's canonical bytes (`Declaration::decode`), taken as they come.
+    w.bytes(Name::new("pack.declaration_bytes"));
+    w.form::<Vec<AgentOnScreen>>(Name::new("pack.agents_on_screen"));
+    w.form::<AdmitAgentArgs>(Name::new("pack.admit_agent_args"));
+    w.form::<AdmitOfActArgs>(Name::new("pack.admit_of_act_args"));
+    // The admit's output `people.person` is People's form, listed in People's file.
 }

@@ -1236,5 +1236,30 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<PutRecordInput>(F_NEW_RECORD);
+    w.form::<PutEntityInput>(F_NEW_ENTITY);
+    w.form::<EditDocumentInput>(F_DOCUMENT_EDIT);
+    w.form::<StateClaimInput>(F_NEW_CLAIM);
+    w.form::<SupersedeClaimInput>(F_NEWER_CLAIM);
+    w.form::<ClaimRef>(F_CLAIM_REF);
+    w.form::<RowKey>(F_ROW_KEY);
+    w.form::<PickedRow>(F_PICKED_ROW);
+    // A row the reader is not shown reads as none.
+    w.form::<Option<SeenRow>>(F_SEEN_ROW);
+    w.form::<Vec<SeenRow>>(F_SEEN_ROWS);
+    w.form::<KindSelection>(F_KIND_SELECTION);
+    w.form::<TableSelection>(F_TABLE_SELECTION);
+    w.form::<TimeSelection>(F_TIME_SELECTION);
+    w.form::<EntityId>(F_ENTITY_ID);
+    w.form::<Option<String>>(F_DOCUMENT_TEXT);
+    w.form::<DocumentAt>(F_DOCUMENT_AT);
+    w.form::<Option<DocumentSeen>>(F_DOCUMENT_SEEN);
+    w.form::<SearchQuery>(F_SEARCH_QUERY);
+    w.form::<Vec<SearchHit>>(F_SEARCH_HITS);
+    w.form::<Redaction>(F_REDACTION);
+    w.form::<Erased>(F_ERASE_STATEMENT);
+    w.form::<Option<EraseReport>>(F_ERASE_REPORT);
+    // One row (`Some`) or every row (`None`).
+    w.form::<Option<RowKey>>(F_OWNER_ACCESS_ASK);
+    w.form::<Vec<core_rows::memory::OwnerAccess>>(F_OWNER_ACCESS_RECORDS);
 }

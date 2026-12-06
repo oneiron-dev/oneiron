@@ -166,5 +166,9 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<()>(Name::new("vault.nothing"));
+    // A pinned root (every vault rooted since signature format 2) hands on only with the next root's proof; the bare
+    // `HandRootOnArgs` is read for a vault rooted before pins.
+    w.form::<HandPinnedRootOnArgs>(Name::new("vault.hand_root_on_args"));
+    w.form::<VaultSeen>(Name::new("vault.vault_seen"));
 }

@@ -302,5 +302,8 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<Nothing>(F_NOTHING);
+    w.form::<Vec<DueShown>>(F_DUE_LIST);
+    w.form::<JobRef>(F_JOB_REF);
+    w.form::<ArmJob>(F_ARMING);
 }

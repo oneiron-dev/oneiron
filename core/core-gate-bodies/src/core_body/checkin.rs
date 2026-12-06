@@ -422,5 +422,13 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<()>(Name::new("checkin.nothing"));
+    w.form::<AnswerArgs>(Name::new("checkin.answer_args"));
+    w.form::<Option<core_checkin::ask::Settlement>>(Name::new("checkin.settlement"));
+    w.form::<AskArgs>(Name::new("checkin.ask_args"));
+    w.form::<WithdrawArgs>(Name::new("checkin.withdraw_args"));
+    w.form::<Vec<OpenAskSeen>>(Name::new("checkin.open_asks_seen"));
+    w.form::<Vec<core_checkin::EraseEntry>>(Name::new("checkin.erase_entries"));
+    w.form::<OpenSudoArgs>(Name::new("checkin.open_sudo_args"));
+    w.form::<ModeChange>(Name::new("checkin.mode_change"));
 }

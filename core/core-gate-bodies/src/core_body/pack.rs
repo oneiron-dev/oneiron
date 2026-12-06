@@ -1034,5 +1034,13 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<Nothing>(F_NOTHING);
+    // A declaration's canonical bytes (`Declaration::decode`), taken as they come: the door's `linked` gives them.
+    w.bytes(Name::new("pack.declaration"));
+    w.form::<CatalogueAnswer>(Name::new("pack.catalogue_row"));
+    w.form::<Name>(Name::new("pack.name"));
+    w.form::<CatalogueListing>(F_CATALOGUE);
+    w.form::<Vec<VerbListed>>(F_VERBS);
+    w.form::<VerdictArgs>(Name::new("pack.verdict_args"));
+    w.form::<PackGrantArgs>(Name::new("pack.grant_args"));
 }

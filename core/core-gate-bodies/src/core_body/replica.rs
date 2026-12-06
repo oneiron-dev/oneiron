@@ -468,5 +468,15 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<()>(Name::new("replica.nothing"));
+    // The archive, the sealed image and the hand-over's record go to the host beside the answer (`After::ForHost`,
+    // `After::OfferLeaves`); the call's own output is empty, so these forms are bytes as they come.
+    w.bytes(Name::new("replica.vault_archive"));
+    w.form::<ImportArgs>(Name::new("replica.import_args"));
+    w.form::<ReportSeen>(Name::new("replica.bring_in_report"));
+    w.bytes(Name::new("replica.saved_image"));
+    // Card T26: the Gate's step reads `HandOverOnCompareArgs` (`hand_over_on_compare_step`).
+    w.form::<HandOverOnCompareArgs>(Name::new("replica.hand_over_args"));
+    w.bytes(Name::new("replica.hand_over_record"));
+    w.form::<SayFollowsArgs>(Name::new("replica.say_follows_args"));
 }

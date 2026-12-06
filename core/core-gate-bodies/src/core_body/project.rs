@@ -365,5 +365,15 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<CardProposal>(F_CARD_PROPOSAL);
+    w.form::<CardId>(F_CARD_ID);
+    w.form::<StartInput>(F_START);
+    w.form::<Started>(F_STARTED);
+    w.form::<ProjectId>(F_PROJECT_ID);
+    w.form::<Revision>(F_REVISION);
+    w.form::<Revised>(F_REVISED);
+    w.form::<RevisionId>(F_REVISION_ID);
+    // A project beyond the caller's reach reads as none (`core_project::read_seats`).
+    w.form::<Option<core_project::Seats>>(F_SEATS);
+    w.form::<core_scope::ParentChain>(F_PARENT_CHAIN);
 }

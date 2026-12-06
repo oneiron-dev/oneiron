@@ -145,11 +145,4 @@ mod count {
         println!("core verbs: {}", verbs.len());
         assert_eq!(names.len(), verbs.len(), "a verb of the core is declared twice");
     }
-
-    #[test]
-    fn tmp_print_forms() {
-        for v in super::all() {
-            println!("FORMROW {} {} {}", v.decl.name, v.decl.input, v.decl.output);
-        }
-    }
 }

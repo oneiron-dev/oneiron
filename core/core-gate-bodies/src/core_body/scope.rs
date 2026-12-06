@@ -725,5 +725,19 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<Nothing>(F_NOTHING);
+    w.form::<Id>(F_ROOM_ID);
+    w.form::<Id>(F_THREAD_ID);
+    w.form::<RoomAdd>(F_ROOM_ADD);
+    w.form::<RoomRole>(F_ROOM_ROLE);
+    w.form::<RoomMember>(F_ROOM_MEMBER);
+    w.form::<ThreadAdd>(F_THREAD_ADD);
+    w.form::<ThreadMember>(F_THREAD_MEMBER);
+    w.form::<Roster>(F_ROSTER);
+    w.form::<ThreadSeen>(F_THREAD_SEEN);
+    w.form::<ContactSights>(F_CONTACT_SIGHTS);
+    w.form::<ContactScope>(F_CONTACT_SCOPE);
+    w.form::<ScopeRosterQuery>(F_ROSTER_QUERY);
+    // `None` for a roster that is not there or that the reader may not read.
+    w.form::<Option<ScopeRoster>>(F_ROSTER_SEEN);
 }

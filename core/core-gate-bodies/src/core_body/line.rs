@@ -174,5 +174,12 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<()>(Name::new("line.nothing"));
+    w.form::<LineSpec>(Name::new("line.line_spec"));
+    w.form::<LineId>(Name::new("line.line_id"));
+    w.form::<LineArgs>(Name::new("line.line_args"));
+    w.form::<LineSeen>(Name::new("line.line_seen"));
+    w.form::<GiveBackArgs>(Name::new("line.give_back_args"));
+    w.form::<WriteOffArgs>(Name::new("line.write_off_args"));
+    w.form::<MoveIssuerArgs>(Name::new("line.move_issuer_args"));
 }

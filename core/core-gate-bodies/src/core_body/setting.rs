@@ -773,5 +773,17 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<Name>(F_KEY);
+    w.form::<Nothing>(F_NOTHING);
+    w.form::<ItemKey>(F_ITEM_KEY);
+    w.form::<core_base::fingerprint::Id>(F_ITEM);
+    w.form::<ValueInForce>(F_IN_FORCE);
+    w.form::<Vec<ValueInForce>>(F_ALL_IN_FORCE);
+    w.form::<SlotValue>(F_SLOT_VALUE);
+    w.form::<Slot>(F_SLOT);
+    w.form::<Change>(F_CHANGE);
+    w.form::<MarkMove>(F_MARK_MOVE);
+    w.form::<SetBy>(F_MARK);
+    w.form::<RowSlot>(F_ROW_SLOT);
+    w.form::<RowSlotValue>(F_ROW_SLOT_VALUE);
 }

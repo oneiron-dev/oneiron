@@ -684,5 +684,23 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<()>(Name::new("people.nothing"));
+    w.form::<InviteArgs>(Name::new("people.invite_args"));
+    w.form::<Invited>(Name::new("people.invited"));
+    w.form::<InvitationArgs>(Name::new("people.invitation_args"));
+    // Also the output of Pack's `pack.admit_agent` and `pack.admit_agent_of_act`: the form carries People's prefix.
+    w.form::<PersonId>(Name::new("people.person"));
+    w.form::<AcceptArgs>(Name::new("people.accept_invite_args"));
+    w.form::<PutOutArgs>(Name::new("people.put_out_args"));
+    w.form::<LetBackInArgs>(Name::new("people.let_back_in_args"));
+    // The bare form; `EnrolPinnedKeyArgs` (its fields and the key's own pins) is read first where it is given.
+    w.form::<EnrolKeyArgs>(Name::new("people.enrol_key_args"));
+    w.form::<BindOwnKeyArgs>(Name::new("people.bind_own_key_args"));
+    w.form::<RemoveKeyArgs>(Name::new("people.remove_key_args"));
+    w.form::<RecoveryRootArgs>(Name::new("people.recovery_root_args"));
+    // The bare form; `WayBackPinnedArgs` is read first where it is given.
+    w.form::<WayBackArgs>(Name::new("people.way_back_args"));
+    w.form::<WayBackStarted>(Name::new("people.way_back_started"));
+    w.form::<HoldArgs>(Name::new("people.hold_args"));
+    w.form::<WhoIsIn>(Name::new("people.who_is_in"));
 }

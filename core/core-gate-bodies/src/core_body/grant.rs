@@ -405,5 +405,15 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    w.form::<()>(Name::new("grant.nothing"));
+    w.form::<Give>(Name::new("grant.give"));
+    w.form::<RoleArgs>(Name::new("grant.role_args"));
+    w.form::<Holder>(Name::new("grant.holder"));
+    w.form::<TakeBack>(Name::new("grant.take_back"));
+    w.form::<Shown>(Name::new("grant.shown"));
+    w.form::<core_grant::GrantId>(Name::new("grant.grant_id"));
+    w.form::<PassArgs>(Name::new("grant.pass_args"));
+    // The pass's id, on one machine; in a rooted vault the pass is a signed act and the output is empty.
+    w.form::<PassId>(Name::new("grant.pass"));
+    w.form::<OwnDataGive>(Name::new("grant.own_data_give"));
 }

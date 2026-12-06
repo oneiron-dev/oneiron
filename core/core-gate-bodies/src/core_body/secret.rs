@@ -629,5 +629,15 @@ mod tests {
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
-    let _ = w;
+    // A caller writes the put and the rotation WITH the bytes: the Gate's door deposits them and frames
+    // `PutDepositedArgs` / `RotateDepositedArgs` for the body (card T27).
+    w.form::<PutArgs>(Name::new("secret.put_args"));
+    w.form::<PutDone>(Name::new("secret.put_done"));
+    w.form::<UseArgs>(Name::new("secret.use_args"));
+    w.form::<CustodyReceipt>(Name::new("secret.custody_receipt"));
+    w.form::<LendArgs>(Name::new("secret.lend_args"));
+    w.form::<LendMade>(Name::new("secret.lend_made"));
+    w.form::<RevealArgs>(Name::new("secret.reveal_args"));
+    w.form::<RotateArgs>(Name::new("secret.rotate_args"));
+    w.form::<SecretArgs>(Name::new("secret.secret_args"));
 }
