@@ -1,5 +1,6 @@
 //! The body: the read of steps, the four moments, and the three entries of `dispatch.seat`.
 
+pub mod carry;
 pub mod run;
 pub mod steps;
 pub mod window;

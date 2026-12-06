@@ -6,11 +6,17 @@ step's opened part (the request's digest and the one try that sends it); the sec
 once, heals the reply onto the bare wire and commits the closed part with it. Both parts (`loop.step`) are written
 FROM the row that woke the run. ONE RULE: a request that may have left is never sent again by the loop. The program and the speech
 do not go out yet: their calls must be the AGENT's own acts carried with a proved caller (G34, decided B on Sun 6 Dec
-2026; the core builds it as c-carried-1). This pack makes no act of the agent's program under its own Grant, keeps no
-stand-in for the carried call and no caller identity of its own: such a step is closed `NotCarried` and the run fails
-with `loop.program_not_carried`. Every place the next run fills is marked `NEEDS[G34]`.
+2026). The core built the carried call (c-carried-1 and 1b) for a try of a bridge's OWN run; this pack's entry is a
+fill inside the dispatcher's try and reaches no carry session (need CARRY-SEAT; "The carried part" below). This pack
+makes no act of the agent's program under its own Grant, keeps no stand-in for the carried call and no caller identity
+of its own: such a step is closed `NotCarried` and the run fails with `loop.program_not_carried`. Every place the next
+run fills is marked `NEEDS[CARRY-SEAT]`.
 
 ## The three numbers (on the builders' machine)
+- The carried part's run (Sun 6 Dec, agent-loop-5): code +35 lines (`body/carry.rs` 32, one in `body/mod.rs`, two in `lib.rs`), comments
+  re-marked from G34 to CARRY-SEAT; tests +225 lines (`tests/agent_loop/carried.rs`, five doors through the base host). After the merge of the carried call
+  `tools/test_change.py pack-agent-loop` 83 passed in 379.8 s (build 195.2 s, run 184.6 s) with the load average
+  near 63 (other builders' builds); a warm build of the test binary after adding one test file 11.7 s.
 - The third mend (Sun 6 Dec): code +72 -34 lines (run.rs +32 -13, window.rs +33 -19, declaration.rs +5 -1, forms.rs
   +2 -1), tests +108 -17 (five doors new or renamed and sharpened). After a one-line touch `cargo check -p
   pack-agent-loop` 0.48 s; `tools/test_change.py pack-agent-loop` 83 passed (57 in the library, 26 doors through the
@@ -28,15 +34,15 @@ with `loop.program_not_carried`. Every place the next run fills is marked `NEEDS
 ## The gate, sentence by sentence (the brief, part 6)
 | # | Result | Test or need |
 |---|--------|--------------|
-| 1 | NOT PASSED | G34 (c-carried-1): the program's two calls cannot be made as the agent's acts. The step row under the pack's own Grant is written (sentence 4's and 6's doors write it) |
-| 2 | NOT PASSED | G60 (a call's stable id across tries) and G34. The pure rule is built: `replay::{call_id, replayed}` (properties `a_calls_id_is_the_same_on_every_try_...`, `the_first_changed_call_cuts_the_step_...`) |
-| 3 | NOT PASSED | G40 (a parked try woken with the held act's answer) and G34 |
-| 4 | PART | `a_reply_inside_one_fence_with_a_made_up_console_block_keeps_its_program_and_the_block_is_in_no_row` proves the heal and that the block is in no row; `a_healed_reply_is_counted_once_against_its_model` and `a_healed_reply_the_write_time_scan_refuses_is_not_counted` prove the heal reported to model-routing 0.2.0 (`model.heal.report`). NOT PASSED: the program runs (G34) |
-| 5 | NOT PASSED | G60 and G34. The pure post id is built: `replay::speech_id` |
+| 1 | PART | Through a bridge of the tests, as the core allows it (ONE FORWARD A STEP): `two_independent_steps_each_forward_one_call_and_land_two_acts_of_the_member_carried_by_the_bridge` (two independent steps: nothing splits one program or journals between them; the loop's `carry::carried_step`; the caller a member). NOT PASSED on the seat: CARRY-SEAT (a seat reaches no carry session; `todays_limit_the_loops_step_in_a_seats_fill_reaches_no_carry_session_and_lands_nothing_carry_seat` pins it). The step row under the pack's own Grant is written (sentence 4's and 6's doors write it) |
+| 2 | NOT PASSED | G60 (a call's stable id across tries) and CARRY-SEAT. The pure rule is built: `replay::{call_id, replayed}` (properties `a_calls_id_is_the_same_on_every_try_...`, `the_first_changed_call_cuts_the_step_...`) |
+| 3 | NOT PASSED | G40 (a parked try woken with the held act's answer), CARRY-SEAT, and the carried call's run 2 (a held forward) |
+| 4 | PART | `a_reply_inside_one_fence_with_a_made_up_console_block_keeps_its_program_and_the_block_is_in_no_row` proves the heal and that the block is in no row; `a_healed_reply_is_counted_once_against_its_model` and `a_healed_reply_the_write_time_scan_refuses_is_not_counted` prove the heal reported to model-routing 0.2.0 (`model.heal.report`). NOT PASSED: the program runs (CARRY-SEAT) |
+| 5 | NOT PASSED | G60 and CARRY-SEAT. The pure post id is built: `replay::speech_id` |
 | 6 | PASSED | `a_second_reader_with_no_grant_at_the_runs_place_gets_no_step_and_a_reader_at_that_place_gets_them` |
 | 7 | PASSED as far as the sources are known | `erasing_the_message_a_step_was_made_from_erases_the_step_rows_with_the_reply_they_kept`. NOT PASSED: the erase of what the view served the step (NEED-NOW record_served) |
-| 8 | NOT PASSED | G83 (the run's line and its holds); G34 for a paid act of the program |
-| 9 | PART | Secret, step half: `a_reply_that_repeats_a_planted_secret_meets_the_cores_write_time_scan_at_loop_step`. Own-row half, on the declaration only: `the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_windows_reads_the_heal_report_and_read` (it lists powers; no own act of the pack exists yet to try through the base host). NOT PASSED: the turn's half and the actor half (G34) |
+| 8 | NOT PASSED | G83 (the run's line and its holds); CARRY-SEAT for a paid act of the program |
+| 9 | PART | Secret, step half: `a_reply_that_repeats_a_planted_secret_meets_the_cores_write_time_scan_at_loop_step`. Own-row half, on the declaration only: `the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_windows_reads_the_heal_report_and_read` (it lists powers; no own act of the pack exists yet to try through the base host). NOT PASSED: the turn's half and the actor half (CARRY-SEAT) |
 
 The doors every pack owes: installed and used with no step by hand (every door: install and a tick); close, reopen and
 tick (`a_try_made_again_after_a_close_a_reopen_and_a_tick_makes_no_second_step_and_no_second_model_call`); a second
@@ -188,6 +194,55 @@ The pure modules are in PORTED.md.
   the source row, the prefix, the opener and the kept steps), so an erase of such a row leaves no fingerprint of it in
   a step it did not write.
 
+## The carried part (run agent-loop-5, Sun 6 Dec 2026): what the core gives, why the seat cannot reach it, the plan
+- WHAT THE CORE BUILT (c-carried-1, 1b; the shared core page "Carried calls"): a session opens in the commit of a
+  PERSON's own call, through the door, of a verb its pack declares as a carry entry, whose answer enqueues the
+  bridge's OWN run (core-gate `call/work.rs`, `carry_session_opened`: `ProvedActor::Person` and `Origin::Host` only);
+  `CoreCalls::forward` serves an act whose origin is a try of that run (core-gate `call/nested.rs`, `live_session`:
+  `Origin::Work` only).
+- WHY THE SEAT CANNOT REACH IT: `loop.seat.run` is a fill of `dispatch.seat`, called inside agent-dispatch's try; a
+  fill's act is `Origin::Nested`, so every forward of this entry is refused `gate.not_a_carry_entry`. And an agent's
+  run is started by a wake (a hook's enqueue) or a child's start, never by the agent's own door call, so no session
+  would open for it even in the dispatcher. Need CARRY-SEAT (CORE-CHANGE-REQUESTS.md): a session for an agent's run
+  that the dispatcher starts, its caller the agent (the root G31 and G76 share), reached by the seat's fill, the fill
+  still answering `SeatEnded`. A probe through the base host (three scratch packs, not kept in the tree) shows it: in
+  a bridge's own run try `carry_session()` is live; a fill called inside that same try reads none, and its forward
+  of the bridge's declared target is refused `gate.not_a_carry_entry`.
+- NO `CarryDecl` IS DECLARED on this branch: one on `loop.seat.run` would be admitted (a fill entry is not
+  direct-only) and would show the Owner a carry line at install that never opens. Its targets must also name packs
+  in force at install (core-pack `build.rs`, `carries_admitted`), while an agent's program reaches whatever its agent
+  holds: which packs a seat may carry for is part of CARRY-SEAT's answer.
+- ONE FORWARD A STEP (the chief's word of 11:46: the Gate's code is right, the page's line was loose): after ANY
+  answer of a forward, a write's Done included, the step forwards nothing more; a program of two calls runs as two
+  steps, each its own act. A later core row (a forward whose answer is withheld sets no carried answer) may allow
+  several withheld writes a step: marked NEEDS[CARRY-WITHHELD-WRITES] in `body/carry.rs`, nothing built for it.
+- BUILT (this run): `body::carry::{CarriedCall, carried_step}`, the step's forward, written so it works the moment a
+  try holds a session: a call of a verb of this pack's own gives the work up with `loop.carry_own_pack` and an empty
+  answer before any forward (a work not taken again ends, it does not stand failed for a person); the
+  one call is forwarded with no narrowing of its own and no caller named; whatever the forward answers (Done, a
+  refusal read by nothing but its end, held, not at hand) the step ends `NextMove::Done` with nothing. The forward's
+  id is the Gate's, so `replay::call_id` is not used by it (G60). Proved through the base host with a bridge pack of
+  the tests (its entry a member calls; its run runs the step): two independent steps land two acts of the member
+  with the bridge on the carriage; a call the member's Grant lacks is refused `grant.missing_power` as the member's
+  own; the Owner's send is refused `gate.carry_would_hold`; a call of `loop.steps` gives its work up with the loop's
+  word (Run's row of the work: cancelled, the word its try's cause), nothing waits, and no forward is made; the step run in a seat's fill inside the bridge's live run reaches no session and lands nothing
+  (the `todays_limit_` door of CARRY-SEAT). The seat's entry does not call it yet: it has no program's calls until
+  the runner is joined (G23) and no session until CARRY-SEAT.
+- THE PLAN WHEN THEY LAND (the chief's lines of 11:20, (a) to (d)): the closed part with the reply is committed first,
+  in a try of its own (the journal, as built); the program runs in the NEXT try as a guest of the in-program runner
+  (G23, c-runner-join-2b), each of its imports answered by `CoreCalls::forward` under the session, never `call_verb`
+  and never under this pack's Grant (it holds no power of the program's acts). A step handed an answer (any Done; after
+  c-carried-1c any refusal, read by its word alone) forwards nothing more, calls no verb or port, stages nothing,
+  writes no row, enqueues nothing, leaves nothing and answers nothing. READ THEN WRITE: this pack cannot tell before
+  the first forward that a program reads then writes (the guest's imports arrive one at a time; code-mode's check is a
+  type check, not a plan), so the step handed the read's answer ends there and the run's answer says why, with a word
+  declared with that build. THE OWNER: the Owner's forward asks, so the Gate refuses it `gate.carry_would_hold`; the
+  Owner calls the target directly, and the doors use a member as the agent's caller. THE ACTS' IDS: the forwarding try
+  writes no row and the next try is handed no forward's id, so until the answer's way back (run 3) `StepClosed.acts`
+  names none; the receipts name the carriage (bridge, pin, session, step).
+- STILL SAID: FREE AND PLAN ROUTES ONLY until c-sendmark-1 (`a_paid_offer_is_never_called_and_the_seat_holds_no_paid_power`
+  stands); DISP-N12 (the declaration's comment on READ).
+
 ## What is NOT done, each with its reason
 - A STOP OF THE SENDING TRY ITSELF: when the try that sends is handed again with the SAME bytes (its entry's commit
   lost after the model answered), the pack cannot tell it from the first: the opened part names it as the sender.
@@ -195,15 +250,15 @@ The pure modules are in PORTED.md.
   the Gate's record of the inner off-the-record call did not answer it as made before). What closes it: a mark
   committed before the send in an act of its own that the same try's rerun sees (NEED-NOW journal-before-send),
   or the Gate answering the rerun's inner call as not at hand (then it closes not confirmed, as the body reads it).
-- The program's calls and the speech's post (G34, c-carried-1); the step's `acts` and `turn` stay empty.
+- The program's calls on the seat and the speech's post (CARRY-SEAT); the step's `acts` and `turn` stay empty.
 - A note to a parked run, and a steer or an interrupt between steps (G162: `CoreCalls` has no note-to-try):
   `loop.seat.note` answers `taken: false`; `step_signals` is ported and not applied.
 - The four moments are declared and answer nothing; the loop does not call them around a step (G111, and the
   dispatcher holds no power for them: L2 in the first build's lines for the lead).
 - The ported `model_request::resumed_reply_text` names a wait's id in hex; it is not called today (it comes with G40
-  and G34): when it is, the id must not ride to the model.
+  and CARRY-SEAT): when it is, the id must not ride to the model.
 - `loop.console.inline_bytes` bounds the console a page of `loop.steps` shows; the console itself is the
-  sandbox's and stays empty until G34.
+  sandbox's and stays empty until CARRY-SEAT.
 - The board's frame, the fold's window, the self brief, signals and interrupts (`step_signals`), continuations: the
   pure parts are ported (PORTED.md); the reads behind them are other packs' verbs the dispatcher does not hold for its
   seats yet (DISP-N5).

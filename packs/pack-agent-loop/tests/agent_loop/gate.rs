@@ -21,14 +21,14 @@ fn steps_of(vault: &mut Vault, run: Id, place: core_pack_api::rows::scope::Place
 }
 
 /// Sentence 4 (the half the core lets pass): a reply inside one fence with a made-up console block keeps its
-/// program as healed, and the block is in no row. Its other halves are NOT PASSED: the program runs (G34) and one
-/// heal is reported to model-routing (L1: model-routing has no verb for it).
+/// program as healed, and the block is in no row. The heal's one report is proved by
+/// `a_healed_reply_is_counted_once_against_its_model`; the half NOT PASSED: the program runs (CARRY-SEAT).
 #[test]
 fn a_reply_inside_one_fence_with_a_made_up_console_block_keeps_its_program_and_the_block_is_in_no_row() {
     let mut vault = vault(fenced_with_a_made_up_console);
     let cause = message(&mut vault, "please count the answers", home());
     let (ended, _) = drive(&mut vault, the_try(&cause));
-    // NEEDS[G34]: the program cannot go out as the agent's own: the run fails with the pack's word, nothing ran.
+    // NEEDS[CARRY-SEAT]: the program cannot go out as the agent's own: the run fails with the pack's word, nothing ran.
     assert_eq!(ended.end, SeatEnd::Failed { word: words::PROGRAM_NOT_CARRIED });
     assert_eq!(requests(&mut vault), 1, "one model call, counted at the model's filler");
     let rows = step_rows(&mut vault);
@@ -138,7 +138,7 @@ fn repeats_the_planted_value() -> pack_model_routing::forms::SlotAnswer {
 
 /// Sentence 9 (the half the core lets pass): a reply that repeats a planted secret meets the core's write-time scan
 /// at `loop.step`: the step is not written, no row holds the value, and the run fails with the scan's word. The
-/// turn's half is NOT PASSED with G34 (no turn is posted yet).
+/// turn's half is NOT PASSED with CARRY-SEAT (no turn is posted yet).
 #[test]
 fn a_reply_that_repeats_a_planted_secret_meets_the_cores_write_time_scan_at_loop_step() {
     let mut vault = vault(repeats_the_planted_value);
