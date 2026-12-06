@@ -212,10 +212,10 @@ impl<'g> GateCalls<'g> {
     }
 
     /// Need G34, until the answer's way back is built (run 3): once a forward of this body was answered, the body
-    /// calls no verb, no port and stages nothing, so no act of the bridge's own carries the answer on.
+    /// forwards nothing more, calls no verb, no port and stages nothing, so no later act carries the answer on.
     fn no_carried_answer_held(&self) -> Result<(), Refusal> {
         match self.carried_answer.get() {
-            true => Err(Refusal::new(carry::words::CARRY_ANSWER_NOT_KEPT, "a step that was handed a forward's answer calls no verb or port and stages nothing: the bridge keeps nothing of a carried answer")),
+            true => Err(Refusal::new(carry::words::CARRY_ANSWER_NOT_KEPT, "a step that was handed a forward's answer forwards nothing more, calls no verb or port and stages nothing: the bridge keeps nothing of a carried answer")),
             false => Ok(()),
         }
     }
@@ -735,6 +735,11 @@ impl CoreCalls for GateCalls<'_> {
     // the store as it stands; the inner act's own judgement reads it again in its snapshot (`carry::prove_forwarded`).
     fn forward(&self, verb: &Name, input: &[u8], narrowing: &core_pack_api::Narrowing) -> InnerCall {
         if let Some(refusal) = self.stopped.borrow().clone() {
+            return InnerCall::Refused(refusal);
+        }
+        // Until the answer's way back is built (run 3), a step that was handed a carried answer forwards nothing
+        // more, a read or a write: no later act carries the answer's bytes on.
+        if let Err(refusal) = self.no_carried_answer_held() {
             return InnerCall::Refused(refusal);
         }
         let (session, work) = match self.live_session() {

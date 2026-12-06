@@ -1143,6 +1143,11 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     if facts.actor.is_owner && facts.act.own_data.is_none() && [EXPORT, EXPORT_WITH_SECRETS].contains(&judged.verb.name) {
         facts.act.owner_own = Some(core_checkin::OwnerOwnAct::OwnExport);
     }
+    // Need G34: a forward, and an act under one, is composed WITHOUT the owner role: the Owner's forward of a cell that
+    // is never-ask only by that role asks as a member's would (and, asking, is refused `gate.carry_would_hold`).
+    if matches!(f.origin, Origin::Nested { carried: Some(_), .. }) && facts.actor.role.as_ref() == Some(&core_decls::grant::roles::OWNER) {
+        facts.actor.role = Some(core_decls::grant::roles::MEMBER);
+    }
     Ok(facts)
 }
 
