@@ -11,7 +11,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::declaration::ContentHash;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
-use core_pack_api::rows::scope::level;
+use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, CORE_PREFIXES, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::runner::{self, ImportAnswer, RunnerDrop, RunnerStart, RunnerStep};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
@@ -47,6 +47,8 @@ pub fn end_key(run: Id) -> RowKey {
 struct StoredRun {
     run: Id,
     key: RowKey,
+    /// The place the run was opened and its record put at: where its resume reads the review key.
+    place: Place,
     starter: Id,
     code: String,
     /// The run's program was a record of the Owner's own hand that the body read itself (the old free lane's tier).
@@ -138,7 +140,7 @@ impl CodeModeBody {
             origin: cx.act.to_stored().to_vec(),
         };
         let (RecordId(run), batch) = core.memory().put_record(view, self.kind(&kinds::RUN), &wcx, new)?;
-        let stored = StoredRun { run, key: record_key(RecordId(run)), starter: cx.actor.id, code, vault_own, imports: args.imports, framed: args.framed, guest_input };
+        let stored = StoredRun { run, key: record_key(RecordId(run)), place: cx.place, starter: cx.actor.id, code, vault_own, imports: args.imports, framed: args.framed, guest_input };
         if review_waits(cx) {
             return self.park_for_review(cx, view, core, &stored, 0, batch);
         }
@@ -177,8 +179,9 @@ impl CodeModeBody {
             _ => {}
         }
         let journal = journal_of(cx, view, args.run)?;
-        // No reviewer's yes can be stored on a run yet (G171), so while the key is on every resume parks the run.
-        if review_waits(cx) {
+        // No reviewer's yes can be stored on a run yet (G171), so while the key is on every resume parks the run:
+        // the key in force at the call's place, or at the run's own place, which may be a narrower project.
+        if review_waits(cx) || review_waits_at(core, &stored.place) {
             return self.park_for_review(cx, view, core, &stored, journal.len() as u64, Batch::new());
         }
         self.run_and_record(cx, view, core, &stored, &journal, Batch::new())
@@ -359,6 +362,12 @@ fn review_waits(cx: &ActContext) -> bool {
     !matches!(cx.settings.get(&keys::OUTSIDE_CODE_REVIEW), Some(Value::Bool(false)))
 }
 
+/// The key as [`review_waits`] reads it, in force at `place` (inside the act's place). A read the core refuses
+/// is read as the key's default, on: a guard that cannot read its key keeps the run unrun.
+fn review_waits_at(core: &dyn CoreCalls, place: &Place) -> bool {
+    !matches!(core.setting_at(&keys::OUTSIDE_CODE_REVIEW, place), Ok(Value::Bool(false)))
+}
+
 /// The program text that cleared the screen: a guest starts on nothing else (no other constructor).
 struct Screened(String);
 
@@ -449,7 +458,7 @@ fn shown_run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) ->
     let input = hex::decode_vec(&get(field::INPUT)).ok_or_else(|| unreadable("the run's input"))?;
     let frozen_unix_ms = get(field::CLOCK).parse().map_err(|_| unreadable("the run's clock"))?;
     let seed = hex::decode::<32>(&get(field::SEED)).ok_or_else(|| unreadable("the run's seed"))?;
-    Ok(StoredRun { run, key, starter: body.writer.id, code: body.text, vault_own, imports, framed, guest_input: GuestInput { input, frozen_unix_ms, seed } })
+    Ok(StoredRun { run, key, place: row.place, starter: body.writer.id, code: body.text, vault_own, imports, framed, guest_input: GuestInput { input, frozen_unix_ms, seed } })
 }
 
 fn end_of(cx: &ActContext, view: &dyn View, run: Id) -> Result<Option<RunEnd>, Refusal> {
