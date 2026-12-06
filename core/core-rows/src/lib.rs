@@ -2,6 +2,7 @@
 //!
 //! One module per owner, values only, no logic of a notion:
 //! - [`act`]: the parts of a signed act, and the one form of a notion's fold rule (owner: Vault).
+//! - [`conversation`]: the four kinds of a person's conversation, written by one admitted keeper (need G50; owner: Memory).
 //! - [`document`]: the handles of a text document (need G37): its id, a version, an operation, a cursor (owner: Memory).
 //! - [`layout`]: the declared layout of a document (need G48): its containers, their ids, the one operation (owner: Memory).
 //! - [`form`]: the stored form of a value, version 1: how a declaration and a row become bytes and a pin.
@@ -16,6 +17,7 @@
 //! here depends on a crate that holds rules.
 
 pub mod act;
+pub mod conversation;
 pub mod document;
 pub mod form;
 pub mod layout;

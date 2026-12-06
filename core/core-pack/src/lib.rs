@@ -56,6 +56,8 @@ mod absent_power_tests;
 mod tests;
 #[cfg(test)]
 mod layout_fit_tests;
+#[cfg(test)]
+mod keeper_tests;
 
 // The pack's declaration and the body's contract live in `core-pack-api` (the only crate of the core a pack names).
 pub use core_pack_api::{body, declaration};
@@ -186,6 +188,10 @@ pub mod words {
     /// Need G22: a job's declared call, switch or source is not one the pack may name: a verb only the core calls, a
     /// file, key or agent the pack does not declare itself, a risky key, or a key of a type a call cannot take.
     pub const JOB_CALL: Name = Name::new("pack.job_call");
+    /// Need G50: a second pack fills a keeper port another pack fills.
+    pub const KEEPER_PORT_FILLED_TWICE: Name = Name::new("pack.keeper_port_filled_twice");
+    /// Need G50: a pack's declaration sets a keeper port on a kind: only the core's own declaration does.
+    pub const KEEPER_PORT_CORE_ONLY: Name = Name::new("pack.keeper_port_core_only");
 
     /// Need G34: a carry the declaration names is not admitted (its why says which rule: the entry, its life, a
     /// target missing, direct-only, another bridge's entry, or a write under `reads_only`).
@@ -198,7 +204,8 @@ pub mod words {
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
-        BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT, CARRY_NOT_ADMITTED,
+        BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT, KEEPER_PORT_FILLED_TWICE, KEEPER_PORT_CORE_ONLY,
+        CARRY_NOT_ADMITTED,
     ];
 }
 

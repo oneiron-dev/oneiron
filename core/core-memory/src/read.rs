@@ -7,6 +7,7 @@ use crate::stored::Body;
 use crate::index::{self, Hit, Query};
 use crate::life::PresenceState;
 use crate::holders::held_admits;
+use crate::kept_readers::roster_admits;
 use crate::lineage::{admits, lineage_held};
 use crate::marks::presence;
 use crate::moves::claim_row;
@@ -28,7 +29,7 @@ fn shows(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
 
 /// [`shows`], and with `ignoring_archive` the same rule for a row that carries an archive mark.
 fn shows_at(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row, ignoring_archive: bool) -> bool {
-    shows_by(view, key, row, ignoring_archive, &|level, lineage, holders| admits(scope, row, level, lineage) && held_admits(scope, row, level, lineage, holders))
+    shows_by(view, key, row, ignoring_archive, &|level, lineage, holders| admits(scope, row, level, lineage) && held_admits(scope, row, level, lineage, holders) && roster_admits(view, scope, key, row))
 }
 
 /// THE test of one content row for a read: its table, its presence, its level, and then `admitted`, the judgement
@@ -68,7 +69,7 @@ pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row
 /// deleted or erased row; an edit of a document; an index entry (a search does not find the row).
 pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
-    shows_by(view, key, &row, false, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders)).then_some(row)
+    shows_by(view, key, &row, false, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(view, own, key, &row)).then_some(row)
 }
 
 /// THE read of a write's target (piece 0 of the row only named holders read: a row a caller is not shown is a row
@@ -90,7 +91,7 @@ pub fn write_target(view: &dyn View, own: &ScopeValue, key: &RowKey, ignoring_ar
     let shown = match key.table {
         ref table if !is_content_table(table) => true,
         ref table if *table == TABLE_DOCUMENT => edit_shown(view, own, key),
-        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders)),
+        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(view, own, key, &row)),
     };
     shown.then_some(row).ok_or_else(absent)
 }

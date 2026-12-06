@@ -95,6 +95,10 @@ pub struct Tables {
     /// open sets it from its host's option `line_raise_allowed`; false here, from declarations alone). Off, such an
     /// act counts for nothing in the fold and the signer refuses it (`secret.policy_line_raise_not_built`).
     pub line_raise_allowed: bool,
+    /// Need G50: the one pack, by its pin, that fills each keeper port a kind of the core's names
+    /// (`KindDecl::keeper_port`). A port nobody fills is not here: its kinds stay unwritten. A second filler is
+    /// refused where it is added (`pack.keeper_port_filled_twice`); an upgrade of the filler keeps the port.
+    pub keepers: BTreeMap<Name, Pin>,
 }
 
 /// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
@@ -443,6 +447,8 @@ struct TablesBuilder {
     taken: Vec<Declaration>,
     /// The role presets of the tables this builder started from, without those of the pack being installed.
     presets_kept: BTreeMap<Name, BTreeSet<Name>>,
+    /// Need G50: the filler of each keeper port taken so far (`Tables::keepers`).
+    keepers: BTreeMap<Name, Pin>,
 }
 
 impl NameTables for TablesBuilder {
@@ -499,6 +505,7 @@ impl TablesBuilder {
             values: Vec::new(),
             taken: Vec::new(),
             presets_kept: BTreeMap::new(),
+            keepers: BTreeMap::new(),
         };
         b.add(core)?;
         Ok(b)
@@ -531,6 +538,7 @@ impl TablesBuilder {
             values: Vec::new(),
             taken: Vec::new(),
             presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| !t.verbs.iter().any(|d| &d.owner == without && &d.what.decl.power == *p)).cloned().collect())).collect(),
+            keepers: t.keepers.iter().filter(|(_, pin)| &pin.name != without).map(|(port, pin)| (port.clone(), pin.clone())).collect(),
         }
     }
 
@@ -604,6 +612,7 @@ impl TablesBuilder {
         )?;
         let mut purposes = Vec::new();
         stage(&self.purposes, "purpose", owner, decl.words.purposes.iter().map(|p| (p.clone(), ())).collect(), &mut purposes)?;
+        let keeps = self.keeper_ports_filled(decl)?;
 
         // Everything fits: take it.
         fn put<T>(map: &mut BTreeMap<Name, (Name, T)>, owner: &Name, items: Vec<(Name, T)>) {
@@ -612,6 +621,7 @@ impl TablesBuilder {
             }
         }
         put(&mut self.kinds, owner, kinds);
+        self.keepers.extend(keeps.into_iter().map(|port| (port, decl.pin())));
         put(&mut self.keys, owner, keys);
         put(&mut self.jobs, owner, jobs);
         put(&mut self.verbs, owner, verbs);
@@ -859,7 +869,31 @@ impl TablesBuilder {
             waiting,
             core_powers_without_verb,
             line_raise_allowed: false,
+            keepers: self.keepers,
         })
+    }
+
+    /// Need G50: the keeper ports `decl` fills (a port a kind of the core's names in `keeper_port`), each refused when
+    /// another pack already fills it. The same pack's newer pin keeps its port.
+    fn keeper_ports_filled(&self, decl: &Declaration) -> Result<Vec<Name>, Refusal> {
+        let keeper_port = |port: &Name| self.kinds.values().any(|(_, kind)| kind.keeper_port.as_ref().is_some_and(|k| &k.port == port));
+        let mut keeps = Vec::new();
+        for port in decl.ports_filled.iter().filter(|port| keeper_port(port)) {
+            if let Some(other) = self.keepers.get(port).filter(|pin| pin.name != decl.name) {
+                let why = format!("the pack {} fills the keeper port {port}, which the pack {} fills: one pack writes the kinds it keeps", decl.name, other.name);
+                return Err(Refusal::new(words::KEEPER_PORT_FILLED_TWICE, why));
+            }
+            keeps.push(port.clone());
+        }
+        Ok(keeps)
+    }
+}
+
+impl Tables {
+    /// Need G50: the pin of the one pack that fills `port`, the keeper of the kinds that name it; `None` when no
+    /// pack in force fills it (those kinds stay unwritten).
+    pub fn keeper_of(&self, port: &Name) -> Option<&Pin> {
+        self.keepers.get(port)
     }
 }
 

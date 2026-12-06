@@ -2,7 +2,7 @@
 
 use super::{Act, bounded_name, encode, read, read_with_last_flag, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
-use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OfferRow, OffersAsked, OffersShown, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds};
+use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds, route_name_of};
 use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
 use crate::{PACK, keys, kinds, port, verbs, words};
@@ -284,7 +284,10 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
     });
     let offers = OffersShown { role: binding.role.clone(), able: able.collect(), unable: binding.unable };
     if act.name != &verbs::BIND {
-        return Ok(Answer { output: encode(&offers), ..Answer::default() });
+        // Each able offer's route and the host its requests go to, after the bytes of what was shown before 0.3.0.
+        let route = |able: &OfferAble| OfferRoute { offer: able.offer.clone(), route_name: route_name_of(&able.offer), host: catalogue.providers.get(&able.provider).and_then(|provider| provider.host.clone()) };
+        let routes = offers.able.iter().map(route).collect();
+        return Ok(Answer { output: encode(&OffersShownOnRoutes { offers, routes }), ..Answer::default() });
     }
     // The bind's answer is kept with the act that bound: it carries the moment of that first run, and whose the role's
     // first bound offer is, whatever this machine says of that offer now. A bind also puts the place's fill turn

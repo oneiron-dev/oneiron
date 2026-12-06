@@ -892,6 +892,12 @@ fn kept_answer_now(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -
     if recorded.is_empty() {
         return Ok((answer, Sources::Proved(Vec::new())));
     }
+    // PERSONBAND-OWNER-READ: no kept answer is served over a HELD row (a row its holders read, or a side or document
+    // row of one): its giving would pass no judge of today and leave no access record. The caller is told the answer
+    // is not kept, and reads the row again by a read the Gate judges and, for the Owner, records.
+    if recorded.iter().any(|key| core_memory::is_held(&read.snapshot, &core_memory::row_named_by(key))) {
+        return Err(AnswerNotAtHand::NotKept);
+    }
     let judged = judge_flight(gate, read, f, false).map_err(|_| withheld)?;
     let view = judged.view(read);
     // A row Memory keeps must be given by today's view. Any other recorded row is a plain row: this act's own, or
@@ -1730,6 +1736,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     if let Err(r) = commit::check_side_rows_over(&seen, within, &judged.owner, &judged.verb, &out.batch, &gate.tables, &|key| out.served.iter().any(|served| served.key == *key), &out.made, times.recording, &judged.readers) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    if let Err(r) = commit::check_kept_rows_over(&seen, &out.batch, &out.shown) {
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
     // The Gate's own row, after the check of what the body wrote: a pack writes no row of Check-in's.
     out.batch = with_erase_entry(out.batch, judged, &seen);
     if !judged.verb.is_write() && !out.outside.is_empty() {
@@ -1816,6 +1825,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         Ok(row) => armed.and(row),
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };
+    // PERSONBAND-OWNER-READ: the Owner's access to a held row he does not hold is recorded in this, the act's commit.
+    let served_keys: Vec<RowKey> = out.served.iter().map(|served| served.key.clone()).collect();
+    let armed = armed.and(commit::owner_access_records(&read.snapshot, &judged.readers, &judged.verb.name, &served_keys, &out.batch, f.call.0, times.recording));
     // Need G3: an act that read large bytes keeps no answer either. A kept answer is a stored row, and the erase of
     // the row the bytes went with frees their file and no kept answer.
     // Need G34, until the second run serves kept answers through the forward door after the session check

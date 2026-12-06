@@ -85,10 +85,37 @@ pub fn kinds() -> Vec<KindDecl> {
         by_key,
         // The row only named holders read: a held row's holders travel with it, as its lineage does.
         KindDecl::new(core_rows::memory::KIND_HOLDERS, core_rows::memory::TABLE_HOLDERS, Shape::Table),
+        // PERSONBAND-OWNER-READ: the Owner's access log of this machine's acts; the Gate writes it, no body does.
+        KindDecl::new(core_rows::memory::KIND_OWNER_ACCESS, core_rows::memory::TABLE_OWNER_ACCESS, Shape::Table)
+            .stays_on_one_machine("the Owner's access log names the acts of this machine; a second machine judges its own"),
         // Need TASK-ABOUT-READ: an entity's erase-only bind to a row travels as the entity does.
         KindDecl::new(crate::goes_with::KIND_GOES_WITH, crate::goes_with::TABLE_GOES_WITH, Shape::Table),
     ]
     .into_iter()
+    .chain(kept_kinds(&with_any_row))
     .chain(crate::index::index_kinds())
     .collect()
+}
+
+/// Need G50: the four kinds of a person's conversation (`core_rows::conversation`), each in its own table, written
+/// only by the one pack that fills the keeper port, each row born once. Nothing indexes them: the keeper keeps the
+/// order of a thread in a table of its own, so Memory makes no index row of one, and a put of one is forged. A
+/// conversation's sessions, turns and messages, and a turn's messages, go with its erase: their keys hang on its key.
+fn kept_kinds(with_any_row: &[core_base::register::Name]) -> Vec<KindDecl> {
+    use core_rows::conversation::{KEPT_TABLES, OPERATION_CREATE_ONCE, PORT_CONVERSATION_KEEPER, TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN};
+    use core_rows::store::KeeperPort;
+    KEPT_TABLES
+        .iter()
+        .map(|table| {
+            let mut kind = KindDecl::new(table.clone(), table.clone(), Shape::Table);
+            kind.erased_with = with_any_row.to_vec();
+            if *table == TABLE_CONVERSATION {
+                kind.erased_with.extend([TABLE_SESSION, TABLE_TURN, TABLE_MESSAGE]);
+            } else if *table == TABLE_TURN {
+                kind.erased_with.push(TABLE_MESSAGE);
+            }
+            kind.keeper_port = Some(KeeperPort { port: PORT_CONVERSATION_KEEPER, operation: OPERATION_CREATE_ONCE });
+            kind
+        })
+        .collect()
 }

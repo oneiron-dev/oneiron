@@ -196,9 +196,11 @@ pub fn held_row_readable(reader: &ScopeValue, holders: &core_rows::memory::Holde
 /// THE Owner's access to a row (the owner's ruling PERSONBAND-OWNER-READ: the Owner of a vault opens, reads and may
 /// edit every row in it, a member's held row included): true when `reader` is the vault's Owner at the row's
 /// `place` and moment `written` (the one scope that reaches the sealed band there). Every write of the Owner's on
-/// a row Memory judges (`core_memory::write_target`, `erase_target`) passes HERE; the ruling's second half records
-/// each such access to a row the Owner does not hold here (a later run). Today it records nothing. It can NOT
-/// admit a reader who is no Owner, nor the Owner of another place.
+/// a row Memory judges (`core_memory::write_target`, `erase_target`) passes HERE. The ruling's second half: each act
+/// of his that is given, or writes, a held row he does not hold leaves an access record in its own commit (the
+/// Gate's `commit::owner_access_records`, which asks this same judge), and the row's holders read the log
+/// (`memory.owner_access`). This judge is a value and records nothing itself. It can NOT admit a reader who is no
+/// Owner, nor the Owner of another place.
 pub fn owner_access(reader: &ScopeValue, place: &Place, written: Moment) -> bool {
     reader.admits(place, written, level::SEALED)
 }

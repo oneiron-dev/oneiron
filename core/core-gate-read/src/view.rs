@@ -45,8 +45,11 @@ use std::sync::Arc;
 
 /// The prefix of the tables Memory keeps: a row under it is given by Memory's read rule, reader by reader.
 pub use core_rows::memory::MEMORY;
-/// Memory's tables of remembered content that its read rule answers for row by row.
-const CONTENT: [Name; 4] = [core_rows::memory::TABLE_ENTITY, core_rows::memory::TABLE_RECORD, core_rows::memory::TABLE_CLAIM, core_memory::shapes::TABLE_EDGE];
+/// A table of Memory's content whose rows Memory's read judges one by one: every content table but the documents,
+/// which are judged through their entity (the four tables of a conversation among them, need G50).
+fn content(table: &Name) -> bool {
+    *table != core_memory::shapes::TABLE_DOCUMENT && core_memory::shapes::is_content_table(table)
+}
 
 /// The purpose of the id a served row carries in Scope's `Shown` (its table and key).
 pub const PURPOSE_SHOWN_ROW: Purpose = Purpose::new("gate.shown_row");
@@ -136,6 +139,10 @@ pub struct NarrowedView {
     made: RefCell<MadeByMemory>,
     /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
     writer: Option<core_rows::memory::Writer>,
+    /// For each of `readers`, true when it judges a write of a core verb ([`View::callers_value`]): a PERSON or a
+    /// machine on the act's way (the actor, the one it acts for), never a pack's own Grant nor the audience. The
+    /// caller alone until [`NarrowedView::judging_writes_by`] says more.
+    judges_writes: Vec<bool>,
 }
 
 /// What Memory's moves made for the body of one act, kept by the act's own view as its door answers
@@ -269,6 +276,7 @@ impl NarrowedView {
     pub fn new(read: &ReadState, body: BodyOf, caller: Reader, audience: Vec<Reader>) -> NarrowedView {
         let mut readers = vec![caller];
         readers.extend(audience);
+        let judges_writes = readers.iter().enumerate().map(|(at, _)| at == 0).collect();
         NarrowedView {
             base: RefCell::new(read.snapshot.clone().shown()),
             earlier: RefCell::new(Vec::new()),
@@ -279,7 +287,17 @@ impl NarrowedView {
             served: RefCell::new(BTreeMap::new()),
             made: RefCell::default(),
             writer: None,
+            judges_writes,
         }
+    }
+
+    /// The view whose core writes are judged by every reader `judges` marks (in the order of the readers, the caller
+    /// first; a reader past its end judges none): the Gate marks each PERSON or machine holder on the act's way and
+    /// leaves out a pack's own Grant (the reading of Sun 6 Dec 2026, MED 1: an agent acting for B writes only what
+    /// the agent AND B are shown). The caller always judges. It can NOT widen what any reader is shown.
+    pub fn judging_writes_by(mut self, judges: &[bool]) -> NarrowedView {
+        self.judges_writes = (0..self.readers.len()).map(|at| at == 0 || judges.get(at).copied().unwrap_or(false)).collect();
+        self
     }
 
     /// The view with the PROVED writer of its act (persona's need W1): the act's door to Memory puts it into every
@@ -524,7 +542,7 @@ impl NarrowedView {
     // TRIAL[gate-g3-29]: Memory's moves, run by a pack's body over this view, cannot see the erase mark of a row the caller may not see (ME-4: an erased id never comes back); the commit must check a body's Memory batch against the whole view.
     fn memory_admits(&self, reader: &Reader, key: &RowKey, row: &Row) -> bool {
         let t = &key.table;
-        if CONTENT.contains(t) {
+        if content(t) {
             let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
             // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it.
             return core_memory::read_row_by_one_reader(&*self.base.borrow(), &scope, key).is_some();
@@ -534,7 +552,7 @@ impl NarrowedView {
         }
         if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
             let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };
-            if !(CONTENT.contains(&about.table) || about.table == core_memory::shapes::TABLE_DOCUMENT) {
+            if !core_memory::shapes::is_content_table(&about.table) {
                 return false;
             }
             let stands = self.base.borrow().get(&about);
@@ -557,9 +575,10 @@ impl NarrowedView {
             // The entry carries the marks of its write. The row's lineage is read as it stands NOW, on the base
             // snapshot: a lineage that stopped reading leaves the row's sources unproved, the scoped read admits no
             // one to such a row, and so no entry of it is given either (the rule of Memory's scoped search).
-            // A held row (`ReaderRule::Holders`) has no entry in a shared index: none is given, whoever wrote one.
+            // A held row (`ReaderRule::Holders`; a list stands, or its kind declares it) has no entry in a shared index:
+            // none is given, whoever wrote one (an entry made before its kind turned `Holders` included).
             let lineage_reads_now = core_memory::index::entry_of(key, row)
-                .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable) && core_memory::holders_of(&*self.base.borrow(), &of.row).is_none());
+                .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable) && !core_memory::is_held(&*self.base.borrow(), &of.row));
             return lineage_reads_now && core_memory::index::entry_admitted(&reader.value_over(&worlds), key, row);
         }
         false
@@ -601,9 +620,15 @@ impl View for NarrowedView {
         Some(self.handed(key, row))
     }
 
+    /// The caller's value for the row, met with each other reader that judges a write (`judges_writes`: the people
+    /// and machines on the act's way, not a pack's own Grant): a core verb's write lands only where each of them is
+    /// shown the row. `met_into_one` keeps the caller's name, so a holder and the writer of a sealed row stay named.
     fn callers_value(&self, key: &RowKey) -> Option<ScopeValue> {
         let row = self.base.borrow().get(key)?;
-        self.values_for_row(key, &row).into_iter().next()
+        let mut judges = self.values_for_row(key, &row).into_iter().zip(&self.judges_writes).filter(|(_, judges)| **judges).map(|(value, _)| value);
+        let caller = judges.next()?;
+        let others: Vec<ScopeValue> = judges.collect();
+        Some(if others.is_empty() { caller } else { core_scope::reader::met_into_one(&caller, &others) })
     }
 
     fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
@@ -720,6 +745,9 @@ fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
     } else if *t == core_memory::shapes::TABLE_DOCUMENT {
         // An old-door edit and a text operation (need G37) alike: the level of the entity their KEY names.
         core_memory::level_of(base, key, row)
+    } else if let Some(band) = core_rows::conversation::level_of_kept(t, row) {
+        // Need G50: a conversation's row at the band its keeper stamped.
+        return band;
     } else {
         return level::UNSTAMPED;
     };
@@ -973,6 +1001,25 @@ mod tests {
         v.write.apply(Change::from_batch(Batch::new().put(Draft::of(key.clone(), row.kind.clone(), row.place, &body)), &stamp)).expect("the inner act lowers the note's band");
         view.see_own_inner_commit(v.store.snapshot());
         assert_eq!(view.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::RESTRICTED], "the band it was served at");
+    }
+
+    /// Need G50, the reading of the person's window (its HIGH on view.rs): a turn is shown at the band its keeper
+    /// stamped, a SEALED turn SEALED (before this run every row outside Memory's five tables was UNSTAMPED), and a
+    /// reader whose floor at its place is below that band is given nothing of it.
+    #[test]
+    fn a_turn_is_shown_at_the_band_its_keeper_stamped_and_given_to_no_reader_below_it() {
+        use core_rows::conversation::{ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId};
+        let mut v = vault();
+        let key = core_rows::conversation::turn_key(ConversationId::of(&[b"c"]), TurnId::of(&[b"a sealed turn"]));
+        let body = TurnBody { conversation: ConversationId::of(&[b"c"]), session: SessionId::of(&[b"s"]), author: id("owner"), at: Moment(50), follows: None, thread: None, text: "the harbour plans".into(), level: level::SEALED, kept: Vec::new() };
+        let stamp = Stamp { who: id("owner"), when: Moment(50), basis: id("the keeper's receipt"), machine: id("this machine") };
+        let draft = Draft::in_form(key.clone(), TABLE_TURN, world("a"), &body).expect("a turn encodes");
+        v.write.apply(Change::from_batch(Batch::new().put(draft), &stamp)).expect("the turn lands");
+        let owners = view(&v, owner());
+        owners.get(&key).expect("the Owner opens the sealed turn");
+        assert_eq!(owners.shown().iter().map(|s| s.level).collect::<Vec<_>>(), vec![level::SEALED], "shown at the band it was stamped");
+        let below = view(&v, person("bea", &[world("a")], level::RESTRICTED));
+        assert!(below.get(&key).is_none() && below.scan(&TABLE_TURN, &[]).is_empty(), "a reader below its band is given nothing");
     }
 
     /// The second reading of c-gate-23b (MED, view.rs record): a row the body read, its own inner act then RAISED, and

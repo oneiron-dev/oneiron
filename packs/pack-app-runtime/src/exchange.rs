@@ -7,7 +7,7 @@
 use crate::forms::{self, AppResponse, StateKeyed, StateRow, StateSeen, StateSwap, StateWrite, StateWritten, VerbCalled};
 use crate::{imports, request, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::runner::{IMPORT_NOT_NAMED, ImportAnswer, RunnerResume, RunnerStep};
+use core_pack_api::runner::{self, IMPORT_NOT_NAMED, ImportAnswer, RunnerResume, RunnerStep};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What follows one step of the guest.
@@ -20,6 +20,8 @@ pub enum Next {
     /// The guest trapped, ran past a budget, answered no response, or the step did not read: `app.handler_failed`,
     /// with the runner's word.
     Failed(String),
+    /// A re-run's guest asked otherwise than the first run's (`runner::REPLAY_DIVERGED`): the act ends.
+    Diverged,
 }
 
 /// One app's state as the act sees it: each key read from the vault when the guest first names it (never the whole
@@ -78,14 +80,15 @@ impl AppState {
 /// are the imports the start named; an import outside them is refused
 /// [`IMPORT_NOT_NAMED`]. `app.import.call_verb` is refused `app.no_app_grant`: the app holds no Grant of its own
 /// until G39, and no nested call is made for it.
-// J1: when the Gate's join of the runner port lands, only `call_verb` changes: it calls the verb under the app's
-// own Grant (G39) with `ImportAnswer::from_inner_call`, and a held inner act ends the exchange in a wait.
+// G39: when the app holds a Grant of its own, only `call_verb` changes: it calls the verb under that Grant with
+// `ImportAnswer::from_inner_call`, and a held inner act ends the exchange in a wait.
 pub fn next(step: RunnerStep, named: &[Name], state: &mut AppState, load: &mut Load<'_>) -> Next {
     match step {
         RunnerStep::Done { output } => match forms::read::<AppResponse>(&output) {
             Some(response) => Next::Answer(request::caller_response(response)),
             None => Next::Failed("the handler's output does not read as a response".to_owned()),
         },
+        RunnerStep::Trapped { word } if word == runner::REPLAY_DIVERGED => Next::Diverged,
         RunnerStep::Trapped { word } => Next::Failed(format!("the handler stopped: {word}")),
         RunnerStep::OutOfBudget { setting } => Next::Failed(format!("the handler ran past a budget: {setting}")),
         RunnerStep::Import { ref import, ref args, .. } => {
