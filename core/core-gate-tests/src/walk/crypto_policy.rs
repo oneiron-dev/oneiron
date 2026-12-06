@@ -22,12 +22,12 @@ pub(crate) fn next_revision(before: &Policy) -> Policy {
     after
 }
 
-fn in_force(gate: &mut Gate, me: Caller, name: &str, t: u64) -> Value {
+pub(super) fn in_force(gate: &mut Gate, me: Caller, name: &str, t: u64) -> Value {
     let read: ValueInForce = done_as(call(gate, me, name, "setting.read", &KEY_CRYPTO_POLICY, vault_place(), at(t)));
     read.value
 }
 
-fn state(gate: &mut Gate, me: Caller, name: &str, policy: &Policy, t: u64) -> crate::CallAnswer {
+pub(super) fn state(gate: &mut Gate, me: Caller, name: &str, policy: &Policy, t: u64) -> crate::CallAnswer {
     let set = SlotValue { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault, value: policy.to_value() };
     call(gate, me, name, "setting.set", &set, vault_place(), at(t))
 }

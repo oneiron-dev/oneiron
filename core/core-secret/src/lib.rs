@@ -27,6 +27,7 @@
 //!   a list against it, the comparison of two rules, and what a list stands on. It holds no secret bytes.
 //! - [`signing`]: format 2 of the core's signature (the switch's piece 11), the rules per use as data, and the
 //!   verdict that tells a legacy format-1 mark from a dual record.
+//! - [`sealed_row`]: a stored row sealed to one machine's receiving key under the policy, and opened with that key.
 //! - [`policy`]: the vault's crypto policy, one Setting key (`vault.crypto_policy`): its record, revision 1, its
 //!   declaration with the order and the check Secret supplies, the class of a capsule, and the read a seal and
 //!   an open of a capsule are handed. It holds no secret bytes.
@@ -71,6 +72,7 @@ pub mod policy;
 pub mod renewal;
 pub mod rule;
 pub mod scan;
+pub mod sealed_row;
 pub mod settings;
 pub mod signing;
 pub mod world_key;
@@ -80,6 +82,7 @@ pub use custody::{
     SecretValue, ValueState, committed_body_digest,
 };
 pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for, seal_for_from, seal_for_machine, seal_for_machine_from};
+pub use sealed_row::{PURPOSE_SEALED_ROW, seal_row_for_machine};
 pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
 pub use inventory::{ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInventory, KeyRecordsToOpen, NO_KEY_RECORD_HANDED, KeyCommitment, NamedRecord, OpenContext, Protects, Registered, Registration, StoredKind, capsule_id, declared_class, in_inventory, key_record_reference, ways_to_every_key};
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
@@ -305,6 +308,7 @@ pub fn purposes() -> Vec<Purpose> {
         inventory::PURPOSE_CAPSULE,
         inventory::PURPOSE_KEY_COMMITMENT,
         inventory::PURPOSE_CAPSULE_BOUND_TO,
+        sealed_row::PURPOSE_SEALED_ROW,
     ]
 }
 
@@ -389,7 +393,8 @@ pub mod words {
     pub const FILE_KEY_NAME_UNREADABLE: Name = Name::new("secret.file_key_name_unreadable");
     /// An archive's sealed values do not open under the key and the archive given, or are not of a known form.
     pub const ARCHIVE_UNREADABLE: Name = Name::new("secret.archive_unreadable");
-    /// The stored body of a custody record or a lend does not read in the stored form.
+    /// The stored body of a custody record or a lend does not read in the stored form, or a sealed row opened to bytes
+    /// that are no stored row.
     pub const ROW_UNREADABLE: Name = Name::new("secret.row_unreadable");
     /// No pending deposit of that handle is kept on this machine: it was swept, or made elsewhere.
     pub const NO_DEPOSIT: Name = Name::new("secret.no_deposit");
