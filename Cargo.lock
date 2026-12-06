@@ -4234,7 +4234,9 @@ dependencies = [
 name = "pack-local-inference"
 version = "0.0.1"
 dependencies = [
+ "core-pack",
  "core-pack-api",
+ "pack-model-routing",
  "postcard",
  "proptest",
  "serde",
