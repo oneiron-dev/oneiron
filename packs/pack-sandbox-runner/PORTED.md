@@ -1,8 +1,8 @@
 # pack-sandbox-runner: the pure modules ported ahead of the first build
 
-The pack cannot make its first build yet: the runner port is a name only in the core (need G23), and nothing below a
-host starts a process (the brief's NEW line of section 5). What does not depend on the core is ported here, values in
-and values out, for the spine builder to call. No declaration, body, verb or job is in this crate yet.
+Written before the first build (the first build's declaration, body and interpreter are in `NOTES.md`). The runner
+port was then a name only in the core (need G23, since joined: J1); nothing below a host starts a process (the brief's
+NEW line of section 5). What does not depend on the core is ported here, values in and values out.
 
 Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
 `crates/oneiron-agent-runtime/src/code_sandbox/`, `SB/` is `crates/oneiron/src/code_sandbox/`. Every refusal is a
