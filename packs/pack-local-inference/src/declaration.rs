@@ -11,10 +11,13 @@ use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
-use core_pack_api::{BodyForm, PortDecl, PortOperation, Reach, ContentHash, Declaration, EffectDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version};
+use core_pack_api::{BodyForm, FileDecl, PortDecl, PortOperation, Reach, ContentHash, Declaration, EffectDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
+
+/// The text for models that says what the pack is for. The core stores and hashes it.
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// The source host of the weights the old code fetched (`E/model_manager.rs`, the hub's base address).
 pub const WEIGHTS_SOURCE_HOST: &str = "huggingface.co";
@@ -43,6 +46,7 @@ pub fn declaration() -> Declaration {
     d.words.error_words = words::ALL.to_vec();
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::STATUS, verbs::WANT, verbs::DROP] }];
     d.grant_asked = GrantAsked { powers: [jobs::FETCH, verbs::SLOT_SERVE, verbs::SLOT_DESCRIBE].into_iter().collect() };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.requests.shapes = vec![RequestShape { host: WEIGHTS_SOURCE_HOST.into(), method: "GET".into(), path: WEIGHTS_FILE_PATH.into(), class: RequestClass::Read }];
     d
 }

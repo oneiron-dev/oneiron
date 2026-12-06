@@ -91,7 +91,7 @@ The parked sessions, which are made from private text, are not built (sentences 
   the organ host is joined.
 - The parked session's seal and open (on core-secret's seal) and its sealed format's declaration: nothing parks a
   session yet, so nothing is declared. Its capsule class is a question to the lead.
-- `PACK.md` (text for models): not written in this run.
+- `PACK.md` is written and declared as a file; it describes the verbs as they will run once the organ host is joined.
 - The rest of the PORT rows: `PORTED.md`, "Left for the spine".
 
 ## Names other packs lean on
