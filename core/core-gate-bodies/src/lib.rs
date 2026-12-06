@@ -8,6 +8,7 @@
 //! `core-gate`.
 
 pub mod core_body;
+pub mod forms;
 
 // The read side's modules under the names the moved files use (`crate::types::...`, as when they stood inside the Gate).
 // CHOICE[bgc-1]: paths kept by re-export, not rewritten in every file, so that the cut is the moved files and the lines it forced.

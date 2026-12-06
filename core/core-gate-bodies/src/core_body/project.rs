@@ -362,3 +362,8 @@ mod tests {
         assert_eq!(closed.word, core_project::words::CARD_CLOSED);
     }
 }
+
+/// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
+pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
+    let _ = w;
+}

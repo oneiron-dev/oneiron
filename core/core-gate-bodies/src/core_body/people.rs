@@ -681,3 +681,8 @@ mod tests {
         assert_eq!(state(&bed), Some(core_grant::GrantState::Ended), "the put-out ended the yes he held");
     }
 }
+
+/// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
+pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
+    let _ = w;
+}

@@ -875,6 +875,7 @@ dependencies = [
  "core-rows",
  "postcard",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

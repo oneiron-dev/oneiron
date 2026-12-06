@@ -402,3 +402,8 @@ mod tests {
         assert_ne!(show(&bed, "ann", elsewhere), owner_before, "the Owner's Grant reaches it from anywhere");
     }
 }
+
+/// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
+pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
+    let _ = w;
+}

@@ -626,3 +626,8 @@ mod tests {
         assert_eq!(lend_record_of(&row), Some(record));
     }
 }
+
+/// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
+pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
+    let _ = w;
+}
