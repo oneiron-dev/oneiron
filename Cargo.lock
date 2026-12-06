@@ -4098,8 +4098,12 @@ name = "pack-git-bridge"
 version = "0.0.1"
 dependencies = [
  "bstr",
+ "core-gate",
+ "core-grant",
  "core-pack",
  "core-pack-api",
+ "core-secret",
+ "core-vault",
  "gix-quote",
  "pack-code-history",
  "postcard",

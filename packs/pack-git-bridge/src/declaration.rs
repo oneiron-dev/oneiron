@@ -38,6 +38,6 @@ pub fn declaration() -> Declaration {
     d.kinds = [kinds::ORIGIN, kinds::REF, kinds::KEEP].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
-    d.words = Words { purposes: vec![], receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: vec![] };
+    d.words = Words { purposes: vec![Name::new(crate::body::REF_KEY.as_str()), Name::new(crate::body::KEEP_KEY.as_str())], receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: vec![] };
     d
 }

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
@@ -90,9 +90,16 @@ fn under(repository: Id) -> Vec<u8> {
     key
 }
 
-fn key_under(table: Name, repository: Id, last: &str) -> RowKey {
+/// The purpose of a ref row's key part: a fingerprint of the repository and the ref's name.
+pub const REF_KEY: Purpose = Purpose::new("git.ref.key");
+/// The purpose of a keep row's key part: a fingerprint of the repository and the kept id.
+pub const KEEP_KEY: Purpose = Purpose::new("git.keep.key");
+
+/// A row's key: the repository's prefix, then a fingerprint of what names the row. Never the name itself: a key
+/// outlives the row's erase in the erase mark and in the receipt lines, and a ref's name is the pusher's words.
+fn key_under(table: Name, purpose: Purpose, repository: Id, last: &str) -> RowKey {
     let mut key = under(repository);
-    key.extend_from_slice(last.as_bytes());
+    key.extend_from_slice(&Id::of(purpose, &[&repository.to_stored(), last.as_bytes()]).to_stored());
     RowKey::new(table, key)
 }
 
@@ -165,7 +172,7 @@ impl Act<'_> {
         let (origin_row, _) = origin.expect("checked above");
         let mut batch = Batch::new().expect(RowKey::by_id(kinds::ORIGIN, args.repository), Expected::Version(origin_row.version()));
         for update in &landing {
-            let key = key_under(kinds::REF, args.repository, &update.name);
+            let key = key_under(kinds::REF, REF_KEY, args.repository, &update.name);
             if let Some((row, _)) = refs.iter().find(|(_, row)| row.name == update.name) {
                 batch = batch.expect(key.clone(), Expected::Version(row.version()));
             }
@@ -197,7 +204,7 @@ impl Act<'_> {
     fn keep(&self, args: KeepArgs) -> Result<Answer, Refusal> {
         let repository = self.repository(args.repository)?;
         let oid = parse_git_oid(&args.oid).map_err(|_| invalid("the kept id is not 40 lower-case hex characters, or is the null id"))?;
-        let key = key_under(kinds::KEEP, args.repository, &oid);
+        let key = key_under(kinds::KEEP, KEEP_KEY, args.repository, &oid);
         if self.view.get(&key).is_some_and(|row| row.kind == kinds::KEEP && self.reaches(&row.place)) {
             return Ok(answer(&Kept { created: false }, Batch::new(), None));
         }

@@ -24,8 +24,18 @@ gix-quote = "0.7.2"
 bstr = { version = "1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+# `core-gate` names the Gate's answer, `core-pack` the switch-off and the validator, `core-vault` the log's place,
+# `core-grant` the reach of a Grant given by name, `core-secret` a person's key.
+core-gate = { workspace = true }
 core-pack = { workspace = true }
+core-vault = { workspace = true }
+core-grant = { workspace = true }
+core-secret = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 # The repository every row of this pack is written from is `code`'s (`code.register`).
 pack-code-history = { path = "../pack-code-history" }
+
+[[test]]
+name = "git_bridge"
+path = "tests/git_bridge/main.rs"
