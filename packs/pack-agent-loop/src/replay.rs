@@ -1,6 +1,7 @@
 //! The pure rules a run again of a kept program waits on: values in, values out. They pass a sentence only through
-//! the base host, once the core gives a call inside a try the id these make (G60) and carries the call as the
-//! agent's (G34). Until then the run entry calls none of them.
+//! the base host, once the core gives a call inside a try the id these make (G60) and lets a seat carry the call as
+//! the agent's (G34 landed for a bridge's own run; a seat waits on CARRY-SEAT). Until then the run entry calls none
+//! of them.
 //!
 //! Old: `engine_executor/host/deadline_replay.rs`, `resume_divergence.rs`, `record/replay_hash.rs` (DROP: the Gate's
 //! replay by the act's id, GA-3, gives a settled call its first answer); `repl/speech.rs` (the post under an id made

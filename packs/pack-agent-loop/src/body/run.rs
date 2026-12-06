@@ -9,8 +9,10 @@
 //! reply. ONE RULE: A REQUEST THAT MAY HAVE LEFT IS NEVER SENT AGAIN BY THE LOOP (old `models/media/calls.rs`, FIX
 //! 2245): only a word of model-routing's that says nothing left parks; every other end closes the step.
 //! The program and the speech do not go out: their acts must be the AGENT's own, carried with a proved caller (G34,
-//! decided B; the core builds it as c-carried-1). The step is closed `NotCarried` and the run fails with
-//! `loop.program_not_carried`.
+//! decided B). The carried call the core built (c-carried-1, 1b) is served only to a try of a bridge's OWN run that a
+//! person's door call started; this entry is a fill of `dispatch.seat` inside the dispatcher's try, for a run a wake
+//! or a child's start began, so every forward it made would be refused `gate.not_a_carry_entry` (need CARRY-SEAT).
+//! The step is closed `NotCarried` and the run fails with `loop.program_not_carried`.
 
 use super::window::{self, Built};
 use super::{decode, encode};
@@ -154,9 +156,9 @@ pub fn repairs_of(heal: &HealSeen) -> u32 {
     [heal.trimmed_transport_whitespace, heal.stripped_code_fence, heal.stripped_exec_wrapper].into_iter().map(u32::from).sum::<u32>().saturating_add(heal.discarded_console_blocks)
 }
 
-/// How a step with a reply ends while its program cannot go out. NEEDS[G34]: here the program's calls run, each as
-/// an act of the agent carried with its proved caller, their ids kept in `StepClosed.acts`, then the speech is posted
-/// under an id made from the run and the step (a18).
+/// How a step with a reply ends while its program cannot go out. NEEDS[CARRY-SEAT]: here the program's calls run, each
+/// as an act of the agent carried with its proved caller, their ids kept in `StepClosed.acts`, then the speech is
+/// posted under an id made from the run and the step (a18). NOTES, "The carried part", says how, by the Gate's rules.
 pub fn closed_after(replied: Replied) -> StepClosed {
     let end = if replied.program.is_none() { StepEnd::Unreadable } else { StepEnd::NotCarried };
     StepClosed { replied: Some(replied), console: String::new(), acts: Vec::new(), turn: None, end }

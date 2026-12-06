@@ -75,14 +75,15 @@ pub mod words {
     /// A job's wake came at or past its wrap time: the run ends with no new work and no model call (the design's
     /// part 9; LOOP-I5's wrap exception).
     pub const LANDED: Name = Name::new("loop.landed");
-    // The brief's `cut` comes with the run of a kept program (G34, G60): not declared yet.
+    // The brief's `cut` comes with the run of a kept program (CARRY-SEAT, G60): not declared yet.
     pub const RECEIPTS: [Name; 7] = [STEP_CLOSED, HEALED, PARKED, RESTED, DECLINED, STEP_OPENED, LANDED];
     // Error words (the brief's `loop.reply_unreadable` and `loop.no_model` are not declared: an unhealed reply is a
     // closed step whose try parks, and a model-routing refusal parks the try; neither is a refusal of this pack's).
     /// An input or a stored row does not read as its form.
     pub const UNREADABLE: Name = Name::new("loop.unreadable");
-    /// The program's calls cannot go out as the agent's own acts yet (need G34): the run fails with this word and
-    /// nothing of the program runs.
+    /// The program's calls cannot go out as the agent's own acts yet: the carried call (G34) is served only to a try
+    /// of the bridge's own run, and a seat's entry is a fill inside the dispatcher's try (need CARRY-SEAT). The run
+    /// fails with this word and nothing of the program runs.
     pub const PROGRAM_NOT_CARRIED: Name = Name::new("loop.program_not_carried");
     /// The try names no row it was made from (no wake with a cause and no child's prompt): a step is written from
     /// the message it was made from, so none can be written.
