@@ -66,7 +66,7 @@ fn declaration(pack: Name) -> Declaration {
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["begin", "say", "reply", "say_twice", "say_again", "say_astray", "message", "roster", "grant", "record", "forge_index", "summary", "reply_inner"].into_iter().map(write).collect();
+    d.verbs = ["begin", "say", "reply", "say_twice", "say_again", "say_astray", "message", "roster", "grant", "record", "forge_index", "summary", "reply_inner", "plan"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
@@ -123,6 +123,13 @@ impl CompiledBody for TalkBody {
                 born(b, turn_key(&ask.name), cx, &a_turn(cx, &ask))
             }
             "say" => born(Batch::new(), turn_key(&ask.name), cx, &a_turn(cx, &ask)),
+            // A post planned the way a keeper plans one: a scan of the conversation's turns by its prefix through the act's
+            // view, then the turn; the answer is the keys the scan was served.
+            "plan" => {
+                let served: Vec<RowKey> = view.scan(&TABLE_TURN, &conversation().0.to_stored()).into_iter().map(|(key, _)| RowKey::new(TABLE_TURN, key)).collect();
+                let batch = born(Batch::new(), turn_key(&ask.name), cx, &a_turn(cx, &ask));
+                return Ok(Answer { output: postcard::to_allocvec(&served).expect("keys encode"), batch, ..Answer::default() });
+            }
             // A turn written after the turn it follows was read by an INNER call (Memory's read verb), never through the
             // act's own view: what the act was served comes back in its inner acts' sources.
             "reply_inner" => {
@@ -699,4 +706,28 @@ fn todays_limit_an_upgrade_of_the_keeper_waits_beside_it_and_the_ports_pin_stays
     assert_eq!(answer.row.and_then(|row| row.upgrade).map(|candidate| candidate.pin), Some(upgrade.pin()), "the upgrade waits beside the pin in force");
     tick_quiet(&mut gate, 4_300, 8);
     assert_eq!(gate.tables.keeper_of(&PORT_CONVERSATION_KEEPER), Some(&in_force), "the port's pin is still the one in force");
+}
+
+/// TALK-N8 (piece 4b of the lead's answer): a pack's scan of the four kept kinds serves only rows whose place HOLDS the
+/// act's place, so a member of a private thread can post on the room's trunk. Scope keeps a thread's place apart from
+/// its room's (`scope.thread_place_in_room`). A post on the trunk is served the trunk's turn and none of the thread's,
+/// and lands at the room's place; a post in the thread is served the thread's turn alone and lands there; a turn of the
+/// thread read by its KEY (the one wider read) and then a post on the trunk is refused by the place floor's word.
+#[test]
+fn g50_a_scan_of_kept_rows_serves_only_rows_whose_place_holds_the_acts() {
+    let f = Folders::new();
+    let mut gate = vault(&f, &[BYSTANDER, TALKER]);
+    let me = owner(&gate);
+    let (room_place, thread_place) = room_and_thread(&mut gate);
+    done(call(&mut gate, me, "the trunk's first turn", "talker.begin", &said("t1", None, "on the trunk"), room_place, at(4_000)));
+    done(call(&mut gate, me, "a turn in the thread", "talker.say", &said("t2", Some("t1"), "in the thread"), thread_place, at(4_010)));
+
+    let on_trunk: Vec<RowKey> = done_as(call(&mut gate, me, "a post on the trunk", "talker.plan", &said("t3", Some("t1"), "a trunk post"), room_place, at(4_100)));
+    assert_eq!(on_trunk, vec![turn_key("t1")], "the trunk's post is served no turn of the thread");
+    assert!(stored_turn(&gate, "t3").is_some(), "the trunk's post lands at the room's place");
+    let in_thread: Vec<RowKey> = done_as(call(&mut gate, me, "a post in the thread", "talker.plan", &said("t4", Some("t2"), "a thread post"), thread_place, at(4_200)));
+    assert_eq!(in_thread, vec![turn_key("t2")], "the thread's post is served the thread's turn alone");
+    assert!(stored_turn(&gate, "t4").is_some(), "the thread's post lands at the thread's place");
+    let (refusal, _) = refused(call(&mut gate, me, "the thread's words on the trunk", "talker.reply", &said("t5", Some("t2"), "the thread's words"), room_place, at(4_300)));
+    assert_eq!(refusal.word, core_gate::commit::words::KEPT_ROW_OUTSIDE_ITS_READING, "{refusal}");
 }
