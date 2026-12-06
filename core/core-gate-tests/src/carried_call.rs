@@ -50,6 +50,8 @@ pub(crate) struct Ask {
     pub echo: bool,
     /// Handed the answer, the step enqueues its next step with it.
     pub requeue: bool,
+    /// Handed the answer, the step asks for its next try after as many milliseconds as the answer has bytes.
+    pub wait: bool,
 }
 
 /// What a target's write was judged for, as its body saw it: kept in the row it writes.
@@ -208,6 +210,7 @@ impl CompiledBody for Relay {
         match first {
             InnerCall::Refused(refusal) => Ok(Answer { batch: note(format!("{}|{session}", refusal.word)), next: NextMove::Done, ..Answer::default() }),
             InnerCall::Held(_) => Ok(Answer { batch: note(format!("held|{session}")), next: NextMove::Done, ..Answer::default() }),
+            InnerCall::Done(answer) if ask.wait => Ok(Answer { next: NextMove::TryAgainAfter { after_ms: answer.len() as u64, left: Vec::new() }, ..Answer::default() }),
             InnerCall::Done(answer) if ask.echo => Ok(Answer { output: answer, next: NextMove::Done, ..Answer::default() }),
             InnerCall::Done(answer) if ask.requeue => {
                 let next = Ask { args: answer, ..ask.clone() };
@@ -433,17 +436,19 @@ fn a_forward_to_a_schedule_write_is_refused_direct_only() {
     assert_eq!(noted(&gate, b"arm").as_deref(), Some("gate.direct_only|true"));
 }
 
-/// THE MEND'S HIGH, the next step starts clean: a step handed a carried answer neither answers it as its own result
-/// nor enqueues work with it; each such act is refused `gate.carry_answer_not_kept` (its kept row and what it leaves
-/// for a next try: `carried_probe`), so no byte of the answer reaches the run's next step.
+/// THE MEND'S HIGH, the next step starts clean: a step handed a carried answer neither answers it as its own result,
+/// nor enqueues work with it, nor sets its next try's moment by it; each such act is refused
+/// `gate.carry_answer_not_kept` (its kept row and what it leaves for a next try: `carried_probe`), so no byte of the
+/// answer reaches the run's next step.
 #[test]
 fn a_step_handed_a_carried_answer_neither_answers_nor_enqueues_it() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir);
     owner_runs(&mut gate, "start", b"echo", Ask { echo: true, ..ask("target.write", b"echo") }, 2_000);
     owner_runs(&mut gate, "start", b"requeue", Ask { requeue: true, ..ask("target.write", b"requeue") }, 3_000);
+    owner_runs(&mut gate, "start", b"wait", Ask { wait: true, ..ask("target.write", b"wait") }, 4_000);
     let refused = (crate::types::ReceiptEnd::Refused, Some(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT));
-    assert_eq!(step_ends(&gate), vec![refused.clone(), refused], "both steps are refused by the word, and no next step ran");
+    assert_eq!(step_ends(&gate), vec![refused.clone(), refused.clone(), refused], "the three steps are refused by the word, and no next step ran");
     assert!(core_run::read_work(&gate.store.snapshot(), relay_work(b"requeue+")).is_none(), "no work was enqueued with the answer");
 }
 

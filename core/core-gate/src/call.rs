@@ -1030,8 +1030,10 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
 /// Need G34: an answer that keeps no bytes anywhere: no output, row, work, arming, ask to read, model or kit named,
 /// and nothing left for a next try. Its receipt word and its next move stand.
 fn keeps_nothing(answer: &core_pack_api::Answer) -> bool {
-    let left_nothing = !matches!(&answer.next, core_pack_api::NextMove::TryAgainAfter { left, .. } if !left.is_empty());
-    answer.output.is_empty() && answer.batch.is_empty() && answer.work.is_empty() && answer.arms.is_empty() && answer.asked.is_empty() && answer.work_about.is_empty() && answer.served_by_model.is_none() && answer.handed_kit.is_none() && left_nothing
+    // A step handed an answer ends its work: a wait it chose (the next try's moment), a give-up word or a receipt word
+    // would carry bits of the answer into the run's next step.
+    let ends = matches!(answer.next, core_pack_api::NextMove::Done) && answer.ends_in.is_none();
+    answer.output.is_empty() && answer.batch.is_empty() && answer.work.is_empty() && answer.arms.is_empty() && answer.asked.is_empty() && answer.work_about.is_empty() && answer.served_by_model.is_none() && answer.handed_kit.is_none() && ends
 }
 
 /// The ONE word on "a pack's own work", which Check-in then lets go with no ask when it is reversible work, reaches
