@@ -146,8 +146,5 @@ fn write_name(folder: &Path, name: &FileKeyName) -> Result<(), Refusal> {
         .and_then(|_| f.sync_all())
         .map_err(|e| io_refusal("write the file key's name", e))?;
     fs::rename(&next, folder.join(FILE_KEY_NAME_FILE)).map_err(|e| io_refusal("place the file key's name", e))?;
-    if let Ok(dir) = File::open(folder) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+    super::sync_folder(folder).map_err(|e| io_refusal("flush the store's folder after placing the file key's name", e))
 }

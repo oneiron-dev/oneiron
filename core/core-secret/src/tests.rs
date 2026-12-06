@@ -203,6 +203,19 @@ fn a_keystore_is_read_by_any_number_at_once_beside_its_one_writer() {
     assert_eq!(Keystore::read(dir.path()).unwrap_err().word, words::KEYSTORE_DAMAGED, "another machine key");
 }
 
+/// A key folder is its holder's alone before the lock and the key are opened: an existing folder that others
+/// could enter is made private, and the mode is read back.
+#[cfg(unix)]
+#[test]
+fn an_existing_key_folder_is_made_private_when_it_is_opened() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    drop(Keystore::open(dir.path()).unwrap());
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    drop(Keystore::open(dir.path()).unwrap());
+    assert_eq!(std::fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777, 0o700);
+}
+
 // ---- the invariants -----------------------------------------------------------------------
 
 #[test]

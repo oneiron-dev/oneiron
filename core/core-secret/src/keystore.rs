@@ -200,7 +200,15 @@ impl Keystore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
+            // The folder is its holder's alone before the lock and the key are opened: the mode is set, then read back.
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).map_err(|e| io_refusal("make its folder private to its holder", e))?;
+            let mode = fs::metadata(folder).map_err(|e| io_refusal("read its folder's permissions", e))?.permissions().mode();
+            if mode & 0o077 != 0 {
+                return Err(Refusal::new(
+                    words::KEYSTORE_IO,
+                    format!("the keystore's folder is still open to others after it was made private (mode {:o}); the keys are not opened", mode & 0o777),
+                ));
+            }
         }
         let lock = OpenOptions::new()
             .create(true)
@@ -961,9 +969,16 @@ fn write_replace(folder: &Path, sealed: &[u8]) -> Result<(), Refusal> {
         let _ = fs::remove_file(&next);
     }
     written?;
-    if let Ok(dir) = File::open(folder) {
-        let _ = dir.sync_all();
-    }
+    sync_folder(folder).map_err(|e| io_refusal("flush its folder after replacing its file", e))
+}
+
+/// Flushes `folder` itself: a rename in it is durable only after that, so a save that cannot flush it has not
+/// saved. Outside Unix a folder does not open as a file, and there is nothing to flush.
+pub(crate) fn sync_folder(folder: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    File::open(folder)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = folder;
     Ok(())
 }
 
