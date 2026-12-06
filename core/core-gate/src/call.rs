@@ -968,6 +968,9 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     // TRIAL[gate-g6-2]: no notion stores the route a call that leaves would take (the world's choice of routes, seam 4), so the audience is bound with no route and `Route::check_all` never runs.
     let audience = judge::audience_and_route(read, &verb, &input, &power.role_table, None, &gate.public_places)?;
     let money = judge::money(read, &verb, &input, &f.actor, &power)?;
+    if let Origin::Nested { carried: Some(carried), .. } = &f.origin {
+        core_gate_read::carry::line_bound(read, carried, core_run::WorkId(carried.work), &money)?;
+    }
     // GA-8: a read never waits; Check-in is not asked.
     let mut judged = Judged {
         call: f.call,
