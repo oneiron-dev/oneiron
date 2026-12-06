@@ -4017,6 +4017,7 @@ dependencies = [
  "core-schedule",
  "core-setting",
  "core-vault",
+ "pack-model-routing",
  "postcard",
  "proofs-host",
  "proptest",

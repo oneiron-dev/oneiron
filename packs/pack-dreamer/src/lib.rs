@@ -1,20 +1,23 @@
 //! The **dreamer** pack (`dreamer`): the vault's standing, unprompted work as data. When the Dreamer and each
 //! resident wake, what a wake looks at first, how much it plans to read and spend, which tending it calls and what
 //! it reports. The pack is not the Dreamer: the Dreamer is an agent that calls declared verbs of other packs under
-//! its own Grant. The pack has no body: three kinds of row, the keys a wake reads, the Dreamer's definition and its
-//! recipes as files, and the one switch of the Dreamer's model ([`model`]).
+//! its own Grant. The pack holds three kinds of row, the keys a wake reads, the Dreamer's definition and its recipes
+//! as files, the one switch of the Dreamer's model ([`model`]), and ONE coded verb, `dreamer.pass` ([`body`]): read
+//! the rows named, ask the model once, write one `dreamer.note`.
 //!
-//! A host adds it with [`declaration`] alone: a pack with no body brings no code. The ten jobs wait for a job that
+//! A host adds it with [`declaration`] and [`body()`]. The ten jobs wait for a job that
 //! names the verb it calls (need G22) and are kept ready in [`jobs_when_a_job_names_its_verb`]. The Dreamer as a
 //! brought agent waits for two needs, G30 and the core's narrowing of a write power to a kind
 //! (CORE-WRITES-PACK-ROWS), and is kept ready in [`agent_when_a_bodyless_pack_brings_one`].
 
+pub mod body;
 mod declaration;
 pub mod model;
 
 #[cfg(test)]
 mod tests;
 
+pub use body::{Dreamer, body, forms, verbs, words};
 pub use declaration::{VERSION, agent_when_a_bodyless_pack_brings_one, declaration, jobs_when_a_job_names_its_verb};
 
 use core_pack_api::base::register::Name;
@@ -152,6 +155,10 @@ pub mod keys {
     pub const REMINDER_QUOTED_CHARS: Name = Name::new("dreamer.stewardship.reminder.quoted_chars");
     /// The most bytes a reminder's wording holds.
     pub const REMINDER_WORDING_BYTES: Name = Name::new("dreamer.stewardship.reminder.wording_bytes");
+    /// The most rows one pass (`dreamer.pass`) reads.
+    pub const PASS_ROWS_MAX: Name = Name::new("dreamer.pass.rows_max");
+    /// The most bytes of text one pass reads, and the most its answer holds.
+    pub const PASS_BYTES_MAX: Name = Name::new("dreamer.pass.bytes_max");
 }
 
 /// The keys that a job's declaration alone reads: nine cadences (the weave's job has its own trigger), and the two
@@ -260,6 +267,9 @@ pub mod files {
     // consolidation pack.
     pub const CLEANUP: &str = "programs/cleanup.md";
     pub const ARCHIVE: &str = "programs/archive.md";
+    /// The instruction of the one coded pass (`dreamer.pass`): the one program that asks the model. Pinned beside
+    /// [`ALL`] by the declaration.
+    pub const PASS: &str = "programs/pass.md";
     /// The ONE extraction prompt: every position of the Dreamer's model names it ([`crate::model::ModelRow`]). The
     /// measuring job's file `extraction_prompt.v3.json`, shipped byte for byte: a test holds its SHA-256 to
     /// [`crate::model::EXTRACTION_PROMPT_SHA256`], the digest of the file as measured.

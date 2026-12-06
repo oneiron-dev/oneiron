@@ -13,21 +13,30 @@ use proptest::prelude::*;
 use std::collections::BTreeSet;
 
 #[test]
-fn the_declaration_validates_with_no_body_pins_fourteen_files_and_its_pin_is_stable() {
+fn the_declaration_validates_with_one_coded_pass_pins_fifteen_files_and_its_pin_is_stable() {
     let d = declaration();
     assert_eq!(core_pack::validate(&d), Ok(()));
     assert_eq!(d.content_hash(), declaration().content_hash());
-    assert_eq!((d.name.clone(), d.body), (PACK, BodyForm::None));
-    assert!(d.verbs.is_empty() && d.jobs.is_empty() && d.hooks.is_empty() && d.requests.shapes.is_empty(), "nothing runs it");
-    assert!(d.grant_asked.powers.is_empty() && d.agents.is_empty() && d.hears.is_empty() && d.ports_offered.is_empty() && d.ports_filled.is_empty());
+    assert_eq!((d.name.clone(), d.body), (PACK, BodyForm::Compiled));
+    assert_eq!(d.verbs.iter().map(|v| v.name.clone()).collect::<Vec<_>>(), vec![crate::verbs::PASS], "one verb: the pass");
+    assert!(d.jobs.is_empty() && d.hooks.is_empty() && d.requests.shapes.is_empty(), "no job, no hook, no request of its own");
+    let asked: BTreeSet<Name> = d.grant_asked.powers.iter().cloned().collect();
+    assert_eq!(asked, crate::body::outside::POWERS.into_iter().collect(), "the Grant asked is model-routing's four calls");
+    assert!(!asked.iter().any(|p| p.as_str().starts_with("memory.")), "no power of Memory's: the pass writes through the caller's act");
+    assert!(d.agents.is_empty() && d.hears.is_empty() && d.ports_offered.is_empty() && d.ports_filled.is_empty());
     assert_eq!(d.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![kinds::NOTE, kinds::FINDING, kinds::SUGGESTION]);
-    assert_eq!(d.keys.len(), 22);
+    assert_eq!(d.keys.len(), 24);
     assert!(d.keys.iter().all(|k| k.name.is_under(&PACK) && k.set_by.is_normal()), "keys of its own, none risky (the brief's ruling (a))");
     let pinned: Vec<_> = d.files.iter().map(|f| (f.path.clone(), f.hash, f.len)).collect();
     let table = model::table_text();
-    let bytes: Vec<_> = files::ALL.iter().map(|(path, bytes)| (path.to_string(), ContentHash::of(bytes), bytes.len() as u64)).chain([(model::FILE.to_string(), ContentHash::of(table.as_bytes()), table.len() as u64)]).collect();
-    assert_eq!(pinned, bytes, "thirteen files on disk and the rendered table, each pinned by the hash of its bytes");
-    assert_eq!(pinned.len(), 14);
+    let pass = crate::body::PASS_TEXT;
+    let bytes: Vec<_> = files::ALL
+        .iter()
+        .map(|(path, bytes)| (path.to_string(), ContentHash::of(bytes), bytes.len() as u64))
+        .chain([(model::FILE.to_string(), ContentHash::of(table.as_bytes()), table.len() as u64), (files::PASS.to_string(), ContentHash::of(pass.as_bytes()), pass.len() as u64)])
+        .collect();
+    assert_eq!(pinned, bytes, "thirteen files on disk, the rendered table and the pass's instruction, each pinned by the hash of its bytes");
+    assert_eq!(pinned.len(), 15);
 }
 
 /// The lead's line of 6 Dec: the pack ships the measured prompt v3 and no other. The shipped bytes' SHA-256 is the
@@ -332,8 +341,8 @@ fn every_name_of_the_packs_own_that_a_file_gives_is_declared() {
             }
         }
     }
-    // Declare nothing that nothing reads: every key declared today is read by a file.
-    for key in &d.keys {
+    // Declare nothing that nothing reads: every key declared today is read by a file, or by the pass's body.
+    for key in d.keys.iter().filter(|k| ![keys::PASS_ROWS_MAX, keys::PASS_BYTES_MAX].contains(&k.name)) {
         assert!(read_by_a_file.contains(key.name.as_str()), "{} is declared and no file reads it", key.name);
     }
 }

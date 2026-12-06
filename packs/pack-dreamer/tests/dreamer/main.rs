@@ -1,5 +1,5 @@
 //! The dreamer pack in a real, rooted vault through the base host and the real Gate (`proofs-host`): the pack is
-//! compiled into the build with no body (`Build::with_declaration`) and installed by the Owner with the core's own
+//! compiled into the build with its one coded verb (`Build::with_pack`) and installed by the Owner with the core's own
 //! verb. Each test is named for the part of a sentence of the gate it proves (the brief's section 6); the sentences
 //! and halves that wait are NOT PASSED in `NOTES.md` with their needs. Two markers, each named for its need, show
 //! what the core refuses today and turn the day the need lands; they pass no sentence.
@@ -19,15 +19,17 @@ use core_pack_api::rows::memory::{EntityBody, EntityId, Source, Stake, TABLE_ENT
 use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::{ActInput, BodyForm, ContentHash};
-use pack_dreamer::{PACK, declaration, files, findings, jobs_when_a_job_names_its_verb, keys, kinds, model, model_switch, note_fields, suggestion_fields};
+use pack_dreamer::{PACK, declaration, files, findings, forms, jobs_when_a_job_names_its_verb, keys, kinds, model, model_switch, note_fields, suggestion_fields, verbs, words};
 use proofs_host::{Build, LetIn, Machine, Vault, decode, done, refused};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 
-/// The pack compiled into the build with no body: the set-up of every test (nothing by hand).
+mod pass;
+
+/// The pack compiled into the build with its body: the set-up of every test (nothing by hand).
 fn opened() -> Vault {
-    Vault::open(Build::default().with_declaration(declaration()))
+    Vault::open(Build::default().with_pack(declaration(), pack_dreamer::body()))
 }
 
 /// Opened and installed by the Owner with the core's own verb.
@@ -111,16 +113,19 @@ fn the_pack_installs_with_no_body_its_kinds_keys_and_files_are_in_force_pinned_b
     let pin = read.pin_in_force().expect("a pin in force");
     assert_eq!(pin.hash, declaration().content_hash(), "the pin in force is the declaration's own hash");
     let pinned = read.declaration(&pin.hash).expect("the catalogue holds the pinned declaration");
-    assert_eq!(pinned.body, BodyForm::None);
+    assert_eq!(pinned.body, BodyForm::Compiled);
     assert_eq!(pinned.kinds.iter().map(|k| k.name.clone()).collect::<std::collections::BTreeSet<_>>(), [kinds::NOTE, kinds::FINDING, kinds::SUGGESTION].into(), "three kinds");
-    assert!(pinned.jobs.is_empty() && pinned.verbs.is_empty() && pinned.agents.is_empty() && pinned.grant_asked.powers.is_empty(), "no job, no verb, no agent, no Grant asked");
+    assert!(pinned.jobs.is_empty() && pinned.agents.is_empty(), "no job, no agent");
+    assert_eq!(pinned.verbs.iter().map(|v| v.name.clone()).collect::<Vec<_>>(), vec![verbs::PASS], "one verb: the pass");
+    assert!(pinned.grant_asked.powers.iter().all(|p| p.as_str().starts_with("model.")), "the Grant asked is model-routing's calls alone");
     let found = (row, read);
     let table = model::table_text();
-    for (path, bytes) in files::ALL.into_iter().chain([(model::FILE, table.as_bytes())]) {
+    let pass = pack_dreamer::body::PASS_TEXT;
+    for (path, bytes) in files::ALL.into_iter().chain([(model::FILE, table.as_bytes()), (files::PASS, pass.as_bytes())]) {
         let file = core_pack::file_in_force(&PACK, Some(&found), path).expect("the file is in force at the pin");
         assert_eq!((file.pin.hash, file.file.hash, file.file.len), (pin.hash, ContentHash::of(bytes), bytes.len() as u64), "{path} is pinned by its bytes");
     }
-    assert_eq!(pinned.files.len(), 14, "fourteen files, no more");
+    assert_eq!(pinned.files.len(), 15, "fifteen files, no more");
 
     for key in &declaration().keys {
         let in_force = owner_reads(&mut vault, &key.name);
@@ -128,7 +133,7 @@ fn the_pack_installs_with_no_body_its_kinds_keys_and_files_are_in_force_pinned_b
         assert_eq!(in_force.mark.map(|m| m.is_normal()), Some(true), "{} is NORMAL", key.name);
     }
     assert_eq!(owner_reads(&mut vault, &model_switch::KEY).value, Value::Name(model_switch::FIRST), "the model's switch stands at its first position");
-    assert_eq!(declaration().keys.len(), 22);
+    assert_eq!(declaration().keys.len(), 24);
 
     for name in declaration().kinds.iter().map(|k| k.name.clone()).chain(jobs_when_a_job_names_its_verb().0.into_iter().map(|j| j.name)).chain([keys::WAKE_WRAP_AFTER_MS, pack_dreamer::agent::DREAMER]) {
         let called = vault.owner_answer(name.clone(), &(), log_place());
@@ -142,12 +147,14 @@ fn the_pack_installs_with_no_body_its_kinds_keys_and_files_are_in_force_pinned_b
     assert_eq!(keys_where(&mut vault, of_people), people_before, "nobody was added to the vault's people: no agent is there yet");
     let rows_after = scan(&mut vault);
     assert!(rows_after.iter().all(|(_, row)| !row.kind.is_under(&PACK)), "no row of a kind of the pack's");
-    let gone: Vec<&RowKey> = rows_before.iter().filter(|key| !rows_after.iter().any(|(at, _)| at == *key)).collect();
+    // The log's head moves with the acts the install makes (the Grant the pack asks is one): a tip, no content.
+    let gone: Vec<&RowKey> = rows_before.iter().filter(|key| key.table != core_vault::log::TABLE_HEAD && !rows_after.iter().any(|(at, _)| at == *key)).collect();
     assert_eq!(gone, Vec::<&RowKey>::new(), "the install and its ticks deleted no row");
     let grants: Vec<GrantRow> = vault.rows_of(&TABLE_GRANT);
     vault.reopen();
     assert!(!grants.is_empty(), "the vault's grants are read (the Owner's own stands)");
-    assert!(grants.iter().all(|row| !matches!(row, GrantRow::Vault { grant, .. } if grant.holder == pack_holder(&PACK))), "the install gave the pack no Grant");
+    let of_the_pack = |row: &GrantRow| matches!(row, GrantRow::Vault { grant, .. } if grant.holder == pack_holder(&PACK) && grant.powers.iter().any(|p| !p.as_str().starts_with("model.")));
+    assert!(!grants.iter().any(of_the_pack), "the install gave the pack no power but model-routing's calls");
 }
 
 /// The job half of the sentence 6.1, as it stands today: a build that compiles the pack WITH its ten jobs and their
@@ -161,7 +168,8 @@ fn todays_build_refuses_the_dreamers_jobs_for_the_agent_the_pack_does_not_bring_
     with_the_jobs.jobs = ready;
     with_the_jobs.keys.extend(their_keys);
     let machine = Machine::new();
-    let opening = proofs_host::Opening { compiled: vec![with_the_jobs], ..machine.opening() };
+    let body: std::sync::Arc<dyn core_pack_api::CompiledBody + Send + Sync> = std::sync::Arc::new(pack_dreamer::Dreamer::of(with_the_jobs.clone()));
+    let opening = proofs_host::Opening { compiled: vec![with_the_jobs], bodies: vec![body], ..machine.opening() };
     let refusal = match proofs_host::Host::open(opening) {
         Ok(_) => panic!("the Dreamer's jobs open with no agent brought: G30 has landed, bring the agent and declare the jobs"),
         Err(refusal) => refusal,
@@ -175,7 +183,7 @@ fn todays_build_refuses_the_dreamers_jobs_for_the_agent_the_pack_does_not_bring_
 /// now gives it, with the one extraction prompt.
 #[test]
 fn a_stored_value_of_the_switch_of_the_landed_form_selects_the_same_position_in_a_fresh_vault_of_the_new_version() {
-    assert_eq!(pack_dreamer::VERSION, core_pack_api::Version::new(0, 3, 0));
+    assert_eq!(pack_dreamer::VERSION, core_pack_api::Version::new(0, 4, 0));
     let mut vault = vault();
     let landed_form = Value::Name(Name::new("dreamer.model.second"));
     let set = vault.set_signed(None, model_switch::KEY, landed_form);
@@ -195,7 +203,7 @@ fn a_stored_value_of_the_switch_of_the_landed_form_selects_the_same_position_in_
 fn the_install_over_the_landed_version_is_not_passed_codeh_n4() {
     let mut landed = declaration();
     landed.version = core_pack_api::Version::new(0, 2, 0);
-    let mut vault = Vault::open(Build::default().with_declaration(landed.clone()));
+    let mut vault = Vault::open(Build::default().with_pack(landed.clone(), pack_dreamer::Dreamer::of(landed.clone())));
     vault.install(&landed);
     let installed_again = vault.call(None, core_pack::verbs::INSTALL, ActInput { args: declaration().encode(), ..ActInput::default() }, log_place());
     assert_eq!(refused(installed_again).word, core_pack::words::ALREADY_INSTALLED, "another version goes by pack.upgrade");
@@ -426,7 +434,7 @@ fn todays_core_refuses_a_finding_of_the_packs_kind_to_the_owner_too_need_core_wr
     let tried = refused(vault.owner_frame(STATE_CLAIM, memory_frame_at(home(), &StateClaimInput { source: Source::Inferred, ..finding }), home()));
     assert_eq!(tried.word.as_str(), "gate.row_of_a_packs_kind", "the core's verb writes no claim of the pack's kind: {tried}");
     let declared = declaration();
-    assert!(declared.agents.is_empty() && declared.grant_asked.powers.is_empty(), "the Dreamer is wired only when BOTH needs stand: the core does not yet narrow a write power to a kind, so no agent is brought and no Grant asked");
+    assert!(declared.agents.is_empty() && !declared.grant_asked.powers.iter().any(|p| p.as_str().starts_with("memory.")), "the Dreamer is wired only when BOTH needs stand: the core does not yet narrow a write power to a kind, so no agent is brought and no power of Memory's asked");
     assert!(scan(&mut vault).iter().all(|(_, row)| !row.kind.is_under(&PACK)), "no finding stands");
     assert_eq!(holding(&mut vault, b"dunlin-finding"), Vec::<String>::new(), "and none of its words was kept");
     vault.erase(&source, home());
@@ -461,4 +469,66 @@ fn a_grep_of_the_crate_finds_each_models_name_in_the_one_file_of_the_table_alone
             assert_eq!(found, vec!["src/model.rs"], "the model of {} is named in the table's file alone", row.position);
         }
     }
+}
+
+// ---- The one coded pass, `dreamer.pass` (the model-call design, parts e and f) ----
+
+/// A pass asked by `who` (the Owner when None) at `place`.
+fn pass_by(vault: &mut Vault, who: Option<&LetIn>, rows: Vec<RowKey>, place: Place) -> core_gate::types::CallAnswer {
+    let frame = ActInput { args: postcard::to_allocvec(&forms::PassAsked { rows }).expect("plain data"), ..ActInput::default() };
+    vault.call(who.map(|w| w.key.clone()), verbs::PASS, frame, place)
+}
+
+/// Nothing of a pass stands: no row of the pack's kinds and no journalled request.
+fn assert_nothing_written_or_journalled(vault: &mut Vault) {
+    let stored = scan(vault);
+    assert!(stored.iter().all(|(_, row)| !row.kind.is_under(&PACK)), "no row of the pack's kinds was written");
+    assert!(stored.iter().all(|(key, _)| key.table.as_str() != "gate.intent"), "no request was journalled to leave");
+}
+
+/// T12: a pass handed a row its caller is not shown refuses, with the one answer it gives for a row that is not
+/// there, before any model is asked; nothing is written and nothing is journalled to leave. A member given the
+/// pass's power by a Grant (the design's answer 4 A) and the read at `home` is refused for a row of `elsewhere`, for
+/// a key that names no row, and for a mix of a shown row and a hidden one.
+#[test]
+fn a_pass_handed_a_row_its_caller_is_not_shown_refuses_and_nothing_leaves() {
+    let mut vault = vault();
+    let about = EntityId(vault.let_in("a person", None).person.0);
+    let member = vault.let_in("a member", None);
+    vault.give(Holder::person(member.person), None, &[powers::READ, verbs::PASS], Reach::At(home()));
+    // The Owner's own row: a member's reversible work is not held for a yes (the refusal comes from the run).
+    vault.never_ask_for_reversible_work();
+    let shown = owner_states_source(&mut vault, about, (b"source/pass-shown", "plover-shown"), home());
+    let hidden = owner_states_source(&mut vault, about, (b"source/pass-hidden", "plover-hidden"), elsewhere());
+    let not_there = RowKey::by_id(TABLE_ENTITY, Id::of(Purpose::new("dreamer.tests"), &[b"no such row"]));
+    let alone = refused(pass_by(&mut vault, Some(&member), vec![shown.clone()], home()));
+    assert_eq!(alone.word, words::MODEL_NOT_BOUND, "the shown row alone is read, and the pass goes on to the model: {alone}");
+    for rows in [vec![hidden.clone()], vec![not_there], vec![shown, hidden]] {
+        let refusal = refused(pass_by(&mut vault, Some(&member), rows.clone(), home()));
+        assert_eq!(refusal.word, words::SOURCE_NOT_SHOWN, "one answer for a row not there and a row not shown: {refusal}");
+        assert!(!refusal.to_string().contains("plover-hidden"), "the refusal holds no word of the hidden row");
+    }
+    assert_nothing_written_or_journalled(&mut vault);
+}
+
+/// The bounds and the refusals before the ask: no row, more rows than `dreamer.pass.rows_max`, more text than
+/// `dreamer.pass.bytes_max` (each lowered by the Owner), and a pass whose role binds no able offer (no model is
+/// installed) each refuse with their word, write nothing and journal nothing. The shown row is read: the pass gets
+/// past the read to the model's binding.
+#[test]
+fn a_pass_refuses_no_row_too_many_rows_too_many_bytes_and_a_model_not_bound_and_writes_nothing() {
+    let mut vault = vault();
+    let about = EntityId(vault.let_in("a person", None).person.0);
+    let first = owner_states_source(&mut vault, about, (b"source/bound-1", "godwit-first"), home());
+    let second = owner_states_source(&mut vault, about, (b"source/bound-2", "godwit-second"), home());
+    assert_eq!(refused(pass_by(&mut vault, None, Vec::new(), home())).word, words::OVER_BOUND, "no row");
+    let unbound = refused(pass_by(&mut vault, None, vec![first.clone(), second.clone()], home()));
+    assert_eq!(unbound.word, words::MODEL_NOT_BOUND, "two shown rows within the bounds reach the model's binding: {unbound}");
+    let set = vault.set_signed(None, keys::PASS_ROWS_MAX, Value::Int(1));
+    vault.done_or_confirmed(set, &SET);
+    assert_eq!(refused(pass_by(&mut vault, None, vec![first.clone(), second.clone()], home())).word, words::OVER_BOUND, "two rows over a bound of one");
+    let set = vault.set_signed(None, keys::PASS_BYTES_MAX, Value::Int(4));
+    vault.done_or_confirmed(set, &SET);
+    assert_eq!(refused(pass_by(&mut vault, None, vec![first], home())).word, words::OVER_BOUND, "a row's text over a bound of four bytes");
+    assert_nothing_written_or_journalled(&mut vault);
 }

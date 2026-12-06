@@ -12,7 +12,9 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
 use core_pack_api::agents::AgentBrought;
-use core_pack_api::{BodyForm, Declaration, FileDecl, GrantAsked, Version};
+use crate::body::{self, effects, forms, outside, verbs, words};
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
@@ -21,7 +23,9 @@ use std::collections::BTreeMap;
 /// 0.3.0: both positions name ONE extraction prompt, the measured v3 (a fourteenth file), so a file that stood, the
 /// table `model/positions.md`, changes meaning (a position now carries its prompt) and the Dreamer's definition
 /// gains the rule of which prompt an extraction uses: the minor number rose. No row of the landed form changes.
-pub const VERSION: Version = Version::new(0, 3, 0);
+/// 0.4.0: the pack takes a compiled body with ONE verb, `dreamer.pass` (read rows, ask the model once, write one
+/// note), its two bounds, its pinned instruction (a fifteenth file) and a Grant of model-routing's four calls.
+pub const VERSION: Version = Version::new(0, 4, 0);
 
 const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;
@@ -32,10 +36,21 @@ const FOLLOWUP_NEVER_MS: i64 = ((1 << 53) - 1) * 1_000;
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
-    d.body = BodyForm::None;
+    // The one coded pass (the model-call design, part e): a person's call, judged as reversible work and one-way.
+    d.body = BodyForm::Compiled;
     d.kinds = vec![note(), finding(), suggestion()];
     d.keys = declared_keys();
-    d.files = files::ALL.iter().map(|(path, bytes)| FileDecl::of(path, bytes)).chain([FileDecl::of(model::FILE, model::table_text().as_bytes())]).collect();
+    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
+    d.verbs = vec![VerbDecl::write(verbs::PASS, forms::PASS_ASKED, forms::PASS_DONE, REVERSIBLE_WORK, Undo::OneWay, &[effects::ROWS])];
+    // Who may call it: the Owner, and whoever a Grant names (the design's answer 4 A): no role preset.
+    d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: Vec::new() };
+    // The model calls that run inside the caller's act: every holder on the way narrows them. No `memory.write`.
+    d.grant_asked = GrantAsked { powers: outside::POWERS.into_iter().collect() };
+    d.files = files::ALL
+        .iter()
+        .map(|(path, bytes)| FileDecl::of(path, bytes))
+        .chain([FileDecl::of(model::FILE, model::table_text().as_bytes()), FileDecl::of(files::PASS, body::PASS_TEXT.as_bytes())])
+        .collect();
     // NEED[G30], NEED[DREAM-WAKE-CAUSE], NEED[DREAM-JOB-WAKE-FORM]: `let (jobs, cadences) = jobs_when_a_job_names_its_verb();`
     // with `d.jobs` = those not in `jobs::WAIT_FOR_A_VERB`, `d.keys.extend(cadences)` and
     // `d.grant_asked.powers.insert(jobs::CALLS)` the day a job's call to `dispatch.wake` can be spelt from the core's
@@ -134,6 +149,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         interval(keys::FOLLOWUP_ESCALATION_AFTER_MS, 7 * DAY_MS),
         int(keys::REMINDER_QUOTED_CHARS, 400, CompareRule::SmallerIsStricter),
         int(keys::REMINDER_WORDING_BYTES, 4_096, CompareRule::SmallerIsStricter),
+        // The two bounds of one pass.
+        int(keys::PASS_ROWS_MAX, body::ROWS_MAX, CompareRule::SmallerIsStricter),
+        int(keys::PASS_BYTES_MAX, body::BYTES_MAX, CompareRule::SmallerIsStricter),
     ]
 }
 
