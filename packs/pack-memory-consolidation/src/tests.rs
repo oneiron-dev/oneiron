@@ -101,7 +101,7 @@ fn the_one_deadline_of_quiet_is_the_later_of_activity_plus_quiet_and_a_restores_
 /// Line 9 of the reading: an unfinished pass has a fixed, exclusive cutoff kept in the cursor row. A claim written
 /// after the pass began, whatever its key, is outside every run of that pass and inside the next pass: counted once.
 #[test]
-fn a_pass_counts_up_to_its_fixed_cutoff_and_the_next_pass_counts_what_was_written_after_it_once() {
+fn the_window_of_a_pass_ends_at_its_fixed_cutoff_and_the_next_passes_window_begins_there() {
     use crate::body::pass_window;
     use crate::forms::CursorRow;
     use core_pack_api::rows::scope::Moment;
