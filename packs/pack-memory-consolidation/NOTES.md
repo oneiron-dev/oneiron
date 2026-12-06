@@ -1,9 +1,9 @@
 # pack-memory-consolidation: notes of the first build and its first mend run (pack `consolidate`)
 
 ## The three numbers (on the builders' machine, shared with other builders)
-- Lines of Rust: 3,177 of code (`src/` without its test modules) and 2,224 of tests (1,244 in the test modules of
+- Lines of Rust: 3,177 of code (`src/` without its test modules) and 2,234 of tests (1,244 in the test modules of
   `src/`, 990 in the one test binary `tests/memory_consolidation/`: `main.rs`, `settle.rs`, `markers.rs`). The first mend run of Sun 6 Dec added 4 lines of
-  code (net) and 595 of tests; the second added 62 of code (net: `heads` went, 103 lines; `paging` came, 38) and 180
+  code (net) and 595 of tests; the second added 62 of code (net: `heads` went, 103 lines; `paging` came, 38) and 190
   of tests. The old lines this build stands for: the table below.
 - `cargo check -p pack-memory-consolidation` after a one-line edit: see "Seconds" at the end of this page.
 - `python3 -I tools/test_change.py pack-memory-consolidation` after a one-line edit: 19.7 to 22.3 s at a load of 12
