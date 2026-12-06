@@ -78,7 +78,11 @@ fn target() -> Declaration {
     // A buy whose frame names its payer line and its amount.
     let money = core_pack_api::MoneyOut { quote: core_pack_api::Quote::Input { unit: of("target", "credit") }, payer: core_pack_api::PayerLine::Input };
     let read = VerbDecl::read(of("target", "read"), form.clone(), form.clone());
-    d.verbs = vec![write("write"), VerbDecl { place: PlaceFrom::Input, ..write("write_at") }, send, VerbDecl { money: Some(money), losses: vec![core_decls::setting::Loss::MoneyLeaving], ..write("buy") }, read];
+    // A pay placed by its frame, at the price a Setting sets, from the line of its place.
+    d.keys = vec![core_decls::setting::KeyDecl::new(of("target", "price"), core_decls::setting::Value::Int(5), core_decls::setting::Value::Int(0), core_decls::setting::CompareRule::SmallerIsStricter)];
+    let of_place = core_pack_api::MoneyOut { quote: core_pack_api::Quote::Setting { key: of("target", "price"), unit: of("target", "credit") }, payer: core_pack_api::PayerLine::OfPlace };
+    let pay = VerbDecl { place: PlaceFrom::Input, money: Some(of_place), losses: vec![core_decls::setting::Loss::MoneyLeaving], ..write("pay") };
+    d.verbs = vec![write("write"), VerbDecl { place: PlaceFrom::Input, ..write("write_at") }, send, VerbDecl { money: Some(money), losses: vec![core_decls::setting::Loss::MoneyLeaving], ..write("buy") }, read, pay];
     d
 }
 
@@ -465,4 +469,20 @@ fn a_write_nested_under_a_reads_only_forward_is_refused_not_a_read() {
     let seen: Option<String> = gate.store.snapshot().get(&RowKey::new(of("reader", "seen"), b"nested".to_vec())).and_then(|row| postcard::from_bytes(&row.body).ok());
     assert_eq!(seen.as_deref(), Some("gate.carry_not_a_read|true"));
     assert_eq!(written(&gate, b"inside"), None, "the write nested under the read did not land");
+}
+
+/// THE MEND'S LOW 4: under the mark `OfPlace` pays from the line of the SESSION's place. A forward placed inside the
+/// session's place, where a line of the unit of its own stands, would pay from that line: it is refused
+/// `gate.carry_payer_not_bound`, and nothing lands.
+#[test]
+fn a_forward_whose_place_has_a_line_of_its_own_is_refused_payer_not_bound() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let (_, inner) = crate::tick::declared_call_tests::a_project_in(&mut gate, home().world);
+    assert!(inner.is_inside(&home()) && inner != home(), "the project's place lies inside the session's place");
+    let spec = core_line::LineSpec { payer: owner(&gate).id, unit: core_line::Unit::new(core_line::UnitClass::Credit, of("target", "credit")), place: inner, issuer: Some(core_machine::MachineId(gate.machine)) };
+    done(call(&mut gate, "a line of the inner place", "line.open", &spec, crate::open::vault_place(), at(1_900)));
+    owner_runs(&mut gate, "start", b"pay", Ask { place: Some(inner), ..ask("target.pay", b"pay") }, 2_000);
+    assert_eq!(noted(&gate, b"pay").as_deref(), Some("gate.carry_payer_not_bound|true"));
+    assert_eq!(written(&gate, b"pay"), None);
 }
