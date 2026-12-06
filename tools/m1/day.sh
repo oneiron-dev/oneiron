@@ -41,6 +41,7 @@ for n in $(seq 1 "$rounds"); do
   ra=ok; rb=ok
   if a_note "Day $n on A" "round $n of the day run, written on A: d${n}a" && found_on a "d${n}a" "$NOTE" 30; then last_a=$NOTE; wa=d${n}a; else ra="fail: $WHY"; fails=$((fails+1)); fi
   if b_note "Day $n on B" "round $n of the day run, written on B: d${n}b" && found_on b "d${n}b" "$NOTE" 30; then last_b=$NOTE; wb=d${n}b; else rb="fail: $WHY"; fails=$((fails+1)); fi
+  # step 8 reads these lines while the run is under way (two_machines.sh: "round N of M: A ok; B ok" is a clean round)
   say "round $n of $rounds: A $ra; B $rb"
   sleep $(( start + n * EVERY - $(date +%s) > 0 ? start + n * EVERY - $(date +%s) : 0 ))
 done

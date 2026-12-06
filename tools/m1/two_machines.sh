@@ -9,7 +9,8 @@
 # so are the enrolment's travel to B with its seconds (enrol_reaches_b, at most 30 s) and the room made before step 4's turn.
 #   step 2  a second machine joins and rows travel both ways            step 4  a turn posted and read back with its thread
 #   step 5  one Dreamer pass asks a model of our own and writes its row  step 6  the encryption policy stated, one seal, one open
-#   step 8  the 24 hours: reads the record of tools/m1/day.sh (it runs the loop; this script never waits a day)
+#   step 8  the 24 hours: reads the record of tools/m1/day.sh (it runs the loop; this script never waits a day). A run under way
+#           is green after one clean hour (the owner's ruling of 7 Dec 2026) and goes on to 24 h; a failed round is red
 # Configuration beyond the environment: the file $M1_CONFIG (default ~/.config/oneiron/m1.env), lines NAME=value, for
 # M1_HOST_B, M1_MODEL_SERVER (host:port of a chat-completions server of our own), M1_MODEL_ID and M1_DAY_DIR; step 5 reads
 # M1_DREAMER_WRAP_AFTER_MS there too (the Owner's dreamer.wake.wrap_after_ms for the pass; unset, the vault's own 180000).
@@ -24,7 +25,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --steps) STEPS=${2:-}; shift 2 ;;
     --keep) M1_KEEP=1; shift ;;
-    *) sed -n '2,16p' "$0"; exit 2 ;;
+    *) sed -n '2,17p' "$0"; exit 2 ;;
   esac
 done
 for s in ${STEPS//,/ }; do case "$s" in 2|4|5|6|8) ;; *) echo "--steps takes 2, 4, 5, 6 and 8" >&2; exit 2 ;; esac; done
@@ -180,7 +181,7 @@ step6() {
 
 # ---- STEP 8: 24 hours with a call every few minutes, on both machines: the record of tools/m1/day.sh
 step8() {
-  local res=$M1_DAY_DIR/result h c line rec up
+  local res=$M1_DAY_DIR/result h c line rec
   # the commit of the tree the day's program was built from (day.sh writes it when it starts): shown in every line of the step
   c=$(head -1 "$M1_DAY_DIR/commit" 2>/dev/null)
   if [ -f "$res" ]; then
@@ -195,9 +196,31 @@ step8() {
       *) WHY="the last day run ended $(cut -c1-240 <<< "$line") ($rec)"; return 1 ;;
     esac
   fi
+  # THE OWNER'S RULING of 7 Dec 2026 ("There should be a quick test, not a super long pre-test"): a day run that is under way
+  # counts green once it has run one clean hour, and the same run goes on to 24 hours as a soak. It is read from day.sh's log:
+  # the "up" line (the hours, the seconds between rounds) and one line a round, "round N of M: A ok; B ok". A round that is
+  # not ok on A and on B, at any hour, turns the step red with that round named; so does a run whose rounds stopped coming.
+  local log=$M1_DAY_DIR/day.log began hours every at n of bad run now mins quiet need
+  IFS='|' read -r began hours every < <(sed -n 's/^\([-0-9]* [:0-9]*\) up: .*; \([0-9][0-9]*\) h, a round every \([0-9][0-9]*\) s.*/\1|\2|\3/p' "$log" 2>/dev/null | head -1)
+  IFS='|' read -r at n of < <(sed -n 's/^\([-0-9]* [:0-9]*\) round \([0-9][0-9]*\) of \([0-9][0-9]*\): .*/\1|\2|\3/p' "$log" 2>/dev/null | tail -1)
+  bad=$(grep -E '^[-0-9]+ [:0-9]+ round [0-9]+ of [0-9]+: ' "$log" 2>/dev/null | grep -v -m1 ': A ok; B ok$' | cut -c21-220)
   if [ -f "$M1_DAY_DIR/pid" ] && kill -0 "$(cat "$M1_DAY_DIR/pid")" 2>/dev/null; then
-    up=$(sed -n 's/.*; \([0-9][0-9]*\) h, a round every .*/\1/p' "$M1_DAY_DIR/day.log" 2>/dev/null | head -1)
-    WHY="the day run is under way, ${up:+not yet $up h, }at: $(tail -1 "$M1_DAY_DIR/day.log" 2>/dev/null | cut -c1-160) (it began $(stat -c %y "$M1_DAY_DIR/pid" | cut -c1-16), $(( ($(date +%s) - $(stat -c %Y "$M1_DAY_DIR/pid")) / 3600 )) h ago${c:+; the program of commit $c})"; return 1
+    run="it began ${began:-$(stat -c %y "$M1_DAY_DIR/pid" | cut -c1-19)}${c:+; the program of commit $c}"
+    if [ -n "$bad" ]; then WHY="the day run is under way and a round of it failed: $bad (it is at round $n of $of; $run)"; return 1; fi
+    if [ -z "$n" ] || [ -z "$every" ]; then WHY="the day run is under way and no round of it is recorded yet, at: $(tail -1 "$log" 2>/dev/null | cut -c1-160) ($run)"; return 1; fi
+    now=$(date +%s); mins=$(( (now - $(date -d "$began" +%s)) / 60 )); quiet=$(( now - $(date -d "$at" +%s) )); need=$(( (3599 + every) / every ))
+    rec="round $n of $of, 0 failed"; run="it began ${began:0:16}, $mins min ago; its last round at ${at:11:5}${c:+; the program of commit $c}"
+    if [ "$quiet" -gt $(( 2 * every )) ]; then
+      WHY="the day run's rounds stopped coming: its last line is round $n of $of, $(( quiet / 60 )) min ago at a round every $every s, and its process is still there ($run)"; return 1
+    fi
+    if [ "$hours" -lt 24 ]; then WHY="the run under way is one of $hours h, and a run of $hours h is not the day (24 h): $rec ($run)"; return 1; fi
+    if [ "$mins" -lt 60 ] || [ "$n" -lt "$need" ]; then
+      WHY="the day run is under way and clean, not yet for 1 h ($rec; $need rounds and 60 min make the hour); by the owner's ruling of 7 Dec 2026 it is green at 1 h and goes on to 24 h ($run)"; return 1
+    fi
+    WHY="the day run is under way and clean for 1 h or more ($rec), by the owner's ruling of 7 Dec 2026 green at 1 h; it goes on to 24 h as a soak, and a round that fails turns the step red ($run)"; return 0
+  fi
+  if [ -n "$n" ]; then
+    WHY="the day run ended early: its process is gone and it wrote no result; its last line is round $n of $of at $at${bad:+, and a round failed: $bad}${c:+ (the program of commit $c)}"; return 1
   fi
   need_a && need_pack notes || return 1
   a_note "Day" "a first note of the day run" && found_on a "first" "$NOTE" 10 || return 1
