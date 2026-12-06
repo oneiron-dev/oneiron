@@ -193,6 +193,10 @@ pub mod words {
     /// Need G50: a pack's declaration sets a keeper port on a kind: only the core's own declaration does.
     pub const KEEPER_PORT_CORE_ONLY: Name = Name::new("pack.keeper_port_core_only");
 
+    /// Need G34: a carry the declaration names is not admitted (its why says which rule: the entry, its life, a
+    /// target missing, direct-only, another bridge's entry, or a write under `reads_only`).
+    pub const CARRY_NOT_ADMITTED: Name = Name::new("pack.carry_not_admitted");
+
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
         AGENT_NOT_TAPPED, AGENT_ADMITTED_ALREADY, NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
@@ -201,6 +205,7 @@ pub mod words {
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
         BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT, KEEPER_PORT_FILLED_TWICE, KEEPER_PORT_CORE_ONLY,
+        CARRY_NOT_ADMITTED,
     ];
 }
 

@@ -511,6 +511,7 @@ pub fn gate_word_lists() -> Vec<(&'static str, Vec<Name>)> {
         ("commit (G5)", crate::commit::words::words()),
         ("fold (G4)", crate::fold::words()),
         ("judge (G3)", crate::judge::words::words()),
+        ("carry (G34)", core_gate_read::carry::words::words()),
         ("core verbs, part A", crate::core_body::part_a::words()),
         ("core verbs, part B", crate::core_body::part_b::words()),
         ("open (G6)", crate::open::words()),

@@ -740,6 +740,9 @@ fn flight_of(gate: &Gate, read: &ReadState, mut req: CallReq, origin: Origin, of
         // verb today, so this is reached by no job `tick` fires.
         Origin::Job { pack, .. } if *pack == core_pack::CORE => ProvedActor::Machine(MachineId(gate.machine)),
         // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
+        // Need G34: a forward, and every act under it, keeps what the session proved: `of_first` never puts owner
+        // grade back or clears the sign-in mark on it (DESIGN-READING line 5).
+        Origin::Nested { carried: Some(_), .. } => judge::prove_actor(read, &req, &origin, &challenge).map_err(unstored)?,
         _ => judge::prove_actor(read, &req, &origin, &challenge).map_err(unstored)?.carrying(of_first),
     };
     let request = commit::request_digest(&req, &actor.holder());
@@ -941,6 +944,11 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     let verb = f.row.entry.decl.clone();
     judge::copy_may_act(read, &verb)?;
     let input = judge::read_input(&verb, &f.as_request())?;
+    // Need G34: the place a forward acts at, read from the bytes the body passed and again after a hook's rewrite
+    // (this judgement runs again then), lies inside its session's place; a forward names no payer and no amount.
+    if let Origin::Nested { carried: Some(carried), .. } = &f.origin {
+        core_gate_read::carry::input_bound(read, carried, core_run::WorkId(carried.work), &input)?;
+    }
     let firing = judge::firing_power(read, &f.origin, &verb, &input.place);
     let power = match (&firing, &f.origin) {
         (Some(fp), _) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
@@ -960,6 +968,9 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
     // TRIAL[gate-g6-2]: no notion stores the route a call that leaves would take (the world's choice of routes, seam 4), so the audience is bound with no route and `Route::check_all` never runs.
     let audience = judge::audience_and_route(read, &verb, &input, &power.role_table, None, &gate.public_places)?;
     let money = judge::money(read, &verb, &input, &f.actor, &power)?;
+    if let Origin::Nested { carried: Some(carried), .. } = &f.origin {
+        core_gate_read::carry::line_bound(read, carried, core_run::WorkId(carried.work), &money)?;
+    }
     // GA-8: a read never waits; Check-in is not asked.
     let mut judged = Judged {
         call: f.call,
@@ -1003,12 +1014,26 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         if (beyond || judged.verb.name == core_pack_api::ADMIT_AGENT_OF_ACT) && matches!(wait, Waits::Ask { .. }) {
             body_would_answer(gate, read, f, &judged)?;
         }
+        // Need G34, until the second run builds held forwards: a forward, or an act under one, that would wait for
+        // an ask is refused whole, so no frozen actor outlives its session (DESIGN-READING line 8).
+        if matches!(wait, Waits::Ask { .. }) && matches!(f.origin, Origin::Nested { carried: Some(_), .. }) {
+            return Err(Refusal::new(core_gate_read::carry::words::CARRY_WOULD_HOLD, "a forward that would wait for an ask is refused until held forwards are built: the caller calls it directly"));
+        }
         wait
     } else {
         // TRIAL[gate-g6-3]: Check-in's `GoBasis` has no "a settled answer"; a resumed act's judgement carries this value, which nothing reads: the answer is checked and spent by Check-in's `spend`.
         Waits::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() })
     };
     Ok(judged)
+}
+
+/// Need G34: an answer that keeps no bytes anywhere: no output, row, work, arming, ask to read, model or kit named,
+/// and nothing left for a next try. Its receipt word and its next move stand.
+fn keeps_nothing(answer: &core_pack_api::Answer) -> bool {
+    // A step handed an answer ends its work: a wait it chose (the next try's moment), a give-up word or a receipt word
+    // would carry bits of the answer into the run's next step.
+    let ends = matches!(answer.next, core_pack_api::NextMove::Done) && answer.ends_in.is_none();
+    answer.output.is_empty() && answer.batch.is_empty() && answer.work.is_empty() && answer.arms.is_empty() && answer.asked.is_empty() && answer.work_about.is_empty() && answer.served_by_model.is_none() && answer.handed_kit.is_none() && ends
 }
 
 /// The ONE word on "a pack's own work", which Check-in then lets go with no ask when it is reversible work, reaches
@@ -1122,6 +1147,11 @@ pub(super) fn act_facts(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judg
     use crate::core_body::part_b::replica::{EXPORT, EXPORT_WITH_SECRETS};
     if facts.actor.is_owner && facts.act.own_data.is_none() && [EXPORT, EXPORT_WITH_SECRETS].contains(&judged.verb.name) {
         facts.act.owner_own = Some(core_checkin::OwnerOwnAct::OwnExport);
+    }
+    // Need G34: a forward, and an act under one, is composed WITHOUT the owner role: the Owner's forward of a cell that
+    // is never-ask only by that role asks as a member's would (and, asking, is refused `gate.carry_would_hold`).
+    if matches!(f.origin, Origin::Nested { carried: Some(_), .. }) && facts.actor.role.as_ref() == Some(&core_decls::grant::roles::OWNER) {
+        facts.actor.role = Some(core_decls::grant::roles::MEMBER);
     }
     Ok(facts)
 }
@@ -1575,8 +1605,19 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
             let answer = body.call(verb, &cx, &view, &f.input, &calls);
             f.from_outer.drawn.set(calls.used_the_seed().then_some(random));
             calls.end_guests(matches!(&answer, Ok(answered) if answered.waits_on.is_none()));
+            let carried_answer = calls.read_a_carried_answer();
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
-            let answer = answer?;
+            // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
+            // end would keep where the bridge's later step reads them.
+            let answer = match answer {
+                Err(_) if carried_answer => return Err(Refusal::new(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT, "a step that was handed a forward's answer ends with no word or text of its own")),
+                answer => answer?,
+            };
+            // Need G34, until the answer's way back is built (run 3; DESIGN-READING lines 7 and 12): a step that was
+            // handed a forward's answer keeps nothing of it ([`keeps_nothing`]).
+            if carried_answer && !keeps_nothing(&answer) {
+                return Err(Refusal::new(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT, "a step that was handed a forward's answer writes no row, enqueues no work and answers nothing: the bridge keeps nothing of a carried answer"));
+            }
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             if let Some(held) = answer.waits_on {
                 return Ok(Ran::WaitsOn(HeldId(held.0), random));
@@ -1738,7 +1779,8 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     // PK21: a hook after the verb refuses nothing and changes nothing of the result.
-    let (output, hook_work) = hooks::after(gate, judged, &f.input, out.output, &mut notes);
+    let forwarded = matches!(f.origin, Origin::Nested { carried: Some(_), .. });
+    let (output, hook_work) = hooks::after(gate, judged, &f.input, out.output, forwarded, &mut notes);
     // Card T13: what the hooks added is kept on the act's measurement row, beside its receipt (`measurement`).
     // TRIAL[gate-g6-7]: a refusal at the write keeps the notes of the hooks before the verb only, and an act held for an ask keeps none.
 
@@ -1803,7 +1845,9 @@ fn write(gate: &mut Gate, f: &Flight, judged: &Judged, mut out: BodyOut, mut not
     let armed = armed.and(commit::owner_access_records(&read.snapshot, &judged.readers, &judged.verb.name, &served_keys, &out.batch, f.call.0, times.recording));
     // Need G3: an act that read large bytes keeps no answer either. A kept answer is a stored row, and the erase of
     // the row the bytes went with frees their file and no kept answer.
-    let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_));
+    // Need G34, until the second run serves kept answers through the forward door after the session check
+    // (DESIGN-READING line 9): a forward, and every act under one, keeps no answer.
+    let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_)) && !matches!(f.origin, Origin::Nested { carried: Some(_), .. });
     // Need SKILL-N4: a put a pack caused (the act's pack, or one that wrote its input) whose content holds a value of a
     // pattern of Secret's scan is refused, naming the pattern and the put, before any byte reaches the Store; the core's
     // own acts are not scanned. The answer is read when the act keeps it or an act waits on it (c-gate-18b's MED 3).

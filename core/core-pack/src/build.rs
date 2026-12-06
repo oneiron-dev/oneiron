@@ -16,12 +16,30 @@ use core_setting::KeyTable;
 use core_rows::store::KindDecl;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Need G34 (design part e): the notions EVERY write of which is direct-only, so no forward and no call nested in
+/// one reaches it. The sweep of the core's bodies for the verbs that append a signed act (an `ActDraft`, or a
+/// revision the signer's device signs) found them in Grant, Pack, People, Machine, Vault, Setting, Scope (a room's
+/// or a thread's roster, in a rooted vault) and Project (the seats' revisions); with them stand Check-in (mode rows,
+/// asks, answers: a bridge never lifts an ask), Secret, Replica, Line (money lines) and Schedule (an arming outlives
+/// its session and fires as its armer: a standing act in the caller's name). A risky Setting is among
+/// Setting's writes: until a forward reads the mark per key, every Setting write is direct-only. Their reads stay
+/// forwardable; an erase anywhere is direct-only by its effect (`core_pack_api::VerbDecl::is_direct_only`).
+const CORE_DIRECT_ONLY_NOTIONS: &[&str] = &["grant", "checkin", "pack", "people", "vault", "machine", "secret", "replica", "setting", "line", "scope", "project", "schedule"];
+
+/// A write of the core's in one of [`CORE_DIRECT_ONLY_NOTIONS`]. The core's declaration keeps its bytes and its pin:
+/// the mark is set in the table of verbs alone.
+fn is_a_cores_direct_only_write(verb: &VerbDecl) -> bool {
+    verb.is_write() && CORE_DIRECT_ONLY_NOTIONS.iter().any(|notion| verb.name.as_str().split('.').next() == Some(*notion))
+}
+
 /// A verb in the table of verbs, with what the Gate reads off it as data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerbEntry {
     pub decl: VerbDecl,
     /// It names no way to be undone, or says it cannot be: on silence it holds (DESIGN.md 3.7).
     pub holds_on_silence: bool,
+    /// Need G34: no forward reaches it, nor any call nested inside one (`Declaration::is_direct_only`).
+    pub direct_only: bool,
 }
 
 /// A hook in the order the Gate runs hooks at one point: higher priority first; ties break on the
@@ -60,6 +78,8 @@ pub struct Tables {
     pub hears: BTreeMap<Name, Vec<Name>>,
     /// The kinds of work the packs in force declare (need G4), by the kind's name, each with its pack.
     pub work: BTreeMap<Name, (Name, core_pack_api::WorkDecl)>,
+    /// Need G34: the carries the packs in force declare, by their entry verb, each with its bridge pack.
+    pub carries: BTreeMap<Name, (Name, core_pack_api::CarryDecl)>,
     /// The role presets of the packs that went in (`RolePreset`), by role. Only a verb of the declaring pack's OWN
     /// that reaches no guarded effect is here: a power of the core, of another pack or of a guarded effect is held
     /// by a Grant, never by a preset. A pack of the build is in these tables whatever its state in a vault: the
@@ -293,6 +313,7 @@ pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<Vec<NameUsed
         &decl.values.iter().map(|v| (v.key.clone(), v.value.clone())).collect::<Vec<_>>(),
     )?;
     blocking_hooks_ask_their_powers(tables, decl)?;
+    carries_admitted(tables, decl)?;
     let mut b = TablesBuilder::from_tables(tables, &decl.name);
     b.add_without_keys(decl)
 }
@@ -320,6 +341,48 @@ fn blocking_hooks_ask_their_powers(tables: &Tables, decl: &Declaration) -> Resul
         if let Some((verb, power, of_the_core)) = named.chain(in_force).find(|(verb, power, of_the_core)| !asks_the_power(&decl.grant_asked.powers, &hook.at, verb, power, *of_the_core)) {
             let narrower = if of_the_core { "the power to run before a verb is taken for a verb of a pack, not for one of the core".to_string() } else { format!("or, for a hook before the verb, the narrower {}", crate::hooks::run_before(&verb)) };
             return Err(Refusal::new(words::BLOCKING_HOOK_ASKS_NO_POWER, format!("the hook {} of the pack {} may stop an act (it declares Skip or Ask) and binds to the verb {verb}, whose power {power} the pack does not ask for: a hook is run only inside its pack's own Grant, so add {power} to grant_asked.powers; {narrower}", hook.name, decl.name)));
+        }
+    }
+    Ok(())
+}
+
+/// Need G34 (the design "Carried calls", part a, ADMISSION): each carry's entry is a verb of the pack's own that
+/// holders of its power call and that is not direct-only; its life is a run (a try and an attachment are not built
+/// yet); every target exists (an exact verb in force or of this declaration, or `Under` a pack in force that is not
+/// the core), is not an exact direct-only verb (a direct-only verb `Under` a pack is refused at every forward), is
+/// no carry entry (no bridge behind a bridge), is no verb of the bridge's own pack, `Exact` or `Under` (a carried
+/// answer handed to the bridge's own write would land where the bridge's later acts read it under its own Grant), and
+/// is a read when the carry carries reads only.
+fn carries_admitted(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> {
+    let refused = |carry: &core_pack_api::CarryDecl, why: String| Err(Refusal::new(words::CARRY_NOT_ADMITTED, format!("the carry of {} by {}: {why}", carry.entry, decl.name)));
+    let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name).map(|entry| (entry.what.decl.clone(), entry.what.direct_only));
+    let verbs: Vec<(VerbDecl, bool)> = in_force.chain(decl.verbs.iter().map(|v| (v.clone(), decl.is_direct_only(v)))).collect();
+    let entries: BTreeSet<&Name> = tables.carries.keys().chain(decl.carries.iter().map(|c| &c.entry)).collect();
+    for carry in &decl.carries {
+        match decl.verbs.iter().find(|v| v.name == carry.entry) {
+            Some(entry) if !decl.is_direct_only(entry) => {}
+            _ => return refused(carry, "the entry is no verb of the pack's own that holders of its power call".into()),
+        }
+        if carry.live != core_pack_api::CarryLive::Run {
+            return refused(carry, "only a carry that lives with a run is built; a try's and an attachment's come later".into());
+        }
+        for pattern in &carry.targets {
+            let reached: Vec<&(VerbDecl, bool)> = verbs.iter().filter(|(v, _)| pattern.matches(&v.name)).collect();
+            if matches!(pattern, VerbPattern::Under(pack) if *pack == decl.name) || decl.verbs.iter().any(|v| pattern.matches(&v.name)) {
+                return refused(carry, "a target is a verb of the bridge's own pack: what a forward answers never reaches the bridge's own acts".into());
+            }
+            match pattern {
+                VerbPattern::Under(pack) if *pack == CORE || !tables.pins.iter().any(|p| &p.name == pack) && *pack != decl.name => return refused(carry, format!("{pack} is no pack in force whose verbs it may carry")),
+                VerbPattern::Exact(verb) if reached.is_empty() => return refused(carry, format!("no verb {verb} is in force")),
+                VerbPattern::Exact(verb) if reached.iter().any(|(_, direct_only)| *direct_only) => return refused(carry, format!("{verb} is direct-only: the caller calls it themselves")),
+                _ => {}
+            }
+            if let Some((v, _)) = reached.iter().find(|(v, _)| entries.contains(&v.name)) {
+                return refused(carry, format!("{} is a carry entry: no bridge behind a bridge", v.name));
+            }
+            if carry.reads_only && let Some((v, _)) = reached.iter().find(|(v, _)| v.is_write()) {
+                return refused(carry, format!("it carries reads only, and {} writes", v.name));
+            }
         }
     }
     Ok(())
@@ -378,6 +441,7 @@ struct TablesBuilder {
     pins: Vec<Pin>,
     hears: BTreeMap<Name, Vec<Name>>,
     work: BTreeMap<Name, (Name, core_pack_api::WorkDecl)>,
+    carries: BTreeMap<Name, (Name, core_pack_api::CarryDecl)>,
     /// References kept until the end, when every declaration is in: (pack, sort, name).
     references: Vec<(Name, &'static str, Name)>,
     /// The two references that may WAIT for a pack that is not here (`check_references`), each with its pack: the
@@ -441,6 +505,7 @@ impl TablesBuilder {
             pins: Vec::new(),
             hears: BTreeMap::new(),
             work: BTreeMap::new(),
+            carries: BTreeMap::new(),
             references: Vec::new(),
             may_wait: Vec::new(),
             values: Vec::new(),
@@ -473,6 +538,7 @@ impl TablesBuilder {
             pins: t.pins.iter().filter(|p| &p.name != without).cloned().collect(),
             hears: t.hears.iter().filter(|(n, _)| *n != without).map(|(n, kinds)| (n.clone(), kinds.clone())).collect(),
             work: t.work.iter().filter(|(_, (owner, _))| owner != without).map(|(n, w)| (n.clone(), w.clone())).collect(),
+            carries: t.carries.iter().filter(|(_, (owner, _))| owner != without).map(|(n, c)| (n.clone(), c.clone())).collect(),
             references: Vec::new(),
             may_wait: Vec::new(),
             values: Vec::new(),
@@ -527,7 +593,7 @@ impl TablesBuilder {
             &self.verbs,
             "verb",
             owner,
-            decl.verbs.iter().map(|v| (v.name.clone(), VerbEntry { holds_on_silence: v.holds_on_silence(), decl: v.clone() })).collect(),
+            decl.verbs.iter().map(|v| (v.name.clone(), VerbEntry { holds_on_silence: v.holds_on_silence(), direct_only: decl.is_direct_only(v) || (*owner == CORE && is_a_cores_direct_only_write(v)), decl: v.clone() })).collect(),
             &mut verbs,
         )?;
         let mut effects = Vec::new();
@@ -622,6 +688,9 @@ impl TablesBuilder {
         }
         for work in &decl.work {
             self.work.insert(work.name.clone(), (owner.clone(), work.clone()));
+        }
+        for carry in &decl.carries {
+            self.carries.insert(carry.entry.clone(), (owner.clone(), carry.clone()));
         }
         // The ports it fills are resolved with the other names of card T15 (`resolve_names`): a port of a pack not in
         // this build waits for it.
@@ -801,6 +870,7 @@ impl TablesBuilder {
             pins,
             hears: self.hears,
             work: self.work,
+            carries: self.carries,
             role_presets,
             waiting,
             core_powers_without_verb,

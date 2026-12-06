@@ -3,6 +3,7 @@
 //! the entry's next move (`core_pack_api::NextMove`). Run makes the rows; the Gate judges and writes.
 
 use super::{Flight, words};
+use core_gate_read::carry;
 use crate::judge::Judged;
 use crate::types::{Origin, ReadState, Times};
 use crate::Gate;
@@ -32,7 +33,11 @@ pub(super) fn batch_of(gate: &Gate, read: &ReadState, f: &Flight, judged: &Judge
     for piece in enqueued {
         // Need MQ-N2: the rows this piece is about, as the answer named them; Run keeps them for their erase.
         let rows: Vec<core_rows::store::RowKey> = about.iter().filter(|a| a.kind == piece.kind && a.key == piece.key).map(|a| a.about.clone()).collect();
-        out = out.and(enqueue_one(gate, read, &here, &judged.owner, piece, &rows, judged.input.place, StartedUnder { act: f.call.0, grant: under.first().copied() }, Some(core_run::Asker::Person(f.actor.holder().id)), f)?);
+        let made = enqueue_one(gate, read, &here, &judged.owner, piece, &rows, judged.input.place, StartedUnder { act: f.call.0, grant: under.first().copied() }, Some(core_run::Asker::Person(f.actor.holder().id)), f)?;
+        if !made.is_empty() {
+            out = out.and(carry_session_opened(read, f, judged, piece)?);
+        }
+        out = out.and(made);
         if let Some(word) = core_run::pack_work_not_asked_again(view, &here, core_run::pack_work_id(&judged.owner, &piece.kind, &piece.key)) {
             notes.push(super::measurement::HookNote::of(&piece.kind, format!("the enqueue made nothing: work of this kind and key stands failed and is not asked again here ({word})")));
         }
@@ -98,4 +103,35 @@ pub(super) fn batch_of_hooks(gate: &Gate, read: &ReadState, f: &Flight, judged: 
         }
     }
     out
+}
+
+/// Need G34 (DESIGN-READING lines 3 and 4): the carry session a call opens, in the commit of the run it starts. Only
+/// a PERSON's own call through the Gate's door (no body, hook, job, try or held act made it) of a verb its pack
+/// declares as a carry entry of the kind of a run, whose enqueue made a new run, opens one; it binds that person as
+/// proved, the bridge's pin in force, the run, the place the call was judged at and the declared targets. Every
+/// other enqueue opens none.
+fn carry_session_opened(read: &ReadState, f: &Flight, judged: &Judged, piece: &EnqueueWork) -> Result<Batch, Refusal> {
+    let crate::judge::ProvedActor::Person(proved) = &f.actor else { return Ok(Batch::new()) };
+    if !matches!(f.origin, Origin::Host) {
+        return Ok(Batch::new());
+    }
+    let Some(pin) = read.tables.pins.iter().find(|pin| pin.name == judged.owner) else { return Ok(Batch::new()) };
+    let Some((_, carry)) = read.tables.carries.get(&judged.verb.name).filter(|(owner, carry)| owner == &judged.owner && carry.live == core_pack_api::CarryLive::Run) else { return Ok(Batch::new()) };
+    let work = core_run::pack_work_id(&judged.owner, &piece.kind, &piece.key);
+    let session = carry::CarrySession {
+        id: carry::session_id(work, f.call),
+        caller: f.actor.holder(),
+        sign_in_alone: matches!(proved.kind, core_people::ProofKind::SignIn),
+        bridge: judged.owner.clone(),
+        pin: pin.clone(),
+        work: work.0,
+        opened_by: f.call.0,
+        place: judged.input.place,
+        targets: carry.targets.clone(),
+        reads_only: carry.reads_only,
+        opened: read.times.authority,
+    };
+    let key = carry::session_key(work);
+    let draft = core_rows::store::Draft::in_form(key, carry::KIND_CARRY_SESSION, judged.input.place, &session).map_err(|why| Refusal::new(words::ENQUEUE_REFUSED, format!("the carry session does not encode: {why}")))?;
+    Ok(Batch::new().put(draft))
 }
