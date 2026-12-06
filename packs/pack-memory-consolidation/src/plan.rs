@@ -272,10 +272,14 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
                 group.iter().for_each(|i| outcomes[*i] = Some(if proposed { Planned::Proposed { head: head.claim, item } } else { Planned::Replaced { head: head.claim, item } }));
             }
             _ => {
-                // No rule decides: an open marker over every member; nothing is closed.
-                let members: Vec<usize> = contesting.iter().flat_map(|(_, g)| g.iter().copied()).collect();
-                items.push(DerivedItem::Marker { heads: set.prior_heads.clone(), candidates: members.clone() });
-                members.iter().for_each(|i| outcomes[*i] = Some(Planned::ConflictOpen { item: items.len() - 1 }));
+                // No rule decides: an open marker over every clean member; nothing is closed. A tainted candidate is
+                // held for a person here too (old `admission.rs` lines 27 to 53), and none opens a marker alone.
+                let (tainted, members): (Vec<usize>, Vec<usize>) = contesting.iter().flat_map(|(_, g)| g.iter().copied()).partition(|i| evidence_taint_blocks_consolidation(candidates[*i].evidence));
+                tainted.iter().for_each(|i| outcomes[*i] = Some(Planned::Held(HeldWhy::TaintedEvidence)));
+                if !members.is_empty() {
+                    items.push(DerivedItem::Marker { heads: set.prior_heads.clone(), candidates: members.clone() });
+                    members.iter().for_each(|i| outcomes[*i] = Some(Planned::ConflictOpen { item: items.len() - 1 }));
+                }
             }
         }
     }
@@ -418,6 +422,18 @@ mod tests {
             let plan = plan_round(&[candidate("Lisbon", 7, tainted)], &[h], &rules()).unwrap();
             assert_eq!((plan.items.len(), plan.outcomes), (0, vec![Planned::Held(HeldWhy::TaintedEvidence)]));
         }
+    }
+
+    /// The twin of line 21 in the conflict lane: a tainted candidate is held, never a member of an open marker; the
+    /// marker keeps the clean members and every head, and none is opened for tainted candidates alone.
+    #[test]
+    fn a_tainted_candidate_is_held_out_of_an_open_marker_and_the_clean_members_stay() {
+        let (a, b) = (head(1, "Porto", Source::Generated), head(2, "Faro", Source::Generated));
+        let plan = plan_round(&[candidate("Lisbon", 7, Source::UserStated), candidate("Braga", 8, Source::ToolOutput)], &[a.clone(), b.clone()], &rules()).unwrap();
+        assert_eq!(plan.items, vec![DerivedItem::Marker { heads: vec![a.claim, b.claim], candidates: vec![0] }]);
+        assert_eq!(plan.outcomes[1], Planned::Held(HeldWhy::TaintedEvidence));
+        let alone = plan_round(&[candidate("Braga", 8, Source::Imported)], &[a, b], &rules()).unwrap();
+        assert_eq!((alone.items.len(), alone.outcomes), (0, vec![Planned::Held(HeldWhy::TaintedEvidence)]));
     }
 
     /// PORT of old `resources/restated.rs` lines 1 to 101 (FIX 12043): a candidate equal to an unvetted generated
