@@ -222,6 +222,20 @@ pub struct IntentRow {
     /// the core's own, which has no catalogue row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_by: Option<core_pack_api::Pin>,
+    /// The operation is declared never sent a second time (`Declaration::never_sent_again`, need BROWSER-N6),
+    /// frozen at the bind: a send nobody can tell the end of closes not confirmed, with no ask to send it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_sent_again: bool,
+    /// The pack whose act called the core's verb that made this request (a nested `secret.use`): each send sorts it
+    /// again by that pack's rows, as that pack's own request is sorted. `None`: no pack called it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called_by: Option<Name>,
+    /// The rows the request may have been made from, each at the version it was served: the act's view's, its inner
+    /// acts', and the acts' further out. Each is judged again right before every send (an erase or a redaction since
+    /// ends the intent unsent, `gate.envelope_changed`), and an erase's sweep finds the intent by them. It can NOT let
+    /// a send through: a row here only stops one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<(RowKey, Id)>,
 }
 
 impl IntentRow {
@@ -304,9 +318,18 @@ pub struct ReadLeft {
     pub port: Name,
     pub operation: Name,
     pub written: Moment,
+    /// The digest of the request as the body handed it ([`request_digest`]): with the port and the operation, what
+    /// the read is, whatever its number in a run. `None` in a row written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Id>,
 }
 
 impl ReadLeft {
+    /// Whether `self` records the same read as `other`: the same port, operation and request. A row with no
+    /// digest is taken as the same for any request of its port and operation, so it never lets a read leave twice.
+    pub fn is_the_same_read(&self, other: &ReadLeft) -> bool {
+        self.port == other.port && self.operation == other.operation && (self.request.is_none() || self.request == other.request)
+    }
     pub fn row_key(&self) -> RowKey {
         RowKey::new(TABLE_READ_LEFT, self.key.bytes())
     }

@@ -47,7 +47,17 @@ mod key_join_tests;
 #[cfg(test)]
 mod sealed_format_tests;
 #[cfg(test)]
+mod hook_on_another_pack_tests;
+#[cfg(test)]
+mod agent_widening_tests;
+#[cfg(test)]
+mod absent_power_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod layout_fit_tests;
+#[cfg(test)]
+mod keeper_tests;
 
 // The pack's declaration and the body's contract live in `core-pack-api` (the only crate of the core a pack names).
 pub use core_pack_api::{body, declaration};
@@ -55,11 +65,11 @@ pub use body::{
     ActContext, ActInput, Amount, Answer, Audience, CompiledBody, CoreCalls, HookEnd, HookOutcome, HookPoint, InputRead,
     LineRead, MoneyRead, SettingsInForce, check_outcomes, read_input,
 };
-pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
+pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, hooks_that_waited_ask_the_power, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
 pub use catalogue::{
     ACT_INSTALL, BodyHere, CarriedGive, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
-    TABLE_CATALOGUE, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, carry_give, check_proof, drop_upgrade,
-    drop_upgrade_given, first_commit, forget, grant_came_with, grant_counts, here, install, kept_kinds, lift_hold, live_held, live_held_for, meet, pick, read_body,
+    KIND_VERSION_HASH, TABLE_CATALOGUE, TABLE_VERSION_HASH, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, accept_upgrade_given, agent_tapped_in, carry_give, check_proof, drop_upgrade,
+    drop_upgrade_given, first_commit, forget, grant_came_with, grant_counts, here, install, install_given, kept_kinds, lift_hold, live_held, live_held_for, meet, pick, pins_owed_a_test_run, read_body,
     read_catalogue, read_row, record_verdict, remove, remove_given, replace, replace_given, row_key, row_written, rows_remain, signed_give_came_with, switch_off,
     switch_on, upgrade, upgrade_given, widening,
 };
@@ -88,28 +98,8 @@ pub const NOTION: Name = Name::new("pack");
 pub const CORE: Name = Name::new("core");
 
 /// The names of the nineteen notions: the prefixes the core's own declaration declares under, and
-/// that no pack may take.
-pub const CORE_PREFIXES: &[Name] = &[
-    Name::new("fingerprint"),
-    Name::new("register"),
-    Name::new("scope"),
-    Name::new("secret"),
-    Name::new("store"),
-    Name::new("vault"),
-    Name::new("memory"),
-    Name::new("people"),
-    Name::new("setting"),
-    Name::new("grant"),
-    Name::new("machine"),
-    Name::new("project"),
-    Name::new("line"),
-    Name::new("schedule"),
-    Name::new("replica"),
-    Name::new("run"),
-    Name::new("checkin"),
-    Name::new("pack"),
-    Name::new("gate"),
-];
+/// that no pack may take. One list, kept where a notion below Pack can ask it too.
+pub use core_rows::store::CORE_PREFIXES;
 
 /// The words a refusal of Pack can end in.
 pub mod words {
@@ -166,6 +156,9 @@ pub mod words {
     /// A kind declares a reader rule that does not fit its shape (`KindDecl::reader_rule_fits`): only a plain
     /// table declares one, and the rule "the subject and the Owner" fits no kind yet.
     pub const READER_RULE_UNFIT: Name = Name::new("pack.reader_rule_unfit");
+    /// Need G48: a kind declares a document layout that does not fit its shape (`KindDecl::document_layout_fits`):
+    /// only an entity whose document is text declares one.
+    pub const DOCUMENT_LAYOUT_UNFIT: Name = Name::new("pack.document_layout_unfit");
     /// A Setting key that takes a value at a row (`KeyDecl::rows_of`) is not declared `sync: install`, or is the
     /// core's own: a value at a row is kept on the machine it was set on and is never signed (need G80).
     pub const KEY_AT_ROW_UNFIT: Name = Name::new("pack.key_at_row_unfit");
@@ -187,15 +180,27 @@ pub mod words {
     /// A hook that may stop an act (it declares `Skip` or `Ask`) binds to a verb of another pack or of the core
     /// whose power its pack does not ask for in `grant_asked.powers`: it would be passed over on every such act.
     pub const BLOCKING_HOOK_ASKS_NO_POWER: Name = Name::new("pack.blocking_hook_asks_no_power");
+    /// The pack tap: the agent a body would admit is not one the declaration in force brings with that digest, or
+    /// the call does not come from the body of the pack that brings it.
+    pub const AGENT_NOT_TAPPED: Name = Name::new("pack.agent_not_tapped");
+    /// The pack tap: the agent was admitted already; one act that named it admits it once.
+    pub const AGENT_ADMITTED_ALREADY: Name = Name::new("pack.agent_admitted_already");
+    /// Need G22: a job's declared call, switch or source is not one the pack may name: a verb only the core calls, a
+    /// file, key or agent the pack does not declare itself, a risky key, or a key of a type a call cannot take.
+    pub const JOB_CALL: Name = Name::new("pack.job_call");
+    /// Need G50: a second pack fills a keeper port another pack fills.
+    pub const KEEPER_PORT_FILLED_TWICE: Name = Name::new("pack.keeper_port_filled_twice");
+    /// Need G50: a pack's declaration sets a keeper port on a kind: only the core's own declaration does.
+    pub const KEEPER_PORT_CORE_ONLY: Name = Name::new("pack.keeper_port_core_only");
 
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
-        NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
+        AGENT_NOT_TAPPED, AGENT_ADMITTED_ALREADY, NOT_UNDER_OWN_NAME, DECLARED_TWICE, MONEY_WITHOUT_QUOTE, WRITE_WITHOUT_EFFECT, RESERVED_NAME, UNKNOWN_REFERENCE,
         NOTHING_RUNS_IT, FILE_PATH, NOT_INSTALLED, ALREADY_INSTALLED, VERSION_NOT_NEWER, VERDICT_FOR_OTHER_HASH,
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
-        BLOCKING_HOOK_ASKS_NO_POWER,
+        BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT, KEEPER_PORT_FILLED_TWICE, KEEPER_PORT_CORE_ONLY,
     ];
 }
 
@@ -207,7 +212,7 @@ pub fn words() -> Vec<Name> {
 /// The invariants of step 3, 1.16.
 pub const INVARIANTS: &[Invariant] = &[
     Invariant { id: "PK-1", says: "A pack's rows outlive the pack: off, removed, or absent on this machine, they are still carried, exported and erased" },
-    Invariant { id: "PK-2", says: "A verdict belongs to one content hash. For a pack that carries code, a new hash starts again as a candidate" },
+    Invariant { id: "PK-2", says: "A verdict belongs to one content hash. For a pack that carries code, a new hash starts again with no verdict, as a candidate while the Owner's hold of code is on" },
     Invariant { id: "PK-3", says: "Installing asks nothing; the powers a pack wants go through the Check-in" },
     Invariant { id: "PK-4", says: "A pack's verbs and jobs run on a machine only when the pack is installed, on, and the body there matches the pinned hash" },
     Invariant { id: "PK-5", says: "Two names that clash are refused, and the vault still opens" },
@@ -219,7 +224,10 @@ pub const INVARIANTS: &[Invariant] = &[
 /// installed in the vault (DESIGN.md 4.1). A restore over a live vault keeps the live catalogue,
 /// so a restored image never puts back a version or a pack the vault has moved past.
 pub fn kinds() -> Vec<KindDecl> {
-    vec![KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_CATALOGUE, TABLE_CATALOGUE, Shape::Table) }]
+    vec![
+        KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_CATALOGUE, TABLE_CATALOGUE, Shape::Table) },
+        KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_VERSION_HASH, TABLE_VERSION_HASH, Shape::Table) },
+    ]
 }
 
 /// The effect every verb of the catalogue reaches.
@@ -239,7 +247,16 @@ pub mod verbs {
     pub const REMOVE: Name = Name::new("pack.remove");
 }
 
-/// Pack's part of the core's own declaration: its kinds, its effect, its verbs, its words. The
+/// Pack's Setting: whether code an install or an upgrade brings waits as a candidate until its own tests pass. A
+/// boolean, the Owner's (risky), off by default: off, code comes into force at once and the install answers with a
+/// plain warning; an unreadable value reads on. The Gate reads it at the vault and hands it to [`install_given`] and
+/// [`accept_upgrade_given`].
+pub fn setting_keys() -> Vec<core_decls::setting::KeyDecl> {
+    use core_decls::setting::{CompareRule, KeyDecl, Value};
+    vec![KeyDecl::new(core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).risky()]
+}
+
+/// Pack's part of the core's own declaration: its kinds, its effect, its verbs, its words, its Setting. The
 /// Gate puts the core's declaration together from every notion's part.
 pub fn declaration_part() -> Declaration {
     use verbs::*;
@@ -264,5 +281,6 @@ pub fn declaration_part() -> Declaration {
         w(REMOVE, &form_name, Undo::ByVerb { verb: INSTALL }),
     ];
     d.words.error_words = words();
+    d.keys = setting_keys();
     d
 }

@@ -47,8 +47,9 @@ pub enum ChangeWhat {
     SetRole { who: Id, role: Name },
     Leave { who: Id },
     Remove { who: Id },
-    /// The person was erased from the vault (SC5). It wins over every add of that person, known to
-    /// it or not, before it or after: the fold then says nothing of them, on every machine.
+    /// The person was erased from the vault (SC5). It wins over every line of that person before it
+    /// or made apart from it, on every machine. Only a line that knew it counts again: an add taken
+    /// for a person People let back in (`Mover::let_back_in`), a membership from that add on.
     Erase { who: Id },
 }
 
@@ -149,6 +150,9 @@ pub struct MemberFold {
     pub is_in: bool,
     /// The windows of every add that counts, ended or not, in the order of their start.
     pub windows: Vec<Window>,
+    /// The stretches this person was in, one per add that counts and in the same order as `windows`: from the add's
+    /// moment until the earliest end that knew of it (a window says what they may SEE; a stretch, when they were in).
+    pub stretches: Vec<Window>,
     /// The window of the membership now, when in. Two adds that count and have no end (made at
     /// once on two machines) give the stricter of their windows.
     pub current: Option<Window>,
@@ -314,10 +318,13 @@ impl ChangeLog {
         }
         let of = |who: &Id| by_person.get(who).map(Vec::as_slice).unwrap_or_default();
         // What the lines about one person amount to, over the lines before `upto` (all of them for
-        // `None`), given which adds and role sets count. `None` for a person a line erased.
+        // `None`), given which adds and role sets count. A line erased: only the lines that knew every erasure of the
+        // person count (an add for a person let back in, and what follows it); `None` when there is none.
         let member = |who: &Id, upto: Option<&ChangeId>, counts: &BTreeMap<ChangeId, bool>| -> Option<MemberFold> {
             let lines: Vec<&Change> = of(who).iter().copied().filter(|c| upto.is_none_or(|l| before(&c.id, l))).collect();
-            if lines.iter().any(|c| matches!(c.what, ChangeWhat::Erase { .. })) {
+            let erasures: Vec<&Change> = lines.iter().copied().filter(|c| matches!(c.what, ChangeWhat::Erase { .. })).collect();
+            let lines: Vec<&Change> = lines.into_iter().filter(|c| erasures.iter().all(|e| before(&e.id, &c.id))).collect();
+            if !erasures.is_empty() && lines.is_empty() {
                 return None;
             }
             let counted_line = |c: &Change| counts.get(&c.id).copied().unwrap_or(false);
@@ -365,6 +372,7 @@ impl ChangeLog {
                 who: *who,
                 is_in: !live.is_empty(),
                 windows: counted.iter().map(|(_, w)| *w).collect(),
+                stretches: counted.iter().map(|(a, w)| Window { from: Some(a.at), until: w.until }).collect(),
                 current,
                 role: pick.into_iter().reduce(|x, y| roles.stricter_of(&x, &y)),
             })

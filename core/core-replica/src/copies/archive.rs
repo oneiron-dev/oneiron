@@ -17,7 +17,7 @@ use super::{
 use crate::behind::Level;
 use crate::holding::Carriage;
 use crate::merge::{AnyMark, MergeRule, Merged, merge_rows};
-use crate::reach::{MarkChain, is_mark_table, kept_out_by, kept_out_here};
+use crate::reach::{KeptOut, MarkChain, is_mark_table, kept_out_by, kept_out_here};
 use core_base::fingerprint::{Id, Purpose};
 use core_memory::WayIn;
 use core_base::register::{Name, Refusal};
@@ -558,10 +558,15 @@ pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
                 Some(_) => None,
             })
             .ok_or_else(|| unreadable("an act of the log does not read"))?;
-        if !act.verify() || id_hex(&act.id().0) != line.id {
+        if id_hex(&act.id().0) != line.id {
             return Err(refuse(words::ARCHIVE_NOT_SIGNED, "an act of the log does not verify"));
         }
         acts.push(act);
+    }
+    // Each act counts as the vault's frame counts it, in the fold's order: a format-2 act by the pins an act before it
+    // proved for its signer (the first act's, a root's pin act's, a hand-over's for the incoming root).
+    if !core_vault::count_in_order(&order_acts(&acts)) {
+        return Err(refuse(words::ARCHIVE_NOT_SIGNED, "an act of the log does not verify"));
     }
     let vault = match &manifest.vault {
         Some(h) => Some(VaultId(id_unhex(h).ok_or_else(|| unreadable("the manifest's vault id does not read"))?)),
@@ -760,7 +765,7 @@ struct Landing<'a> {
     report: BringInReport,
     landed: Vec<(RowKey, Name)>,
     /// Rows a mark of the archive itself keeps out: they never land beside it.
-    kept_out: BTreeSet<RowKey>,
+    kept_out: KeptOut,
     first_stamps: BTreeMap<RowKey, Stamp>,
 }
 
@@ -768,7 +773,7 @@ impl Landing<'_> {
     fn land(&mut self, batch: Batch, key: &RowKey, row: &Row) -> Batch {
         // ME-9: what an erase destroyed never comes back, by an image or an archive; and a delete
         // mark, here or in the archive itself, keeps its row out by this way in too (RP-3).
-        if kept_out_here(self.base, key, WayIn::RestoreFromBackup).is_err() || self.kept_out.contains(key) {
+        if kept_out_here(self.base, key, &row.stamp, WayIn::RestoreFromBackup).is_err() || self.kept_out.keeps_out(key, &row.stamp) {
             count(&mut self.report.not_landed, &row.kind);
             return batch;
         }
@@ -1011,7 +1016,12 @@ fn open_record(view: &dyn View, id: Id) -> Result<(Row, BroughtBack), Refusal> {
 /// into force as a row (only the frame takes an act in), so it is dropped. A retained mark joins
 /// the mark here by strength (a mark never weakens), and a mark that keeps a row out takes that
 /// row out here, with what it reaches on this machine, as if it had arrived from a peer.
-pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<Batch, Refusal> {
+///
+/// A row that comes into force KEEPS THE STAMP IT HAD in the copy (need ART-N5): the stamp it was judged by is the
+/// stamp it lands with ([`Approved::into_change`]). Stamped by the approving act instead, a row of a backup that
+/// predates a delete would outlive the delete's mark (ordered by stamps) on a machine the mark has not reached yet,
+/// and be served again on every machine.
+pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<Approved, Refusal> {
     let (row, mut rec) = open_record(view, id)?;
     COPY_BACK_LIFE.go(CopyBackState::Retained, CopyBackMove::Approve, CopyBackState::InForce)?;
     let mut b = Batch::new().expect(brought_back_key(id), Expected::Version(row.version()));
@@ -1024,27 +1034,53 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<B
         chain.given(k);
     }
     let mut landed = Vec::new();
+    let mut first_stamps = BTreeMap::new();
     for ((key, r), (_, as_row)) in retained.into_iter().zip(&as_rows) {
         b = b.delete(key);
         if r.kind == KIND_SIGNED_ACT {
             continue;
         }
         if is_mark_table(&r.key) {
-            b = take_mark_of_copy(view, b, &mut chain, &r.key, as_row)?.0;
+            let (next, written) = take_mark_of_copy(view, b, &mut chain, &r.key, as_row)?;
+            b = next;
+            if let Some(stamp) = written {
+                first_stamps.insert(r.key.clone(), stamp);
+            }
             continue;
         }
         let stands = view.get(&r.key).is_some();
         // Someone else's archive is no backup of this vault (ME-9 speaks of a backup): a delete
         // here keeps the row out under either reading of replica-19.
-        let kept = kept_out_here(view, &r.key, WayIn::RestoreFromBackup).is_err() || kept_by_copy.contains(&r.key);
+        let kept = kept_out_here(view, &r.key, &r.stamp, WayIn::RestoreFromBackup).is_err() || kept_by_copy.keeps_out(&r.key, &r.stamp);
         if stands || kept {
             continue;
         }
         landed.push((r.key.clone(), r.kind.clone()));
+        chain.lands(&r.key);
+        first_stamps.insert(r.key.clone(), r.stamp);
         b = b.expect(r.key.clone(), Expected::Absent).put(Draft { key: r.key, kind: r.kind, place: r.place, body: r.body });
     }
     rec.retained_state = RetainedState::InForce;
-    Ok(b.and(chain.finish(|_| {})).and(index_markers(&landed, kinds, &[])).put(brought_back_draft(&rec)))
+    let batch = b.and(chain.finish(|_| {})).and(index_markers(&landed, kinds, &[])).put(brought_back_draft(&rec));
+    Ok(Approved { batch, first_stamps })
+}
+
+/// What the owner's approval of retained rows lands ([`approve_retained`]).
+#[derive(Debug)]
+pub struct Approved {
+    /// The approval's batch. Applied as it is, its rows would take the stamp of the approving act: apply
+    /// [`Approved::into_change`].
+    pub batch: Batch,
+    /// The stamp each row that comes into force had in the copy it came from, the stamp it was judged by.
+    pub first_stamps: BTreeMap<RowKey, Stamp>,
+}
+
+impl Approved {
+    /// The one change of the approval, each row that comes into force under its first stamp and every other row
+    /// under `stamp` (as [`BroughtIn::into_change`]).
+    pub fn into_change(&self, stamp: &Stamp) -> Change {
+        with_first_stamps(self.batch.clone(), stamp, &self.first_stamps)
+    }
 }
 
 /// A mark that a copy brings back (an image over a live vault, an approved retained row): it joins
@@ -1060,6 +1096,16 @@ pub(crate) fn take_mark_of_copy(
     key: &RowKey,
     row: &Row,
 ) -> Result<(Batch, Option<Stamp>), Refusal> {
+    // Replica's delete mark of a row whose erase stands (here, or by an erase mark of the copy taken before it in key
+    // order): the erase takes the mark held here with it and the copy's does not land beside it. The key is given, so
+    // the chain's own removal of it is dropped and this one stands alone.
+    if key.table == crate::TABLE_DELETE_MARK && crate::unit::marked_by(key).is_some_and(|row| chain.erase_stands(&row)) {
+        chain.given(key);
+        if let Some(held) = view.get(key) {
+            b = b.expect(key.clone(), Expected::Version(held.version())).delete(key.clone());
+        }
+        return Ok((b, None));
+    }
     let mark = match view.get(key) {
         None => {
             b = b.expect(key.clone(), Expected::Absent).put(Draft { key: key.clone(), kind: row.kind.clone(), place: row.place, body: row.body.clone() });

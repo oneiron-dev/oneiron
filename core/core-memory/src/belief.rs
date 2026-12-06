@@ -75,6 +75,16 @@ pub fn approval_at_birth(writer: WriterClass, source: Source, stake: Stake) -> A
     }
 }
 
+/// [`approval_at_birth`] under a pack's import Setting (`core_decls::setting::import_settles_key`): `admitted` is true
+/// when the claim names among its sources a row (a connected account) at which the Owner's standing admission is in
+/// force. Then an ORDINARY claim labelled [`Source::Imported`] is approved at birth, whoever of a person, an agent or a
+/// writer outside the vault brings it. It can NOT approve a critical claim, a tool's output, or a claim of a machine
+/// or of the core; a claim that disagrees with a person's word still waits beside it (`crate::state_claim`).
+pub fn approval_at_birth_admitted(writer: WriterClass, source: Source, stake: Stake, admitted: bool) -> ApprovalMove {
+    let settles = admitted && source == Source::Imported && stake == Stake::Ordinary && !matches!(writer, WriterClass::Machine | WriterClass::Core);
+    if settles { ApprovalMove::ApproveAtBirth } else { approval_at_birth(writer, source, stake) }
+}
+
 /// Whether a claim by `new_writer` may replace a claim that `old_writer` wrote from `old_source`
 /// (ME-2). What a person stated is replaced only by a person. A model that disagrees writes its
 /// claim beside it, held for approval, and the person's word decides (ARCH-0040).

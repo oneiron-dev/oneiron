@@ -42,6 +42,22 @@ pub struct VaultRef(pub Id);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ParentRef(pub Id);
 
+/// What made the words of one act (need N4 of the continuity plan; needs G61 and G114): the model that answered,
+/// the model the answer itself named when that was another one, and the kit of a person's rows the model was
+/// handed. The Gate alone writes it, on a receipt (`Receipt::made_with`), from what the bodies of declared verbs
+/// answered in the act's own try; it holds two names and an id, never a word of a request, an answer or a kit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MadeWith {
+    /// The model that was asked, by the id its pack keeps it under (`family/name@revision`).
+    pub model: String,
+    /// The model the answer itself said had answered, when it is not `model`: a switch nobody asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered: Option<String>,
+    /// The kit the model was handed: the id its compiling verb gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit: Option<Id>,
+}
+
 /// The one form of a notion's fold rule: the notion's folded part and the next act of one of its kinds go in with
 /// the values the Gate hands down, and the part is moved on or the act is refused. The rule reads no Store, signs
 /// nothing and starts nothing (rules 2 and 3); the Gate folds the acts in order and keeps what comes of it.

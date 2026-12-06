@@ -35,7 +35,15 @@ pub const READ_ROW: Name = Name::new("memory.read_row");
 pub const READ_BY_KIND: Name = Name::new("memory.read_by_kind");
 pub const READ_BY_PLACE: Name = Name::new("memory.read_by_place");
 pub const READ_BY_TIME: Name = Name::new("memory.read_by_time");
+/// The Owner's access log (PERSONBAND-OWNER-READ): the records of the held rows the caller holds, or every record
+/// for the vault's Owner ([`owner_access`]).
+pub const OWNER_ACCESS: Name = Name::new("memory.owner_access");
+const F_OWNER_ACCESS_ASK: Name = Name::new("memory.owner_access_ask");
+const F_OWNER_ACCESS_RECORDS: Name = Name::new("memory.owner_access_records");
 pub const READ_DOCUMENT: Name = Name::new("memory.read_document");
+/// Need G37: a document at a version, saying what waits and what was skipped (`memory.read_document` gives the text
+/// alone).
+pub const READ_DOCUMENT_AT: Name = Name::new("memory.read_document_at");
 pub const SEARCH: Name = Name::new("memory.search");
 /// The verbs named like the powers Grant's role table gives for them (a power is a verb's name).
 pub const ARCHIVE: Name = powers::ARCHIVE;
@@ -45,6 +53,10 @@ pub const DELETE_OWN: Name = powers::DELETE_OWN;
 pub const ERASE: Name = powers::ERASE;
 pub const REDACT: Name = Name::new("memory.redact");
 pub const READ_ERASE: Name = Name::new("memory.read_erase");
+/// Need TASK-DEL: `memory.delete` and `memory.erase` with the person's pick for the children of an entity whose kind
+/// a pack declares with a parent field ([`PickedRow`]); a row of any other kind goes as by those two verbs.
+pub const DELETE_PICKED: Name = Name::new("memory.delete_picked");
+pub const ERASE_PICKED: Name = Name::new("memory.erase_picked");
 
 // The names of the forms.
 const F_NEW_RECORD: Name = Name::new("memory.new_record");
@@ -54,6 +66,7 @@ const F_NEW_CLAIM: Name = Name::new("memory.new_claim");
 const F_NEWER_CLAIM: Name = Name::new("memory.newer_claim");
 const F_CLAIM_REF: Name = Name::new("memory.claim_ref");
 const F_ROW_KEY: Name = Name::new("memory.row_key");
+const F_PICKED_ROW: Name = Name::new("memory.picked_row");
 const F_SEEN_ROW: Name = Name::new("memory.seen_row");
 const F_SEEN_ROWS: Name = Name::new("memory.seen_rows");
 const F_KIND_SELECTION: Name = Name::new("memory.kind_selection");
@@ -61,6 +74,8 @@ const F_TABLE_SELECTION: Name = Name::new("memory.table_selection");
 const F_TIME_SELECTION: Name = Name::new("memory.time_selection");
 const F_ENTITY_ID: Name = Name::new("memory.entity_id");
 const F_DOCUMENT_TEXT: Name = Name::new("memory.document_text");
+const F_DOCUMENT_AT: Name = Name::new("memory.document_at");
+const F_DOCUMENT_SEEN: Name = Name::new("memory.document_seen");
 const F_SEARCH_QUERY: Name = Name::new("memory.search_query");
 const F_SEARCH_HITS: Name = Name::new("memory.search_hits");
 const F_REDACTION: Name = Name::new("memory.redaction");
@@ -80,15 +95,38 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: read_by_place_decl(), run: read_by_place },
         CoreVerb { decl: read_by_time_decl(), run: read_by_time },
         CoreVerb { decl: read_document_decl(), run: read_document },
+        CoreVerb { decl: read_document_at_decl(), run: read_document_at },
         CoreVerb { decl: search_decl(), run: search },
         CoreVerb { decl: archive_decl(), run: archive },
         CoreVerb { decl: restore_decl(), run: restore },
         CoreVerb { decl: delete_decl(), run: delete },
         CoreVerb { decl: delete_own_decl(), run: delete_own },
         CoreVerb { decl: erase_decl(), run: erase },
+        CoreVerb { decl: delete_picked_decl(), run: delete_picked },
+        CoreVerb { decl: erase_picked_decl(), run: erase_picked },
         CoreVerb { decl: redact_decl(), run: redact },
         CoreVerb { decl: read_erase_decl(), run: read_erase },
+        CoreVerb { decl: owner_access_decl(), run: owner_access },
     ]
+}
+
+fn owner_access_decl() -> VerbDecl {
+    read(OWNER_ACCESS, F_OWNER_ACCESS_ASK, F_OWNER_ACCESS_RECORDS)
+}
+
+/// `memory.owner_access` (PERSONBAND-OWNER-READ: "they can see the access log if they want to"): the records of the
+/// Owner's access (`core_rows::memory::OwnerAccess`: row, act, time, call) of one row (`Some(row)`) or of every row
+/// (`None`), in key order. A record is given where the act's actor or the one it acts for is a named person holder of
+/// its row (the holder, a body in the holder's act, an agent acting for the holder), and every record to the vault's
+/// Owner (`core_scope::reader::owner_access` at the act's place). Any other caller is given an empty list: the same
+/// bytes as where no held row and no record exist, so the log tells no one else that a held row exists. It pushes
+/// no notice and can NOT give a row's words: a record holds none.
+fn owner_access(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let row: Option<RowKey> = args(&owner_access_decl(), cx, input)?;
+    let the_owner = core_scope::reader::owner_access(&cx.scope, &cx.place, cx.at);
+    let holds = |row: &RowKey| core_memory::holders_of(view, row).is_some_and(|holders| [cx.actor.id, cx.for_whom.id].into_iter().any(|person| holders.names_person(person)));
+    let records: Vec<core_rows::memory::OwnerAccess> = core_memory::owner_access_of(view, row.as_ref()).into_iter().filter(|record| the_owner || holds(&record.row)).collect();
+    Ok(read_answer(&records))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -139,6 +177,10 @@ fn read_by_time_decl() -> VerbDecl {
 fn read_document_decl() -> VerbDecl {
     read(READ_DOCUMENT, F_ENTITY_ID, F_DOCUMENT_TEXT)
 }
+
+fn read_document_at_decl() -> VerbDecl {
+    read(READ_DOCUMENT_AT, F_DOCUMENT_AT, F_DOCUMENT_SEEN)
+}
 // CHOICE[C71]: the one plain search narrows before any cut, count or score (Memory's `plain_search`); a pack ranks only what it is handed.
 // OPEN[S1-Q2]: under answer B the indexes and this search leave the core, and this verb becomes a pack's.
 fn search_decl() -> VerbDecl {
@@ -164,6 +206,12 @@ fn delete_own_decl() -> VerbDecl {
 fn erase_decl() -> VerbDecl {
     let d = losing(write(ERASE, F_ROW_KEY, F_ERASE_STATEMENT, classes::ERASE, Undo::OneWay, powers::ERASE));
     VerbDecl { effects: vec![EFFECT_CONTENT, guarded::ERASE], ..d }
+}
+fn delete_picked_decl() -> VerbDecl {
+    VerbDecl { name: DELETE_PICKED, input: F_PICKED_ROW, ..delete_decl() }
+}
+fn erase_picked_decl() -> VerbDecl {
+    VerbDecl { name: ERASE_PICKED, input: F_PICKED_ROW, ..erase_decl() }
 }
 fn redact_decl() -> VerbDecl {
     // TRIAL[verbs-a-7]: Check-in's act table has no class for a redaction and Grant's role table no power; built as a deletion of items (the old words go for good).
@@ -268,6 +316,25 @@ pub struct TimeSelection {
     pub limit: u32,
 }
 
+
+/// Need G37: the input of `memory.read_document_at`: which document (the head of an entity, or a fork of it) and at
+/// which version (`None`: as its line stands).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentAt {
+    pub document: core_rows::document::DocumentId,
+    pub at: Option<core_rows::document::Version>,
+}
+
+/// Need G37: what `memory.read_document_at` answers: the text, the version read (a pin to read it at again), and the
+/// operations the text leaves out: those that wait for a cause not here or not given (`waiting`) and those it could
+/// not place (`skipped`). Never a place, a writer or a source of an operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentSeen {
+    pub text: String,
+    pub version: core_rows::document::Version,
+    pub waiting: Vec<core_rows::document::OpId>,
+    pub skipped: Vec<core_rows::document::OpId>,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SearchQuery {
     pub words: Option<String>,
@@ -303,6 +370,14 @@ pub struct Erased {
     pub large_bytes: Vec<core_rows::store::BlobHash>,
 }
 
+/// The input of `memory.delete_picked` and `memory.erase_picked` (need TASK-DEL): the row, and the person's pick for
+/// its children. A leaf goes whatever the pick; a parent asked with no pick is refused `memory.children_need_a_pick`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickedRow {
+    pub key: RowKey,
+    pub pick: Option<core_memory::ChildPick>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Redaction {
     pub key: RowKey,
@@ -328,9 +403,113 @@ fn not_another_notions(key: &RowKey) -> Result<(), Refusal> {
     if another_notions { Err(Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row")) } else { Ok(()) }
 }
 
-/// A row that is there, inside the act's place.
+/// The packs' need COMP-CC3: a row of a PACK'S OWN TABLE is that pack's to remove and to archive, by its own verbs
+/// and under their powers: a pack's rule, relation or decision is not taken out of force by whoever holds the
+/// core's power to delete, to delete one's own or to archive (the Member role holds the last two). The core's
+/// verbs (and the restore of an archived row) leave such a row alone, and the word's line names the pack. NOT refused: the pack's OWN act (its
+/// job, its entry: `ActContext::is_own_act_of`) calling the core's verb for a row of its own table; a row in
+/// Memory's own content tables, of whatever kind (a person's content is theirs to delete and to archive, as
+/// before); and an erase, a redaction and its restore, which reach every row. That is meant: a person's words leave
+/// a pack's row as they leave any row. The pack's rule row is the pack's to write; its words are not the pack's
+/// to keep. A claim of a pack's Claim kind is the exception: it is taken out only by that pack ([`not_a_packs_claim_kind`]).
+fn not_a_packs_own(cx: &ActContext, facts: &CoreFacts<'_>, key: &RowKey, row: &Row, verb: &Name) -> Result<(), Refusal> {
+    if key.table == core_rows::memory::TABLE_CLAIM {
+        return not_a_packs_claim_kind(cx, facts, &row.kind, verb);
+    }
+    match facts.tables.kinds.owner_of(&row.kind) {
+        Some(pack) if *pack != core_pack::CORE && !key.table.is_under(&core_rows::memory::MEMORY) && !cx.is_own_act_of(pack) => {
+            Err(Refusal::new(super::words::ROW_OF_A_PACKS_KIND, format!("the row is of the kind {}, in a table of the pack {pack}: its rows are removed and archived by that pack's own verbs, not by {verb}", row.kind)))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Need CLAIM-KIND-DOOR of the fan-out: a Claim of a kind a PACK declares is that pack's to state, supersede and
+/// withdraw, by its own acts (`ActContext::is_own_act_of`), by its body through the Memory door, which takes only
+/// the pack's own kinds, and by its body's call of these verbs (`CoreFacts::called_by`); archived and deleted the
+/// same way (`memory.archive`, `memory.restore`, `memory.delete`, `memory.delete_own`). The core's generic claim
+/// verbs leave such a kind alone to every other caller, whoever holds the power to write,
+/// the Owner included: the pack's claim head may decide something (an ask stopped, a piece of evidence), and a claim
+/// stated through the core's verb is no act of that pack's. A claim of the core's own kind passes on to Memory.
+fn not_a_packs_claim_kind(cx: &ActContext, facts: &CoreFacts<'_>, kind: &Name, verb: &Name) -> Result<(), Refusal> {
+    match facts.tables.kinds.owner_of(kind) {
+        Some(pack) if *pack != core_pack::CORE && !cx.is_own_act_of(pack) && facts.called_by != Some(pack) => Err(Refusal::new(super::words::ROW_OF_A_PACKS_KIND, format!("the claim kind {kind} is declared by the pack {pack}: its claims are stated, superseded and withdrawn by that pack's own verbs, not by {verb}"))),
+        _ => Ok(()),
+    }
+}
+
+/// The row a write of Memory's names: read through the act's own reader by the judge of every read
+/// (`core_memory::write_target`), and inside the act's place. A row the caller is not shown answers the word of a
+/// row that is not there, and nothing is written.
 fn row_inside(view: &dyn View, cx: &ActContext, key: &RowKey) -> Result<Row, Refusal> {
-    let row = view.get(key).ok_or_else(|| Refusal::new(core_memory::words::NO_SUCH_ROW, "no such row"))?;
+    target_inside(view, cx, key, false)
+}
+
+/// The value a write of Memory's judges its target by: THE ACT'S CALLER alone, as the act's view judges the row
+/// for a read (`View::callers_value`, the judge of a pack's body's reads, reader by reader), or the act's scope
+/// where the view judges no caller (a bench). So an inner act a pack's body called judges the person it acts for,
+/// not that person met with the pack's own Grant (which reaches no row of its own kinds unless it holds the read
+/// power), and the Owner is judged over the row's own world. It can NOT widen what the caller is shown: the
+/// powers of every holder on the way are the Gate's, judged before the body.
+fn callers_value(view: &dyn View, cx: &ActContext, key: &RowKey) -> core_rows::scope::ScopeValue {
+    view.callers_value(key).unwrap_or_else(|| cx.scope.clone())
+}
+
+/// True when the act's caller ([`callers_value`]) is shown the row at `key` for a write (`core_memory::write_target`;
+/// with `ignoring_archive`, an archived row its reader would be shown but for its archive passes too): THE one test
+/// every write of Memory's asks of a row it hangs on, scans or takes beside its target.
+fn shown_for_write(view: &dyn View, cx: &ActContext, key: &RowKey, ignoring_archive: bool) -> bool {
+    core_memory::write_target(view, &callers_value(view, cx, key), key, ignoring_archive).is_ok()
+}
+
+/// A write that HANGS ON other rows (a claim on its subject, a row on its `written_from` sources) reads each of them
+/// first through the act's caller by the judge of every read: a subject the caller is not shown answers the word of
+/// a row that is not there (`memory.no_such_row`), and a source it is not shown, or one not there, the word the Memory
+/// door gives a body for it (`memory.source_not_shown`), so neither answer tells a hidden row from an absent one. A
+/// subject not there is left to Memory's own rule. It can NOT open a row: it judges, and writes nothing.
+fn hangs_on_shown(view: &dyn View, cx: &ActContext, subject: Option<EntityId>, written_from: &[RowKey]) -> Result<(), Refusal> {
+    if let Some(key) = subject.map(entity_key).filter(|key| view.get(key).is_some()) {
+        core_memory::write_target(view, &callers_value(view, cx, &key), &key, true)?;
+    }
+    let shown = |key: &RowKey| view.get(key).is_some() && shown_for_write(view, cx, key, true);
+    match written_from.iter().find(|key| core_memory::shapes::is_content_table(&key.table) && !shown(key)) {
+        Some(_) => Err(Refusal::new(core_memory::words::SOURCE_NOT_SHOWN, "a row named as a source is not a row this caller is shown")),
+        None => Ok(()),
+    }
+}
+
+/// The act's view with every claim its caller is not shown left out of a scan of Memory's claim table: what a claim
+/// verb of the core hands Memory's claim move, which reads the person's own word on the subject there
+/// (`persons_word`), so B's claim is neither held nor approved by a claim of A's that B is not shown. Every other
+/// read passes as it stands. It can NOT give a row the act's view does not.
+struct ClaimsShownToCaller<'a> {
+    view: &'a dyn View,
+    cx: &'a ActContext,
+}
+
+impl View for ClaimsShownToCaller<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.view.get(key)
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let shown = |key: &[u8]| shown_for_write(self.view, self.cx, &RowKey::new(table.clone(), key.to_vec()), false);
+        self.view.scan(table, prefix).into_iter().filter(|(key, _)| *table != core_rows::memory::TABLE_CLAIM || shown(key)).collect()
+    }
+    fn seq(&self) -> u64 {
+        self.view.seq()
+    }
+    fn callers_value(&self, key: &RowKey) -> Option<core_rows::scope::ScopeValue> {
+        self.view.callers_value(key)
+    }
+    fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+        self.view.kind_of(kind)
+    }
+}
+
+/// [`row_inside`]; with `ignoring_archive`, an archived row its reader would be shown but for its archive passes too
+/// (a restore, a put over an archived entity).
+fn target_inside(view: &dyn View, cx: &ActContext, key: &RowKey, ignoring_archive: bool) -> Result<Row, Refusal> {
+    let row = core_memory::write_target(view, &callers_value(view, cx, key), key, ignoring_archive)?;
     inside_act_place(cx, &row.place)?;
     Ok(row)
 }
@@ -360,6 +539,7 @@ fn seen(rows: Vec<core_rows::memory::Seen>) -> Vec<SeenRow> {
 
 fn put_record(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: PutRecordInput = args(&put_record_decl(), cx, input)?;
+    hangs_on_shown(view, cx, None, &a.written_from)?;
     let kind = kind_decl(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
     let new = NewRecord {
@@ -377,12 +557,14 @@ fn put_record(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 
 fn put_entity(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: PutEntityInput = args(&put_entity_decl(), cx, input)?;
+    hangs_on_shown(view, cx, None, &a.written_from)?;
     let kind = kind_decl(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
-    let id = EntityId::of(&[a.kind.as_str().as_bytes(), &origin_or_act(a.origin, cx)]);
-    // Rewriting an entity that is there moves it to the act's place: it must sit inside it now.
-    if let Some(old) = view.get(&entity_key(id)) {
-        inside_act_place(cx, &old.place)?;
+    let id = core_memory::entity_id(&a.kind, &origin_or_act(a.origin, cx));
+    // Rewriting an entity that is there moves it to the act's place: it must sit inside it now, and be shown to
+    // the caller (a row the caller is not shown is not the caller's to rewrite).
+    if view.get(&entity_key(id)).is_some() {
+        target_inside(view, cx, &entity_key(id), true)?;
     }
     let mut body = EntityBody::new(a.kind, a.label);
     body.fields = a.fields;
@@ -395,6 +577,7 @@ fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     let a: EditDocumentInput = args(&edit_document_decl(), cx, input)?;
     let key = entity_key(a.entity);
     let row = row_inside(view, cx, &key)?;
+    hangs_on_shown(view, cx, None, &a.written_from)?;
     let entity: EntityBody =
         row.read().ok_or_else(|| Refusal::new(core_memory::words::WRONG_SHAPE, "the row named is not an entity"))?;
     let kind = kind_decl(facts, &entity.kind)?;
@@ -406,27 +589,34 @@ fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
 
 fn state_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: StateClaimInput = args(&state_claim_decl(), cx, input)?;
+    // A claim is a write on its subject: the subject is read through the caller first.
+    hangs_on_shown(view, cx, Some(a.subject), &a.written_from)?;
+    not_a_packs_claim_kind(cx, facts, &a.kind, &STATE_CLAIM)?;
     let kind = kind_decl(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
     let subject = a.subject;
-    let (id, batch) = core_memory::state_claim(view, kind, &wcx, new_claim(a, cx))?;
+    let (id, batch) = core_memory::state_claim(&ClaimsShownToCaller { view, cx }, kind, &wcx, new_claim(a, cx))?;
     Ok(answer(&claim_key(subject, id), batch))
 }
 
 fn supersede_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SupersedeClaimInput = args(&supersede_claim_decl(), cx, input)?;
-    row_inside(view, cx, &claim_key(a.claim.subject, a.old))?;
+    hangs_on_shown(view, cx, Some(a.claim.subject), &a.claim.written_from)?;
+    let old = row_inside(view, cx, &claim_key(a.claim.subject, a.old))?;
+    not_a_packs_claim_kind(cx, facts, &old.kind, &SUPERSEDE_CLAIM)?;
+    not_a_packs_claim_kind(cx, facts, &a.claim.kind, &SUPERSEDE_CLAIM)?;
     let kind = kind_decl(facts, &a.claim.kind)?;
     let wcx = write_context(cx, facts)?;
     let subject = a.claim.subject;
-    let (id, batch) = core_memory::supersede_claim(view, kind, &wcx, a.old, new_claim(a.claim, cx))?;
+    let (id, batch) = core_memory::supersede_claim(&ClaimsShownToCaller { view, cx }, kind, &wcx, a.old, new_claim(a.claim, cx))?;
     Ok(answer(&claim_key(subject, id), batch))
 }
 
 fn withdraw_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ClaimRef = args(&withdraw_claim_decl(), cx, input)?;
+    hangs_on_shown(view, cx, Some(a.subject), &[])?;
     let key = claim_key(a.subject, a.id);
-    row_inside(view, cx, &key)?;
+    not_a_packs_claim_kind(cx, facts, &row_inside(view, cx, &key)?.kind, &WITHDRAW_CLAIM)?;
     let batch = core_memory::withdraw_claim(view, &write_context(cx, facts)?, a.subject, a.id)?;
     Ok(answer(&key, batch))
 }
@@ -458,6 +648,14 @@ fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFa
     Ok(read_answer(&core_memory::read_document(view, &cx.scope, entity)))
 }
 
+/// Need G37, the String door's limit: Memory's `read_document_at` through the reader's scope, with what the text
+/// leaves out named (`None`: the one answer of `MemoryCalls::read_at`).
+fn read_document_at(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let a: DocumentAt = args(&read_document_at_decl(), cx, input)?;
+    let read = core_memory::read_document_at(view, &cx.scope, a.document, a.at.as_ref());
+    Ok(read_answer(&read.map(|read| DocumentSeen { text: read.text, version: read.version, waiting: read.waiting, skipped: read.skipped })))
+}
+
 fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SearchQuery = args(&search_decl(), cx, input)?;
     let query = Query { words: a.words, vector: a.vector, vector_space: None, tables: a.tables, limit: limit(a.limit) };
@@ -470,31 +668,47 @@ fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>
 
 fn archive(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&archive_decl(), cx, input)?;
-    row_inside(view, cx, &key)?;
+    not_a_packs_own(cx, facts, &key, &row_inside(view, cx, &key)?, &ARCHIVE)?;
     let batch = core_memory::archive(view, &write_context(cx, facts)?, &key)?;
     Ok(answer(&key, batch))
 }
 
-fn restore(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn restore(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&restore_decl(), cx, input)?;
-    row_inside(view, cx, &key)?;
+    // A row a pack archived is that pack's to restore, as to archive.
+    not_a_packs_own(cx, facts, &key, &target_inside(view, cx, &key, true)?, &RESTORE)?;
     let batch = core_memory::restore(view, &key)?;
     Ok(answer(&key, batch))
 }
 
 /// The delete of one row with what the kinds in force declare as going with it (`KindDecl::erased_with`; need
 /// G85), every row it reaches judged before the batch is answered ([`judge_reach`]).
-fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, power: Name) -> Result<CoreAnswer, Refusal> {
-    let (statement, batch) = core_memory::delete_with(view, &facts.tables.kinds, &write_context(cx, facts)?, &key, core_memory::DeleteCause::Asked)?;
-    judge_reach(cx, view, facts, power, &statement)?;
+/// A claim of a pack's kind that goes with the row is that pack's to take out: the
+/// whole delete is refused ([`not_a_packs_claim_kind`]); an erase is not judged so.
+/// With `children` (need TASK-DEL: the kind's parent field and the person's pick), the delete takes the pick
+/// (`core_memory::delete_with_children`) over the rows the act's view gives.
+fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, power: Name, verb: &Name, children: Children<'_>) -> Result<CoreAnswer, Refusal> {
+    let shown = |row: &RowKey| shown_for_write(view, cx, row, true);
+    judge_children(view, &shown, facts, &key, children)?;
+    let wcx = write_context(cx, facts)?;
+    let (statement, batch) = match children {
+        None => core_memory::delete_with(view, &facts.tables.kinds, &wcx, &key, core_memory::DeleteCause::Asked)?,
+        Some((field, pick)) => core_memory::delete_with_children(view, &shown, &facts.tables.kinds, &wcx, &key, core_memory::DeleteCause::Asked, field, pick)?,
+    };
+    judge_reach(cx, view, &shown, facts, power.clone(), &statement)?;
+    judge_promoted(cx, view, facts, power, &key, children)?;
+    for claim in statement.reach.iter().filter(|reached| reached.key != statement.asked && reached.key.table == core_rows::memory::TABLE_CLAIM).filter_map(|reached| view.get(&reached.key)) {
+        not_a_packs_claim_kind(cx, facts, &claim.kind, verb)?;
+    }
     Ok(answer(&key, batch))
 }
 
 /// Every row a delete or an erase takes beside the asked one is judged by the test of the asked row, and ONE row
 /// that fails refuses the whole act: its place is within the caller's reach for the verb's power, and for "one's
-/// own" its writer is the actor. Memory's own side rows of a reached row (its lineage, marks and index entries)
+/// own" its writer is the actor, and `shown` takes it (the caller is shown it, or for an erase, it is the erase's:
+/// `core_memory::erase_target`). Memory's own side rows of a reached row (its lineage, marks and index entries)
 /// are no one's statement and are not asked for a writer. A row this machine no longer holds has neither.
-fn judge_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: Name, statement: &core_memory::EraseStatement) -> Result<(), Refusal> {
+fn judge_reach(cx: &ActContext, view: &dyn View, shown: &dyn Fn(&RowKey) -> bool, facts: &CoreFacts<'_>, power: Name, statement: &core_memory::EraseStatement) -> Result<(), Refusal> {
     let own = power == powers::DELETE_OWN;
     let reach = crate::core_body::within_reach(cx, view, facts, power);
     for reached in statement.reach.iter().filter(|reached| reached.key != statement.asked) {
@@ -505,6 +719,57 @@ fn judge_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: N
         if own && a_statement && reached.writer.is_some_and(|writer| writer != cx.actor.id) {
             return Err(Refusal::new(super::words::NOT_OWN_ROW, "a row that goes with the row named was written by someone else"));
         }
+        // A row the caller is not shown answers as a row that is not there (the one word of `write_target`): the
+        // refusal tells no one that a hidden row hangs on the caller's own.
+        if a_statement && reached.key.table.is_under(&core_rows::memory::MEMORY) && view.get(&reached.key).is_some() && !shown(&reached.key) {
+            return Err(Refusal::new(core_memory::words::NO_SUCH_ROW, "no row this caller is shown stands at every key that goes with the row named"));
+        }
+    }
+    Ok(())
+}
+
+/// Need TASK-DEL: a kind's parent field and the person's pick for its children.
+type Children<'f> = Option<(&'f str, Option<core_memory::ChildPick>)>;
+
+/// The field in which entities of the row's kind name their parent, when a pack in force declares one.
+fn parent_field<'f>(facts: &CoreFacts<'f>, row: &Row) -> Option<&'f str> {
+    facts.parent_fields.iter().find(|(kind, _)| *kind == row.kind).map(|(_, field)| field.as_str())
+}
+
+/// Need TASK-DEL: the pick is judged over the WHOLE vault (`CoreFacts::children_in_vault`), as a pack's delete is: a
+/// child the act's view does not give still makes the entity a parent, so with no pick it is refused with the word
+/// that names the picks (which tells no more than that children exist; the old verbs hand no pick), and a pick that
+/// would take or write again a row the view does not give is refused with Memory's one word `memory.not_shown`. No
+/// hidden child is touched, and none is left naming a gone parent.
+fn judge_children(view: &dyn View, shown: &dyn Fn(&RowKey) -> bool, facts: &CoreFacts<'_>, key: &RowKey, children: Children<'_>) -> Result<(), Refusal> {
+    use core_memory::ChildPick;
+    let Some((field, pick)) = children else { return Ok(()) };
+    let mut next = (facts.children_in_vault)(key, field);
+    if next.is_empty() {
+        return Ok(());
+    }
+    let why = "this entity has children: pick `cascade` (the whole subtree goes with it) or `promote` (its children are handed to its parent)";
+    let pick = pick.ok_or_else(|| Refusal::new(core_memory::words::CHILDREN_NEED_A_PICK, why))?;
+    // A promote writes the children again; a cascade takes the whole subtree.
+    let mut touched = std::collections::BTreeSet::from([key.clone()]);
+    while let Some(at) = next.pop() {
+        if touched.insert(at.clone()) && pick == ChildPick::Cascade {
+            next.extend((facts.children_in_vault)(&at, field));
+        }
+    }
+    if touched.iter().any(|row| view.get(row).is_none() || !shown(row)) {
+        return Err(Refusal::new(core_memory::words::NOT_SHOWN, "no row of this subtree that this reader is shown stands at every key the pick reaches"));
+    }
+    Ok(())
+}
+
+/// Need TASK-DEL: a promote writes each child again with its new parent, so each child is judged as a row a delete
+/// reaches is: its place within the caller's reach for the verb's power.
+fn judge_promoted(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: Name, key: &RowKey, children: Children<'_>) -> Result<(), Refusal> {
+    let Some((field, Some(core_memory::ChildPick::Promote))) = children else { return Ok(()) };
+    let reach = crate::core_body::within_reach(cx, view, facts, power);
+    if core_memory::children_of(view, key, field).iter().filter_map(|child| view.get(child)).any(|child| !reach.covers(&child.place)) {
+        return Err(Refusal::new(super::words::OUTSIDE_THE_PLACE, "a child the promote writes again sits beyond the caller's reach"));
     }
     Ok(())
 }
@@ -512,8 +777,20 @@ fn judge_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, power: N
 fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_decl(), cx, input)?;
     not_another_notions(&key)?;
-    row_inside(view, cx, &key)?;
-    delete_row(cx, view, facts, key, powers::DELETE)
+    let row = target_inside(view, cx, &key, true)?;
+    not_a_packs_own(cx, facts, &key, &row, &DELETE)?;
+    delete_row(cx, view, facts, key, powers::DELETE, &DELETE, parent_field(facts, &row).map(|field| (field, None)))
+}
+
+/// Need TASK-DEL: `memory.delete` with the person's pick ([`PickedRow`]), under the same power and the same checks;
+/// each row a cascade takes is judged as its own delete, each child a promote writes again as a row within reach.
+/// It can NOT reach a child the act's view does not give: such a row is neither taken nor written again.
+fn delete_picked(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let PickedRow { key, pick } = args(&delete_picked_decl(), cx, input)?;
+    not_another_notions(&key)?;
+    let row = target_inside(view, cx, &key, true)?;
+    not_a_packs_own(cx, facts, &key, &row, &DELETE_PICKED)?;
+    delete_row(cx, view, facts, key, powers::DELETE, &DELETE_PICKED, parent_field(facts, &row).map(|field| (field, pick)))
 }
 
 /// "Delete one's own items" (ARCH-0043 `#delete-own-items`): a row the actor wrote, by the stamp.
@@ -521,11 +798,12 @@ fn delete(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
 fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&delete_own_decl(), cx, input)?;
     not_another_notions(&key)?;
-    let row = row_inside(view, cx, &key)?;
+    let row = target_inside(view, cx, &key, true)?;
+    not_a_packs_own(cx, facts, &key, &row, &DELETE_OWN)?;
     if row.stamp.who != cx.actor.id {
         return Err(Refusal::new(super::words::NOT_OWN_ROW, "the row was written by someone else"));
     }
-    delete_row(cx, view, facts, key, powers::DELETE_OWN)
+    delete_row(cx, view, facts, key, powers::DELETE_OWN, &DELETE_OWN, parent_field(facts, &row).map(|field| (field, None)))
 }
 
 /// Memory's erase, TAKEN in one commit (card T11): the mark, the purge, the owed sweep and the
@@ -535,16 +813,41 @@ fn delete_own(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 /// every roster that names them (SC5).
 fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&erase_decl(), cx, input)?;
+    let field = view.get(&key).and_then(|row| parent_field(facts, &row));
+    erase_row(cx, view, facts, key, &ERASE, field.map(|field| (field, None)))
+}
+
+/// Need TASK-DEL: `memory.erase` with the person's pick ([`PickedRow`]): a cascade takes the rows below into the one
+/// erase case, each judged as its own erase; a promote writes each child again, judged as a row within reach. It can
+/// NOT reach a child the act's view does not give.
+fn erase_picked(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let PickedRow { key, pick } = args(&erase_picked_decl(), cx, input)?;
+    let field = view.get(&key).and_then(|row| parent_field(facts, &row));
+    erase_row(cx, view, facts, key, &ERASE_PICKED, field.map(|field| (field, pick)))
+}
+
+/// The erase of the verb `verb`, whose name its entry of the vault's activity carries.
+fn erase_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, verb: &Name, children: Children<'_>) -> Result<CoreAnswer, Refusal> {
     not_another_notions(&key)?;
     // TRIAL[verbs-a-11]: a deleted row is gone with its place, so an erase of it cannot be held to the act's place; only the guarded effect fences it.
+    // A row the caller is not shown is not the caller's to erase, and is answered before its place says it exists;
+    // the Owner's erase reaches every row.
+    core_memory::erase_target(view, &callers_value(view, cx, &key), &key)?;
     let found = view.get(&key);
     if let Some(row) = &found {
         inside_act_place(cx, &row.place)?;
     }
+    let shown = |row: &RowKey| core_memory::erase_target(view, &callers_value(view, cx, row), row).is_ok();
     // The kinds handed in are the register in force on this machine, WHOLE: with a register cut down to one pack's
     // kinds an erase of a row whose kind is not in it takes what every kind of its table declares.
-    let (statement, batch) = core_memory::erase_taken_with(view, &facts.tables.kinds, &write_context(cx, facts)?, &key)?;
-    judge_reach(cx, view, facts, powers::ERASE, &statement)?;
+    judge_children(view, &shown, facts, &key, children)?;
+    let wcx = write_context(cx, facts)?;
+    let (statement, batch) = match children {
+        None => core_memory::erase_taken_with(view, &facts.tables.kinds, &wcx, &key)?,
+        Some((field, pick)) => core_memory::erase_with_children(view, &shown, &facts.tables.kinds, &wcx, &key, field, pick)?,
+    };
+    judge_reach(cx, view, &shown, facts, powers::ERASE, &statement)?;
+    judge_promoted(cx, view, facts, powers::ERASE, &key, children)?;
     // What the erase names beside the rows: the large bytes they use (Memory's closure, asked over the same view).
     let large_bytes = core_memory::erased_with(view, &facts.tables.kinds, facts.large_bytes_of, &key, core_memory::Walk::Erase(core_memory::DERIVED_ON_ERASE)).large_bytes;
     let mut erased = answer(&Erased { statement, large_bytes }, batch);
@@ -554,6 +857,14 @@ fn erase(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
         erased.batch = erased.batch.and(core_checkin::erase_person(view, core_people::PersonId(person))).and(rosters);
         erased.acts = acts;
     }
+    // The erased id leaves every holders list (the row only named holders read), for EVERY erase of an entity's id,
+    // whether or not a person's row is held here: the one condition the arriving side keeps too.
+    if key.table == core_rows::memory::TABLE_ENTITY && let Some(id) = core_base::fingerprint::Id::from_stored(&key.key) {
+        erased.batch = erased.batch.and(core_memory::holders_without(view, id));
+    }
+    // The ruling ERASE-WAIT: the erase's entry of the vault's activity, in the erase's own commit.
+    let what = if person.is_some() { core_checkin::Erased::Person } else { core_checkin::Erased::Row(key.clone()) };
+    erased.batch = erased.batch.and(crate::core_body::erase_entry(cx, verb.clone(), what, person.map(core_people::PersonId)));
     Ok(erased)
 }
 
@@ -696,6 +1007,8 @@ mod tests {
     fn a_newer_claim_stands_beside_the_old_one_which_is_closed() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
+        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
+        b.owner(ana);
         let new = PutEntityInput { kind: KIND_NOTE, origin: b"origin-2".to_vec(), label: "bob".into(), fields: BTreeMap::new(), level: 0, written_from: Vec::new() };
         b.call(&PUT_ENTITY, ana, world(), &new).unwrap();
         let bob = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-2"]);
@@ -730,6 +1043,8 @@ mod tests {
     fn archive_restore_and_delete_move_a_row_as_memory_says() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
+        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
+        b.owner(ana);
         let dreamer = b.person("dreamer", PersonKind::Agent);
         let key: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("a note", Source::Observed)).unwrap());
         b.call(&ARCHIVE, ana, world(), &key).unwrap();
@@ -738,7 +1053,8 @@ mod tests {
         assert!(hidden.is_none(), "an archived row is not shown");
         b.call(&RESTORE, ana, world(), &key).unwrap();
         assert_eq!(presence(&b.view(), &key), Some(PresenceState::Shown));
-        assert_eq!(b.call(&DELETE_OWN, dreamer, world(), &key).unwrap_err().word, super::super::words::NOT_OWN_ROW);
+        // The dreamer is shown nothing of ana's row: its delete is answered as for a row that is not there.
+        assert_eq!(b.call(&DELETE_OWN, dreamer, world(), &key).unwrap_err().word, core_memory::words::NO_SUCH_ROW);
         b.call(&DELETE_OWN, ana, world(), &key).unwrap();
         assert_eq!(presence(&b.view(), &key), Some(PresenceState::Deleted));
         assert!(b.view().get(&key).is_none());
@@ -748,6 +1064,8 @@ mod tests {
     fn a_move_on_a_row_outside_the_acts_place_is_refused() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
+        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
+        b.owner(ana);
         let key: RowKey = output(&b.call(&PUT_RECORD, ana, project("garden"), &record_input("a note", Source::Observed)).unwrap());
         // The Gate judged the power at the kitchen; the row sits in the garden.
         let refused = b.call(&DELETE, ana, project("kitchen"), &key).unwrap_err();
@@ -766,7 +1084,11 @@ mod tests {
         let entity = |origin: &[u8]| PutEntityInput { kind: KIND_NOTE, origin: origin.to_vec(), label: "plan".into(), fields: BTreeMap::new(), level: 0, written_from: Vec::new() };
         let claim = |subject: EntityId| StateClaimInput { kind: KIND_CLAIM, subject, predicate: Name::new("memory.trial_lives_in"), value: "porto".into(), holds: Window::ALWAYS, source: Source::UserStated, stake: Stake::Ordinary, level: 0, written_from: Vec::new(), origin: b"a claim".to_vec() };
         let shared: RowKey = output(&b.call(&PUT_ENTITY, ana, world(), &entity(b"shared")).unwrap());
+        // A claim is a write on its subject: ben is shown the entity he states a claim about (the bench's Owner, then).
+        b.owner(ben);
         let bens: RowKey = output(&b.call(&STATE_CLAIM, ben, world(), &claim(EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"shared"]))).unwrap());
+        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
+        b.owner(ana);
         assert_eq!(b.call(&DELETE_OWN, ana, world(), &shared).unwrap_err().word, super::super::words::NOT_OWN_ROW, "the claim about it is another person's");
         assert!(b.view().get(&shared).is_some() && b.view().get(&bens).is_some(), "nothing of the refused delete landed");
 
@@ -780,6 +1102,8 @@ mod tests {
     fn erase_gives_the_first_commit_and_the_statement() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
+        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
+        b.owner(ana);
         let source: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("secret", Source::Observed)).unwrap());
         let mut derived = record_input("summary of secret", Source::Inferred);
         derived.written_from = vec![source.clone()];
@@ -814,6 +1138,8 @@ mod tests {
     fn a_redaction_replaces_the_words_in_place() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
+        // A caller is shown the row it moves (a row a caller is not shown is not the caller's to write).
+        b.owner(ana);
         let key: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("call 555 0101", Source::Observed)).unwrap());
         b.call(&REDACT, ana, world(), &Redaction { key: key.clone(), text: "call [redacted]".into() }).unwrap();
         let body: RecordBody = b.view().get(&key).unwrap().read().unwrap();
@@ -896,7 +1222,8 @@ mod tests {
         let reader = b.person("reader", PersonKind::Human);
         let erased: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("secret", Source::Observed)).unwrap());
         let kept: RowKey = output(&b.call(&PUT_RECORD, ana, world(), &record_input("kept", Source::Observed)).unwrap());
-        b.call(&ERASE, ana, world(), &erased).unwrap();
+        // The Owner erases it: ana is shown nothing at the bench, and a row a caller is not shown is not the caller's to erase.
+        b.call(&ERASE, owner, world(), &erased).unwrap();
         let elsewhere = Place::whole_world(id("another world"));
         let mut report = |who, place, key: &RowKey| b.call(&READ_ERASE, who, place, key).map(|a| a.output);
         let out_of_reach = report(reader, elsewhere, &erased);

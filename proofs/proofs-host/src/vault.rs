@@ -29,6 +29,7 @@ use core_secret::{KeyHandle, Keystore};
 use core_setting::SettingPlace;
 use core_vault::SignedAct;
 use host_node::outside::{Network, NoPath, Reached, SharedPath};
+use host_node::runner::{BoundedRunner, InProgramFence, Runner, RunnerBudget};
 use host_node::{Host, Opening};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -44,11 +45,18 @@ pub struct Build {
     /// Where each destination's name leads; one request may take 10 s and one answer 1 MiB unless a test says
     /// otherwise.
     pub network: Network,
+    /// The interpreters of the base host's in-program runner (need G23), each under the name of its fence. Empty:
+    /// the host hands the vault no runner, and every call of the runner port is refused.
+    pub fences: Vec<(Name, Arc<dyn InProgramFence>)>,
+    /// The gate on the raise of the policy's signature line (the base host's `Opening::line_raise_allowed`): false
+    /// by default, as in the base host; on only in a test that asks for it ([`Build::allowing_line_raise`]).
+    pub line_raise_allowed: bool,
 }
 
 impl Default for Build {
     fn default() -> Build {
-        Build { compiled: Vec::new(), bodies: Vec::new(), network: Network { deadline: Duration::from_secs(10), largest_answer: 1 << 20, ..Network::reaching_nothing() } }
+        let network = Network { deadline: Duration::from_secs(10), largest_answer: 1 << 20, ..Network::reaching_nothing() };
+        Build { compiled: Vec::new(), bodies: Vec::new(), fences: Vec::new(), network, line_raise_allowed: false }
     }
 }
 
@@ -57,6 +65,29 @@ impl Build {
     pub fn with_pack(mut self, declaration: Declaration, body: impl CompiledBody + Send + Sync + 'static) -> Build {
         self.compiled.push(declaration);
         self.bodies.push(Arc::new(body));
+        self
+    }
+
+    /// The same build with one more pack compiled in that has NO body (`BodyForm::None`): its declaration alone
+    /// (need G194). The host is handed the declaration and no body for it; its kinds and keys come with the build.
+    /// It can NOT add a verb, job or hook: a bodyless declaration that names one stops the build.
+    pub fn with_declaration(mut self, declaration: Declaration) -> Build {
+        self.compiled.push(declaration);
+        self
+    }
+
+    /// The same build with the raise of the policy's signature line above format 1 allowed: for the tests of the pin
+    /// line and of the order machine, which build what the default build keeps closed.
+    pub fn allowing_line_raise(mut self) -> Build {
+        self.line_raise_allowed = true;
+        self
+    }
+
+    /// The same build with the base host's in-program runner handed to the vault, `fence` among its interpreters:
+    /// each open makes a NEW runner of them (a reopen ends every guest), a step bounded by 100,000 units of fuel and
+    /// 10 s. It can NOT reach a row, a verb or a port: the Gate hands the runner code, input and import answers only.
+    pub fn with_in_program_runner(mut self, fence: Name, interpreter: Arc<dyn InProgramFence>) -> Build {
+        self.fences.push((fence, interpreter));
         self
     }
 
@@ -129,13 +160,19 @@ impl Vault {
     /// Closes the vault if it is open and opens its folders again with the build as it stands.
     pub fn reopen(&mut self) {
         self.close();
-        let Build { compiled, bodies, network } = self.build.clone();
+        let Build { compiled, bodies, network, fences, line_raise_allowed } = self.build.clone();
         let start = match (self.joining, self.hosted) {
             (true, _) => core_gate::open::Start::Joining,
             (false, true) => core_gate::open::Start::HostedFor { account: Id::of(Purpose::new("proofs.host_sign_up"), &[b"the Owner's account"]) },
             (false, false) => core_gate::open::Start::OwnersKey,
         };
-        self.host = Some(open(Opening { compiled, bodies, network, start, path: self.path.clone(), ..self.machine.opening() }));
+        let mut opening = Opening { compiled, bodies, network, start, line_raise_allowed, path: self.path.clone(), ..self.machine.opening() };
+        if !fences.is_empty() {
+            let runner = Runner::new(fences).unwrap_or_else(|refusal| panic!("the runner takes the interpreters: {refusal}"));
+            let budget = RunnerBudget { fuel: 100_000, step: Duration::from_secs(10), setting: Name::new("proofs.runner_step_budget") };
+            opening.ports.runner = Some(Box::new(BoundedRunner { runner, budget }));
+        }
+        self.host = Some(open(opening));
     }
 
     pub fn close(&mut self) {
@@ -262,6 +299,11 @@ impl Vault {
         decode(&done(self.owner_answer(verb.clone(), args, place), &verb).0)
     }
 
+    /// The public half of a key on the device ([`Vault::let_in`]): what a call that names that key is handed.
+    pub fn public_key_of(&self, key: &KeyHandle) -> core_secret::PublicKey {
+        self.device.lock().expect("the device").public(key).expect("a key of the device")
+    }
+
     /// One call of the person whose key is on the device: the Gate's answer as it is.
     pub fn call_as<T: Serialize>(&mut self, key: &KeyHandle, verb: Name, args: &T, place: Place) -> CallAnswer {
         self.call(Some(*key), verb, frame_of(args), place)
@@ -351,6 +393,15 @@ impl Vault {
     pub fn confirm_the_one_open_ask(&mut self) -> Vec<Receipt> {
         self.answer_the_one_open_ask();
         self.ticks(8)
+    }
+
+    /// The Owner confirms every ask that is open, none when none is, and the ticks that resume what was held: their
+    /// receipts and what they refused.
+    pub fn confirm_every_open_ask(&mut self) -> (Vec<Receipt>, Vec<Refusal>) {
+        for ask in self.open_asks() {
+            self.answer(&ask);
+        }
+        self.ticks_and_refusals(8)
     }
 
     /// The Owner confirms the open ask of THIS held act, whatever else is open. No tick.

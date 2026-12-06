@@ -86,11 +86,39 @@ pub fn roster(view: &dyn View, project: ProjectId) -> Option<Roster> {
 
 /// The links of every project whose state in force this view can read.
 pub fn links(view: &dyn View) -> Links {
-    view.scan(&TABLE_IN_FORCE, b"")
+    links_as(view, &BTreeMap::new())
+}
+
+/// [`links`], with the states in force `fresh` gives (what a batch being made leaves of a project;
+/// `None`: it deletes the row) over the rows.
+pub(crate) fn links_as(view: &dyn View, fresh: &Fresh) -> Links {
+    let mut links: Links = view
+        .scan(&TABLE_IN_FORCE, b"")
         .into_iter()
         .filter_map(|(key, _)| Id::from_stored(&key).map(ProjectId))
         .filter_map(|p| read_in_force(view, p).map(|f| (p, Link { place: f.place, parents: f.seats.parents })))
-        .collect()
+        .collect();
+    for (p, f) in fresh {
+        match f {
+            Some(f) => links.insert(*p, Link { place: f.place, parents: f.seats.parents.clone() }),
+            None => links.remove(p),
+        };
+    }
+    links
+}
+
+/// The states in force a batch being made leaves of some projects, over their rows (`None`: the
+/// batch deletes the row).
+pub(crate) type Fresh = BTreeMap<ProjectId, Option<InForce>>;
+
+/// Every project this view holds a revision of, and the root: the projects whose state in force a
+/// machine folds for itself. The row of it never travels, so a project whose revisions arrived from a
+/// peer is here before its row is folded (need LANE-N4).
+pub fn held_projects(view: &dyn View) -> BTreeSet<ProjectId> {
+    let mut held: BTreeSet<ProjectId> =
+        view.scan(&TABLE_REVISION, b"").into_iter().filter_map(|(key, _)| key.get(..33).and_then(Id::from_stored).map(ProjectId)).collect();
+    held.extend(root_project(view));
+    held
 }
 
 /// The chain of parents of `project` (Scope's value, handed to Setting and Grant): every ancestor
@@ -104,12 +132,17 @@ pub fn parent_chain(view: &dyn View, project: ProjectId) -> Result<ParentChain, 
 /// they are (ARCH-0067 `#agents`).
 // TRIAL[project-9]: "each parent leader sits on its board" and "the Owners sit on every board through the root" are read together as: the lead and the board of every ancestor rank Board below it.
 pub fn through_parent(view: &dyn View, parents: impl IntoIterator<Item = ProjectId>) -> BTreeMap<ProjectId, BTreeSet<PersonId>> {
-    let links = links(view);
+    through_parent_as(view, parents, &BTreeMap::new())
+}
+
+/// [`through_parent`], with the states in force `fresh` gives over the rows.
+pub(crate) fn through_parent_as(view: &dyn View, parents: impl IntoIterator<Item = ProjectId>, fresh: &Fresh) -> BTreeMap<ProjectId, BTreeSet<PersonId>> {
+    let links = links_as(view, fresh);
     let mut out = BTreeMap::new();
     for p in parents {
         let mut set = BTreeSet::new();
         for a in std::iter::once(p).chain(ancestors(&links, p)) {
-            if let Some(f) = read_in_force(view, a) {
+            if let Some(f) = fresh.get(&a).cloned().unwrap_or_else(|| read_in_force(view, a)) {
                 set.extend(f.seats.board.iter().copied());
                 set.extend(f.seats.lead);
             }
@@ -139,7 +172,12 @@ pub fn root_project(view: &dyn View) -> Option<ProjectId> {
 /// Every project below `project`, for the Gate to fold again after a change of `project`'s seats
 /// (the board seated through a parent comes from the parent's state in force).
 pub fn descendants(view: &dyn View, project: ProjectId) -> Vec<ProjectId> {
-    let links = links(view);
+    descendants_as(view, project, &BTreeMap::new())
+}
+
+/// [`descendants`], with the states in force `fresh` gives over the rows.
+pub(crate) fn descendants_as(view: &dyn View, project: ProjectId, fresh: &Fresh) -> Vec<ProjectId> {
+    let links = links_as(view, fresh);
     links.keys().filter(|p| **p != project && ancestors(&links, **p).contains(&project)).copied().collect()
 }
 

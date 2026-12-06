@@ -88,6 +88,11 @@ pub(crate) fn notes() -> Declaration {
     d
 }
 
+/// The person who installs a pack in these tests.
+pub(crate) fn installer() -> core_decls::grant::Holder {
+    core_decls::grant::Holder::person(Id::of(Purpose::new("test.pack.give"), &[b"installer"]))
+}
+
 pub(crate) fn refused_with(r: Result<impl std::fmt::Debug, Refusal>, word: Name) -> Refusal {
     match r {
         Err(e) => {
@@ -211,6 +216,17 @@ fn validate_refuses_a_name_not_under_the_packs_own() {
     let mut d = mail(Version::new(1, 0, 0));
     d.kinds.push(KindDecl::new(n("mail.thread"), core_rows::memory::TABLE_RECORD, Shape::Record));
     validate(&d).expect("a pack's record kind in Memory's record table");
+}
+
+/// Need SI-EDGE: a pack declares a kind of edge between its entities in Memory's edge table, under its own name only.
+#[test]
+fn validate_takes_a_packs_edge_kind_in_memorys_edge_table() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds.push(KindDecl::new(n("mail.links_to"), core_rows::memory::TABLE_EDGE, Shape::Table));
+    validate(&d).expect("a pack's edge kind in Memory's edge table");
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds.push(KindDecl::new(n("other.links_to"), core_rows::memory::TABLE_EDGE, Shape::Table));
+    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
 }
 
 #[test]
@@ -353,10 +369,30 @@ fn a_reference_nobody_declares_is_refused() {
     let mut d = mail(Version::new(1, 0, 0));
     d.jobs = vec![JobDecl::new(n("mail.sweep"), When::Setting(n("setting.missing")))];
     refused_with(put_together(&core(), &[d]), words::UNKNOWN_REFERENCE);
+    // A heard kind (the packs' need TRAIN-N2): under a pack that is NOT in the build it waits for that pack, and the
+    // build is not refused; a kind nobody declares under a pack that IS here, under the pack's own name or under
+    // a notion of the core is still a reference nobody declares.
     let mut d = mail(Version::new(1, 0, 0));
     d.hears.push(n("notes.note"));
-    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
+    put_together(&core(), &[d.clone()]).expect("a heard kind of a pack that is not in the build waits for it");
     put_together(&core(), &[d, notes()]).expect("it hears a kind another pack of the build declares");
+    for nobody in ["notes.nothing", "mail.nothing", "memory.nothing"] {
+        let mut d = mail(Version::new(1, 0, 0));
+        d.hears.push(n(nobody));
+        refused_with(put_together(&core(), &[d, notes()]), words::UNKNOWN_REFERENCE);
+    }
+}
+
+/// A kind that says its rows go with the rows of another kind names a kind of the build, as `erased_with` does: a
+/// name nobody declares is refused at the build, and is not taken as a line that takes nothing with it.
+#[test]
+fn a_kind_that_goes_with_a_kind_nobody_declares_is_refused() {
+    let mut d = mail(Version::new(1, 0, 0));
+    d.kinds[0].goes_with = vec![n("notes.nobody")];
+    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
+    d.kinds[0].goes_with = vec![n("notes.note")];
+    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
+    put_together(&core(), &[d, notes()]).expect("it goes with a kind another pack of the build declares");
 }
 
 #[test]
@@ -619,7 +655,7 @@ fn the_core_reads_place_audience_and_money_from_the_frame_only() {
     let line = Id::of(WORLD, &[b"line"]);
     let alice = Audience::Person(Id::of(WORLD, &[b"alice"]));
     let shop = Audience::Contact(Id::of(WORLD, &[b"shop"]));
-    let frame = ActInput { place: Some(elsewhere), audience: vec![alice, shop], payer: Some(line), amount: None, args: b"opaque".to_vec(), recipients: Vec::new() };
+    let frame = ActInput { place: Some(elsewhere), audience: vec![alice, shop], payer: Some(line), amount: None, args: b"opaque".to_vec(), recipients: Vec::new(), binds: Vec::new() };
     let read = read_input(send, &place(), &frame.encode()).expect("reads");
     assert_eq!(read.place, elsewhere);
     assert_eq!(read.audience, vec![alice, shop]);
@@ -681,6 +717,9 @@ impl CoreCalls for FakeGate {
     }
     fn read_blob(&self, _view: &dyn View, _row: &core_rows::store::RowKey, _hash: &core_rows::store::BlobHash, _range: core_rows::store::ByteRange) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(words::NOT_INSTALLED, "nothing reads bytes here"))
+    }
+    fn fill_outcome(&self, _: &core_pack_api::PortCall) -> Option<core_pack_api::PortAnswer> {
+        None
     }
     fn call_port(&self, _call: &core_pack_api::PortCall, request: &[u8], _bound: Option<&core_pack_api::BoundEnvelope>) -> core_pack_api::PortAnswer {
         core_pack_api::PortAnswer::Answered(request.to_vec())
@@ -995,9 +1034,12 @@ fn pk2_pk9_a_reinstall_honours_a_passed_verdict_only_for_the_hash_it_judged() {
     let (row, batch) = install(&store.snapshot(), &m1, place()).unwrap();
     assert_eq!(row.state, PackState::Active);
     assert!(!batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
-    // Other bytes under the same name: a candidate, tested again.
+    // Other bytes under the same name and version: refused, one name and version stand for one hash (CF-13).
     let mut m1b = m1.clone();
     m1b.words.error_words.push(n("mail.refused"));
+    refused_with(install(&store.snapshot(), &m1b, place()), words::ALREADY_INSTALLED);
+    // Other bytes under a new version: a candidate, tested again.
+    m1b.version = Version::new(1, 0, 1);
     let (row, batch) = install(&store.snapshot(), &m1b, place()).unwrap();
     assert_eq!(row.state, PackState::Candidate);
     assert!(batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
@@ -1018,3 +1060,6 @@ fn pk10_two_request_shapes_that_can_match_one_request_with_two_classes_are_refus
     assert!(with(vec![shape("/v1/users/*/send", RequestClass::Send), shape("/v1/users/*/list", RequestClass::Read)]).is_ok());
     assert!(with(vec![shape("/v1/users/*", RequestClass::Send), shape("/v1/users/*/list", RequestClass::Read)]).is_ok());
 }
+
+#[path = "tests_job_call.rs"]
+mod job_call;

@@ -1,0 +1,641 @@
+//! Need G37: the text operations of a document, and the ONE fold that makes their text.
+//!
+//! An operation ([`DocumentOp`]) is a row of `memory.document` under its entity's id and its own id; its id is a
+//! hash of its content, its cause, its writer and its moment ([`op_id`]), and a row whose id does not match is
+//! read as no operation. The edits written before operations (`crate::shapes::DocumentEdit`, offset splices) are
+//! the base every line starts from: their live characters get places of their own ([`base_of`]), each edit a link of the head's line
+//! ([`Loaded::of`]), and once an
+//! entity holds an operation the old door's splice is written as an operation at the head (`crate::moves`), so
+//! the document has one head and one writer of it. The fold ([`Loaded`], then `fold_places`) is a pure function of a
+//! set of operations closed under cause, so two machines that hold the same rows read the same text, whatever order
+//! the rows came in.
+
+use crate::moves::{document_edits, no_such_row};
+use crate::shapes::{DocumentEdit, Source, TABLE_DOCUMENT, WriteContext, Writer};
+use crate::stored::Body;
+use crate::words;
+use crate::{EntityBody, EntityId};
+use crate::keys::ID_LEN;
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_rows::document::{CharId, CharSpan, DocumentId, DocumentOp, DocumentRead, OpId, TextChange, TextCursor, Version};
+use core_rows::scope::Moment;
+use core_rows::store::{Row, RowKey, View};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The kind of an operation's row, in `memory.document` beside the edits of the old door.
+pub const KIND_DOCUMENT_OP: Name = Name::new("memory.document_op");
+
+/// The most characters one operation inserts (or, emptied, keeps the places of). A longer insert is written as a
+/// chain of operations; an arrived row past it is skipped, so no stored length makes a read walk more than this.
+pub const MOST_CHARS_OF_ONE_OP: u32 = 1 << 16;
+
+/// The stored body of an operation's row, of a text ([`OpRow`]) or of a layout (`crate::layout_ops::LayoutOpRow`): the
+/// operation, who wrote it, where its words came from, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationRow<O> {
+    pub op: O,
+    pub writer: Writer,
+    pub source: Source,
+    pub at: Moment,
+}
+
+/// The stored body of a text operation's row.
+pub type OpRow = OperationRow<DocumentOp>;
+
+/// The id of an operation: a hash of its whole row (line, cause, place, text, deletes, writer and class, source,
+/// moment), taken with `emptied` at 0, so a row with the same id and another source or writer is no operation.
+pub fn op_id(row: &OpRow) -> OpId {
+    let mut whole = row.clone();
+    whole.op.emptied = 0;
+    OpId::of(&[&crate::stored::bytes(&whole)])
+}
+
+/// The key of an operation's row: its entity's id, then its own (two ids; an edit's key is two ids with a number
+/// between, so the two layouts never meet).
+pub fn op_key(entity: EntityId, op: OpId) -> RowKey {
+    let mut k = entity.0.to_stored().to_vec();
+    k.extend_from_slice(&op.0.to_stored());
+    RowKey::new(TABLE_DOCUMENT, k)
+}
+
+/// The entity and the operation of an operation's key: the inverse of [`op_key`].
+pub fn op_of_key(key: &RowKey) -> Option<(EntityId, OpId)> {
+    if key.table != TABLE_DOCUMENT || key.key.len() != 2 * ID_LEN {
+        return None;
+    }
+    let entity = EntityId(Id::from_stored(&key.key[..ID_LEN])?);
+    let op = OpId(Id::from_stored(&key.key[ID_LEN..])?);
+    (op_key(entity, op) == *key).then_some((entity, op))
+}
+
+/// Every operation row of an entity the view gives, by id. A row whose body does not read as an operation, or
+/// whose id is not the hash of its content, is left out: a version that names it is missing. An emptied
+/// operation (no words, its length kept) can no longer prove its id, so it is taken only under a mark that
+/// keeps its key out (an erase or a delete): no row of another machine's making hides words or deletes by it.
+pub fn op_rows(view: &dyn View, entity: EntityId) -> BTreeMap<OpId, (RowKey, Row, OpRow)> {
+    let mut ops = BTreeMap::new();
+    for (k, row) in view.scan(&TABLE_DOCUMENT, &entity.0.to_stored()) {
+        let key = RowKey::new(TABLE_DOCUMENT, k);
+        let Some((of, id)) = op_of_key(&key) else { continue };
+        let Some(body) = row.body::<OpRow>() else { continue };
+        let bound = if body.op.emptied > 0 {
+            body.op.insert.is_empty() && crate::marks::mark_of(view, &key).is_some_and(|mark| mark.keeps_out())
+        } else {
+            op_id(&body) == id
+        };
+        if of == entity && body.op.document.entity == entity && bound {
+            ops.insert(id, (key, row, body));
+        }
+    }
+    ops
+}
+
+/// The ops of an entity, by id, as the fold takes them.
+fn ops_of(view: &dyn View, entity: EntityId) -> BTreeMap<OpId, DocumentOp> {
+    op_rows(view, entity).into_iter().map(|(id, (_, _, row))| (id, row.op)).collect()
+}
+
+/// The id of the old door's edit at `key`: the `op` of its characters' places and of its link in the head's line
+/// (see [`Loaded::of`]).
+fn link_id(key: &[u8]) -> OpId {
+    OpId::of(&[b"legacy", key])
+}
+
+/// Every edit key of the old door that stands for `entity`, in their order: its edit reads, or an erase or a delete
+/// took it (its mark keeps the key out, whether its row stands emptied or was purged).
+pub(crate) fn edit_keys(view: &dyn View, entity: EntityId) -> BTreeSet<Vec<u8>> {
+    let probe = crate::shapes::key_bytes(&crate::shapes::document_key(entity, 0, entity.0));
+    let marked = view.scan(&crate::shapes::TABLE_MARK, &probe[..probe.len() - 8 - ID_LEN]).into_iter();
+    let marked = marked.filter(|(_, mark)| mark.body::<crate::marks::Mark>().is_some_and(|mark| mark.keeps_out())).filter_map(|(k, _)| crate::shapes::key_from_bytes(&k));
+    let marked = marked.filter(|key| crate::keys::document_key_parts(key).is_some_and(|(of, _, _)| of == entity));
+    document_edits(view, entity).into_iter().map(|(key, _, _)| key.key).chain(marked.map(|key| key.key)).collect()
+}
+
+/// The edits of the old door that read, in their order, each with its id ([`link_id`]); and every edit key that
+/// stands ([`edit_keys`]), in the same order, as a link: its id and the link of the same writer's edit before it.
+/// That is the edit its row names (`DocumentEdit::follows`: the writer's last edit on the machine that wrote it, so
+/// one writer's late edit from a second machine joins no version read before it), else, for an edit written before
+/// the field, an erased one or one whose named edit is not here, the same writer's key before it among those that
+/// stand (each writer's edits are one chain, so an edit another writer made behind this machine, which sorts in the
+/// middle of the order, joins no version read before it). An erase of one edit never cuts the line that an
+/// operation's cause names, and the operations stay, without the erased words.
+fn legacy_edits(view: &dyn View, entity: EntityId) -> (Vec<(OpId, DocumentEdit)>, Vec<(OpId, Option<OpId>)>) {
+    let edits = document_edits(view, entity);
+    let keys = edit_keys(view, entity);
+    let named: BTreeMap<&[u8], u64> = edits.iter().filter_map(|(key, _, edit)| Some((key.key.as_slice(), edit.follows?))).collect();
+    let stored = |key: &[u8]| {
+        let (of, number, writer) = crate::keys::document_key_parts(&RowKey::new(TABLE_DOCUMENT, key.to_vec()))?;
+        let before = named.get(key).filter(|n| **n < number)?;
+        Some(crate::shapes::document_key(of, *before, writer).key).filter(|k| keys.contains(k)).map(|k| link_id(&k))
+    };
+    let mut last_of_writer: BTreeMap<&[u8], OpId> = BTreeMap::new();
+    let links = keys.iter().map(|key| (link_id(key), stored(key).or(last_of_writer.insert(&key[key.len() - ID_LEN..], link_id(key))))).collect();
+    (edits.into_iter().map(|(key, _, edit)| (link_id(&key.key), edit)).collect(), links)
+}
+
+/// The characters of the old door's `edits`, folded in their order, each with a place of its own: the operation id of
+/// an edit is a hash of its key, and a character's index is its index in that edit's text. A character an edit took
+/// out stays where it stood, hidden (`None`), only where an operation anchors on it (`anchored`, see [`anchors`]):
+/// that operation keeps its place whatever edit of the old door arrives later, and every other hidden place is
+/// dropped, so the base costs the live text, never every character the document held. The text is the same either
+/// way: a hidden place no run hangs on adds nothing to the fold.
+fn base_of<'a>(edits: impl IntoIterator<Item = &'a (OpId, DocumentEdit)>, anchored: &BTreeSet<CharId>) -> Vec<(CharId, Option<char>)> {
+    let mut seq: Vec<(CharId, Option<char>)> = Vec::new();
+    let mut hidden = 0;
+    // The index in `seq` of the shown character at `offset` (past the end: the end); hidden places stand before it.
+    let index = |seq: &[(CharId, Option<char>)], hidden: usize, offset: usize| {
+        if hidden == 0 { offset.min(seq.len()) } else { seq.iter().enumerate().filter(|(_, (_, c))| c.is_some()).nth(offset).map_or(seq.len(), |(i, _)| i) }
+    };
+    for (op, edit) in edits {
+        let op = *op;
+        let start = edit.offset.min(seq.len() - hidden);
+        let end = start.saturating_add(edit.remove).min(seq.len() - hidden);
+        let (from, to) = (index(&seq, hidden, start), index(&seq, hidden, end));
+        let kept: Vec<(CharId, Option<char>)> = seq[from..to].iter().filter(|(place, c)| c.is_none() || anchored.contains(place)).map(|(place, _)| (*place, None)).collect();
+        hidden += kept.len() - seq[from..to].iter().filter(|(_, c)| c.is_none()).count();
+        let new = edit.insert.chars().enumerate().map(|(i, c)| (CharId { op, index: i as u32 }, Some(c)));
+        seq.splice(from..to, new.chain(kept));
+    }
+    seq
+}
+
+/// Every character an operation of `ops` anchors on: the hidden places of the old door's base that stay.
+fn anchors(ops: &BTreeMap<OpId, DocumentOp>) -> BTreeSet<CharId> {
+    ops.values().filter_map(|op| op.after).collect()
+}
+
+/// What the walks over operations need of one: the operations it names as its cause. One walk serves the text
+/// operations and the layout operations (need G48, `crate::layout_ops`).
+pub trait Caused {
+    fn causes(&self) -> &[OpId];
+}
+
+impl Caused for DocumentOp {
+    fn causes(&self) -> &[OpId] {
+        &self.cause.heads
+    }
+}
+
+impl<T: Caused> Caused for &T {
+    fn causes(&self) -> &[OpId] {
+        (*self).causes()
+    }
+}
+
+/// Which line an operation is of: the fork it opens, or the line it was written on.
+fn line_of(id: OpId, op: &DocumentOp) -> DocumentId {
+    if op.opens_fork { DocumentId { entity: op.document.entity, fork: Some(id) } } else { op.document }
+}
+
+/// The operations a version holds: its frontier and every operation their causes reach. `None` when one of them
+/// is not among `ops` (erased, not shown, or of another entity): the version is missing, never read in part.
+pub fn closure<T: Caused>(ops: &BTreeMap<OpId, T>, version: &Version) -> Option<BTreeSet<OpId>> {
+    let mut held = BTreeSet::new();
+    let mut todo: Vec<OpId> = version.heads.clone();
+    while let Some(id) = todo.pop() {
+        if held.insert(id) {
+            todo.extend(ops.get(&id)?.causes().iter().copied());
+        }
+    }
+    Some(held)
+}
+
+/// The frontier of a set of operations: those no other of the set names as its cause.
+pub(crate) fn frontier<T: Caused>(ops: &BTreeMap<OpId, T>, set: &BTreeSet<OpId>) -> Version {
+    let named: BTreeSet<OpId> = set.iter().flat_map(|id| ops[id].causes().iter().copied()).collect();
+    Version::of(set.iter().copied().filter(|id| !named.contains(id)))
+}
+
+/// The operations of `ops` whose causes are all here, through every cause; one pass, each operation once. An
+/// operation with a cause that is not here (not yet carried, never made, erased) or in a ring is not among them.
+pub(crate) fn complete<T: Caused>(ops: &BTreeMap<OpId, T>) -> BTreeSet<OpId> {
+    let mut done: BTreeMap<OpId, bool> = BTreeMap::new();
+    let mut open: BTreeSet<OpId> = BTreeSet::new();
+    for start in ops.keys() {
+        let mut stack = vec![(*start, false)];
+        while let Some((id, expanded)) = stack.pop() {
+            let Some(op) = ops.get(&id) else {
+                done.insert(id, false);
+                continue;
+            };
+            if expanded {
+                done.insert(id, op.causes().iter().all(|c| done.get(c).copied().unwrap_or(false)));
+                open.remove(&id);
+            } else if !done.contains_key(&id) && open.insert(id) {
+                stack.push((id, true));
+                stack.extend(op.causes().iter().filter(|c| !done.contains_key(*c) && !open.contains(*c)).map(|c| (*c, false)));
+            }
+        }
+    }
+    done.into_iter().filter_map(|(id, ok)| ok.then_some(id)).collect()
+}
+
+/// The version a line stands at now, and whether an operation of the line waits: the line's operations whose
+/// causes are all here ([`complete`]) and what they reach. An operation that waits for a cause is of no line until
+/// the cause comes, so one arrived row never ends a line. `None` for a fork no such operation opened.
+fn line_and_waits(ops: &BTreeMap<OpId, DocumentOp>, document: DocumentId) -> Option<(Version, Vec<OpId>)> {
+    let complete = complete(ops);
+    if let Some(fork) = document.fork {
+        ops.get(&fork).filter(|op| op.opens_fork && op.document.entity == document.entity && complete.contains(&fork))?;
+    }
+    let (own, waits): (Vec<OpId>, Vec<OpId>) = ops.iter().filter(|(id, op)| line_of(**id, op) == document).map(|(id, _)| *id).partition(|id| complete.contains(id));
+    let all = closure(ops, &Version::of(own))?;
+    Some((frontier(ops, &all), waits))
+}
+
+/// The version a line stands at now ([`line_and_waits`]) judged on the view: `None` also where an operation of the line waits and a cause some
+/// operation names was taken by an erase (a mark keeps its key out): a line that holds an erased operation is
+/// missing, never read without it.
+fn line_now(view: &dyn View, ops: &BTreeMap<OpId, DocumentOp>, document: DocumentId) -> Option<Version> {
+    line_now_waiting(view, ops, document).map(|(version, _)| version)
+}
+
+/// [`line_now`] and the operations of the line that wait for a cause, by id.
+fn line_now_waiting(view: &dyn View, ops: &BTreeMap<OpId, DocumentOp>, document: DocumentId) -> Option<(Version, Vec<OpId>)> {
+    let (version, waits) = line_and_waits(ops, document)?;
+    let erased = |id: &OpId| crate::marks::mark_of(view, &op_key(document.entity, *id)).is_some_and(|mark| mark.keeps_out());
+    let cut = !waits.is_empty() && ops.values().flat_map(|op| &op.cause.heads).any(|c| !ops.contains_key(c) && erased(c));
+    (!cut).then_some((version, waits))
+}
+
+/// A document folded: its text, the place of each character shown, and every character in order with whether
+/// it shows (a deleted one stands where it stood, so a cursor on it still has a place).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Folded {
+    pub text: String,
+    pub places: Vec<CharId>,
+    pub order: Vec<(CharId, bool)>,
+    /// The operations of the set the fold could not place, by id: each is left out whole, never the end of the read.
+    pub skipped: Vec<OpId>,
+}
+
+/// The causal depth of each operation: one more than the deepest of its causes. `None` for a ring or a cause that
+/// is not among `ops`.
+pub(crate) fn depths<T: Caused>(ops: &BTreeMap<OpId, T>) -> Option<BTreeMap<OpId, u64>> {
+    let mut depth: BTreeMap<OpId, u64> = BTreeMap::new();
+    let mut open: BTreeSet<OpId> = BTreeSet::new();
+    for start in ops.keys() {
+        let mut stack = vec![(*start, false)];
+        while let Some((id, expanded)) = stack.pop() {
+            let op = ops.get(&id)?;
+            if expanded {
+                let d = 1 + op.causes().iter().map(|c| depth[c]).max().unwrap_or(0);
+                depth.insert(id, d);
+                open.remove(&id);
+                continue;
+            }
+            if depth.contains_key(&id) {
+                continue;
+            }
+            if !open.insert(id) {
+                return None;
+            }
+            stack.push((id, true));
+            for cause in op.causes() {
+                if open.contains(cause) {
+                    return None;
+                }
+                if !depth.contains_key(cause) {
+                    stack.push((*cause, false));
+                }
+            }
+        }
+    }
+    Some(depth)
+}
+
+/// THE fold of a text document: the base characters of the old door, then every operation of `set`, which must be
+/// closed under cause (see [`closure`]). A run of inserted characters goes just after its anchor, before every run
+/// anchored there by a shallower operation, and two runs of one depth go in the order of their ids, highest first:
+/// so the text is the same whatever order the operations came in. An operation that cannot be placed (its anchor is
+/// no character placed before it, or it holds more than [`MOST_CHARS_OF_ONE_OP`]) is left out whole and named in
+/// [`Folded::skipped`]: one arrived row never ends the read. A read walks the characters that exist, never a stored
+/// span. `None` only when the set is not closed. With `kept` (`None`: every place), an operation every character of
+/// which is hidden (emptied, or each one deleted), on which no operation of the set anchors and that is not in `kept`
+/// (the operations a write's cursors name) is left out of `order` and of the walk: it adds no character and no run
+/// hangs on it, so the text, `places` and every kept cursor's place are the same, and a read or a write costs the
+/// characters that can still show. [`Loaded`] gives it the base of the old door's edits the set holds.
+fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
+    let chosen: BTreeMap<OpId, &DocumentOp> = set.iter().map(|id| ops.get(id).map(|op| (*id, op))).collect::<Option<_>>()?;
+    let depth = depths(&chosen)?;
+    // Each character: its anchor's place, its own (depth, op) priority, and its char when shown.
+    let mut chars: BTreeMap<CharId, Option<char>> = BTreeMap::new();
+    let mut children: BTreeMap<Option<CharId>, Vec<(u64, OpId, CharId)>> = BTreeMap::new();
+    let mut previous = None;
+    for (place, c) in base {
+        chars.insert(*place, *c);
+        children.entry(previous).or_default().push((0, place.op, *place));
+        previous = Some(*place);
+    }
+    // In causal order, so an anchor is placed before every run that hangs on it.
+    let mut in_order: Vec<(u64, OpId)> = chosen.keys().map(|id| (depth[id], *id)).collect();
+    in_order.sort();
+    // Which operations are placed: an anchor is a character of the base or of an operation placed before.
+    let (mut lens, mut placed, mut skipped) = (BTreeMap::new(), Vec::new(), Vec::new());
+    for (d, id) in in_order {
+        let op = chosen[&id];
+        let len = if op.emptied > 0 { op.emptied } else { u32::try_from(op.insert.chars().count()).unwrap_or(u32::MAX) };
+        if len > MOST_CHARS_OF_ONE_OP || op.after.is_some_and(|after| !chars.contains_key(&after) && lens.get(&after.op).is_none_or(|l| after.index >= *l)) {
+            skipped.push(id);
+            continue;
+        }
+        lens.insert(id, len);
+        placed.push((d, id, op, len));
+    }
+    // Every span of every placed operation, merged: the characters of each operation it hides.
+    let mut spans: Vec<(OpId, u32, u32)> = placed.iter().flat_map(|(_, _, op, _)| &op.delete).map(|s| (s.op, s.from, s.to)).collect();
+    spans.sort();
+    let (mut merged, mut hidden): (Vec<(OpId, u32, u32)>, BTreeMap<OpId, u32>) = (Vec::new(), BTreeMap::new());
+    let mut walked: Option<(OpId, u32)> = None;
+    for (op, from, to) in spans {
+        let from = match walked {
+            Some((of, until)) if of == op => from.max(until),
+            _ => from,
+        };
+        if from < to {
+            let len = lens.get(&op).copied().unwrap_or(0);
+            *hidden.entry(op).or_default() += to.min(len).saturating_sub(from);
+            merged.push((op, from, to));
+            walked = Some((op, to));
+        }
+    }
+    let hangs: BTreeSet<OpId> = chosen.values().filter_map(|op| op.after.map(|a| a.op)).collect();
+    for (d, id, op, len) in placed {
+        let gone = op.emptied > 0 || hidden.get(&id).is_some_and(|h| *h >= len);
+        if gone && !hangs.contains(&id) && kept.is_some_and(|kept| !kept.contains(&id)) {
+            continue;
+        }
+        let mut anchor = op.after;
+        let mut text = op.insert.chars();
+        for index in 0..len {
+            let place = CharId { op: id, index };
+            chars.insert(place, if op.emptied > 0 { None } else { text.next() });
+            children.entry(anchor).or_default().push((d, id, place));
+            anchor = Some(place);
+        }
+    }
+    // The merged spans, walked over the characters that exist.
+    for (op, from, to) in merged {
+        chars.range_mut(CharId { op, index: from }..CharId { op, index: to }).for_each(|(_, c)| *c = None);
+    }
+    let mut folded = Folded { skipped, ..Folded::default() };
+    let mut stack: Vec<CharId> = Vec::new();
+    let push = |stack: &mut Vec<CharId>, at: Option<CharId>| {
+        if let Some(kids) = children.get(&at) {
+            let mut kids = kids.clone();
+            kids.sort();
+            stack.extend(kids.into_iter().map(|(_, _, place)| place));
+        }
+    };
+    push(&mut stack, None);
+    while let Some(place) = stack.pop() {
+        let shown = chars[&place];
+        folded.order.push((place, shown.is_some()));
+        if let Some(c) = shown {
+            folded.text.push(c);
+            folded.places.push(place);
+        }
+        push(&mut stack, Some(place));
+    }
+    Some(folded)
+}
+
+/// The text and the places of `document` at `at` (`None`: its line as it stands), through the view as given:
+/// whether the reader is given the document whole is the caller's to judge first (`crate::read`). `None` where no
+/// entity reads at its key (an erased path is missing, never an empty text).
+pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
+    entity_of(view, document)?;
+    let loaded = Loaded::of(view, document.entity);
+    let (version, waiting) = match at {
+        Some(at) => (at.clone(), Vec::new()),
+        None => line_now_waiting(view, &loaded.ops, document)?,
+    };
+    let set = closure(&loaded.ops, &version)?;
+    let folded = loaded.fold(&loaded.ops, &set, Some(&BTreeSet::new()))?;
+    Some(DocumentRead { text: folded.text, version, places: folded.places, skipped: folded.skipped, waiting })
+}
+
+/// The text of an entity's document at its head: the one text every read of it gives.
+pub fn head_text(view: &dyn View, entity: EntityId) -> String {
+    Loaded::of(view, entity).head_text_with(view, entity, &[])
+}
+
+
+/// One document's rows read once for a move: its operations (each row scanned and its hash checked once) and the
+/// old door's edits and base. Every question a move asks of the document is asked of this, so one edit scans the
+/// entity's operation rows once, not once per question.
+pub struct Loaded {
+    ops: BTreeMap<OpId, DocumentOp>,
+    edits: Vec<(OpId, DocumentEdit)>,
+    base: Vec<(CharId, Option<char>)>,
+    /// The places of the base the operations of `ops` anchor on ([`anchors`]): the hidden ones `base` keeps.
+    anchored: BTreeSet<CharId>,
+}
+
+impl Loaded {
+    /// The document of `entity` as the view gives it. Each edit of the old door stands among the operations as a
+    /// LINK of the head's line: no text of its own, caused by its writer's edit before it. So a version names the old door's
+    /// edits it was read on, and a read at it folds the base of those edits alone: a pinned version's text never
+    /// changes when an edit of the old door arrives after its pin (the second reading of run 2, its HALF line).
+    pub fn of(view: &dyn View, entity: EntityId) -> Loaded {
+        Loaded::with_links(view, entity, ops_of(view, entity))
+    }
+
+    /// The document of `entity` when an operation stands for it (a row [`op_rows`] reads as one, not any row at an
+    /// operation's key, and not a link): then the document is the fold, and the old door writes one. `None` (and the
+    /// old door's base not read) when not.
+    pub fn of_if_ops(view: &dyn View, entity: EntityId) -> Option<Loaded> {
+        let ops = ops_of(view, entity);
+        (!ops.is_empty()).then(|| Loaded::with_links(view, entity, ops))
+    }
+
+    fn with_links(view: &dyn View, entity: EntityId, mut ops: BTreeMap<OpId, DocumentOp>) -> Loaded {
+        let (edits, links) = legacy_edits(view, entity);
+        let anchored = anchors(&ops);
+        let base = base_of(&edits, &anchored);
+        for (id, before) in links {
+            let link = DocumentOp { document: DocumentId::head(entity), cause: Version::of(before), after: None, insert: String::new(), delete: Vec::new(), emptied: 0, opens_fork: false };
+            ops.entry(id).or_insert(link);
+        }
+        Loaded { ops, edits, base, anchored }
+    }
+
+    /// The fold of `set` of `ops` (the loaded operations and any made beside them) on the base of the old door's
+    /// edits `set` holds (each a link), with every hidden place an operation of `ops` anchors on: an operation made
+    /// on a place the loaded base dropped is placed, never skipped. `kept`: see [`fold_places`].
+    fn fold(&self, ops: &BTreeMap<OpId, DocumentOp>, set: &BTreeSet<OpId>, kept: Option<&BTreeSet<OpId>>) -> Option<Folded> {
+        let held = || self.edits.iter().filter(|(id, _)| set.contains(id));
+        let anchored = anchors(ops);
+        // A place of an old-door edit (not of an operation) that the loaded base left out.
+        let dropped = |place: &CharId| self.edits.iter().any(|(id, _)| *id == place.op) && !self.base.iter().any(|(p, _)| p == place);
+        if held().count() == self.edits.len() && !anchored.difference(&self.anchored).any(dropped) {
+            return fold_places(&self.base, ops, set, kept);
+        }
+        fold_places(&base_of(held(), &anchored), ops, set, kept)
+    }
+
+    /// The number of places of the old door's base: its live characters and the hidden ones an operation names.
+    pub fn base_places(&self) -> usize {
+        self.base.len()
+    }
+
+    fn with(&self, made: &[(OpId, OpRow)]) -> BTreeMap<OpId, DocumentOp> {
+        let mut ops = self.ops.clone();
+        ops.extend(made.iter().map(|(id, row)| (*id, row.op.clone())));
+        ops
+    }
+
+    /// The version `document`'s line stands at now, judged on the view (see [`line_now`]).
+    pub fn line_now(&self, view: &dyn View, document: DocumentId) -> Option<Version> {
+        line_now(view, &self.ops, document)
+    }
+
+    /// The head's text once `made` is written beside the operations the view gives.
+    pub fn head_text_with(&self, view: &dyn View, entity: EntityId, made: &[(OpId, OpRow)]) -> String {
+        let ops = self.with(made);
+        let folded = line_now(view, &ops, DocumentId::head(entity)).and_then(|at| self.fold(&ops, &closure(&ops, &at)?, Some(&BTreeSet::new())));
+        folded.map(|f| f.text).unwrap_or_default()
+    }
+
+    /// The version of `document` once `made` is written: its line's operations, the new ones among them.
+    pub fn version_after(&self, view: &dyn View, document: DocumentId, made: &[(OpId, OpRow)]) -> Option<Version> {
+        line_now(view, &self.with(made), document)
+    }
+
+    /// The fold of `at` for a write on the line `document`: refused as missing where `at` is not a version of that
+    /// line (every operation of it reached from the line as it stands: an edit of the head at a fork's version would
+    /// join the fork without an import's check) or is not here whole.
+    pub fn folded_at(&self, view: &dyn View, document: DocumentId, at: &Version) -> Result<Folded, Refusal> {
+        self.folded(view, document, at, None)
+    }
+
+    /// [`Loaded::folded_at`] for a write of `changes`: an operation hidden whole that no run hangs on and no cursor of
+    /// the changes names is left out (see [`fold_places`]), so the write costs what can still show.
+    pub fn folded_for(&self, view: &dyn View, document: DocumentId, at: &Version, changes: &[TextChange]) -> Result<Folded, Refusal> {
+        let named: BTreeSet<OpId> = changes.iter().flat_map(|c| [c.from.after, c.to.after]).flatten().map(|place| place.op).collect();
+        self.folded(view, document, at, Some(&named))
+    }
+
+    fn folded(&self, view: &dyn View, document: DocumentId, at: &Version, kept: Option<&BTreeSet<OpId>>) -> Result<Folded, Refusal> {
+        let ops = &self.ops;
+        let line = closure(ops, &line_now(view, ops, document).ok_or_else(missing)?).ok_or_else(missing)?;
+        if !at.heads.iter().all(|head| line.contains(head)) {
+            return Err(missing());
+        }
+        let set = closure(ops, at).ok_or_else(missing)?;
+        self.fold(ops, &set, kept).ok_or_else(missing)
+    }
+
+    /// The operation that brings `at` of the line `from` into the line `into`: refused where `from` is another
+    /// entity's line, `at` is no version of `from` this view holds whole, or `into` is not open.
+    pub fn import_op(&self, view: &dyn View, into: DocumentId, from: DocumentId, at: &Version, cx: &WriteContext) -> Result<(OpId, OpRow), Refusal> {
+        if into.entity != from.entity {
+            return Err(missing());
+        }
+        let ops = &self.ops;
+        let source_now = line_now(view, ops, from).ok_or_else(missing)?;
+        let source_held = closure(ops, &source_now).ok_or_else(missing)?;
+        if !at.heads.iter().all(|h| source_held.contains(h)) || closure(ops, at).is_none() {
+            return Err(missing());
+        }
+        let target = line_now(view, ops, into).ok_or_else(missing)?;
+        let cause = Version::of(target.heads.iter().chain(&at.heads).copied());
+        let op = DocumentOp { document: into, cause, after: None, insert: String::new(), delete: Vec::new(), emptied: 0, opens_fork: false };
+        let row = OpRow { op, writer: cx.writer, source: Source::UserStated, at: cx.at };
+        Ok((op_id(&row), row))
+    }
+
+    /// The old door's splice as operations at the head: `edit`'s offset and length, read on the head as it stands.
+    pub fn ops_for_splice(&self, view: &dyn View, edit: &DocumentEdit, cx: &WriteContext) -> Result<Vec<(OpId, OpRow)>, Refusal> {
+        let head = DocumentId::head(edit.entity);
+        let at = self.line_now(view, head).ok_or_else(no_such_row)?;
+        let folded = self.folded(view, head, &at, Some(&BTreeSet::new()))?;
+        let read = DocumentRead { text: folded.text.clone(), version: at.clone(), places: folded.places.clone(), skipped: folded.skipped.clone(), waiting: Vec::new() };
+        let change = TextChange { from: read.cursor(edit.offset), to: read.cursor(edit.offset.saturating_add(edit.remove)), insert: edit.insert.clone() };
+        ops_for(head, &at, &folded, &[change], cx, edit.source)
+    }
+}
+
+/// The position of a cursor among every character of a fold, deleted ones included: the index just after its
+/// character (`None`: the start). `None` when its character is not one of the fold's.
+fn position(folded: &Folded, cursor: &TextCursor) -> Option<usize> {
+    match cursor.after {
+        None => Some(0),
+        Some(at) => folded.order.iter().position(|(p, _)| *p == at).map(|i| i + 1),
+    }
+}
+
+/// Need G37 (the lead's line DOCED-CURSOR): the offset, in the text of `document` at `at` (`None`: its line as it
+/// stands), where `cursor` stands: just after its character, or, where that character was deleted, where it stood among
+/// the characters that remain. `None` where the version is missing or the character is none of the version's (of a
+/// later operation, or an old-door character an old-door edit took out, whose place is not kept).
+pub fn cursor_offset(view: &dyn View, document: DocumentId, at: Option<&Version>, cursor: &TextCursor) -> Option<usize> {
+    entity_of(view, document)?;
+    let loaded = Loaded::of(view, document.entity);
+    let version = match at {
+        Some(at) => at.clone(),
+        None => line_now(view, &loaded.ops, document)?,
+    };
+    let folded = loaded.fold(&loaded.ops, &closure(&loaded.ops, &version)?, None)?;
+    let stands = position(&folded, cursor)?;
+    Some(folded.order[..stands].iter().filter(|(_, shown)| *shown).count())
+}
+
+/// The refusal of a version, a cursor or a document the reader is not given (`memory.not_shown`, as
+/// `MemoryCalls::edit` names it).
+pub(crate) fn missing() -> Refusal {
+    Refusal::new(words::NOT_SHOWN, "no such version of this document is given to this reader")
+}
+
+/// The operations that make `changes`, each made at the read `folded` of `at`: one per change, each caused by the
+/// one before (the first by `at`), so the changes land in order as one edit.
+pub fn ops_for(document: DocumentId, at: &Version, folded: &Folded, changes: &[TextChange], cx: &WriteContext, source: Source) -> Result<Vec<(OpId, OpRow)>, Refusal> {
+    let mut made = Vec::new();
+    let mut cause = at.clone();
+    for change in changes {
+        let from = position(folded, &change.from).ok_or_else(missing)?;
+        let to = position(folded, &change.to).ok_or_else(missing)?.max(from);
+        let mut delete: Vec<CharSpan> = Vec::new();
+        for (place, shown) in &folded.order[from..to] {
+            if !shown {
+                continue;
+            }
+            match delete.last_mut() {
+                Some(span) if span.op == place.op && span.to == place.index => span.to += 1,
+                _ => delete.push(CharSpan { op: place.op, from: place.index, to: place.index + 1 }),
+            }
+        }
+        // An insert longer than one operation holds goes as a chain: each piece just after the last of the one before.
+        let text: Vec<char> = change.insert.chars().collect();
+        let mut pieces: Vec<String> = text.chunks(MOST_CHARS_OF_ONE_OP as usize).map(|piece| piece.iter().collect()).collect();
+        if pieces.is_empty() {
+            pieces.push(String::new());
+        }
+        let (mut after, mut delete) = (change.from.after, Some(delete));
+        for insert in pieces {
+            let last = (insert.chars().count() as u32).checked_sub(1);
+            let op = DocumentOp { document, cause: cause.clone(), after, insert, delete: delete.take().unwrap_or_default(), emptied: 0, opens_fork: false };
+            let row = OpRow { op, writer: cx.writer, source, at: cx.at };
+            let id = op_id(&row);
+            cause = Version::of([id]);
+            after = last.map(|index| CharId { op: id, index });
+            made.push((id, row));
+        }
+    }
+    Ok(made)
+}
+
+/// The operation that opens a fork of `document` at `at`, and the fork's id.
+pub fn fork_op(document: DocumentId, at: &Version, cx: &WriteContext) -> (DocumentId, OpId, OpRow) {
+    let op = DocumentOp { document, cause: at.clone(), after: None, insert: String::new(), delete: Vec::new(), emptied: 0, opens_fork: true };
+    let row = OpRow { op, writer: cx.writer, source: Source::UserStated, at: cx.at };
+    let id = op_id(&row);
+    (DocumentId { entity: document.entity, fork: Some(id) }, id, row)
+}
+
+/// The entity of a document, read as the view gives it.
+pub fn entity_of(view: &dyn View, document: DocumentId) -> Option<(Row, EntityBody)> {
+    crate::read_entity(view, &document.entity)
+}

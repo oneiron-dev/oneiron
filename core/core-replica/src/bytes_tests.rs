@@ -4,13 +4,13 @@
 
 use crate::behind::{Level, fresh_state_for, move_copy, take_replacement_with};
 use crate::life::{BehindMove, BehindState};
-use crate::bytes::{BytesBound, BytesHere, Gathering, PIECE_FORMAT_VERSION, Piece, PieceAsk, Step, decode_ask, decode_piece, encode_ask, encode_piece, name_uses, piece_to_serve};
+use crate::bytes::{BytesBound, BytesHere, Gathered, Gathering, PIECE_FORMAT_VERSION, Piece, PieceAsk, Step, decode_ask, decode_piece, encode_ask, encode_piece, name_uses, piece_to_serve};
 use crate::holding::Carriage;
 use crate::merge::{MergeRule, mark_delete};
 use crate::receive::{Handed, Outcome, receive_with_bytes};
 use crate::tests::{Copy, NOTE, Vault, memo, mid, note_key, row_by, world};
 use crate::unit::{CarriedRow, CarriedUse, MarkUnit, UNIT_FORMAT_USES_BYTES, UNIT_FORMAT_VERSION, Unit, decode, encode, mark_key_in};
-use crate::{PeerWants, TABLE_DELETE_MARK, row_unit_for_peer, units_for_peer, with_delete_marks, words};
+use crate::{PeerWants, TABLE_DELETE_MARK, row_unit_for_peer, units_for_peer, deletes_that_travel, words};
 use core_base::register::{Name, Refusal};
 use core_memory::{erase_taken, mark_key_of};
 use core_rows::scope::Moment;
@@ -86,6 +86,7 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
         protected: &v.protected,
         removed_through: &v.removed_through,
         pins: &v.pins,
+        catalogue_table: None,
         at,
     };
     let mut gathered = Vec::new();
@@ -95,8 +96,7 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
         if received.lacking.is_empty() {
             for op in &received.taken.carried {
                 if let Op::UseBlobFor { hash, .. } = op {
-                    let whole = gathered.iter().find(|g| g.hash() == *hash).expect("a use is bound only to gathered bytes");
-                    to.handle.stage_blob(whole.bytes())?;
+                    assert!(gathered.iter().any(|g: &Gathered| g.hash() == *hash), "a use is bound only to gathered bytes");
                 }
             }
             let outcome = received.taken.outcome;
@@ -108,7 +108,11 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
             let mut step = Gathering::begin(&c.key, lacks, bound)?;
             loop {
                 match step {
-                    Step::Whole(whole) => break gathered.push(whole),
+                    // Staged as it is whole, as the Gate does; only its hash and length are kept.
+                    Step::Whole(whole, bytes) => {
+                        to.handle.stage_blob(&bytes)?;
+                        break gathered.push(whole);
+                    }
                     Step::More(more) => {
                         // The ask and the piece cross the port in their own encoding.
                         let ask = decode_ask(&encode_ask(&more.next_ask(bound)))?;
@@ -350,7 +354,7 @@ fn a_row_that_arrives_over_another_ends_the_uses_it_does_not_name() {
     // one commit. The row stands after it, so the commit door's delete marks give it none.
     let new = a.handle.stage_blob(b"a better scan of the same page").expect("staged");
     let again = Batch::new().delete(key.clone()).put(Draft::of(key.clone(), NOTE, world("w1"), &"page.pdf".to_string())).use_blob(key.clone(), new);
-    assert_eq!(with_delete_marks(&a.view(), &a.kinds, again.clone(), Moment(20)), Ok(again.clone()), "no delete mark for a row the batch puts again");
+    assert_eq!(deletes_that_travel(&a.view(), &a.kinds, again.clone(), Moment(20)), Ok(again.clone()), "no delete mark for a row the batch puts again");
     a.write(20, again);
     let units = offered(&v, &a, &v.full(mid("b")));
     assert_eq!(take(&v, &a, &mut b, unit_of(&units, &key), bound(RECEIVERS), &honest), Ok(Outcome::Applied));

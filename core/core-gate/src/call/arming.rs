@@ -18,7 +18,9 @@ use std::collections::BTreeMap;
 /// the pack's own act, judged under the power the job declares from the pack's own Grant, at the row's place.
 /// Of two moves for one job and row in one answer the last holds. A disarm of what is not armed writes nothing; a
 /// disarm of a row whose run is in flight leaves the row to its run's end and forgets an arming made again meanwhile.
-pub(super) fn batch_of(gate: &Gate, view: &dyn View, judged_at: &Place, owner: &Name, verb: &VerbDecl, batch: &Batch, arms: &[ArmMove], now: Moment) -> Result<Batch, Refusal> {
+/// `firing` is the job and row whose firing in flight this act is: only its own arming of the moment it serves fires
+/// once more; any other act's arming of that moment is the occurrence in flight (need CHID-N3).
+pub(super) fn batch_of(gate: &Gate, view: &dyn View, judged_at: &Place, owner: &Name, verb: &VerbDecl, batch: &Batch, arms: &[ArmMove], firing: Option<(&Name, &RowKey)>, now: Moment) -> Result<Batch, Refusal> {
     let refuse = |why: String| Err(Refusal::new(words::ARM_REFUSED, why));
     if arms.is_empty() {
         return Ok(Batch::new());
@@ -59,7 +61,8 @@ pub(super) fn batch_of(gate: &Gate, view: &dyn View, judged_at: &Place, owner: &
                     return refuse(format!("the job {job} is armed for a row of the kind {kind}, which the pack {owner} did not declare"));
                 }
                 let arming = core_schedule::Arming { now, place, this_copy: gate.copy.storage, armed_by: None };
-                out = out.and(core_schedule::arm_about(&gate.store.snapshot(), decl, about, *due_at, &arming)?);
+                let arm = if firing == Some((job, about)) { core_schedule::arm_about_by_its_own_firing } else { core_schedule::arm_about };
+                out = out.and(arm(&gate.store.snapshot(), decl, about, *due_at, &arming)?);
             }
             ArmMove::Disarm { .. } => out = out.and(disarm_one(&gate.store.snapshot(), job, about, now)?),
         }

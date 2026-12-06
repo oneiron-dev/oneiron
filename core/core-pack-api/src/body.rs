@@ -68,7 +68,32 @@ impl ActContext {
     pub fn is_own_act_of(&self, pack: &Name) -> bool {
         self.actor == core_decls::grant::pack_holder(pack)
     }
+
+    /// True when the act's proved actor (`actor`) is a person among `owners`, the list the Gate read for this act
+    /// (`cx.actor_is_owner(&core.owners()?)`; the packs' need CRIT-OWNER). False for a pack's own act, for a
+    /// machine, and for an agent or a member who acts FOR an Owner: `for_whom` is not asked.
+    /// Like [`ActContext::is_own_act_of`] it says who STARTED the chain of calls, not who called last: a verb that
+    /// another pack's body calls inside an Owner's act is told "an Owner", with arguments that other pack chose.
+    /// "The Owner decided this call" is `actor_is_owner(..) && !core.called_by_a_body()`.
+    /// It can NOT tell how the actor was proved (a sign-in or the Owner's key: an act that needs the key is the
+    /// core's to ask), whether that Owner is a human or an agent, or anything of any other person.
+    pub fn actor_is_owner(&self, owners: &[Id]) -> bool {
+        self.actor.person_id().is_some_and(|person| owners.contains(&person))
+    }
 }
+
+/// The effect a verb's declaration lists (`VerbDecl::effects`) to say that a MODEL ANSWERS it (need N4): only such a
+/// verb's body may name the model that made its words ([`Answer::served_by_model`]), and only at the MODEL SLOT, the
+/// port `model.slot`: a verb of the pack that offers that port, or the entry that fills an operation of it when a
+/// verb of that pack called it. The effect alone opens nothing: a pack's own word is not the door. The core
+/// declares the effect; it is not guarded and asks nobody.
+pub const EFFECT_A_MODEL_ANSWERS: Name = Name::new("gate.a_model_answers");
+/// The longest name of a model an answer may give ([`Answer::served_by_model`]), in bytes, for each of its two
+/// names: the bound of a name in the catalogue of models. Receipts carry the names to every machine.
+pub const MODEL_NAME_BYTES: usize = 200;
+/// The effect a verb's declaration lists to say that it COMPILES A KIT for a model to read (need N4): only such a
+/// verb's body may hand on the kit's id ([`Answer::handed_kit`]). Declared by the core; not guarded.
+pub const EFFECT_COMPILES_A_KIT: Name = Name::new("gate.compiles_a_kit");
 
 // CHOICE[C62]: a body answers with the changes it proposes and what must still be true; the Gate alone writes the whole batch.
 /// What a body answers with: its output bytes, and the rows it wants changed with what it expects
@@ -101,6 +126,38 @@ pub struct Answer {
     /// NOT name a word of another pack or of the core, change how the act ended, or reach the receipt of an act
     /// that waits or is refused (a refusal's word is the refusal's own).
     pub ends_in: Option<Name>,
+    /// The model that made the words of this act (need N4): the id of the model that was asked, then the model the
+    /// answer itself said had answered when that is another one. Honoured only for a verb whose declaration lists
+    /// the effect [`EFFECT_A_MODEL_ANSWERS`] and whose act stands at the model slot (a verb of the pack that offers
+    /// the port `model.slot`, or the fill of that port when that pack called it); from any other verb it refuses
+    /// the whole act (`gate.made_with_not_declared`). Each name is at most [`MODEL_NAME_BYTES`] bytes and neither
+    /// empty nor only blanks, else the act is refused (`gate.model_name_out_of_bounds`). The Gate writes it on the
+    /// receipt of this act and of every later act of the same try (`Receipt::made_with`), until a later answer
+    /// names another; a next try of the same work says it too, until one of its own steps names another. It can
+    /// NOT name a model for another act's receipt that is already written, for a try of another work, or for an
+    /// act of a person that is a step of no try.
+    pub served_by_model: Option<(String, Option<String>)>,
+    /// The kit this act compiled for a model to read (need N4): its id. Honoured only for a verb whose declaration
+    /// lists the effect [`EFFECT_COMPILES_A_KIT`]; from any other verb it refuses the whole act
+    /// (`gate.made_with_not_declared`). The try keeps the last one, and the receipts that name a model name it
+    /// too. It can NOT name a kit for another try, nor put a kit on a receipt that names no model.
+    pub handed_kit: Option<Id>,
+    /// The rows pieces of work of [`Answer::work`] are about (need MQ-N2), one entry per piece and row; empty (the
+    /// default): about no row. The erase of a named row takes the work's key, bytes and left-over from Run's index
+    /// (work still open keeps them until it ends), and the work stays a bare fact that it ran. It can NOT make the work's entry read
+    /// the row, nor name a piece this answer does not enqueue (such an entry is ignored).
+    pub work_about: Vec<WorkAbout>,
+}
+
+/// What a delete of an entity with children does with them (need TASK-DEL; [`CoreCalls::delete_own_kind_picked`]).
+pub use core_rows::memory::ChildPick;
+
+/// A row one piece of enqueued work is about ([`Answer::work_about`]): the piece by its kind and key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkAbout {
+    pub kind: Name,
+    pub key: Vec<u8>,
+    pub about: RowKey,
 }
 
 /// One piece of work a body enqueues with its answer (need G4): a declared kind of its own pack
@@ -247,6 +304,13 @@ impl Answer {
         self.work.push(EnqueueWork { kind, key: key.to_vec(), bytes });
         self
     }
+    /// [`Answer::enqueuing`] of work about the row `about` ([`Answer::work_about`], need MQ-N2). The `key` must be
+    /// the row's id, or carry nothing of the row's content: Run keeps the work's id, a hash of the key, after the
+    /// erase, so a key built from content could be found again by hashing guesses.
+    pub fn enqueuing_about(mut self, kind: Name, key: &[u8], bytes: Vec<u8>, about: RowKey) -> Answer {
+        self.work_about.push(WorkAbout { kind: kind.clone(), key: key.to_vec(), about });
+        self.enqueuing(kind, key, bytes)
+    }
     /// The same answer, as the entry of a kind of work gives it: with the next move ([`NextMove`]).
     pub fn then(mut self, next: NextMove) -> Answer {
         self.next = next;
@@ -255,6 +319,17 @@ impl Answer {
     /// The same answer, whose receipt ends in `word` when the act is done ([`Answer::ends_in`]).
     pub fn ending_in(mut self, word: Name) -> Answer {
         self.ends_in = Some(word);
+        self
+    }
+    /// The same answer, made by `model`; `answered`: the model the answer itself named, when another
+    /// ([`Answer::served_by_model`]).
+    pub fn served_by(mut self, model: &str, answered: Option<&str>) -> Answer {
+        self.served_by_model = Some((model.to_string(), answered.filter(|other| *other != model).map(str::to_string)));
+        self
+    }
+    /// The same answer, which hands on the kit it compiled ([`Answer::handed_kit`]).
+    pub fn handing_kit(mut self, kit: Id) -> Answer {
+        self.handed_kit = Some(kit);
         self
     }
     /// The same answer, which also disarms `job` for the row at `about` ([`ArmMove::Disarm`]).
@@ -305,7 +380,9 @@ pub enum HeardHow {
     Changed,
     /// The row stands and is archived (Memory's archive of a row of a kind the pack hears).
     Archived,
-    /// No row stands at the key any more: it was erased or deleted. Told only of a row the pack was told of before.
+    /// No row stands at the key any more: it was erased or deleted. An ERASE is told whether or not the pack was
+    /// told of the row before (a row from before its install too; the packs' need VOL-HEARD-ERASE), where the
+    /// pack's own act could read the row; a plain delete only of a row the pack was told of before.
     Erased,
 }
 
@@ -327,7 +404,11 @@ pub struct HeardChange {
 /// again after its job's back-off. The entry is declared as the job [`core_decls::schedule::JobDecl::hearing`]
 /// and as the verb of the same name with [`crate::Callers::CoreOnly`]; it is never held and must reach no
 /// guarded effect. It can NOT reach: a row its own acts could not read, the bytes of any row through this value,
-/// a change of a row it was never told of that has gone, or any input a caller chose (only the core makes this).
+/// a plain delete of a row it was never told of, or any input a caller chose (only the core makes this).
+/// A stretch is BOUNDED and may end between two commits that belong together (a turn and its message): past the
+/// core's read-on of 4,096 feed entries, at the job's own bound, or between two ticks. An entry that hears must give
+/// the same result when the second change comes in a later stretch: it guards by its own rows, never by one stretch
+/// per turn. A try again after a refusal is the same act, handed the stretch as it stands then.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeardChanges {
     pub changes: Vec<HeardChange>,
@@ -385,9 +466,11 @@ pub trait CoreCalls {
     fn call_port(&self, call: &PortCall, request: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer;
     /// Stages large bytes for this act and answers with their hash. Staged bytes are kept only when a row of
     /// the act's batch uses them (`Batch::use_blob`, on a row that same batch puts); the hash alone opens nothing.
-    /// They wait in working memory with the act and reach the Store, sealed beside the rows, only in the commit
-    /// that pins them to their row: an act that refuses, is held or kept waiting, or whose batch uses none of
-    /// them, leaves no byte. Two bounds, each a Setting the refusal names: on one staging and on an act's sum.
+    /// Each call stages its bytes to the disk at once, sealed, and the act keeps only their hash and length in
+    /// working memory; they are kept only by the commit that pins them to their row: an act that refuses, is held
+    /// or kept waiting, or whose batch uses none of them, leaves no byte (the core takes the staged file back). A
+    /// staging the disk cannot take is refused `store.staging_not_written` and leaves nothing. Two bounds, each a
+    /// Setting the refusal names: on one staging and on an act's sum.
     /// The bytes go with the LAST row that uses them: when that row is deleted or erased, their file leaves this
     /// machine after that commit. An archived row keeps its bytes (it may be restored).
     /// It can NOT bind bytes the act did not stage itself (a hash of bytes another row keeps is refused), nor
@@ -407,6 +490,41 @@ pub trait CoreCalls {
     /// propose. The rules are Memory's; the body names only this trait.
     // CHOICE[T14]: Memory's own code makes the index, mark and lineage rows of a pack's record; the body gets the batch back.
     fn memory(&self) -> &dyn MemoryCalls;
+    /// Need TASK-ABOUT-READ: an ERASE-ONLY bind. The entity or the Record at `entity` (need LANE-N2: a row about a
+    /// project goes with the project's erase), of the calling pack's own kind and shown to the act's reader, goes
+    /// with the erase of each row of `rows` (each shown to that reader too); else ONE word,
+    /// `memory.not_shown`. The batch joins the body's answer. Binding again writes nothing. Unlike
+    /// [`crate::rows::memory::NewEntity::written_from`], it does NOT narrow who reads the entity. A core that does not
+    /// make this move refuses it (`memory.move_not_made`).
+    /// It can NOT: reach a row by its delete, narrow or widen any reader, bind a row of another pack's kind or of
+    /// the core's, bind a row of a plain table (a plain kind declares `KindDecl::goes_with` by key instead), or name a
+    /// row its reader is not shown.
+    fn bind_goes_with(&self, _view: &dyn View, _entity: &RowKey, _rows: &[RowKey]) -> Result<Batch, Refusal> {
+        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move bind_goes_with"))
+    }
+    /// Need TASK-DEL: the delete of an entity of the calling pack's own kind ([`MemoryCalls::delete_own_kind`],
+    /// with its checks) whose kind the pack declares with a parent field ([`crate::Declaration::parent_fields`]),
+    /// with the caller's pick for its children: [`ChildPick::Cascade`], the whole subtree goes in the same batch, each
+    /// row judged as its own delete; [`ChildPick::Promote`], each child is handed to the deleted one's parent (or
+    /// none). A leaf goes whatever the pick; a parent with no pick is refused (`memory.children_need_a_pick`). A core
+    /// that does not make this move refuses it (`memory.move_not_made`).
+    /// It can NOT reach a row of another pack's kind or of the core's, nor a child the act's reader is not shown.
+    fn delete_own_kind_picked(&self, _view: &dyn View, _cx: &core_rows::memory::WriteContext, _key: &RowKey, _pick: Option<ChildPick>) -> Result<Batch, Refusal> {
+        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move delete_own_kind_picked"))
+    }
+    /// Need C-7: supersedes the claim at `old` ([`core_rows::memory::claim_key`]), a believed claim of the calling
+    /// pack's OWN claim kind `kind` that the act's reader is shown, with `new`, of that kind and the same subject and
+    /// predicate: the new claim names the old ([`core_rows::memory::ClaimBody::supersedes`]) and the old reads as
+    /// superseded (closed as replaced, `replaced_by` the new id) once the new one is believed. The answer is the new
+    /// claim's id and the batch, which joins the body's answer. Else ONE word, `memory.not_shown`, for an old claim
+    /// that is not there, not shown, of another kind than `kind` or about another subject; a `kind` the calling pack
+    /// does not declare is refused `memory.wrong_shape`. A core that does not make this move refuses it
+    /// (`memory.move_not_made`).
+    /// It can NOT reach a claim of another pack's kind or of the core's, nor one the reader is not shown, nor change a
+    /// word of the old claim; a model's claim never replaces what a person stated.
+    fn supersede_own_claim(&self, _view: &dyn View, _kind: &core_rows::store::KindDecl, _cx: &core_rows::memory::WriteContext, _old: &RowKey, _new: core_rows::memory::NewClaim) -> Result<(core_rows::memory::ClaimId, Batch), Refusal> {
+        Err(Refusal::new(core_rows::memory::MOVE_NOT_MADE, "this core does not make the move supersede_own_claim"))
+    }
     /// Need G80: the value in force of one of the calling pack's OWN keys at one row of a kind the pack declared
     /// (`person: None`), or one person's own value at that row. The key declares the kind (`KeyDecl::rows_of`); the
     /// row is named by its key, and the core reads it through the view it made for this act. A value at a row is
@@ -419,6 +537,204 @@ pub trait CoreCalls {
     fn setting_at_row(&self, _key: &Name, _kind: &Name, _row: &RowKey, _person: Option<Id>) -> Result<Value, Refusal> {
         Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting at a row"))
     }
+    /// Need G4 (the ruling on the second reading of audit M33): why an enqueue of the calling pack's OWN kind of
+    /// work `kind` under `key` ([`Answer::enqueuing`]) would make NOTHING on this machine now, where that work stands
+    /// failed and is not asked again. `Some(run.not_safe_to_repeat)`: a try of it landed and asked for a next one
+    /// that its kind, not taken again, does not allow; so on every machine. `Some(run.not_the_executor)`: its entry
+    /// was refused for good on another machine, and only that machine asks it again. `None`: nothing of that stands
+    /// in the way (the enqueue makes the work or asks it again, or the work is queued, running or over).
+    /// A value, never a refusal: the act is not refused for it, and the body says it in its own answer.
+    /// It can NOT tell anything of work of a kind another pack declared (the work is looked for under the calling
+    /// pack's own name), nor the work's bytes, its tries or who enqueued it.
+    fn work_not_asked_again(&self, _kind: &Name, _key: &[u8]) -> Option<Name> {
+        None
+    }
+    /// The ids of the vault's Owners who are in, in id order, as the Gate read them for this act (the packs' needs
+    /// CRIT-OWNER, HEALTH-OWNER-ID, SPKR-N1, VIEWS-N6): the people an ask to the Owner goes to, and the list a
+    /// body holds an id against ([`ActContext::actor_is_owner`] does that for the proved actor). `Ok` of an empty
+    /// list: no Owner is in. `Err` (`pack.owners_not_told`): this core tells of none (the default body, a
+    /// stand-in of a test), which is not "no Owner".
+    /// It can NOT tell: the role, the Grants or the kind (human or agent) of anyone, an Owner included; who else is
+    /// in the vault; an Owner's name, key or account; how any act was proved. It gives no power: an ask, and
+    /// every act of the Owner's, is still judged by the Gate. A hook is handed no core and cannot ask.
+    fn owners(&self) -> Result<Vec<Id>, Refusal> {
+        Err(Refusal::new(words::OWNERS_NOT_TOLD, "this core tells of no Owners"))
+    }
+    /// True when the call this body runs for was made by ANOTHER BODY while it ran (a nested call of the verb, or
+    /// a fill), with an input that body chose; false when it came through the Gate's door or from the core's own
+    /// tick. The proved actor of a nested call is the chain's first holder, so an "Owner only" verb asks both:
+    /// `cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body()`.
+    /// It can NOT tell which pack called, or anything of the acts further out. The default body says false.
+    fn called_by_a_body(&self) -> bool {
+        false
+    }
+    /// Need TAG-N4 of the fan-out: the value in force of one of the calling pack's OWN keys at `place`, a place
+    /// INSIDE the place this act was judged at (`ActContext::place`), for the person the act is for and on this
+    /// machine: what `ActContext::settings` would hold for an act at `place`. A job at the vault's level reads a
+    /// project's value so. One entry of a Map key is `Value::as_map` of the answer.
+    /// It can NOT read: a key another pack declared (`setting.unknown_key`), or a place that is not inside the
+    /// place the act was judged at (`setting.outside_the_judged_place`): another world, a project that does not
+    /// descend from the act's, a wider facet or relationship.
+    fn setting_at(&self, _key: &Name, _place: &Place) -> Result<Value, Refusal> {
+        Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting at a named place"))
+    }
+    /// Need SHARE-PERSON-KEY of the fan-out: the value in force for ONE person of one of the calling pack's OWN
+    /// keys that is kept at a person's place, at this act's place and on this machine.
+    /// It can NOT read: a key another pack declared (`setting.unknown_key`); a key that admits no person's place
+    /// (`setting.place_not_admitted`); and, unless the act is the pack's own (`ActContext::is_own_act_of`) and no
+    /// body called it ([`CoreCalls::called_by_a_body`]), the value of any person but the act's actor and the one the
+    /// act is for (`setting.another_persons_value`).
+    fn setting_of_person(&self, _key: &Name, _person: Id) -> Result<Value, Refusal> {
+        Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no Setting of a named person"))
+    }
+    /// Needs AV-3, C-4 and OPS-MARK-READ of the fan-out: the value in force of one of the calling pack's OWN keys
+    /// for this act, with the signed acts that set it (each with its id, its moment and its signer) and the key's
+    /// mark in force (risky or normal).
+    /// It can NOT read a key another pack declared (`setting.unknown_key`), and it names no act where no signed
+    /// act decided the value ([`crate::SettingOrigin::acts`]).
+    fn setting_origin(&self, _key: &Name) -> Result<crate::SettingOrigin, Refusal> {
+        Err(Refusal::new(words::NO_SETTING_AT_ROW, "this core reads no origin of a Setting"))
+    }
+    /// Need MR-8 of the fan-out: the outcome of the fill THIS act already started for the operation and the filler
+    /// `call` names, as [`CoreCalls::call_port`] answers it when the act runs again: answered, held, done with its
+    /// answer not at hand, or refused (`gate.fill_changed` when that fill was bound to another filler). The fill
+    /// asked for is the one the NEXT `call_port` of that operation in this run would find (before any call of it:
+    /// the first). `None`: this act started none that stands; a refused fill, and a fill whose entry only reads,
+    /// leave none. It STARTS NOTHING and takes no number: the next `call_port` finds the same fill.
+    /// Need MR-9: a kept answer of a fill whose entry read rows is judged as `call_port` judges it on a run again (the
+    /// caller judged again, every row the fill read given by today's view, every source proved), for the request the
+    /// fill was STARTED with, so a body whose request would read otherwise now (a row it was made from changed in a
+    /// hold) is handed the answer of its own fill.
+    /// It can NOT tell of a fill another act started, the request a fill was started with, or the answer of a fill
+    /// the act's own rules would withhold from `call_port`; it runs no entry and opens no ask. No default body: a
+    /// core that answered `None` without looking would hand a pack a fill it may start a second time.
+    fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer>;
+    /// Needs BOOK-N3 and MR-12 of the fan-out: the outcome of the inner act of `verb` with `input` that THIS act
+    /// started before (in an earlier run, before a hold), as [`CoreCalls::call_verb`] would answer it when the act runs
+    /// again: done with its answer, held, done with its answer not at hand, or refused. `None`: this act started no
+    /// such inner act that stands. It is the act the NEXT `call_verb` of `verb` with `input` in this run would find, so
+    /// a body asks it BEFORE it does its reads again. It STARTS NOTHING and takes no number: the next `call_verb`
+    /// finds the same inner act. An answer made from rows is handed only as `call_verb` hands it on a run again (the
+    /// inner act this act waited on, in this run); else it is `DoneNotAtHand(Withheld)`.
+    /// It can NOT tell of an inner act another act started, nor run a verb or open an ask. The default body refuses
+    /// (`pack.no_inner_outcome`): a stand-in of a test hands its own.
+    fn inner_outcome(&self, verb: &Name, input: &[u8]) -> Option<InnerCall> {
+        let _ = (verb, input);
+        Some(InnerCall::Refused(Refusal::new(words::NO_INNER_OUTCOME, "this core keeps no outcome of an inner call for this body")))
+    }
+    /// Needs HEALTH-RANDOM and ESIGN-LINK of the fan-out: the NEXT 32 random bytes of this act (a link's token, the
+    /// draw of a sample). The Gate draws them for the act and keeps them with it: a run again of the same act after
+    /// an inner act it waited on was decided (also across a close and reopen) is handed the same bytes in the same
+    /// order, so a request made from them reads the same each time; another act, and another pack's body inside this
+    /// act, draws others; a call made again after the act ended refused draws anew. No caller can choose or foresee
+    /// them.
+    /// It can NOT reach: a clock, a host's own source of random numbers, or the bytes another act or pack drew.
+    /// The default body refuses (`pack.no_act_random`): a stand-in of a test hands its own.
+    fn act_random(&self) -> Result<[u8; 32], Refusal> {
+        Err(Refusal::new(words::NO_ACT_RANDOM, "this core draws no random bytes for an act"))
+    }
+    /// Need RANK-N2 of the fan-out: the microseconds this run of the act's body has taken so far, as the Gate
+    /// measures them on the host's steady clock (a clock that never goes back) from the moment it handed the body
+    /// its act, rounded DOWN TO WHOLE MILLISECONDS (always a multiple of 1,000). A body measures its own deadline
+    /// against it (a Setting of its pack, or a deadline its caller named in the input): the Gate sets no deadline of
+    /// its own on a body, and the act's moment is `ActContext::at`.
+    /// It can NOT reach any other clock, tell the time of day, or time one read or inner call finer than a
+    /// millisecond. Refused (`pack.no_act_time`) where the host
+    /// filled no steady clock, and by the default body.
+    fn act_spent_micros(&self) -> Result<u64, Refusal> {
+        Err(Refusal::new(words::NO_ACT_TIME, "this core measures no time of an act"))
+    }
+    /// Need TASKS-CALLER-PACK of the fan-out: the pack whose BODY made the call this body runs for (a nested call of
+    /// the verb, or a fill), as the Gate proved it; `None` when no body called ([`CoreCalls::called_by_a_body`] is
+    /// false). An offerer lets ONE named pack make a move no other caller may by asking this.
+    /// It can NOT tell the packs further out, the first holder of the chain (that is `ActContext::actor`), the
+    /// calling body's verb, or what that body read. The default body says `None`.
+    fn calling_pack(&self) -> Option<Name> {
+        None
+    }
+    /// Need CRIT-RUN-ACTOR of the fan-out: the run this act belongs to, when it is a try of a piece of work of the
+    /// pack's own kind ([`crate::WorkDecl`]), or a call a body of that pack made inside such a try of a verb of the
+    /// SAME pack (a verb or filler of another pack, and every act inside it, is told `None`): the work's kind and
+    /// key, and the proved actor of the act that enqueued it (a person, a machine, or the pack in an act of its own). `None`
+    /// for every other act, and for an act a body called that was held and runs later on its own.
+    /// It can NOT tell the work's bytes, its tries, another pack's work, or the act's own actor (that is
+    /// `ActContext::actor`: in a try, the pack itself); it gives no power: every act of the run is judged under the
+    /// pack's own Grant. The default body says `None`.
+    fn run_of_act(&self) -> Option<ActRun> {
+        None
+    }
+    /// Need CORR-MADE-WITH of the core wave: the model named on the receipt of the act that wrote `row` at
+    /// `version` ([`core_rows::store::Row::version`]), as that receipt names it (`Receipt::made_with`, need N4).
+    /// `None` alike for a row this act's own narrowed view does not give, a row that stands at another version
+    /// now, a version that was erased or withheld, and an act whose receipt names no model: the answer never tells
+    /// "no model" apart from "not shown". The row then counts among what the act was shown.
+    /// It can NOT reach a row the act's view hides (the core judges the row by the view it made for this act; the
+    /// `view` handed in is not what decides), a word of the receipt but its model, kit and answered names, or the
+    /// receipt of any other act. The default body says `None`.
+    fn made_with_of_version(&self, view: &dyn View, row: &RowKey, version: Id) -> Option<core_rows::act::MadeWith> {
+        let _ = (view, row, version);
+        None
+    }
+    /// Need PERSONA-N5-RECEIPT-READ of the core wave: the acts of `person` (the proved actor, or the one the act
+    /// was for) whose receipts name a model, oldest first by (moment, receipt), strictly after `after` (a page's last
+    /// `(at, receipt)`; `None` from the first), at most [`MODELS_OF_ACTS_PAGE`] of them. Judged as the person's
+    /// own data, whoever's hand started the act: answered only when this pack, and the pack whose body called this
+    /// act if one did ([`CoreCalls::calling_pack`]), each hold a standing yes of `person`'s over their own data that
+    /// names [`READ_MODELS_OF_ACTS`] for the whole vault (no Owner gives that yes for them, and the person's own
+    /// hand does not stand in for it), and the act is `person`'s own or this pack's own work; otherwise refused
+    /// `pack.persons_models_not_shown`, alike for a person who is not in the vault. A receipt that arrives later from another machine with an
+    /// earlier moment sorts before a page already read: read again from a moment back to see it.
+    /// It can NOT tell anything of the acts of anyone else, nor a row an act wrote, its input, its answer or any word
+    /// of its receipt but the verb, the moment and the model's names. The default body refuses
+    /// (`pack.no_receipt_read`): a stand-in of a test hands its own.
+    fn models_of_persons_acts(&self, person: Id, after: Option<(Moment, Id)>) -> Result<Vec<ModelOfAct>, Refusal> {
+        let _ = (person, after);
+        Err(Refusal::new(words::NO_RECEIPT_READ, "this core reads no receipt for a body"))
+    }
+    /// Need MR-SAID-DROP of the core wave: the first pattern of Secret's scan (N7) that `content` holds, by its
+    /// name, read as the Gate reads what an act puts (each field of stored bytes, and the bytes as they are), with
+    /// the pattern the act's Setting allows left out; `Ok(None)`: none. A body drops a value shaped like a key
+    /// BEFORE it puts it in a row or a kept answer, which the Gate would refuse whole.
+    /// It can NOT change what the Gate scans or allows: the act's puts are scanned again at its end, whatever this
+    /// answered; it reads nothing of the vault and keeps nothing of `content`. The default body refuses
+    /// (`pack.no_secret_scan`).
+    fn first_secret_pattern(&self, content: &[u8]) -> Result<Option<Name>, Refusal> {
+        let _ = content;
+        Err(Refusal::new(words::NO_SECRET_SCAN, "this core runs no secret scan for a body"))
+    }
+}
+
+/// The most acts [`CoreCalls::models_of_persons_acts`] answers in one page.
+pub const MODELS_OF_ACTS_PAGE: usize = 256;
+
+/// The power a person names in a yes over their own data (the core's verb `grant.give_own_data`, reach the whole
+/// vault) to let ONE pack read the models of their acts ([`CoreCalls::models_of_persons_acts`]).
+pub const READ_MODELS_OF_ACTS: Name = Name::new("gate.read_models_of_acts");
+
+/// One act of a person's whose receipt names a model ([`CoreCalls::models_of_persons_acts`]; need
+/// PERSONA-N5-RECEIPT-READ): the receipt's id, the verb, the moment and what made the words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOfAct {
+    /// The act's receipt, by its id (`Row::stamp.basis` of a row the act wrote).
+    pub receipt: Id,
+    /// The verb of the act.
+    pub verb: Name,
+    /// The act's moment.
+    pub at: Moment,
+    /// The model named on the receipt.
+    pub made_with: core_rows::act::MadeWith,
+}
+
+/// The run an act belongs to ([`CoreCalls::run_of_act`]; need CRIT-RUN-ACTOR): one piece of work of the pack's own
+/// kind, and who started it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActRun {
+    /// The kind of work, which is the name of its entry.
+    pub kind: Name,
+    /// The key the work was enqueued under ([`EnqueueWork::key`]).
+    pub key: Vec<u8>,
+    /// The proved actor of the act that enqueued the work; `None` for work enqueued before the core kept it.
+    pub started_by: Option<Holder>,
 }
 
 /// The trait a COMPILED body implements (DESIGN.md 4.6, the fourth form).
@@ -456,6 +772,17 @@ pub trait CompiledBody {
     fn read_look_up(&self, operation: &Name, answer: &crate::FarAnswer) -> crate::LookUpVerdict {
         let _ = (operation, answer);
         crate::LookUpVerdict::CannotTell
+    }
+
+    /// TRUST-N7: whether `input`, the bytes [`CompiledBody::call`] is handed for its verb `verb` (the frame with
+    /// its arguments), reads as the input form this pack declares for that verb. The Gate asks it before an act is
+    /// held, so a frame its own pack cannot read is refused (`gate.input_unreadable`) and never held. A PURE entry:
+    /// it is handed nothing of the vault and no caller, so it can NOT see who calls, read a row or change anything,
+    /// and a yes lets nothing through that the judgement refuses. The default says yes, as before it existed; a
+    /// pack names its own forms by overriding it.
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        let _ = (verb, input);
+        true
     }
 }
 
@@ -496,7 +823,9 @@ impl TestRun {
     }
 }
 
-/// What a hook reads at its point: the verb and its arguments; after the verb also the result.
+/// What a hook reads at its point: the verb and its arguments; after the verb also the result, EXCEPT after a read
+/// for a hook that declares `OutcomeKind::Enqueue`: it is handed `None`, so a read's answer never reaches the
+/// pack's own work, where an erase of a row the read served would not follow it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookPoint {
     pub verb: Name,
@@ -584,6 +913,13 @@ pub enum Audience {
 // TRIAL[pack-10]: an opaque input cannot be read by data alone; the place, audience, amount and payer are read from this frame the core defines, never from the pack's bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ActInput {
+    /// The place of the act, for a verb that reads it from its input (`PlaceFrom::Input`). For a verb that acts at
+    /// the call's place it stays `None`, with one exception (the packs' need C-9): an INNER call made by a pack's
+    /// own act (its job's firing, its entry that hears, an act inside one) may name a place inside the place that
+    /// act was judged at (a job at the vault's level: a place where a row its view gave it stands, so the heard
+    /// row's own), and is judged there
+    /// under the calling pack's own Grant; a place outside it is refused (`gate.outside_the_place`). In an act a
+    /// person started it is refused as before (`pack.input_frame`).
     pub place: Option<Place>,
     pub audience: Vec<Audience>,
     /// The payer's line, by its plain id ("an id is not a lean").
@@ -593,6 +929,18 @@ pub struct ActInput {
     /// The addresses the act reaches, for a verb that reads them (`VerbDecl::reads_recipients`).
     #[serde(default)]
     pub recipients: Vec<Recipient>,
+    /// The rows this act's run will bind (need BOUND-KEYS, MQ-N9): when the act is held, its ask freezes each named
+    /// row as the caller's view gives it then (the view of the pack whose body made the call, as that body read it),
+    /// shows each on the ask with the version the caller was shown, and the Owner's yes is a yes to them; a named row
+    /// the caller's view does not give is answered as a row not there, at the ask and at the yes, and covers nothing.
+    /// A call of a core verb that no pack's body made names none (`pack.input_frame`). A yes runs the act only while
+    /// every named row still stands so in the caller's view; below the act, an act bound to a row goes with no second
+    /// ask only when the ask carried that row or this list names it with a version the caller was shown. It can NOT
+    /// reach a row: naming one binds nothing, shows the body nothing and gives it no view it did not have; the ask
+    /// shows a row's key and version, never its content; a row the body's view does not give is still not bound.
+    /// Empty for a call that names none (every frame written before it).
+    #[serde(default)]
+    pub binds: Vec<RowKey>,
 }
 
 /// How an address is named on what is sent.
@@ -641,6 +989,16 @@ pub struct BoundEnvelope {
 }
 
 impl BoundEnvelope {
+    /// The envelope of a call that is bound to ONE ROW and says nothing more: the row at the version read, no
+    /// recipient and no attachment. For a port operation inside the vault's machines (`Reach::Inside`), where the
+    /// Gate reads the row and its revision alone: a fill that is held ends refused once that row is gone or
+    /// changed, and the row's erase takes what the Gate kept of the fill with it. `account`: who the call is made
+    /// for, as an id (the act's actor); no key is named. It is NOT the envelope of a send to people, which names
+    /// every address the request reaches.
+    pub fn of_row(row: RowKey, revision: Id, account: Id) -> BoundEnvelope {
+        BoundEnvelope { row, revision, recipients: Vec::new(), account, attachments: Vec::new() }
+    }
+
     /// The id the envelope is bound under: the pin of its stored form, with the recipients and the attachments
     /// in one order, so that the same envelope always gives the same id.
     pub fn binding(&self) -> Id {

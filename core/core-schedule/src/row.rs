@@ -86,6 +86,15 @@ pub struct ArmedBy {
     pub who: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<Id>,
+    /// Need G22: armed by a person through `schedule.arm`, under the job's `ArmBy::Power`. Such an arming ends when
+    /// the job no longer declares that a holder of a power arms it (a pack's upgrade made it the core's alone); a row
+    /// the core armed under a person's Grant (SC-7) has it false and keeps the Grant's own check.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub by_arming_power: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// The stored form of an optional run of bytes: absent when none, else one binary (`core_rows::form::bytes`).
@@ -268,6 +277,10 @@ impl DueRow {
     /// It keeps its key, its armer, its copy, its last finish and a run in flight: one due row,
     /// not two. A changed trigger is due at its first occurrence after the last run, so that a
     /// cadence changed while the vault was down still runs once (SC-2), whichever comes first.
+    /// Under a start marker `next_due` is not moved (need TAG-N7): it is the occurrence the firing in flight
+    /// serves, by which Run finds its work and a back-off fires it again; the new trigger gives the next due time
+    /// when that firing ends ([`crate::finish`]). One firing per row and time; the one more is the firing's own arming
+    /// of the moment it serves ([`crate::arm_about_by_its_own_firing`], need CHID-N3).
     /// TRIAL[schedule-5]: the design does not say where a job armed again counts from; built: from its last run.
     pub(crate) fn armed_again(&self, job: &JobDecl, trigger: Trigger, lapse_after_ms: Option<u64>, now: Moment, zones: &KnownZones) -> Option<DueRow> {
         let same = self.trigger == trigger
@@ -287,12 +300,13 @@ impl DueRow {
         row.paid = job.paid;
         if self.trigger != trigger {
             let zone = zone_of(&trigger, zones).ok()?;
-            row.next_due = match self.finished_at {
+            let next_due = match self.finished_at {
                 Some(last) => trigger.first_due_after_run(last, zone),
                 None => trigger.first_due(now, zone),
             }?;
             row.trigger = trigger;
             if row.started_at.is_none() {
+                row.next_due = next_due;
                 row.failures = 0;
                 row.resume_at = None;
             }

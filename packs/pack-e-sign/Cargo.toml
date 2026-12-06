@@ -1,0 +1,38 @@
+[package]
+name = "pack-e-sign"
+description = "E-sign: what makes a signature on a frozen document count in the vault."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# An event is kept as JSON in a field of its record of Memory's (as the landed packs keep a row in a record).
+serde_json = { workspace = true }
+# The decoder and encoder the old signature image used (crates/oneiron/Cargo.toml: image 0.25), PNG and JPEG only:
+# an uploaded signature is decoded and written again as PNG before it is evidence.
+# The HTML parser and the PDF writer of the old template (crates/oneiron/Cargo.toml pins both exactly).
+dom_query = "=0.28.0"
+lopdf = { version = "=0.44.0", default-features = false }
+# The template's text is written in the standard fonts' WinAnsi encoding (the old engine's encoding_rs 0.8).
+encoding_rs = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+# Only the tests see these: the declaration beside the core's own, and the pack in a real vault through the Gate.
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-memory = { workspace = true }
+core-pack = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+# The real filler of the port this pack offers, for one door of the seal against it.
+pack-document-seal = { path = "../pack-document-seal" }
+proptest = { workspace = true }

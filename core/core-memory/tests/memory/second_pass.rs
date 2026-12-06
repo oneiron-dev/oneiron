@@ -412,7 +412,7 @@ fn index_arrived_makes_a_stored_rows_entries_from_its_key_alone() {
     let mut c = Vault::new();
     let s2 = record(&mut c, &human(30), whole(), "a source", vec![], "act-30/1");
     let mark = SourceMark::Seen { place: whole(), written: Moment(30), level: 0 };
-    let lineage = Lineage { written_from: BTreeSet::from([s2.clone()]), sources: [(s2.clone(), mark)].into(), sealed: None };
+    let lineage = Lineage { written_from: BTreeSet::from([s2.clone()]), sources: [(s2.clone(), mark)].into(), ..Lineage::default() };
     erase_fully(&mut c, &s2, 31);
     let late_key = record_key(record_id(&KIND_RECORD, b"act-40/1"));
     let landed = seal_arrival(&c.view(), &lineage);

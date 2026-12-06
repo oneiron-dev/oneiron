@@ -31,7 +31,8 @@ use crate::body_moves::SideRows;
 use crate::index::{self, Query};
 use crate::life::PresenceState;
 use crate::marks::presence;
-use crate::moves::{claim_row, document_edits, splice};
+use crate::moves::claim_row;
+use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use crate::read::{Filter, Found, Seen};
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
@@ -126,6 +127,31 @@ pub fn read_rows(view: &dyn View, table: &Name, filter: &Filter, limit: usize) -
     if limit == 0 { seen.collect() } else { seen.take(limit).collect() }
 }
 
+/// One page of [`read_rows`]: the rows whose key starts with `prefix` and sorts after `after` (`None`: from the
+/// first), at most `limit` (0: no cut). Read by the view's range read from the first key of the page, `limit` rows
+/// at a time, so that over a view with a real range read no row past the page is read; a row the filter drops, or
+/// that is not shown here, is made up for by one more read from the key after the last one read.
+pub fn read_rows_after(view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+    let cut = if limit == 0 { usize::MAX } else { limit };
+    let next_key = |key: &[u8]| [key, &[0]].concat();
+    // The first key of the page: the prefix itself, or the first key past `after` where that sorts later.
+    let mut from = after.map(next_key).filter(|past| past.as_slice() > prefix).unwrap_or_else(|| prefix.to_vec());
+    let mut page: Vec<Seen> = Vec::new();
+    loop {
+        let asked = cut - page.len();
+        let read = view.scan_range(table, &from, None, asked);
+        let Some(last) = read.last().map(|(key, _)| key.clone()) else { break };
+        let ended = read.len() < asked || !last.starts_with(prefix);
+        let under = read.into_iter().take_while(|(key, _)| key.starts_with(prefix)).map(|(key, row)| (RowKey::new(table.clone(), key), row));
+        page.extend(under.filter(|(key, row)| filter.selects(row) && shown(view, key, row)).map(|(key, row)| Seen { key, row }));
+        if ended || page.len() >= cut {
+            break;
+        }
+        from = next_key(&last);
+    }
+    page
+}
+
 /// How many rows of a table the filter selects, as the view gives them.
 pub fn count_rows(view: &dyn View, table: &Name, filter: &Filter) -> usize {
     read_rows(view, table, filter, 0).len()
@@ -187,7 +213,7 @@ pub fn claims_about(view: &dyn View, subject: EntityId) -> Vec<(ClaimId, ClaimBo
 /// no document, as a row never written.
 pub fn read_document(view: &dyn View, entity: EntityId) -> Option<String> {
     read_entity_seen(view, entity)?;
-    Some(document_edits(view, entity).iter().fold(String::new(), |t, (_, _, e)| splice(&t, e.offset, e.remove, &e.insert)))
+    crate::text_ops::read_at(view, DocumentId::head(entity), None).map(|read| read.text)
 }
 
 /// The one plain search over the index rows the view gives (`crate::index::search_narrowed`),
@@ -245,6 +271,51 @@ impl ScopedMemory<'_> {
             scoped::read_row(view, &self.reader, key).is_some()
         }
     }
+
+    /// True when this door's reader is shown the row at `key` over the body's view AND over the whole view `side`
+    /// (the view is the body's to hand in). A row of a pack's plain table is judged with no kind in hand, since
+    /// this door holds no register: by the strictest rule a kind declares, its own place and moment at the band of
+    /// a plain row and every source of its lineage. The Gate's door judges such a row by its kind's own rule.
+    fn gives(&self, view: &dyn View, side: &dyn View, key: &RowKey) -> bool {
+        if is_content_table(&key.table) {
+            return self.shows(view, key) && self.shows(side, key);
+        }
+        let plain = |row: &Row| crate::shapes::is_taken_by_key(&key.table) && view.get(key).as_ref() == Some(row);
+        let admitted = |row: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::admits(scope, row, level::UNSTAMPED, &crate::lineage::lineage_held(side, key)));
+        side.get(key).is_some_and(|row| plain(&row) && admitted(&row))
+    }
+    /// The ARCHIVED row at `key` of this door's pack's own kind that its reader would be given but for the archive,
+    /// judged over the whole view (`side`: the body's view gives no archived row); `None` for a door handed no side rows.
+    fn archived_of_own_kind(&self, key: &RowKey) -> Option<(SideRows<'_>, &core_scope::ScopeValue)> {
+        let (side, pack) = self.side.as_ref()?;
+        let scope = opened(&self.reader)?;
+        let row = crate::read::read_row_ignoring_archive(side.0, scope, key)?;
+        (crate::marks::is_archived(side.0, key) && row.kind.is_under(pack)).then_some((*side, scope))
+    }
+    /// The two puts of a row of a plain table through this door: `batch` is `None` for `put_table_row`, and for
+    /// `put_table_row_in_batch` what the body has so far.
+    fn table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey], batch: Option<&core_rows::store::Batch>) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        let (side, pack) = self.side.as_ref().ok_or_else(side_rows_not_handed)?;
+        if !kind.table.is_under(pack) {
+            return Err(core_base::register::Refusal::new(crate::words::WRONG_SHAPE, format!("the kind {} is not a kind of the pack {pack}, and this door was made for that pack", kind.name)));
+        }
+        // A row counts as shown only when the reader's sealed scope also admits it over the whole view: the
+        // view is the body's to hand in, and what this move reads in the side rows must not follow a view of its making.
+        // The row that stands at the key is judged the same way, by the rule of its kind: the body's view giving
+        // its very bytes does not make it a row this reader is shown.
+        let key = row.key.clone();
+        let stands_shown = |stands: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::plain_row_shown_to(side.0, kind, &key, stands, [scope]));
+        // An erased row at the key is answered the erase's word only where it was of this pack's kinds and this
+        // reader would have been shown it whenever it was written and however it was stamped (`could_see_erased`).
+        let could_see = |erased: Option<&Name>, place: &Place| opened(&self.reader).is_some_and(|scope| crate::body_moves::could_see_erased(scope, pack, erased, place));
+        match batch {
+            None => crate::body_moves::put_table_row_over(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), &stands_shown, &could_see, kind, cx, row, written_from),
+            Some(batch) => {
+                let sees_reading = |place: &Place, at: Moment, band: u8| opened(&self.reader).is_some_and(|scope| core_scope::ScopeValueRules::admits(scope, place, at, band));
+                crate::source_in_batch::put_table_row_in_batch_judged(view, *side, &|key| self.gives(view, side.0, key), &stands_shown, &could_see, &sees_reading, &|kind| kind.is_under(pack), kind, cx, row, written_from, batch)
+            }
+        }
+    }
 }
 
 /// True when the narrowed view gives the row at `key` and it is shown. An edit of a document is asked only by a
@@ -264,7 +335,13 @@ fn no_document_through_a_trusted_view(new: &crate::NewEntity) -> Result<(), core
     if new.document.is_none() {
         return Ok(());
     }
-    Err(core_base::register::Refusal::new(crate::words::SIDE_ROWS_NOT_HANDED, "this door trusts the body's view and cannot know whether the document has an edit its reader is not shown"))
+    Err(no_write_on_a_document())
+}
+
+/// The refusal of every write of a text document through the door that trusts the body's view: a document whose
+/// rows the view withholds reads there as an empty one, and a write on it would land on the hidden head.
+fn no_write_on_a_document() -> core_base::register::Refusal {
+    core_base::register::Refusal::new(crate::words::SIDE_ROWS_NOT_HANDED, "this door trusts the body's view and cannot know whether the document has an edit its reader is not shown")
 }
 
 impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
@@ -275,29 +352,130 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         crate::moves::archive(view, cx, key)
     }
     fn put_entity(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity) -> Result<(crate::EntityId, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_document(view, &|key| self.shows(view, key), kind, cx, new)
+        self.put_entity_with_claims(view, kind, cx, new, Vec::new()).map(|(id, _, batch)| (id, batch))
     }
     fn put_entity_with_claims(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEntity, claims: Vec<(&KindDecl, crate::NewClaim)>) -> Result<(crate::EntityId, Vec<crate::ClaimId>, core_rows::store::Batch), core_base::register::Refusal> {
-        crate::body_moves::put_entity_with_claims(view, &|key| self.shows(view, key), kind, cx, new, claims)
+        // The entity's mark is read through the side rows where this door holds them: the body's view gives no mark
+        // of a row that does not stand (ENTRES-N6).
+        // A door made for one pack also takes a row of that pack's own plain table as a source, read as
+        // `put_table_row_in_batch` reads one that stands (need SI-ENTITY-FROM-OWN-ROW).
+        let Some((side, pack)) = self.side.as_ref() else {
+            return crate::body_moves::put_entity_with_claims_over(view, SideRows(view), &|key| self.shows(view, key), kind, cx, new, claims);
+        };
+        let sees_reading = |place: &Place, at: Moment, band: u8| opened(&self.reader).is_some_and(|scope| core_scope::ScopeValueRules::admits(scope, place, at, band));
+        crate::source_in_batch::put_entity_with_claims_from_own_rows(view, *side, &|key| self.gives(view, side.0, key), &|_, _| true, &sees_reading, &|kind| kind.is_under(pack), &crate::moves::admits_none, kind, cx, new, claims)
     }
     fn state_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
         crate::body_moves::state_claim_from_shown(view, &|key| self.shows(view, key), kind, cx, new)
     }
+    fn state_claim_about_record(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, record: &RowKey, new: crate::NewClaim) -> Result<(crate::ClaimId, core_rows::store::Batch), core_base::register::Refusal> {
+        crate::body_moves::state_claim_about_record(view, SideRows(view), &|key| self.shows(view, key), &|_, _| true, &crate::moves::admits_none, kind, cx, record, new)
+    }
     fn put_table_row(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey]) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        self.table_row(view, kind, cx, row, written_from, None)
+    }
+    /// A source the batch puts, or one in a plain table, is taken where its kind's name sits under the pack's: this
+    /// door holds no register, so it cannot refuse a kind read by its subject and the Owner as the Gate's door does.
+    fn put_table_row_in_batch(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, row: core_rows::store::Draft, written_from: &[RowKey], batch: &core_rows::store::Batch) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        self.table_row(view, kind, cx, row, written_from, Some(batch))
+    }
+    /// An edge of this door's pack's kind between two entities of its kinds, read as `put_table_row_in_batch` reads a source.
+    fn put_edge_in_batch(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, new: crate::NewEdge, batch: &core_rows::store::Batch) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         let (side, pack) = self.side.as_ref().ok_or_else(side_rows_not_handed)?;
-        if !kind.table.is_under(pack) {
+        if !kind.name.is_under(pack) {
             return Err(core_base::register::Refusal::new(crate::words::WRONG_SHAPE, format!("the kind {} is not a kind of the pack {pack}, and this door was made for that pack", kind.name)));
         }
-        // A row counts as shown only when the reader's sealed scope also admits it over the whole view: the
-        // view is the body's to hand in, and what this move reads in the side rows must not follow a view of its making.
-        // The row that stands at the key is judged the same way, by the rule of its kind: the body's view giving
-        // its very bytes does not make it a row this reader is shown.
-        let key = row.key.clone();
-        let stands_shown = |stands: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::plain_row_shown_to(side.0, kind, &key, stands, [scope]));
-        crate::body_moves::put_table_row_over(view, *side, &|key| self.shows(view, key) && self.shows(side.0, key), &stands_shown, kind, cx, row, written_from)
+        let sees_reading = |place: &Place, at: Moment, band: u8| opened(&self.reader).is_some_and(|scope| core_scope::ScopeValueRules::admits(scope, place, at, band));
+        crate::source_in_batch::put_edge_in_batch(view, *side, &|key| self.gives(view, side.0, key), &sees_reading, &|kind| kind.is_under(pack), kind, cx, new, batch)
+    }
+    fn accept_claim(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, subject: crate::EntityId, id: crate::ClaimId) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        crate::body_moves::accept_claim_shown(view, &|key| self.shows(view, key), kind, cx, subject, id)
+    }
+    fn withdraw_claim(&self, view: &dyn View, cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        crate::body_moves::withdraw_claim_shown(view, &|key| self.shows(view, key), cx, key)
+    }
+    /// For a row of the ONE pack this door was made for (its kind's name sits under the pack's), by the side rows
+    /// the door was handed; `None` from a door that was handed none.
+    fn sources_seen(&self, view: &dyn View, row: &RowKey) -> Option<core_rows::memory::SourcesSeen> {
+        let (side, pack) = self.side.as_ref()?;
+        side.0.get(row).filter(|stands| stands.kind.is_under(pack))?;
+        crate::body_moves::sources_seen(*side, &|key| self.shows(view, key) && self.shows(side.0, key), opened(&self.reader), row)
+    }
+    /// By the side rows the door was handed; `None` from a door that was handed none.
+    fn sources_of(&self, view: &dyn View, row: &RowKey) -> Option<core_rows::memory::SourcesOf> {
+        let (side, _) = self.side.as_ref()?;
+        crate::body_moves::sources_of(*side, &|key| self.gives(view, side.0, key), row)
+    }
+    /// Of the ONE pack this door was made for (a kind whose name sits under the pack's); empty from a door that
+    /// was handed no side rows.
+    fn rows_written_from(&self, view: &dyn View, source: &RowKey) -> Vec<RowKey> {
+        let Some((side, pack)) = self.side.as_ref() else { return Vec::new() };
+        crate::body_moves::rows_written_from(*side, &|key| self.gives(view, side.0, key), &|kind| kind.is_under(pack), source)
     }
     fn read_document(&self, view: &dyn View, entity: crate::EntityId) -> Option<String> {
         opened(&self.reader).and_then(|scope| crate::read::read_document(view, scope, entity))
+    }
+    fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
+        opened(&self.reader).and_then(|scope| crate::read::read_document_at(view, scope, document, at))
+    }
+    /// Given only where this door's reader is given the document at `at` whole.
+    fn cursor_offset(&self, view: &dyn View, document: DocumentId, at: Option<&Version>, cursor: &core_rows::document::TextCursor) -> Option<usize> {
+        self.read_at(view, document, at)?;
+        crate::text_ops::cursor_offset(view, document, at, cursor)
+    }
+    /// Each write is made only where this door's reader is given the document whole.
+    #[allow(clippy::too_many_arguments)]
+    fn edit(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, None).ok_or_else(crate::text_ops::missing)?;
+        if !written_from.iter().all(|key| self.shows(view, key)) {
+            return Err(crate::body_moves::not_shown());
+        }
+        crate::moves::edit_text(view, kind, cx, document, at, changes, source, written_from)
+    }
+    fn fork_at(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version) -> Result<(DocumentId, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, Some(at)).ok_or_else(crate::text_ops::missing)?;
+        crate::moves::fork_document(view, kind, cx, document, at)
+    }
+    /// Made only where this door's reader is given `at` whole and every source named.
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_and_edit(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<TextChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(DocumentId, Version, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, Some(at)).ok_or_else(crate::text_ops::missing)?;
+        if !written_from.iter().all(|key| self.shows(view, key)) {
+            return Err(crate::body_moves::not_shown());
+        }
+        crate::moves::fork_and_edit(view, kind, cx, document, at, changes, source, written_from)
+    }
+    fn import(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, from, Some(at)).ok_or_else(crate::text_ops::missing)?;
+        self.read_at(view, into, None).ok_or_else(crate::text_ops::missing)?;
+        crate::moves::import_document(view, kind, cx, into, from, at)
+    }
+    /// Read only where this door's reader is given the document whole: its entity and every row of it, the layout's
+    /// included (one hidden row withholds it all).
+    fn read_layout(&self, view: &dyn View, kind: &KindDecl, document: DocumentId, at: Option<&Version>, text_at: Option<&Version>) -> Result<core_rows::layout::LayoutRead, core_base::register::Refusal> {
+        self.read_at(view, document, None).ok_or_else(crate::text_ops::missing)?;
+        crate::layout_ops::read_layout(view, kind, document, at, text_at)
+    }
+    /// Made only where this door's reader is given the document whole, and every source named.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_layout(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &Version, changes: Vec<core_rows::layout::LayoutChange>, source: crate::Source, written_from: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, None).ok_or_else(crate::text_ops::missing)?;
+        if !written_from.iter().all(|key| self.shows(view, key)) {
+            return Err(crate::body_moves::not_shown());
+        }
+        crate::layout_ops::edit_layout(view, kind, cx, document, at, changes, source, written_from)
+    }
+    fn restore(&self, _view: &dyn View, _cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        let (side, _) = self.archived_of_own_kind(key).ok_or_else(|| core_base::register::Refusal::new(crate::words::NOT_SHOWN, "no archived row of this pack's kind that this reader is shown stands at this key"))?;
+        crate::moves::restore(side.0, key)
+    }
+    fn read_archived_row(&self, _view: &dyn View, key: &RowKey) -> Option<Row> {
+        let (side, _) = self.archived_of_own_kind(key)?;
+        side.0.get(key)
+    }
+    fn read_archived_document(&self, _view: &dyn View, entity: crate::EntityId) -> Option<String> {
+        let (side, scope) = self.archived_of_own_kind(&crate::entity_key(entity))?;
+        crate::read::read_document_ignoring_archive(side.0, scope, entity)
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         scoped::read_row(view, &self.reader, key)
@@ -343,11 +521,33 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     fn read_document(&self, view: &dyn View, entity: crate::EntityId) -> Option<String> {
         read_document(view, entity)
     }
+    /// As the trusted view gives the document: the Gate's gives every row of it or none.
+    fn read_at(&self, view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
+        read_entity_seen(view, document.entity)?;
+        crate::text_ops::read_at(view, document, at)
+    }
+    /// Refused (`memory.side_rows_not_handed`), as a put that carries a document is: through this door a document
+    /// whose rows the view withholds reads as an empty one. `ScopedMemory` judges the reader and makes the write.
+    #[allow(clippy::too_many_arguments)]
+    fn edit(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &Version, _: Vec<TextChange>, _: crate::Source, _: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    /// Refused, as `MemoryCalls::edit` is through this door.
+    fn fork_at(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &Version) -> Result<(DocumentId, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    /// Refused, as `MemoryCalls::edit` is through this door.
+    fn import(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: DocumentId, _: &Version) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
         read_row(view, key)
     }
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
         read_rows(view, table, filter, limit)
+    }
+    fn read_rows_after(&self, view: &dyn View, table: &Name, filter: &Filter, prefix: &[u8], after: Option<&[u8]>, limit: usize) -> Vec<Seen> {
+        read_rows_after(view, table, filter, prefix, after, limit)
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         plain_search(view, query)
