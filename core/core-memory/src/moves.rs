@@ -1014,7 +1014,7 @@ pub(crate) fn erase_begin_by(view: &dyn View, cx: &WriteContext, key: &RowKey, r
         if let Some(row) = view.get(k).filter(|r| !r.body.is_empty()) {
             batch = batch
                 .expect(k.clone(), Expected::Version(row.version()))
-                .put(Draft { key: k.clone(), kind: row.kind.clone(), place: row.place, body: Vec::new() });
+                .put(Draft::new(k.clone(), row.kind.clone(), row.place, Vec::new()));
         }
         let detail = (k == key).then(|| EraseCase { reach: reach.clone(), ..EraseCase::default() });
         let mark = Mark::Erased { at: cx.at, case: key.clone(), stage: PS::EraseBegun, detail, kind: None };

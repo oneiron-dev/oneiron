@@ -119,7 +119,7 @@ fn me_10_a_row_whose_lineage_stopped_reading_after_it_was_indexed_is_not_found_a
     drain_vectors(&store, &mut w, &Letters);
     let both = search(&store.snapshot(), &sees_all(), &words("river"));
     assert_eq!(both.len(), 2, "before the damage both rows are found");
-    let unreadable = core_rows::store::Draft { key: crate::lineage::lineage_key(&damaged), kind: core_rows::memory::KIND_LINEAGE, place: room("a"), body: vec![0xff; 3] };
+    let unreadable = core_rows::store::Draft { key: crate::lineage::lineage_key(&damaged), kind: core_rows::memory::KIND_LINEAGE, place: room("a"), body: vec![0xff; 3], readers: None };
     apply(&mut w, Batch::new().put(unreadable)).expect("a lineage row that does not read is written");
     let view = store.snapshot();
     assert!(view.get(&vector_key(&encode_row_key(&damaged))).is_some(), "the entries written before the damage are still there");

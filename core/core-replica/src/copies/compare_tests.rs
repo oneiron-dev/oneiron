@@ -55,6 +55,7 @@ fn copy(name: &str, ks: &mut Keystore, act: &SignedAct, with_receipt: bool) -> C
         kind: core_vault::log::KIND_SIGNED_ACT,
         place: place(),
         body: core_vault::log::act_row_body(act),
+        readers: None,
     };
     land(&mut wh, Batch::new().put(act_row), &stamp_of(name, 2));
     let note = Draft::of(RowKey::new(NOTE, b"n".to_vec()), NOTE, place(), &"the same words".to_string());

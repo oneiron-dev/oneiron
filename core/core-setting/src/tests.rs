@@ -300,6 +300,7 @@ fn sg_2_a_row_that_cannot_be_read_counts_as_the_strictest_never_as_no_limit() {
         kind: KIND_VALUE,
         place: store_place(&project("a")),
         body: vec![0xff, 0xff, 0xff],
+        readers: None,
     };
     apply(&mut w, Batch::new().put(garbage), "a bad row");
     let v = read(&store, &keys, &CAP, &at(&[(0, "p"), (1, "a")]));
@@ -310,7 +311,7 @@ fn sg_2_a_row_that_cannot_be_read_counts_as_the_strictest_never_as_no_limit() {
     apply(&mut w, Batch::new().put(draft), "a wrong row");
     assert_eq!(read(&store, &keys, &SWITCH, &at(&[(0, "a")])).value, Value::Bool(false));
     // On a key with no order the unreadable row that decides reads as the declared strictest.
-    let bad = Draft { key: value_row_key(&MODEL, &project("a")), kind: KIND_VALUE, place: store_place(&project("a")), body: vec![9] };
+    let bad = Draft { key: value_row_key(&MODEL, &project("a")), kind: KIND_VALUE, place: store_place(&project("a")), body: vec![9], readers: None };
     apply(&mut w, Batch::new().put(bad), "a bad model row");
     assert_eq!(read(&store, &keys, &MODEL, &at(&[(0, "a")])).value, text("none"));
 }
@@ -433,7 +434,7 @@ fn the_role_table_reads_entry_by_entry_and_an_unreadable_one_mints_nothing() {
         read(&store, &keys, &ROLES, &ReadAt::vault()).value,
         roles(&[("admin", &["read", "write"]), ("guest", &["read"])])
     );
-    let bad = Draft { key: value_row_key(&ROLES, &SettingPlace::Vault), kind: KIND_VALUE, place: store_place(&SettingPlace::Vault), body: vec![7, 7] };
+    let bad = Draft { key: value_row_key(&ROLES, &SettingPlace::Vault), kind: KIND_VALUE, place: store_place(&SettingPlace::Vault), body: vec![7, 7], readers: None };
     apply(&mut w, Batch::new().put(bad), "a bad role table");
     assert_eq!(read(&store, &keys, &ROLES, &ReadAt::vault()).value, roles(&[]), "no role holds a power");
 }
@@ -702,7 +703,7 @@ fn with_no_root_the_rows_are_the_state_and_the_rooting_signs_one_batch_for_them(
     set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(7));
     set_now(&store, &mut w, &keys, &CAP, project("a"), Value::Int(3));
     set_now(&store, &mut w, &keys, &RESIDENCE, SettingPlace::Machine(id("m")), text("partial"));
-    let bad = Draft { key: value_row_key(&SWITCH, &SettingPlace::Person(id("p"))), kind: KIND_VALUE, place: store_place(&SettingPlace::Vault), body: vec![0xee] };
+    let bad = Draft { key: value_row_key(&SWITCH, &SettingPlace::Person(id("p"))), kind: KIND_VALUE, place: store_place(&SettingPlace::Vault), body: vec![0xee], readers: None };
     apply(&mut w, Batch::new().put(bad), "a bad row");
     let view = store.snapshot();
     // With no root the Gate makes Setting's part from the rows of this one machine.
@@ -809,7 +810,7 @@ fn a_confirmation_key_is_sayable_and_a_lost_or_unreadable_row_reads_not_confirme
         let r = read(store, &keys, &CONFIRMED, &ReadAt::vault());
         (r.value, r.source)
     };
-    let garbage = |key, kind| Draft { key, kind, place: store_place(&SettingPlace::Vault), body: vec![0xff] };
+    let garbage = |key, kind| Draft { key, kind, place: store_place(&SettingPlace::Vault), body: vec![0xff], readers: None };
     let vault_row = value_row_key(&CONFIRMED, &SettingPlace::Vault);
     let no = Value::Bool(false);
     // The vault's row: confirmed; missing, it reads the accepted default; unreadable, the strictest.
@@ -875,7 +876,7 @@ fn the_owner_alone_moves_the_mark_both_ways_and_each_move_is_one_row_in_the_list
     // A normal key made risky by the Owner; a mark row that cannot be read reads risky.
     apply(&mut w, move_mark(&store.snapshot(), &keys, &CAP, SetBy::Risky, &owner()).unwrap(), "the owner makes the cap risky");
     assert_eq!(mark_in_force(&store.snapshot(), &keys, &CAP).unwrap(), SetBy::Risky);
-    let bad = Draft { key: mark_row_key(&WAIT), kind: KIND_MARK, place: store_place(&SettingPlace::Vault), body: vec![7] };
+    let bad = Draft { key: mark_row_key(&WAIT), kind: KIND_MARK, place: store_place(&SettingPlace::Vault), body: vec![7], readers: None };
     apply(&mut w, Batch::new().put(bad), "a bad mark row");
     assert_eq!(mark_in_force(&store.snapshot(), &keys, &WAIT).unwrap(), SetBy::Risky);
 }

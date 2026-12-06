@@ -67,8 +67,8 @@ pub(crate) fn held_admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &He
 }
 
 /// The erase of a person: every holders list that names them, written again without them, in the erase's commit.
-/// A row whose last person holder went is read by nobody, or by the Owner alone where its kind said so. It scans
-/// the holders table once.
+/// A row whose last person holder went is read by nobody, or by the Owner alone where its kind said so. Each list
+/// written again keeps the readers of the list it replaces (the served floor). It scans the holders table once.
 pub fn holders_without(view: &dyn View, person: Id) -> Batch {
     let gone = Holder::Person(person);
     let mut batch = Batch::new();
@@ -76,7 +76,7 @@ pub fn holders_without(view: &dyn View, person: Id) -> Batch {
         let Some(mut holders) = row.body::<Holders>().filter(|holders| holders.named.contains(&gone)) else { continue };
         holders.named.retain(|holder| *holder != gone);
         let key = RowKey::new(TABLE_HOLDERS, key);
-        batch = batch.expect(key.clone(), Expected::Version(row.version())).put(crate::stored::draft(key, KIND_HOLDERS, row.place, &holders));
+        batch = batch.expect(key.clone(), Expected::Version(row.version())).put(crate::stored::draft(key, KIND_HOLDERS, row.place, &holders).with_readers(row.readers.clone()));
     }
     batch
 }

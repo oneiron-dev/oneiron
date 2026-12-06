@@ -143,7 +143,7 @@ fn an_unknown_or_mismatched_layout_is_refused_never_read_as_a_weaker_form() {
     // A row under a layout key whose bytes are a layout this build does not know.
     let place = v.view().get(&entity_key(doc.entity)).expect("the page").place;
     let key = layout_op_key(doc.entity, OpId::of(&[b"from a later build"]));
-    v.apply(&human(40), Batch::new().put(Draft { key, kind: KIND_LAYOUT_OP, place, body: vec![0, 9, 9, 9] }));
+    v.apply(&human(40), Batch::new().put(Draft { key, kind: KIND_LAYOUT_OP, place, body: vec![0, 9, 9, 9], readers: None }));
     let refused = read_layout(&v.view(), &kind(DocumentLayout::Map), doc, None, None).expect_err("an unknown layout");
     assert_eq!(refused.word, LAYOUT_MISMATCH, "not read as the map without that row");
 }
@@ -232,7 +232,7 @@ fn two_machines_that_take_the_same_operations_in_other_orders_hold_one_document(
     let table = core_memory::shapes::TABLE_DOCUMENT;
     let rows: Vec<Batch> = a.view().scan(&table, &doc.entity.0.to_stored()).into_iter()
         .filter(|(k, _)| core_memory::layout_ops::layout_op_of_key(&RowKey::new(table.clone(), k.clone())).is_some())
-        .map(|(k, row)| Batch::new().put(Draft { key: RowKey::new(table.clone(), k), kind: row.kind, place: row.place, body: row.body }))
+        .map(|(k, row)| Batch::new().put(Draft { key: RowKey::new(table.clone(), k), kind: row.kind, place: row.place, body: row.body, readers: None }))
         .collect();
     assert_eq!(rows.len(), 7, "three slides, two changes on each machine");
     for row in rows.iter() {

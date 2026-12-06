@@ -195,6 +195,9 @@ pub struct RetainedRow {
     pub stamp: Stamp,
     pub body: Vec<u8>,
     pub why: WhyRetained,
+    /// The row's readers as the copy held them: they come into force with the row (absent: not held).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readers: Option<core_rows::readers::Readers>,
 }
 
 pub(crate) fn retained_key(brought_back: Id, key: &RowKey) -> RowKey {
@@ -204,7 +207,8 @@ pub(crate) fn retained_key(brought_back: Id, key: &RowKey) -> RowKey {
 }
 
 pub(crate) fn retained_draft(body: &RetainedRow) -> Draft {
-    crate::draft_in_form(retained_key(body.brought_back, &body.key), KIND_RETAINED_ROW, copies_place(), body)
+    // The retained record holds the row's words: it carries the row's readers too.
+    crate::draft_in_form(retained_key(body.brought_back, &body.key), KIND_RETAINED_ROW, copies_place(), body).with_readers(body.readers.clone())
 }
 
 /// The rows retained under one record, in key order.

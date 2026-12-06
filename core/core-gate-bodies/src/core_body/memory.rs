@@ -290,10 +290,12 @@ pub struct ClaimRef {
     pub id: ClaimId,
 }
 
-/// A row the reader may see.
+/// A row the reader may see. Its `row` names no readers ([`served_to_the_caller`]): the answer is built from what the
+/// read returned, after the view recorded what it served, so the view's record keeps the field and the answer does not.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeenRow {
     pub key: RowKey,
+    #[serde(with = "core_rows::store::row_positional")]
     pub row: Row,
 }
 
@@ -358,10 +360,12 @@ pub struct SearchQuery {
     pub limit: u32,
 }
 
+/// A row a search found; its `row` names no readers ([`served_to_the_caller`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub key: RowKey,
     pub score: f32,
+    #[serde(with = "core_rows::store::row_positional")]
     pub row: Row,
 }
 
@@ -548,7 +552,15 @@ fn limit(n: u32) -> usize {
 }
 
 fn seen(rows: Vec<core_rows::memory::Seen>) -> Vec<SeenRow> {
-    rows.into_iter().map(|s| SeenRow { key: s.key, row: s.row }).collect()
+    rows.into_iter().map(|s| SeenRow { key: s.key, row: served_to_the_caller(s.row) }).collect()
+}
+
+/// A row as an answer of Memory's serves it to its caller (the served floor, run 1): without its readers (the ids of
+/// named persons, a roster's id), for every caller, the Owner included, until the commit's judge (run 2) says who may
+/// see them. The view keeps the field inside: it recorded the row as served before this copy, and the floor reads
+/// that record, never an answer. It reaches nothing but the row it is handed.
+fn served_to_the_caller(row: Row) -> Row {
+    row.with_readers(None)
 }
 
 fn put_record(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -639,7 +651,7 @@ fn withdraw_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFa
 fn read_row(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&read_row_decl(), cx, input)?;
     let row = core_memory::read_row(view, &cx.scope, &key);
-    Ok(read_answer(&row.map(|row| SeenRow { key, row })))
+    Ok(read_answer(&row.map(|row| SeenRow { key, row: served_to_the_caller(row) })))
 }
 
 fn read_by_kind(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -676,7 +688,7 @@ fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>
     let query = Query { words: a.words, vector: a.vector, vector_space: None, tables: a.tables, limit: limit(a.limit) };
     let hits: Vec<SearchHit> = core_memory::plain_search(view, &cx.scope, &query)
         .into_iter()
-        .map(|f| SearchHit { key: f.hit.row, score: f.hit.score, row: f.row })
+        .map(|f| SearchHit { key: f.hit.row, score: f.hit.score, row: served_to_the_caller(f.row) })
         .collect();
     Ok(read_answer(&hits))
 }

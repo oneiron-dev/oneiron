@@ -533,7 +533,7 @@ fn work_row_at(row: &WorkRow, executor: Executor, when: u64, machine: MachineId)
     let mut row = row.clone();
     row.executor = Some(executor);
     let stamp = Stamp { who: id("gate"), when: Moment(when), basis: id("act"), machine: machine.0 };
-    Row { kind: KIND_WORK, place: place(), stamp, body: core_rows::form::encode(&row).unwrap() }
+    Row { kind: KIND_WORK, place: place(), stamp, body: core_rows::form::encode(&row).unwrap(), readers: None }
 }
 
 #[test]

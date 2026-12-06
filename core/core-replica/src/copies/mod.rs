@@ -35,6 +35,8 @@ mod compare_tests;
 #[cfg(test)]
 mod legal_tests;
 #[cfg(test)]
+mod legal_readers_tests;
+#[cfg(test)]
 pub(crate) mod handover_arrival_tests;
 
 pub use archive::{
@@ -56,7 +58,7 @@ pub use join::{
     CopiesPart, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, WorkOnCopy, fold_act, join_on_owners_word, joined_on_owners_word,
     join_through_joined_machine, may_run, may_vouch, record_own_enrolment,
 };
-pub use legal::{LegalOrder, SealForOwner, SealedCopyForLegalOrder, legal_copy_binding, make_sealed_copy};
+pub use legal::{LEGAL_COPY_FORMAT_NAMES_READERS, LegalOrder, SealForOwner, SealedCopyForLegalOrder, legal_copy_binding, make_sealed_copy, read_legal_copy};
 pub use life::{
     ARCHIVE_OUT_LIFE, ArchiveOutMove, ArchiveOutState, COPY_BACK_LIFE, CopyBackMove, CopyBackState, HOME_LIFE, HomeMove,
     HomeState, INVARIANTS,
@@ -129,6 +131,8 @@ pub mod words {
     pub const SIGNER_KEY_NOT_HERE: Name = Name::new("replica.signer_key_not_here");
     /// The saved image does not open under the key given, or does not match its own header.
     pub const IMAGE_UNREADABLE: Name = Name::new("replica.image_unreadable");
+    /// The plain rows of a legal copy read in neither layout this build knows.
+    pub const LEGAL_COPY_UNREADABLE: Name = Name::new("replica.legal_copy_unreadable");
     /// A row of a kind that declares `refuse` differs between the image and the live vault.
     pub const RESTORE_REFUSED: Name = Name::new("replica.restore_refused");
     /// A sealed value of the image needs a key the key store neither holds nor records as retired.
@@ -178,6 +182,7 @@ pub fn words() -> Vec<Name> {
         NO_STORAGE_ID,
         SIGNER_KEY_NOT_HERE,
         IMAGE_UNREADABLE,
+        LEGAL_COPY_UNREADABLE,
         RESTORE_REFUSED,
         CUSTODY_MISSING,
         WAITS_FOR_JOIN,

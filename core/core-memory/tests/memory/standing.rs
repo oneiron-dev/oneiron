@@ -137,7 +137,7 @@ fn a_row_built_on_a_source_whose_lineage_does_not_read_admits_no_one() {
     let mut v = Vault::new();
     let ground = v.record(10, "ground truth", Vec::new());
     let middle = v.record(11, "made of ground truth", vec![ground]);
-    let unreadable = Draft { key: lineage_key(&middle), kind: KIND_LINEAGE, place: whole(), body: vec![0xff; 3] };
+    let unreadable = Draft { key: lineage_key(&middle), kind: KIND_LINEAGE, place: whole(), body: vec![0xff; 3], readers: None };
     v.apply(&human(12), Batch::new().put(unreadable));
     let last = v.record(13, "made of the middle row", vec![middle.clone()]);
     let lineage = lineage_of(&v.view(), &last).expect("the last row has a lineage");

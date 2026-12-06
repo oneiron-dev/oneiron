@@ -106,7 +106,7 @@ impl Handed {
     pub(super) fn inner_read(&self) -> super::InnerRead {
         use core_scope::reader::Sources;
         let shown = |all: &Vec<(Id, Place, core_rows::scope::Moment, u8)>| Sources::unaddressed(all.iter().map(|&(row, place, written, level)| core_scope::audience::Shown { row, place, written, level }));
-        super::InnerRead { served: self.read.iter().map(|(key, _)| key.clone()).collect(), sources: self.sources.as_ref().map_or(Sources::Unproved, shown), read_bytes: self.read_bytes }
+        super::InnerRead { served: self.read.iter().map(|(key, _)| key.clone()).collect(), sources: self.sources.as_ref().map_or(Sources::Unproved, shown), read_bytes: self.read_bytes, floor: None }
     }
 }
 

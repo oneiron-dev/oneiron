@@ -1058,7 +1058,7 @@ fn va7_the_act_row_is_in_the_stored_form_and_the_signed_bytes_are_unchanged() {
     assert!(a.verify());
     let body = log::act_row_body(&a);
     assert_eq!(body.first(), Some(&core_rows::form::FORM_V1));
-    let row = core_rows::store::Row { kind: log::KIND_SIGNED_ACT, place: log::log_place(), stamp: Stamp { who: a.id().0, when: Moment(1), basis: a.id().0, machine: a.id().0 }, body };
+    let row = core_rows::store::Row { kind: log::KIND_SIGNED_ACT, place: log::log_place(), stamp: Stamp { who: a.id().0, when: Moment(1), basis: a.id().0, machine: a.id().0 }, body, readers: None };
     assert_eq!(log::read_act(&row), Some(a.clone()));
     let mut moved = row.clone();
     moved.body = postcard::to_allocvec(&a).unwrap();
@@ -1115,7 +1115,7 @@ fn va4_a_deleted_vault_serves_nothing_and_an_unreadable_end_fails_closed() {
     assert_eq!(end::serves(end::read_end(&m.view()).unwrap().as_ref()).unwrap_err().word, words::DELETED);
     let mut broken = Machine::new();
     let key = core_rows::store::RowKey::new(end::TABLE_END, b"vault".as_slice());
-    let row = core_rows::store::Draft { key, kind: end::KIND_END, place: log::log_place(), body: vec![9, 9, 9] };
+    let row = core_rows::store::Draft { key, kind: end::KIND_END, place: log::log_place(), body: vec![9, 9, 9], readers: None };
     broken.apply(Batch::new().put(row));
     assert_eq!(end::read_end(&broken.view()).unwrap_err().word, words::END_UNREADABLE);
     assert_eq!(end::ask(&broken.view(), EndAct::Delete, Moment(1)).unwrap_err().word, words::END_UNREADABLE, "no move over a row that does not read");

@@ -47,7 +47,7 @@ fn a_mark_that_arrives_for_another_notions_row_is_refused_and_the_row_stands() {
     let (v, grant, in_force) = with_a_grant();
     let arriving = |kind: Name, mark: &Mark| {
         let sender = Stamp { who: id("a"), when: Moment(30), basis: id("a-act"), machine: id("a") };
-        Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark) }
+        Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark), readers: None }
     };
     let mk = mark_key_of(&grant);
     let deleted = arriving(KIND_DELETE_MARK, &Mark::Deleted { at: Moment(30), by_retention: false, parts: Vec::new(), kind: None });
@@ -71,7 +71,7 @@ fn a_packs_own_row_is_still_taken_when_asked_and_when_its_mark_arrives() {
     let in_force = register(declared());
     delete_with(&v.view(), &in_force, &human(30), &rows.other_voiceprint, DeleteCause::Asked).expect("a pack's row is deleted when asked");
     let sender = Stamp { who: id("a"), when: Moment(30), basis: id("a-act"), machine: id("a") };
-    let deleted = Row { kind: KIND_DELETE_MARK, place: whole(), stamp: sender, body: core_memory::stored::bytes(&Mark::Deleted { at: Moment(30), by_retention: false, parts: Vec::new(), kind: None }) };
+    let deleted = Row { kind: KIND_DELETE_MARK, place: whole(), stamp: sender, body: core_memory::stored::bytes(&Mark::Deleted { at: Moment(30), by_retention: false, parts: Vec::new(), kind: None }), readers: None };
     let arrived = delete_arrived_with(&v.view(), &in_force, &mark_key_of(&rows.voiceprint), &deleted, MarkLanding::InBatch).expect("and when its mark arrives");
     assert_eq!(arrived.reach[0].key, rows.voiceprint);
 }
@@ -91,7 +91,7 @@ fn a_delete_mark_that_names_another_notions_row_in_its_parts_takes_that_row_out_
         let sender = Stamp { who: id("a"), when: Moment(30), basis: id("a-act"), machine: id("a") };
         let sent = Mark::Deleted { at: Moment(30), by_retention: false, parts: vec![grant.clone(), side_row.clone()], kind: None };
         let mk = mark_key_of(&note);
-        let deleted = Row { kind: KIND_DELETE_MARK, place: whole(), stamp: sender, body: core_memory::stored::bytes(&sent) };
+        let deleted = Row { kind: KIND_DELETE_MARK, place: whole(), stamp: sender, body: core_memory::stored::bytes(&sent), readers: None };
         let arrived = delete_arrived_with(&v.view(), &in_force, &mk, &deleted, landing).expect("the delete of the note is taken in");
         v.apply(&human(30), arrived.batch);
         if landing == MarkLanding::ByCaller {
@@ -107,7 +107,7 @@ fn a_delete_mark_that_names_another_notions_row_in_its_parts_takes_that_row_out_
             assert!(reach.contains(&note) && !reach.contains(&grant) && !reach.contains(&side_row), "an erase of the note reaches the note and its own parts, and no key the fence refuses ({landing:?})");
         }
         let erased = Mark::Erased { at: Moment(40), case: note.clone(), stage: PresenceState::ErasedSweepOwed, detail: Some(EraseCase { reach: vec![note.clone(), grant.clone()], ..EraseCase::default() }), kind: None };
-        let erased = Row { kind: KIND_ERASE_MARK, place: whole(), stamp: Stamp { when: Moment(40), ..sender }, body: core_memory::stored::bytes(&erased) };
+        let erased = Row { kind: KIND_ERASE_MARK, place: whole(), stamp: Stamp { when: Moment(40), ..sender }, body: core_memory::stored::bytes(&erased), readers: None };
         let arrived = erase_arrived_with(&v.view(), &in_force, &mk, &erased, MarkLanding::InBatch).expect("the erase of the note is taken in");
         assert!(arrived.retire.contains(&note) && !arrived.retire.contains(&grant), "no key of the grant is retired ({landing:?})");
         v.apply(&human(40), arrived.batch);

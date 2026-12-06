@@ -284,7 +284,7 @@ fn key(number: u8) -> RowKey {
 /// Notes of one world: the key and the one byte of the body.
 fn notes(world: &str, notes: Vec<(u8, u8)>) -> Vec<(RowKey, Row)> {
     let stamp = Stamp { who: id("someone"), when: Moment(0), basis: id("act"), machine: id("machine") };
-    let row = |body: u8| Row { kind: NOTES, place: Place::whole_world(id(world)), stamp, body: vec![body] };
+    let row = |body: u8| Row { kind: NOTES, place: Place::whole_world(id(world)), stamp, body: vec![body], readers: None };
     notes.into_iter().map(|(number, body)| (key(number), row(body))).collect()
 }
 /// The reader's narrowing: the rows of the open world, and the number of the commits that wrote them.

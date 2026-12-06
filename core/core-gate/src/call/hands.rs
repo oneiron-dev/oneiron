@@ -131,6 +131,36 @@ pub(crate) fn route_of(verb: &Name, rooted: bool) -> Option<&'static HandRoute> 
     ROUTES.iter().find(|r| &r.verb == verb && (rooted || !r.rooted_only))
 }
 
+/// True when `f` is the core's own bring-in (`replica.import`, [`Step::Import`]): its batch is Replica's copy of an
+/// archive the Owner's key signed, whose rows keep the readers they were written with (the served floor, run 1). It is
+/// judged by the verb's row, a core body and its route, so no pack's body and no core body of another verb can claim it.
+fn brings_in_an_archive(f: &Flight) -> bool {
+    matches!(f.row.body, crate::verbs::VerbBody::Core(_)) && ROUTES.iter().any(|r| r.verb == f.row.entry.decl.name && r.step == Step::Import)
+}
+
+/// The body check of drafts that name readers (`commit::refuse_drafts_naming_readers`) over what the act's body wrote,
+/// less the two copies the core itself makes of a row it holds: the bring-in of `replica.import`
+/// ([`brings_in_an_archive`]), and a core body's holders list written again over the list standing at its key with
+/// that list's own readers (the erase of a person, `core_memory::holders_without`). Both judged by the verb's row and
+/// the store as `seen` holds it, never by a flag a body sets; a pack's body has no such copy, and a list that names
+/// readers where none stands, or other readers than the standing list's, is refused as before.
+pub(crate) fn refuse_body_drafts_naming_readers(f: &Flight, seen: &dyn View, batch: &Batch) -> Result<(), Refusal> {
+    if brings_in_an_archive(f) {
+        return Ok(());
+    }
+    let core = matches!(f.row.body, crate::verbs::VerbBody::Core(_));
+    let keeps_the_standing_list = |d: &core_rows::store::Draft| {
+        core && d.kind == core_rows::memory::KIND_HOLDERS && seen.get(&d.key).is_some_and(|r| r.kind == core_rows::memory::KIND_HOLDERS && r.readers == d.readers)
+    };
+    match batch.wants.iter().find_map(|w| match w {
+        core_rows::store::Want::Put(d) if d.readers.is_some() && !keeps_the_standing_list(d) => Some(d),
+        _ => None,
+    }) {
+        None => Ok(()),
+        Some(d) => crate::commit::refuse_drafts_naming_readers(&Batch::new().put(d.clone())),
+    }
+}
+
 /// True for a route whose act is never held. The invitee's accept carries the link's secret in its
 /// input, which would be frozen in `gate.held`, outside custody (verbs-b-14). A put's and a
 /// rotation's input carries only the handle of a deposit ([`deposit_at_the_door`]), and still they
@@ -356,7 +386,7 @@ fn commit_offer_left(gate: &mut Gate, record: &core_replica::copies::rows::HandO
 }
 
 fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
-    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None, named: Default::default() }
+    BodyOut { output, batch, acts: Vec::new(), outside: Vec::new(), bound: Batch::new(), shown: view.shown(), sources: view.sources(), served: Vec::new(), read_inside: Vec::new(), asked: Vec::new(), after: After::Nothing, staged: Default::default(), read_bytes: false, arms: Vec::new(), work: Vec::new(), work_about: Vec::new(), next: Default::default(), made: Default::default(), ends_in: None, named: Default::default(), floor: view.served_floor() }
 }
 
 /// Every kind this machine knows, as Replica's whole-vault moves take them.
@@ -631,7 +661,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             Ok(out)
         }
     })()?;
-    Ok(BodyOut { served: view.served(), sources: view.sources(), ..out })
+    Ok(BodyOut { served: view.served(), sources: view.sources(), floor: core_rows::readers::Readers::meet_fields(out.floor.as_ref(), view.served_floor().as_ref()), ..out })
 }
 
 /// An invitation by a link (People's second pass, "the calls the Gate must make", 1): the link's

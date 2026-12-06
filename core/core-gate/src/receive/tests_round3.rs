@@ -80,7 +80,7 @@ fn a_vector_row_that_arrives_owes_memorys_vector_work_and_no_other_row_does() {
     let f = fixture(true, Reach::Vault);
     let view = f.b.store.snapshot();
     let stamp = core_rows::store::Stamp { who: f.a.machine, when: Moment(50), basis: f.a.machine, machine: f.a.machine };
-    let row = |table: Name, body: &[u8]| (RowKey::new(table, b"a row".to_vec()), Row { kind: Name::new("memory.record"), place: core_vault::log::log_place(), stamp, body: body.to_vec() });
+    let row = |table: Name, body: &[u8]| (RowKey::new(table, b"a row".to_vec()), Row { kind: Name::new("memory.record"), place: core_vault::log::log_place(), stamp, body: body.to_vec(), readers: None });
     let put = |(key, row): (RowKey, Row)| Op::Put { key, row };
     let owed = |batch: &Batch| batch.wants.iter().filter_map(|w| match w { Want::Owe { work, key } => Some((work.clone(), key.clone())), _ => None }).collect::<Vec<_>>();
 

@@ -381,7 +381,7 @@ impl<'g> GateCalls<'g> {
             (Some((handed_held, handed)), None) if *handed_held == held => (handed.answer.clone(), handed.inner_read()),
             (_, None) => return Ok(Some(PortAnswer::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept))),
             // A fill that was served no row is answered as `call_port` answers it.
-            (_, Some(answer)) if self.reads_no_row_of_its_own(&gate, &now, &slot) => (answer, super::InnerRead { served: Vec::new(), sources: core_scope::reader::Sources::Proved(Vec::new()), read_bytes: false }),
+            (_, Some(answer)) if self.reads_no_row_of_its_own(&gate, &now, &slot) => (answer, super::InnerRead { served: Vec::new(), sources: core_scope::reader::Sources::Proved(Vec::new()), read_bytes: false, floor: None }),
             // Need MR-9: one made from served rows is judged as `call_port` judges it on a run again (the caller judged
             // again, every row given by today's view, every source proved), for the fill's OWN request: a request the
             // body would make otherwise now is not asked for.

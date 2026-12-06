@@ -869,7 +869,7 @@ fn ck_6_a_settlement_copied_to_another_machine_is_never_spent_there() {
     // A copy of the settled row on machine B (were it carried there) is data: no move takes it.
     let stored = v.view().get(&ask_key(ask)).unwrap();
     let mut b = Vault::new();
-    b.apply(Batch::new().put(core_rows::store::Draft { key: ask_key(ask), kind: KIND_ASK, place: a.place, body: stored.body })).unwrap();
+    b.apply(Batch::new().put(core_rows::store::Draft { key: ask_key(ask), kind: KIND_ASK, place: a.place, body: stored.body, readers: None })).unwrap();
     let there = here_on("machine-b", 2);
     assert_eq!(word(spend(&b.view(), ask, a.held_act, a.effect, &there)), words::WRONG_MACHINE);
     assert_eq!(word(bind(&b.view(), ask, a.held_act, a.effect, &there)), words::WRONG_MACHINE);

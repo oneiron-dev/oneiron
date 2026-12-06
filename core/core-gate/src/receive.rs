@@ -613,7 +613,8 @@ fn settle_work(view: &dyn View, unit: &Unit, mut taken: Taken, cx: &Receiving) -
         // Neither row is the settled one (a count of tries or an outcome taken from both): this
         // machine writes it; the other machine writes the same body, and the later stamp then
         // decides between the two equal bodies.
-        let draft = Draft { key: c.key.clone(), kind: local.kind.clone(), place: c.row.place, body };
+        let readers = core_rows::readers::Readers::meet_fields(local.readers.as_ref(), c.row.readers.as_ref());
+        let draft = Draft::new(c.key.clone(), local.kind.clone(), c.row.place, body).with_readers(readers);
         taken.batch = std::mem::take(&mut taken.batch).expect(c.key.clone(), expect).put(draft);
     }
     taken.outcome = if taken.is_empty() { Outcome::Unchanged } else { Outcome::Applied };

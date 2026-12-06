@@ -746,7 +746,7 @@ fn memorys_own_erase_lands_through_the_door_and_an_emptied_body_without_its_mark
     let row = g.store.snapshot().get(&memo).expect("the record");
     let emptied = Batch::new()
         .expect(memo.clone(), Expected::Version(row.version()))
-        .put(Draft { key: memo.clone(), kind: row.kind.clone(), place: row.place, body: Vec::new() });
+        .put(Draft { key: memo.clone(), kind: row.kind.clone(), place: row.place, body: Vec::new(), readers: None });
     let refusal = commit_at(&mut g, plan("empty it", ReceiptEnd::Applied, emptied), times(51)).expect_err("no erase begun");
     assert_eq!(refusal.word, words::WRITER_MISMATCH);
     // `memory.erase`'s batch (Memory's `erase_begin`, the verb's body answers it as it is): the

@@ -104,6 +104,19 @@ impl ReaderRule {
     pub fn is_undeclared(&self) -> bool {
         *self == ReaderRule::Undeclared
     }
+    /// The term a row of this kind is BORN with beside the act's served floor (the served floor, decision D5): for
+    /// `Holders`, [`BirthTerm::TheProvedWriter`]; for every other rule none. The seam of a later birth term (a seat's
+    /// row): a new value of [`BirthTerm`], answered here by a new rule.
+    pub fn birth_term(&self) -> Option<BirthTerm> {
+        matches!(self, ReaderRule::Holders).then_some(BirthTerm::TheProvedWriter)
+    }
+}
+
+/// The term a row is born with beside the act's served floor (decision D5). One value today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BirthTerm {
+    /// `Readers::named([the act's proved writer])`; an act whose writer is no person: `named([])`, the Owner alone.
+    TheProvedWriter,
 }
 
 /// The subject a row of a plain table names: the first stored id (33 bytes) of its key, the same

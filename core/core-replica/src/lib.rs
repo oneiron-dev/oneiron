@@ -72,6 +72,10 @@ mod tests_second_pass;
 #[cfg(test)]
 mod tests_third_pass;
 #[cfg(test)]
+mod tests_readers;
+#[cfg(test)]
+mod tests_readers_lists;
+#[cfg(test)]
 mod receive_tests;
 #[cfg(test)]
 mod receive_refusal_tests;

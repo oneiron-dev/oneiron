@@ -14,7 +14,8 @@ use crate::moves::claim_row;
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::register::Name;
-use core_rows::scope::{Place, Window};
+use core_base::fingerprint::Id;
+use core_rows::scope::{Moment, Place, Window};
 use core_scope::ScopeValue;
 use core_rows::store::{KindDecl, Row, RowKey, View};
 
@@ -29,7 +30,23 @@ fn shows(view: &dyn View, rosters: &Rosters<'_>, scope: &ScopeValue, key: &RowKe
 
 /// [`shows`], and with `ignoring_archive` the same rule for a row that carries an archive mark.
 fn shows_at(view: &dyn View, rosters: &Rosters<'_>, scope: &ScopeValue, key: &RowKey, row: &Row, ignoring_archive: bool) -> bool {
-    shows_by(view, key, row, ignoring_archive, &|level, lineage, holders| admits(scope, row, level, lineage) && held_admits(scope, row, level, lineage, holders) && roster_admits(rosters, scope, key, row, lineage))
+    shows_by(view, key, row, ignoring_archive, &|level, lineage, holders| admits(scope, row, level, lineage) && held_admits(scope, row, level, lineage, holders) && roster_admits(rosters, scope, key, row, lineage) && readers_field_admits(view, scope, row))
+}
+
+/// The row's own readers field (the served floor, decision D1), judged by Scope's one judge
+/// (`core_scope::row_readers::field_admits`) BESIDE today's walk of holders lists: the narrower holds (D9's first
+/// step). The reader's person is the reader of `own`: a person reads as themself; an agent's or a pack's own id is in
+/// no named set and on no roster, so it passes no named or roster term (it fails closed until the Gate hands the person
+/// an agent acts for). A roster term reads the room's or thread's row keyed by its id. An absent field adds no term.
+/// It can NOT admit a reader the place, moment, band, sources or holders lists of the row do not.
+pub fn readers_field_admits(view: &dyn View, own: &ScopeValue, row: &Row) -> bool {
+    let on_roster = |of: Id, person: Id, written: Moment| {
+        let body = |table| view.get(&RowKey::by_id(table, of)).map(|r| r.body);
+        let (room, thread) = (body(core_scope::TABLE_ROOM), body(core_scope::TABLE_THREAD));
+        core_scope::row_readers::member_now_or_at(of, room.as_deref(), thread.as_deref(), person, written)
+    };
+    let at = core_scope::row_readers::HeldAt { place: row.place, written: row.stamp.when };
+    core_scope::row_readers::field_admits(own, Some(own.reader), row.readers.as_ref(), at, &on_roster)
 }
 
 /// THE test of one content row for a read: its table, its presence, its level, and then `admitted`, the judgement
@@ -69,7 +86,7 @@ pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row
 /// deleted or erased row; an edit of a document; an index entry (a search does not find the row).
 pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
-    shows_by(view, key, &row, false, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage)).then_some(row)
+    shows_by(view, key, &row, false, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage) && readers_field_admits(view, own, &row)).then_some(row)
 }
 
 /// THE read of a write's target (piece 0 of the row only named holders read: a row a caller is not shown is a row
@@ -89,9 +106,9 @@ pub fn write_target(view: &dyn View, own: &ScopeValue, key: &RowKey, ignoring_ar
         return Ok(row);
     }
     let shown = match key.table {
-        ref table if !is_content_table(table) => true,
-        ref table if *table == TABLE_DOCUMENT => edit_shown(view, own, key),
-        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage)),
+        ref table if !is_content_table(table) => readers_field_admits(view, own, &row),
+        ref table if *table == TABLE_DOCUMENT => edit_shown(view, own, key) && readers_field_admits(view, own, &row),
+        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage) && readers_field_admits(view, own, &row)),
     };
     shown.then_some(row).ok_or_else(absent)
 }

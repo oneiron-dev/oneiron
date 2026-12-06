@@ -130,8 +130,8 @@ impl Forms {
         (self.kinds.get(kind)?)(body)
     }
 
-    /// Every row inside `value` (an object of a row's four fields: its kind, place, stamp and body) with its body
-    /// written in its kind's open form, where it has one.
+    /// Every row inside `value` (an object of a row's fields: its kind, place, stamp and body, and its readers where
+    /// the answer writes them) with its body written in its kind's open form, where it has one.
     fn open_rows(&self, value: &mut Value) {
         match value {
             Value::Array(items) => items.iter_mut().for_each(|item| self.open_rows(item)),
@@ -147,7 +147,8 @@ impl Forms {
 
     /// The open form of the body of `fields` when they are a row's.
     fn opened(&self, fields: &Map<String, Value>) -> Option<Value> {
-        if fields.len() != 4 || !fields.contains_key("place") || !fields.contains_key("stamp") {
+        let parts = if fields.contains_key("readers") { 5 } else { 4 };
+        if fields.len() != parts || !fields.contains_key("place") || !fields.contains_key("stamp") {
             return None;
         }
         let kind = Name::parse(fields.get("kind")?.as_str()?).ok()?;

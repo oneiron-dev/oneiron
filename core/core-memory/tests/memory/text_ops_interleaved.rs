@@ -89,7 +89,7 @@ fn meet(a: &mut Machine, b: &mut Machine, at: u64) {
                 Some(there) => there.body != row.body && key.table == TABLE_DOCUMENT && marked(&sv, key) && !marked(&dv, key),
             };
             if take {
-                batch = batch.put(Draft { key: key.clone(), kind: row.kind.clone(), place: row.place, body: row.body.clone() });
+                batch = batch.put(Draft { key: key.clone(), kind: row.kind.clone(), place: row.place, body: row.body.clone(), readers: None });
             }
         }
         let dst = if into_b { &mut b.vault } else { &mut a.vault };

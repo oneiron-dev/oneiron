@@ -128,10 +128,13 @@ fn view_seeing_no_reader(read: &ReadState, judged: &Judged, owner: &Name) -> Nar
     NarrowedView::new(read, BodyOf::Pack(owner.clone()), Reader::Value(ScopeValue::nothing(judged.actor.holder().id, judged.times.authority)), Vec::new())
 }
 
-fn outcomes_of(gate: &Gate, read: &ReadState, judged: &Judged, hook: &HookEntry, point: &HookPoint) -> Result<Option<Vec<HookOutcome>>, Refusal> {
+/// What the hook's view served enters `floor` (the served floor, decision D4), whatever the hook answered.
+fn outcomes_of(gate: &Gate, read: &ReadState, judged: &Judged, hook: &HookEntry, point: &HookPoint, floor: &mut Option<core_rows::readers::Readers>) -> Result<Option<Vec<HookOutcome>>, Refusal> {
     let Some(body) = body_here(gate, read, &hook.owner) else { return Ok(None) };
     let view = view_for(read, judged, &hook.owner);
-    let outcomes = body.hook(&hook.decl.name, &context_for(read, judged, &hook.owner)?, &view, point)?;
+    let outcomes = body.hook(&hook.decl.name, &context_for(read, judged, &hook.owner)?, &view, point);
+    *floor = core_rows::readers::Readers::meet_fields(floor.as_ref(), view.served_floor().as_ref());
+    let outcomes = outcomes?;
     core_pack_api::check_outcomes(&hook.decl, &outcomes)?;
     Ok(Some(outcomes))
 }
@@ -172,7 +175,7 @@ fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged
         return Ok(false);
     }
     let point = HookPoint { verb: judged.verb.name.clone(), phase: Phase::Before, args: f.input.clone(), result: None };
-    let outcomes = match outcomes_of(gate, read, judged, hook, &point) {
+    let outcomes = match outcomes_of(gate, read, judged, hook, &point, &mut f.hooks_floor) {
         Ok(Some(outcomes)) => outcomes,
         Ok(None) => return Ok(false),
         Err(refusal) if blocks(&hook.decl) => return Err(refusal),
@@ -225,7 +228,8 @@ fn ask_before(gate: &Gate, read: &ReadState, f: &mut Flight, judged: &mut Judged
 /// Need G34 (DESIGN-READING line 6), `forwarded`: the act is a forward or under one. A hook after it is handed no
 /// result and a view that shows it no reader's row, and no call it enqueues is taken: the carried answer reaches
 /// no hearing pack and no work that keeps no sources.
-pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>, forwarded: bool, notes: &mut Vec<HookNote>) -> (Vec<u8>, Vec<HookWork>) {
+/// What each hook's view served enters `floor` (the served floor, decision D4).
+pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>, forwarded: bool, notes: &mut Vec<HookNote>, floor: &mut Option<core_rows::readers::Readers>) -> (Vec<u8>, Vec<HookWork>) {
     use core_pack::hooks::{AtPoint, Notice, Owed};
     use core_pack_api::HookEnd;
     let verb = judged.verb.name.clone();
@@ -247,7 +251,9 @@ pub(super) fn after(gate: &Gate, judged: &Judged, input: &[u8], output: Vec<u8>,
                 let may_carry = !forwarded && (judged.verb.is_write() || !hook.decl.outcomes.contains(&core_pack_api::OutcomeKind::Enqueue));
                 let seen = HookPoint { verb: verb.clone(), phase: Phase::After, args: input.to_vec(), result: may_carry.then(|| point.bytes.clone()) };
                 let view = if may_carry { view_for(&read, judged, &hook.owner) } else { view_seeing_no_reader(&read, judged, &hook.owner) };
-                match context_for(&read, judged, &hook.owner).and_then(|context| body.hook(&hook.decl.name, &context, &view, &seen)) {
+                let outcomes = context_for(&read, judged, &hook.owner).and_then(|context| body.hook(&hook.decl.name, &context, &view, &seen));
+                *floor = core_rows::readers::Readers::meet_fields(floor.as_ref(), view.served_floor().as_ref());
+                match outcomes {
                     Ok(outcomes) => HookEnd::Returned(outcomes),
                     Err(refusal) => HookEnd::Failed { why: refusal.to_string() },
                 }

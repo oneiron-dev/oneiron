@@ -94,7 +94,7 @@ impl RowRun {
                     // The commit's stamp is not known before the commit: a row the batch writes is
                     // laid with a stamp of no one at moment 0, so any arriving row merged with it
                     // wins and is caught by `conflicts`, and is judged again on the true row.
-                    let row = Row { kind: d.kind.clone(), place: d.place, stamp: pending_stamp(), body: d.body.clone() };
+                    let row = Row::new(d.kind.clone(), d.place, pending_stamp(), d.body.clone()).with_readers(d.readers.clone());
                     self.laid.insert(d.key.clone(), Some(row));
                     self.batch_written.insert(d.key.clone());
                 }

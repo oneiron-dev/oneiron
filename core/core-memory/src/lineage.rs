@@ -375,8 +375,9 @@ pub fn band_and_sources(level: u8, lineage: &Held) -> (u8, Sources) {
 /// into one). A kind with no rule and a row with no lineage answers true for any reader: as before the rule.
 /// With NO reader handed in the answer is false, under every rule: a row is shown to someone or to no one.
 /// Beside its rule, every holders list on the row's way (each source's, and the entity's its key names first) must
-/// admit each reader (`crate::holders`): a row that hangs on a held row is read by its holders alone; and every
-/// roster that judges a kept source on its lineage (`crate::kept_readers`).
+/// admit each reader (`crate::holders`): a row that hangs on a held row is read by its holders alone; every
+/// roster that judges a kept source on its lineage (`crate::kept_readers`); and the row's own readers field must
+/// admit each reader (`crate::read::readers_field_admits`, the served floor): the narrower holds.
 pub fn plain_row_shown_to<'a>(view: &dyn View, kind: &KindDecl, key: &RowKey, row: &Row, readers: impl IntoIterator<Item = &'a ScopeValue>) -> bool {
     let lineage = lineage_held(view, key);
     let (band, sources) = band_and_sources(level::UNSTAMPED, &lineage);
@@ -386,7 +387,7 @@ pub fn plain_row_shown_to<'a>(view: &dyn View, kind: &KindDecl, key: &RowKey, ro
     let mut readers = readers.into_iter().peekable();
     // Need G50: a plain row written from a kept row (a pack's stub of a turn) is read by that row's roster, as a record is.
     let rostered = |reader: &ScopeValue| !crate::kept_readers::names_kept(key, &lineage) || crate::kept_readers::roster_admits(&crate::kept_readers::Rosters::of(view, reader.reader), reader, key, row, &lineage);
-    readers.peek().is_some() && readers.all(|reader| plain_row_readable(kind.readers, reader, &asked) && crate::holders::held_admits(reader, row, level::UNSTAMPED, &lineage, &on_the_way) && rostered(reader))
+    readers.peek().is_some() && readers.all(|reader| plain_row_readable(kind.readers, reader, &asked) && crate::holders::held_admits(reader, row, level::UNSTAMPED, &lineage, &on_the_way) && rostered(reader) && crate::read::readers_field_admits(view, reader, row))
 }
 
 /// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,

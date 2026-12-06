@@ -251,7 +251,7 @@ impl CompiledBody for PagesBody {
             // document the act may write.
             "cite_forged" => {
                 let op = view.scan(&core_memory::shapes::TABLE_DOCUMENT, &head.entity.0.to_stored()).into_iter().map(|(key, row)| (RowKey::new(core_memory::shapes::TABLE_DOCUMENT, key), row)).find(|(key, _)| core_memory::text_ops::op_of_key(key).is_some()).ok_or_else(not_given)?;
-                let forged = Batch::new().put(Draft { key: op.0.clone(), kind: op.1.kind, place: op.1.place, body: op.1.body });
+                let forged = Batch::new().put(Draft { key: op.0.clone(), kind: op.1.kind, place: op.1.place, body: op.1.body, readers: None });
                 let row = Draft::of(RowKey::new(INK_MOVE, ask.name.clone().into_bytes()), INK_MOVE, cx.place, &"a move cited from a forged revision");
                 let kind = KindDecl::new(INK_MOVE, INK_MOVE, Shape::Table);
                 let row = memory.put_table_row_in_batch(view, &kind, &writer(cx), row, &[op.0], &forged)?;

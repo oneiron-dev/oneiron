@@ -394,6 +394,12 @@ impl NarrowedView {
         self.served.borrow().values().cloned().collect()
     }
 
+    /// The served floor of this view (decision D4): the meet of the readers fields of every row it gave out, at every
+    /// version it gave it (`served_again` too), as recorded at the serve. Absent when nothing it served was held.
+    pub fn served_floor(&self) -> Option<core_rows::readers::Readers> {
+        crate::types::served_floor(self.served.borrow().values().chain(self.served_again.borrow().iter()), [])
+    }
+
     /// The rows served and every source their words came from, once each, as Scope's `Sources`: what the audience rule
     /// and the route check judge (R5: "the readers of a derived row and the audience of a send take their floor from
     /// what the view served, not from a list the body hands in"). A served row that is gone from the view, or a source
@@ -447,8 +453,14 @@ impl NarrowedView {
         (out.into_values().collect(), proved)
     }
 
+    /// A row a door of this view gives the body from the whole store (an archived row of the pack's own kind) is
+    /// recorded as served, its readers field with it (the served floor, D4): the floor sees every row the body was given.
+    pub(crate) fn record_given(&self, key: &RowKey, row: &Row) {
+        self.record(key, row);
+    }
+
     fn record(&self, key: &RowKey, row: &Row) {
-        let served = ServedRow { key: key.clone(), version: row.version(), place: row.place, written: row.stamp.when, part: None };
+        let served = ServedRow { key: key.clone(), version: row.version(), place: row.place, written: row.stamp.when, part: None, readers: row.readers.clone() };
         let mut first = self.served.borrow_mut();
         match first.get(key) {
             None => {
@@ -492,6 +504,8 @@ impl NarrowedView {
     fn gives(&self, key: &RowKey, row: &Row) -> bool {
         match &self.body {
             BodyOf::Core => true,
+            // The row's own readers field (the served floor, D9's first step) beside every arm below: the narrower holds.
+            BodyOf::Pack(_) if !self.field_admits(key, row) => false,
             BodyOf::Pack(pack) => {
                 if key.table.is_under(&MEMORY) {
                     !self.readers.is_empty() && self.readers.iter().all(|r| self.memory_admits(r, key, row))
@@ -513,6 +527,15 @@ impl NarrowedView {
                     heard && in_its_packs_table && self.tables.kinds.get(&row.kind).is_some_and(|kind| shared(&kind.readers) && self.plain_row_admits(kind, key, row))
                 }
             }
+        }
+    }
+
+    /// The row's own readers field (decision D1), for EVERY reader of the act, each with its own value
+    /// (`core_memory::readers_field_admits`): true for a row that names none.
+    fn field_admits(&self, key: &RowKey, row: &Row) -> bool {
+        row.readers.is_none() || {
+            let values = self.values_for_row(key, row);
+            !values.is_empty() && values.iter().all(|value| core_memory::readers_field_admits(&*self.base.borrow(), value, row))
         }
     }
 
@@ -1140,7 +1163,7 @@ mod tests {
         let page = core_rows::memory::EntityBody::new(PAGE, "a page");
         let batch = core_memory::put_entity(&v.store.snapshot(), &kind, &cx, entity, world("home"), &page, &[]).expect("Memory's put");
         let purged = core_memory::shapes::document_key(entity, 1, id("owner"));
-        let mark = Draft { key: core_memory::mark_key_of(&purged), kind: core_memory::shapes::KIND_ERASE_MARK, place: world("home"), body: b"not a mark".to_vec() };
+        let mark = Draft { key: core_memory::mark_key_of(&purged), kind: core_memory::shapes::KIND_ERASE_MARK, place: world("home"), body: b"not a mark".to_vec(), readers: None };
         let stamp = Stamp { who: id("owner"), when: Moment(50), basis: id("receipt"), machine: id("this machine") };
         v.write.apply(Change::from_batch(batch.put(mark.clone()), &stamp)).expect("applied");
         let given = view(&v, owner()).get(&mark.key).expect("the mark is given where the document is");

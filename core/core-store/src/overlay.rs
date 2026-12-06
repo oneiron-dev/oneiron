@@ -72,14 +72,14 @@ impl Overlay {
             let Some(row) = self.rows.get(key) else {
                 return Err(Refusal::new(words::NOT_IN_OVERLAY, format!("a turn of {} is not in the overlay", key.table)));
             };
-            batch = batch.put(Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone()));
+            batch = batch.put(Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone()).with_readers(row.readers.clone()));
             kept.push((key.clone(), row.clone()));
         }
         Ok(SavedStretch { batch, kept })
     }
 
     /// The move "save a stretch", second half: drops from the overlay each saved turn that
-    /// `after` (a moment taken after the commit) holds with the same kind, place and body, and
+    /// `after` (a moment taken after the commit) holds with the same kind, place, body and readers, and
     /// that was not written again in the overlay since. Gives how many turns were dropped; a
     /// commit that did not land drops none.
     pub fn confirm_saved(&mut self, saved: &SavedStretch, after: &dyn View) -> Result<usize, Refusal> {
@@ -88,7 +88,7 @@ impl Overlay {
         for (key, row) in &saved.kept {
             let landed = after
                 .get(key)
-                .is_some_and(|r| r.kind == row.kind && r.place == row.place && r.body == row.body);
+                .is_some_and(|r| r.kind == row.kind && r.place == row.place && r.body == row.body && r.readers == row.readers);
             if landed && self.rows.get(key) == Some(row) {
                 if let Some(mut gone) = self.rows.remove(key) {
                     gone.body.fill(0);

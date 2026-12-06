@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod act_layout;
 mod handover_orders;
 mod personal_export;
+mod readers;
 
 const P: Purpose = Purpose::new("test.replica_copies");
 const NOTE: Name = Name::new("test.note");
@@ -687,7 +688,7 @@ fn meet(from: &Store, to: &Store, to_wh: &mut WriteHandle) {
     for (key, r) in from.snapshot().every_row() {
         let travels = !kinds.iter().any(|k| k.name == r.kind && !k.travels());
         if travels && to.snapshot().get(&key).is_none_or(|here| here.version() != r.version()) {
-            put(to_wh, Draft { key, kind: r.kind.clone(), place: r.place, body: r.body.clone() });
+            put(to_wh, Draft { key, kind: r.kind.clone(), place: r.place, body: r.body.clone(), readers: None });
         }
     }
 }

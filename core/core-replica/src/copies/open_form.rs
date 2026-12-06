@@ -67,6 +67,10 @@ pub(crate) struct RowLine {
     /// The stored bytes of the body, hex: what a machine brings back.
     pub bytes: String,
     pub note: Option<String>,
+    /// The row's readers (absent: not held). A line that names them is written only in an archive of
+    /// [`crate::copies::archive::ARCHIVE_VERSION_NAMES_READERS`], which a build from before refuses by its version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readers: Option<core_rows::readers::Readers>,
 }
 
 /// One signed act, one line of the authority log's file, in the frame's fold order.

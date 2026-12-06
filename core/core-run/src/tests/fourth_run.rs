@@ -148,7 +148,7 @@ fn one_outcome_is_delivered_once_across_a_restart_and_a_change_of_executor() {
     // The executor changes: the work's row and the index entry travel, the next machine takes over.
     carry(&a, &mut b, work, 12);
     let entry = a.view().scan(&TABLE_OUTCOME_OWED, &[]).pop().expect("the entry travels").1;
-    b.apply(Ok(Batch::new().put(Draft { key: RowKey::new(TABLE_OUTCOME_OWED, key.to_vec()), kind: entry.kind.clone(), place: entry.place, body: entry.body.clone() })), 12);
+    b.apply(Ok(Batch::new().put(Draft { key: RowKey::new(TABLE_OUTCOME_OWED, key.to_vec()), kind: entry.kind.clone(), place: entry.place, body: entry.body.clone(), readers: None })), 12);
     let (t3, batch) = take_over_as(&b.view(), &b.here(500), Home::ThisMachine, work, &MachinePart::default(), 0, LEASE).expect("the lease is over");
     b.apply(Ok(batch), 500);
     carry(&b, &mut a, work, 501);
@@ -237,7 +237,7 @@ fn a_refusal_for_a_row_that_does_not_read_names_the_kind_of_row_and_nothing_of_i
     a.apply(park(&a.view(), &a.here(1), a.tr(t).reference(), WaitFor::Kind(Name::new("test.held"))), 1);
     let mut body = vec![core_rows::form::FORM_V1];
     body.extend_from_slice(CONTENT.as_bytes());
-    let spoiled = |key: RowKey, kind: Name| Batch::new().put(Draft { key, kind, place: place(), body: body.clone() });
+    let spoiled = |key: RowKey, kind: Name| Batch::new().put(Draft { key, kind, place: place(), body: body.clone(), readers: None });
     a.apply(Ok(spoiled(crate::wait::wait_key(t), KIND_WAIT)), 2);
     let no_wait = wake_held_by(&a.view(), &a.here(3), t, &WaitFor::Kind(Name::new("test.held")), LEASE, worker(ma(), "boot 1")).expect_err("the wait does not read");
     a.apply(Ok(spoiled(try_key(t), KIND_TRY)), 3);

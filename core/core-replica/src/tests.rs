@@ -262,6 +262,7 @@ pub(crate) fn row_by(machine: &str, at: u64, kind: Name, place: Place, body: &st
         place,
         stamp: Stamp { who: id(machine), when: Moment(at), basis: id("act"), machine: id(machine) },
         body: postcard::to_allocvec(&body.to_string()).unwrap(),
+        readers: None,
     }
 }
 
@@ -342,6 +343,13 @@ fn a_unit_has_a_versioned_encoding() {
     other[0] = 2;
     assert_eq!(decode(&other).unwrap_err().word, words::UNIT_FORMAT);
     assert_eq!(decode(&[1, 250, 250]).unwrap_err().word, words::UNIT_UNREADABLE);
+    // A row that names readers goes under a number a build from before does not read (it reads 1 to 3), so that build
+    // refuses it by the same word as above and never lands the row open (the served floor, run 1).
+    use crate::unit::{UNIT_FORMAT_NAMES_ACTOR, UNIT_FORMAT_NAMES_READERS, UNIT_FORMAT_USES_BYTES, UNIT_FORMAT_VERSION};
+    assert!(![UNIT_FORMAT_VERSION, UNIT_FORMAT_NAMES_ACTOR, UNIT_FORMAT_USES_BYTES].contains(&UNIT_FORMAT_NAMES_READERS));
+    let Unit::Row(c) = u else { unreachable!() };
+    let held = Unit::Row(CarriedRow::new(c.key, c.row.with_readers(Some(core_rows::readers::Readers::named([]))), c.merge, c.with));
+    assert_eq!(encode(&held)[0], UNIT_FORMAT_NAMES_READERS);
     assert_eq!(decode(&[]).unwrap_err().word, words::UNIT_UNREADABLE);
 }
 

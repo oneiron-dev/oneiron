@@ -583,3 +583,9 @@ another hash under them is refused at install, for a removed pack too.
   nothing; the nested word (`gate.carry_would_hold`, `gate.carry_not_a_read`, `gate.direct_only`) is read on the
   caller's receipt of the forward in place of the bridge's own row. What the tests prove is unchanged: the nested act
   is refused by that word and nothing lands. The names are kept.
+- core-gate-tests `walk::held_row_on_two_machines::the_list_that_stands_is_the_list_of_the_write_that_stands` (the
+  served floor, run 2: every put of an act carries the readers it was served, and a row born of a held kind names its
+  writer): B's page of the same origin on machine 2 writes its operation into the same document under B's field, so
+  the document (given whole or not at all) is given to neither A nor B; A is still given its page's row on both
+  machines and B nothing. Before, A was handed B's words under A's list. What the test proves is unchanged: the list
+  that stands is the list of the write that stands, and B is given nothing of A's page. The name is kept.

@@ -218,7 +218,7 @@ fn item_5_a_belief_is_changed_by_a_newer_claim_then_rows_are_archived_and_delete
 /// The Owner's erase of `rec` at 4,100: held for his own confirm (an Owner's erase, Check-in's
 /// `AskTo::OwnProof`), then his go by hand through `checkin.answer` at 4,200, and the one tick that
 /// resumes it at 4,201. The receipt of the held act.
-fn erase_confirmed(gate: &mut Gate, rec: &RowKey) -> crate::Receipt {
+pub(super) fn erase_confirmed(gate: &mut Gate, rec: &RowKey) -> crate::Receipt {
     let me = owner(gate);
     tick_quiet(gate, 4_050, 8);
     let (held_id, receipt) = held(call(gate, me, "erase", "memory.erase", rec, home(), at(4_100)));

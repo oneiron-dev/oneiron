@@ -1,0 +1,68 @@
+//! THE judge of a row's readers field (the served floor, decision D1): does this reader, now, pass this value.
+//!
+//! A row's readers (`core_rows::readers::Readers`) are a conjunction of terms, set where the act that wrote the row
+//! committed. A reader passes when EVERY term admits it: NAMED (the reader's person is in the set), ROSTER (the
+//! reader's person is on that room's or thread's roster now, or was at the row's own moment) and LEVEL (the reader's
+//! sight at the row's place reaches the band). A value whose terms admit nobody but the Owner (`owner_alone`: an empty
+//! named set, the sealed band, a term this build does not know) admits nobody else, whatever its other terms say.
+//! The vault's Owner reads BESIDE the judge, as `crate::reader::held_row_readable` reads him: every row, through
+//! `crate::reader::owner_access` (the owner's ruling PERSONBAND-OWNER-READ; his access record is the Gate's).
+//!
+//! The judge is one more narrowing beside the place, the moment, the band of a content row and every source: it
+//! never widens what those admit. An absent field (`None`) adds no term: the row is not held.
+
+use crate::room::RoomRoster;
+use crate::thread::PrivateThread;
+use crate::{Moment, Place, ScopeValue, ScopeValueRules};
+use core_base::fingerprint::Id;
+use core_rows::readers::{Readers, Term};
+
+/// The row the judge is asked about: where it sits and its own moment (`Stamp::when`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldAt {
+    pub place: Place,
+    pub written: Moment,
+}
+
+/// THE judge: true when `reader` passes `readers` for a row at `at`. `person` is the person the reader IS or acts for
+/// (an agent's person; never the agent's own id: an agent passes as its person and never as itself); `None` for a
+/// reader that acts for no person (a machine, a job with no person, a contact), who passes no named and no roster term.
+/// `on_roster(roster, person, written)` says whether `person` is on that roster now or was at `written`; the caller
+/// reads the roster rows ([`member_now_or_at`]). The Owner passes beside the terms ([`crate::reader::owner_access`]).
+/// It can NOT admit a reader the place, the moment or the band of the row do not: the caller asks those beside it.
+pub fn row_readers_admit(reader: &ScopeValue, person: Option<Id>, readers: &Readers, at: HeldAt, on_roster: &dyn Fn(Id, Id, Moment) -> bool) -> bool {
+    if crate::reader::owner_access(reader, &at.place, at.written) {
+        return true;
+    }
+    if reader.sights.is_empty() || readers.owner_alone() {
+        return false;
+    }
+    readers.terms().iter().all(|term| match term {
+        Term::Named(persons) => person.is_some_and(|p| persons.contains(&p)),
+        Term::Roster(of) => person.is_some_and(|p| on_roster(*of, p, at.written)),
+        Term::Level(band) => reader.admits(&at.place, at.written, *band),
+        Term::Later { .. } => false,
+    })
+}
+
+/// [`row_readers_admit`] over a row's field: an absent field (not held) admits every reader the place and band admit.
+pub fn field_admits(reader: &ScopeValue, person: Option<Id>, field: Option<&Readers>, at: HeldAt, on_roster: &dyn Fn(Id, Id, Moment) -> bool) -> bool {
+    field.is_none_or(|readers| row_readers_admit(reader, person, readers, at, on_roster))
+}
+
+/// The roster term's judge over the roster's own row: true when `person` is in the room or the private thread now, or
+/// was in it at `written` (one who left keeps what was written while in). `room` and `thread` are the bodies of the
+/// rows keyed by the term's id in the room table and the thread table; a body that does not read admits no one, and
+/// so does a term whose id names neither.
+pub fn member_now_or_at(of: Id, room: Option<&[u8]>, thread: Option<&[u8]>, person: Id, written: Moment) -> bool {
+    let fold = match (room, thread) {
+        (Some(bytes), _) => RoomRoster::from_bytes(bytes).ok().filter(|r| r.room() == of).map(|r| r.fold()),
+        (None, Some(bytes)) => PrivateThread::of_thread(&of, bytes).ok().map(|t| t.fold()),
+        (None, None) => None,
+    };
+    fold.and_then(|mut fold| fold.remove(&person)).is_some_and(|f| f.is_in || f.stretches.iter().any(|s| s.contains(written)))
+}
+
+#[cfg(test)]
+#[path = "tests_row_readers.rs"]
+mod tests;

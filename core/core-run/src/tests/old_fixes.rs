@@ -24,7 +24,7 @@ fn a_missing_try_and_a_try_that_does_not_read_are_told_apart_and_neither_is_run(
     let absent = TryId::of(&[b"no such try"]);
     assert_eq!(word(claim(&a.view(), &a.here(1), absent, holder, LEASE, None)), words::NO_SUCH_TRY);
     // The try's row with a body that does not read: nothing is made up for it.
-    let broken = Draft { key: try_key(t), kind: KIND_TRY, place: place(), body: vec![0xff; 3] };
+    let broken = Draft { key: try_key(t), kind: KIND_TRY, place: place(), body: vec![0xff; 3], readers: None };
     a.try_apply(Batch::new().put(broken), 1).unwrap();
     assert_eq!(read_try(&a.view(), t), None);
     assert_eq!(word(claim(&a.view(), &a.here(2), t, holder, LEASE, None)), words::UNREADABLE_ROW);

@@ -625,8 +625,9 @@ fn an_arriving_receipt_line_on_a_held_page_is_withheld_from_b_before_the_page() 
 /// The third reading's first line (piece 2): the list that stands is the list of the write that stands. B writes a
 /// page of the same kind and origin on machine 2 before A's page arrives (row and list [B]); A rewrites its page on
 /// machine 1 (a rewrite writes no list). After every unit both machines hold A's page with A's list [A]: B is given
-/// nothing of it on either machine and A reads it on both. Before the mend each side kept the later-stamped LIST
-/// whichever row stood, so both held A's words under [B].
+/// nothing of it on either machine and A is given it on both. Before the mend each side kept the later-stamped LIST
+/// whichever row stood, so both held A's words under [B]. Since the served floor (run 2) each write's operation carries
+/// its writer's field, so the page's text, which holds B's operation too, is given whole to neither A nor B.
 #[test]
 fn the_list_that_stands_is_the_list_of_the_write_that_stands() {
     let mut both = TwoMachines::new();
@@ -637,9 +638,13 @@ fn the_list_that_stands_is_the_list_of_the_write_that_stands() {
     assert_eq!((lists_on(&both.one), both.lists_on_two()), (vec![(page_key(), a_alone.clone())], vec![(page_key(), a_alone)]), "both machines hold A's page under A's list");
     let (b_one, b_two) = (peek(&mut both.one, &both.b, "B peeks on machine 1", 5_100), both.b_on_two(5_200));
     assert_eq!((b_one.page(), b_two.page()), ((false, None), (false, None)), "B is given nothing of A's page on either machine");
-    let reads = |p: &Peek| p.get && p.read_at.as_deref().is_some_and(|text| text.contains(WORDS));
     let a_one = peek(&mut both.one, &both.a, "A reads on machine 1", 5_300);
-    assert!(reads(&a_one) && reads(&both.a_on_two(5_400)), "A reads its page (its two writes' words) on both machines");
+    let a_two = both.a_on_two(5_400);
+    // The served floor (run 2): B's page of the same origin wrote an operation into the same document under B's own
+    // field, and a document is given whole or not at all: A is given its page's row on both machines, and its text,
+    // which now holds B's words too, to neither A nor B (the Owner reads it).
+    assert!(a_one.get && a_two.get, "A is given its page on both machines");
+    assert_eq!((a_one.read_at, a_two.read_at), (None, None), "the text that holds B's operation is given to A on neither machine");
 }
 
 /// Piece 1 of the mend: A archives its held page on machine 1 and restores it; the restore owes the page's index

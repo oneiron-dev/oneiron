@@ -8,10 +8,11 @@
 //! not a way to commit.
 
 pub mod kinds;
-pub use kinds::{CORE_PREFIXES, DocumentForm, FromOwnArchive, Indexed, KEY_PART, KeeperPort, KindDecl, OverLive, ReaderRule, Shape, Travel, core_only_table, key_in_parts, subject_of_key};
+pub use kinds::{BirthTerm, CORE_PREFIXES, DocumentForm, FromOwnArchive, Indexed, KEY_PART, KeeperPort, KindDecl, OverLive, ReaderRule, Shape, Travel, core_only_table, key_in_parts, subject_of_key};
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
+use crate::readers::Readers;
 use crate::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 
@@ -184,20 +185,36 @@ pub struct Row {
     pub stamp: Stamp,
     #[serde(with = "crate::form::bytes")]
     pub body: Vec<u8>,
+    /// Who may read the row beside the Owner ([`Readers`]), set by the Gate alone. `None`: the row is not held.
+    /// It sits with the place (not in the stamp, not in the body) and is written LAST: the stored form skips it
+    /// when absent, so a row of a build before it keeps its bytes and its version. A positional encoding of a row
+    /// (a unit, an image) never derives from this type: it goes through a wire struct of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readers: Option<Readers>,
 }
 
 impl Row {
-    /// A row from its parts. Every place that makes a row calls this (or [`Draft::stamped`]), not a
-    /// literal, so that a part a row gains later (its read class) is added here once.
+    /// A row from its parts, held by nobody's list (`readers` absent). Every place that makes a row calls this (or
+    /// [`Draft::stamped`]), not a literal; a row made from another row's parts takes its readers with
+    /// [`Row::with_readers`].
     pub fn new(kind: Name, place: Place, stamp: Stamp, body: Vec<u8>) -> Row {
-        Row { kind, place, stamp, body }
+        Row { kind, place, stamp, body, readers: None }
     }
-    /// The version of this row: an id of all its bytes. Used in an [`Expectation`].
+    /// This row with these readers: how a copy of a row keeps the field of the row it copies.
+    pub fn with_readers(self, readers: Option<Readers>) -> Row {
+        Row { readers, ..self }
+    }
+    /// The version of this row: an id of all its bytes. Used in an [`Expectation`]. The readers are a fifth part
+    /// when set and no part when absent: a row of a build before them keeps its version.
     // TRIAL[seam-T16]: an id of positional bytes made for the purpose; brief 06 keeps a row as `to_stored` and its version is then `version_of_stored`.
     pub fn version(&self) -> Id {
         let place = postcard::to_allocvec(&self.place).expect("a place encodes");
         let stamp = postcard::to_allocvec(&self.stamp).expect("a stamp encodes");
-        Id::of(PURPOSE_ROW_VERSION, &[self.kind.as_str().as_bytes(), &place, &stamp, &self.body])
+        let parts: [&[u8]; 4] = [self.kind.as_str().as_bytes(), &place, &stamp, &self.body];
+        match &self.readers {
+            None => Id::of(PURPOSE_ROW_VERSION, &parts),
+            Some(readers) => Id::of(PURPOSE_ROW_VERSION, &[&parts[..], &[readers.to_bytes().as_slice()]].concat()),
+        }
     }
     /// Reads the body as a value.
     // TRIAL[seam-T16]: positional, and an unreadable body reads as an absent one; briefs 06 and 20 move the notions' bodies to `read_in_form`.
@@ -224,6 +241,32 @@ impl Row {
     }
 }
 
+/// A row in a POSITIONAL encoding (postcard): its four parts, then its readers ALWAYS (absent as one byte). `Row`'s own
+/// derive skips an absent field, which only the named stored form reads back: a positional answer, unit or image that
+/// holds a row writes it with `#[serde(with = "core_rows::store::row_positional")]`, never through the derive.
+pub mod row_positional {
+    use super::{Name, Place, Readers, Row, Stamp};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Wire {
+        kind: Name,
+        place: Place,
+        stamp: Stamp,
+        #[serde(with = "crate::form::bytes")]
+        body: Vec<u8>,
+        readers: Option<Readers>,
+    }
+
+    pub fn serialize<S: Serializer>(row: &Row, to: S) -> Result<S::Ok, S::Error> {
+        Wire { kind: row.kind.clone(), place: row.place, stamp: row.stamp, body: row.body.clone(), readers: row.readers.clone() }.serialize(to)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Row, D::Error> {
+        let w = Wire::deserialize(from)?;
+        Ok(Row::new(w.kind, w.place, w.stamp, w.body).with_readers(w.readers))
+    }
+}
+
 /// A row a body wants written: everything but the stamp.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
@@ -232,18 +275,27 @@ pub struct Draft {
     pub place: Place,
     #[serde(with = "crate::form::bytes")]
     pub body: Vec<u8>,
+    /// The readers the row will carry ([`Row::readers`]). A body's draft never sets them: the Gate refuses a body's
+    /// draft that does (`gate.draft_names_readers`) and alone sets the field. A copy of a row made by the core (a
+    /// bring-in, a conflict copy) carries the readers of the row it copies with [`Draft::with_readers`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readers: Option<Readers>,
 }
 
 impl Draft {
-    /// A draft from its parts, the body already encoded. Every place that makes a draft calls this,
-    /// [`Draft::of`] or [`Draft::in_form`], not a literal, so that a change of a draft's parts (a
-    /// location for its place) is made here once.
+    /// A draft from its parts, the body already encoded, naming no readers. Every place that makes a draft calls
+    /// this, [`Draft::of`] or [`Draft::in_form`], not a literal, so that a change of a draft's parts is made here once.
     pub fn new(key: RowKey, kind: Name, place: Place, body: Vec<u8>) -> Draft {
-        Draft { key, kind, place, body }
+        Draft { key, kind, place, body, readers: None }
     }
-    /// The key and the row this draft becomes under `stamp`: the one place a draft turns into a row.
+    /// This draft carrying the readers of the row it copies (core only: a body's draft that names readers is refused).
+    pub fn with_readers(self, readers: Option<Readers>) -> Draft {
+        Draft { readers, ..self }
+    }
+    /// The key and the row this draft becomes under `stamp`: the one place a draft turns into a row. The row takes
+    /// the draft's readers unchanged.
     pub fn stamped(self, stamp: &Stamp) -> (RowKey, Row) {
-        (self.key, Row::new(self.kind, self.place, *stamp, self.body))
+        (self.key, Row::new(self.kind, self.place, *stamp, self.body).with_readers(self.readers))
     }
     /// A draft whose body is the encoding of `value`.
     // TRIAL[seam-T16]: a positional body, which a new field of the body's type breaks; each notion's brief moves its rows to `in_form`.
@@ -589,7 +641,7 @@ mod tests {
         let place = Place { project: Axis::One(id("project")), ..Place::whole_world(id("world")) };
         let stamp = Stamp { who: id("ann"), when: Moment(1_764_547_200_000), basis: id("act"), machine: id("machine") };
         let draft = Draft::in_form(RowKey::by_id(Name::new("notes.note"), id("note")), Name::new("notes.note"), place, &NoteBody { title: "tea".into(), words: 3 }).unwrap();
-        Row { kind: draft.kind, place: draft.place, stamp, body: draft.body }
+        Row::new(draft.kind, draft.place, stamp, draft.body)
     }
 
     /// The stored bytes of [`golden_row`], frozen on 1 Dec 2026: the stored form, version 1.

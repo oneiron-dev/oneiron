@@ -967,7 +967,7 @@ mod tests {
         let t = tables();
         let (store, _w, _, letter) = store(&t);
         let row = store.snapshot().get(&letter).expect("the letter");
-        let theirs = Draft { key: letter.clone(), kind: LETTER, place: row.place, body: row.body.clone() };
+        let theirs = Draft::new(letter.clone(), LETTER, row.place, row.body.clone());
         assert_eq!(check_batch(&NOTES, &write_verb(), &Batch::new().put(theirs), &t).expect_err("refused").word, NOT_YOUR_TABLE);
         let grant = Draft::of(RowKey::new(core_grant::rows::TABLE_GRANT, b"g".to_vec()), core_grant::rows::TABLE_GRANT, row.place, &0u8);
         let refusal = check_batch(&NOTES, &write_verb(), &Batch::new().put(grant), &t).expect_err("refused");

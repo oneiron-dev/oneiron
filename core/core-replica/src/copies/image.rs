@@ -27,6 +27,7 @@ use core_vault::checkpoint::{Attestation, CheckpointHeader, PURPOSE_CHECKPOINT_I
 use core_vault::log::TABLE_ACT;
 use core_vault::{ActId, SignedAct};
 use serde::{Deserialize, Serialize};
+use crate::unit::{RowBefore, RowForm, RowWithReaders};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a saved image is for.
@@ -80,12 +81,26 @@ impl SavedImage {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// The rows of an image, read from either of its formats.
 pub(crate) struct ImageRows {
     storage: Id,
     seq: u64,
     rows: Vec<(RowKey, Row)>,
 }
+
+/// The rows of an image as they are sealed, each row in the form `R` (`crate::unit::RowForm`).
+#[derive(Serialize, Deserialize)]
+struct ImageRowsIn<R> {
+    storage: Id,
+    seq: u64,
+    rows: Vec<(RowKey, R)>,
+}
+
+/// The first byte of the sealed rows of an image at least one of whose rows names readers (the served floor): every
+/// row is then written with its readers ALWAYS. An image whose rows name none is sealed in the layout of a build from
+/// before, byte for byte, which begins with the length of the storage id (33) and never with this byte; a build from
+/// before reads this byte as that length and refuses the image as unreadable, so no held row comes back open there.
+pub const IMAGE_FORMAT_NAMES_READERS: u8 = 2;
 
 fn refuse(word: Name, why: impl Into<String>) -> Refusal {
     Refusal::new(word, why)
@@ -131,7 +146,15 @@ fn image_plain(view: &dyn WholeView, kinds: &[KindDecl]) -> Result<(Id, Vec<u8>)
         .into_iter()
         .filter(|(_, r)| !declaration(kinds, &[], &r.kind).is_some_and(|d| d.over_live == OverLive::NotImaged))
         .collect();
-    Ok((storage, postcard::to_allocvec(&ImageRows { storage, seq: view.seq(), rows }).expect("an image encodes")))
+    let seq = view.seq();
+    let plain = if rows.iter().any(|(_, r)| r.readers.is_some()) {
+        let rows = rows.iter().map(|(k, r)| (k.clone(), RowWithReaders::of(r))).collect();
+        [vec![IMAGE_FORMAT_NAMES_READERS], postcard::to_allocvec(&ImageRowsIn { storage, seq, rows }).expect("an image encodes")].concat()
+    } else {
+        let rows = rows.iter().map(|(k, r)| (k.clone(), RowBefore::of(r))).collect();
+        postcard::to_allocvec(&ImageRowsIn { storage, seq, rows }).expect("an image encodes")
+    };
+    Ok((storage, plain))
 }
 
 fn saved_image(view: &dyn WholeView, form: ImageForm, storage: Id, sealed: Vec<u8>, quorum: Option<QuorumPolicy>, at: Moment) -> SavedImage {
@@ -163,7 +186,16 @@ fn check_content(image: &SavedImage) -> Result<(), Refusal> {
 }
 
 fn rows_of(image: &SavedImage, plain: &[u8]) -> Result<ImageRows, Refusal> {
-    let rows: ImageRows = postcard::from_bytes(plain).map_err(|_| bad_image("the image's rows do not read"))?;
+    fn read<R: RowForm + serde::de::DeserializeOwned>(plain: &[u8]) -> Option<ImageRows> {
+        let rows = postcard::from_bytes::<ImageRowsIn<R>>(plain).ok()?;
+        Some(ImageRows { storage: rows.storage, seq: rows.seq, rows: rows.rows.into_iter().map(|(k, r)| (k, r.into_row())).collect() })
+    }
+    let rows = match plain.split_first() {
+        // The one way this build writes it: only an image a row of which names readers.
+        Some((&IMAGE_FORMAT_NAMES_READERS, rest)) => read::<RowWithReaders>(rest).filter(|i| i.rows.iter().any(|(_, r)| r.readers.is_some())),
+        _ => read::<RowBefore>(plain),
+    }
+    .ok_or_else(|| bad_image("the image's rows do not read"))?;
     if rows.storage != image.storage || rows.seq != image.seq {
         return Err(bad_image("the image's rows are of another copy or moment than its header"));
     }
@@ -349,7 +381,7 @@ fn list_without_the_erased(view: &dyn WholeView, key: &RowKey, imaged: &Row) -> 
     use core_memory::Body;
     let list = imaged.body::<core_rows::memory::Holders>().filter(|_| key.table == core_rows::memory::TABLE_HOLDERS)?;
     let live = crate::receive::without_the_erased(view, &list);
-    (live != list).then(|| Row::new(imaged.kind.clone(), imaged.place, imaged.stamp, core_memory::stored::bytes(&live)))
+    (live != list).then(|| Row::new(imaged.kind.clone(), imaged.place, imaged.stamp, core_memory::stored::bytes(&live)).with_readers(imaged.readers.clone()))
 }
 
 /// The restore over a live vault of an image already opened.
@@ -448,7 +480,7 @@ pub(crate) fn restore_opened(
         first_stamps.insert(key.clone(), row.stamp);
         // Under ME-9's reading, a row deleted here since the image comes back without its mark.
         b = b.and(lift_delete_marks(view, &key, reading));
-        b = b.expect(key.clone(), is).put(Draft { key, kind: row.kind, place: row.place, body: row.body });
+        b = b.expect(key.clone(), is).put(Draft::new(key, row.kind, row.place, row.body).with_readers(row.readers));
     }
     let mut chain = MarkChain::new(view);
     for (key, _) in &marks {
@@ -532,7 +564,7 @@ pub fn land_into_empty(view: &dyn WholeView, image: &SavedImage, key: &FileKey, 
     for (key, row) in puts {
         landed.push((key.clone(), row.kind.clone()));
         first_stamps.insert(key.clone(), row.stamp);
-        b = b.expect(key.clone(), Expected::Absent).put(Draft { key, kind: row.kind, place: row.place, body: row.body });
+        b = b.expect(key.clone(), Expected::Absent).put(Draft::new(key, row.kind, row.place, row.body).with_readers(row.readers));
     }
     steps.push((RestoreStep::Rows, p.take(b)));
     steps.push((RestoreStep::IndexMarkers, p.take(index_markers(&landed, facts.kinds, &[]))));

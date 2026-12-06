@@ -100,7 +100,7 @@ fn entity(v: &mut Vault, at: u64, label: &str) -> EntityId {
 }
 fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) {
     let sender = Stamp { who: id("a"), when: Moment(at), basis: id("a-act"), machine: id("a") };
-    let row = Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark) };
+    let row = Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark), readers: None };
     (mark_key_of(marked), row)
 }
 fn arriving_erase(marked: &RowKey, case: &RowKey, detail: Option<Vec<&RowKey>>, at: u64) -> (RowKey, Row) {

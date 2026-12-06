@@ -11,7 +11,7 @@ fn carry(from: &Machine, to: &mut Machine) {
     let mut batch = Batch::new();
     for table in [TABLE_REVISION, TABLE_CARD, TABLE_ROOT] {
         for (key, row) in from.view().scan(&table, b"") {
-            batch = batch.put(Draft { key: RowKey::new(table.clone(), key), kind: row.kind.clone(), place: row.place, body: row.body.clone() });
+            batch = batch.put(Draft { key: RowKey::new(table.clone(), key), kind: row.kind.clone(), place: row.place, body: row.body.clone(), readers: None });
         }
     }
     to.apply(batch);

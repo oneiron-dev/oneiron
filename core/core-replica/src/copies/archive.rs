@@ -39,6 +39,9 @@ pub const PURPOSE_PENDING_STAMP: Purpose = Purpose::new("replica.pending_stamp")
 /// The form and version written in every manifest.
 pub const ARCHIVE_FORM: &str = "oneiron.vault_archive";
 pub const ARCHIVE_VERSION: u32 = 1;
+/// The version of an archive at least one of whose rows names readers (the served floor). An archive whose rows
+/// name none is written as [`ARCHIVE_VERSION`], byte for byte what a build from before writes and reads.
+pub const ARCHIVE_VERSION_NAMES_READERS: u32 = 2;
 pub const FILE_MANIFEST: &str = "manifest.json";
 /// Every declaration of a kind the machine holds, those it keeps for removed packs included.
 pub const FILE_CATALOGUE: &str = "catalogue.jsonl";
@@ -378,6 +381,7 @@ pub fn take_out_judged(
     let mut by_kind: BTreeMap<Name, (Vec<RowLine>, u64)> = BTreeMap::new();
     let mut carried_keys: BTreeSet<RowKey> = BTreeSet::new();
     let mut rows = 0u64;
+    let mut names_readers = false;
     let every_row = view.every_row();
     let judged = judge_personal(view, &every_row, out, facts);
     let mut left_out: BTreeMap<(Name, Option<Id>, Name), u64> = BTreeMap::new();
@@ -413,7 +417,9 @@ pub fn take_out_judged(
             note: body.is_none().then(|| NOTE_BODY_NOT_READ.to_string()),
             body,
             bytes: hex(&row.body),
+            readers: row.readers.clone(),
         });
+        names_readers |= row.readers.is_some();
         rows += 1;
     }
     let mut kinds = Vec::new();
@@ -466,7 +472,7 @@ pub fn take_out_judged(
     let entries = files.iter().map(|(name, b)| FileEntry { name: name.clone(), hash: file_hash_hex(b), bytes: b.len() as u64 }).collect();
     let mut manifest = Manifest {
         form: ARCHIVE_FORM.to_string(),
-        version: ARCHIVE_VERSION,
+        version: if names_readers { ARCHIVE_VERSION_NAMES_READERS } else { ARCHIVE_VERSION },
         vault: vault.map(|v| id_hex(&v.0)),
         storage: id_hex(&storage),
         seq: view.seq(),
@@ -540,7 +546,7 @@ pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
     let files = &archive.files;
     let manifest_bytes = files.get(FILE_MANIFEST).ok_or_else(|| unreadable("the archive has no manifest"))?;
     let manifest: Manifest = serde_json::from_slice(manifest_bytes).map_err(|_| unreadable("the manifest does not read"))?;
-    if manifest.form != ARCHIVE_FORM || manifest.version != ARCHIVE_VERSION {
+    if manifest.form != ARCHIVE_FORM || ![ARCHIVE_VERSION, ARCHIVE_VERSION_NAMES_READERS].contains(&manifest.version) {
         return Err(unreadable("the manifest is of another form or version"));
     }
     let signature = manifest.signature.clone().ok_or_else(|| refuse(words::ARCHIVE_NOT_SIGNED, "the manifest carries no signature"))?;
@@ -605,8 +611,15 @@ pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
             }
             let key = unhex(&l.key).ok_or_else(|| unreadable("a row's key does not read"))?;
             let body = unhex(&l.bytes).ok_or_else(|| unreadable("a row's bytes do not read"))?;
-            rows.push((RowKey::new(l.table, key), Row { kind: l.kind, place: l.place, stamp: l.stamp, body }));
+            if l.readers.is_some() && manifest.version != ARCHIVE_VERSION_NAMES_READERS {
+                return Err(unreadable("a row names readers in an archive of a version that holds none"));
+            }
+            rows.push((RowKey::new(l.table, key), Row::new(l.kind, l.place, l.stamp, body).with_readers(l.readers)));
         }
+    }
+    // One way of writing: version 2 only for an archive a row of which names readers.
+    if manifest.version == ARCHIVE_VERSION_NAMES_READERS && !rows.iter().any(|(_, r)| r.readers.is_some()) {
+        return Err(unreadable("an archive of the version that holds readers names none"));
     }
     let mut secrets = Vec::new();
     if let Some(bytes) = files.get(FILE_SECRETS) {
@@ -805,7 +818,8 @@ impl Landing<'_> {
         self.landed.push((key.clone(), row.kind.clone()));
         self.first_stamps.insert(key.clone(), row.stamp);
         // TRIAL[replica-copies-13]: a Batch carries no stamp, so a row brought back is stamped by this act; its first stamp stays in the archive file.
-        let draft = Draft { key: key.clone(), kind: row.kind.clone(), place: row.place, body: row.body.clone() };
+        // The row's readers come back with it; the restored stamp does not clear them (`Draft::stamped`).
+        let draft = Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone()).with_readers(row.readers.clone());
         batch.expect(key.clone(), Expected::Absent).put(draft)
     }
 
@@ -819,6 +833,7 @@ impl Landing<'_> {
             stamp: row.stamp,
             body: row.body.clone(),
             why,
+            readers: row.readers.clone(),
         };
         let draft = retained_draft(&body);
         batch.expect(draft.key.clone(), Expected::Absent).put(draft)
@@ -885,12 +900,7 @@ pub fn bring_in_with_zones(view: &dyn WholeView, archive: &VaultArchive, cx: &Br
         COPY_BACK_LIFE.go(CopyBackState::ArchiveFromSomeoneElse, CopyBackMove::BringIn, CopyBackState::Retained)?;
         let mut b = Batch::new();
         for act in &v.acts {
-            let row = Row {
-                kind: KIND_SIGNED_ACT,
-                place: core_vault::log::log_place(),
-                stamp,
-                body: core_vault::log::act_row_body(act),
-            };
+            let row = Row::new(KIND_SIGNED_ACT, core_vault::log::log_place(), stamp, core_vault::log::act_row_body(act));
             b = l.retain(b, &RowKey::by_id(TABLE_ACT, act.id().0), &row, WhyRetained::ArchiveFromSomeoneElse);
         }
         for (key, row) in &v.rows {
@@ -1051,7 +1061,7 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
     let mut b = Batch::new().expect(brought_back_key(id), Expected::Version(row.version()));
     let retained = retained_rows(view, id);
     let as_rows: Vec<(RowKey, Row)> =
-        retained.iter().map(|(_, r)| (r.key.clone(), Row { kind: r.kind.clone(), place: r.place, stamp: r.stamp, body: r.body.clone() })).collect();
+        retained.iter().map(|(_, r)| (r.key.clone(), Row::new(r.kind.clone(), r.place, r.stamp, r.body.clone()).with_readers(r.readers.clone()))).collect();
     let kept_by_copy = kept_out_by(as_rows.iter().map(|(k, r)| (k, r)));
     let mut chain = MarkChain::new(view);
     for (k, _) in as_rows.iter().filter(|(k, _)| is_mark_table(k)) {
@@ -1082,7 +1092,7 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         landed.push((r.key.clone(), r.kind.clone()));
         chain.lands(&r.key);
         first_stamps.insert(r.key.clone(), r.stamp);
-        b = b.expect(r.key.clone(), Expected::Absent).put(Draft { key: r.key, kind: r.kind, place: r.place, body: r.body });
+        b = b.expect(r.key.clone(), Expected::Absent).put(Draft::new(r.key, r.kind, r.place, r.body).with_readers(r.readers));
     }
     rec.retained_state = RetainedState::InForce;
     let batch = b.and(chain.finish(|_| {})).and(index_markers(&landed, kinds, &[])).put(brought_back_draft(&rec));
@@ -1132,17 +1142,14 @@ pub(crate) fn take_mark_of_copy(
     }
     let mark = match view.get(key) {
         None => {
-            b = b.expect(key.clone(), Expected::Absent).put(Draft { key: key.clone(), kind: row.kind.clone(), place: row.place, body: row.body.clone() });
+            b = b.expect(key.clone(), Expected::Absent).put(Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone()).with_readers(row.readers.clone()));
             row.clone()
         }
         Some(held) => match merge_rows(MergeRule::StrongerMark, key, &held, row)? {
             Merged::Take(joined) => {
-                b = b.expect(key.clone(), Expected::Version(held.version())).put(Draft {
-                    key: key.clone(),
-                    kind: joined.kind.clone(),
-                    place: joined.place,
-                    body: joined.body.clone(),
-                });
+                b = b.expect(key.clone(), Expected::Version(held.version())).put(
+                    Draft::new(key.clone(), joined.kind.clone(), joined.place, joined.body.clone()).with_readers(joined.readers.clone()),
+                );
                 joined
             }
             _ => return Ok((b, None)),

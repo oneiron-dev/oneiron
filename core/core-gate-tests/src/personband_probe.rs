@@ -59,7 +59,7 @@ fn declaration(pack: Name) -> Declaration {
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     if pack == DIARY {
-        d.kinds = vec![page_kind()];
+        d.kinds = vec![page_kind(), served_floor::note_kind()];
         let write = |verb: Name| VerbDecl::write(verb.clone(), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb }, std::slice::from_ref(&keep));
         d.verbs = vec![write(PUT), write(SCRIBBLE), write(CHANGE), VerbDecl::read(PEEK, form.clone(), form)];
     } else if pack == QUILL {
@@ -137,6 +137,13 @@ enum Move {
     ForgeRecord(Id),
     /// A bare delete of the access record of the act `call`'s read of the page.
     DeleteRecord(Id),
+    /// A plain row of the diary's own table (`diary.note`) put at the number given, from what is named
+    /// ([`served_floor::NoteFrom`]): the served floor's probe.
+    Note(served_floor::NoteFrom, u8),
+    /// Whether the act's view gives the plain row at the number given, as the act's output (`true` or `false`).
+    PeekNote(u8),
+    /// The page's row, as the view gives it, enqueued as the bytes of a piece of work (a carrier into a later act).
+    WorkFromPage,
 }
 
 struct DiaryBody(Name);
@@ -277,6 +284,13 @@ fn change(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, named: String,
             core_rows::store::Batch::new().put(core_rows::store::Draft::of(core_memory::owner_access_key(&asked, call, record.act), core_rows::memory::KIND_OWNER_ACCESS, cx.place, &record))
         }
         Move::DeleteRecord(call) => core_rows::store::Batch::new().delete(core_memory::owner_access_key(&asked, call, core_rows::memory::OwnerAct::Read)),
+        Move::Note(from, at) => served_floor::note(cx, view, core, &named, from, at)?,
+        Move::WorkFromPage => {
+            let bytes = view.get(&asked).ok_or_else(|| Refusal::new(Name::new("diary.not_given"), "the view gave no page"))?.body;
+            let work = vec![core_pack_api::EnqueueWork { kind: Name::new("diary.later"), key: b"later".to_vec(), bytes }];
+            return Ok(Answer { work, ..Answer::default() });
+        }
+        Move::PeekNote(at) => return Ok(Answer { output: postcard::to_allocvec(&view.get(&served_floor::note_key(at)).is_some()).expect("a bool encodes"), ..Answer::default() }),
     };
     Ok(Answer { batch, ..Answer::default() })
 }
@@ -932,3 +946,4 @@ fn a_bodys_own_index_entry_of_its_held_page_is_refused_at_the_commit() {
 
 /// The third run (Sun 6 Dec 2026): the second reading's lines and the Owner's access record.
 mod owner_access;
+mod served_floor;

@@ -11,7 +11,9 @@ use crate::merge::MergeRule;
 use crate::{PURPOSE_UNIT_DIGEST, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
-use core_rows::store::{BlobHash, Row, RowKey};
+use core_base::register::Name;
+use core_rows::scope::Place;
+use core_rows::store::{BlobHash, Row, RowKey, Stamp};
 use core_vault::SignedAct;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +25,11 @@ pub const UNIT_FORMAT_NAMES_ACTOR: u8 = 2;
 /// The format of a row that uses large bytes: the row unit as format 1 holds it, then its uses. A row that
 /// uses none travels in format 1, byte for byte what a build from before sent and reads.
 pub const UNIT_FORMAT_USES_BYTES: u8 = 3;
+/// The format of a unit at least one of whose rows names readers (the served floor): every row of it is written with
+/// its readers ALWAYS (absent as one byte), then, for a row unit, its uses (none or more). A unit whose rows name no
+/// readers travels in formats 1 and 3, byte for byte what a build from before sent and reads; a build from before
+/// refuses this number by its word, so a held row never lands there as an open one.
+pub const UNIT_FORMAT_NAMES_READERS: u8 = 4;
 
 /// One unit sent from one copy to another.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,7 +99,9 @@ pub struct CatalogueUnit {
     pub pinned: [u8; 32],
 }
 
-/// The digest of the rows a unit carries.
+/// The digest of the rows a unit carries. A row's bytes here are its four parts and, when it names readers, its
+/// readers after them (the derive skips an absent field): a row that names none keeps the digest of a build from
+/// before, and two rows that differ only in their readers have two digests. Hashed, never read back.
 pub(crate) fn digest_of(rows: &[(&RowKey, &Row)]) -> Id {
     let encoded: Vec<Vec<u8>> = rows
         .iter()
@@ -186,11 +195,136 @@ impl CatalogueUnit {
 /// The number postcard writes for [`Unit::Act`]: its position among the variants.
 const ACT_VARIANT: u8 = 1;
 
+/// A row as a unit holds it: `RowBefore` in formats 1 and 3, `RowWithReaders` in [`UNIT_FORMAT_NAMES_READERS`]. The
+/// positional bytes of a unit never come from `Row`'s own derive, whose stored form skips an absent field.
+pub(crate) trait RowForm: Sized {
+    fn of(row: &Row) -> Self;
+    fn into_row(self) -> Row;
+}
+
+/// A row in the layout of a build before the readers: kind, place, stamp, body.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RowBefore {
+    kind: Name,
+    place: Place,
+    stamp: Stamp,
+    #[serde(with = "core_rows::form::bytes")]
+    body: Vec<u8>,
+}
+
+impl RowForm for RowBefore {
+    fn of(row: &Row) -> RowBefore {
+        RowBefore { kind: row.kind.clone(), place: row.place, stamp: row.stamp, body: row.body.clone() }
+    }
+    fn into_row(self) -> Row {
+        Row::new(self.kind, self.place, self.stamp, self.body)
+    }
+}
+
+/// A row with its readers written always, after the four parts (`core_rows::store::row_positional`).
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RowWithReaders(#[serde(with = "core_rows::store::row_positional")] Row);
+
+impl RowForm for RowWithReaders {
+    fn of(row: &Row) -> RowWithReaders {
+        RowWithReaders(row.clone())
+    }
+    fn into_row(self) -> Row {
+        self.0
+    }
+}
+
+/// [`Unit`] with its rows in the form `R`: the same variants in the same order, the same fields.
+#[derive(Serialize, Deserialize)]
+enum UnitIn<R> {
+    Row(CarriedIn<R>),
+    Act(SignedAct),
+    DeleteMark(MarkIn<R>),
+    EraseMark(MarkIn<R>),
+    Catalogue(CatalogueIn<R>),
+}
+
+#[derive(Serialize, Deserialize)]
+struct CarriedIn<R> {
+    key: RowKey,
+    row: R,
+    merge: MergeRule,
+    with: Vec<(RowKey, R)>,
+    digest: Id,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MarkIn<R> {
+    key: RowKey,
+    mark: R,
+    digest: Id,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CatalogueIn<R> {
+    key: RowKey,
+    row: R,
+    pinned: [u8; 32],
+}
+
+impl<R: RowForm> UnitIn<R> {
+    fn of(unit: &Unit) -> UnitIn<R> {
+        let mark = |m: &MarkUnit| MarkIn { key: m.key.clone(), mark: R::of(&m.mark), digest: m.digest };
+        match unit {
+            Unit::Row(c) => UnitIn::Row(CarriedIn {
+                key: c.key.clone(),
+                row: R::of(&c.row),
+                merge: c.merge,
+                with: c.with.iter().map(|(k, r)| (k.clone(), R::of(r))).collect(),
+                digest: c.digest,
+            }),
+            Unit::Act(a) => UnitIn::Act(a.clone()),
+            Unit::DeleteMark(m) => UnitIn::DeleteMark(mark(m)),
+            Unit::EraseMark(m) => UnitIn::EraseMark(mark(m)),
+            Unit::Catalogue(c) => UnitIn::Catalogue(CatalogueIn { key: c.key.clone(), row: R::of(&c.row), pinned: c.pinned }),
+        }
+    }
+    fn into_unit(self) -> Unit {
+        let mark = |m: MarkIn<R>| MarkUnit { key: m.key, mark: m.mark.into_row(), digest: m.digest };
+        match self {
+            UnitIn::Row(c) => Unit::Row(CarriedRow {
+                key: c.key,
+                row: c.row.into_row(),
+                merge: c.merge,
+                with: c.with.into_iter().map(|(k, r)| (k, r.into_row())).collect(),
+                uses: Vec::new(),
+                digest: c.digest,
+            }),
+            UnitIn::Act(a) => Unit::Act(a),
+            UnitIn::DeleteMark(m) => Unit::DeleteMark(mark(m)),
+            UnitIn::EraseMark(m) => Unit::EraseMark(mark(m)),
+            UnitIn::Catalogue(c) => Unit::Catalogue(CatalogueUnit { key: c.key, row: c.row.into_row(), pinned: c.pinned }),
+        }
+    }
+}
+
+/// True when a row the unit carries (its own, a row beside it, a mark, a catalogue row) names readers.
+fn names_readers(unit: &Unit) -> bool {
+    match unit {
+        Unit::Row(c) => c.row.readers.is_some() || c.with.iter().any(|(_, r)| r.readers.is_some()),
+        Unit::Act(_) => false,
+        Unit::DeleteMark(m) | Unit::EraseMark(m) => m.mark.readers.is_some(),
+        Unit::Catalogue(c) => c.row.readers.is_some(),
+    }
+}
+
 /// The encoding of one unit: the format version, then the unit. An act that names no actor travels in
 /// format 1 in the layout a signed act had before it could name one (card T23), byte for byte what a build
 /// from before sent and reads; an act that names an actor travels in [`UNIT_FORMAT_NAMES_ACTOR`].
 pub fn encode(unit: &Unit) -> Vec<u8> {
-    let derived = || postcard::to_allocvec(unit).expect("a unit encodes");
+    let derived = || postcard::to_allocvec(&UnitIn::<RowBefore>::of(unit)).expect("a unit encodes");
+    if names_readers(unit) {
+        let uses = match unit {
+            Unit::Row(c) => postcard::to_allocvec(&c.uses).expect("a use encodes"),
+            _ => Vec::new(),
+        };
+        return [vec![UNIT_FORMAT_NAMES_READERS], postcard::to_allocvec(&UnitIn::<RowWithReaders>::of(unit)).expect("a unit encodes"), uses].concat();
+    }
     match unit {
         Unit::Act(act) => match act.to_layout_before_actor() {
             Some(before) => [vec![UNIT_FORMAT_VERSION, ACT_VARIANT], before].concat(),
@@ -212,19 +346,29 @@ pub fn decode(bytes: &[u8]) -> Result<Unit, Refusal> {
     match bytes.split_first() {
         Some((&UNIT_FORMAT_VERSION, rest)) => match rest.split_first() {
             Some((&ACT_VARIANT, act)) => SignedAct::from_layout_before_actor(act).map(Unit::Act).ok_or_else(unreadable),
-            _ => postcard::from_bytes(rest).map_err(|_| unreadable()),
+            _ => postcard::from_bytes::<UnitIn<RowBefore>>(rest).map(UnitIn::into_unit).map_err(|_| unreadable()),
         },
         Some((&UNIT_FORMAT_NAMES_ACTOR, rest)) => match postcard::from_bytes(rest) {
             Ok(Unit::Act(act)) if act.body.actor.is_some() => Ok(Unit::Act(act)),
             _ => Err(not_read(UNIT_FORMAT_NAMES_ACTOR)),
         },
-        Some((&UNIT_FORMAT_USES_BYTES, rest)) => match postcard::take_from_bytes::<Unit>(rest) {
+        Some((&UNIT_FORMAT_USES_BYTES, rest)) => match postcard::take_from_bytes::<UnitIn<RowBefore>>(rest).map(|(u, uses)| (u.into_unit(), uses)) {
             Ok((Unit::Row(c), uses)) => match postcard::from_bytes::<Vec<CarriedUse>>(uses) {
                 // Each hash once, in order, as `CarriedRow::using` writes them: no use is gathered twice.
                 Ok(uses) if !uses.is_empty() && uses.windows(2).all(|w| w[0].hash < w[1].hash) => Ok(Unit::Row(CarriedRow { uses, ..c })),
                 _ => Err(not_read(UNIT_FORMAT_USES_BYTES)),
             },
             _ => Err(not_read(UNIT_FORMAT_USES_BYTES)),
+        },
+        // Only a unit a row of which names readers, and for a row unit its uses each once in order: the one way
+        // this build writes it.
+        Some((&UNIT_FORMAT_NAMES_READERS, rest)) => match postcard::take_from_bytes::<UnitIn<RowWithReaders>>(rest).map(|(u, after)| (u.into_unit(), after)) {
+            Ok((Unit::Row(c), after)) => match postcard::take_from_bytes::<Vec<CarriedUse>>(after) {
+                Ok((uses, [])) if uses.windows(2).all(|w| w[0].hash < w[1].hash) && names_readers(&Unit::Row(c.clone())) => Ok(Unit::Row(CarriedRow { uses, ..c })),
+                _ => Err(not_read(UNIT_FORMAT_NAMES_READERS)),
+            },
+            Ok((unit, [])) if names_readers(&unit) => Ok(unit),
+            _ => Err(not_read(UNIT_FORMAT_NAMES_READERS)),
         },
         Some((v, _)) => Err(not_read(*v)),
         None => Err(Refusal::new(words::UNIT_UNREADABLE, "an empty unit")),

@@ -20,6 +20,7 @@ mod graph_selected;
 mod graph_store_time;
 mod removal_after_fill;
 mod vector_relink;
+mod todays_limit_held_entries;
 
 const P: Purpose = Purpose::new("test.memory.index");
 const NOTE: Name = Name::new("test.note");

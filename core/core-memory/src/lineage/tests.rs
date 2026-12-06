@@ -13,7 +13,7 @@ fn a_row_sealed_because_its_source_is_gone_opens_for_no_one_and_one_sealed_by_a_
     let id = |s: &str| Id::of(Purpose::new("test.memory.lineage"), &[s.as_bytes()]);
     let place = Place::whole_world(id("world"));
     let x = id("gate");
-    let row = Row { kind: Name::new("test.note"), place, stamp: Stamp { who: x, when: Moment(100), basis: x, machine: x }, body: Vec::new() };
+    let row = Row { kind: Name::new("test.note"), place, stamp: Stamp { who: x, when: Moment(100), basis: x, machine: x }, body: Vec::new(), readers: None };
     let reader = |floor: u8| ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place, window: Window::ALWAYS, floor }] };
     let (owner, other) = (reader(level::SEALED), reader(level::RESTRICTED));
     let held = |cause: Option<SealCause>| {

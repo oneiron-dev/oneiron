@@ -194,7 +194,7 @@ pub fn sign_receipt(receipt: &Receipt, travelling: &[(Place, ReceiptLine)], keys
 pub(crate) fn signature_rows(receipt: &Receipt, travelling: &[(Place, ReceiptLine)], keystore: &Keystore, key: &KeyHandle, stamp: &Stamp) -> Vec<(RowKey, Row)> {
     // An arrival's receipt is not signed at all: asked before the signature, so no ML-DSA-87 signature is made and dropped.
     let Some((signed, openings)) = (receipt.end != ReceiptEnd::Received).then(|| sign_receipt(receipt, travelling, keystore, key)).flatten() else { return Vec::new() };
-    let row = |kind, place, body| Row { kind, place, stamp: *stamp, body };
+    let row = |kind, place, body| Row::new(kind, place, *stamp, body);
     let body = core_rows::form::encode(&signed).expect("a receipt's signature encodes: every field is plain data");
     let mut rows = vec![(RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.id.0), row(KIND_RECEIPT_SIGNATURE, receipt.place, body))];
     for (commitment, (place, opening)) in signed.place_commitments.iter().zip(openings) {
@@ -421,12 +421,12 @@ pub(super) fn rows(receipt: &Receipt, changed: &[Changed], stamp: &Stamp, kinds:
     // The head is a stored form with names (`core_rows::form`): it may grow by a field, as it did for card T23.
     let head = head_bytes(receipt);
     let kind = if arrival { KIND_RECEIPT_OF_ARRIVAL } else { KIND_RECEIPT };
-    let mut rows = vec![(key_for(&receipt.id, receipt.end), Row { kind, place: receipt.place, stamp: *stamp, body: head })];
+    let mut rows = vec![(key_for(&receipt.id, receipt.end), Row::new(kind, receipt.place, *stamp, head))];
     for c in changed {
         let here = line_stays_here(receipt, &c.kind, kinds);
         let body = postcard::to_allocvec(&line_of(receipt, c)).expect("a line encodes: every field is plain data");
         let kind = if here { KIND_RECEIPT_LINE_HERE } else { KIND_RECEIPT_LINE };
-        rows.push((line_key(&receipt.id, &c.key, here), Row { kind, place: c.place, stamp: *stamp, body }));
+        rows.push((line_key(&receipt.id, &c.key, here), Row::new(kind, c.place, *stamp, body)));
     }
     rows
 }
@@ -471,7 +471,7 @@ mod tests {
         fn get(&self, key: &RowKey) -> Option<Row> {
             let id = Id::of(Purpose::new("test.gate.receipt"), &[b"x"]);
             let stamp = Stamp { who: id, when: Moment(1), basis: id, machine: id };
-            self.0.iter().any(|r| &receipt_key(r) == key).then(|| Row { kind: KIND_RECEIPT, place: Place::whole_world(id), stamp, body: Vec::new() })
+            self.0.iter().any(|r| &receipt_key(r) == key).then(|| Row::new(KIND_RECEIPT, Place::whole_world(id), stamp, Vec::new()))
         }
         fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
             Vec::new()

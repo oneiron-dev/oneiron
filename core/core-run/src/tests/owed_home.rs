@@ -46,7 +46,7 @@ fn carry_owed(from: &Bench, to: &mut Bench, key: &[u8], now: u64) {
     carry(from, to, owed_work(key), now);
     let entry = RowKey::new(TABLE_OUTCOME_OWED, key.to_vec());
     if let (Some(row), None) = (from.view().get(&entry), to.view().get(&entry)) {
-        to.apply(Ok(Batch::new().put(Draft { key: entry, kind: row.kind.clone(), place: row.place, body: row.body.clone() })), now);
+        to.apply(Ok(Batch::new().put(Draft { key: entry, kind: row.kind.clone(), place: row.place, body: row.body.clone(), readers: None })), now);
     }
 }
 

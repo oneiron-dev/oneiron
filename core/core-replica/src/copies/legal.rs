@@ -15,6 +15,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Expected, Row, RowKey};
+use crate::unit::{RowBefore, RowForm, RowWithReaders};
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -91,6 +92,38 @@ impl fmt::Debug for SealedCopyForLegalOrder {
     }
 }
 
+/// The first byte of the plain rows of a legal copy at least one of whose rows names readers (the served floor): every
+/// row is then written with its readers ALWAYS, positionally. A copy whose rows name none is written in the layout of a
+/// build from before, byte for byte, which begins with the length of the order's id (33) and never with this byte; a
+/// build from before reads this byte as that length and refuses the copy, so no held row opens there as open.
+pub const LEGAL_COPY_FORMAT_NAMES_READERS: u8 = 2;
+
+fn legal_copy_plain(order: Id, rows: &[(RowKey, Row)]) -> Vec<u8> {
+    if rows.iter().any(|(_, r)| r.readers.is_some()) {
+        let rows: Vec<(RowKey, RowWithReaders)> = rows.iter().map(|(k, r)| (k.clone(), RowWithReaders::of(r))).collect();
+        [vec![LEGAL_COPY_FORMAT_NAMES_READERS], postcard::to_allocvec(&(order, rows)).expect("a legal copy encodes")].concat()
+    } else {
+        let rows: Vec<(RowKey, RowBefore)> = rows.iter().map(|(k, r)| (k.clone(), RowBefore::of(r))).collect();
+        postcard::to_allocvec(&(order, rows)).expect("a legal copy encodes")
+    }
+}
+
+/// The order and the rows of a legal copy's plain bytes, once the Owner has opened its seal: a copy of a build from
+/// before, or one whose rows name readers ([`LEGAL_COPY_FORMAT_NAMES_READERS`]), each row with its readers. Bytes in
+/// neither layout are refused (`replica.legal_copy_unreadable`). It opens no seal and reaches no store.
+pub fn read_legal_copy(plain: &[u8]) -> Result<(Id, Vec<(RowKey, Row)>), Refusal> {
+    fn read<R: RowForm + serde::de::DeserializeOwned>(plain: &[u8]) -> Option<(Id, Vec<(RowKey, Row)>)> {
+        let (order, rows) = postcard::from_bytes::<(Id, Vec<(RowKey, R)>)>(plain).ok()?;
+        Some((order, rows.into_iter().map(|(k, r)| (k, r.into_row())).collect()))
+    }
+    match plain.split_first() {
+        // The one way this build writes it: only a copy a row of which names readers.
+        Some((&LEGAL_COPY_FORMAT_NAMES_READERS, rest)) => read::<RowWithReaders>(rest).filter(|(_, rows)| rows.iter().any(|(_, r)| r.readers.is_some())),
+        _ => read::<RowBefore>(plain),
+    }
+    .ok_or_else(|| Refusal::new(words::LEGAL_COPY_UNREADABLE, "the legal copy's rows do not read"))
+}
+
 /// Makes the sealed copy: exactly the rows the order covers, of any kind, bytes untouched, sealed
 /// for the Owner alone ([`SealForOwner`]), bound to the order and this copy. The batch writes only
 /// Replica's record of it (the order, the count, a fingerprint), never its content.
@@ -101,7 +134,7 @@ pub fn make_sealed_copy(view: &dyn WholeView, order: &LegalOrder, seal: &dyn Sea
         return Err(Refusal::new(words::ORDER_COVERS_NOTHING, "the order covers no row of this vault"));
     }
     let source = core_rows::store::read_storage_id(view).ok_or_else(|| Refusal::new(words::NO_STORAGE_ID, "the store has had no first commit"))?;
-    let plain = postcard::to_allocvec(&(order.order, rows.clone())).expect("a legal copy encodes");
+    let plain = legal_copy_plain(order.order, &rows);
     let sealed = seal.seal_for_owner(&legal_copy_binding(order.order, source), &plain)?;
     let content = Id::of(PURPOSE_LEGAL_COPY, &[&sealed]);
     let copy = SealedCopyForLegalOrder { order: order.order, source, made: now, rows: rows.len() as u64, content, sealed };

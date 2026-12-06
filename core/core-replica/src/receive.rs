@@ -195,8 +195,9 @@ fn set_aside_key(key: &RowKey, row: &Row) -> RowKey {
     RowKey::new(TABLE_SET_ASIDE, k)
 }
 
-fn set_aside_draft(key: &RowKey, row: &Row, why: Name) -> Draft {
-    crate::draft_in_form(set_aside_key(key, row), KIND_SET_ASIDE, row.place, &SetAsideBody { key: key.clone(), row: row.clone(), why })
+pub(crate) fn set_aside_draft(key: &RowKey, row: &Row, why: Name) -> Draft {
+    // The set-aside row holds the arrived row's words: it carries the row's readers unchanged.
+    crate::draft_in_form(set_aside_key(key, row), KIND_SET_ASIDE, row.place, &SetAsideBody { key: key.clone(), row: row.clone(), why }).with_readers(row.readers.clone())
 }
 
 fn expect_as_now(batch: Batch, view: &dyn View, key: &RowKey) -> Batch {
@@ -745,7 +746,8 @@ fn take_companion(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, st
         taken.batch = taken.batch.expect(key.clone(), held_row.map_or(Expected::Absent, |h| Expected::Version(h.version())));
         taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
     } else {
-        taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &here));
+        let readers = core_rows::readers::Readers::meet_fields(held_row.as_ref().and_then(|h| h.readers.as_ref()), row.readers.as_ref());
+        taken.batch = expect_as_now(taken.batch, view, key).put(Draft::of(key.clone(), row.kind.clone(), row.place, &here).with_readers(readers));
     }
     taken
 }
@@ -778,7 +780,10 @@ fn take_holders(view: &dyn View, mut taken: Taken, key: &RowKey, row: &Row, stan
     if carried == arrived {
         taken.carried.push(Op::Put { key: key.clone(), row: row.clone() });
     } else {
-        taken.batch = taken.batch.put(Draft::of(key.clone(), KIND_HOLDERS, row.place, &carried));
+        // The list rebuilt from the arriving one is a new draft: it keeps the meet of the readers of the list held here
+        // and of the list that arrived, as `take_companion` does.
+        let readers = core_rows::readers::Readers::meet_fields(held.as_ref().and_then(|h| h.readers.as_ref()), row.readers.as_ref());
+        taken.batch = taken.batch.put(Draft::of(key.clone(), KIND_HOLDERS, row.place, &carried).with_readers(readers));
     }
     taken
 }

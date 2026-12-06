@@ -188,7 +188,7 @@ fn arriving_delete(marked: &RowKey, by_retention: bool, at: u64) -> (RowKey, Row
 }
 fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) {
     let sender = Stamp { who: id("a"), when: Moment(at), basis: id("a-act"), machine: id("a") };
-    let row = Row { kind, place: Place::whole_world(id("world")), stamp: sender, body: core_memory::stored::bytes(mark) };
+    let row = Row { kind, place: Place::whole_world(id("world")), stamp: sender, body: core_memory::stored::bytes(mark), readers: None };
     (mark_key_of(marked), row)
 }
 fn erase_case_of(reach: &[&RowKey]) -> Option<EraseCase> {

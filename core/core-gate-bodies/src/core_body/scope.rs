@@ -232,7 +232,7 @@ pub struct ContactSights {
 /// The batch that writes a roster row, expecting the row exactly as it was read (or absent).
 fn put_row(found: Option<&Row>, key: RowKey, table: &Name, place: core_rows::scope::Place, body: Vec<u8>) -> Batch {
     let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
-    Batch::new().expect(key.clone(), is).put(Draft { key, kind: kind_of(table), place, body })
+    Batch::new().expect(key.clone(), is).put(Draft::new(key, kind_of(table), place, body))
 }
 
 fn room_key(room: Id) -> RowKey {

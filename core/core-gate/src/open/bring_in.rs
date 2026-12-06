@@ -150,7 +150,7 @@ fn with_first_stamps(brought: &BroughtIn) -> (Batch, Vec<Op>) {
         match want {
             Want::Put(d) if brought.first_stamps.contains_key(&d.key) => {
                 let stamp = brought.first_stamps[&d.key];
-                arrived.push(Op::Put { key: d.key, row: Row { kind: d.kind, place: d.place, stamp, body: d.body } });
+                arrived.push(Op::Put { key: d.key, row: Row::new(d.kind, d.place, stamp, d.body).with_readers(d.readers) });
             }
             other => rest.wants.push(other),
         }

@@ -203,6 +203,16 @@ pub struct ServedRow {
     /// Only the core's view can witness a part: Run's read coverage is summed from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<(u64, u64)>,
+    /// The row's readers field AT THE SERVE (the served floor, decision D4): the floor of the act is the meet of these
+    /// values ([`served_floor`]), never a key looked up again at the write. `None`: the row was not held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readers: Option<core_rows::readers::Readers>,
+}
+
+/// The served floor (decision D4): the meet of the readers fields of `served`, met with `more` (an inner act's floor,
+/// a hook's); absent when nothing served was held.
+pub fn served_floor<'a>(served: impl IntoIterator<Item = &'a ServedRow>, more: impl IntoIterator<Item = Option<&'a core_rows::readers::Readers>>) -> Option<core_rows::readers::Readers> {
+    served.into_iter().map(|s| s.readers.as_ref()).chain(more).fold(None, |floor, r| core_rows::readers::Readers::meet_fields(floor.as_ref(), r))
 }
 
 /// How an act ended, as a receipt says it.

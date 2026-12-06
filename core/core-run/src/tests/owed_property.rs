@@ -96,7 +96,7 @@ impl World {
         carry(from, to, owed_work(KEY), now);
         match (from.view().get(&entry), to.view().get(&entry)) {
             (Some(row), None) if read_work(&to.view(), owed_work(KEY)).is_some_and(|w| w.outcome().is_none()) => {
-                to.apply(Ok(Batch::new().put(Draft { key: entry, kind: row.kind.clone(), place: row.place, body: row.body.clone() })), now)
+                to.apply(Ok(Batch::new().put(Draft { key: entry, kind: row.kind.clone(), place: row.place, body: row.body.clone(), readers: None })), now)
             }
             (None, Some(_)) => to.apply(Ok(Batch::new().delete(entry)), now),
             _ => {}

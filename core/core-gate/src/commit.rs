@@ -68,6 +68,69 @@ pub(crate) use call_key::{request_digest, same_request};
 #[allow(unused_imports)]
 pub(crate) use check::check_batch;
 pub(crate) use check::{Within, check_kept_rows_over, check_side_rows_over, owner_access_records};
+
+/// A body's batch names no row's readers: the Gate alone sets them (the served floor, run 1; from run 2 the commit sets
+/// them for every put). Refused by its own word, naming the key, for a pack's body and a core body alike. The core's own
+/// copies of a row that keep its readers (a bring-in, an image restored, a conflict copy, an arrival) never pass here.
+pub(crate) fn refuse_drafts_naming_readers(batch: &Batch) -> Result<(), Refusal> {
+    match batch.wants.iter().find_map(|w| match w {
+        core_rows::store::Want::Put(d) if d.readers.is_some() => Some(&d.key),
+        _ => None,
+    }) {
+        None => Ok(()),
+        Some(key) => Err(Refusal::new(words::DRAFT_NAMES_READERS, format!("the body's draft of a row of {} names its readers; the Gate alone sets them", key.table))),
+    }
+}
+/// THE SERVED FLOOR AT THE COMMIT (decisions D3 and D5): every put of a BODY'S batch, a core body's as a pack's, is
+/// written with readers no wider than `floor`, the meet of everything the act was served (`types::served_floor`):
+/// - a row born now gets `floor`; a row that stands keeps its own field, met with `floor` (a rewrite never widens);
+///   a draft that came with a field (a copy the Gate passed) keeps it, met with both;
+/// - a row that stands with NO field, rewritten by an act whose floor is not absent, is refused by
+///   [`words::HELD_FLOOR_NARROWS_SHARED_ROW`] (a shared row is never narrowed in passing);
+/// - a row BORN now of a kind whose rule has a birth term (`ReaderRule::birth_term`; `Holders` today) is held besides:
+///   `named([writer])`, or `named([])` for an act whose writer is no person; and so is every other put of its batch
+///   (a row put earlier in the same batch is served to the rest of it: its side rows and its words are its).
+/// Left as they come (they hold no words of a row, or are a later run's): Memory's index entries (`memory.index.*`:
+/// an entry carries the field on its own row in run 4) and holders lists (`memory.holders`: a list of persons,
+/// which run 6 removes). It can NOT widen a field, and reads no served key again: the floor is the values at the serve.
+pub(crate) fn with_served_floor(seen: &dyn View, kinds: &Register<KindDecl>, batch: Batch, floor: Option<&core_rows::readers::Readers>, writer: Option<Id>) -> Result<Batch, Refusal> {
+    use core_rows::readers::Readers;
+    let words_free = |table: &Name| table.is_under(&core_memory::index::INDEX_PREFIX) || *table == core_rows::memory::TABLE_HOLDERS;
+    // A row born held in this batch is a row put earlier in the same batch (D4): every put of the batch (its side rows,
+    // its document's words, a row written from it) is no wider. Born held only at the birth: a rewrite keeps the field
+    // that stands (the Owner's edit of a held row leaves its holder reading it).
+    let born = batch.wants.iter().filter_map(|want| match want {
+        Want::Put(d) if !words_free(&d.key.table) && seen.get(&d.key).is_none() => kinds.get(&d.kind).and_then(|kind| kind.readers.birth_term()),
+        _ => None,
+    });
+    let born = born.map(|core_rows::store::BirthTerm::TheProvedWriter| Readers::named(writer)).reduce(|a, b| a.meet(&b));
+    let floor = Readers::meet_fields(floor, born.as_ref());
+    let mut wants = Vec::with_capacity(batch.wants.len());
+    for want in batch.wants {
+        let Want::Put(mut d) = want else {
+            wants.push(want);
+            continue;
+        };
+        if !words_free(&d.key.table) {
+            let stands = seen.get(&d.key);
+            if floor.is_some() && stands.as_ref().is_some_and(|row| row.readers.is_none()) {
+                return Err(Refusal::new(words::HELD_FLOOR_NARROWS_SHARED_ROW, format!("the act was served a held row and would rewrite a row of {} that stands for every reader of its place: a shared row is never narrowed in passing", d.key.table)));
+            }
+            // The draft's own field is met too: a body's draft names none (`refuse_drafts_naming_readers`); a copy the
+            // Gate lets through that check (an import's rows) keeps the readers it came with, never widened here.
+            let kept = Readers::meet_fields(d.readers.as_ref(), stands.as_ref().and_then(|row| row.readers.as_ref()));
+            d.readers = Readers::meet_fields(kept.as_ref(), floor.as_ref());
+        }
+        wants.push(Want::Put(d));
+    }
+    Ok(Batch { wants, ..batch })
+}
+
+/// The refusal of an act that was served a held row and would carry its words into a later act ([`words::HELD_FLOOR_NOT_CARRIED`]),
+/// naming the carrier and nothing of what was served.
+pub(crate) fn held_floor_not_carried(carrier: &str) -> Refusal {
+    Refusal::new(words::HELD_FLOOR_NOT_CARRIED, format!("the act was served a held row, so it may not {carrier} until those carriers are stamped"))
+}
 pub(crate) use hook::hook_rows;
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
 pub use receipt::{
@@ -116,9 +179,19 @@ pub mod words {
     /// Need G50: a row of the four kinds is put at a place outside the roster's place of a row its act was served (a
     /// turn of a private thread's words written at the room's place, or at home).
     pub const KEPT_ROW_OUTSIDE_ITS_READING: Name = Name::new("gate.kept_row_outside_its_reading");
+    /// A body's draft names a row's readers: the Gate alone sets them (the served floor). Nothing of the act lands.
+    pub const DRAFT_NAMES_READERS: Name = Name::new("gate.draft_names_readers");
+    /// The served floor (decision D3): an act that was served a held row would rewrite a row that stands with no
+    /// readers field, so a shared row would be narrowed in passing. Nothing of the act lands; the word names the
+    /// table of the row that stands, nothing of what was served.
+    pub const HELD_FLOOR_NARROWS_SHARED_ROW: Name = Name::new("gate.held_floor_narrows_shared_row");
+    /// The served floor, until the carriers of words between acts are stamped (decision D6, run 3): an act that was
+    /// served a held row keeps no answer, hands none to an act that waits, enqueues no work, leaves no try's `left`,
+    /// waits on no inner act and lets no hook write a note or enqueue a call. Nothing of the act lands.
+    pub const HELD_FLOOR_NOT_CARRIED: Name = Name::new("gate.held_floor_not_carried");
 
     pub fn words() -> Vec<Name> {
-        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED, OUTSIDE_THE_PLACE, NO_KEEPER, NOT_THE_KEEPER, KEPT_ROW_BORN_ONCE, KEPT_ROW_BELOW_ITS_READING, KEPT_ROW_OUTSIDE_ITS_READING]
+        vec![NO_CLOCK, REFUSAL_WITH_EFFECT, KIND_NOT_DECLARED, WRITER_MISMATCH, ALREADY_APPLIED, ACT_NOT_COUNTED, OUTSIDE_THE_PLACE, NO_KEEPER, NOT_THE_KEEPER, KEPT_ROW_BORN_ONCE, KEPT_ROW_BELOW_ITS_READING, KEPT_ROW_OUTSIDE_ITS_READING, DRAFT_NAMES_READERS, HELD_FLOOR_NARROWS_SHARED_ROW, HELD_FLOOR_NOT_CARRIED]
     }
 }
 

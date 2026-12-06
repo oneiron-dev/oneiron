@@ -89,7 +89,7 @@ fn a_row_of_a_declared_plain_table_is_still_deleted_and_erased_by_its_key() {
 /// A mark as another machine's Replica sends it: its key, and the row with the sender's stamp.
 fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) {
     let sender = Stamp { who: id("a"), when: Moment(at), basis: id("a-act"), machine: id("a") };
-    (mark_key_of(marked), Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark) })
+    (mark_key_of(marked), Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark), readers: None })
 }
 
 /// The same promise on the way in ("no write, rebuild, merge, sync or erase takes a source off it"): a delete mark

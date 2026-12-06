@@ -332,7 +332,10 @@ pub fn what_the_vault_holds(view: &dyn WholeView, kinds: &[KindDecl]) -> BTreeMa
             continue;
         }
         let place = postcard::to_allocvec(&row.place).expect("a place encodes");
-        let one = Id::of(PURPOSE_TABLE_PRINT, &[&key.key, row.kind.as_str().as_bytes(), &place, &row.body]);
+        // A row's readers are a part of what it holds when it names them; a row that names none prints as before.
+        let readers = row.readers.as_ref().map(core_rows::readers::Readers::to_bytes);
+        let held: Vec<&[u8]> = [&key.key[..], row.kind.as_str().as_bytes(), &place, &row.body].into_iter().chain(readers.as_deref()).collect();
+        let one = Id::of(PURPOSE_TABLE_PRINT, &held);
         let e = parts.entry(key.table).or_default();
         e.0 += 1;
         e.1.extend_from_slice(&one.to_stored());

@@ -213,7 +213,7 @@ fn every_way_an_erase_mark_is_made_keeps_out_a_row_under_its_key() {
     let mark_key = mark_key_of(&taken);
     let mark_row = store.snapshot().get(&mark_key).expect("the erase mark");
     let arrived = erase_arrived(&far.snapshot(), &mark_key, &mark_row, MarkLanding::ByCaller).expect("the mark is taken in");
-    let landed = Draft { key: mark_key.clone(), kind: mark_row.kind.clone(), place: mark_row.place, body: mark_row.body.clone() };
+    let landed = Draft { key: mark_key.clone(), kind: mark_row.kind.clone(), place: mark_row.place, body: mark_row.body.clone(), readers: None };
     apply(&mut far_handle, 30, arrived.batch.put(landed));
 
     let late = |row: &RowKey| under(PRINT, &row.key, b"/print");
@@ -250,7 +250,7 @@ fn a_bare_delete_of_a_plain_row_the_view_did_not_give_is_refused_as_the_put_is()
     }
     let kinds: Register<KindDecl> = declared.close();
     let (print, note) = (under(PRINT, &id("a").to_stored(), b"/print"), under(NOTE, &id("a").to_stored(), b"/note"));
-    let plain = |key: &RowKey, kind: &KindDecl| Draft { key: key.clone(), kind: kind.name.clone(), place: Place::whole_world(id("world")), body: b"bytes".to_vec() };
+    let plain = |key: &RowKey, kind: &KindDecl| Draft { key: key.clone(), kind: kind.name.clone(), place: Place::whole_world(id("world")), body: b"bytes".to_vec(), readers: None };
     apply(&mut handle, 10, Batch::new().put(plain(&print, &ruled)).put(plain(&note, &free)));
     let view = store.snapshot();
     let judged = |given: bool, key: &RowKey| delete_of_table_row(SideRows(&view), &|_: &RowKey| given, &kinds, key);

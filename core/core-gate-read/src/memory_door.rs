@@ -175,7 +175,9 @@ impl ActMemory<'_> {
         let row = whole.get(key)?;
         let values = self.0.values_for_row(key, &row);
         let given = !values.is_empty() && values.iter().all(|scope| core_memory::read::read_row_ignoring_archive(whole, scope, key).is_some());
-        (given && core_memory::is_archived(whole, key) && self.own_kind_named(&row.kind)).then_some((row, values))
+        let given = given && core_memory::is_archived(whole, key) && self.own_kind_named(&row.kind);
+        given.then(|| self.0.record_given(key, &row));
+        given.then_some((row, values))
     }
 
     /// What a move of Memory's answered, kept by the act's view before the body is handed it

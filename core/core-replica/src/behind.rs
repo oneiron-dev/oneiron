@@ -260,13 +260,17 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
 /// either says "caught up" (RP-11). It covers each unit's key and content, not the stamps of acts
 /// (Vault stamps an act on each machine) and not lineage (sealed may differ by machine, ME-7). Of a
 /// row's holders list it covers the body (who reads the row), not the stamp: each machine writes the
-/// same list under its own stamp when a person's erase arrives.
+/// same list under its own stamp when a person's erase arrives. A list that names readers adds them (one that names
+/// none is hashed as before).
 pub fn holding_digest(units: &[Unit]) -> Id {
     let mut items: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     for u in units {
         let (k, v) = match u {
             Unit::Row(c) => (postcard::to_allocvec(&c.key), match c.with.iter().find(|(k, _)| k.table == TABLE_HOLDERS) {
-                Some((_, list)) => postcard::to_allocvec(&(&c.row, &list.body)),
+                Some((_, list)) => match &list.readers {
+                    None => postcard::to_allocvec(&(&c.row, &list.body)),
+                    Some(readers) => postcard::to_allocvec(&(&c.row, &list.body, readers)),
+                },
                 None => postcard::to_allocvec(&c.row),
             }),
             Unit::Act(a) => (postcard::to_allocvec(&a.id()), Ok(Vec::new())),
@@ -391,24 +395,28 @@ pub struct Conflict {
     pub row: Row,
 }
 
-fn conflict_draft(key: &RowKey, row: &Row) -> Draft {
+pub(crate) fn conflict_draft(key: &RowKey, row: &Row) -> Draft {
     let mut k = postcard::to_allocvec(key).expect("a row key encodes");
     k.extend_from_slice(&row.version().to_stored());
-    crate::draft_in_form(RowKey::new(TABLE_CONFLICT, k), KIND_CONFLICT, row.place, &Conflict { key: key.clone(), row: row.clone() })
+    // The copy holds the row's words: it carries the row's readers unchanged.
+    crate::draft_in_form(RowKey::new(TABLE_CONFLICT, k), KIND_CONFLICT, row.place, &Conflict { key: key.clone(), row: row.clone() }).with_readers(row.readers.clone())
 }
 
 /// The conflict copy of a write that gave way, kept for its writer (RP-14). The copy of a row of a held kind takes
 /// the row's holders list beside it (a list of nobody where none stands here), so the one judge of a read holds the
 /// copy as it held the row: its words reach no reader the row's list did not name.
-fn keep_conflict(batch: Batch, snapshot: &dyn WholeView, key: &RowKey, row: &Row) -> Batch {
+pub(crate) fn keep_conflict(batch: Batch, snapshot: &dyn WholeView, key: &RowKey, row: &Row) -> Batch {
     let copy = conflict_draft(key, row);
     let held = snapshot.kind(&row.kind).is_some_and(|k| k.readers == core_rows::store::ReaderRule::Holders) || snapshot.get(&holders_key(key)).is_some();
     if !held {
         return batch.put(copy);
     }
-    let list = snapshot.get(&holders_key(key)).and_then(|r| core_memory::Body::body::<core_rows::memory::Holders>(&r)).unwrap_or(core_rows::memory::Holders { named: Vec::new() });
+    let standing = snapshot.get(&holders_key(key));
+    let list = standing.as_ref().and_then(|r| core_memory::Body::body::<core_rows::memory::Holders>(r)).unwrap_or(core_rows::memory::Holders { named: Vec::new() });
+    // The list beside the copy is a new draft: it keeps the meet of the standing list's readers and the row's.
+    let readers = core_rows::readers::Readers::meet_fields(standing.as_ref().and_then(|r| r.readers.as_ref()), row.readers.as_ref());
     let at = holders_key(&copy.key);
-    batch.put(core_memory::stored::draft(at, core_rows::memory::KIND_HOLDERS, row.place, &list)).put(copy)
+    batch.put(core_memory::stored::draft(at, core_rows::memory::KIND_HOLDERS, row.place, &list).with_readers(readers)).put(copy)
 }
 
 /// The rows a replacement brings, by key, with the marks among them.

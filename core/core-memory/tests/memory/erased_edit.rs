@@ -88,7 +88,7 @@ fn an_erase_of_one_edit_that_arrives_builds_the_entitys_index_entry_again() {
     let (entity, _) = note_with_an_edit_from(&mut v, &source);
     let mark = Mark::Erased { at: Moment(40), case: source.clone(), stage: PresenceState::ErasedSweepOwed, detail: Some(EraseCase { reach: vec![source.clone()], ..EraseCase::default() }), kind: None };
     let sender = Stamp { who: id("a"), when: Moment(40), basis: id("a-act"), machine: id("a") };
-    let row = Row { kind: KIND_ERASE_MARK, place: whole(), stamp: sender, body: core_memory::stored::bytes(&mark) };
+    let row = Row { kind: KIND_ERASE_MARK, place: whole(), stamp: sender, body: core_memory::stored::bytes(&mark), readers: None };
     let arrived = erase_arrived(&v.view(), &mark_key_of(&source), &row, MarkLanding::InBatch).expect("the erase arrives");
     v.apply(&human(40), arrived.batch);
     assert_the_entry_was_built_again(&v, entity);
@@ -186,7 +186,7 @@ fn an_arriving_erase_or_delete_of_a_sealed_edit_owes_its_entitys_index_entry_and
         assert!(presence(&v.view(), &edit) == Some(PresenceState::Sealed) && found(&v, "heron").is_empty(), "the edit is sealed and its entity is out of the index");
 
         let sender = Stamp { who: id("a"), when: Moment(50), basis: id("a-act"), machine: id("a") };
-        let arriving = |kind, mark: &Mark| Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark) };
+        let arriving = |kind, mark: &Mark| Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark), readers: None };
         let arrived = if by_erase {
             let mark = Mark::Erased { at: Moment(50), case: source.clone(), stage: PresenceState::ErasedSweepOwed, detail: Some(EraseCase { reach: vec![source.clone()], ..EraseCase::default() }), kind: None };
             erase_arrived_with(&v.view(), &kinds, &mark_key_of(&source), &arriving(KIND_ERASE_MARK, &mark), MarkLanding::InBatch).expect("the erase of the source arrives")

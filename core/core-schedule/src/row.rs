@@ -489,7 +489,7 @@ pub(crate) fn find_armed(view: &dyn View, key: &DueKey) -> Result<Found, Refusal
 
 /// An entry of the due index: its key is all it holds.
 pub(crate) fn index_draft(key: RowKey, place: Place) -> Draft {
-    Draft { key, kind: KIND_DUE_INDEX, place, body: Vec::new() }
+    Draft::new(key, KIND_DUE_INDEX, place, Vec::new())
 }
 
 /// The batch that writes `new` in place of `prior` under `key`, and moves its entry in the due

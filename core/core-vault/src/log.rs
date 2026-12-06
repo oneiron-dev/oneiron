@@ -635,7 +635,7 @@ impl Overlay<'_> {
         for w in &batch.wants {
             match w {
                 Want::Put(d) => {
-                    let row = Row { kind: d.kind.clone(), place: d.place, stamp, body: d.body.clone() };
+                    let row = Row::new(d.kind.clone(), d.place, stamp, d.body.clone()).with_readers(d.readers.clone());
                     self.rows.insert(d.key.clone(), Some(row));
                 }
                 Want::Delete(k) => {

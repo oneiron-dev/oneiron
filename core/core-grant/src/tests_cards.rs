@@ -112,7 +112,7 @@ fn gr29_every_grant_row_body_reads_back_from_the_stored_form_by_its_one_reader()
     v.fold(&narrow).unwrap();
     let in_form = |body: &GrantRow| {
         let d = Draft::in_form(RowKey::new(rows::TABLE_GRANT, b"k".to_vec()), rows::KIND_GRANT, vault_place(), body).expect("a Grant row has a stored form");
-        Row { kind: d.kind, place: d.place, stamp: stamp(), body: d.body }
+        Row { kind: d.kind, place: d.place, stamp: stamp(), body: d.body, readers: None }
     };
     let mut seen = 0;
     for (grant, state) in v.part.all() {
