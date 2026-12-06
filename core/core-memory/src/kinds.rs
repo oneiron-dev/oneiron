@@ -85,6 +85,9 @@ pub fn kinds() -> Vec<KindDecl> {
         by_key,
         // The row only named holders read: a held row's holders travel with it, as its lineage does.
         KindDecl::new(core_rows::memory::KIND_HOLDERS, core_rows::memory::TABLE_HOLDERS, Shape::Table),
+        // PERSONBAND-OWNER-READ: the Owner's access log of this machine's acts; the Gate writes it, no body does.
+        KindDecl::new(core_rows::memory::KIND_OWNER_ACCESS, core_rows::memory::TABLE_OWNER_ACCESS, Shape::Table)
+            .stays_on_one_machine("the Owner's access log names the acts of this machine; a second machine judges its own"),
         // Need TASK-ABOUT-READ: an entity's erase-only bind to a row travels as the entity does.
         KindDecl::new(crate::goes_with::KIND_GOES_WITH, crate::goes_with::TABLE_GOES_WITH, Shape::Table),
     ]

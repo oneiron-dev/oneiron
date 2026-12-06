@@ -17,6 +17,7 @@ mod hand_over_in_the_list_form;
 mod hear_on_two_machines;
 mod receipts_judged_on_another_machine;
 mod model_read_on_another_machine;
+mod held_row_on_two_machines;
 mod root_hand_over_signed;
 mod pin_before_binding;
 

@@ -1,7 +1,7 @@
 //! The declaration and the spine's own pure parts, on their own. The ported rules (`cooldown`, `call_deadline`,
 //! `quote` and the rest) carry their properties at the foot of their own files.
 
-use crate::forms::{AfterFailure, CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotRequest, SpentKind, StreamEvent, Terminal, ToolSpec, Usage};
+use crate::forms::{AfterFailure, CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotRequest, SlotRequestOnRoute, SpentKind, StreamEvent, Terminal, ToolSpec, Usage};
 use crate::{PACK, declaration, keys, port, schema_fit, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
@@ -31,7 +31,7 @@ fn every_name_the_declaration_uses_is_under_the_packs_own_and_every_key_is_norma
 fn every_verb_the_declaration_names_has_an_entry_in_the_body_and_no_entry_is_undeclared() {
     let declared: BTreeSet<_> = declaration().verbs.into_iter().map(|verb| verb.name).collect();
     use verbs::*;
-    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, BIND, CHOOSE, COOLDOWN_CLEAR, HERE_REPORT, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE]).collect();
+    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, BIND, CHOOSE, COOLDOWN_CLEAR, HERE_REPORT, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE, HEAL_REPORT, HEAL_COUNT]).collect();
     assert_eq!(declared, entries);
 }
 
@@ -154,8 +154,13 @@ proptest! {
             voice: Some("a-voice".to_string()),
             raw_controls: vec!["tools".to_string()],
         };
-        let read: SlotRequest = postcard::from_bytes(&postcard::to_allocvec(&request).expect("plain data")).expect("it reads back");
-        prop_assert_eq!(read, request);
+        let bytes = postcard::to_allocvec(&request).expect("plain data");
+        let read: SlotRequest = postcard::from_bytes(&bytes).expect("it reads back");
+        prop_assert_eq!(&read, &request);
+        // On its route: the request's bytes, then the name; a filler that reads a `SlotRequest` alone reads the same.
+        let on_route = postcard::to_allocvec(&SlotRequestOnRoute { request: request.clone(), route_name: "model.route.a-provider".to_string() }).expect("plain data");
+        prop_assert_eq!(&on_route[..bytes.len()], &bytes[..]);
+        prop_assert_eq!(postcard::from_bytes::<SlotRequest>(&on_route).expect("the request alone reads"), request);
         let failure = Failure { retry_after_secs: Some(secs), resets_at: vec![secs], spent: Some(SpentKind::Window), ..Failure::of(FailureClass::QuotaSpent) };
         let events = [StreamEvent::TextDelta { part_id: "p1".to_string(), text: "a".to_string() }, StreamEvent::Done { message: Message { role: Role::Assistant, parts: parts.clone() }, terminal: terminal() }, StreamEvent::Failed(failure.clone())];
         for answer in [SlotAnswer::Served { parts: parts.clone(), terminal: terminal() }, SlotAnswer::Failed(failure.clone())] {
@@ -282,13 +287,15 @@ fn a_reply_that_does_not_fit_is_asked_again_only_over_a_route_attested_as_no_thi
 }
 
 // A filler's report is a fact of one machine: its rows do not travel, so no other machine's report reads as "ready
-// here". The turn of a place's fills is one machine's too: a held fill waits on one machine. Every other kind travels.
+// here". The turn of a place's fills is one machine's too: a held fill waits on one machine. A heal count is a sum
+// that a plain table would merge by the later stamp, dropping the other machine's adds: each machine counts its own
+// (need MR-1 names the machine). Every other kind travels.
 #[test]
-fn the_rows_of_model_here_and_the_fill_turns_stay_on_the_machine_that_wrote_them_and_every_other_kind_travels() {
+fn the_rows_of_model_here_the_fill_turns_and_the_heal_counts_stay_on_the_machine_that_wrote_them_and_every_other_kind_travels() {
     let declared = crate::declaration();
     let staying: Vec<_> = declared.kinds.iter().filter(|kind| !kind.travels()).map(|kind| kind.name.clone()).collect();
-    assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL], "a filler's report and the turn of held fills are one machine's");
-    assert_eq!(declared.kinds.len(), 7);
+    assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL, crate::kinds::HEAL], "a filler's report, the turn of held fills and a heal count are one machine's");
+    assert_eq!(declared.kinds.len(), 8);
 }
 
 // The old raw-control admission as a rule: every raw spelling of a tool needs tool calling, every raw spelling of a

@@ -35,6 +35,11 @@ pub const READ_ROW: Name = Name::new("memory.read_row");
 pub const READ_BY_KIND: Name = Name::new("memory.read_by_kind");
 pub const READ_BY_PLACE: Name = Name::new("memory.read_by_place");
 pub const READ_BY_TIME: Name = Name::new("memory.read_by_time");
+/// The Owner's access log (PERSONBAND-OWNER-READ): the records of the held rows the caller holds, or every record
+/// for the vault's Owner ([`owner_access`]).
+pub const OWNER_ACCESS: Name = Name::new("memory.owner_access");
+const F_OWNER_ACCESS_ASK: Name = Name::new("memory.owner_access_ask");
+const F_OWNER_ACCESS_RECORDS: Name = Name::new("memory.owner_access_records");
 pub const READ_DOCUMENT: Name = Name::new("memory.read_document");
 /// Need G37: a document at a version, saying what waits and what was skipped (`memory.read_document` gives the text
 /// alone).
@@ -101,7 +106,27 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: erase_picked_decl(), run: erase_picked },
         CoreVerb { decl: redact_decl(), run: redact },
         CoreVerb { decl: read_erase_decl(), run: read_erase },
+        CoreVerb { decl: owner_access_decl(), run: owner_access },
     ]
+}
+
+fn owner_access_decl() -> VerbDecl {
+    read(OWNER_ACCESS, F_OWNER_ACCESS_ASK, F_OWNER_ACCESS_RECORDS)
+}
+
+/// `memory.owner_access` (PERSONBAND-OWNER-READ: "they can see the access log if they want to"): the records of the
+/// Owner's access (`core_rows::memory::OwnerAccess`: row, act, time, call) of one row (`Some(row)`) or of every row
+/// (`None`), in key order. A record is given where the act's actor or the one it acts for is a named person holder of
+/// its row (the holder, a body in the holder's act, an agent acting for the holder), and every record to the vault's
+/// Owner (`core_scope::reader::owner_access` at the act's place). Any other caller is given an empty list: the same
+/// bytes as where no held row and no record exist, so the log tells no one else that a held row exists. It pushes
+/// no notice and can NOT give a row's words: a record holds none.
+fn owner_access(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let row: Option<RowKey> = args(&owner_access_decl(), cx, input)?;
+    let the_owner = core_scope::reader::owner_access(&cx.scope, &cx.place, cx.at);
+    let holds = |row: &RowKey| core_memory::holders_of(view, row).is_some_and(|holders| [cx.actor.id, cx.for_whom.id].into_iter().any(|person| holders.names_person(person)));
+    let records: Vec<core_rows::memory::OwnerAccess> = core_memory::owner_access_of(view, row.as_ref()).into_iter().filter(|record| the_owner || holds(&record.row)).collect();
+    Ok(read_answer(&records))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -430,6 +455,13 @@ fn callers_value(view: &dyn View, cx: &ActContext, key: &RowKey) -> core_rows::s
     view.callers_value(key).unwrap_or_else(|| cx.scope.clone())
 }
 
+/// True when the act's caller ([`callers_value`]) is shown the row at `key` for a write (`core_memory::write_target`;
+/// with `ignoring_archive`, an archived row its reader would be shown but for its archive passes too): THE one test
+/// every write of Memory's asks of a row it hangs on, scans or takes beside its target.
+fn shown_for_write(view: &dyn View, cx: &ActContext, key: &RowKey, ignoring_archive: bool) -> bool {
+    core_memory::write_target(view, &callers_value(view, cx, key), key, ignoring_archive).is_ok()
+}
+
 /// A write that HANGS ON other rows (a claim on its subject, a row on its `written_from` sources) reads each of them
 /// first through the act's caller by the judge of every read: a subject the caller is not shown answers the word of
 /// a row that is not there (`memory.no_such_row`), and a source it is not shown, or one not there, the word the Memory
@@ -439,7 +471,7 @@ fn hangs_on_shown(view: &dyn View, cx: &ActContext, subject: Option<EntityId>, w
     if let Some(key) = subject.map(entity_key).filter(|key| view.get(key).is_some()) {
         core_memory::write_target(view, &callers_value(view, cx, &key), &key, true)?;
     }
-    let shown = |key: &RowKey| view.get(key).is_some() && core_memory::write_target(view, &callers_value(view, cx, key), key, true).is_ok();
+    let shown = |key: &RowKey| view.get(key).is_some() && shown_for_write(view, cx, key, true);
     match written_from.iter().find(|key| core_memory::shapes::is_content_table(&key.table) && !shown(key)) {
         Some(_) => Err(Refusal::new(core_memory::words::SOURCE_NOT_SHOWN, "a row named as a source is not a row this caller is shown")),
         None => Ok(()),
@@ -460,10 +492,7 @@ impl View for ClaimsShownToCaller<'_> {
         self.view.get(key)
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let shown = |key: &[u8]| {
-            let key = RowKey::new(table.clone(), key.to_vec());
-            core_memory::write_target(self.view, &callers_value(self.view, self.cx, &key), &key, false).is_ok()
-        };
+        let shown = |key: &[u8]| shown_for_write(self.view, self.cx, &RowKey::new(table.clone(), key.to_vec()), false);
         self.view.scan(table, prefix).into_iter().filter(|(key, _)| *table != core_rows::memory::TABLE_CLAIM || shown(key)).collect()
     }
     fn seq(&self) -> u64 {
@@ -659,7 +688,7 @@ fn restore(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
 /// With `children` (need TASK-DEL: the kind's parent field and the person's pick), the delete takes the pick
 /// (`core_memory::delete_with_children`) over the rows the act's view gives.
 fn delete_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKey, power: Name, verb: &Name, children: Children<'_>) -> Result<CoreAnswer, Refusal> {
-    let shown = |row: &RowKey| core_memory::write_target(view, &callers_value(view, cx, row), row, true).is_ok();
+    let shown = |row: &RowKey| shown_for_write(view, cx, row, true);
     judge_children(view, &shown, facts, &key, children)?;
     let wcx = write_context(cx, facts)?;
     let (statement, batch) = match children {
@@ -690,8 +719,10 @@ fn judge_reach(cx: &ActContext, view: &dyn View, shown: &dyn Fn(&RowKey) -> bool
         if own && a_statement && reached.writer.is_some_and(|writer| writer != cx.actor.id) {
             return Err(Refusal::new(super::words::NOT_OWN_ROW, "a row that goes with the row named was written by someone else"));
         }
+        // A row the caller is not shown answers as a row that is not there (the one word of `write_target`): the
+        // refusal tells no one that a hidden row hangs on the caller's own.
         if a_statement && reached.key.table.is_under(&core_rows::memory::MEMORY) && view.get(&reached.key).is_some() && !shown(&reached.key) {
-            return Err(Refusal::new(core_memory::words::NOT_SHOWN, "a row that goes with the row named is not shown to the caller"));
+            return Err(Refusal::new(core_memory::words::NO_SUCH_ROW, "no row this caller is shown stands at every key that goes with the row named"));
         }
     }
     Ok(())
@@ -823,9 +854,13 @@ fn erase_row(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: RowKe
     let person = found.filter(|row| row.kind == core_people::person::KIND_PERSON).and_then(|_| core_base::fingerprint::Id::from_stored(&key.key));
     if let Some(person) = person {
         let (rosters, acts) = super::scope::roster_erasures(view, facts, person, cx.actor.id, cx.at);
-        // The erased person leaves every holders list (the row only named holders read).
-        erased.batch = erased.batch.and(core_checkin::erase_person(view, core_people::PersonId(person))).and(rosters).and(core_memory::holders_without(view, person));
+        erased.batch = erased.batch.and(core_checkin::erase_person(view, core_people::PersonId(person))).and(rosters);
         erased.acts = acts;
+    }
+    // The erased id leaves every holders list (the row only named holders read), for EVERY erase of an entity's id,
+    // whether or not a person's row is held here: the one condition the arriving side keeps too.
+    if key.table == core_rows::memory::TABLE_ENTITY && let Some(id) = core_base::fingerprint::Id::from_stored(&key.key) {
+        erased.batch = erased.batch.and(core_memory::holders_without(view, id));
     }
     // The ruling ERASE-WAIT: the erase's entry of the vault's activity, in the erase's own commit.
     let what = if person.is_some() { core_checkin::Erased::Person } else { core_checkin::Erased::Row(key.clone()) };

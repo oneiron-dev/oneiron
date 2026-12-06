@@ -174,6 +174,27 @@ pub struct RowsChanged {
     pub removed: u32,
 }
 
+/// The input of `model.heal.report`: one reply of a model that a caller's loop healed. Counts alone: the report
+/// has no field for a word of the reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealReport {
+    /// The id of a `model.model` row in force for the caller.
+    pub model: String,
+    /// How many repairs this one reply took: at least 1.
+    pub repairs: u32,
+}
+
+/// A row of `model.heal`, keyed by the model's id and the place, and the output of `model.heal.report` and
+/// `model.heal.count`: the replies healed, the repairs they took in all, the moment of the last report. A model
+/// with no report at the place reads as zero and no moment.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealCount {
+    pub model: String,
+    pub replies: u64,
+    pub repairs: u64,
+    pub last_at: Option<Moment>,
+}
+
 /// Why an offer rests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum CooldownWhy {

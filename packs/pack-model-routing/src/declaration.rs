@@ -12,7 +12,7 @@ use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -60,6 +60,12 @@ pub fn declaration() -> Declaration {
     d.kinds.push(KindDecl::new(kinds::HERE, kinds::HERE, Shape::Table).stays_on_one_machine("what a filler serves on the machine its report ran on"));
     // The turn of a place's fills is this machine's: a held fill waits on one machine.
     d.kinds.push(KindDecl::new(kinds::FILL, kinds::FILL, Shape::Table).stays_on_one_machine("the turn of the fills held on the machine an attempt ran on"));
+    // The heal counts, by model and place. They go with the model's row: its remove takes them (`model.model.remove`).
+    // Declared to go with the core's erase of that row too; today that reaches no row of this kind, because the
+    // core finds a plain kind's rows by a key that starts with a stored id, and a model's row is keyed by its name
+    // and place (need MR-HEAL-ERASE). A count is a SUM: a plain table merges by the later stamp, so two machines'
+    // adds would drop one side. Each machine counts its own heals until the act names a machine (need MR-1).
+    d.kinds.push(KindDecl::new(kinds::HEAL, kinds::HEAL, Shape::Table).goes_with(&[kinds::MODEL]).stays_on_one_machine("each machine counts its own heals: a sum merged by the later stamp would lose the other machine's adds"));
     // A caller of a kind of call names the fill turn of its place in a held call: one yes carries the walk. A fill
     // is bound to the turn only under such a call; every other fill is bound to its offer's row, which travels.
     d.named_by_callers = vec![kinds::FILL];
@@ -125,6 +131,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         all.push(write(put, row, form::ROWS_CHANGED, Undo::Unstated, &[effects::ROWS]));
         all.push(write(remove, form::NAMED, form::ROWS_CHANGED, Undo::Unstated, &[effects::ROWS]));
     }
+    // A heal report adds to a count: no hold, no money, no request. No verb undoes it and none is declared: a count
+    // has no earlier value to restore that a later report did not already add to, so the undo is not stated (and,
+    // not one-way, a loop's report is not asked of a person at every heal).
+    all.push(write(verbs::HEAL_REPORT, form::HEAL_REPORT, form::HEAL_COUNT, Undo::Unstated, &[effects::ROWS]));
+    all.push(VerbDecl::read(verbs::HEAL_COUNT, form::NAMED, form::HEAL_COUNT));
     all.push(write(verbs::COOLDOWN_CLEAR, form::NAMED, form::ROWS_CHANGED, Undo::OneWay, &[effects::ROWS]));
     // The job's verb. No verb undoes a report, and the next report replaces its rows: the undo is not stated.
     // (Declared one-way, a pack's own job asks a person at every firing.)
@@ -168,15 +179,17 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 fn error_words() -> Vec<Name> {
     use words::*;
-    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, OFFER_NOT_PAID_BY_USE, QUOTE_BELOW_COST, PAID_NOT_CARRIED, ROW_INVALID, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET, OFFER_CHANGED, ANSWER_KEPT, OFFER_OUTSIDE_AGENT, VOICE_NOT_SERVED];
+    let mut all = vec![NO_OFFER, ALL_COOLING, UNPAID, CUT, NOT_CONFIRMED, OFFER_NOT_BOUND, OFFER_COOLING, OFFER_PAID_BY_USE, OFFER_NOT_PAID_BY_USE, QUOTE_BELOW_COST, PAID_NOT_CARRIED, ROW_INVALID, NO_SUCH_ROW, OVER_BOUND, UNREADABLE, NO_SUCH_VERB, SCHEMA_NOT_MET, OFFER_CHANGED, ANSWER_KEPT, OFFER_OUTSIDE_AGENT, VOICE_NOT_SERVED, NO_REPAIR];
     all.extend(crate::forms::FailureClass::ALL.iter().map(|class| class.word()));
     all
 }
 
-/// Who may do what by default: a member calls models; a steward keeps the catalogue and puts a resting offer back.
+/// Who may do what by default: a member calls models and reads the heal counts; a steward keeps the catalogue and
+/// puts a resting offer back. `model.heal.report` is in no preset: it adds to ONE count shared by every caller at a
+/// place, so it is a power a seat's Grant names (the lead's ruling, model-routing-6).
 fn role_presets() -> Vec<RolePreset> {
     use verbs::*;
-    let member: Vec<Name> = CALLS.iter().map(|(name, _)| name.clone()).chain([CHOOSE, OFFERS, BIND]).chain(ATTEMPTS).collect();
+    let member: Vec<Name> = CALLS.iter().map(|(name, _)| name.clone()).chain([CHOOSE, OFFERS, BIND, HEAL_COUNT]).chain(ATTEMPTS).collect();
     let steward = vec![PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE, COOLDOWN_CLEAR];
     vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: STEWARD, powers: steward }]
 }

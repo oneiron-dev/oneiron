@@ -569,3 +569,8 @@ another hash under them is refused at install, for a removed pack too.
   claim about ana's entity, must now be shown that entity, so he states it while the bench's Owner, and ana is the
   Owner for her delete. What the test proves is unchanged: an own delete that reaches another's claim is refused
   whole. The name is kept.
+- core-memory `rows::the_kinds_and_words_are_declared_once` (the owner's ruling PERSONBAND-OWNER-READ, its second half:
+  the Owner's access to a held row is logged): Memory declares one more kind, `memory.owner_access`, the Owner's access
+  log of this machine's acts, and it stays on one machine; the test's list of the kinds that stay names it. What the
+  test proves is unchanged: each kind is declared once and every kind travels unless it is one named to stay. The name
+  is kept.
