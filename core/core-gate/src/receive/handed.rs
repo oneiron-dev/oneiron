@@ -29,7 +29,7 @@ pub(crate) struct HandedValues {
     pub(crate) under_hold: BTreeSet<RowKey>,
     pub(crate) protected: Vec<Name>,
     pub(crate) removed_through: BTreeMap<MachineId, Moment>,
-    pub(crate) pins: BTreeMap<RowKey, [u8; 32]>,
+    pub(crate) pins: BTreeMap<RowKey, BTreeSet<[u8; 32]>>,
     pub(crate) at: Moment,
 }
 
@@ -48,8 +48,10 @@ impl HandedValues {
             under_hold: crate::call::rows_under_hold(view),
             protected: protected_tables(),
             removed_through: removal_cuts(&gate.folded.machine, view),
-            // TRIAL[gate-g7r-7]: the fold pins no catalogue row (`pack.install` has no rule, NOTES-G4); with no pin a catalogue row is proved by its own digest only, which proves the bytes and not who installed them.
-            pins: BTreeMap::new(),
+            // F17 (PK-7): the hashes the install acts folded here named for each pack, at the key of its catalogue row.
+            // A catalogue row of such a pack is proved by them (Pack's rule); one of a pack no act names yet (installed
+            // before its act was drafted, or in a vault with no root) is proved by its own digest, as before.
+            pins: install_pins(&gate.folded.pins),
             at,
         }
     }
@@ -66,10 +68,16 @@ impl HandedValues {
             protected: &self.protected,
             removed_through: &self.removed_through,
             pins: &self.pins,
+            proves: core_pack::proved_by_installs,
             catalogue_table: Some(const { &core_pack::TABLE_CATALOGUE }),
             at: self.at,
         }
     }
+}
+
+/// The install acts' pins, at the key of each pack's catalogue row (`core_pack::row_key`).
+fn install_pins(pins: &BTreeMap<Name, BTreeSet<[u8; 32]>>) -> BTreeMap<RowKey, BTreeSet<[u8; 32]>> {
+    pins.iter().map(|(pack, hashes)| (core_pack::row_key(pack), hashes.clone())).collect()
 }
 
 /// What a machine may carry by its standing Grants: Replica's own reading (`Carriage::of`, of the

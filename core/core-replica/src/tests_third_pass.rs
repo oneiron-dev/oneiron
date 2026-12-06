@@ -87,6 +87,7 @@ fn take_cut(c: &mut Copy, v: &Vault, from: MachineId, unit: &Unit, cuts: &BTreeM
         protected: &v.protected,
         removed_through: &v.removed_through,
         pins: &v.pins,
+        proves: crate::tests::proved_by_its_digest,
         catalogue_table: None,
         at: Moment(900),
     };
@@ -374,6 +375,7 @@ fn rp_13_the_cut_of_a_removed_machine_by_the_log_s_ancestry_and_by_a_moment() {
         protected: &v.protected,
         removed_through: &v.removed_through,
         pins: &v.pins,
+        proves: crate::tests::proved_by_its_digest,
         catalogue_table: None,
         at: Moment(900),
     };

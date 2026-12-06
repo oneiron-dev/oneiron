@@ -57,6 +57,9 @@ pub struct Folded {
     pub copies: core_replica::copies::CopiesPart,
     /// Scope's part: every room and every private thread, each folded from its signed lines.
     pub scope: core_scope::acts::Rosters,
+    /// Pack's part (PK-7, F17): for each pack, the content hashes of the declarations the install acts named
+    /// (`core_pack::ACT_INSTALL`, signed by the installer). A catalogue row that arrives is proved by them.
+    pub pins: BTreeMap<Name, std::collections::BTreeSet<[u8; 32]>>,
     /// The values judgements keep asking for, made once per folded state.
     pub(crate) values: Values,
 }
@@ -189,6 +192,7 @@ impl Folded {
             store_seq: 0,
             copies: Default::default(),
             scope: Default::default(),
+            pins: BTreeMap::new(),
             values: Values::empty(),
         }
     }

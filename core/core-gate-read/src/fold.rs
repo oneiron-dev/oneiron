@@ -108,16 +108,23 @@ pub(crate) enum KindOwner {
     Secret,
     Replica,
     Scope,
+    Pack,
 }
 
 /// Scope's fold rule (the seam's `FoldRule`): its four signed kinds and their fold.
 static SCOPE_RULE: core_scope::acts::RosterActs = core_scope::acts::RosterActs;
 
+/// Pack's one kind of signed act: the install act, which names the pin of the declaration it installs (PK-7).
+const PACK_ACT_KINDS: &[Name] = &[core_pack::ACT_INSTALL];
+
+/// The verbs whose move drafts an install act: whoever holds the power of one of them may sign one.
+const INSTALL_POWERS: [Name; 4] = [core_pack::verbs::INSTALL, core_pack::verbs::REPLACE, core_pack::verbs::UPGRADE, core_pack::verbs::ACCEPT_UPGRADE];
+
 /// The table of kinds of signed act to their notion, made once from each notion's `ACT_KINDS`.
 pub(crate) fn kind_owners() -> &'static BTreeMap<Name, KindOwner> {
     static TABLE: OnceLock<BTreeMap<Name, KindOwner>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let lists: [(&[Name], KindOwner); 8] = [
+        let lists: [(&[Name], KindOwner); 9] = [
             (core_vault::ACT_KINDS, KindOwner::Vault),
             (core_people::ACT_KINDS, KindOwner::People),
             (core_grant::ACT_KINDS, KindOwner::Grant),
@@ -126,6 +133,7 @@ pub(crate) fn kind_owners() -> &'static BTreeMap<Name, KindOwner> {
             (core_secret::acts::ACT_KINDS, KindOwner::Secret),
             (core_replica::copies::ACT_KINDS, KindOwner::Replica),
             (SCOPE_RULE.kinds(), KindOwner::Scope),
+            (PACK_ACT_KINDS, KindOwner::Pack),
         ];
         let mut table = BTreeMap::new();
         for (kinds, owner) in lists {
@@ -736,6 +744,7 @@ fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>,
         Some(KindOwner::Secret) => fold_secret(next, act),
         Some(KindOwner::Replica) => fold_replica(next, act),
         Some(KindOwner::Scope) => fold_scope(next, cx, act, parts),
+        Some(KindOwner::Pack) => fold_pack(next, act),
         None => Err(Refusal::new(KIND_NOT_OWNED, format!("no notion keeps the rule of {}", act.body.kind))),
     }
 }
@@ -1606,6 +1615,21 @@ fn fold_replica(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
     core_replica::copies::fold_act(&mut f.copies, act, &owner_keys)
 }
 
+/// Pack's install act (PK-7, F17): it names the pin of a declaration, and every machine keeps the hashes such acts
+/// named for each pack, so that a catalogue row that arrives is proved by the installer's signed word and not by the
+/// machine that sent it. Its signer acts as an Owner, or holds the power of a verb that drafts it, as the act knew
+/// the Grants; else it counts for nothing and Pack's part is unchanged.
+fn fold_pack(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
+    let core_pack::InstallAct { pin } = postcard::from_bytes(&act.body.payload)
+        .map_err(|_| Refusal::new(core_pack::words::NOT_PROVED, "the payload of an install act does not read"))?;
+    let owner = signer_proves(f, act).is_some_and(|p| owner_grade_at(f, act, &p));
+    if !owner && !INSTALL_POWERS.iter().any(|power| matches!(signer_holds(f, act, power), Power::Holds)) {
+        return Err(Refusal::new(core_pack::words::NOT_PROVED, format!("the signer of the install act of {} may not install it", pin.name)));
+    }
+    f.pins.entry(pin.name).or_default().insert(pin.hash.0);
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // e. The views of what changed
 // ---------------------------------------------------------------------------------------------
@@ -2097,7 +2121,7 @@ mod tests {
 
     #[test]
     fn the_table_of_kind_owners_holds_every_kind_of_every_notion_once() {
-        let lists: [(&[Name], KindOwner); 8] = [
+        let lists: [(&[Name], KindOwner); 9] = [
             (core_vault::ACT_KINDS, KindOwner::Vault),
             (core_people::ACT_KINDS, KindOwner::People),
             (core_grant::ACT_KINDS, KindOwner::Grant),
@@ -2106,6 +2130,7 @@ mod tests {
             (core_secret::acts::ACT_KINDS, KindOwner::Secret),
             (core_replica::copies::ACT_KINDS, KindOwner::Replica),
             (SCOPE_RULE.kinds(), KindOwner::Scope),
+            (PACK_ACT_KINDS, KindOwner::Pack),
         ];
         let mut count = 0;
         for (kinds, owner) in lists {
@@ -2115,7 +2140,7 @@ mod tests {
             }
         }
         assert_eq!(kind_owners().len(), count, "no kind is named by two notions");
-        assert_eq!(kind_owners().get(&core_pack::ACT_INSTALL), None, "Pack's install act has no rule yet");
+        assert_eq!(kind_owners().get(&core_pack::ACT_INSTALL), Some(&KindOwner::Pack), "Pack's install act is Pack's to fold");
     }
 
     /// Scope's four signed kinds have an owner in the fold: a room its maker signs counts and is in

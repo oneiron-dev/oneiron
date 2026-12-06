@@ -86,6 +86,7 @@ fn take(v: &Vault, from: &Copy, to: &mut Copy, unit: &Unit, bound: BytesBound<'_
         protected: &v.protected,
         removed_through: &v.removed_through,
         pins: &v.pins,
+        proves: crate::tests::proved_by_its_digest,
         catalogue_table: None,
         at,
     };

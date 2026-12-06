@@ -428,19 +428,23 @@ fn check_install(view: &dyn View, facts: &CoreFacts<'_>, decl: &core_pack_api::D
 /// made the call (only an act by the person's own hand names the agents the declaration brings).
 fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<Moved, Refusal> {
     let (mut waits, mut warnings) = (Vec::new(), Vec::new());
+    let mut installs = None;
     let (pack, row, widening, batch) = if *verb == pv::INSTALL {
         let decl = declaration(verb, cx, input)?;
+        installs = Some(decl.pin());
         waits = check_install(view, facts, &decl)?;
         let (row, batch) = core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
         warnings = code_warnings(&row, decl.content_hash(), decl.body.carries_code());
         (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
+        installs = Some(decl.pin());
         waits = check_install(view, facts, &decl)?;
         let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
         (decl.name.clone(), Some(row), None, core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
     } else if *verb == pv::UPGRADE {
         let decl = declaration(verb, cx, input)?;
+        installs = Some(decl.pin());
         waits = check_install(view, facts, &decl)?;
         let (widening, batch) = core_pack::upgrade(view, &decl, cx.place)?;
         (decl.name.clone(), None, Some(widening), core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()))
@@ -488,7 +492,16 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
         out.acts = given.acts;
         out.give_asked = beyond;
     }
+    out.acts.splice(0..0, install_act(facts, installs));
     Ok(out)
+}
+
+/// PK-7 (F17): in a rooted vault an install, a replace, an upgrade and an accepted upgrade are each signed by their
+/// installer as Pack's install act, naming the pin of the declaration they bring, first among the move's acts. Every
+/// machine folds it, so a catalogue row that arrives there is proved by it, not by the machine that sent the row.
+fn install_act(facts: &CoreFacts<'_>, pin: Option<core_pack_api::Pin>) -> Option<crate::types::ActDraft> {
+    let pin = pin.filter(|_| facts.folded.rooted)?;
+    Some(crate::types::ActDraft { kind: core_pack::ACT_INSTALL, payload: postcard::to_allocvec(&core_pack::InstallAct { pin }).expect("plain data encodes") })
 }
 
 /// The commit that accepts an upgrade (Pack's `accept_upgrade`: its test passed and, where it widens,
@@ -579,7 +592,8 @@ fn accepted(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_
         batch = core_pack::grant_came_with(batch, &decl.name, decl.content_hash(), core_grant::GrantId::of(&[&cx.act.to_stored()]).0);
     }
     let row = row_after(&batch, &decl.name);
-    Ok(Moved { pack: decl.name.clone(), row, widening: Some(widening), batch, acts: given.acts, give_asked: beyond, gives, waits, warnings: Vec::new() })
+    let acts = install_act(facts, Some(decl.pin())).into_iter().chain(given.acts).collect();
+    Ok(Moved { pack: decl.name.clone(), row, widening: Some(widening), batch, acts, give_asked: beyond, gives, waits, warnings: Vec::new() })
 }
 
 fn lift_hold(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -951,7 +965,10 @@ mod tests {
         b.folded.rooted = true;
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
         let installed = b.call_raw(&pv::INSTALL, owner, world(), tasks.encode()).unwrap();
-        assert_eq!(installed.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![core_grant::act_kinds::GIVE]);
+        // F17 (PK-7): the install act, naming the pin it installs, comes first; then the give.
+        assert_eq!(installed.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![core_pack::ACT_INSTALL, core_grant::act_kinds::GIVE]);
+        let named: core_pack::InstallAct = postcard::from_bytes(&installed.acts[0].payload).expect("the install act reads");
+        assert_eq!(named.pin, tasks.pin(), "the install act names the pin it installs");
         // The bench folds no signed act, so the pack still lacks the power: the core's commit asks, and signs nothing.
         let core = core_decls::grant::Holder::machine(b.machine);
         let passed = b.call(&RECORD_VERDICT, core, world(), &VerdictArgs { pack: tasks.name.clone(), hash: tasks.content_hash(), passed: true }).unwrap();

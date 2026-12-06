@@ -106,7 +106,7 @@ pub(crate) struct Vault {
     pub(crate) under_hold: BTreeSet<RowKey>,
     pub(crate) protected: Vec<Name>,
     pub(crate) removed_through: BTreeMap<MachineId, Moment>,
-    pub(crate) pins: BTreeMap<RowKey, [u8; 32]>,
+    pub(crate) pins: BTreeMap<RowKey, BTreeSet<[u8; 32]>>,
 }
 
 pub(crate) fn record(m: MachineId, level: u8) -> MachineRecord {
@@ -198,6 +198,7 @@ impl Copy {
             protected: &v.protected,
             removed_through: &v.removed_through,
             pins: &v.pins,
+            proves: crate::tests::proved_by_its_digest,
             catalogue_table: Some(&CATALOGUE),
             at: Moment(1_000_000 + self.clock),
         };
@@ -937,6 +938,12 @@ fn a_replayed_purge_under_a_hold_is_refused() {
     assert!(b.view().get(&note_key("n1")).is_none());
 }
 
+/// The rule the tests hand Replica for a catalogue row's pins: the row's own digest is among them (Pack's rule, which
+/// reads the row, is the Gate's to hand).
+pub(crate) fn proved_by_its_digest(_: &RowKey, row: &Row, pins: &BTreeSet<[u8; 32]>) -> bool {
+    pins.contains(&core_base::fingerprint::file_hash(&row.body))
+}
+
 #[test]
 fn a_catalogue_row_is_proved_by_its_digest_and_builds_the_tables_again() {
     let mut v = Vault::of(&["a", "b"]);
@@ -947,9 +954,9 @@ fn a_catalogue_row_is_proved_by_its_digest_and_builds_the_tables_again() {
     let mut tampered = good.clone();
     tampered.row.body = postcard::to_allocvec(&"another declaration".to_string()).unwrap();
     assert_eq!(b.take(&v, mid("a"), &Unit::Catalogue(tampered)).unwrap_err().word, words::CATALOGUE_DIGEST);
-    v.pins.insert(key.clone(), [9; 32]);
+    v.pins.insert(key.clone(), BTreeSet::from([[9; 32]]));
     assert_eq!(b.take(&v, mid("a"), &Unit::Catalogue(good.clone())).unwrap_err().word, words::CATALOGUE_DIGEST);
-    v.pins.insert(key.clone(), good.pinned);
+    v.pins.insert(key.clone(), BTreeSet::from([good.pinned]));
     assert_eq!(b.take(&v, mid("a"), &Unit::Catalogue(good.clone())).unwrap(), (Outcome::Applied, vec![Then::RebuildTables]));
     assert_eq!(b.take(&v, mid("a"), &Unit::Catalogue(good)).unwrap(), (Outcome::Unchanged, vec![]));
 }

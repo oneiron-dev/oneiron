@@ -66,8 +66,14 @@ pub struct Handed<'a> {
     /// For each removed machine, the last recording moment of its rows that its remover saw (RP-13).
     // TRIAL[replica-7]: "the point the remover saw" is handed as a moment of the recording clock, not as a point of the log's ancestry.
     pub removed_through: &'a BTreeMap<MachineId, Moment>,
-    /// The content hash the fold pinned for each catalogue row.
-    pub pins: &'a BTreeMap<RowKey, [u8; 32]>,
+    /// For each catalogue row whose pack an install act folded here names (PK-7, F17), the content hashes of the
+    /// declarations those acts named: the Owner's install decision, not the sender's word. A catalogue row that
+    /// arrives at such a key lands only where [`Handed::proves`] holds for it; at a key no act names, its digest
+    /// alone is checked, as before.
+    pub pins: &'a BTreeMap<RowKey, BTreeSet<[u8; 32]>>,
+    /// Pack's rule over a catalogue row (Replica reads no catalogue row): whether the row at a key is proved by the
+    /// hashes the install acts named.
+    pub proves: fn(&RowKey, &Row, &BTreeSet<[u8; 32]>) -> bool,
     /// The catalogue's table, the one [`crate::units_for_peer`] is handed for the sending side: a
     /// catalogue unit lands only at a key of it. None: no catalogue unit lands here.
     pub catalogue_table: Option<&'a Name>,
@@ -1023,8 +1029,11 @@ fn take_mark(view: &dyn View, m: &MarkUnit, erase: bool, h: &Handed<'_>, cuts: C
 // ---------------------------------------------------------------------------------------------
 
 fn take_catalogue(view: &dyn View, c: &CatalogueUnit, h: &Handed<'_>) -> Result<Taken, Refusal> {
-    if !c.digest_holds() || h.pins.get(&c.key).is_some_and(|p| *p != c.pinned) {
+    if !c.digest_holds() {
         return refuse(words::CATALOGUE_DIGEST, "the declaration is not the one its digest pins");
+    }
+    if h.pins.get(&c.key).is_some_and(|pins| !(h.proves)(&c.key, &c.row, pins)) {
+        return refuse(words::CATALOGUE_DIGEST, "the declaration is not one the install acts of its pack pin");
     }
     if !h.machines.is_in(&h.from) {
         return refuse(words::SENDER_REMOVED, "the sending machine is not in the vault");

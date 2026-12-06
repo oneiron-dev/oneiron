@@ -521,7 +521,9 @@ pub fn read_body(body: &[u8]) -> Option<CatalogueRow> {
     }
 }
 
-/// The catalogue row of a pack, if there is one. An unreadable row is refused, never read as absent.
+/// The catalogue row of a pack, if there is one. An unreadable row is refused, never read as absent. A row is the row
+/// of the pack its slot names (every write keys it by its own name, [`row_key`]): a body that decodes to another pack's
+/// row is misfiled, and so unreadable, never read as the row of `pack` (F18).
 pub fn read_row(view: &dyn View, pack: &Name) -> Result<Option<(Row, CatalogueRow)>, Refusal> {
     match view.get(&row_key(pack)) {
         None => Ok(None),
@@ -529,18 +531,22 @@ pub fn read_row(view: &dyn View, pack: &Name) -> Result<Option<(Row, CatalogueRo
             let body = read_body(&row.body).ok_or_else(|| {
                 Refusal::new(words::ROW_UNREADABLE, format!("the catalogue row of {pack} cannot be read"))
             })?;
+            if body.name() != pack {
+                return Err(Refusal::new(words::ROW_UNREADABLE, format!("the catalogue row of {pack} holds the row of another pack")));
+            }
             Ok(Some((row, body)))
         }
     }
 }
 
-/// Every catalogue row, in name order. Unreadable rows are named apart; the vault still opens.
+/// Every catalogue row, in name order. Unreadable rows are named apart; the vault still opens. A row whose body names
+/// another pack than its slot is misfiled and named among the unreadable, never listed as that other pack (F18).
 pub fn read_catalogue(view: &dyn View) -> (Vec<CatalogueRow>, Vec<RowKey>) {
     let mut rows = Vec::new();
     let mut unreadable = Vec::new();
     for (key, row) in view.scan(&TABLE_CATALOGUE, b"") {
-        match read_body(&row.body) {
-            Some(r) => rows.push(r),
+        match read_body(&row.body).filter(|r| r.name().as_str().as_bytes() == key.as_slice()) {
+            Some(in_its_slot) => rows.push(in_its_slot),
             None => unreadable.push(RowKey::new(TABLE_CATALOGUE, key)),
         }
     }
@@ -1119,6 +1125,16 @@ pub fn check_proof(row: &CatalogueRow, act: &InstallAct) -> Result<(), Refusal> 
         Some(_) => not("the bytes it holds do not hash to the pin the act names"),
         None => not("it holds no declaration for the pin the act names"),
     }
+}
+
+/// PK-7 where a catalogue row ARRIVES (Replica's catalogue unit, F17): `pins` are the hashes the install acts folded
+/// here named for the pack of `key`. The row is proved when it reads as the pack of that key (F18), the pin it chooses
+/// is one of them and the bytes it holds for it hash to it ([`check_proof`]), and an upgrade it carries beside it is
+/// one of them too. The machine that sent it proves nothing.
+pub fn proved_by_installs(key: &RowKey, row: &Row, pins: &BTreeSet<[u8; 32]>) -> bool {
+    let Some(c) = read_body(&row.body).filter(|c| row_key(c.name()) == *key) else { return false };
+    let named = |pin: &Pin| pins.contains(&pin.hash.0);
+    named(&c.choice.pin) && check_proof(&c, &InstallAct { pin: c.choice.pin.clone() }).is_ok() && c.upgrade.as_ref().map_or(true, |u| named(&u.pin))
 }
 
 #[cfg(test)]
