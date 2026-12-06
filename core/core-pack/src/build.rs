@@ -20,10 +20,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// one reaches it. The sweep of the core's bodies for the verbs that append a signed act (an `ActDraft`, or a
 /// revision the signer's device signs) found them in Grant, Pack, People, Machine, Vault, Setting, Scope (a room's
 /// or a thread's roster, in a rooted vault) and Project (the seats' revisions); with them stand Check-in (mode rows,
-/// asks, answers: a bridge never lifts an ask), Secret, Replica and Line (money lines). A risky Setting is among
+/// asks, answers: a bridge never lifts an ask), Secret, Replica, Line (money lines) and Schedule (an arming outlives
+/// its session and fires as its armer: a standing act in the caller's name). A risky Setting is among
 /// Setting's writes: until a forward reads the mark per key, every Setting write is direct-only. Their reads stay
 /// forwardable; an erase anywhere is direct-only by its effect (`core_pack_api::VerbDecl::is_direct_only`).
-const CORE_DIRECT_ONLY_NOTIONS: &[&str] = &["grant", "checkin", "pack", "people", "vault", "machine", "secret", "replica", "setting", "line", "scope", "project"];
+const CORE_DIRECT_ONLY_NOTIONS: &[&str] = &["grant", "checkin", "pack", "people", "vault", "machine", "secret", "replica", "setting", "line", "scope", "project", "schedule"];
 
 /// A write of the core's in one of [`CORE_DIRECT_ONLY_NOTIONS`]. The core's declaration keeps its bytes and its pin:
 /// the mark is set in the table of verbs alone.
@@ -349,7 +350,9 @@ fn blocking_hooks_ask_their_powers(tables: &Tables, decl: &Declaration) -> Resul
 /// holders of its power call and that is not direct-only; its life is a run (a try and an attachment are not built
 /// yet); every target exists (an exact verb in force or of this declaration, or `Under` a pack in force that is not
 /// the core), is not an exact direct-only verb (a direct-only verb `Under` a pack is refused at every forward), is
-/// no carry entry (no bridge behind a bridge), and is a read when the carry carries reads only.
+/// no carry entry (no bridge behind a bridge), is no verb of the bridge's own pack, `Exact` or `Under` (a carried
+/// answer handed to the bridge's own write would land where the bridge's later acts read it under its own Grant), and
+/// is a read when the carry carries reads only.
 fn carries_admitted(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> {
     let refused = |carry: &core_pack_api::CarryDecl, why: String| Err(Refusal::new(words::CARRY_NOT_ADMITTED, format!("the carry of {} by {}: {why}", carry.entry, decl.name)));
     let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name).map(|entry| (entry.what.decl.clone(), entry.what.direct_only));
@@ -365,6 +368,9 @@ fn carries_admitted(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> 
         }
         for pattern in &carry.targets {
             let reached: Vec<&(VerbDecl, bool)> = verbs.iter().filter(|(v, _)| pattern.matches(&v.name)).collect();
+            if matches!(pattern, VerbPattern::Under(pack) if *pack == decl.name) || decl.verbs.iter().any(|v| pattern.matches(&v.name)) {
+                return refused(carry, "a target is a verb of the bridge's own pack: what a forward answers never reaches the bridge's own acts".into());
+            }
             match pattern {
                 VerbPattern::Under(pack) if *pack == CORE || !tables.pins.iter().any(|p| &p.name == pack) && *pack != decl.name => return refused(carry, format!("{pack} is no pack in force whose verbs it may carry")),
                 VerbPattern::Exact(verb) if reached.is_empty() => return refused(carry, format!("no verb {verb} is in force")),
