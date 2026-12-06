@@ -481,3 +481,42 @@ fn is_zero(n: &u32) -> bool {
 pub struct RestoredRow {
     pub restored_at: u64,
 }
+
+/// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
+/// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. The entry
+/// that hears is handed the core's stretch of heard changes. The three row forms are named by no verb.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<()>(names::NOTHING);
+    w.form::<core_pack_api::HeardChanges>(names::HEARD);
+    w.form::<CohortsAsked>(names::COHORTS_ASKED);
+    w.form::<CohortsFound>(names::COHORTS_FOUND);
+    w.form::<SettleAsked>(names::SETTLE_ASKED);
+    w.form::<Settled>(names::SETTLED);
+    w.form::<RevertAsked>(names::REVERT_ASKED);
+    w.form::<Reverted>(names::REVERTED);
+    w.form::<ConflictPageAsked>(names::CONFLICT_PAGE_ASKED);
+    w.form::<ConflictPage>(names::CONFLICT_PAGE);
+    w.form::<ConflictSettleAsked>(names::CONFLICT_SETTLE_ASKED);
+    w.form::<ConflictSettled>(names::CONFLICT_SETTLED);
+    w.form::<DemoteAsked>(names::DEMOTE_ASKED);
+    w.form::<Demoted>(names::DEMOTED);
+    w.form::<ClaimNamed>(names::CLAIM_NAMED);
+    w.form::<ArchiveDone>(names::ARCHIVE_DONE);
+    w.form::<StrengthPageAsked>(names::STRENGTH_PAGE_ASKED);
+    w.form::<StrengthPage>(names::STRENGTH_PAGE);
+    w.form::<Health>(names::HEALTH);
+    w.form::<UpkeepRun>(names::UPKEEP_RUN);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
+    /// names is walked, none twice, and nothing is walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
+        println!("forms walked: {count}");
+    }
+}

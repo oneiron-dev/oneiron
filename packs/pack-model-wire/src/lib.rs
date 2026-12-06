@@ -53,6 +53,16 @@ pub use body::{WireBody, body, bounded, codecs, kinds as call_kinds};
 pub use declaration::{declaration, declarations};
 pub use requests::{awaits_answer, requests};
 
+/// Every form any wire's declaration names, once each, with its Rust type (the FormWalker seam): [`forms::walk`].
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
+
+/// Every form one wire's declaration names, once each: [`forms::walk_wire`].
+pub fn wire_forms<W: core_pack_api::FormWalker>(wire: Wire, w: &mut W) {
+    forms::walk_wire(wire, w)
+}
+
 use core_pack_api::base::register::Name;
 
 /// One wire protocol: one declaration, one pack name, one module of codecs.

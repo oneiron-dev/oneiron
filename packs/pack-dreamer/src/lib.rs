@@ -20,6 +20,11 @@ mod tests;
 pub use body::{Dreamer, body, forms, verbs, words};
 pub use declaration::{VERSION, agent_when_a_bodyless_pack_brings_one, declaration, jobs_when_a_job_names_its_verb};
 
+/// Every form this pack's declaration names, once each, with its Rust type (the FormWalker seam): [`forms::walk`].
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
+
 use core_pack_api::base::register::Name;
 
 /// The pack's own name: every name it declares sits under it.

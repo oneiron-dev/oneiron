@@ -352,3 +352,37 @@ pub struct TextRead {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<Id>,
 }
+
+/// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
+/// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. The sweep
+/// hears: its `args` are the core's stretch of heard changes. `OWED_ROW` is a row's form, named by no verb.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<CandidatesAsked>(names::CANDIDATES_ASKED);
+    w.form::<CandidatesFound>(names::CANDIDATES_FOUND);
+    w.form::<ScreenAsked>(names::SCREEN_ASKED);
+    w.form::<Screened>(names::SCREENED);
+    w.form::<PhraseAsked>(names::PHRASE_ASKED);
+    w.form::<PhraseRead>(names::PHRASE_READ);
+    w.form::<OwedPageAsked>(names::OWED_PAGE_ASKED);
+    w.form::<OwedPage>(names::OWED_PAGE);
+    w.form::<SpansNamed>(names::SPANS_NAMED);
+    w.form::<SpansChanged>(names::SPANS_CHANGED);
+    w.form::<HintsAsked>(names::HINTS_ASKED);
+    w.form::<HintsChanged>(names::HINTS_CHANGED);
+    w.form::<HintNamed>(names::HINT_NAMED);
+    w.form::<core_pack_api::HeardChanges>(names::HEARD);
+    w.form::<Swept>(names::SWEPT);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
+    /// names is walked, none twice, and nothing is walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
+        println!("forms walked: {count}");
+    }
+}

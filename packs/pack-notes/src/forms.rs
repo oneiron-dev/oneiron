@@ -404,3 +404,65 @@ pub struct Proposed {
 /// No arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nothing {}
+
+/// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
+/// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. A job's
+/// verb reads nothing of its `args` and answers a count.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    use crate::body::fills::{ArtifactAsked, CarryAsked, Carried, FileMade, Pinned, Unit, VersionAsked, VersionSeen};
+    use crate::board_section_forms::{SectionAnswer, SectionRequest};
+    w.form::<CreateArgs>(names::CREATE_ARGS);
+    w.form::<Created>(names::CREATED);
+    w.form::<NoteNamed>(names::NOTE_NAMED);
+    w.form::<NoteState>(names::NOTE_STATE);
+    w.form::<CiteArgs>(names::CITE_ARGS);
+    w.form::<Cited>(names::CITED);
+    w.form::<UnciteArgs>(names::UNCITE_ARGS);
+    w.form::<BriefView>(names::BRIEF_VIEW);
+    w.form::<DiaryReadArgs>(names::DIARY_READ_ARGS);
+    w.form::<DiaryRead>(names::DIARY_READ);
+    w.form::<Vec<ReadRecord>>(names::READ_RECORDS);
+    w.form::<ReviewNextArgs>(names::REVIEW_NEXT_ARGS);
+    w.form::<Vec<NoteForReview>>(names::NOTES_FOR_REVIEW);
+    w.form::<ReviewArgs>(names::REVIEW_ARGS);
+    w.form::<PadOpenArgs>(names::PAD_OPEN_ARGS);
+    w.form::<PadLineArgs>(names::PAD_LINE_ARGS);
+    w.form::<PadMarkArgs>(names::PAD_MARK_ARGS);
+    w.form::<PadState>(names::PAD_STATE);
+    w.form::<PadRecallArgs>(names::PAD_RECALL_ARGS);
+    w.form::<PadRecalled>(names::PAD_RECALLED);
+    w.form::<KindArgs>(names::KIND_ARGS);
+    w.form::<KindNamed>(names::KIND_NAMED);
+    w.form::<Nothing>(names::NOTHING);
+    w.form::<Vec<Proposed>>(names::PROPOSED);
+    w.form::<Vec<KindSeen>>(names::KINDS);
+    w.form::<ListArgs>(names::LIST_ARGS);
+    w.form::<Vec<NoteSeen>>(names::NOTES);
+    w.form::<FindArgs>(names::FIND_ARGS);
+    w.form::<Vec<NoteFound>>(names::FOUND);
+    w.form::<SectionRequest>(names::SECTION_REQUEST);
+    w.form::<SectionAnswer>(names::SECTION_ANSWER);
+    w.form::<ArtifactAsked>(names::ARTIFACT_ASKED);
+    w.form::<VersionAsked>(names::VERSION_ASKED);
+    w.form::<CarryAsked>(names::CARRY_ASKED);
+    w.form::<Vec<VersionSeen>>(names::ARTIFACT_VERSIONS);
+    w.form::<Vec<Unit>>(names::ARTIFACT_UNITS);
+    w.form::<Carried>(names::CARRIED);
+    w.form::<FileMade>(names::FILE_MADE);
+    w.form::<Pinned>(names::PINNED);
+    w.form::<()>(names::CORE_FRAME);
+    w.form::<u64>(names::COUNTED);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
+    /// names is walked, none twice, and nothing is walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
+        println!("forms walked: {count}");
+    }
+}

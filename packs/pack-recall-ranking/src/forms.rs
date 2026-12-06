@@ -281,3 +281,27 @@ pub struct ReadMade {
     pub read: Read,
     pub hits: u32,
 }
+
+/// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
+/// `core_pack_api::forms`): the ask's and the step's arguments inside the core's frame and their reply; the run
+/// record's work, inside the core's frame of a try, and the run row it answers.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<AskArgs>(names::ASK_ARGS);
+    w.form::<StepArgs>(names::STEP_ARGS);
+    w.form::<Reply>(names::REPLY);
+    w.form::<RunWork>(names::RUN_WORK);
+    w.form::<RunRow>(names::RUN_ROW);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
+    /// names is walked, none twice, and nothing is walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
+        println!("forms walked: {count}");
+    }
+}

@@ -426,3 +426,52 @@ pub struct TurnModels {
     pub turns: Vec<TurnModel>,
     pub next_after: Option<Id>,
 }
+
+/// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
+/// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. The idle
+/// end's input is the core's frame of the armed row: its `args` are that row's key.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    use crate::board_section::{SectionAnswer, SectionRequest};
+    w.form::<PostArgs>(names::POST_ARGS);
+    w.form::<Posted>(names::POSTED);
+    w.form::<AskAgainArgs>(names::ASK_AGAIN_ARGS);
+    w.form::<StreamBeginArgs>(names::STREAM_BEGIN_ARGS);
+    w.form::<StreamAppendArgs>(names::STREAM_APPEND_ARGS);
+    w.form::<StreamEndArgs>(names::STREAM_END_ARGS);
+    w.form::<StreamSeen>(names::STREAM_SEEN);
+    w.form::<core_pack_api::rows::store::RowKey>(names::ARMED);
+    w.form::<StreamEnded>(names::STREAM_ENDED);
+    w.form::<HeadMoveArgs>(names::HEAD_MOVE_ARGS);
+    w.form::<HeadMoved>(names::HEAD_MOVED);
+    w.form::<SessionCloseArgs>(names::SESSION_CLOSE_ARGS);
+    w.form::<SessionClosed>(names::SESSION_CLOSED);
+    w.form::<LinkOriginArgs>(names::LINK_ORIGIN_ARGS);
+    w.form::<Linked>(names::LINKED);
+    w.form::<ReadRoomArgs>(names::READ_ROOM_ARGS);
+    w.form::<RoomPage>(names::ROOM_PAGE);
+    w.form::<ReadThreadArgs>(names::READ_THREAD_ARGS);
+    w.form::<ThreadPage>(names::THREAD_PAGE);
+    w.form::<ReadRepliesArgs>(names::READ_REPLIES_ARGS);
+    w.form::<RepliesPage>(names::REPLIES_PAGE);
+    w.form::<ReadTurnArgs>(names::READ_TURN_ARGS);
+    w.form::<TurnRead>(names::TURN_READ);
+    w.form::<ReadSpanArgs>(names::READ_SPAN_ARGS);
+    w.form::<SpanRead>(names::SPAN_READ);
+    w.form::<ReadTurnModelsArgs>(names::READ_TURN_MODELS_ARGS);
+    w.form::<TurnModels>(names::TURN_MODELS);
+    w.form::<SectionRequest>(names::SECTION_REQUEST);
+    w.form::<SectionAnswer>(names::SECTION_ANSWER);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
+    /// names is walked, none twice, and nothing is walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
+        println!("forms walked: {count}");
+    }
+}

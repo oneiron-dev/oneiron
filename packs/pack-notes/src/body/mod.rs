@@ -3,7 +3,7 @@
 //! the body checks none. What a reader may see is the view's to decide; the body cuts to the call's place, and
 //! keeps a writer-only note (a diary, a pad, a reflection) from every reader but its writer.
 
-mod fills;
+pub(crate) mod fills;
 pub(crate) mod hooks;
 mod jobs;
 mod kinds;

@@ -57,6 +57,30 @@ impl FormNames {
     pub fn names(&self) -> std::collections::BTreeSet<Name> {
         self.0.iter().map(|(name, _)| name.clone()).collect()
     }
+
+    /// This walk against a pack's declaration: every form it names ([`named_by`]) walked, none twice, nothing walked
+    /// that it does not name. The count of forms walked, or what is wrong, in one sentence.
+    pub fn against(&self, decl: &crate::Declaration) -> Result<usize, String> {
+        let named = named_by(decl);
+        let walked = self.names();
+        let twice = self.twice();
+        let missing: Vec<&Name> = named.difference(&walked).collect();
+        let extra: Vec<&Name> = walked.difference(&named).collect();
+        if twice.is_empty() && missing.is_empty() && extra.is_empty() {
+            return Ok(walked.len());
+        }
+        Err(format!("{}: walked twice {twice:?}; named and not walked {missing:?}; walked and not named {extra:?}", decl.name))
+    }
+}
+
+/// Every form a pack's declaration names: the input and output of each verb, and of each port it offers with the
+/// request and answer of each of the port's operations.
+pub fn named_by(decl: &crate::Declaration) -> std::collections::BTreeSet<Name> {
+    let verbs = decl.verbs.iter().flat_map(|v| [v.input.clone(), v.output.clone()]);
+    let ports = decl.ports_offered.iter().flat_map(|p| {
+        [p.input.clone(), p.output.clone()].into_iter().chain(p.operations.iter().flat_map(|o| [o.request.clone(), o.answer.clone()]))
+    });
+    verbs.chain(ports).collect()
 }
 
 #[cfg(test)]

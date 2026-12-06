@@ -30,6 +30,11 @@ mod tests;
 pub use body::ConsolidateBody;
 pub use declaration::{VERSION, declaration, defaults};
 
+/// Every form this pack's declaration names, once each, with its Rust type (the FormWalker seam): [`forms::walk`].
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
+
 use core_pack_api::base::register::Name;
 
 /// The pack's own name: every name it declares sits under it.

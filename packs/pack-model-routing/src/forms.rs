@@ -832,3 +832,42 @@ pub struct Chosen {
 
 mod rows;
 pub use rows::*;
+
+/// Walks every form the declaration names (its verbs' and its slot port's), once each, with the Rust type its bytes
+/// are: the type each name's line in [`names`] gives (the FormWalker seam, `core_pack_api::forms`).
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<()>(names::NOTHING);
+    w.form::<SlotRequest>(names::SLOT_REQUEST);
+    w.form::<SlotAnswer>(names::SLOT_ANSWER);
+    w.form::<SlotDescribed>(names::SLOT_DESCRIBED);
+    w.form::<CallAsked>(names::CALL_ASKED);
+    w.form::<CallAnswered>(names::CALL_ANSWERED);
+    w.form::<AttemptAsked>(names::ATTEMPT_ASKED);
+    w.form::<AttemptAnswered>(names::ATTEMPT_ANSWERED);
+    w.form::<OffersAsked>(names::OFFERS_ASKED);
+    w.form::<OffersShown>(names::OFFERS_SHOWN);
+    w.form::<Bound>(names::BOUND);
+    w.form::<ChooseAsked>(names::CHOOSE_ASKED);
+    w.form::<Chosen>(names::CHOSEN);
+    w.form::<Provider>(names::PROVIDER);
+    w.form::<Model>(names::MODEL);
+    w.form::<Offer>(names::OFFER);
+    w.form::<Season>(names::SEASON);
+    w.form::<Named>(names::NAMED);
+    w.form::<RowsChanged>(names::ROWS_CHANGED);
+    w.form::<HealReport>(names::HEAL_REPORT);
+    w.form::<HealCount>(names::HEAL_COUNT);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
+    /// names is walked, none twice, and nothing is walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
+        println!("forms walked: {count}");
+    }
+}

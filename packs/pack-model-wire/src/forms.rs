@@ -491,3 +491,70 @@ pub enum ResponseFormat {
 
 /// The parts and the terminal a whole answer reads as.
 pub type Served = (Vec<Part>, Terminal);
+
+/// The forms of the slot port, named by every wire: its request and answer, and its description.
+fn slot<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<SlotRequest>(names::SLOT_REQUEST);
+    w.form::<SlotAnswer>(names::SLOT_ANSWER);
+    w.form::<()>(names::NOTHING);
+    w.form::<SlotDescribed>(names::SLOT_DESCRIBED);
+}
+
+/// The forms of one wire's own: the frame and the far answer of its provider port, when it offers one (the core's
+/// stored form, a version byte before the record: bytes taken as they come), and the cloner's, for the one wire that
+/// fills it (the end of a send, told by the core, is `core_pack_api::OutcomeTold`).
+fn own<W: core_pack_api::FormWalker>(wire: crate::Wire, w: &mut W) {
+    if !crate::requests(wire).shapes.is_empty() {
+        w.bytes(wire.name(names::REQUEST_FRAME));
+        w.bytes(wire.name(names::FAR_ANSWER));
+    }
+    if wire.fills_cloner() {
+        w.form::<CloneMake>(names::CLONE_MAKE);
+        w.form::<CloneMade>(names::CLONE_MADE);
+        w.form::<CloneLook>(names::CLONE_LOOK);
+        w.form::<CloneSeen>(names::CLONE_SEEN);
+        w.form::<CloneDelete>(names::CLONE_DELETE);
+        w.form::<CloneDeleted>(names::CLONE_DELETED);
+        w.form::<core_pack_api::OutcomeTold>(wire.name("form.outcome_told"));
+    }
+}
+
+/// Walks every form one wire's declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
+/// `core_pack_api::forms`).
+pub fn walk_wire<W: core_pack_api::FormWalker>(wire: crate::Wire, w: &mut W) {
+    slot(w);
+    own(wire, w);
+}
+
+/// Walks every form any wire's declaration names, once each: the slot port's once, then each wire's own.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    slot(w);
+    for wire in crate::Wire::ALL {
+        own(wire, w);
+    }
+}
+
+#[cfg(test)]
+mod walked {
+    use crate::Wire;
+    use core_pack_api::FormNames;
+
+    /// The door reads a verb's arguments as text through the form its declaration names: for each wire, every form
+    /// its declaration names is walked, none twice, and nothing is walked that it does not name; the walk of all
+    /// the wires walks no form twice.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut each = 0;
+        for wire in Wire::ALL {
+            let mut walked = FormNames::default();
+            crate::wire_forms(wire, &mut walked);
+            each += walked.against(&crate::declaration(wire)).unwrap_or_else(|why| panic!("{why}"));
+        }
+        let mut all = FormNames::default();
+        crate::forms(&mut all);
+        assert_eq!(all.twice(), Vec::new(), "the walk of every wire walks a form twice");
+        let named: std::collections::BTreeSet<_> = crate::declarations().iter().flat_map(core_pack_api::named_by).collect();
+        assert_eq!(all.names(), named, "the walk of every wire is the forms the wires' declarations name");
+        println!("forms walked: {} over {} wires ({each} wire by wire)", all.0.len(), Wire::ALL.len());
+    }
+}

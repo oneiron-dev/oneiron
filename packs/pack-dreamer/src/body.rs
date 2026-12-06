@@ -47,6 +47,26 @@ pub mod forms {
         pub note: EntityId,
         pub sources: u32,
     }
+
+    /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
+    /// `core_pack_api::forms`): the pass's `args` inside the core's frame, and its kept output.
+    pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+        w.form::<PassAsked>(PASS_ASKED);
+        w.form::<PassDone>(PASS_DONE);
+    }
+
+    #[cfg(test)]
+    mod walked {
+        /// The door reads a verb's arguments as text through the form its declaration names: every form the
+        /// declaration names is walked, none twice, and nothing is walked that it does not name.
+        #[test]
+        fn every_form_the_declaration_names_is_walked_once() {
+            let mut walked = core_pack_api::FormNames::default();
+            crate::forms(&mut walked);
+            let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
+            println!("forms walked: {count}");
+        }
+    }
 }
 
 /// The effect of the pass: the note it writes.

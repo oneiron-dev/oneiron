@@ -46,7 +46,7 @@ pub use body::{
     RecipientRole, SettingsInForce, TestRun, armed_about, check_outcomes, read_input, ModelOfAct, MODELS_OF_ACTS_PAGE, READ_MODELS_OF_ACTS,
 };
 pub use agents::{ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, AdmitAgentArgs, AdmitOfActArgs, AgentBrought, AgentOnScreen};
-pub use forms::{FormNames, FormWalker};
+pub use forms::{FormNames, FormWalker, named_by};
 pub use carry::{CarryDecl, CarryLive, CarrySessionId, Narrowing};
 pub use roster::{READ_ROSTER, ScopeRoster, ScopeRosterMember, ScopeRosterQuery};
 pub use setting_read::{SettingOrigin, SigningAct};
