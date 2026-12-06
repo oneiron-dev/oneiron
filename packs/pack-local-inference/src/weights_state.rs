@@ -13,13 +13,13 @@
 //! the organ hashes at each fetch), the quarantine of a mismatched install (the organ's files), the token.
 
 use crate::checkpoint_files::check_checkpoint_content;
-use crate::forms::{ModelPin, WeightsRow, WeightsState};
+use crate::forms::{LicenceYes, ModelPin, WeightsRow, WeightsState};
 use crate::weights_pin::sha256_bytes;
 use crate::words;
 
-/// A new row for a checked pin, wanted, its licence line shown or not needed.
-pub fn wanted(pin: ModelPin, pin_digest: String, licence_shown: bool) -> WeightsRow {
-    WeightsRow { pin, pin_digest, licence_shown, state: WeightsState::Wanted, checked: Vec::new() }
+/// A new row for a checked pin, wanted, with the yes that took it (to the id its card showed) or none needed.
+pub fn wanted(pin: ModelPin, pin_digest: String, licence_yes: Option<LicenceYes>) -> WeightsRow {
+    WeightsRow { pin, pin_digest, licence_yes, state: WeightsState::Wanted, checked: Vec::new() }
 }
 
 /// What a want does to the row that stands. `None` back: the want changes nothing and arms nothing (present). A
@@ -119,25 +119,25 @@ mod tests {
 
     #[test]
     fn every_hash_matches_and_the_state_is_present() {
-        let row = fetched_whole(&fetch_begins(&wanted(pin(), "d".into(), true)));
+        let row = fetched_whole(&fetch_begins(&wanted(pin(), "d".into(), None)));
         assert_eq!(row.state, WeightsState::Present);
         assert!(loadable(&row));
     }
 
     #[test]
     fn a_wrong_byte_ends_in_hash_mismatch_and_nothing_is_loaded() {
-        let row = file_held(&fetch_begins(&wanted(pin(), "d".into(), true)), "LICENSE", 11, &digest(DIGEST_A));
+        let row = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 11, &digest(DIGEST_A));
         let row = file_held(&row, "model.safetensors", 1024, &digest(DIGEST_A));
         assert_eq!(row.state, WeightsState::Failed { word: "local.hash_mismatch".into(), file: Some("model.safetensors".into()) });
         assert!(!loadable(&row));
         // The length is checked as well: the right digest at another length is no match.
-        let row = file_held(&fetch_begins(&wanted(pin(), "d".into(), true)), "LICENSE", 12, &digest(DIGEST_A));
+        let row = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 12, &digest(DIGEST_A));
         assert!(matches!(row.state, WeightsState::Failed { .. }));
     }
 
     #[test]
     fn a_new_fetch_run_after_a_cut_one_checks_every_file_again_from_the_first() {
-        let half = file_held(&fetch_begins(&wanted(pin(), "d".into(), true)), "LICENSE", 11, &digest(DIGEST_A));
+        let half = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 11, &digest(DIGEST_A));
         assert_eq!(half.state, WeightsState::Wanted);
         assert!(!loadable(&half), "half of the pin is not loaded");
         let again = fetch_begins(&half);
@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn no_hold_after_a_mismatch_makes_the_row_present() {
-        let failed = file_held(&fetch_begins(&wanted(pin(), "d".into(), true)), "LICENSE", 11, &[0u8; 32]);
+        let failed = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 11, &[0u8; 32]);
         assert!(matches!(failed.state, WeightsState::Failed { .. }));
         let after = file_held(&file_held(&failed, "LICENSE", 11, &digest(DIGEST_A)), "model.safetensors", 1024, &digest(DIGEST_B));
         assert_eq!(after, failed);
@@ -158,16 +158,16 @@ mod tests {
 
     #[test]
     fn a_want_of_a_failed_or_wanted_pin_arms_it_again_and_of_a_present_one_changes_nothing() {
-        let failed = file_held(&fetch_begins(&wanted(pin(), "d".into(), true)), "LICENSE", 1, &digest(DIGEST_A));
+        let failed = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 1, &digest(DIGEST_A));
         assert_eq!(want_again(&failed).map(|r| r.state), Some(WeightsState::Wanted));
-        assert_eq!(want_again(&fetched_whole(&fetch_begins(&wanted(pin(), "d".into(), true)))), None);
-        let still_wanted = wanted(pin(), "d".into(), true);
+        assert_eq!(want_again(&fetched_whole(&fetch_begins(&wanted(pin(), "d".into(), None)))), None);
+        let still_wanted = wanted(pin(), "d".into(), None);
         assert_eq!(want_again(&still_wanted), Some(still_wanted.clone()), "a wanted row is armed again, never stuck");
     }
 
     #[test]
     fn a_checked_list_read_back_from_a_cut_run_makes_nothing_present() {
-        let stored = WeightsRow { checked: vec!["LICENSE".into()], ..wanted(pin(), "d".into(), true) };
+        let stored = WeightsRow { checked: vec!["LICENSE".into()], ..wanted(pin(), "d".into(), None) };
         // The one door from a stored row to a held file is a new run: the second file alone is out of order.
         let held = file_held(&fetch_begins(&stored), "model.safetensors", 1024, &digest(DIGEST_B));
         assert_ne!(held.state, WeightsState::Present);
@@ -180,7 +180,7 @@ mod tests {
         #[test]
         fn present_only_when_every_file_matched_in_order(holds in proptest::collection::vec((0usize..3, 0u64..2, any::<bool>()), 0..6)) {
             let pins = pin();
-            let mut row = fetch_begins(&wanted(pins.clone(), "d".into(), false));
+            let mut row = fetch_begins(&wanted(pins.clone(), "d".into(), None));
             let mut clean = true;
             for (index, (which, len_off, right_digest)) in holds.iter().enumerate() {
                 if row.state != WeightsState::Wanted { break; }

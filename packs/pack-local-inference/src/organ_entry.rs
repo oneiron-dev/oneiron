@@ -7,11 +7,13 @@
 //! [`pin_stored_bytes`], handed in: hashing is one place.
 
 use crate::forms::slot::{Failure, FailureClass, ModelHere, SlotAnswer, SlotRequest};
-use crate::forms::{ModelPin, WantAsked, WeightsNamed, WeightsRow, WeightsState, WeightsStatus};
+use crate::declaration::WEIGHTS_SOURCE_HOST;
+use crate::forms::{LicenceYes, ModelPin, WantAsked, WeightsNamed, WeightsRow, WeightsState, WeightsStatus};
 use crate::slot_failure::{may_serve, unserved_answer};
 use crate::weights_licence::{LicenceAnswer, admit_want, card_licence};
-use crate::weights_pin::{PinRefusal, check_pin, fetch_path};
+use crate::weights_pin::{PinRefusal, card_path, check_pin, fetch_path};
 use crate::weights_state::{FetchRun, fetch_begins, next_file, want_again, wanted};
+use core_pack_api::{FarAnswer, RequestFrame};
 
 /// The stored form of a pin, the bytes the core fingerprints into the row's key.
 pub fn pin_stored_bytes(pin: &ModelPin) -> Vec<u8> {
@@ -36,11 +38,44 @@ fn named(row: &WeightsRow) -> WeightsNamed {
     WeightsNamed { pin_digest: row.pin_digest.clone(), state: row.state.clone() }
 }
 
+/// The model card as the want's body fetched it through `local.source.file`: the request it sent and the far side's
+/// answer, as the port handed them back. The verb's input carries no card: a card is only what a fetch brought.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardFetched {
+    pub request: RequestFrame,
+    pub answer: FarAnswer,
+}
+
+/// The licence id the card of THIS pin declares, when `card` is the GET of `card_path(pin)` (the same repository and
+/// commit as the weights) at the declared source host, with no query, header, body or login (a range would cut the
+/// card's front matter). A 200 answer is the card's bytes; a 404 says the commit holds no card (it names none:
+/// asked). Anything else is refused: no card, another pin's card, another host's bytes, or an answer that is not the
+/// whole card (a part, a redirect, a failure).
+fn card_of_the_pin(pin: &ModelPin, card: Option<&CardFetched>) -> Result<Option<String>, PinRefusal> {
+    let CardFetched { request, answer } = card.ok_or(PinRefusal::CardNotFetched)?;
+    let of_the_pin = card_path(pin).is_some_and(|path| request.path == path)
+        && request.host == WEIGHTS_SOURCE_HOST
+        && request.method == "GET"
+        && request.query.is_empty()
+        && request.headers.is_empty()
+        && request.body.is_empty()
+        && request.login.is_none();
+    if !of_the_pin {
+        return Err(PinRefusal::CardNotOfThePin);
+    }
+    match answer.status {
+        200 => Ok(card_licence(&answer.body)),
+        404 => Ok(None),
+        _ => Err(PinRefusal::CardNotFetched),
+    }
+}
+
 /// `local.weights.want`: the pin is checked; a row of its key must hold the same pin and no other pin of its model
-/// may stand among `rows` (this machine's rows); present weights change nothing; the licence is the one `card` (the
-/// model card the spine fetched at `weights_pin::card_path`) declares, its line shown where a yes is needed; then
-/// the row is put Wanted (a failed one wanted again, a wanted one armed again) and the fetch armed.
-pub fn want(asked: &WantAsked, card: &[u8], rows: &[WeightsRow], pin_digest: String, noncommercial_without_yes: bool) -> WantOutcome {
+/// may stand among `rows` (this machine's rows); present weights change nothing; the licence is the one the card of
+/// THIS pin declares (`card`, the fetch of `weights_pin::card_path`; any other card, or none, is refused), its line
+/// shown where a yes is needed, and a yes is honoured only when given to the id this card shows; then the row is put
+/// Wanted with that yes (a failed one wanted again, a wanted one armed again) and the fetch armed.
+pub fn want(asked: &WantAsked, card: Option<&CardFetched>, rows: &[WeightsRow], pin_digest: String, noncommercial_without_yes: bool) -> WantOutcome {
     if let Err(refusal) = check_pin(&asked.pin) {
         return WantOutcome::PinRefused(refusal);
     }
@@ -54,13 +89,18 @@ pub fn want(asked: &WantAsked, card: &[u8], rows: &[WeightsRow], pin_digest: Str
     if let Some(row) = standing.filter(|row| row.state == WeightsState::Present) {
         return WantOutcome::Unchanged(named(row));
     }
-    let shown = match admit_want(&asked.pin.model, card_licence(card).as_deref(), &asked.pin.licence, noncommercial_without_yes, asked.licence_yes) {
+    let card_id = match card_of_the_pin(&asked.pin, card) {
+        Ok(id) => id,
+        Err(refusal) => return WantOutcome::PinRefused(refusal),
+    };
+    let yes = asked.licence_yes.as_ref().is_some_and(|yes| yes.id == card_id);
+    let licence_yes = match admit_want(&asked.pin.model, card_id.as_deref(), &asked.pin.licence, noncommercial_without_yes, yes) {
         LicenceAnswer::ShowFirst { line } => return WantOutcome::LicenceShown { line },
-        LicenceAnswer::Taken { yes_given, .. } => yes_given,
+        LicenceAnswer::Taken { yes_given, .. } => yes_given.then_some(LicenceYes { id: card_id }),
     };
     let row = match standing.and_then(want_again) {
-        Some(row) => WeightsRow { licence_shown: row.licence_shown || shown, ..row },
-        None => wanted(asked.pin.clone(), pin_digest, shown),
+        Some(row) => WeightsRow { licence_yes, ..row },
+        None => wanted(asked.pin.clone(), pin_digest, licence_yes),
     };
     WantOutcome::Taken { row }
 }
@@ -92,10 +132,11 @@ pub fn fetch_next(row: &FetchRun) -> FetchStep {
 }
 
 /// `local.weights.drop`: the row to delete (its files are freed by the organ), or None when no row stands. The
-/// answer is the want that brings it back, the input of drop's undo: the pin it dropped, and the yes given to its
-/// licence line when one was.
+/// answer is the want that brings it back, the input of drop's undo: the stored pin, and the yes stored with it, given
+/// to the licence id its card showed. The undo's want reads the card of that pin again and takes the yes only while
+/// the card shows that same id.
 pub fn drop_row(standing: Option<&WeightsRow>) -> Option<WantAsked> {
-    standing.map(|row| WantAsked { pin: row.pin.clone(), licence_yes: row.licence_shown })
+    standing.map(|row| WantAsked { pin: row.pin.clone(), licence_yes: row.licence_yes.clone() })
 }
 
 /// `local.status`: every row of this machine, in key order.
@@ -121,13 +162,23 @@ mod tests {
     use super::*;
     use crate::forms::slot::SlotRequestOnRoute;
     use crate::slot_failure::tests::request;
-    use crate::weights_pin::sha256_bytes;
+    use crate::declaration::WEIGHTS_SOURCE_HOST;
+    use crate::forms::LicenceYes;
+    use crate::weights_pin::{card_path, sha256_bytes};
+    use core_pack_api::{FarAnswer, RequestFrame};
     use crate::weights_pin::tests::pin;
     use crate::weights_state::{FetchRun, file_held, loadable};
     use proptest::prelude::*;
 
-    fn asked(yes: bool) -> WantAsked {
-        WantAsked { pin: pin(), licence_yes: yes }
+    fn asked(yes: Option<&str>) -> WantAsked {
+        WantAsked { pin: pin(), licence_yes: yes.map(|id| LicenceYes { id: Some(id.into()) }) }
+    }
+
+    /// The GET of `pin`'s model card at its commit, at the declared source host, answered 200 with `body`: what the
+    /// want's body brings through `local.source.file`.
+    fn card_of(pin: &ModelPin, body: &[u8]) -> CardFetched {
+        let request = RequestFrame { host: WEIGHTS_SOURCE_HOST.into(), method: "GET".into(), path: card_path(pin).unwrap(), ..RequestFrame::default() };
+        CardFetched { request, answer: FarAnswer { status: 200, body: body.to_vec(), headers: Vec::new() } }
     }
 
     /// The model card at the pinned commit, declaring a permissive licence.
@@ -146,19 +197,19 @@ mod tests {
 
     #[test]
     fn want_checks_the_pin_then_the_licence_then_arms_the_fetch() {
-        let mut bad = asked(false);
+        let mut bad = asked(None);
         bad.pin.source.revision = "main".into();
-        assert_eq!(want(&bad, CARD, &[], "k".into(), false), WantOutcome::PinRefused(PinRefusal::RevisionNotACommit));
-        let mut gated = asked(false);
+        assert_eq!(want(&bad, Some(&card_of(&pin(), CARD)), &[], "k".into(), false), WantOutcome::PinRefused(PinRefusal::RevisionNotACommit));
+        let mut gated = asked(None);
         gated.pin.licence.id = "cc-by-nc-4.0".into();
-        assert!(matches!(want(&gated, CARD_NONCOMMERCIAL, &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("cc-by-nc-4.0")));
-        gated.licence_yes = true;
-        assert!(matches!(want(&gated, CARD_NONCOMMERCIAL, &[], "k".into(), false), WantOutcome::Taken { row } if row.licence_shown && row.state == WeightsState::Wanted));
+        assert!(matches!(want(&gated, Some(&card_of(&gated.pin, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("cc-by-nc-4.0")));
+        gated.licence_yes = Some(LicenceYes { id: Some("cc-by-nc-4.0".into()) });
+        assert!(matches!(want(&gated, Some(&card_of(&gated.pin, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::Taken { row } if row.licence_yes.is_some() && row.state == WeightsState::Wanted));
     }
 
     #[test]
     fn the_fetch_asks_only_pinned_paths_in_order_and_ends_present() {
-        let WantOutcome::Taken { row } = want(&asked(false), CARD, &[], "k".into(), false) else { panic!() };
+        let WantOutcome::Taken { row } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
         let (_, first) = fetch_starts(&row);
         assert_eq!(first, FetchStep::Get { path: "LICENSE".into(), request_path: format!("/example-org/example-embed/resolve/{}/LICENSE", "a".repeat(40)) });
         let present = fetch_whole(&row);
@@ -177,7 +228,7 @@ mod tests {
 
     #[test]
     fn a_stored_checked_list_plans_no_later_file_a_run_starts_at_the_first() {
-        let WantOutcome::Taken { row } = want(&asked(false), CARD, &[], "k".into(), false) else { panic!() };
+        let WantOutcome::Taken { row } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
         let stored = WeightsRow { checked: vec!["LICENSE".into()], ..row };
         // `fetch_next` reads a run, and a run starts only through `fetch_starts`: the first file again.
         let (run, step) = fetch_starts(&stored);
@@ -187,18 +238,18 @@ mod tests {
 
     #[test]
     fn a_want_whose_pin_is_not_the_standing_rows_is_refused() {
-        let WantOutcome::Taken { row: standing } = want(&asked(false), CARD, &[], "k".into(), false) else { panic!() };
-        let mut other = asked(false);
+        let WantOutcome::Taken { row: standing } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
+        let mut other = asked(None);
         other.pin.files[1].sha256 = "c".repeat(64);
-        assert_eq!(want(&other, CARD, &[standing], "k".into(), false), WantOutcome::PinRefused(PinRefusal::NotTheStandingPin));
+        assert_eq!(want(&other, Some(&card_of(&other.pin, CARD)), &[standing], "k".into(), false), WantOutcome::PinRefused(PinRefusal::NotTheStandingPin));
     }
 
     #[test]
     fn a_want_of_present_weights_changes_nothing_and_is_no_undoable_write() {
-        let WantOutcome::Taken { row } = want(&asked(false), CARD, &[], "k".into(), false) else { panic!() };
+        let WantOutcome::Taken { row } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
         let present = fetch_whole(&row);
         let unchanged = WeightsNamed { pin_digest: "k".into(), state: WeightsState::Present };
-        assert_eq!(want(&asked(false), CARD, &[present.row().clone()], "k".into(), false), WantOutcome::Unchanged(unchanged));
+        assert_eq!(want(&asked(None), Some(&card_of(&pin(), CARD)), &[present.row().clone()], "k".into(), false), WantOutcome::Unchanged(unchanged));
     }
 
     /// The model card at the pinned commit, declaring a non-commercial licence.
@@ -206,20 +257,93 @@ mod tests {
 
     #[test]
     fn the_licence_is_the_cards_at_the_pinned_commit_never_the_id_the_caller_typed() {
-        let mut typed = asked(false);
+        let mut typed = asked(None);
         typed.pin.licence.id = "mit".into();
-        assert!(matches!(want(&typed, CARD_NONCOMMERCIAL, &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("cc-by-nc-4.0")));
-        assert!(matches!(want(&typed, b"# a card with no front matter\n", &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("none named")));
-        typed.licence_yes = true;
-        assert!(matches!(want(&typed, CARD_NONCOMMERCIAL, &[], "k".into(), false), WantOutcome::Taken { row } if row.licence_shown));
+        assert!(matches!(want(&typed, Some(&card_of(&typed.pin, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("cc-by-nc-4.0")));
+        assert!(matches!(want(&typed, Some(&card_of(&typed.pin, b"# a card with no front matter\n")), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("none named")));
+        typed.licence_yes = Some(LicenceYes { id: Some("cc-by-nc-4.0".into()) });
+        assert!(matches!(want(&typed, Some(&card_of(&typed.pin, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::Taken { row } if row.licence_yes.is_some()));
     }
 
     #[test]
     fn a_second_pin_of_one_model_is_refused() {
-        let WantOutcome::Taken { row } = want(&asked(false), CARD, &[], "k".into(), false) else { panic!() };
-        let mut second = asked(false);
+        let WantOutcome::Taken { row } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
+        let mut second = asked(None);
         second.pin.source.revision = "b".repeat(40);
-        assert_eq!(want(&second, CARD, &[row], "k2".into(), false), WantOutcome::PinRefused(PinRefusal::ModelPinnedOtherwise));
+        assert_eq!(want(&second, Some(&card_of(&second.pin, CARD)), &[row], "k2".into(), false), WantOutcome::PinRefused(PinRefusal::ModelPinnedOtherwise));
+    }
+
+    /// The card classed is the fetch of THIS pin's card: the GET of `card_path(pin)` (same repository, same commit)
+    /// at the declared host, with no body and no login. Another repository's card, another commit's, bytes the caller
+    /// shaped as another request, and a want with no card read are refused, even with a yes to the id they show.
+    #[test]
+    fn the_card_classed_is_only_the_fetch_of_this_pins_card_at_its_commit() {
+        let wanted = asked(Some("apache-2.0"));
+        let refused = |card: Option<&CardFetched>| want(&wanted, card, &[], "k".into(), false);
+        let mut other_repo = pin();
+        other_repo.source.repo = "example-org/other-embed".into();
+        let mut other_commit = pin();
+        other_commit.source.revision = "b".repeat(40);
+        for other in [other_repo, other_commit] {
+            assert_eq!(refused(Some(&card_of(&other, CARD))), WantOutcome::PinRefused(PinRefusal::CardNotOfThePin));
+        }
+        let shaped: [&dyn Fn(&mut RequestFrame); 6] = [
+            &|r| r.headers = vec![("range".into(), "bytes=0-3".into())],
+            &|r| r.host = "127.0.0.1".into(),
+            &|r| r.method = "POST".into(),
+            &|r| r.body = CARD.to_vec(),
+            &|r| r.query = vec![("file".into(), "README.md".into())],
+            &|r| r.path = format!("{}/../README.md", r.path),
+        ];
+        for shape in shaped {
+            let mut card = card_of(&pin(), CARD);
+            shape(&mut card.request);
+            assert_eq!(refused(Some(&card)), WantOutcome::PinRefused(PinRefusal::CardNotOfThePin));
+        }
+        assert_eq!(refused(None), WantOutcome::PinRefused(PinRefusal::CardNotFetched), "a yes with no card read is never taken");
+        for status in [206, 302, 500] {
+            let mut not_the_card = card_of(&pin(), CARD);
+            not_the_card.answer.status = status;
+            assert_eq!(refused(Some(&not_the_card)), WantOutcome::PinRefused(PinRefusal::CardNotFetched), "{status}: not the whole card");
+        }
+        let mut absent = card_of(&pin(), b"");
+        absent.answer.status = 404;
+        assert!(matches!(want(&asked(None), Some(&absent), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("none named")));
+    }
+
+    /// A yes is given to the id a line showed: it takes only a want whose card shows that same id, and a card that
+    /// shows another id (or none) is shown again. A card naming none is taken on a yes given to "none named" only.
+    #[test]
+    fn a_yes_is_honoured_only_for_the_id_the_card_shows() {
+        let card = card_of(&pin(), CARD_NONCOMMERCIAL);
+        for other in [Some("apache-2.0"), Some("CC-BY-NC-4.0"), None] {
+            let wanted = WantAsked { pin: pin(), licence_yes: Some(LicenceYes { id: other.map(Into::into) }) };
+            assert!(matches!(want(&wanted, Some(&card), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("cc-by-nc-4.0")), "{other:?}");
+        }
+        let WantOutcome::Taken { row } = want(&asked(Some("cc-by-nc-4.0")), Some(&card), &[], "k".into(), false) else { panic!() };
+        assert_eq!(row.licence_yes, Some(LicenceYes { id: Some("cc-by-nc-4.0".into()) }));
+        let blank = card_of(&pin(), b"");
+        assert!(matches!(want(&asked(Some("mit")), Some(&blank), &[], "k".into(), false), WantOutcome::LicenceShown { .. }));
+        let to_none = WantAsked { pin: pin(), licence_yes: Some(LicenceYes { id: None }) };
+        assert!(matches!(want(&to_none, Some(&blank), &[], "k".into(), false), WantOutcome::Taken { row } if row.licence_yes == to_none.licence_yes));
+        let WantOutcome::Taken { row } = want(&asked(Some("apache-2.0")), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
+        assert_eq!(row.licence_yes, None, "a permissive card asks no yes, so none is stored");
+    }
+
+    /// Drop's answer carries the id its yes was given to; the undo's want is taken only while the card it reads,
+    /// of the stored pin, shows that same id.
+    #[test]
+    fn a_drops_undo_is_taken_only_while_the_stored_pins_card_shows_the_id_said_yes_to() {
+        let WantOutcome::Taken { row } = want(&asked(Some("cc-by-nc-4.0")), Some(&card_of(&pin(), CARD_NONCOMMERCIAL)), &[], "k".into(), false) else { panic!() };
+        let undo = drop_row(Some(fetch_whole(&row).row())).unwrap();
+        assert_eq!(undo, WantAsked { pin: pin(), licence_yes: Some(LicenceYes { id: Some("cc-by-nc-4.0".into()) }) });
+        assert!(matches!(want(&undo, Some(&card_of(&pin(), CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::Taken { .. }));
+        let conditional = card_of(&pin(), b"---\nlicense: gemma\n---\n");
+        assert!(matches!(want(&undo, Some(&conditional), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("gemma")));
+        let mut other_commit = pin();
+        other_commit.source.revision = "b".repeat(40);
+        assert_eq!(want(&undo, Some(&card_of(&other_commit, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::PinRefused(PinRefusal::CardNotOfThePin));
+        assert_eq!(want(&undo, None, &[], "k".into(), false), WantOutcome::PinRefused(PinRefusal::CardNotFetched));
     }
 
     proptest! {
@@ -227,11 +351,11 @@ mod tests {
         #[test]
         fn a_drop_then_a_want_and_one_fetch_bring_the_same_hashes_back(digest_seed: u8) {
             let key = format!("{digest_seed:02x}");
-            let WantOutcome::Taken { row } = want(&asked(false), CARD, &[], key.clone(), false) else { panic!() };
+            let WantOutcome::Taken { row } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], key.clone(), false) else { panic!() };
             let present = fetch_whole(&row);
             let undo = drop_row(Some(present.row())).unwrap();
             prop_assert_eq!(&undo.pin, &present.pin);
-            let WantOutcome::Taken { row: again } = want(&undo, CARD, &[], key.clone(), false) else { panic!() };
+            let WantOutcome::Taken { row: again } = want(&undo, Some(&card_of(&undo.pin, CARD)), &[], key.clone(), false) else { panic!() };
             let back = fetch_whole(&again);
             prop_assert_eq!(&back.pin, &present.pin);
             prop_assert_eq!(&back.checked, &present.checked);
@@ -242,7 +366,7 @@ mod tests {
         /// A wrong byte in any one file ends the run failed at that file, and nothing more is asked.
         #[test]
         fn a_wrong_byte_anywhere_ends_failed_and_asks_nothing_more(wrong in 0usize..2, flip in 0usize..32) {
-            let WantOutcome::Taken { row } = want(&asked(false), CARD, &[], "k".into(), false) else { panic!() };
+            let WantOutcome::Taken { row } = want(&asked(None), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
             let (mut row, mut step) = fetch_starts(&row);
             let mut index = 0;
             while let FetchStep::Get { path, .. } = step {

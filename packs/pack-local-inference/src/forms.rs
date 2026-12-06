@@ -71,8 +71,10 @@ pub enum WeightsState {
 pub struct WeightsRow {
     pub pin: ModelPin,
     pub pin_digest: String,
-    /// The licence line was shown to the person who wanted it.
-    pub licence_shown: bool,
+    /// The person's yes that took this want, to the licence id its card showed at the pinned commit; `None` when no
+    /// yes was needed. Drop's answer carries it, so its undo is taken only while the card still shows that id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licence_yes: Option<LicenceYes>,
     pub state: WeightsState,
     /// The files whose hash this row's last run of the fetch checked, by path, in the pin's order. A run cut by a close
     /// is not resumed from this list: the next run starts through `fetch_begins`, which clears it, and checks every
@@ -80,11 +82,19 @@ pub struct WeightsRow {
     pub checked: Vec<String>,
 }
 
+/// The person's yes to a licence line, given to the id that line showed: the id the model card at the pinned commit
+/// declares, or `None` for a line that said the card names none. A want honours it only when the card it reads shows
+/// that same id: a yes is given to a shown id, never a bare flag.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LicenceYes {
+    pub id: Option<String>,
+}
+
 /// `local.weights.want`'s input: the pin, and the person's yes to its licence line when the line must be shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WantAsked {
     pub pin: ModelPin,
-    pub licence_yes: bool,
+    pub licence_yes: Option<LicenceYes>,
 }
 
 /// The answer of the writes: the row's key and its state. Never content.

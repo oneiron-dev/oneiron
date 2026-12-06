@@ -43,6 +43,13 @@ pub enum PinRefusal {
     /// Another pin of the same model stands on this machine: one pin a model, so a call for the model is served by
     /// the revision it was admitted for (drop the other first).
     ModelPinnedOtherwise,
+    /// No model card of this pin was read: a want classes no licence and takes no yes before the card's GET answered
+    /// (a 200 with its bytes, or 404: the commit holds no card). Another answer (a part, a redirect, a failure) reads
+    /// no card.
+    CardNotFetched,
+    /// The card handed is not the fetch of this pin's card: not the GET of [`card_path`] (the same repository and
+    /// commit as the weights) at the declared source host, with no query, header, body or login.
+    CardNotOfThePin,
 }
 
 /// Every check of the pin, in the old order.
@@ -130,7 +137,8 @@ pub fn fetch_path(pin: &ModelPin, path: &str) -> Option<String> {
 }
 
 /// The GET of the pin's model card at its commit (`weights_licence::CARD_FILE`), pinned or not: the want classes the
-/// licence the card declares there before a row is put. `None` for a pin that does not check.
+/// licence the card declares there before a row is put, and only a card fetched at this path
+/// (`organ_entry::CardFetched`). `None` for a pin that does not check.
 pub fn card_path(pin: &ModelPin) -> Option<String> {
     resolve_path(pin, crate::weights_licence::CARD_FILE)
 }
