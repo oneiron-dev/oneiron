@@ -80,3 +80,58 @@ pub struct KeepArgs {
 pub struct Kept {
     pub created: bool,
 }
+
+/// The stored body of a `git.lfs` row (stored by name): git's id of a large file (its SHA-256, 64 lower-case hex),
+/// its length, and the Store's hash of the same bytes, which the row uses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsRow {
+    pub oid: String,
+    pub size: u64,
+    pub hash: [u8; 32],
+}
+
+/// `git.lfs.put` input: the bytes of one large file of `repository`, the id and the size its pointer claims. The
+/// bytes travel in the input until a host stages them (G3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsPutArgs {
+    pub repository: Id,
+    pub oid: String,
+    pub size: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// `git.lfs.put` answer: `false` when the repository held the file already (its bytes were checked all the same).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsPut {
+    pub created: bool,
+}
+
+/// `git.lfs.get` input: a stretch of a large file, `len` bytes from `from` (cut at its end).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsGetArgs {
+    pub repository: Id,
+    pub oid: String,
+    pub from: u64,
+    pub len: u64,
+}
+
+/// `git.lfs.get` answer: the file's whole length and the stretch asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsBytes {
+    pub size: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// `git.lfs.verify` input: is the file with this id and size here?
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsVerifyArgs {
+    pub repository: Id,
+    pub oid: String,
+    pub size: u64,
+}
+
+/// `git.lfs.verify` answer: `true` only when a file with that id AND that size is here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LfsVerified {
+    pub present: bool,
+}

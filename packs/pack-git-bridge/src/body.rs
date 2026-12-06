@@ -9,12 +9,13 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::forms::{KeepArgs, KeepRow, Kept, OriginMoveArgs, OriginMoved, OriginRow, PushArgs, Pushed, RefRow, RefsArgs, RefsSeen};
+use crate::forms::{KeepArgs, KeepRow, Kept, LfsBytes, LfsGetArgs, LfsPut, LfsPutArgs, LfsRow, LfsVerified, LfsVerifyArgs, OriginMoveArgs, OriginMoved, OriginRow, PushArgs, Pushed, RefRow, RefsArgs, RefsSeen};
+use crate::lfs_batch_wire::{LfsOid, check_lfs_digest};
 use crate::push_ref_requests::parse_git_oid;
 use crate::ref_landing_rules::{RefLandingRefusal, check_origin, check_ref_moves, ids_here};
 use crate::{PACK, declaration, kinds, leaned, verbs, words};
@@ -38,6 +39,9 @@ impl CompiledBody for GitBody {
             _ if name == &verbs::REFS => act.refs(read(&args)?),
             _ if name == &verbs::PUSH => act.push(read(&args)?),
             _ if name == &verbs::ORIGIN_MOVE => act.origin_move(read(&args)?),
+            _ if name == &verbs::LFS_PUT => act.lfs_put(read(&args)?),
+            _ if name == &verbs::LFS_GET => act.lfs_get(read(&args)?),
+            _ if name == &verbs::LFS_VERIFY => act.lfs_verify(read(&args)?),
             _ => act.keep(read(&args)?),
         }
     }
@@ -94,6 +98,8 @@ fn under(repository: Id) -> Vec<u8> {
 pub const REF_KEY: Purpose = Purpose::new("git.ref.key");
 /// The purpose of a keep row's key part: a fingerprint of the repository and the kept id.
 pub const KEEP_KEY: Purpose = Purpose::new("git.keep.key");
+/// The purpose of a large file row's key part: a fingerprint of the repository and git's id of the file.
+pub const LFS_KEY: Purpose = Purpose::new("git.lfs.key");
 
 /// A row's key: the repository's prefix, then a fingerprint of what names the row. Never the name itself: a key
 /// outlives the row's erase in the erase mark and in the receipt lines, and a ref's name is the pusher's words.
@@ -215,5 +221,52 @@ impl Act<'_> {
         }
         let batch = self.put(&kinds::KEEP, key.clone(), &repository, args.repository, &KeepRow { oid, needed_by: args.needed_by })?.expect(key, Expected::Absent);
         Ok(answer(&Kept { created: true }, batch, Some(words::KEPT)))
+    }
+    /// A large file's row of the repository, shown to this act, by git's id (64 lower-case hex).
+    fn lfs_row(&self, repository: Id, oid: &str) -> Result<(RowKey, Option<LfsRow>), Refusal> {
+        let oid = LfsOid::parse_hex(oid).map_err(|_| invalid("a large file's id is 64 hex characters"))?.to_hex();
+        let key = key_under(kinds::LFS, LFS_KEY, repository, &oid);
+        let row = match self.view.get(&key).filter(|row| row.kind == kinds::LFS && self.reaches(&row.place)) {
+            Some(row) => Some(row.read_in_form::<LfsRow>().map_err(|_| invalid("a large file's row"))?),
+            None => None,
+        };
+        Ok((key, row))
+    }
+
+    /// `git.lfs.put`: the declared size first, then the SHA-256 (`check_lfs_digest`, one rule for every way a body
+    /// arrives); the check runs for a file the repository holds already too, which then writes nothing. A new file
+    /// is staged and bound to its row in one batch: the bytes are one copy in the Store.
+    fn lfs_put(&self, args: LfsPutArgs) -> Result<Answer, Refusal> {
+        let repository = self.repository(args.repository)?;
+        let claimed = LfsOid::parse_hex(&args.oid).map_err(|_| invalid("a large file's id is 64 hex characters"))?;
+        let length = u64::try_from(args.bytes.len()).unwrap_or(u64::MAX);
+        check_lfs_digest(claimed, Some(args.size), LfsOid::digest(&args.bytes), length).map_err(|refusal| Refusal::new(words::LFS_DIGEST_DIFFERS, refusal.0))?;
+        let (key, row) = self.lfs_row(args.repository, &args.oid)?;
+        if row.is_some() {
+            return Ok(answer(&LfsPut { created: false }, Batch::new(), None));
+        }
+        let hash = self.core.stage_blob(&args.bytes)?;
+        let body = LfsRow { oid: claimed.to_hex(), size: length, hash: hash.0 };
+        let batch = self.put(&kinds::LFS, key.clone(), &repository, args.repository, &body)?.expect(key.clone(), Expected::Absent).use_blob(key, hash);
+        Ok(answer(&LfsPut { created: true }, batch, Some(words::LFS_STORED)))
+    }
+
+    /// `git.lfs.get`: a stretch of the file's bytes, cut at its end; a file not here is `git.not_there`.
+    fn lfs_get(&self, args: LfsGetArgs) -> Result<Answer, Refusal> {
+        self.repository(args.repository)?;
+        let (key, row) = self.lfs_row(args.repository, &args.oid)?;
+        let row = row.ok_or_else(|| Refusal::new(words::NOT_THERE, "no such large file is shown to this caller here"))?;
+        let from = args.from.min(row.size);
+        let len = args.len.min(row.size - from);
+        let bytes = if len == 0 { Vec::new() } else { self.core.read_blob(self.view, &key, &BlobHash(row.hash), ByteRange { from, len })? };
+        Ok(answer(&LfsBytes { size: row.size, bytes }, Batch::new(), None))
+    }
+
+    /// `git.lfs.verify`: present only when a file with that id AND that size is here.
+    fn lfs_verify(&self, args: LfsVerifyArgs) -> Result<Answer, Refusal> {
+        self.repository(args.repository)?;
+        let (_, row) = self.lfs_row(args.repository, &args.oid)?;
+        let present = row.is_some_and(|row| row.size == args.size);
+        Ok(answer(&LfsVerified { present }, Batch::new(), None))
     }
 }

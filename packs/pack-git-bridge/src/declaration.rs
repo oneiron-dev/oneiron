@@ -24,6 +24,10 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         at_input(VerbDecl::write(verbs::ORIGIN_MOVE, form("origin_move_args"), form("origin_moved"), REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ORIGIN_MOVE }, &[EFFECT_ROWS])),
         // A keep row is never taken by a verb of this build (what needs it ends, and its erase takes the row).
         at_input(VerbDecl::write(verbs::KEEP, form("keep_args"), form("kept"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS])),
+        // CHOICE[GIT-4]: the store of large files is the Store's; the row binds its bytes. No verb takes a file back.
+        at_input(VerbDecl::write(verbs::LFS_PUT, form("lfs_put_args"), form("lfs_put"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS])),
+        at_input(VerbDecl::read(verbs::LFS_GET, form("lfs_get_args"), form("lfs_bytes"))),
+        at_input(VerbDecl::read(verbs::LFS_VERIFY, form("lfs_verify_args"), form("lfs_verified"))),
     ]
 }
 
@@ -35,9 +39,9 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     // Each row is written FROM its repository's row: a reader not shown the repository is shown none of them, and
     // the repository's erase takes them.
-    d.kinds = [kinds::ORIGIN, kinds::REF, kinds::KEEP].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect();
+    d.kinds = [kinds::ORIGIN, kinds::REF, kinds::KEEP, kinds::LFS].into_iter().map(|kind| KindDecl::new(kind.clone(), kind, Shape::Table).read_by(ReaderRule::ReadersOfSources)).collect();
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
-    d.words = Words { purposes: vec![Name::new(crate::body::REF_KEY.as_str()), Name::new(crate::body::KEEP_KEY.as_str())], receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: vec![] };
+    d.words = Words { purposes: vec![Name::new(crate::body::REF_KEY.as_str()), Name::new(crate::body::KEEP_KEY.as_str()), Name::new(crate::body::LFS_KEY.as_str())], receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: vec![] };
     d
 }

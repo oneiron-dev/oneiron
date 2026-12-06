@@ -25,14 +25,17 @@ fn close_reopen_and_tick_give_the_same_refs_once() {
     assert_eq!(refs(&mut vault, repository), before);
 }
 
-/// The origin, the refs and the keep rows are written from the repository's row: its erase takes every one, with
-/// this pack switched off. The ref's name and the kept id are found in stored rows first.
+/// The origin, the refs, the keep rows and the large files are written from the repository's row: its erase takes
+/// every one and the large file's bytes, with this pack switched off. Each distinctive value is found first.
 #[test]
-fn an_erase_of_the_repository_takes_its_origin_refs_and_keep_rows_with_the_body_switched_off() {
+fn an_erase_of_the_repository_takes_its_origin_refs_keep_rows_and_large_files_with_the_body_switched_off() {
     let mut vault = vault();
     let repository = repository(&mut vault, &[7]);
     let _: pack_git_bridge::forms::Pushed = done_as(push(&mut vault, repository, 1, vec![update("refs/heads/distinctive-branch-name", None, Some(7))]));
-    assert_eq!(rows_of_the_pack(&mut vault), vec!["git.keep (git.keep)", "git.origin (git.origin)", "git.ref (git.ref)"]);
+    assert!(lfs_put_true(&mut vault, repository, b"large-file-marker-heron"));
+    assert_eq!(rows_of_the_pack(&mut vault), vec!["git.keep (git.keep)", "git.lfs (git.lfs)", "git.origin (git.origin)", "git.ref (git.ref)"]);
+    assert!(!vault.large_bytes_holding(b"large-file-marker-heron").is_empty(), "the large file's bytes are stored before the erase");
+    vault.reopen();
     assert!(!vault.tables_holding(b"distinctive-branch-name").is_empty(), "the ref's name sits in a stored row before the erase");
     vault.reopen();
     assert!(!vault.tables_holding(oid(7).as_bytes()).is_empty(), "the kept id sits in a stored row before the erase");
@@ -43,4 +46,6 @@ fn an_erase_of_the_repository_takes_its_origin_refs_and_keep_rows_with_the_body_
     assert_eq!(vault.tables_holding(b"distinctive-branch-name"), Vec::<String>::new());
     vault.reopen();
     assert_eq!(vault.tables_holding(oid(7).as_bytes()), Vec::<String>::new());
+    vault.reopen();
+    assert_eq!(vault.large_bytes_holding(b"large-file-marker-heron"), Vec::<String>::new(), "the erase took the large file's bytes");
 }

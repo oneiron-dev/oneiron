@@ -54,7 +54,9 @@ pub mod kinds {
     pub const PACK_BYTES: Name = Name::new("git.pack");
     /// Named for a later build: a commit of `code` and the git commit it was exported as or imported from.
     pub const MAP: Name = Name::new("git.map");
-    /// Named for a later build (G3): git's id of a large file and the Store's hash of the same bytes.
+    /// A large file of a repository: git's id (a SHA-256), its length and the Store's hash of the same bytes, which
+    /// the row uses. Table `git.lfs`, keyed `<repository stored id>/<fingerprint of the id>`, written FROM the
+    /// repository's row: its erase takes the row, and the bytes go with the last row that uses them.
     pub const LFS: Name = Name::new("git.lfs");
     /// Named for a later build (G7): a mirror outside.
     pub const MIRROR: Name = Name::new("git.mirror");
@@ -70,12 +72,15 @@ pub mod verbs {
     pub const ORIGIN_MOVE: Name = Name::new("git.origin.move");
     /// Write, the Owner's or a Grant's: a commit the vault still needs, kept under a `git.keep` row.
     pub const KEEP: Name = Name::new("git.keep");
+    /// Write: one large file's bytes, checked against the SHA-256 and the size they claim.
+    pub const LFS_PUT: Name = Name::new("git.lfs.put");
+    /// Read: a stretch of a large file's bytes.
+    pub const LFS_GET: Name = Name::new("git.lfs.get");
+    /// Read: whether a large file with an id and a size is here.
+    pub const LFS_VERIFY: Name = Name::new("git.lfs.verify");
     /// Named for later builds (section 2 of the brief); not declared in this one.
     pub const FETCH: Name = Name::new("git.fetch");
     pub const LFS_BATCH: Name = Name::new("git.lfs.batch");
-    pub const LFS_PUT: Name = Name::new("git.lfs.put");
-    pub const LFS_GET: Name = Name::new("git.lfs.get");
-    pub const LFS_VERIFY: Name = Name::new("git.lfs.verify");
     pub const EXPORT: Name = Name::new("git.export");
     pub const IMPORT: Name = Name::new("git.import");
     pub const MIRROR_SET: Name = Name::new("git.mirror.set");
@@ -111,7 +116,8 @@ pub mod words {
     pub const PUSHED: Name = Name::new("git.pushed");
     pub const ORIGIN_MOVED: Name = Name::new("git.origin_moved");
     pub const KEPT: Name = Name::new("git.kept");
-    pub const RECEIPTS: &[Name] = &[PUSHED, ORIGIN_MOVED, KEPT];
+    pub const LFS_STORED: Name = Name::new("git.lfs_stored");
+    pub const RECEIPTS: &[Name] = &[PUSHED, ORIGIN_MOVED, KEPT, LFS_STORED];
     /// A ref write that expects an origin number other than the repository's, or where no origin is set.
     pub const NOT_ORIGIN_HERE: Name = Name::new("git.not_origin_here");
     /// A ref move whose old id is not the ref's id now (another push moved it first).
@@ -120,8 +126,9 @@ pub mod words {
     pub const REF_REFUSED: Name = Name::new("git.ref_refused");
     pub const NOT_THERE: Name = Name::new("git.not_there");
     pub const INVALID: Name = Name::new("git.invalid");
-    pub const ERRORS: &[Name] = &[NOT_ORIGIN_HERE, REF_MOVED, REF_REFUSED, NOT_THERE, INVALID];
-    /// Named for later builds: `git.lfs_digest_differs`, `git.mirror_has_marked_key`.
+    /// A large file's bytes whose length or SHA-256 is not what its pointer claims.
     pub const LFS_DIGEST_DIFFERS: Name = Name::new("git.lfs_digest_differs");
+    pub const ERRORS: &[Name] = &[NOT_ORIGIN_HERE, REF_MOVED, REF_REFUSED, NOT_THERE, INVALID, LFS_DIGEST_DIFFERS];
+    /// Named for a later build (G7, G97).
     pub const MIRROR_HAS_MARKED_KEY: Name = Name::new("git.mirror_has_marked_key");
 }

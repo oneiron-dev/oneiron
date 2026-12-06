@@ -12,7 +12,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_secret::KeyHandle;
 use pack_code_history::forms::{Kept, RegisterArgs, RepositoryNamed};
-use pack_git_bridge::forms::{KeepArgs, OriginMoveArgs, OriginMoved, PushArgs, RefUpdate, RefsArgs, RefsSeen};
+use pack_git_bridge::forms::{KeepArgs, LfsPut, LfsPutArgs, OriginMoveArgs, OriginMoved, PushArgs, RefUpdate, RefsArgs, RefsSeen};
 use pack_git_bridge::{body, declaration, verbs};
 use proofs_host::{Build, Vault, decode};
 use serde::Serialize;
@@ -100,4 +100,20 @@ pub fn refused_word(answer: &CallAnswer) -> String {
         CallAnswer::Refused { refusal, .. } => refusal.word.to_string(),
         other => panic!("the act was not refused: {other:?}"),
     }
+}
+
+/// git's id of a large file: the SHA-256 of its bytes, in hex.
+pub fn lfs_oid(bytes: &[u8]) -> String {
+    pack_git_bridge::lfs_batch_wire::LfsOid::digest(bytes).to_hex()
+}
+
+/// The Owner puts a large file into `repository`, claiming `oid` and `size`.
+pub fn lfs_put(vault: &mut Vault, repository: Id, oid: String, size: u64, bytes: &[u8]) -> CallAnswer {
+    call(vault, None, verbs::LFS_PUT, &LfsPutArgs { repository, oid, size, bytes: bytes.to_vec() }, home())
+}
+
+/// The Owner puts a large file whose claim is true; it answers whether it was new.
+pub fn lfs_put_true(vault: &mut Vault, repository: Id, bytes: &[u8]) -> bool {
+    let put: LfsPut = done_as(lfs_put(vault, repository, lfs_oid(bytes), bytes.len() as u64, bytes));
+    put.created
 }
