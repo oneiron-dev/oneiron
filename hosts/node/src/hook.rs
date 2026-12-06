@@ -38,8 +38,6 @@ pub const OPENED: &str = "turn started with the vault's recall";
 /// The line of an end that names the notes the person wrote since the turn's start.
 pub const WROTE: &str = "wrote: ";
 
-/// How many pages of a room a start reads at most (256 turns a page).
-const ROOM_PAGES: usize = 64;
 /// How many of the turn's words are looked up.
 const WORDS: usize = 16;
 
@@ -187,23 +185,26 @@ impl Hook {
         }
     }
 
-    /// The turns of the room, oldest first, as `talk.read.room` gives them page by page, this machine's head, and
-    /// the person the read was answered to.
+    /// The turns of the room, oldest first, as `talk.read.room` gives them page by page up to its newest (the
+    /// last page is the one with no `next_after`), this machine's head, and the person the read was answered to.
+    /// A page that would start again where the one before it started is an error that says where the read stopped,
+    /// never a whole room.
     fn room_turns(&self, room: &str) -> Result<(Vec<Value>, Value, Value), String> {
-        let (mut turns, mut after, mut head, mut person) = (Vec::new(), Value::Null, Value::Null, Value::Null);
-        for _ in 0..ROOM_PAGES {
+        let (mut turns, mut after) = (Vec::new(), Value::Null);
+        loop {
             let args = format!("{{\"room\":{},\"after\":{after},\"rows\":null}}", json!(room));
             let page = self.call("talk.read.room", &args)?;
-            person = page.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
+            let person = page.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
             let page = page.get("output").cloned().unwrap_or(Value::Null);
             turns.extend(page["turns"].as_array().cloned().unwrap_or_default());
-            head = page["head"].clone();
             match &page["next_after"] {
-                Value::Null => break,
+                Value::Null => return Ok((turns, page["head"].clone(), person)),
+                next if *next == after => {
+                    return Err(format!("talk.read.room gave the page after {after} again, after {} turns: the turns after it are not read", turns.len()));
+                }
                 next => after = next.clone(),
             }
         }
-        Ok((turns, head, person))
     }
 
     /// One post in the room: a turn after `head`, or further messages of the person's own open turn `continues`.

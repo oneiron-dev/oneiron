@@ -471,31 +471,51 @@ fn span<'a>(read: &'a Read, args: &ReadSpanArgs) -> Result<Vec<&'a StandingTurn>
 /// addresses the reader; it is open while no turn (or message) the reader is shown answers one of its messages.
 /// An answer sits in the ask's own room (a post's `answers` names a message of its room), so the messages are read
 /// only for the rooms that hold an ask.
+/// A request of `talk.turn.ask_again` holds no message, so nothing can name one of its messages: it is open until the
+/// turn it asks about is made again (a turn that `regenerates` it, written no earlier than the request) or gone on
+/// with (a message of that turn after the one the request answers, the reply's last message when it was asked).
 pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
     let me = call.cx.actor.id;
     let mut asks: Vec<(Id, Turn)> = Vec::new();
     let mut answered: BTreeSet<Id> = BTreeSet::new();
+    // Each turn made again: when each turn that `regenerates` it was written.
+    let mut remade: BTreeMap<Id, Vec<Moment>> = BTreeMap::new();
     for (key, row) in call.view.scan(&TABLE_TURN, &[]) {
         let (Some(id), Some((turn, _, _))) = (own_id(&key), turn_of(&row)) else { continue };
         answered.extend(turn.answers);
+        if let Some(old) = turn.regenerates {
+            remade.entry(old).or_default().push(turn.at);
+        }
         if turn.addressed_to.contains(&me) {
             asks.push((id, turn));
         }
     }
     let mut messages: BTreeMap<Id, Vec<(u32, Id, String)>> = BTreeMap::new();
+    // Each message of those rooms: its turn and its place in it; and each turn's newest place.
+    let mut placed: BTreeMap<Id, (Id, u32)> = BTreeMap::new();
+    let mut newest: BTreeMap<Id, u32> = BTreeMap::new();
     for room in asks.iter().map(|(_, turn)| turn.room).collect::<BTreeSet<Id>>() {
         for (key, row) in call.view.scan(&TABLE_MESSAGE, &conversation_prefix(room)) {
             let (Some(id), Some((message, text, _))) = (own_id(&key), message_of(&row)) else { continue };
             answered.extend(message.answers);
+            placed.insert(id, (message.turn, message.order));
+            newest.entry(message.turn).and_modify(|n| *n = (*n).max(message.order)).or_insert(message.order);
             messages.entry(message.turn).or_default().push((message.order, id, text));
         }
     }
+    // A request of `talk.turn.ask_again` is served once the turn it asks about was made again or gone on with.
+    let served = |turn: &Turn| {
+        let Some(again) = turn.asks_again else { return false };
+        let made_again = remade.get(&again.turn).is_some_and(|at| at.iter().any(|at| *at >= turn.at));
+        let gone_on = turn.answers.and_then(|last| placed.get(&last)).is_some_and(|(of, order)| *of == again.turn && newest.get(of).is_some_and(|n| n > order));
+        made_again || gone_on
+    };
     let mut open: Vec<OpenAsk> = asks
         .into_iter()
         .filter_map(|(id, turn)| {
             let mut held = messages.remove(&id).unwrap_or_default();
             held.sort_by_key(|(order, id, _)| (*order, *id));
-            if held.iter().any(|(_, message, _)| answered.contains(message)) {
+            if held.iter().any(|(_, message, _)| answered.contains(message)) || served(&turn) {
                 return None;
             }
             Some(OpenAsk { turn: id, room: turn.room, thread: turn.thread, asker: turn.author, at: turn.at, messages: held.iter().map(|(_, id, _)| *id).collect(), text: held.into_iter().map(|(_, _, text)| text).collect() })

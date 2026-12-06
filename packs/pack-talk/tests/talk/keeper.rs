@@ -846,3 +846,39 @@ fn an_ask_addressed_to_a_member_is_listed_in_full_as_its_open_ask_until_an_answe
     assert_eq!(thread.turns.iter().map(|t| t.turn).collect::<Vec<_>>(), [answer.turn]);
     assert_eq!(thread.turns[0].messages[0].text.as_deref(), Some("the receipts first"));
 }
+
+// F27: a request of `talk.turn.ask_again` holds no message, so no answer can name one. It is listed as the open ask
+// of the reply's author until the reply is made again (a turn that regenerates it) or gone on with (a message after
+// the one the request answers); a reply made again BEFORE the request does not close it.
+#[test]
+fn a_request_to_make_again_or_go_on_is_an_open_ask_of_the_replys_author_until_the_reply_is_made_again_or_gone_on_with() {
+    use pack_talk::forms::OpenAsks;
+    let mut room = a_room();
+    let member_a = room.person("member-a", Some(History::Full));
+    let asks = |room: &mut Room, who: Option<&LetIn>| -> OpenAsks { room.read(who, verbs::READ_ASKS, &()) };
+    let ask_again = |room: &mut Room, turn: Id, how: AskHow| -> Posted {
+        let frame = room.frame(&AskAgainArgs { room: room.room, ask: AskAgain { turn, how } });
+        decode(&done(room.vault.call(None, verbs::TURN_ASK_AGAIN, frame, room.place), &verbs::TURN_ASK_AGAIN).0)
+    };
+    // Made again: listed, still listed after a retry that came before it, closed by the retry after it.
+    let asked = room.posted(None, room.placing(None), "a question");
+    let reply = room.posted(Some(&member_a), room.placing(Some(asked.turn)), "a first answer");
+    let early = room.posted(Some(&member_a), TurnPlacing { regenerates: Some(reply.turn), ..room.placing(Some(asked.turn)) }, "an early second answer");
+    let request = ask_again(&mut room, reply.turn, AskHow::MakeAgain);
+    let open = asks(&mut room, Some(&member_a));
+    assert_eq!(open.asks.iter().map(|ask| (ask.turn, ask.messages.len())).collect::<Vec<_>>(), [(request.turn, 0)], "the request is the author's open ask: {open:?}");
+    assert!(asks(&mut room, None).asks.is_empty(), "the request is not addressed to the one who asked");
+    let again = room.posted(Some(&member_a), TurnPlacing { regenerates: Some(reply.turn), ..room.placing(Some(asked.turn)) }, "a third answer");
+    assert_ne!(again.turn, early.turn);
+    assert!(asks(&mut room, Some(&member_a)).asks.is_empty(), "the reply made again after the request closes it");
+    // Gone on with: listed until a message of the reply follows the one the request answers.
+    let args = PostArgs { placing: room.placing(Some(again.turn)), parts: vec![PartArgs { text: "half an answer".into(), quote: None }], end: End::Incomplete, level: None };
+    let frame = room.frame(&args);
+    let half: Posted = decode(&done(room.vault.call(Some(member_a.key.clone()), verbs::TURN_POST, frame, room.place), &verbs::TURN_POST).0);
+    let go_on = ask_again(&mut room, half.turn, AskHow::GoOn);
+    let open = asks(&mut room, Some(&member_a));
+    assert_eq!(open.asks.iter().map(|ask| ask.turn).collect::<Vec<_>>(), [go_on.turn], "{open:?}");
+    let more = room.posted(Some(&member_a), TurnPlacing { continues: Some(half.turn), ..room.placing(Some(half.turn)) }, " and the rest");
+    assert_eq!(more.turn, half.turn, "the same turn, gone on with");
+    assert!(asks(&mut room, Some(&member_a)).asks.is_empty(), "the reply gone on with closes the request");
+}

@@ -6,6 +6,9 @@
   that addresses the reader, and that no turn or message the reader is shown answers (`answers` names one of its messages),
   oldest first. An answer is a post in the ask's room (in its thread: `thread` and `head` the ask's turn) with `answers` its
   first message. The messages are read only for the rooms that hold an ask. No page and no cap: a person's open asks are few.
+- A request of `talk.turn.ask_again` (row read-hook-asks, F27 of the batch read of M1) holds no message, so no answer can
+  name one: it is listed as the open ask of the reply's author until the reply is made again (a turn that `regenerates`
+  it, written no earlier than the request) or gone on with (a message of the reply after the one the request `answers`).
 - The core's `checkin` asks are the Gate's (a held act, answered by a proof on an effect); this is the room's own ask, a turn.
 
 ## The keeper round's mend run 3 (Sun 6 Dec 2026; the reading of mend run 2; it wins where runs 1 and 2 differ)
