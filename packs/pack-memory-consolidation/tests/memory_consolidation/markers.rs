@@ -128,9 +128,10 @@ fn the_scheduled_job_opens_the_marker_over_two_live_replacements_of_one_claim_at
 }
 
 /// Line 4 of the third reading: ONE open marker per replaced claim and place. A third live replacement of the same
-/// claim at the same place, while the marker over the first two is open, opens no second marker beside it.
+/// claim at the same place, while the marker over the first two is open, JOINS it: the open marker is replaced by one
+/// over all three in the same batch, never a second open marker beside it.
 #[test]
-fn a_third_live_replacement_at_the_place_of_an_open_marker_opens_no_second_marker_beside_it() {
+fn a_third_live_replacement_at_the_place_of_an_open_marker_joins_it_and_opens_no_second_marker_beside_it() {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(fixture::declaration(), fixture::Body(fixture::declaration())));
     vault.install(&declaration());
     vault.install(&fixture::declaration());
@@ -146,7 +147,10 @@ fn a_third_live_replacement_at_the_place_of_an_open_marker_opens_no_second_marke
     let again: UpkeepRun = vault.owner(verbs::UPKEEP, &(), home());
     vault.tick_after(HOUR);
     let health: Health = vault.owner(verbs::HEALTH, &(), home());
-    assert_eq!((again.markers_opened, health.open_markers), (0, 1), "one open marker for one replaced claim at one place: {again:?} {health:?}");
+    assert_eq!((again.refused, health.open_markers), (0, 1), "one open marker for one replaced claim at one place: {again:?} {health:?}");
+    let mut all = vec![member(ana, one), member(ana, two), member(ana, three)];
+    all.sort();
+    assert_eq!(markers_of(&mut vault, ana), vec![all], "the open marker holds all three members");
 }
 
 /// Line 2 of the third reading (HIGH): a run that reads a full run's claims, the last of them still proposed (Memory

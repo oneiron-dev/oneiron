@@ -469,24 +469,28 @@ impl ConsolidateBody {
                 }
             };
             let by_old = live_replacements_by_old(about.iter().map(|(key, row, claim)| (key, row.place, claim.supersedes.map(|c| c.0).filter(|_| is_head(row, claim)))));
-            // The members of every marker that is still open, or whose members this act is not shown whole (it cannot
-            // tell that one closed): a group that shares a member with one opens no second marker beside it (line 4 of
-            // the third reading). A replacement replaces one claim, so a shared member means the same claim and place.
-            let opened: Vec<Vec<RowKey>> = about
+            // Every marker that is still open, or whose members this act is not shown whole (it cannot tell that one
+            // closed), with its members and whether it shows them all. ONE open marker per replaced claim and place
+            // (line 4 of the third reading): a group that shares a member with one (a replacement replaces one claim,
+            // so the same claim and place) opens none beside it; a group with a member the open marker lacks JOINS it,
+            // the open marker replaced by the wider one in the same batch, when this act is shown all its members.
+            let opened: Vec<(&RowKey, Vec<RowKey>, bool)> = about
                 .iter()
                 .filter(|(_, row, _)| row.kind == kinds::CONFLICT_OPEN)
-                .filter_map(|(key, row, claim)| core.memory().sources_of(view, key).filter(|s| s.not_shown > 0 || self.open_marker_members(cx, view, core, key, row, claim).is_some()).map(|s| s.shown))
+                .filter_map(|(key, row, claim)| core.memory().sources_of(view, key).filter(|s| s.not_shown > 0 || self.open_marker_members(cx, view, core, key, row, claim).is_some()).map(|s| (key, s.shown, s.not_shown == 0)))
                 .collect();
             let rows: BTreeMap<&RowKey, &Row> = about.iter().map(|(key, row, _)| (key, row)).collect();
             for old in olds {
                 let live: Vec<(RowKey, Row)> = by_old.get(&old).into_iter().flatten().map(|(key, _)| ((*key).clone(), rows[*key].clone())).collect();
                 for members in two_live_replacements(live.iter().map(|(key, row)| (key.clone(), row.place))) {
-                    if opened.iter().any(|open| open.iter().any(|member| members.contains(member))) {
-                        continue;
-                    }
+                    let joined = match opened.iter().find(|(_, open, _)| open.iter().any(|member| members.contains(member))) {
+                        Some((_, open, whole)) if !whole || members.iter().all(|member| open.contains(member)) => continue,
+                        Some((marker, _, _)) => Some(*marker),
+                        None => None,
+                    };
                     let in_group: BTreeSet<&RowKey> = members.iter().collect();
                     let group: Vec<&(RowKey, Row)> = live.iter().filter(|(key, _)| in_group.contains(key)).collect();
-                    match self.marker(cx, view, core, subject, old, &members, &group) {
+                    match self.marker(cx, view, core, subject, old, &members, &group, joined) {
                         Ok(put) => {
                             batch = batch.and(put);
                             run.markers_opened += 1;
@@ -546,9 +550,10 @@ impl ConsolidateBody {
 
     /// The marker over the live replacements `members` of one claim, at their one place. The pack's own job writes it
     /// as an agent's inference under the id the Gate proves for it (the door keeps a body's class unless it claims a
-    /// person; line 1 of the third reading); a person's act writes it under that person's proved class.
+    /// person; line 1 of the third reading); a person's act writes it under that person's proved class. With `joined`,
+    /// the open marker it widens is replaced by it in the same batch (Memory's replace of the pack's own claim).
     #[allow(clippy::too_many_arguments)]
-    fn marker(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, subject: EntityId, old: Id, members: &[RowKey], live: &[&(RowKey, Row)]) -> Result<Batch, Refusal> {
+    fn marker(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, subject: EntityId, old: Id, members: &[RowKey], live: &[&(RowKey, Row)], joined: Option<&RowKey>) -> Result<Batch, Refusal> {
         let stored: Vec<&[u8]> = members.iter().map(|m| m.key.as_slice()).collect();
         let origin = Id::of(MARKER_ORIGIN, &[&[old.to_stored().as_slice()], stored.as_slice()].concat()).to_stored().to_vec();
         let level = live.iter().filter_map(|(_, row)| row.read::<ClaimBody>()).map(|c| c.level).max().unwrap_or(0);
@@ -557,7 +562,12 @@ impl ConsolidateBody {
         if cx.is_own_act_of(&PACK) {
             wcx.writer.class = WriterClass::Agent;
         }
-        core.memory().state_claim(view, self.kind(&kinds::CONFLICT_OPEN), &wcx, new).map(|(_, batch)| batch)
+        let kind = self.kind(&kinds::CONFLICT_OPEN);
+        match joined {
+            Some(open) => core.supersede_own_claim(view, kind, &wcx, open, new),
+            None => core.memory().state_claim(view, kind, &wcx, new),
+        }
+        .map(|(_, batch)| batch)
     }
 
     /// The score of a strength row at the act's moment, per mille, and whether the page offers it to the archive
