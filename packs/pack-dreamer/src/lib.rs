@@ -160,9 +160,9 @@ pub mod keys {
     pub const REMINDER_QUOTED_CHARS: Name = Name::new("dreamer.stewardship.reminder.quoted_chars");
     /// The most bytes a reminder's wording holds.
     pub const REMINDER_WORDING_BYTES: Name = Name::new("dreamer.stewardship.reminder.wording_bytes");
-    /// The most rows one pass (`dreamer.pass`) reads.
+    /// The most rows ONE PAGE of a pass (`dreamer.pass`) reads; a longer pass is read in pages.
     pub const PASS_ROWS_MAX: Name = Name::new("dreamer.pass.rows_max");
-    /// The most bytes of text one pass reads, and the most its answer holds.
+    /// The most bytes of text ONE PAGE of a pass reads (past its first row); a longer pass is read in pages.
     pub const PASS_BYTES_MAX: Name = Name::new("dreamer.pass.bytes_max");
 }
 

@@ -21,8 +21,9 @@ fn the_declaration_validates_with_one_coded_pass_pins_fifteen_files_and_its_pin_
     assert_eq!(d.verbs.iter().map(|v| v.name.clone()).collect::<Vec<_>>(), vec![crate::verbs::PASS], "one verb: the pass");
     assert!(d.jobs.is_empty() && d.hooks.is_empty() && d.requests.shapes.is_empty(), "no job, no hook, no request of its own");
     let asked: BTreeSet<Name> = d.grant_asked.powers.iter().cloned().collect();
-    assert_eq!(asked, crate::body::outside::POWERS.into_iter().collect(), "the Grant asked is model-routing's four calls");
-    assert!(!asked.iter().any(|p| p.as_str().starts_with("memory.")), "no power of Memory's: the pass writes through the caller's act");
+    let pages = [crate::verbs::PASS, core_pack_api::decls::grant::powers::READ];
+    assert_eq!(asked, crate::body::outside::POWERS.into_iter().chain(pages).collect(), "the Grant asked is model-routing's four calls, and the pass with Memory's read, which a long pass needs for each page");
+    assert!(!asked.iter().any(|p| p.as_str().starts_with("memory.") && *p != core_pack_api::decls::grant::powers::READ), "no power of Memory's but its read: the pass writes through the caller's act");
     assert!(d.agents.is_empty() && d.hears.is_empty() && d.ports_offered.is_empty() && d.ports_filled.is_empty());
     assert_eq!(d.kinds.iter().map(|k| k.name.clone()).collect::<Vec<_>>(), vec![kinds::NOTE, kinds::FINDING, kinds::SUGGESTION]);
     assert_eq!(d.keys.len(), 24);

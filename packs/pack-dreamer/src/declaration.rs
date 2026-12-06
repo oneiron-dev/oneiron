@@ -25,7 +25,10 @@ use std::collections::BTreeMap;
 /// gains the rule of which prompt an extraction uses: the minor number rose. No row of the landed form changes.
 /// 0.4.0: the pack takes a compiled body with ONE verb, `dreamer.pass` (read rows, ask the model once, write one
 /// note), its two bounds, its pinned instruction (a fifteenth file) and a Grant of model-routing's four calls.
-pub const VERSION: Version = Version::new(0, 4, 0);
+/// 0.5.0: a long pass is read in pages, never refused: the two bounds are the size of one page, each page is an inner
+/// `dreamer.pass` (so the Grant asked holds the pass's own power and `memory.read` too), and the model's answer has no
+/// bound of its own.
+pub const VERSION: Version = Version::new(0, 5, 0);
 
 const MINUTE_MS: u64 = 60_000;
 const HOUR_MS: u64 = 60 * MINUTE_MS;
@@ -44,8 +47,10 @@ pub fn declaration() -> Declaration {
     d.verbs = vec![VerbDecl::write(verbs::PASS, forms::PASS_ASKED, forms::PASS_DONE, REVERSIBLE_WORK, Undo::OneWay, &[effects::ROWS])];
     // Who may call it: the Owner, and whoever a Grant names (the design's answer 4 A): no role preset.
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: Vec::new() };
-    // The model calls that run inside the caller's act: every holder on the way narrows them. No `memory.write`.
-    d.grant_asked = GrantAsked { powers: outside::POWERS.into_iter().collect() };
+    // The model calls that run inside the caller's act: every holder on the way narrows them; and the pass's own verb
+    // with `memory.read`, which a long pass needs for each page: the page is an inner act judged under the pack too, so
+    // the pack's read lets the CALLER's reader through (the act's view is still the caller's). No `memory.write`.
+    d.grant_asked = GrantAsked { powers: outside::POWERS.into_iter().chain([verbs::PASS, core_pack_api::decls::grant::powers::READ]).collect() };
     d.files = files::ALL
         .iter()
         .map(|(path, bytes)| FileDecl::of(path, bytes))
@@ -149,9 +154,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         interval(keys::FOLLOWUP_ESCALATION_AFTER_MS, 7 * DAY_MS),
         int(keys::REMINDER_QUOTED_CHARS, 400, CompareRule::SmallerIsStricter),
         int(keys::REMINDER_WORDING_BYTES, 4_096, CompareRule::SmallerIsStricter),
-        // The two bounds of one pass.
-        int(keys::PASS_ROWS_MAX, body::ROWS_MAX, CompareRule::SmallerIsStricter),
-        int(keys::PASS_BYTES_MAX, body::BYTES_MAX, CompareRule::SmallerIsStricter),
+        // The size of one page of a pass: a longer pass is read in pages, so neither refuses work.
+        int(keys::PASS_ROWS_MAX, body::ROWS_MAX, CompareRule::NotComparable),
+        int(keys::PASS_BYTES_MAX, body::BYTES_MAX, CompareRule::NotComparable),
     ]
 }
 

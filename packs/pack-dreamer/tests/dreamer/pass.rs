@@ -198,3 +198,39 @@ fn a_reader_not_shown_one_source_reads_no_word_of_the_note_and_the_erase_of_a_so
     assert!(reads_row(&mut vault, None, &note, home()).is_none(), "the erase of a source took the note");
     assert_eq!(holding(&mut vault, b"curlew-line"), Vec::<String>::new(), "no stored row keeps a word of the model's answer");
 }
+
+/// F43 of the batch read of M1: a pass over 65 rows and over 65,536 bytes of text is NOT refused; it completes in
+/// pages. Each page is asked once and leaves its own note; the pass's note is written from all 65 rows and holds the
+/// lines of every page, in order. Every row is read by exactly one ask, and no ask reads more than one page holds.
+#[test]
+fn a_pass_over_65_rows_and_over_65536_bytes_completes_in_pages() {
+    let mut vault = vault();
+    let about = EntityId(vault.let_in("a person", None).person.0);
+    let filler = "x".repeat(1_100);
+    let rows: Vec<RowKey> = (0..65)
+        .map(|i| {
+            let origin = format!("source/paged-{i:03}");
+            owner_states_source(&mut vault, about, (origin.as_bytes(), &format!("dunlin-{i:03} {filler}")), home())
+        })
+        .collect();
+    assert!(rows.len() > 64 && rows.len() * filler.len() > 65_536, "the pass is over both of the old caps");
+    let passed = owner_passes(&mut vault, rows, home());
+    assert_eq!(passed.sources, 65, "the note is written from all 65 rows");
+    let asked = sent(&mut vault);
+    assert!(asked.len() >= 2, "the pass was read in pages: {} asks", asked.len());
+    for i in 0..65 {
+        let marker = format!("dunlin-{i:03} ");
+        assert_eq!(asked.iter().filter(|text| text.contains(&marker)).count(), 1, "row {i} is read by exactly one ask");
+    }
+    for text in &asked {
+        let in_this = (0..65).filter(|i| text.contains(&format!("dunlin-{i:03} "))).count();
+        assert!((1..=64).contains(&in_this), "an ask reads one page of 1 to 64 rows, not {in_this}");
+        assert!(in_this * filler.len() <= 65_536 + filler.len(), "an ask reads no more text than a page holds");
+    }
+    let lines: Option<String> = vault.owner(READ_DOCUMENT, &passed.note, home());
+    assert_eq!(lines, Some(vec![REPLY; asked.len()].join("\n\n")), "the pass's note holds the lines of every page");
+    let seen = reads_row(&mut vault, None, &note_key(&passed.note), home()).expect("the Owner reads the pass's note");
+    assert_eq!(seen.row.kind, kinds::NOTE);
+    let notes = scan(&mut vault).into_iter().filter(|(key, row)| row.kind == kinds::NOTE && key.table == TABLE_ENTITY).count();
+    assert_eq!(notes, asked.len() + 1, "one note for each page and one for the pass");
+}

@@ -1,9 +1,11 @@
 //! The body: ONE coded Dreamer pass (`dreamer.pass`). It reads the rows it is handed through the act's own view (the
 //! caller's reader, narrowed by the Gate), asks the Dreamer's model ONCE through model-routing's
 //! `model.generate.unkept`, and writes ONE `dreamer.note` whose `written_from` is every row it read: the reader rule
-//! and the erase of a source then come from Memory's lineage. A refusal writes nothing and sends nothing.
+//! and the erase of a source then come from Memory's lineage. A refusal writes nothing and sends nothing. A pass
+//! longer than one page (`dreamer.pass.rows_max` rows, `dreamer.pass.bytes_max` bytes of text) is read in pages: each
+//! page is an inner pass with its own ask and note, and the pass writes one note from them. No length is refused.
 //!
-//! The steps (the model-call design, part e): the bounds; the reads; the model's row by the switch and one
+//! The steps (the model-call design, part e): the rows; the reads; the pages; the model's row by the switch and one
 //! `model.bind` (every able offer of the switch's model, none paid by use; its moment starts the call's deadline, the
 //! same at a run again); the ask, which waits on `Held`; the note.
 //! The kept output is ids and a count, no word of the model, so a repeat of the call after `Held` finds it.
@@ -82,7 +84,7 @@ pub mod words {
     /// The pass wrote its note.
     pub const PASSED: Name = Name::new("dreamer.passed");
     pub const RECEIPTS: [Name; 1] = [PASSED];
-    /// No row, more rows than `dreamer.pass.rows_max`, or more text than `dreamer.pass.bytes_max`.
+    /// No row was named (the word's name is older than the pages: a pass of any length is read).
     pub const OVER_BOUND: Name = Name::new("dreamer.over_bound");
     /// A row that is not there or not shown to the caller: one answer for both.
     pub const SOURCE_NOT_SHOWN: Name = Name::new("dreamer.source_not_shown");
@@ -245,7 +247,7 @@ pub mod routing {
 /// The instruction the model is asked with, the pinned file [`crate::files::PASS`].
 pub const PASS_TEXT: &str = include_str!("../programs/pass.md");
 
-/// Today's bounds of one pass (the smaller the stricter).
+/// Today's size of ONE PAGE of a pass: a longer pass is read page by page, never refused.
 pub const ROWS_MAX: i64 = 64;
 pub const BYTES_MAX: i64 = 65_536;
 
@@ -329,17 +331,15 @@ fn pass(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &core_pack
     if cx.is_own_act_of(&PACK) {
         return Err(Refusal::new(words::NEEDS_A_CALLER, "a pass is called by a person; the pack's own act has no caller"));
     }
-    // 1. BOUNDS.
-    let rows_max = int_key(cx, &keys::PASS_ROWS_MAX, ROWS_MAX);
-    let bytes_max = int_key(cx, &keys::PASS_BYTES_MAX, BYTES_MAX);
+    // 1. THE ROWS, each once. A pass of any length is read: a long one in pages (step 2b), never refused.
     let mut rows: Vec<RowKey> = Vec::new();
     for key in &asked.rows {
         if !rows.contains(key) {
             rows.push(key.clone());
         }
     }
-    if rows.is_empty() || i64::try_from(rows.len()).unwrap_or(i64::MAX) > rows_max {
-        return Err(Refusal::new(words::OVER_BOUND, format!("a pass reads from 1 to {rows_max} rows; {} were named", rows.len())));
+    if rows.is_empty() {
+        return Err(Refusal::new(words::OVER_BOUND, "a pass reads at least one row; none was named"));
     }
     // 2. READ each row through the act's own view.
     let mut read = Vec::with_capacity(rows.len());
@@ -355,9 +355,24 @@ fn pass(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &core_pack
         world = world.or(at);
         read.push(one);
     }
-    let bytes: usize = read.iter().map(|one| one.text.len()).sum();
-    if i64::try_from(bytes).unwrap_or(i64::MAX) > bytes_max {
-        return Err(Refusal::new(words::OVER_BOUND, format!("the rows hold {bytes} bytes of text; a pass reads at most {bytes_max}")));
+    // 2b. PAGES: more rows or more text than one page holds is read page by page. Each page is a pass of its own (an
+    // inner act of this same verb, with its own ask and its own note); its answer is kept, so a pass that waited on a
+    // later page and runs again finds the earlier pages done. Then this pass writes ONE note from all of them.
+    let pages = pages_of(&read, int_key(cx, &keys::PASS_ROWS_MAX, ROWS_MAX), int_key(cx, &keys::PASS_BYTES_MAX, BYTES_MAX));
+    if pages.len() > 1 {
+        let mut lines = Vec::with_capacity(pages.len());
+        for page in &pages {
+            let page_asked = forms::PassAsked { rows: page.clone().map(|i| rows[i].clone()).collect() };
+            let page_done = match core.call_verb(&verbs::PASS, &framed(&page_asked)) {
+                InnerCall::Done(bytes) => postcard::from_bytes::<forms::PassDone>(&bytes).map_err(|_| Refusal::new(words::UNREADABLE, "a page's answer does not read as its form"))?,
+                InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+                InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::SOURCE_NOT_SHOWN, "a page of this pass was read before and its rows are not shown now")),
+                InnerCall::Refused(refusal) => return Err(refusal),
+            };
+            let text = core.memory().read_document(view, page_done.note).unwrap_or_default();
+            lines.push(text.trim().to_string());
+        }
+        return write_note(cx, view, core, kind, &rows, &read, lines.join("\n\n"));
     }
     // 3. THE MODEL: the switch's position, its row, and the role named as the position.
     let position = cx.settings.get(&model_switch::KEY).cloned().unwrap_or(Value::Name(model_switch::FIRST));
@@ -408,11 +423,32 @@ fn pass(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &core_pack
         return Err(Refusal::new(words::ANSWER_UNUSABLE, "the model's answer does not read as its form"));
     };
     let text: String = head.parts.iter().filter_map(|part| if let routing::Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("");
-    let answer_max = usize::try_from(bytes_max).unwrap_or(usize::MAX);
-    if text.trim().is_empty() || text.len() > answer_max {
-        return Err(Refusal::new(words::ANSWER_UNUSABLE, "the model's answer is empty or over the bound; it is not asked again"));
+    if text.trim().is_empty() {
+        return Err(Refusal::new(words::ANSWER_UNUSABLE, "the model's answer is empty; it is not asked again"));
     }
-    // 5. WRITE ONE NOTE from every row read, at the act's place, at the band of the highest source.
+    write_note(cx, view, core, kind, &rows, &read, text.trim().to_string())
+}
+
+/// The pages of a pass, as ranges of the rows read, in their order: a page holds at most `rows_max` rows and, past its
+/// first row, at most `bytes_max` bytes of their text. A row longer than a page is a page alone; nothing is refused.
+fn pages_of(read: &[Read], rows_max: i64, bytes_max: i64) -> Vec<std::ops::Range<usize>> {
+    let rows_max = usize::try_from(rows_max).unwrap_or(0).max(1);
+    let bytes_max = usize::try_from(bytes_max).unwrap_or(0);
+    let mut pages = Vec::new();
+    let (mut start, mut bytes) = (0, 0usize);
+    for (i, one) in read.iter().enumerate() {
+        if i > start && (i - start >= rows_max || bytes.saturating_add(one.text.len()) > bytes_max) {
+            pages.push(start..i);
+            (start, bytes) = (i, 0);
+        }
+        bytes = bytes.saturating_add(one.text.len());
+    }
+    pages.push(start..read.len());
+    pages
+}
+
+/// 5. WRITE ONE NOTE from every row read, at the act's place, at the band of the highest source.
+fn write_note(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &core_pack_api::rows::store::KindDecl, rows: &[RowKey], read: &[Read], text: String) -> Result<Answer, Refusal> {
     let level = read.iter().map(|one| one.level).max().unwrap_or(0);
     let writer = WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at };
     let fields: BTreeMap<String, String> = [(note_fields::JOB.to_string(), verbs::PASS.as_str().to_string())].into();
@@ -424,7 +460,7 @@ fn pass(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &core_pack
         level,
         document: Some(text.trim().to_string()),
         source: Source::Inferred,
-        written_from: rows.clone(),
+        written_from: rows.to_vec(),
     };
     let (note, batch) = core.memory().put_entity(view, kind, &writer, new)?;
     let done = forms::PassDone { note, sources: u32::try_from(rows.len()).unwrap_or(u32::MAX) };

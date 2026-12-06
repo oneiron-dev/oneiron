@@ -117,7 +117,7 @@ fn the_pack_installs_with_no_body_its_kinds_keys_and_files_are_in_force_pinned_b
     assert_eq!(pinned.kinds.iter().map(|k| k.name.clone()).collect::<std::collections::BTreeSet<_>>(), [kinds::NOTE, kinds::FINDING, kinds::SUGGESTION].into(), "three kinds");
     assert!(pinned.jobs.is_empty() && pinned.agents.is_empty(), "no job, no agent");
     assert_eq!(pinned.verbs.iter().map(|v| v.name.clone()).collect::<Vec<_>>(), vec![verbs::PASS], "one verb: the pass");
-    assert!(pinned.grant_asked.powers.iter().all(|p| p.as_str().starts_with("model.")), "the Grant asked is model-routing's calls alone");
+    assert!(pinned.grant_asked.powers.iter().all(|p| p.as_str().starts_with("model.") || [verbs::PASS, powers::READ].contains(p)), "the Grant asked is model-routing's calls, and the pass with Memory's read for its pages");
     let found = (row, read);
     let table = model::table_text();
     let pass = pack_dreamer::body::PASS_TEXT;
@@ -153,8 +153,8 @@ fn the_pack_installs_with_no_body_its_kinds_keys_and_files_are_in_force_pinned_b
     let grants: Vec<GrantRow> = vault.rows_of(&TABLE_GRANT);
     vault.reopen();
     assert!(!grants.is_empty(), "the vault's grants are read (the Owner's own stands)");
-    let of_the_pack = |row: &GrantRow| matches!(row, GrantRow::Vault { grant, .. } if grant.holder == pack_holder(&PACK) && grant.powers.iter().any(|p| !p.as_str().starts_with("model.")));
-    assert!(!grants.iter().any(of_the_pack), "the install gave the pack no power but model-routing's calls");
+    let of_the_pack = |row: &GrantRow| matches!(row, GrantRow::Vault { grant, .. } if grant.holder == pack_holder(&PACK) && grant.powers.iter().any(|p| !p.as_str().starts_with("model.") && ![verbs::PASS, powers::READ].contains(p)));
+    assert!(!grants.iter().any(of_the_pack), "the install gave the pack no power but model-routing's calls, and the pass with Memory's read for its pages");
 }
 
 /// The job half of the sentence 6.1, as it stands today: a build that compiles the pack WITH its ten jobs and their
@@ -183,7 +183,7 @@ fn todays_build_refuses_the_dreamers_jobs_for_the_agent_the_pack_does_not_bring_
 /// now gives it, with the one extraction prompt.
 #[test]
 fn a_stored_value_of_the_switch_of_the_landed_form_selects_the_same_position_in_a_fresh_vault_of_the_new_version() {
-    assert_eq!(pack_dreamer::VERSION, core_pack_api::Version::new(0, 4, 0));
+    assert_eq!(pack_dreamer::VERSION, core_pack_api::Version::new(0, 5, 0));
     let mut vault = vault();
     let landed_form = Value::Name(Name::new("dreamer.model.second"));
     let set = vault.set_signed(None, model_switch::KEY, landed_form);
@@ -434,7 +434,7 @@ fn todays_core_refuses_a_finding_of_the_packs_kind_to_the_owner_too_need_core_wr
     let tried = refused(vault.owner_frame(STATE_CLAIM, memory_frame_at(home(), &StateClaimInput { source: Source::Inferred, ..finding }), home()));
     assert_eq!(tried.word.as_str(), "gate.row_of_a_packs_kind", "the core's verb writes no claim of the pack's kind: {tried}");
     let declared = declaration();
-    assert!(declared.agents.is_empty() && !declared.grant_asked.powers.iter().any(|p| p.as_str().starts_with("memory.")), "the Dreamer is wired only when BOTH needs stand: the core does not yet narrow a write power to a kind, so no agent is brought and no power of Memory's asked");
+    assert!(declared.agents.is_empty() && !declared.grant_asked.powers.iter().any(|p| p.as_str().starts_with("memory.") && *p != powers::READ), "the Dreamer is wired only when BOTH needs stand: the core does not yet narrow a write power to a kind, so no agent is brought and no power of Memory's but its read asked");
     assert!(scan(&mut vault).iter().all(|(_, row)| !row.kind.is_under(&PACK)), "no finding stands");
     assert_eq!(holding(&mut vault, b"dunlin-finding"), Vec::<String>::new(), "and none of its words was kept");
     vault.erase(&source, home());
@@ -511,12 +511,12 @@ fn a_pass_handed_a_row_its_caller_is_not_shown_refuses_and_nothing_leaves() {
     assert_nothing_written_or_journalled(&mut vault);
 }
 
-/// The bounds and the refusals before the ask: no row, more rows than `dreamer.pass.rows_max`, more text than
-/// `dreamer.pass.bytes_max` (each lowered by the Owner), and a pass whose role binds no able offer (no model is
-/// installed) each refuse with their word, write nothing and journal nothing. The shown row is read: the pass gets
-/// past the read to the model's binding.
+/// The refusals before the ask: no row, and a pass whose role binds no able offer (no model is installed), each
+/// refuse with their word, write nothing and journal nothing. More rows than `dreamer.pass.rows_max` and more text
+/// than `dreamer.pass.bytes_max` (each lowered by the Owner) are NOT refused: the pass reads them in pages and the
+/// first page goes on to the model's binding.
 #[test]
-fn a_pass_refuses_no_row_too_many_rows_too_many_bytes_and_a_model_not_bound_and_writes_nothing() {
+fn a_pass_refuses_no_row_and_a_model_not_bound_pages_more_rows_and_bytes_than_a_page_and_writes_nothing() {
     let mut vault = vault();
     let about = EntityId(vault.let_in("a person", None).person.0);
     let first = owner_states_source(&mut vault, about, (b"source/bound-1", "godwit-first"), home());
@@ -526,9 +526,10 @@ fn a_pass_refuses_no_row_too_many_rows_too_many_bytes_and_a_model_not_bound_and_
     assert_eq!(unbound.word, words::MODEL_NOT_BOUND, "two shown rows within the bounds reach the model's binding: {unbound}");
     let set = vault.set_signed(None, keys::PASS_ROWS_MAX, Value::Int(1));
     vault.done_or_confirmed(set, &SET);
-    assert_eq!(refused(pass_by(&mut vault, None, vec![first.clone(), second.clone()], home())).word, words::OVER_BOUND, "two rows over a bound of one");
+    assert_eq!(refused(pass_by(&mut vault, None, vec![first.clone(), second.clone()], home())).word, words::MODEL_NOT_BOUND, "two rows over a page of one are paged, not refused");
     let set = vault.set_signed(None, keys::PASS_BYTES_MAX, Value::Int(4));
     vault.done_or_confirmed(set, &SET);
-    assert_eq!(refused(pass_by(&mut vault, None, vec![first], home())).word, words::OVER_BOUND, "a row's text over a bound of four bytes");
+    assert_eq!(refused(pass_by(&mut vault, None, vec![first.clone()], home())).word, words::MODEL_NOT_BOUND, "a row's text over a page of four bytes is a page alone, not refused");
+    assert_eq!(refused(pass_by(&mut vault, None, vec![first, second], home())).word, words::MODEL_NOT_BOUND, "two rows over a page of four bytes are paged, not refused");
     assert_nothing_written_or_journalled(&mut vault);
 }
