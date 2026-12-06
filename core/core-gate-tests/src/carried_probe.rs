@@ -280,8 +280,11 @@ fn todays_limit_a_members_forwarded_send_is_held_and_the_bridge_is_told_only_tha
 /// which rule spares the ask; a forward over a carry session must carry owner grade never (the design's part c).
 /// THE TRUE REASON (DESIGN-READING line 11; the design's line 67 names the wrong one): the ask is spared NOT by
 /// `FirstProof` (`proved_owner` is false for a carried actor), but because the Owner's Grant has the role owner and
-/// that role's cell for an outbound send is never-ask (Check-in's mode table). A forward withholds owner grade and
-/// is still spared that ask, as the Owner's direct call is: it is judged as the caller's own call.
+/// that role's cell for an outbound send is never-ask (Check-in's mode table). THE FORWARD DIFFERS (the mend of the
+/// carried call's first run): a forward's mode, and that of every act under it, is composed WITHOUT the owner role,
+/// so the Owner's forwarded send asks as a member's would and, asking, is refused `gate.carry_would_hold` until held
+/// forwards are built (`carried_call::the_owners_forwarded_send_asks_as_a_members_and_is_refused_would_hold`). This
+/// probe's call through a bridge with the power is no forward, and still lands with no ask.
 #[test]
 fn todays_limit_the_owners_send_through_a_bridge_lands_with_no_ask_like_a_direct_call() {
     let dir = tempfile::tempdir().expect("a temporary folder");
