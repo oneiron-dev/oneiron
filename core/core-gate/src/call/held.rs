@@ -333,6 +333,34 @@ impl FrozenOrigin {
     }
 }
 
+impl FrozenOrigin {
+    /// The rows the act is BOUND to (a fill bound to a row keeps the request made from that row's version), at
+    /// any depth of the act that carries it; not the rows it only read or named.
+    pub(crate) fn bound_rows(&self, out: &mut BTreeSet<RowKey>) {
+        match self {
+            FrozenOrigin::BoundFill { fill, row, .. } => {
+                out.insert(row.clone());
+                fill.bound_rows(out);
+            }
+            FrozenOrigin::ReadRows { act, .. } | FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalleeRows { act, .. } | FrozenOrigin::CalledBy { act, .. } => act.bound_rows(out),
+            _ => {}
+        }
+    }
+}
+
+/// The rows the engine holds under a hold of its own (ARCH-0038 `#held-version-purge`, F10): every row a HELD act is
+/// bound to, at the version it was held at. A peer's purge of one waits until the act is answered or dropped
+/// (Replica's `replica.purge_under_hold`); this machine's own erase ends such an act instead (the sweep's drop).
+pub(crate) fn rows_under_hold(view: &dyn View) -> BTreeSet<RowKey> {
+    let mut out = BTreeSet::new();
+    for (_, row) in view.scan(&crate::kinds::TABLE_HELD, &[]) {
+        if let Some(act) = row.read::<HeldAct>() {
+            act.origin.bound_rows(&mut out);
+        }
+    }
+    out
+}
+
 /// The one judgement of a bound row: it is there, at the version the act was admitted at.
 pub(crate) fn stands_at(view: &dyn View, row: &RowKey, revision: &Id) -> bool {
     view.get(row).is_some_and(|stands| stands.version() == *revision)

@@ -43,8 +43,9 @@ impl HandedValues {
             this_carries: carriage_of(&gate.folded.grant, this),
             sender_carries: carriage_of(&gate.folded.grant, from),
             tables: gate.tables.clone(),
-            // TRIAL[gate-g7r-6]: no notion keeps the engine's own holds on a row (replica-15); the set is empty, so a replayed purge is never refused for a hold.
-            under_hold: BTreeSet::new(),
+            // F10 (gate-g7r-6 mended): the engine's own holds travel with every receive, read from the same view: each
+            // row a held act is bound to. A replayed purge of one, or of a row its reach meets here, waits for release.
+            under_hold: crate::call::rows_under_hold(view),
             protected: protected_tables(),
             removed_through: removal_cuts(&gate.folded.machine, view),
             // TRIAL[gate-g7r-7]: the fold pins no catalogue row (`pack.install` has no rule, NOTES-G4); with no pin a catalogue row is proved by its own digest only, which proves the bytes and not who installed them.

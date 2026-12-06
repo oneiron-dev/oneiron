@@ -40,7 +40,7 @@ pub(crate) mod arming;
 mod hands;
 pub(crate) mod heard;
 mod held;
-pub(crate) use held::read_stands;
+pub(crate) use held::{read_stands, rows_under_hold};
 mod hooks;
 mod made_with;
 #[cfg(feature = "opened_for_its_tests")]

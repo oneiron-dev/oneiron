@@ -647,7 +647,11 @@ pub(crate) fn erase_statement_said(
     while let Some(k) = todo.pop() {
         let mut part_keys = parts_of(view, &k);
         if let Some(Mark::Deleted { parts, .. }) = mark_of(view, &k) {
-            part_keys.extend(parts);
+            // The parts a delete mark names are bytes a sender may have written (F09): a part walks on only where
+            // this machine relates it to the deleted row, or where it was deleted here too (its own mark, judged
+            // when it landed, says so: no row that stands is reached through the list).
+            let related = related_reach(view, &k, None, &parts);
+            part_keys.extend(parts.into_iter().filter(|p| related.contains(p) || matches!(mark_of(view, p), Some(Mark::Deleted { .. }))));
         }
         let parts = part_keys.into_iter().map(|p| (p, Reach::PartOf(k.clone())));
         let said = said.filter(|_| k == *asked);
@@ -680,6 +684,57 @@ pub(crate) fn erase_statement_said(
         }
     }
     (EraseStatement { asked: asked.clone(), reach }, met)
+}
+
+/// True when `row` is ONE step of a reach from `from` that this machine can see for itself (ARCH-0038: an erase
+/// reaches a row's parts and its declared or derived dependants, never unrelated content of the same kind): a part
+/// by key (an entity's document, claims and edges from and to it, as [`parts_of`]; a row whose key hangs on a key
+/// that starts with a stored id, as [`declared_with`]), a row whose held lineage names `from`, or an entity bound
+/// to go with `from`'s erase. Read from keys and this machine's own rows, never from a list a sender wrote.
+fn one_step_from(view: &dyn View, from: &RowKey, row: &RowKey) -> bool {
+    if from.table == crate::TABLE_ENTITY && Id::from_stored(&from.key).is_some() {
+        let under = [TABLE_DOCUMENT, TABLE_CLAIM, TABLE_EDGE].contains(&row.table) && row.key.starts_with(&from.key);
+        let edge_to = row.table == TABLE_EDGE && row.key.len() >= 66 && row.key[33..66] == from.key[..];
+        if under || edge_to {
+            return true;
+        }
+    }
+    (subject_of_key(&from.key).is_some() && hangs_on(&from.key, &row.key))
+        || lineage_of(view, row).is_some_and(|l| l.sources.contains_key(from))
+        || crate::goes_with::is_bound(view, from, row)
+}
+
+/// THE check of a reach a stored list names (F09): an erase case's reach on the asked row's mark, a delete mark's
+/// parts. Replica lands a mark as sent, so those lists are bytes a sender may have written; the fence of a table
+/// says only that a key is of a kind Memory takes out, not that it belongs to THIS subject. Of `named`, in order,
+/// the keys this machine relates to `subject`: the subject itself; a row that carries here the mark of the erase
+/// `case` (this machine's own walk, its purge, or that row's own mark judged when it arrived, wrote it); and,
+/// step by step from the subject, a row one step of a reach ([`one_step_from`]) from a row already related. A key
+/// none of these relate stays out: an erase never reaches an unrelated row through a list.
+pub(crate) fn related_reach(view: &dyn View, subject: &RowKey, case: Option<&RowKey>, named: &[RowKey]) -> Vec<RowKey> {
+    let of_case = |k: &RowKey| case.is_some_and(|c| matches!(mark_of(view, k), Some(Mark::Erased { case: held, .. }) if &held == c));
+    let mut related: BTreeSet<&RowKey> = BTreeSet::from([subject]);
+    let mut open: Vec<&RowKey> = named.iter().filter(|k| *k != subject && is_taken_by_key(&k.table)).collect();
+    loop {
+        let before = open.len();
+        open.retain(|k| {
+            let found = of_case(k) || related.iter().any(|from| one_step_from(view, from, k));
+            if found {
+                related.insert(k);
+            }
+            !found
+        });
+        if open.len() == before {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for k in named {
+        if related.contains(k) && !out.contains(k) {
+            out.push(k.clone());
+        }
+    }
+    out
 }
 
 /// The lineage an arriving row is landed with: a source erased, redacted or dropped here seals it

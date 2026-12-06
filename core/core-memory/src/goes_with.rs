@@ -31,6 +31,11 @@ pub(crate) fn row_of_bind_key(key: &RowKey) -> Option<RowKey> {
     key_from_bytes(rest)
 }
 
+/// True when a bind of `entity` to go with the erase of `named` is held here (standing or not).
+pub(crate) fn is_bound(view: &dyn View, named: &RowKey, entity: &RowKey) -> bool {
+    view.get(&bind_key(named, entity)).is_some()
+}
+
 /// The entities bound to go with the erase of `named` that stand in `view`, in key order.
 pub fn goes_with_erase_of(view: &dyn View, named: &RowKey) -> Vec<RowKey> {
     view.scan(&TABLE_GOES_WITH, &key_bytes(named)).into_iter().filter_map(|(_, row)| row.body::<RowKey>()).filter(|entity| view.get(entity).is_some()).collect()
