@@ -80,11 +80,20 @@ pub fn roster_admits(rosters: &Rosters<'_>, own: &ScopeValue, key: &RowKey, row:
     if rosters.reader != own.reader {
         return roster_admits(&Rosters::of(rosters.view, own.reader), own, key, row, lineage);
     }
+    let own_row = !KEPT_TABLES.contains(&key.table) || core_scope::reader::owner_access(own, &row.place, row.stamp.when) || rosters.judge(&row.place, row.stamp.when) != Judged::Refuses;
+    own_row && sources_admit(rosters, own, row, lineage)
+}
+
+/// The half of [`roster_admits`] that judges the sources of `row`'s words alone (`lineage`): each source of the four
+/// kept tables, where it stands and where its mark keeps it. For a row that is never kept itself (an edit of a
+/// document, judged at its entity) and every caller of [`roster_admits`].
+pub fn sources_admit(rosters: &Rosters<'_>, own: &ScopeValue, row: &Row, lineage: &Held) -> bool {
+    if rosters.reader != own.reader {
+        return sources_admit(&Rosters::of(rosters.view, own.reader), own, row, lineage);
+    }
     let owner = |place: &Place, when: Moment| core_scope::reader::owner_access(own, place, when);
-    let own_row = !KEPT_TABLES.contains(&key.table) || owner(&row.place, row.stamp.when) || rosters.judge(&row.place, row.stamp.when) != Judged::Refuses;
-    let Held::Lineage(lineage) = lineage else { return own_row };
-    own_row
-        && lineage.sources.iter().filter(|(source, _)| KEPT_TABLES.contains(&source.table)).all(|(source, mark)| {
+    let Held::Lineage(lineage) = lineage else { return true };
+    lineage.sources.iter().filter(|(source, _)| KEPT_TABLES.contains(&source.table)).all(|(source, mark)| {
             let standing = rosters.view.get(source).map(|r| (r.place, r.stamp.when));
             let marked = match mark {
                 SourceMark::Seen { place, written, .. } => Some((*place, *written)),

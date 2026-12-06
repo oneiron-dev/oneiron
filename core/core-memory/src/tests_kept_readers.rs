@@ -121,6 +121,15 @@ fn g50_a_record_written_from_a_private_threads_turn_is_read_by_its_roster_standi
     };
     let standing = store.snapshot();
     assert!(!given(&standing, &admin), "a holder of vault-wide read outside the thread is given nothing");
+    let stub = RowKey::new(core_base::register::Name::new("test.stub"), b"a stub".to_vec());
+    let kind = core_rows::store::KindDecl::new(core_base::register::Name::new("test.stub"), stub.table.clone(), core_rows::store::Shape::Table);
+    apply(&mut handle, 7, Batch::new().put(Draft::new(stub.clone(), kind.name.clone(), place("room"), b"a stub of the private word".to_vec())).put(crate::lineage::lineage_draft(&stub, place("room"), &lineage)));
+    let stub_shown = |scope: &ScopeValue| {
+        let view = store.snapshot();
+        let row = core_rows::store::View::get(&view, &stub).expect("the stub stands");
+        crate::lineage::plain_row_shown_to(&view, &kind, &stub, &row, [scope])
+    };
+    assert!(!stub_shown(&admin) && stub_shown(&in_thread) && stub_shown(&owner), "a pack's plain row written from the turn is read as the turn is");
     assert!(given(&standing, &in_thread) && given(&standing, &owner), "the thread's member and the Owner are given it");
 
     apply(&mut handle, 8, Batch::new().delete(turn.clone()));

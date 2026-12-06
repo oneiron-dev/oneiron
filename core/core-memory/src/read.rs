@@ -7,7 +7,7 @@ use crate::stored::Body;
 use crate::index::{self, Hit, Query};
 use crate::life::PresenceState;
 use crate::holders::held_admits;
-use crate::kept_readers::{Rosters, roster_admits};
+use crate::kept_readers::{Rosters, roster_admits, sources_admit};
 use crate::lineage::{admits, lineage_held};
 use crate::marks::presence;
 use crate::moves::claim_row;
@@ -268,13 +268,14 @@ pub(crate) fn edit_shown(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> b
 
 /// The rule of one edit once its entity is shown: the edit is judged at the entity's level, with its own sources.
 fn edit_admits(view: &dyn View, scope: &ScopeValue, key: &RowKey, edit_row: &Row, entity_level: u8) -> bool {
-    admits(scope, edit_row, entity_level, &lineage_held(view, key))
+    let lineage = lineage_held(view, key);
+    admits(scope, edit_row, entity_level, &lineage) && sources_admit(&Rosters::of(view, scope.reader), scope, edit_row, &lineage)
 }
 
 /// The text document of an entity, through the reader's scope: shown only when the entity is,
 /// and when every edit's sources admit the reader (one hidden edit withholds the document).
 pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> Option<String> {
-    document_where(view, entity, read_row(view, scope, &crate::entity_key(entity)), &|edit, level, lineage| admits(scope, edit, level, lineage))
+    document_where(view, entity, read_row(view, scope, &crate::entity_key(entity)), &|edit, level, lineage| admits(scope, edit, level, lineage) && sources_admit(&Rosters::of(view, scope.reader), scope, edit, lineage))
 }
 
 /// THE fold of a document for a read: the entity as the reader was given it (`None`: not given), then every edit
@@ -298,7 +299,7 @@ fn document_admitted(view: &dyn View, entity: EntityId, given: Option<Row>, admi
 /// `None` where the version is missing (an operation of it erased, not of this entity, or not here).
 pub fn read_document_at(view: &dyn View, scope: &ScopeValue, document: core_rows::document::DocumentId, at: Option<&core_rows::document::Version>) -> Option<core_rows::document::DocumentRead> {
     // Judged without the head's fold: a version that does not hold an erased operation reads, as through every door.
-    document_admitted(view, document.entity, read_row(view, scope, &crate::entity_key(document.entity)), &|edit, level, lineage| admits(scope, edit, level, lineage))?;
+    document_admitted(view, document.entity, read_row(view, scope, &crate::entity_key(document.entity)), &|edit, level, lineage| admits(scope, edit, level, lineage) && sources_admit(&Rosters::of(view, scope.reader), scope, edit, lineage))?;
     crate::text_ops::read_at(view, document, at)
 }
 
@@ -306,7 +307,7 @@ pub fn read_document_at(view: &dyn View, scope: &ScopeValue, document: core_rows
 /// document of an ARCHIVED entity the reader would be given but for its archive. It can NOT reach more than those
 /// two reads: one edit not shown withholds the document whole.
 pub fn read_document_ignoring_archive(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> Option<String> {
-    document_where(view, entity, read_row_ignoring_archive(view, scope, &crate::entity_key(entity)), &|edit, level, lineage| admits(scope, edit, level, lineage))
+    document_where(view, entity, read_row_ignoring_archive(view, scope, &crate::entity_key(entity)), &|edit, level, lineage| admits(scope, edit, level, lineage) && sources_admit(&Rosters::of(view, scope.reader), scope, edit, lineage))
 }
 
 /// [`read_document`] for ONE reader's own value, as [`read_row_by_one_reader`] is to [`read_row`]: the document of
@@ -315,7 +316,7 @@ pub fn read_document_ignoring_archive(view: &dyn View, scope: &ScopeValue, entit
 /// document whole, also from the entity's writer.
 pub fn read_document_by_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId) -> Option<String> {
     let given = read_row_by_one_reader(view, own, &crate::entity_key(entity));
-    document_where(view, entity, given, &|edit, level, lineage| crate::lineage::admits_one_reader(own, edit, level, lineage))
+    document_where(view, entity, given, &|edit, level, lineage| crate::lineage::admits_one_reader(own, edit, level, lineage) && sources_admit(&Rosters::of(view, own.reader), own, edit, lineage))
 }
 
 /// The one plain search (DESIGN.md 3.5; ARCH-0004 `#one-search`). The index kernels narrow by

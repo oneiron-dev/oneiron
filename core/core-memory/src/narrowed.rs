@@ -281,7 +281,10 @@ impl ScopedMemory<'_> {
             return self.shows(view, key) && self.shows(side, key);
         }
         let plain = |row: &Row| crate::shapes::is_taken_by_key(&key.table) && view.get(key).as_ref() == Some(row);
-        let admitted = |row: &Row| opened(&self.reader).is_some_and(|scope| crate::lineage::admits(scope, row, level::UNSTAMPED, &crate::lineage::lineage_held(side, key)));
+        let admitted = |row: &Row| {
+            let lineage = crate::lineage::lineage_held(side, key);
+            opened(&self.reader).is_some_and(|scope| crate::lineage::admits(scope, row, level::UNSTAMPED, &lineage) && crate::kept_readers::roster_admits(&crate::kept_readers::Rosters::of(side, scope.reader), scope, key, row, &lineage))
+        };
         side.get(key).is_some_and(|row| plain(&row) && admitted(&row))
     }
     /// The ARCHIVED row at `key` of this door's pack's own kind that its reader would be given but for the archive,
