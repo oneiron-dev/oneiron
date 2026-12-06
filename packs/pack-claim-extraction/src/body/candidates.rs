@@ -61,7 +61,7 @@ impl ExtractBody {
                 found.unread.push(Unread { source, why: UnreadWhy::SpeakerNotAdmitted });
                 continue;
             }
-            let tags = (row.kind == theirs::TALK_TURN).then(|| saved_tags(core, &source, row.place)).flatten();
+            let tags = (row.kind == theirs::TURN).then(|| saved_tags(core, &source, row.place)).flatten();
             if let Some(tags) = tags {
                 map_tags(&source, &texts, &tags, &links_of(core, &source), &mut found);
                 continue;

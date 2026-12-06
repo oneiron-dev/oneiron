@@ -5,10 +5,10 @@
 
 use super::{ExtractBody, done, encode, owed_kind, recheck_at_kind, turn_of_kind, write_context};
 use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, RecheckAt, SourceAt, SpansChanged, SpansNamed, Swept, TextRead, TurnOf};
-use crate::talk::{key_of_hex, said_now, said_of, texts_of};
+use crate::talk::{said_now, said_of, texts_of, turn_of_message};
 use crate::sieve_rules::{Carry, Rules, SieveBounds};
 use crate::{keys, kinds, theirs, words};
-use core_pack_api::rows::memory::{EntityBody, MemoryCalls, WriteContext};
+use core_pack_api::rows::memory::{MemoryCalls, WriteContext};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Draft, Row, RowKey, View};
@@ -162,8 +162,8 @@ impl ExtractBody {
             // A message erased (or archived) is told by its key alone: its turn is found by the pack's own tie row,
             // which went nowhere with the message (it names the turn only), and is scored again from the messages
             // left; the tie goes.
-            let source = if change.kind == theirs::TALK_MESSAGE {
-                let named = view.get(&change.key).and_then(|m| m.read::<EntityBody>()).and_then(|b| b.fields.get("turn").and_then(|t| key_of_hex(t)));
+            let source = if change.kind == theirs::MESSAGE {
+                let named = view.get(&change.key).and_then(|m| turn_of_message(&m));
                 let tie = turn_of_key(&change.key);
                 match (change.how, named) {
                     (HeardHow::Written | HeardHow::Changed, Some(turn)) => turn,
@@ -183,7 +183,7 @@ impl ExtractBody {
                 continue;
             }
             let standing = owed_of(view, &source);
-            if change.kind != theirs::TALK_MESSAGE && matches!(change.how, HeardHow::Archived | HeardHow::Erased) {
+            if change.kind != theirs::MESSAGE && matches!(change.how, HeardHow::Archived | HeardHow::Erased) {
                 for (key, _, _) in standing {
                     batch = batch.delete(key);
                 }
@@ -256,7 +256,7 @@ impl ExtractBody {
         let (score, mut features) = best.map(|s| (s.score, s.features)).unwrap_or_default();
         features.extend(Self::sieve_flags(rules, &texts));
         // Each message of a turn is tied to its turn by a row naming the turn only (written once).
-        let ties: Vec<(RowKey, Place)> = texts.iter().filter(|t| row.kind == theirs::TALK_TURN && &t.text_row != source).map(|t| (turn_of_key(&t.text_row), row.place)).collect();
+        let ties: Vec<(RowKey, Place)> = texts.iter().filter(|t| row.kind == theirs::TURN && &t.text_row != source).map(|t| (turn_of_key(&t.text_row), row.place)).collect();
         let new = OwedRow { source: SourceAt { key: source.clone(), version }, score, features, scored_at: cx.at, read: None, scored_from, checked_at: None };
         let tied = TurnOf { turn: source.clone() };
         let key = owed_key(source, &new.scored_from);

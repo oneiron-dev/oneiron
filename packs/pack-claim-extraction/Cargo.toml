@@ -37,6 +37,8 @@ proofs-test-client = { path = "../../proofs/proofs-test-client" }
 pack-tagging = { path = "../pack-tagging" }
 pack-model-routing = { path = "../pack-model-routing" }
 pack-entity-resolution = { path = "../pack-entity-resolution" }
+# The keeper of the core's kinds of a conversation: the turns this pack hears, written by the real pack.
+pack-talk = { path = "../pack-talk" }
 
 [[test]]
 name = "claim_extraction"

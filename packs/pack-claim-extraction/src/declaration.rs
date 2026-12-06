@@ -43,10 +43,10 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // CHOICE[EXTR-2]: the owed list is this pack's; the entry that hears source content keeps it (G2 built: no
-    // cadence job is needed while the feed is heard). NAMES[talk]: `talk.turn` is heard by name, not by the property
+    // cadence job is needed while the feed is heard). The core's `memory.turn` is heard by name, not by the property
     // "source content" (EXTR-G1's second half is not built).
-    // A message is heard too: an edit of its words changes no turn's version, and must make its turn owed again.
-    d.hears = vec![theirs::NOTES_NOTE, theirs::TALK_TURN, theirs::TALK_MESSAGE];
+    // A later message is heard too: it changes no turn's version, and must make its turn owed again.
+    d.hears = vec![theirs::NOTES_NOTE, theirs::TURN, theirs::MESSAGE];
     d.jobs = vec![JobDecl::hearing(verbs::SWEEP).under_power(verbs::SWEEP)];
     d.hooks = declared_hooks();
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };

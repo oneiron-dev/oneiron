@@ -3675,6 +3675,7 @@ dependencies = [
  "pack-entity-resolution",
  "pack-model-routing",
  "pack-tagging",
+ "pack-talk",
  "postcard",
  "proofs-host",
  "proofs-test-client",

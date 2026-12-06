@@ -131,9 +131,10 @@ pub mod theirs {
     pub const TAG_READ: Name = Name::new("tag.read");
     /// `entity-resolution`'s read of a turn's links, mention to entity (its names page; landed).
     pub const RESOLVE_READ: Name = Name::new("resolve.read");
-    // NAMES[talk]: `talk` has no names file; the kinds are the ones `tagging`'s names page reads.
-    pub const TALK_TURN: Name = Name::new("talk.turn");
-    pub const TALK_MESSAGE: Name = Name::new("talk.message");
+    /// The core's turn of a conversation (need G50; `talk` is its keeper and declares none of the four kinds).
+    pub const TURN: Name = core_pack_api::rows::conversation::TABLE_TURN;
+    /// The core's later message of a turn, keyed under its turn.
+    pub const MESSAGE: Name = core_pack_api::rows::conversation::TABLE_MESSAGE;
     /// `notes`'s note: a Record of Memory's whose text is the person's own words (landed).
     pub const NOTES_NOTE: Name = Name::new("notes.note");
     /// NAMES[memory-consolidation]: the verb its brief names; not built, no names.
