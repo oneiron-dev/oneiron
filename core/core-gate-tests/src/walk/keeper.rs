@@ -388,3 +388,65 @@ fn g50_a_private_threads_turn_is_given_to_no_holder_of_vault_wide_read_outside_i
     let by_memory: Option<crate::core_body::part_a::memory::SeenRow> = done_as(call(&mut gate, me, "the owner's memory read", "memory.read_row", &turn_key("t1"), thread_place, at(4_240)));
     assert!(by_memory.is_some(), "the Owner reads it by Memory's verb");
 }
+
+/// The one-filler rule holds where a pack COMES INTO FORCE (the high of the Opus reading of c-keeper-1): two packs that
+/// both fill the keeper port are installed as held candidates (neither in force, so each install passes); the first
+/// verdict brings `zeta` into force as the keeper; the second filler's verdict and a lift of its hold are each refused
+/// by word, so the port never changes hands by name order (`alpha` sorts first) and `alpha` stays a candidate.
+#[test]
+fn g50_a_second_filler_held_as_a_candidate_is_refused_as_it_comes_into_force() {
+    use crate::core_body::part_a::pack::{CatalogueAnswer, RECORD_VERDICT, VerdictArgs};
+    let f = Folders::new();
+    let mut gate = vault(&f, &[BYSTANDER]);
+    let me = owner(&gate);
+    let hold = core_decls::setting::SlotValue { key: core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
+    done(call(&mut gate, me, "hold code until tested", "setting.set", &hold, vault_place(), at(3_900)));
+    let filler = |name: Name| {
+        let mut d = declaration(name);
+        d.ports_filled = vec![PORT_CONVERSATION_KEEPER];
+        d
+    };
+    let (zeta, alpha) = (Name::new("zeta"), Name::new("alpha"));
+    for (n, pack) in [&zeta, &alpha].into_iter().enumerate() {
+        let installed: CatalogueAnswer = done_as(call_raw(&mut gate, me, &format!("install {pack}"), "pack.install", filler(pack.clone()).encode(), vault_place(), at(4_000 + n as u64)));
+        assert_eq!(installed.row.map(|r| r.state), Some(core_pack::PackState::Candidate), "{pack} waits as a candidate");
+    }
+    let verdict = |pack: &Name| VerdictArgs { pack: pack.clone(), hash: filler(pack.clone()).content_hash(), passed: true };
+    done(call(&mut gate, me, "zeta's verdict", RECORD_VERDICT.as_str(), &verdict(&zeta), vault_place(), at(4_100)));
+    tick_quiet(&mut gate, 4_150, 8);
+    assert_eq!(gate.tables.keeper_of(&PORT_CONVERSATION_KEEPER).map(|pin| pin.name.clone()), Some(zeta.clone()), "zeta keeps the port");
+    let (refusal, _) = refused(call(&mut gate, me, "alpha's verdict", RECORD_VERDICT.as_str(), &verdict(&alpha), vault_place(), at(4_200)));
+    assert_eq!(refusal.word, core_pack::words::KEEPER_PORT_FILLED_TWICE, "{refusal}");
+    let (refusal, _) = refused(call(&mut gate, me, "alpha's hold lifted", "pack.lift_hold", &alpha, vault_place(), at(4_210)));
+    assert_eq!(refusal.word, core_pack::words::KEEPER_PORT_FILLED_TWICE, "{refusal}");
+    tick_quiet(&mut gate, 4_300, 8);
+    assert_eq!(gate.tables.keeper_of(&PORT_CONVERSATION_KEEPER).map(|pin| pin.name.clone()), Some(zeta), "the port is still zeta's");
+    let state = core_pack::read_catalogue(&gate.store.snapshot()).0.into_iter().find(|row| row.name() == &alpha).map(|row| row.state);
+    assert_eq!(state, Some(core_pack::PackState::Candidate), "alpha waits, never in force");
+}
+
+/// The med of the Opus reading of c-keeper-1: an INSTALLED keeper in force keeps the port at the next open when a new
+/// build compiles in another pack that fills it: the compiled filler is left out whole, with a line the Owner is shown
+/// (`Gate::open_report`), and the port is not chosen by the build's order.
+#[test]
+fn g50_a_compiled_filler_does_not_take_the_port_from_the_installed_keeper_at_the_open() {
+    let f = Folders::new();
+    let zeta = Name::new("zeta");
+    {
+        let mut gate = vault(&f, &[BYSTANDER]);
+        let me = owner(&gate);
+        let mut keeper = declaration(zeta.clone());
+        keeper.ports_filled = vec![PORT_CONVERSATION_KEEPER];
+        done(call_raw(&mut gate, me, "install zeta", "pack.install", keeper.encode(), vault_place(), at(4_000)));
+        tick_quiet(&mut gate, 4_050, 8);
+        assert_eq!(gate.tables.keeper_of(&PORT_CONVERSATION_KEEPER).map(|pin| pin.name.clone()), Some(zeta.clone()), "the installed zeta keeps the port");
+    }
+    let gate = opened(open_with(&f, crate::open::Start::OwnersKey, at(5_000), |a| {
+        a.compiled = [BYSTANDER, TALKER].map(declaration).to_vec();
+        a.bodies = [BYSTANDER, TALKER].map(|p| Arc::new(TalkBody(p)) as Arc<dyn CompiledBody + Send + Sync>).to_vec();
+    }));
+    assert_eq!(gate.tables.keeper_of(&PORT_CONVERSATION_KEEPER).map(|pin| pin.name.clone()), Some(zeta), "the keeper recorded in the catalogue keeps the port");
+    let report = gate.open_report().expect("the open report");
+    let told: Vec<_> = report.left_out.iter().filter(|(pin, _)| pin.name == TALKER).map(|(_, refusal)| refusal.word.clone()).collect();
+    assert_eq!(told, vec![core_pack::words::KEEPER_PORT_FILLED_TWICE], "the compiled filler is left out with its line");
+}
