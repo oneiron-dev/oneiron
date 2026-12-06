@@ -1855,6 +1855,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "gix-error"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9292309fd944e71b2a3c96d3c03a6feb8852db646febdde7cbb9f79cb5f329"
+dependencies = [
+ "bstr",
+]
+
+[[package]]
+name = "gix-quote"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6e541fc33cc2b783b7979040d445a0c86a2eca747c8faea4ca84230d06ae6ef"
+dependencies = [
+ "bstr",
+ "gix-error",
+ "gix-utils",
+]
+
+[[package]]
+name = "gix-utils"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0da1c46491b49458a446cc76f0085860f8164c2290742e0aa8c653ce67240a97"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.3",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "gjson"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4063,6 +4094,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-git-bridge"
+version = "0.0.1"
+dependencies = [
+ "bstr",
+ "core-gate",
+ "core-grant",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "gix-quote",
+ "pack-code-history",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "pack-google-workspace"
 version = "0.0.1"
 dependencies = [
@@ -4228,6 +4280,19 @@ dependencies = [
  "proofs-test-client",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "pack-local-inference"
+version = "0.0.1"
+dependencies = [
+ "core-pack",
+ "core-pack-api",
+ "pack-model-routing",
+ "postcard",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -7100,12 +7165,14 @@ dependencies = [
 name = "workspace-hack"
 version = "0.0.1"
 dependencies = [
+ "aho-corasick",
  "allocator-api2",
  "base64ct",
  "bit-set 0.8.0",
  "bitflags 2.13.2",
  "block-buffer 0.12.1",
  "block2",
+ "bstr",
  "bytecount",
  "chacha20",
  "chrono",
@@ -7144,6 +7211,8 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rand 0.10.4",
+ "regex-automata",
+ "regex-syntax",
  "rmpv",
  "serde",
  "serde_core",
