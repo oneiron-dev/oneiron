@@ -127,7 +127,49 @@ pub struct MessageBody {
 /// The band stamped on a row of one of the four tables: `None` for a row of another table; SEALED (`u8::MAX`) for a
 /// row whose form does not read.
 pub fn level_of_kept(table: &Name, row: &Row) -> Option<u8> {
-    level_in(table, &row.body).map(|level| level.unwrap_or(u8::MAX))
+    stamped_level(table, &row.body)
+}
+
+/// [`level_of_kept`] for the bytes of a body: what a put of one of the four kinds stamps (the commit holds it at or
+/// above what its act read).
+pub fn stamped_level(table: &Name, body: &[u8]) -> Option<u8> {
+    decode_kept(table, body).map(|kept| kept.map_or(u8::MAX, |kept| kept.level()))
+}
+
+/// One of the four forms, read.
+enum Kept {
+    Conversation(ConversationBody),
+    Session(SessionBody),
+    Turn(TurnBody),
+    Message(MessageBody),
+}
+
+impl Kept {
+    fn level(&self) -> u8 {
+        match self {
+            Kept::Conversation(b) => b.level,
+            Kept::Session(b) => b.level,
+            Kept::Turn(b) => b.level,
+            Kept::Message(b) => b.level,
+        }
+    }
+}
+
+/// `body` read as the form of `table`'s kind: `None` for another table, `Some(None)` when it does not read. The one
+/// dispatch over the four tables.
+fn decode_kept(table: &Name, body: &[u8]) -> Option<Option<Kept>> {
+    use crate::form::decode;
+    Some(if *table == TABLE_CONVERSATION {
+        decode(body).ok().map(Kept::Conversation)
+    } else if *table == TABLE_SESSION {
+        decode(body).ok().map(Kept::Session)
+    } else if *table == TABLE_TURN {
+        decode(body).ok().map(Kept::Turn)
+    } else if *table == TABLE_MESSAGE {
+        decode(body).ok().map(Kept::Message)
+    } else {
+        return None;
+    })
 }
 
 /// The key of a conversation.
@@ -153,35 +195,25 @@ pub fn message_key(conversation: ConversationId, turn: TurnId, message: MessageI
 /// True when `body` reads as the stored form of the kind of `key`'s table, one of the four, and `key` is the key
 /// that form names: its own id after the ids its form says it hangs on (false for another table).
 pub fn fits_its_form(key: &RowKey, body: &[u8]) -> bool {
-    use crate::form::decode;
     let own = |n: usize| key.key.len() == 33 * n && Id::from_stored(&key.key[33 * (n - 1)..]).is_some();
     let starts = |ids: &[Id]| key.key.starts_with(&ids.iter().flat_map(|id| id.to_stored()).collect::<Vec<u8>>());
-    let t = &key.table;
-    if *t == TABLE_CONVERSATION {
-        decode::<ConversationBody>(body).is_ok() && own(1)
-    } else if *t == TABLE_SESSION {
-        decode::<SessionBody>(body).is_ok_and(|b| own(2) && starts(&[b.conversation.0]))
-    } else if *t == TABLE_TURN {
-        decode::<TurnBody>(body).is_ok_and(|b| own(2) && starts(&[b.conversation.0]))
-    } else if *t == TABLE_MESSAGE {
-        decode::<MessageBody>(body).is_ok_and(|b| own(3) && starts(&[b.conversation.0, b.turn.0]))
-    } else {
-        false
+    match decode_kept(&key.table, body).flatten() {
+        Some(Kept::Conversation(_)) => own(1),
+        Some(Kept::Session(b)) => own(2) && starts(&[b.conversation.0]),
+        Some(Kept::Turn(b)) => own(2) && starts(&[b.conversation.0]),
+        Some(Kept::Message(b)) => own(3) && starts(&[b.conversation.0, b.turn.0]),
+        None => false,
     }
 }
 
-/// The band in `body` read as the form of `table`'s kind: `None` for another table, `Some(None)` when it does not read.
-fn level_in(table: &Name, body: &[u8]) -> Option<Option<u8>> {
-    use crate::form::decode;
-    Some(if *table == TABLE_CONVERSATION {
-        decode::<ConversationBody>(body).ok().map(|b| b.level)
-    } else if *table == TABLE_SESSION {
-        decode::<SessionBody>(body).ok().map(|b| b.level)
-    } else if *table == TABLE_TURN {
-        decode::<TurnBody>(body).ok().map(|b| b.level)
-    } else if *table == TABLE_MESSAGE {
-        decode::<MessageBody>(body).ok().map(|b| b.level)
-    } else {
-        return None;
-    })
+/// The keys a row of the four kinds names beside its own, each under the same conversation: a session's
+/// conversation; a turn's conversation, its session and the turn it follows; a message's turn. The commit asks that
+/// each stands or is put in the same batch, so no row hangs on a session or turn of another conversation or of none.
+pub fn names_under_its_conversation(key: &RowKey, body: &[u8]) -> Vec<RowKey> {
+    match decode_kept(&key.table, body).flatten() {
+        Some(Kept::Session(b)) => vec![conversation_key(b.conversation)],
+        Some(Kept::Turn(b)) => [conversation_key(b.conversation), session_key(b.conversation, b.session)].into_iter().chain(b.follows.map(|t| turn_key(b.conversation, t))).collect(),
+        Some(Kept::Message(b)) => vec![turn_key(b.conversation, b.turn)],
+        _ => Vec::new(),
+    }
 }
