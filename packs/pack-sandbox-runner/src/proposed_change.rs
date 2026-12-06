@@ -33,6 +33,10 @@ pub fn check_proposed_change(
         return Err("sandbox proposal deltas are only for propose-only tiers");
     }
     match change {
+        // The old `proposal.rs` checked no Write here; a Write handed in is held to the Delete's rule.
+        ProposedChange::Write(path) if !workspace_file(path) => {
+            Err("sandbox write must name a workspace file")
+        }
         ProposedChange::Delete(path) if !workspace_file(path) => {
             Err("sandbox deletion must name a workspace file")
         }
@@ -69,6 +73,20 @@ mod tests {
             check_proposed_change(CodeOrigin::Own, &write),
             Err("sandbox proposal deltas are only for propose-only tiers")
         );
+    }
+
+    /// SECOND-READING MED `proposed_change.rs:35` (the same hole stood in old `proposal.rs`): a Write handed in
+    /// names a file of the workspace, as a Delete does.
+    #[test]
+    fn a_write_handed_in_names_a_file_of_the_workspace() {
+        for outside in ["/mnt/skills/x", "/mnt/outputs/x", "/mnt/uploads/x", "/mnt/workspace"] {
+            let write = ProposedChange::Write(path(outside));
+            assert_eq!(
+                check_proposed_change(CodeOrigin::Foreign, &write),
+                Err("sandbox write must name a workspace file"),
+                "{outside}"
+            );
+        }
     }
 
     #[test]

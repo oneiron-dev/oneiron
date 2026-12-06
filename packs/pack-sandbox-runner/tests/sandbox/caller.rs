@@ -16,6 +16,9 @@ pub const RUN: Name = Name::new("caller.run");
 /// The same run, its answer KEPT by the Gate for a repeat: the scan's positive control (the answer's row holds the
 /// guest's output).
 pub const RUN_KEPT: Name = Name::new("caller.run_kept");
+/// The START alone: the guest's first step is answered and the guest is LEFT waiting (never resumed or dropped by the
+/// caller), for the door of a guest the host must drop at its stop.
+pub const START_ONLY: Name = Name::new("caller.start_only");
 /// The import the caller answers: `echo:` followed by the arguments.
 pub const ECHO: Name = Name::new("caller.import.echo");
 /// An import the caller refuses with [`REFUSED`] when a START names it.
@@ -51,7 +54,8 @@ pub fn declaration() -> Declaration {
         .calling(runner::PORT, runner::DROP);
     let kept = VerbDecl { name: RUN_KEPT, ..run.clone() };
     run.answer_not_kept = true;
-    d.verbs = vec![run, kept];
+    let start_only = VerbDecl { name: START_ONLY, ..run.clone() };
+    d.verbs = vec![run, kept, start_only];
     d.words.error_words = vec![UNREADABLE, REFUSED];
     d
 }
@@ -80,6 +84,9 @@ impl CompiledBody for Caller {
         let start = RunnerStart::new(guest, run.input, runner::FENCE_IN_PROGRAM, run.imports);
         let mut now = step(core, runner::START, start.encode())?;
         let mut asked = Vec::new();
+        if name == &START_ONLY {
+            return Ok(Answer { output: postcard::to_allocvec(&Ran { ended: now, asked }).expect("plain data"), ..Answer::default() });
+        }
         while let RunnerStep::Import { import, args, step: number, .. } = &now {
             asked.push((import.clone(), args.clone(), *number));
             let answer = if import == &ECHO { ImportAnswer::Answered { output: [b"echo:".as_slice(), args].concat() } } else { ImportAnswer::Refused { word: REFUSED } };

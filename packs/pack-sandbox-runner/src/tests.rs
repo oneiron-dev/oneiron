@@ -24,21 +24,37 @@ fn the_declaration_is_true_its_words_are_the_packs_and_exactly_the_three_keys_of
     assert_eq!(d.keys.iter().map(|key| key.name.clone()).collect::<Vec<_>>(), keys::ALL.to_vec());
 }
 
-/// The fence's decision on this core: whatever the origin and the floor, `choose_fence` gives the in-program fence
-/// or refuses; a strong fence or no fence is never chosen (the body refuses them all the same).
+/// The fence's decision on this core: whatever the origin and the floor, `choose_fence` gives the in-program fence,
+/// no fence (only foreign code under the Owner's `none`) or refuses; a strong fence is never chosen.
 #[test]
 fn on_this_core_a_guest_gets_the_in_program_fence_or_none_at_all() {
     use crate::fence_choice::{CodeOrigin, Fence, ForeignFenceFloor, choose_fence};
     for origin in [CodeOrigin::Own, CodeOrigin::Foreign] {
         for floor in ["microvm", "microvm_else_container", "in_program", "none", "not-a-fence"] {
             let chosen = choose_fence(origin, ForeignFenceFloor::from_name(floor), crate::body::FENCES_OF_THIS_CORE);
-            assert!(matches!(chosen, Ok(Fence::InProgram) | Err(_)), "{origin:?} {floor}: {chosen:?}");
+            let none = origin == CodeOrigin::Foreign && floor == "none";
+            assert!(if none { chosen == Ok(Fence::None) } else { matches!(chosen, Ok(Fence::InProgram) | Err(_)) }, "{origin:?} {floor}: {chosen:?}");
+        }
+    }
+}
+
+/// The fail-closed load (READING HIGH `interpreter.rs:57`, SECOND-READING MED `body.rs:97`): the fence a host is
+/// handed refuses EVERY guest, a program of its format or not, with the word naming the need, and spends no fuel,
+/// until the core hands it the START's origin and the Owner's keys (SBX-N2, SBX-N3).
+#[test]
+fn the_in_program_fence_refuses_every_guest_until_the_core_hands_it_the_origin_and_the_keys() {
+    let program = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO), Op::Done]);
+    for code in [program.encode(), Vec::new(), vec![0xff; 8]] {
+        for interpreter in [InProgram::default(), InProgram::with_memory_bytes(u64::MAX)] {
+            let mut fuel = 1_000;
+            assert_eq!(interpreter.load(&code, b"in", &mut fuel).err(), Some(words::FENCE_NOT_ADMITTED_HERE));
+            assert_eq!(fuel, 1_000, "nothing of the guest was read or run");
         }
     }
 }
 
 fn load(program: &GuestProgram, input: &[u8]) -> Result<Box<dyn InProgramGuest>, Name> {
-    InProgram::default().load(&program.encode(), input, &mut PLENTY.clone())
+    InProgram::default().load_guest(&program.encode(), input, &mut PLENTY.clone())
 }
 
 fn trapped(word: Name) -> GuestStep {
@@ -66,18 +82,18 @@ fn the_load_refuses_what_is_no_program_of_this_format_and_an_import_it_does_not_
     assert_eq!(load(&other_version, b"").err(), Some(words::GUEST_UNKNOWN));
     let mut trailing = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
     trailing.push(0);
-    assert_eq!(InProgram::default().load(&trailing, b"", &mut PLENTY.clone()).err(), Some(words::GUEST_UNKNOWN));
+    assert_eq!(InProgram::default().load_guest(&trailing, b"", &mut PLENTY.clone()).err(), Some(words::GUEST_UNKNOWN));
     assert_eq!(load(&GuestProgram::new(vec![ECHO, ECHO], vec![Op::Done]), b"").err(), Some(words::GUEST_UNKNOWN));
     assert_eq!(load(&GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(OTHER), Op::Done]), b"").err(), Some(words::IMPORT_NOT_ALLOWED));
     let past = vec![0u8; forms::MAX_PROGRAM_BYTES + 1];
-    assert_eq!(InProgram::default().load(&past, b"", &mut PLENTY.clone()).err(), Some(words::GUEST_UNKNOWN));
+    assert_eq!(InProgram::default().load_guest(&past, b"", &mut PLENTY.clone()).err(), Some(words::GUEST_UNKNOWN));
     let past_items = GuestProgram::new(vec![], vec![Op::Input; forms::MAX_PROGRAM_ITEMS + 1]);
     assert_eq!(load(&past_items, b"").err(), Some(words::GUEST_UNKNOWN), "a program past the ceiling of its ops");
     let at_items = GuestProgram::new(vec![], vec![Op::Input; forms::MAX_PROGRAM_ITEMS]);
     assert_eq!(GuestProgram::read(&at_items.encode()).map(|program| program.ops.len()), Ok(forms::MAX_PROGRAM_ITEMS), "at the ceiling it reads");
     let mut little = 1;
     assert_eq!(load(&GuestProgram::new(vec![], vec![Op::Input, Op::Done]), b"").map(|_| ()).err(), None);
-    assert_eq!(InProgram::default().load(&GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode(), b"", &mut little).err(), Some(words::FUEL_SPENT_AT_LOAD));
+    assert_eq!(InProgram::default().load_guest(&GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode(), b"", &mut little).err(), Some(words::FUEL_SPENT_AT_LOAD));
 }
 
 /// Every trap of a step, each named.
@@ -99,14 +115,14 @@ fn each_trap_of_a_step_ends_the_guest_with_its_word() {
     assert_eq!(load(&GuestProgram::new(vec![], vec![Op::Concat]), b"").unwrap().step(None, fuel), trapped(words::STACK_EMPTY));
     assert_eq!(load(&GuestProgram::new(vec![], vec![Op::Input]), b"").unwrap().step(None, fuel), trapped(words::ENDED_WITHOUT_OUTPUT));
     let tight = InProgram::with_memory_bytes(4);
-    let mut over = tight.load(&GuestProgram::new(vec![], vec![Op::Input, Op::Input, Op::Concat, Op::Done]).encode(), b"abc", fuel).unwrap();
+    let mut over = tight.load_guest(&GuestProgram::new(vec![], vec![Op::Input, Op::Input, Op::Concat, Op::Done]).encode(), b"abc", fuel).unwrap();
     assert_eq!(over.step(None, fuel), trapped(words::MEMORY_BUDGET_SPENT));
-    assert_eq!(tight.load(&GuestProgram::new(vec![], vec![Op::Done]).encode(), b"abcde", fuel).err(), Some(words::MEMORY_BUDGET_SPENT));
+    assert_eq!(tight.load_guest(&GuestProgram::new(vec![], vec![Op::Done]).encode(), b"abcde", fuel).err(), Some(words::MEMORY_BUDGET_SPENT));
     let roomy = InProgram::with_memory_bytes(4 * MAX_FRAME_BYTES as u64);
     let big = vec![1u8; MAX_FRAME_BYTES + 1];
-    let mut out = roomy.load(&GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode(), &big, fuel).unwrap();
+    let mut out = roomy.load_guest(&GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode(), &big, fuel).unwrap();
     assert_eq!(out.step(None, fuel), trapped(words::FRAME_TOO_LARGE));
-    let mut args = roomy.load(&GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO)]).encode(), &big, fuel).unwrap();
+    let mut args = roomy.load_guest(&GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO)]).encode(), &big, fuel).unwrap();
     assert_eq!(args.step(None, fuel), trapped(words::FRAME_TOO_LARGE));
 }
 
@@ -140,7 +156,7 @@ proptest! {
         let program = GuestProgram::new(vec![ECHO], ops);
         let interpreter = InProgram::with_memory_bytes(budget);
         let mut left = fuel;
-        let Ok(mut guest) = interpreter.load(&program.encode(), &input, &mut left) else { return Ok(()) };
+        let Ok(mut guest) = interpreter.load_guest(&program.encode(), &input, &mut left) else { return Ok(()) };
         prop_assert!(left <= fuel);
         let mut answer = None;
         for _ in 0..50 {

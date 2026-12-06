@@ -154,7 +154,8 @@ pub struct FenceHere {
 /// What a guest of the asked origin gets here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FenceFor {
-    /// It may run behind `fence` (the runner's fence name to ask in `RunnerStart::fence`), with these labels
+    /// It may run behind `fence` (the runner's fence name to ask in `RunnerStart::fence`; `sandbox.fence.none` is
+    /// no fence, the host's own check, which nothing of this pack starts), with these labels
     /// (`sandbox.fence_unproven`, `sandbox.foreign_code_reaches_the_engine`), the network it may be relayed (`none`,
     /// `relay`, `direct`; own code: `none`) and whether a payment key may be lent to it.
     Runs { fence: Name, labels: Vec<Name>, network: Name, payment_keys_lent: bool },

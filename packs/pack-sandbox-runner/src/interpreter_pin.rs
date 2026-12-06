@@ -32,19 +32,23 @@ pub fn check_interpreter_bytes(bytes: &[u8]) -> Result<(), &'static str> {
 }
 
 /// The probe passed: the step finished, answered exactly [`READINESS_PROBE_ANSWER`] and wrote no file. A failure
-/// names what the probe saw (FIX 7262).
+/// names which check failed (FIX 7262) in a fixed word: the guest's own text never enters a refusal that may be kept.
 ///
 /// # Errors
-/// `interpreter readiness probe failed: done <bool>, observation <text>, <n> outputs`.
+/// `interpreter readiness probe did not finish`, `... wrote a file`, `... answered another text`.
 pub fn check_readiness_probe(
     done: bool,
     observation: &str,
     output_files: usize,
-) -> Result<(), String> {
-    if !done || observation != READINESS_PROBE_ANSWER || output_files != 0 {
-        return Err(format!(
-            "interpreter readiness probe failed: done {done}, observation {observation}, {output_files} outputs"
-        ));
+) -> Result<(), &'static str> {
+    if !done {
+        return Err("interpreter readiness probe did not finish");
+    }
+    if output_files != 0 {
+        return Err("interpreter readiness probe wrote a file");
+    }
+    if observation != READINESS_PROBE_ANSWER {
+        return Err("interpreter readiness probe answered another text");
     }
     Ok(())
 }
@@ -80,12 +84,13 @@ mod tests {
     }
 
     #[test]
-    fn fix_7262_a_failed_probe_names_what_it_saw() {
-        let refused = check_readiness_probe(true, r#"{"sum":42,"clean":false}"#, 2).unwrap_err();
-        assert_eq!(
-            refused,
-            r#"interpreter readiness probe failed: done true, observation {"sum":42,"clean":false}, 2 outputs"#
-        );
+    fn fix_7262_a_failed_probe_names_which_check_failed_in_a_fixed_word_with_no_guest_text() {
+        let seen = r#"{"sum":42,"clean":false,"marker":"guest-text"}"#;
+        assert_eq!(check_readiness_probe(false, seen, 0), Err("interpreter readiness probe did not finish"));
+        assert_eq!(check_readiness_probe(true, seen, 2), Err("interpreter readiness probe wrote a file"));
+        let refused = check_readiness_probe(true, seen, 0).unwrap_err();
+        assert_eq!(refused, "interpreter readiness probe answered another text");
+        assert!(!refused.contains("guest-text"));
         // A `fetch` the host installs is accepted only when it cannot be reconfigured by the guest.
         assert!(
             READINESS_PROBE_SCRIPT

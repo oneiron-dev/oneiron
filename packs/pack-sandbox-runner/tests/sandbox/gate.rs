@@ -11,7 +11,7 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::runner::{self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest, RunnerStep};
 use pack_sandbox_runner::forms::{FenceFor, FencesAnswer, FencesAsked, GuestProgram, Op, Origin};
-use pack_sandbox_runner::{InProgram, keys, labels, verbs, words};
+use pack_sandbox_runner::{fences, keys, labels, verbs, words};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -22,6 +22,11 @@ fn run(vault: &mut proofs_host::Vault, program: &GuestProgram, input: &[u8], imp
 
 fn fences(vault: &mut proofs_host::Vault, origin: Origin) -> FencesAnswer {
     vault.owner(verbs::FENCES, &FencesAsked { origin }, home())
+}
+
+/// Own code's answer under the default keys: the in-program fence, labelled unproved, no network, no payment key.
+fn owners_in_program() -> FenceFor {
+    FenceFor::Runs { fence: runner::FENCE_IN_PROGRAM, labels: vec![labels::FENCE_UNPROVEN], network: Name::new("none"), payment_keys_lent: false }
 }
 
 fn name(text: &str) -> Value {
@@ -35,73 +40,94 @@ fn name(text: &str) -> Value {
 fn the_pack_is_installed_and_used_with_no_step_by_hand() {
     let mut vault = vault();
     let owners = fences(&mut vault, Origin::Own);
-    assert_eq!(owners.for_origin, FenceFor::Runs { fence: runner::FENCE_IN_PROGRAM, labels: vec![labels::FENCE_UNPROVEN], network: Name::new("none"), payment_keys_lent: false });
+    assert_eq!(owners.for_origin, owners_in_program());
     let member = vault.let_in("a member", Some(home()));
     let answer = vault.call_as(&member.key, verbs::FENCES, &FencesAsked { origin: Origin::Own }, home());
     let CallAnswer::Done { .. } = answer else { panic!("a member holds sandbox.fences by the role preset: {answer:?}") };
 }
 
-/// Sentence 1, its steps (the manifest half is NOT PASSED, SBX-N1): a guest of the pack's format behind the
-/// in-program fence, started through the Gate's runner port with no filler named, calls one import twice and
-/// returns: two import steps (numbered 1 and 2), each answered by the caller, then done with the output built from
-/// both answers.
+/// The fail-closed door (READING HIGH `interpreter.rs:57`): a START that skipped `sandbox.fences`, under the
+/// default keys (which refuse foreign code on this machine), is refused by this pack's fence with its own word; no
+/// guest step runs and the caller is handed no import.
 #[test]
-fn sentence_1_a_guest_behind_the_fence_inside_the_program_calls_one_import_twice_and_returns() {
+fn a_start_that_skipped_sandbox_fences_under_the_default_keys_is_refused_and_no_guest_step_runs() {
     let mut vault = vault();
-    let program = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO), Op::Import(ECHO), Op::Done]);
+    let program = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO), Op::Done]);
     let ran = run(&mut vault, &program, b"marker-wren", vec![ECHO]);
-    assert_eq!(ran.asked, vec![(ECHO, b"marker-wren".to_vec(), 1), (ECHO, b"echo:marker-wren".to_vec(), 2)], "two import steps, the second asked with the first's answer");
-    assert_eq!(ran.ended, RunnerStep::Done { output: b"echo:echo:marker-wren".to_vec() });
+    assert_eq!(ran.ended, RunnerStep::Trapped { word: words::FENCE_NOT_ADMITTED_HERE });
+    assert!(ran.asked.is_empty(), "no guest step ran: {ran:?}");
 }
 
-/// The pack's interpreter, counted: each load and each guest alive, the guests being the interpreter's own.
+/// A guest kind of the TEST, not of this pack (whose fence admits no guest in this build): its code is the name of
+/// the one import it asks, with its input as the arguments, and it ends with that import's answer. Counted: each
+/// load, and each guest alive.
 #[derive(Default)]
-struct Counted {
+struct OneImport {
     loaded: AtomicUsize,
     alive: Arc<AtomicUsize>,
 }
 
-struct CountedGuest(Box<dyn InProgramGuest>, Arc<AtomicUsize>);
+struct OneImportGuest {
+    import: Name,
+    args: Option<Vec<u8>>,
+    alive: Arc<AtomicUsize>,
+}
 
-impl Drop for CountedGuest {
+impl Drop for OneImportGuest {
     fn drop(&mut self) {
-        self.1.fetch_sub(1, Ordering::SeqCst);
+        self.alive.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
-impl InProgramGuest for CountedGuest {
-    fn step(&mut self, answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep {
-        self.0.step(answer, fuel)
+impl InProgramGuest for OneImportGuest {
+    fn step(&mut self, answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
+        match (self.args.take(), answer) {
+            (Some(args), None) => GuestStep::Import { import: self.import.clone(), args },
+            (None, Some(ImportAnswer::Answered { output })) => GuestStep::Done { output },
+            (None, Some(ImportAnswer::Refused { word } | ImportAnswer::DoneNotAtHand { word })) => GuestStep::Trapped { word },
+            _ => GuestStep::Trapped { word: words::ANSWER_NOT_ASKED },
+        }
     }
 }
 
-impl InProgramFence for Counted {
-    fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
-        let guest = InProgram::default().load(code, input, fuel)?;
+impl InProgramFence for OneImport {
+    fn load(&self, code: &[u8], input: &[u8], _fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
+        let import = std::str::from_utf8(code).ok().and_then(|text| Name::parse(text).ok()).ok_or(words::GUEST_UNKNOWN)?;
         self.loaded.fetch_add(1, Ordering::SeqCst);
         self.alive.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::new(CountedGuest(guest, self.alive.clone())))
+        Ok(Box::new(OneImportGuest { import, args: Some(input.to_vec()), alive: self.alive.clone() }))
     }
 }
 
-/// Sentence 3, its second half (the first half, a sandboxed BODY of a pack, is NOT PASSED: a declaration names
-/// `BodyForm::Compiled` only and the Gate is no caller of the runner for a body): after a close, a reopen and a
-/// tick no guest lives, and the next call starts the guest again, with the same answer.
+/// A run through `verb` of a guest of the test's own kind asking `import`.
+fn run_one_import(vault: &mut proofs_host::Vault, verb: Name, import: &Name, input: &[u8], imports: Vec<Name>) -> Ran {
+    let asked = Run { program: import.as_str().as_bytes().to_vec(), input: input.to_vec(), imports };
+    vault.owner(verb, &asked, home())
+}
+
+/// Sentence 3, its second half, as far as a guest can run in this build (READING HIGH `gate.rs:100`): a guest left
+/// WAITING on an import (its caller STARTed it and never resumed or dropped it) is gone once that act ends (the Gate
+/// ends the guests of an act), and stays gone after a close, a reopen and a tick, before the next START; the next
+/// call starts the guest again, with the same answer. The guest is the test's own
+/// kind: this pack's fence admits no guest in this build, so with it the half is NOT PASSED (SBX-N2); the first
+/// half, a sandboxed BODY of a pack, is NOT PASSED (a declaration names `BodyForm::Compiled` only).
 #[test]
-fn sentence_3_after_a_close_a_reopen_and_a_tick_no_guest_lives_and_the_next_call_starts_the_guest_again() {
-    let counted = Arc::new(Counted::default());
-    let mut vault = vault_of(build_running(counted.clone()));
-    let program = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO), Op::Done]);
-    let first = run(&mut vault, &program, b"marker-ibis", vec![ECHO]);
-    assert_eq!(counted.loaded.load(Ordering::SeqCst), 1);
+fn sentence_3_a_guest_left_waiting_on_an_import_is_gone_when_its_act_ends_and_after_a_close_a_reopen_and_a_tick() {
+    let fence = Arc::new(OneImport::default());
+    let mut vault = vault_of(build_running(fence.clone()));
+    let waiting = run_one_import(&mut vault, caller::START_ONLY, &ECHO, b"marker-ibis", vec![ECHO]);
+    assert!(matches!(waiting.ended, RunnerStep::Import { .. }), "the act ended with its guest waiting on an import: {waiting:?}");
+    assert_eq!(fence.loaded.load(Ordering::SeqCst), 1);
+    assert_eq!(fence.alive.load(Ordering::SeqCst), 0, "the guest left waiting did not outlive the act that started it");
     vault.close();
     vault.reopen();
     vault.ticks(1);
-    assert_eq!(counted.alive.load(Ordering::SeqCst), 0, "no guest outlives the reopen");
-    let again = run(&mut vault, &program, b"marker-ibis", vec![ECHO]);
-    assert_eq!(counted.loaded.load(Ordering::SeqCst), 2, "the next call started the guest again");
-    assert_eq!(again, first);
-    assert_eq!(counted.alive.load(Ordering::SeqCst), 0, "no guest outlives the body that started it");
+    assert_eq!(fence.alive.load(Ordering::SeqCst), 0, "no guest outlives the reopen");
+    assert_eq!(fence.loaded.load(Ordering::SeqCst), 1, "gone before the next start");
+    let again = run_one_import(&mut vault, caller::RUN, &ECHO, b"marker-ibis", vec![ECHO]);
+    assert_eq!(fence.loaded.load(Ordering::SeqCst), 2, "the next call started the guest again");
+    assert_eq!(again.ended, RunnerStep::Done { output: b"echo:marker-ibis".to_vec() });
+    assert_eq!(fence.alive.load(Ordering::SeqCst), 0, "no guest outlives the body that started it");
 }
 
 /// Sentence 4, the half this pack can judge (the guest's path is NOT PASSED, SBX-N2: a START carries no origin):
@@ -120,7 +146,9 @@ fn sentence_4_the_packs_judgement_refuses_foreign_code_with_no_strong_fence_and_
     let lowered = fences(&mut vault, Origin::Foreign).for_origin;
     assert_eq!(lowered, FenceFor::Runs { fence: runner::FENCE_IN_PROGRAM, labels: vec![labels::FENCE_UNPROVEN, labels::FOREIGN_CODE_REACHES_THE_ENGINE], network: Name::new("relay"), payment_keys_lent: false });
     proofs_host::done(vault.set(None, keys::FOREIGN_FENCE, name("none")), &setting_verbs::SET);
-    assert_eq!(fences(&mut vault, Origin::Foreign).for_origin, lowered, "`none` still gets the in-program fence where it stands: never no fence");
+    let none = FenceFor::Runs { fence: fences::NONE, labels: vec![labels::FENCE_UNPROVEN, labels::FOREIGN_CODE_REACHES_THE_ENGINE], network: Name::new("relay"), payment_keys_lent: false };
+    assert_eq!(fences(&mut vault, Origin::Foreign).for_origin, none, "the Owner's `none` is no fence, said so and labelled: never the in-program fence in its place");
+    assert_eq!(fences(&mut vault, Origin::Own).for_origin, owners_in_program(), "own code keeps the in-program fence");
     proofs_host::done(vault.set(None, keys::NETWORK, name("not-a-network")), &setting_verbs::SET);
     proofs_host::done(vault.set(None, keys::UNPROVEN_FENCE_PAYMENT_KEYS, Value::Bool(true)), &setting_verbs::SET);
     let FenceFor::Runs { network, payment_keys_lent, .. } = fences(&mut vault, Origin::Foreign).for_origin else { panic!("it runs") };
@@ -132,55 +160,34 @@ fn sentence_4_the_packs_judgement_refuses_foreign_code_with_no_strong_fence_and_
     }
 }
 
-/// Sentence 5, its second half (the first, a reader of the caller's run and the manifest, is NOT PASSED, SBX-N1):
-/// an import the START does not admit is refused by the GATE (`gate.runner_import_not_named`, the word the caller
-/// sees; the caller is never handed the import), and an import outside the guest's own table is refused by this
-/// pack's LOAD (`sandbox.import_not_allowed`).
+/// Sentence 5, the part the core passes (PART: the first half, a reader of the caller's run and the manifest, is
+/// NOT PASSED, SBX-N1; the refusal is the GATE's word, not this pack's: SBX-N3): an import the START does not name is
+/// refused by the Gate (`gate.runner_import_not_named`) and the caller is never handed it; an import named and
+/// refused by the caller ends the guest with the caller's word. The guest is the test's own kind (this pack's fence
+/// admits none in this build); the pack's own link refusal (`sandbox.import_not_allowed`) is a unit test.
 #[test]
-fn sentence_5_an_import_not_admitted_is_refused_and_the_caller_sees_whose_word() {
-    let mut vault = vault();
-    let not_named = GuestProgram::new(vec![ECHO, OTHER], vec![Op::Input, Op::Import(OTHER), Op::Done]);
-    let ran = run(&mut vault, &not_named, b"x", vec![ECHO]);
+fn sentence_5_part_an_import_the_start_does_not_name_is_refused_with_the_gates_word() {
+    let mut vault = vault_of(build_running(Arc::new(OneImport::default())));
+    let ran = run_one_import(&mut vault, caller::RUN, &OTHER, b"x", vec![ECHO]);
     assert_eq!(ran.ended, RunnerStep::Trapped { word: runner::IMPORT_NOT_NAMED });
     assert!(ran.asked.is_empty(), "the caller was never handed the import: {ran:?}");
-    let refused = run(&mut vault, &not_named, b"x", vec![ECHO, OTHER]);
+    let refused = run_one_import(&mut vault, caller::RUN, &OTHER, b"x", vec![ECHO, OTHER]);
     assert_eq!(refused.ended, RunnerStep::Trapped { word: caller::REFUSED }, "named and refused by the caller: the guest ends with the caller's word");
     assert_eq!(refused.asked, vec![(OTHER, b"x".to_vec(), 1)]);
-    let mut unlinked = not_named.clone();
-    unlinked.imports = vec![ECHO];
-    let ran = run(&mut vault, &unlinked, b"x", vec![ECHO, OTHER]);
-    assert_eq!(ran.ended, RunnerStep::Trapped { word: words::IMPORT_NOT_ALLOWED });
-    assert!(ran.asked.is_empty());
-}
-
-/// The step's fuel through the host: a guest whose work passes the runner's fuel of a step ends out of budget
-/// between two ops; the caller was handed no import.
-#[test]
-fn a_guest_past_the_fuel_of_a_step_ends_out_of_budget_through_the_host() {
-    let mut vault = vault();
-    let mut ops = vec![Op::Input, Op::Input, Op::Concat];
-    for _ in 0..40 {
-        ops.extend([Op::Input, Op::Concat]);
-    }
-    ops.extend([Op::Import(ECHO), Op::Done]);
-    let program = GuestProgram::new(vec![ECHO], ops);
-    let ran = run(&mut vault, &program, &vec![7u8; 1024 * 1024], vec![ECHO]);
-    assert!(matches!(ran.ended, RunnerStep::OutOfBudget { .. }), "{:?}", ran.ended);
-    assert!(ran.asked.is_empty());
 }
 
 /// The RISKY keys: a member who holds `setting.set` at the vault changes the NORMAL key (so a refusal of a risky one
-/// is the mark's, not a power she never had); each of the three risky keys is refused her
+/// is the mark's, not a power the member never had); each of the three risky keys is refused the member
 /// `setting.risky_needs_owner`; the Owner changes each.
 #[test]
 fn the_three_risky_keys_are_changed_by_the_owner_only() {
     let mut vault = vault();
-    let mia = vault.let_in("Mia", Some(home()));
-    vault.give(Holder::person(mia.person), None, &[setting_verbs::SET], Reach::Vault);
-    let normal = vault.set(Some(mia.key.clone()), keys::UNPROVEN_FENCE, name("refuse"));
-    assert!(matches!(normal, CallAnswer::Done { .. } | CallAnswer::Held { .. }), "her set of the normal key is applied or asked: {normal:?}");
+    let member = vault.let_in("a member", Some(home()));
+    vault.give(Holder::person(member.person), None, &[setting_verbs::SET], Reach::Vault);
+    let normal = vault.set(Some(member.key.clone()), keys::UNPROVEN_FENCE, name("refuse"));
+    assert!(matches!(normal, CallAnswer::Done { .. } | CallAnswer::Held { .. }), "the member's set of the normal key is applied or asked: {normal:?}");
     for (key, value) in [(keys::FOREIGN_FENCE, name("in_program")), (keys::NETWORK, name("direct")), (keys::UNPROVEN_FENCE_PAYMENT_KEYS, Value::Bool(true))] {
-        let refusal = proofs_host::refused(vault.set(Some(mia.key.clone()), key.clone(), value.clone()));
+        let refusal = proofs_host::refused(vault.set(Some(member.key.clone()), key.clone(), value.clone()));
         assert_eq!(refusal.word, core_setting::words::RISKY_NEEDS_OWNER, "{key}: {}", refusal.why);
         proofs_host::done(vault.set(None, key, value), &setting_verbs::SET);
     }
@@ -188,20 +195,20 @@ fn the_three_risky_keys_are_changed_by_the_owner_only() {
 
 /// The guide's fourth (what stays): this pack writes no row, and a guest's run leaves its input and output in no
 /// stored row and no large bytes after the act, with the pack's body switched off (scanned over EVERY stored row,
-/// the scan first shown to see the guest's output where a verb whose answer is kept leaves it).
+/// the scan first shown to see the guest's output where a verb whose answer is kept leaves it). The guest is the
+/// test's own kind: this pack's fence admits none in this build.
 #[test]
 fn a_guests_input_and_output_stay_in_no_stored_row_after_its_run_with_the_body_switched_off() {
-    let program = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Bytes(b"marker-kite".to_vec()), Op::Concat, Op::Import(ECHO), Op::Done]);
-    let mut control = vault();
-    let asked = Run { program: program.encode(), input: b"marker-wren".to_vec(), imports: vec![ECHO] };
-    let _: Ran = control.owner(caller::RUN_KEPT, &asked, home());
-    assert!(!control.tables_holding(b"marker-kite").is_empty(), "the scan sees the guest's output in a kept answer");
-    let mut vault = vault();
-    let ran = run(&mut vault, &program, b"marker-wren", vec![ECHO]);
-    assert_eq!(ran.ended, RunnerStep::Done { output: b"echo:marker-wrenmarker-kite".to_vec() }, "the markers ran through the guest");
+    let one_import = || vault_of(build_running(Arc::new(OneImport::default())));
+    let mut control = one_import();
+    let _: Ran = run_one_import(&mut control, caller::RUN_KEPT, &ECHO, b"marker-wren", vec![ECHO]);
+    assert!(!control.tables_holding(b"echo:marker-wren").is_empty(), "the scan sees the guest's output in a kept answer");
+    let mut vault = one_import();
+    let ran = run_one_import(&mut vault, caller::RUN, &ECHO, b"marker-wren", vec![ECHO]);
+    assert_eq!(ran.ended, RunnerStep::Done { output: b"echo:marker-wren".to_vec() }, "the marker ran through the guest");
     proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_sandbox_runner::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.reopen();
-    for marker in [b"marker-wren".as_slice(), b"marker-kite".as_slice()] {
+    for marker in [b"marker-wren".as_slice()] {
         assert_eq!(vault.tables_holding(marker), Vec::<String>::new(), "a row holds {}", String::from_utf8_lossy(marker));
         assert_eq!(vault.large_bytes_holding(marker), Vec::<String>::new(), "large bytes hold {}", String::from_utf8_lossy(marker));
     }

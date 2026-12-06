@@ -216,11 +216,17 @@ pub enum ReceiverStep {
     /// Append these bytes to the open spool, then answer a receipt. A spool that refuses (its disk floor) ends the
     /// exchange: answer `Failure`, read one more frame, drop the receiver.
     AppendToSpool(Vec<u8>),
-    /// Finish the open spool, then answer a receipt.
+    /// Finish the open spool, then call [`ProposalReceiver::spool_closed`] (the write is kept only then) and answer
+    /// a receipt. A spool that does not close ends the exchange: answer `Failure` and drop the receiver; the write
+    /// is never kept (old `firecracker/protocol.rs`: the spool finished before the write was kept).
     CloseSpool(GuestPath),
+    /// Drop the open spool at this path unfinished (the guest's step error came inside it); nothing is answered.
+    DropSpool(GuestPath),
     /// Answer a receipt: a delete or a rename was taken.
     Receipt,
-    /// Hand this read to the broker; answer `Receipt { accepted }` with its outcome.
+    /// Hand this READ to the broker (every credential call of a guest is read-only: old
+    /// `SandboxCredentialOperation::read_only`); answer `Receipt { accepted }` with its outcome. The handle and the
+    /// operation are trimmed, not blank and free of control characters.
     CredentialRead {
         handle: String,
         operation: String,
@@ -241,27 +247,33 @@ pub enum ReceiverStep {
 /// The receiver's state across one guest's frames. No frame count ends a run: the caller's deadline and cancel bound
 /// it, and each frame is checked as it comes (FIX 8026).
 #[derive(Debug, Clone)]
-pub struct ProposalReceiver<T: WorkspaceTree> {
+pub struct ProposalReceiver<T: WorkspaceTree + Clone> {
     base_files: BTreeSet<String>,
+    /// The snapshot's tree as the guest booted with it: a failed step goes back to it.
+    base_tree: T,
     tree: T,
     changes: BTreeMap<String, ProposedChange>,
     /// One effect per path: a deleted file or a rename's end is not written again in the same run.
     occupied: BTreeSet<String>,
     /// The file streaming in, and the bytes appended so far.
     open: Option<(GuestPath, u64)>,
+    /// The file whose end the guest sent, until the caller says its spool closed: no frame is taken meanwhile.
+    closing: Option<(GuestPath, u64)>,
     result_json: Option<String>,
     guest_error: Option<String>,
 }
 
-impl<T: WorkspaceTree> ProposalReceiver<T> {
+impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
     /// A receiver over the snapshot the guest booted with: its file paths and its tree.
     pub fn new(base_files: impl IntoIterator<Item = String>, tree: T) -> Self {
         Self {
             base_files: base_files.into_iter().collect(),
+            base_tree: tree.clone(),
             tree,
             changes: BTreeMap::new(),
             occupied: BTreeSet::new(),
             open: None,
+            closing: None,
             result_json: None,
             guest_error: None,
         }
@@ -277,6 +289,9 @@ impl<T: WorkspaceTree> ProposalReceiver<T> {
     /// # Errors
     /// The reason of the old file's refusal; the exchange ends on any.
     pub fn receive(&mut self, frame: GuestFrame) -> Result<ReceiverStep, &'static str> {
+        if self.closing.is_some() {
+            return Err("guest frame before its file closed");
+        }
         // A step error is terminal: only the guest's nonzero finish follows.
         if self.guest_error.is_some()
             && !matches!(frame, GuestFrame::Finish { status } if status != 0)
@@ -306,8 +321,8 @@ impl<T: WorkspaceTree> ProposalReceiver<T> {
                 scheme,
                 host,
             } => Ok(ReceiverStep::CredentialRead {
-                handle,
-                operation,
+                handle: credential_text(&handle, "sandbox credential handle must not be blank", "sandbox credential handle contains control character")?,
+                operation: credential_text(&operation, "sandbox credential operation must not be blank", "sandbox credential operation contains control character")?,
                 scheme,
                 host,
             }),
@@ -327,11 +342,7 @@ impl<T: WorkspaceTree> ProposalReceiver<T> {
                 let Some((path, bytes)) = self.open.take() else {
                     return Err("guest file end outside a file proposal");
                 };
-                self.tree.replace_file(&path, bytes)?;
-                self.changes.insert(
-                    path.as_str().to_owned(),
-                    ProposedChange::Write(path.clone()),
-                );
+                self.closing = Some((path.clone(), bytes));
                 Ok(ReceiverStep::CloseSpool(path))
             }
             GuestFrame::Delete { path } => self.delete_file(&path),
@@ -370,15 +381,35 @@ impl<T: WorkspaceTree> ProposalReceiver<T> {
                 if self.result_json.is_some() {
                     return Err("guest step error after its step result");
                 }
-                // The open spool and every pending proposal go before the error is kept: a failed step proposes
-                // nothing.
-                self.open = None;
-                self.changes.clear();
+                // The open spool, every pending proposal and every change to the tree go before the error is kept:
+                // a failed step proposes nothing (FIX 9209), and the caller drops a spool still open.
+                self.drop_proposals();
                 self.guest_error = Some(message);
-                Ok(ReceiverStep::NoAnswer)
+                Ok(self.open.take().map_or(ReceiverStep::NoAnswer, |(path, _)| ReceiverStep::DropSpool(path)))
             }
             GuestFrame::Finish { status } => self.finish(status),
         }
+    }
+
+    /// The caller finished the spool of the file whose end the guest sent: the file is written in the tree and the
+    /// write is kept, in that order (old `firecracker/protocol.rs`).
+    ///
+    /// # Errors
+    /// No file was closing; or the tree's reason, and the exchange ends.
+    pub fn spool_closed(&mut self) -> Result<ReceiverStep, &'static str> {
+        let Some((path, bytes)) = self.closing.take() else {
+            return Err("no guest file is closing");
+        };
+        self.tree.replace_file(&path, bytes)?;
+        self.changes
+            .insert(path.as_str().to_owned(), ProposedChange::Write(path));
+        Ok(ReceiverStep::Receipt)
+    }
+
+    /// A failed step keeps no proposal and leaves the tree as the snapshot was.
+    fn drop_proposals(&mut self) {
+        self.changes.clear();
+        self.tree = self.base_tree.clone();
     }
 
     fn open_file(&mut self, path: &str) -> Result<ReceiverStep, &'static str> {
@@ -430,6 +461,7 @@ impl<T: WorkspaceTree> ProposalReceiver<T> {
 
     fn finish(&mut self, status: i32) -> Result<ReceiverStep, &'static str> {
         if status != 0 {
+            self.drop_proposals();
             let Some(message) = self.guest_error.take() else {
                 return Err("guest run failed; proposals discarded");
             };
@@ -447,6 +479,19 @@ impl<T: WorkspaceTree> ProposalReceiver<T> {
             changes: std::mem::take(&mut self.changes).into_values().collect(),
         }))
     }
+}
+
+/// A credential handle or operation, as old `SandboxCredentialHandle::new` and `SandboxCredentialOperation::read_only`
+/// took it: trimmed, then refused blank or with a control character.
+fn credential_text(text: &str, blank: &'static str, control: &'static str) -> Result<String, &'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(blank);
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(control);
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn output(target: OutputTarget, bytes: Vec<u8>) -> Result<ReceiverStep, &'static str> {
@@ -599,6 +644,7 @@ mod tests {
             receiver.receive(GuestFrame::WriteClose),
             Ok(ReceiverStep::CloseSpool(path.clone()))
         );
+        assert_eq!(receiver.spool_closed(), Ok(ReceiverStep::Receipt));
         assert_eq!(receiver.tree().0.get(new), Some(&3));
         let Ok(ReceiverStep::Finished(exit)) = receiver.receive(GuestFrame::Finish { status: 0 })
         else {
@@ -777,7 +823,8 @@ mod tests {
             receiver.receive(GuestFrame::StepError {
                 message: "boom".into()
             }),
-            Ok(ReceiverStep::NoAnswer)
+            Ok(ReceiverStep::DropSpool(parse_guest_path("/mnt/workspace/n").unwrap())),
+            "the spool still open is the caller's to drop"
         );
         assert_eq!(
             receiver.clone().receive(GuestFrame::Finish { status: 0 }),
@@ -802,6 +849,102 @@ mod tests {
             ),
             (Some("boom"), 0, None)
         );
+    }
+
+    /// SECOND-READING MED `guest_frame.rs:303`; old `firecracker/protocol.rs` (the credential read) and
+    /// `sandbox_credential.rs` (`SandboxCredentialHandle::new`, `SandboxCredentialOperation::read_only`): a blank
+    /// handle or operation, or one with a control character, is refused; both are trimmed; the step is a read.
+    #[test]
+    fn a_credential_read_names_a_handle_and_an_operation_with_no_blank_and_no_control_character() {
+        let read = |handle: &str, operation: &str| {
+            receiver().receive(GuestFrame::CredentialRead {
+                handle: handle.into(),
+                operation: operation.into(),
+                scheme: "https".into(),
+                host: "api.example.com".into(),
+            })
+        };
+        assert_eq!(read(" ", "list"), Err("sandbox credential handle must not be blank"));
+        assert_eq!(read("h\u{7}", "list"), Err("sandbox credential handle contains control character"));
+        assert_eq!(read("h", "\t"), Err("sandbox credential operation must not be blank"));
+        assert_eq!(read("h", "li\nst"), Err("sandbox credential operation contains control character"));
+        assert_eq!(
+            read(" h ", " list "),
+            Ok(ReceiverStep::CredentialRead {
+                handle: "h".into(),
+                operation: "list".into(),
+                scheme: "https".into(),
+                host: "api.example.com".into(),
+            })
+        );
+    }
+
+    /// SECOND-READING MED `guest_frame.rs:326`; old `firecracker/protocol.rs` (the end of a file): the spool is
+    /// finished BEFORE the write is kept, so a close that fails keeps nothing, not even for a finish of status 0.
+    #[test]
+    fn a_write_is_kept_only_after_its_spool_closed() {
+        let mut receiver = receiver();
+        receiver
+            .receive(GuestFrame::WriteOpen {
+                path: "/mnt/workspace/n".into(),
+            })
+            .unwrap();
+        receiver
+            .receive(GuestFrame::WriteChunk { bytes: vec![1, 2] })
+            .unwrap();
+        assert_eq!(
+            receiver.receive(GuestFrame::WriteClose),
+            Ok(ReceiverStep::CloseSpool(parse_guest_path("/mnt/workspace/n").unwrap()))
+        );
+        // The caller's close failed: it never says the spool closed; nothing the guest sends next keeps the write.
+        let finished = receiver.clone().receive(GuestFrame::Finish { status: 0 });
+        assert_eq!(finished, Err("guest frame before its file closed"));
+        assert_eq!(receiver.tree().0.get("/mnt/workspace/n"), Some(&0), "the file is not written before its spool closed");
+        // Its spool closed: the write is kept, with its bytes.
+        assert_eq!(receiver.spool_closed(), Ok(ReceiverStep::Receipt));
+        assert_eq!(receiver.spool_closed(), Err("no guest file is closing"));
+        assert_eq!(receiver.tree().0.get("/mnt/workspace/n"), Some(&2));
+        let Ok(ReceiverStep::Finished(exit)) = receiver.receive(GuestFrame::Finish { status: 0 }) else {
+            panic!()
+        };
+        assert_eq!(
+            exit.changes,
+            vec![ProposedChange::Write(parse_guest_path("/mnt/workspace/n").unwrap())]
+        );
+    }
+
+    /// SECOND-READING MED `guest_frame.rs:375`: a step error drops the proposals AND rolls the tree back to the
+    /// snapshot, and an open spool is handed back to the caller to drop.
+    #[test]
+    fn a_step_error_rolls_the_tree_back_and_tells_the_caller_to_drop_the_open_spool() {
+        let base = receiver().tree().0.clone();
+        let mut receiver = receiver();
+        receiver
+            .receive(GuestFrame::Delete { path: BASE.into() })
+            .unwrap();
+        receiver
+            .receive(GuestFrame::WriteOpen {
+                path: "/mnt/workspace/n".into(),
+            })
+            .unwrap();
+        let step = receiver.receive(GuestFrame::StepError {
+            message: "boom".into(),
+        });
+        assert_eq!(receiver.tree().0, base, "the tree is the snapshot again");
+        assert_eq!(
+            step,
+            Ok(ReceiverStep::DropSpool(parse_guest_path("/mnt/workspace/n").unwrap()))
+        );
+        // A nonzero finish without a step error, after a change: the tree goes back as well.
+        let mut failed = super::tests::receiver();
+        failed
+            .receive(GuestFrame::Delete { path: BASE.into() })
+            .unwrap();
+        assert_eq!(
+            failed.receive(GuestFrame::Finish { status: 3 }),
+            Err("guest run failed; proposals discarded")
+        );
+        assert_eq!(failed.tree().0, base);
     }
 
     #[test]

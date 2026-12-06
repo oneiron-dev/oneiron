@@ -91,10 +91,12 @@ pub fn choose_fence(
         return Ok(Fence::InProgram);
     }
     // CHOICE[SBX-1-floor]: `in_program` and `none` lower the floor; a strong fence still wins where one can start.
+    // `none` is the Owner's "no fence" (the old merge queue's check on the host): where no strong fence can start it
+    // is answered as no fence, never with the in-program fence put in its place.
     let candidates = [
         (Fence::MicroVm, here.kvm_device && here.microvm_installed),
         (Fence::Container, here.container),
-        (Fence::InProgram, true),
+        (Fence::InProgram, floor != ForeignFenceFloor::None),
         (Fence::None, true),
     ];
     candidates
@@ -209,6 +211,21 @@ mod tests {
             CodeOrigin::Own,
             Fence::InProgram
         ));
+    }
+
+    /// SECOND-READING MED `body.rs:76`, READING MED `fence_choice.rs:97`: the Owner's `none` is no fence where no
+    /// strong fence can start, never the in-program fence put in its place; a strong fence still wins.
+    #[test]
+    fn the_owners_none_gives_no_fence_where_no_strong_fence_can_start() {
+        assert_eq!(
+            choose_fence(CodeOrigin::Foreign, ForeignFenceFloor::None, NONE),
+            Ok(Fence::None)
+        );
+        assert_eq!(
+            choose_fence(CodeOrigin::Foreign, ForeignFenceFloor::None, ALL),
+            Ok(Fence::MicroVm)
+        );
+        assert!(foreign_code_reaches_the_engine(CodeOrigin::Foreign, Fence::None));
     }
 
     #[test]

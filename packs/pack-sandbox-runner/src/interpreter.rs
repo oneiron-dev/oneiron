@@ -1,14 +1,20 @@
-//! The fence inside the program: the interpreter a host hands the Gate's runner under
-//! `runner::FENCE_IN_PROGRAM` (`host_node::runner::Runner::new`, or `proofs_host::Build::with_in_program_runner` in a
-//! test). It runs a [`GuestProgram`] step by step. The rules kept of the old fence inside the program
-//! (`AR/wasmtime_boundary.rs`, `AR/wasmtime_runtime/mod.rs`): only the imports a guest names are linked, and the
+//! The fence inside the program: this pack's OWN interpreter of its own guest format ([`GuestProgram`]), the plan's
+//! "Now" part. It is NOT the old Wasm or JavaScript fence (`AR/wasmtime_runtime/mod.rs`, `AR/quickjs.rs`): those, and
+//! the small machine and the container, are the strong fences of the host's process join (J5). The rules it keeps of
+//! the old fence inside the program (`AR/wasmtime_boundary.rs`): only the imports a guest names are linked, and the
 //! load refuses a guest that asks another; there is no file, network, clock, random number or environment import
 //! (the guest reaches nothing but its imports); a fresh guest for each START; a step is bounded by fuel (the
-//! runner's) and the guest's bytes by a memory budget; a step that runs out of fuel stops between two ops, never
-//! inside an import, so an import that was answered stays answered.
+//! runner's) and the guest's bytes by a memory budget. A step that runs out of fuel stops between two ops, never
+//! inside an import, and ENDS the guest: there is no safe point to resume from (old FIX 7703 kept the step), so an
+//! import answered before it stays answered once and the guest runs no further.
 //!
-//! NOT the old engine: the Wasm engine and the JavaScript interpreter it ran are a dependency to measure first
-//! (brief section 7) and are not in this build; the guest format is this pack's own (`forms::GuestProgram`).
+//! FAIL CLOSED in this build: the host hands this fence the guest bytes and the input only. The START's origin and
+//! the Owner's keys that must refuse foreign code here (`sandbox.foreign.fence`, `sandbox.unproven_fence`, the
+//! payment key) never reach it (needs SBX-N2, SBX-N3), so [`InProgram`]'s load as a fence refuses EVERY guest with
+//! `sandbox.fence_not_admitted_here`: no guest runs in the engine's process on a default that must refuse it. The
+//! interpreter itself stands, proved by this crate's unit and property tests, for the day the core hands it those.
+
+#![allow(dead_code, reason = "the interpreter's own load is reached by this crate's tests only, until SBX-N2 and SBX-N3")]
 
 use crate::forms::{GuestProgram, MAX_FRAME_BYTES, Op};
 use crate::words;
@@ -53,8 +59,16 @@ fn spend(fuel: &mut u64, cost: u64) -> bool {
 }
 
 impl InProgramFence for InProgram {
-    /// The load: the program read and linked ([`GuestProgram::read`]), one unit of fuel per op and per KiB of code.
-    fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
+    /// Refuses every guest, reading nothing of it and spending no fuel: see the module's FAIL CLOSED.
+    fn load(&self, _code: &[u8], _input: &[u8], _fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
+        Err(words::FENCE_NOT_ADMITTED_HERE)
+    }
+}
+
+impl InProgram {
+    /// The interpreter's own load, which no host reaches: the program read and linked ([`GuestProgram::read`]), one
+    /// unit of fuel per op and per KiB of code.
+    pub(crate) fn load_guest(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
         let program = GuestProgram::read(code)?;
         let cost = (program.ops.len() as u64).saturating_add(fuel_of_bytes(code.len()));
         if !spend(fuel, cost) {
@@ -117,8 +131,10 @@ impl Guest {
 
     /// Runs one op. `Ok(None)`: go on; `Ok(Some(step))`: the step ends there.
     fn run_op(&mut self, fuel: &mut u64) -> Result<Option<GuestStep>, Name> {
-        let Some(op) = self.ops.get(self.next).cloned() else { return Err(words::ENDED_WITHOUT_OUTPUT) };
-        let cost = 1 + match &op {
+        // The fuel is checked on the op in place: an op past the fuel is never copied (a `Bytes` can be as large as
+        // the program's bound).
+        let Some(op) = self.ops.get(self.next) else { return Err(words::ENDED_WITHOUT_OUTPUT) };
+        let cost = 1 + match op {
             Op::Input => fuel_of_bytes(self.input.len()),
             Op::Bytes(bytes) => fuel_of_bytes(bytes.len()),
             Op::Concat => self.stack.iter().rev().take(2).map(|bytes| fuel_of_bytes(bytes.len())).sum(),
@@ -128,6 +144,7 @@ impl Guest {
             // Out of fuel between two ops: the op did not run and is the next one.
             return Ok(Some(GuestStep::OutOfFuel));
         }
+        let op = op.clone();
         self.next += 1;
         match op {
             Op::Input => self.put(self.input.clone())?,

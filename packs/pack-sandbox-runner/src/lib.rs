@@ -42,8 +42,10 @@ pub const PACK: Name = Name::new("sandbox");
 pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Which fences this machine has, whether each is proved, and the fence a guest of the asked origin gets here
-    /// under the four keys below (or the refusal it gets). A read: it starts nothing and writes nothing. Input
-    /// `forms::FencesAsked`, output `forms::FencesAnswer`.
+    /// under the four keys below (or the refusal it gets): the in-program fence, or `fences::NONE` under the Owner's
+    /// `none`. A read: it starts nothing and writes nothing. It is the Settings' judgement only: the in-program fence
+    /// of this build admits no guest (`words::FENCE_NOT_ADMITTED_HERE`, SBX-N2). Input `forms::FencesAsked`, output
+    /// `forms::FencesAnswer`.
     pub const FENCES: Name = Name::new("sandbox.fences");
 }
 
@@ -133,6 +135,19 @@ pub mod words {
     pub const FUEL_SPENT_AT_LOAD: Name = Name::new("sandbox.fuel_spent_at_load");
     /// Step: an op ran after the guest ended (the runner stepped a guest that was done or trapped).
     pub const GUEST_ENDED: Name = Name::new("sandbox.guest_ended");
+    /// Load: EVERY guest, in this build. The fence inside the program runs in the engine's own process, and the
+    /// rules that must refuse foreign code there (`sandbox.foreign.fence`, `sandbox.unproven_fence`, the payment
+    /// key) are not handed to it: a START carries no origin and the load no Setting (needs SBX-N2, SBX-N3). Until
+    /// the core hands them in, no guest runs here at all: it fails closed.
+    pub const FENCE_NOT_ADMITTED_HERE: Name = Name::new("sandbox.fence_not_admitted_here");
+}
+
+/// The fences a guest can be answered with, by the runner's name (`RunnerStart::fence`).
+pub mod fences {
+    use core_pack_api::base::register::Name;
+    /// No fence: the host's own check runs the code (the old merge queue's check on the host). Only the Owner's
+    /// `sandbox.foreign.fence = none` gives it; nothing in this pack starts it.
+    pub const NONE: Name = Name::new("sandbox.fence.none");
 }
 
 /// The text for models (`PACK.md`).

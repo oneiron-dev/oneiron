@@ -3,7 +3,7 @@
 
 use crate::fence_choice::{CodeOrigin, Fence, FencesHere, ForeignFenceFloor, choose_fence, foreign_code_reaches_the_engine};
 use crate::forms::{self, FenceFor, FenceHere, FencesAnswer, FencesAsked, Origin};
-use crate::{PACK, declaration, keys, labels, values, verbs, words};
+use crate::{PACK, declaration, fences, keys, labels, values, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::View;
@@ -60,8 +60,9 @@ impl SandboxBody {
         Ok(Answer { output: forms::encode(&FencesAnswer { here, for_origin }), ..Answer::default() })
     }
 
-    /// The fence's decision for a guest of `origin`. Every branch that does not end in the in-program fence of this
-    /// core refuses: there is no silent weaker fence.
+    /// The fence's decision for a guest of `origin` under this pack's Settings: the in-program fence, or no fence
+    /// where the Owner set `none`, each labelled; any other branch refuses: there is no silent weaker fence. It is a
+    /// judgement only: the in-program fence of this build admits no guest (`sandbox.fence_not_admitted_here`, SBX-N2).
     fn fence_for(&self, cx: &ActContext, origin: Origin) -> FenceFor {
         let floor = ForeignFenceFloor::from_name(&self.name_setting(cx, &keys::FOREIGN_FENCE, values::MICROVM));
         let code = match origin {
@@ -71,16 +72,19 @@ impl SandboxBody {
         let refused = |word: Name, key: Name| FenceFor::Refused { word, key };
         let fence = match choose_fence(code, floor, FENCES_OF_THIS_CORE) {
             Ok(Fence::InProgram) => Fence::InProgram,
-            // A strong fence cannot be chosen on this core (none is here), and `none` is never chosen while the
-            // in-program fence stands above it: both are refused rather than run behind another fence.
-            Ok(Fence::MicroVm | Fence::Container | Fence::None) | Err(_) => return refused(words::NO_FENCE_HERE, keys::FOREIGN_FENCE),
+            // The Owner's `none`: no fence, said so (the host's own check; nothing in this pack starts it).
+            Ok(Fence::None) => Fence::None,
+            // A strong fence cannot be chosen on this core (none is here): refused rather than run behind another.
+            Ok(Fence::MicroVm | Fence::Container) | Err(_) => return refused(words::NO_FENCE_HERE, keys::FOREIGN_FENCE),
         };
+        // No fence is no proved fence: `sandbox.unproven_fence` and the payment key rule hold for it as well.
+        let proved = fence == Fence::InProgram && IN_PROGRAM_PROVED;
         let unproven = self.name_setting(cx, &keys::UNPROVEN_FENCE, values::REFUSE);
-        if !IN_PROGRAM_PROVED && unproven != values::RUN_LABELLED {
+        if !proved && unproven != values::RUN_LABELLED {
             return refused(words::UNPROVEN_FENCE_REFUSED, keys::UNPROVEN_FENCE);
         }
         let mut run_labels = Vec::new();
-        if !IN_PROGRAM_PROVED {
+        if !proved {
             run_labels.push(labels::FENCE_UNPROVEN);
         }
         if foreign_code_reaches_the_engine(code, fence) {
@@ -94,8 +98,9 @@ impl SandboxBody {
                 _ => values::NONE,
             },
         };
-        let payment_keys_lent = IN_PROGRAM_PROVED || matches!(self.setting(cx, &keys::UNPROVEN_FENCE_PAYMENT_KEYS), Value::Bool(true));
-        FenceFor::Runs { fence: runner::FENCE_IN_PROGRAM, labels: run_labels, network: Name::parse(network).expect("a value name"), payment_keys_lent }
+        let payment_keys_lent = proved || matches!(self.setting(cx, &keys::UNPROVEN_FENCE_PAYMENT_KEYS), Value::Bool(true));
+        let fence = if fence == Fence::None { fences::NONE } else { runner::FENCE_IN_PROGRAM };
+        FenceFor::Runs { fence, labels: run_labels, network: Name::parse(network).expect("a value name"), payment_keys_lent }
     }
 }
 
