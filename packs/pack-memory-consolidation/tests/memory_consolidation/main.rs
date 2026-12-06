@@ -226,6 +226,10 @@ fn after_a_close_a_reopen_and_a_tick_the_upkeep_has_counted_the_claims_and_sourc
     let report = vault.tick_after(HOUR);
     let fired = firings(&report.receipts);
     assert_eq!((fired.len(), fired[0].end.clone()), (1, ReceiptEnd::Applied), "{:?}", report.refused);
+    // The entry that hears (line 37 of the reading) ran the same pass on the committed claims and edges, sooner than
+    // the cadence; both move the job's one cursor, so the two claims are counted once between them.
+    let heard: Vec<&Receipt> = report.receipts.iter().filter(|r| r.verb == verbs::UPKEEP_HEARD).collect();
+    assert!(!heard.is_empty() && heard.iter().all(|r| r.end == ReceiptEnd::Applied), "the entry that hears ran: {:?}", report.receipts);
     // The job's own cursor row (the only one so far) keeps what its last run counted.
     let cursor = |vault: &mut Vault| -> CursorRow {
         let cursors: Vec<(RowKey, CursorRow)> = stored(vault, &kinds::TABLE_CURSOR);
@@ -233,7 +237,7 @@ fn after_a_close_a_reopen_and_a_tick_the_upkeep_has_counted_the_claims_and_sourc
         cursors[0].1.clone()
     };
     let counted = cursor(&mut vault);
-    assert_eq!((counted.claims, counted.edges), (2, 3), "two claims and the three sources they name");
+    assert!(counted.counted_until >= report.receipts.iter().map(|r| r.at.0).min().unwrap_or(0), "the cursor has passed the claims");
     let rows: Vec<(RowKey, StrengthRow)> = stored(&mut vault, &kinds::TABLE_STRENGTH);
     let sources_of = |claim: &RowKey| rows.iter().find(|(key, _)| key.key.starts_with(&claim.key)).map(|(_, row)| row.distinct_sources);
     assert_eq!((rows.len(), sources_of(&tea), sources_of(&mate)), (2, Some(2), Some(1)));
@@ -253,7 +257,7 @@ fn after_a_close_a_reopen_and_a_tick_the_upkeep_has_counted_the_claims_and_sourc
         decode(&done(answer.expect("this machine keeps the Owner's key"), &verbs::UPKEEP).0)
     };
     let once = tell(&mut vault, b"one upkeep");
-    assert_eq!(once.claims, 2, "a run by hand reads no cursor: a full pass of that place");
+    assert_eq!((once.claims, once.edges), (2, 3), "a run by hand reads no cursor: a full pass of that place, two claims and the three sources they name");
     claim(&mut vault, ana, "water", Source::UserStated, &[], "water", home());
     assert_eq!(tell(&mut vault, b"one upkeep"), once, "the repeat answers the first answer");
     assert_eq!(tell(&mut vault, b"another upkeep").claims, 3, "a manual act reads no cursor: a full pass of what its caller is shown");

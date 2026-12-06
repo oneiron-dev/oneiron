@@ -12,6 +12,8 @@ pub mod names {
     use core_pack_api::base::register::Name;
     /// `()`: no bytes.
     pub const NOTHING: Name = Name::new("consolidate.form.nothing");
+    /// The changes the core hands the entry that hears (the core's form; the body reads none of it).
+    pub const HEARD: Name = Name::new("consolidate.form.heard");
     pub const COHORTS_ASKED: Name = Name::new("consolidate.form.cohorts_asked");
     pub const COHORTS_FOUND: Name = Name::new("consolidate.form.cohorts_found");
     pub const SETTLE_ASKED: Name = Name::new("consolidate.form.settle_asked");

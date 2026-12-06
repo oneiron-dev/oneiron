@@ -5,13 +5,13 @@
 use crate::forms::names as form;
 use crate::{EFFECT_BELIEF, EFFECT_STRENGTH_ROWS, JOB_UPKEEP, PACK, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM};
 use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -93,6 +93,10 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::HEALTH, form::NOTHING, form::HEALTH),
         // The job's verb: its rows are counted again from the claims by the next run, so no verb takes it back.
         VerbDecl::write(verbs::UPKEEP, form::NOTHING, form::UPKEEP_RUN, REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_STRENGTH_ROWS, EFFECT_BELIEF]),
+        // The entry that hears (line 37 of the second reading; G2's `JobDecl::hearing`): the same pass, woken by a
+        // committed claim or edge; only the core calls it, never held. A feed and a cadence on ONE entry have no
+        // declaration form, so the cadence stays on `consolidate.upkeep` and both share the job's one cursor.
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::UPKEEP_HEARD, form::HEARD, form::UPKEEP_RUN, STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_STRENGTH_ROWS, EFFECT_BELIEF]) },
     ]
 }
 
@@ -134,7 +138,9 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_BELIEF, guarded: false }, EffectDecl { name: EFFECT_STRENGTH_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.jobs = vec![JobDecl::new(JOB_UPKEEP, When::Setting(keys::UPKEEP_EVERY)).on_the_home_machine().may_be_taken_again()];
+    d.jobs = vec![JobDecl::new(JOB_UPKEEP, When::Setting(keys::UPKEEP_EVERY)).on_the_home_machine().may_be_taken_again(), JobDecl::hearing(verbs::UPKEEP_HEARD).under_power(verbs::UPKEEP_HEARD)];
+    // Claims and their evidence edges, Memory's kinds (names, not items of the core).
+    d.hears = vec![TABLE_CLAIM, Name::new("memory.edge")];
     let reads = [verbs::COHORTS, verbs::CONFLICT_PAGE, verbs::STRENGTH_PAGE, verbs::HEALTH];
     d.words = Words {
         purposes: crate::body::PURPOSES.iter().map(|p| Name::new(p.as_str())).collect(),
@@ -143,14 +149,14 @@ pub fn declaration() -> Declaration {
         // The steward holds every verb (`// CHOICE[CONS-5]`: the round is in the Steward preset only); a member
         // holds the reads and the revert.
         role_presets: vec![
-            RolePreset { role: roles::STEWARD, powers: d.verbs.iter().map(|v| v.name.clone()).collect() },
+            RolePreset { role: roles::STEWARD, powers: d.verbs.iter().filter(|v| v.callers != Callers::CoreOnly).map(|v| v.name.clone()).collect() },
             RolePreset { role: roles::MEMBER, powers: reads.iter().cloned().chain([verbs::REVERT]).collect() },
         ],
     };
     // The job runs under the pack's own Grant: its own power and the read that gives its scope sight. A call the
     // body makes runs with the pack among its holders, so the Grant also names Memory's archive, the power of the
     // two verbs of Memory that `consolidate.archive` and `consolidate.restore` call.
-    d.grant_asked = GrantAsked { powers: [JOB_UPKEEP, powers::READ, powers::ARCHIVE].into_iter().collect() };
+    d.grant_asked = GrantAsked { powers: [JOB_UPKEEP, verbs::UPKEEP_HEARD, powers::READ, powers::ARCHIVE].into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

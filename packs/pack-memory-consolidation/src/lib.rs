@@ -88,6 +88,9 @@ pub mod verbs {
     pub const HEALTH: Name = Name::new("consolidate.health");
     /// The job's own verb: it keeps the strength rows and opens a marker where one claim has two live replacements.
     pub const UPKEEP: Name = Name::new("consolidate.upkeep");
+    /// The entry that hears claims and their evidence edges (only the core calls it): the upkeep's pass, sooner than
+    /// its cadence. What it is handed only wakes it: the pass reads by written time from the job's one cursor.
+    pub const UPKEEP_HEARD: Name = Name::new("consolidate.upkeep.heard");
 }
 
 /// The job that keeps the strength rows; also the verb [`verbs::UPKEEP`].

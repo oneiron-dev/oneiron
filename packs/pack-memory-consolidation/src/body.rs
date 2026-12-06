@@ -731,7 +731,7 @@ impl CompiledBody for ConsolidateBody {
             n if *n == verbs::STRENGTH_PAGE => self.strength_page(cx, view, core, self.args(n, cx, input)?),
             n if *n == verbs::ARCHIVE => self.archive(cx, view, core, self.args(n, cx, input)?),
             n if *n == verbs::RESTORE => self.restore(cx, core, self.args(n, cx, input)?),
-            n if *n == verbs::UPKEEP => self.upkeep(cx, view, core),
+            n if *n == verbs::UPKEEP || *n == verbs::UPKEEP_HEARD => self.upkeep(cx, view, core),
             n if *n == verbs::CONFLICT_PAGE => self.conflict_page(cx, view, core, self.args(n, cx, input)?),
             n if *n == verbs::HEALTH => self.health(cx, view, core),
             // NEED[G130]: a revert takes a replacement back and keeps the first author; no move of Memory does.
