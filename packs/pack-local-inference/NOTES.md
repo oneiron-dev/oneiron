@@ -3,7 +3,7 @@
 THE THREE NUMBERS (on the builders' machine, loaded by other work; `tools/crate_seconds.sh`, one run of three
 checks, the median): `cargo check -p pack-local-inference` after a one-line edit 0.95 s (the workspace's check after
 it 6.64 s), its tests 7.49 s; 4,681 lines of Rust in the crate when measured (4,878 at the hand-in). This build
-added about 1,560 lines of code and 800 of tests. 110 tests, all pure.
+added about 1,610 lines of code and 785 of tests (5,444 lines in the crate at the hand-in). 110 tests, all pure.
 
 ## What this build is
 
@@ -54,13 +54,13 @@ compiled body or none (`with_declaration` refuses a declaration with verbs).
 |------------|-------|-------------------------------|
 | `weights_licence` | 119 | `crates/oneiron-server/src/model_artifacts/licence.rs` (231) |
 | `weights_pin` | 123 | `crates/oneiron-server/src/model_artifacts/manifest.rs` (213); `embedder/local/model_manager.rs` lines 31, 936-942 |
-| `weights_state` | 76 | `crates/oneiron-server/src/model_artifacts/install.rs` lines 198-216, 499-530, 691-712 (about 75 of 799) |
-| `this_machine` | 51 | DROP rows: `oneironer/endpoint.rs` lines 9-11, 154-170; the supervisor's "ready after the probe" |
+| `weights_state` | 78 | `crates/oneiron-server/src/model_artifacts/install.rs` lines 198-216, 499-530, 691-712 (about 75 of 799) |
+| `this_machine` | 58 | DROP rows: `oneironer/endpoint.rs` lines 9-11, 154-170; the supervisor's "ready after the probe" |
 | `slot_failure` | 69 | REWRITE (model-routing's closed list) |
 | `served_at_home` | 14 | REWRITE |
 | `organ_entry` | 98 | REWRITE of `embedder/local/mod.rs` (722), `oneironer/mod.rs` (659), `oneironer/wire.rs` (73): the decisions only |
-| `bundle_ustar` | 160 | `oneironer/bundle/archive/ustar.rs` (278; the reads and the hasher left out) |
-| `runtime_probe` | 175 | `models/worker_host/probe.rs` lines 1-32, 61-87, 521-638 (about 180 of 714); `media_worker.rs` lines 13-21, 48-67, 318-325, 343-361, 425-442 (about 60 of 453) |
+| `bundle_ustar` | 200 | `oneironer/bundle/archive/ustar.rs` (278; the reads and the hasher left out) |
+| `runtime_probe` | 177 | `models/worker_host/probe.rs` lines 1-32, 61-87, 521-638 (about 180 of 714); `media_worker.rs` lines 13-21, 48-67, 318-325, 343-361, 425-442 (about 60 of 453) |
 | `settings_read` | 107 | the old constants the keys replace (each module's own row) |
 | `declaration`, `forms`, `lib` | 99, 318, 138 | the declaration (brief section 2); 190 lines of `forms` are model-routing's forms copied |
 
