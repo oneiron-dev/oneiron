@@ -48,8 +48,11 @@ fn turn_key(name: &str) -> RowKey {
     core_rows::conversation::turn_key(conversation(), turn(name))
 }
 
+/// A pack's note, a record whose words enter the shared word index (a search finds it).
 fn note_kind(pack: &Name) -> KindDecl {
-    KindDecl::new(Name::parse(&format!("{pack}.note")).expect("a kind name"), core_rows::memory::TABLE_RECORD, Shape::Record)
+    let mut kind = KindDecl::new(Name::parse(&format!("{pack}.note")).expect("a kind name"), core_rows::memory::TABLE_RECORD, Shape::Record);
+    kind.indexed.words = true;
+    kind
 }
 
 fn declaration(pack: Name) -> Declaration {
@@ -63,7 +66,7 @@ fn declaration(pack: Name) -> Declaration {
     let (form, keep) = (of("form"), of("keep"));
     d.effects = vec![EffectDecl { name: keep.clone(), guarded: false }];
     let write = |item: &str| VerbDecl::write(of(item), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of(item) }, std::slice::from_ref(&keep));
-    d.verbs = ["begin", "say", "reply", "say_twice", "say_again", "say_astray", "message", "roster", "grant", "record", "forge_index", "summary"].into_iter().map(write).collect();
+    d.verbs = ["begin", "say", "reply", "say_twice", "say_again", "say_astray", "message", "roster", "grant", "record", "forge_index", "summary", "reply_inner"].into_iter().map(write).collect();
     d.verbs.push(VerbDecl::read(of("read"), form.clone(), form));
     d.grant_asked.powers.insert(powers::READ);
     d.grant_asked.powers.insert(powers::WORK);
@@ -120,6 +123,16 @@ impl CompiledBody for TalkBody {
                 born(b, turn_key(&ask.name), cx, &a_turn(cx, &ask))
             }
             "say" => born(Batch::new(), turn_key(&ask.name), cx, &a_turn(cx, &ask)),
+            // A turn written after the turn it follows was read by an INNER call (Memory's read verb), never through the
+            // act's own view: what the act was served comes back in its inner acts' sources.
+            "reply_inner" => {
+                let follows = turn_key(ask.follows.as_deref().ok_or_else(bad)?);
+                let read = ActInput { args: postcard::to_allocvec(&follows).expect("a key encodes"), ..ActInput::default() }.encode();
+                match core.call_verb(&Name::new("memory.read_row"), &read) {
+                    core_pack_api::InnerCall::Done(_) => born(Batch::new(), turn_key(&ask.name), cx, &a_turn(cx, &ask)),
+                    other => return Err(Refusal::new(Name::new("talker.inner_read"), format!("{other:?}"))),
+                }
+            }
             // A turn written after the turn it follows was read through the act's view.
             "reply" => {
                 view.get(&turn_key(ask.follows.as_deref().ok_or_else(bad)?)).ok_or_else(bad)?;
@@ -166,7 +179,7 @@ impl CompiledBody for TalkBody {
             }
             // A note of the pack's own, written from a turn (a fold's stub, a summary): its lineage names the turn.
             "summary" => {
-                let new = NewRecord { place: cx.place, text: ask.text.clone(), fields: Default::default(), source: Source::UserStated, level: ask.level, written_from: vec![turn_key(&ask.name)], origin: b"the summary's origin".to_vec() };
+                let new = NewRecord { place: cx.place, text: ask.text.clone(), fields: Default::default(), source: Source::UserStated, level: ask.level, written_from: vec![turn_key(&ask.name)], origin: format!("the summary of {}", ask.name).into_bytes() };
                 core.memory().put_record(view, &note_kind(&self.0), &writer(cx), new)?.1
             }
             _ => return Err(bad()),
@@ -487,4 +500,165 @@ fn g50_a_turn_below_what_its_act_read_or_named_astray_is_refused() {
     let mut fresh = vault(&g, &[BYSTANDER, TALKER]);
     let (refusal, _) = refused(ask(&mut fresh, "talker.say", &said("t1", None, "in a session of no conversation"), 4_000));
     assert_eq!(refusal.word, core_memory::words::WRONG_SHAPE, "{refusal}");
+}
+
+/// The room around a private thread, both made by the Owner's act: their places, the thread's inside home.
+fn room_and_thread(gate: &mut crate::Gate) -> (Place, Place) {
+    use core_base::fingerprint::{Id, Purpose};
+    use core_rows::scope::Axis;
+    let me = owner(gate);
+    let room_place = Place { relationship: Axis::One(Id::of(Purpose::new("test.keeper"), &[b"a room"])), ..home() };
+    let thread_place = Place { relationship: Axis::One(Id::of(Purpose::new("test.keeper"), &[b"a private word"])), ..home() };
+    let room: core_base::fingerprint::Id = done_as(call(gate, me, "make a room", "scope.make_room", &(), room_place, at(3_500)));
+    let _thread: core_base::fingerprint::Id = done_as(call(gate, me, "start a thread", "scope.start_thread", &room, thread_place, at(3_510)));
+    (room_place, thread_place)
+}
+
+/// A person invited and given the read power over the whole vault, in no room and no thread: their device and key.
+fn reader_outside(gate: &mut crate::Gate, ms: u64) -> (core_secret::Keystore, core_secret::KeyHandle) {
+    use crate::core_body::part_b::people::{InviteArgs, Invited};
+    let me = owner(gate);
+    let invite = InviteArgs { kind: core_people::PersonKind::Human, label: "Reader".into(), lasts: 86_400_000, by_link: true, asks_account: false };
+    let handed: crate::call::HandedValue = postcard::from_bytes(&done(call(gate, me, "invite", "people.invite", &invite, vault_place(), at(ms))).0).expect("the handed value");
+    let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret is 32 bytes");
+    let invited: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
+    let mut device = core_secret::Keystore::in_memory();
+    let key = device.generate();
+    done(crate::call::invitee::accept_on_own_proof(gate, &device, &key, invited.invitation, secret, "the reader accepts", vault_place(), at(ms + 10)).expect("the accept is prepared"));
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(invited.person),
+        role: None,
+        powers: [powers::READ, powers::WORK, Name::new("bystander.read"), Name::new("memory.read_row"), Name::new("memory.search")].into_iter().collect(),
+        reach: core_grant::Reach::Vault,
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    done(call(gate, me, "read over the whole vault", "grant.give", &give, vault_place(), at(ms + 20)));
+    (device, key)
+}
+
+/// The bystander's note whose text is `text`.
+fn note_of(gate: &crate::Gate, text: &str) -> RowKey {
+    use core_memory::Body as _;
+    let snapshot = gate.store.snapshot();
+    let found = snapshot.scan(&core_rows::memory::TABLE_RECORD, &[]).into_iter().find(|(_, row)| {
+        row.kind == note_kind(&BYSTANDER).name && row.body::<core_rows::memory::RecordBody>().is_some_and(|body| body.text == text)
+    });
+    found.map(|(key, _)| RowKey::new(core_rows::memory::TABLE_RECORD, key)).expect("the note stands")
+}
+
+/// The high of both readings of c-keeper-2: a row WRITTEN FROM a private thread's turn (a summary, a stub, a claim) is
+/// given to no one the thread's roster does not admit. The Owner writes at home a note from the thread's turn and one
+/// from a turn at home; a holder of vault-wide read outside the thread is given the second and not the first, by
+/// Memory's read verb and by a search for a word of both: no hit names the first, and a search cut at one gives one
+/// hit, as if the first were never written. The Owner is given both.
+#[test]
+fn g50_a_note_written_from_a_private_threads_turn_is_given_to_no_one_outside_its_roster() {
+    use crate::core_body::part_a::memory::{SearchHit, SearchQuery, SeenRow};
+    let f = Folders::new();
+    let mut gate = vault(&f, &[BYSTANDER, TALKER]);
+    let me = owner(&gate);
+    let (_, thread_place) = room_and_thread(&mut gate);
+    done(call(&mut gate, me, "the turn in the thread", "talker.begin", &said("t1", None, "the private word"), thread_place, at(4_000)));
+    done(call(&mut gate, me, "the turn at home", "talker.say", &said("t2", None, "a word at home"), home(), at(4_010)));
+    done(call(&mut gate, me, "a note of the thread's turn", "bystander.summary", &said("t1", None, "harbourword harbourword harbourword from the thread"), home(), at(4_020)));
+    done(call(&mut gate, me, "a note of the turn at home", "bystander.summary", &said("t2", None, "harbourword from home"), home(), at(4_030)));
+    tick_quiet(&mut gate, 4_040, 8);
+    let (device, key) = reader_outside(&mut gate, 4_100);
+    let (from_thread, from_home) = (note_of(&gate, "harbourword harbourword harbourword from the thread"), note_of(&gate, "harbourword from home"));
+
+    let read = |gate: &mut crate::Gate, by_owner: bool, row: &RowKey, ms: u64| -> bool {
+        let seen: Option<SeenRow> = if by_owner {
+            done_as(call(gate, me, &format!("read at {ms}"), "memory.read_row", row, home(), at(ms)))
+        } else {
+            done_as(call_signed(gate, &device, &key, &format!("read at {ms}"), "memory.read_row", row, home(), at(ms)))
+        };
+        seen.is_some()
+    };
+    assert!(!read(&mut gate, false, &from_thread, 4_200), "the note of the thread's turn is given to no holder of vault-wide read outside it");
+    assert!(read(&mut gate, false, &from_home, 4_210), "the note of a turn at home is given by place and band");
+    assert!(read(&mut gate, true, &from_thread, 4_220) && read(&mut gate, true, &from_home, 4_230), "the Owner reads both");
+
+    let search = |gate: &mut crate::Gate, by_owner: bool, limit: u32, ms: u64| -> Vec<RowKey> {
+        let q = SearchQuery { words: Some("harbourword".into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit };
+        let hits: Vec<SearchHit> = if by_owner {
+            done_as(call(gate, me, &format!("search at {ms}"), "memory.search", &q, home(), at(ms)))
+        } else {
+            done_as(call_signed(gate, &device, &key, &format!("search at {ms}"), "memory.search", &q, home(), at(ms)))
+        };
+        hits.into_iter().map(|hit| hit.key).collect()
+    };
+    assert_eq!(search(&mut gate, true, 0, 4_300).len(), 2, "both notes are indexed: the Owner finds both");
+    assert_eq!(search(&mut gate, false, 0, 4_310), vec![from_home.clone()], "no hit names the note of the thread's turn");
+    assert_eq!(search(&mut gate, false, 1, 4_320), vec![from_home], "a search cut at one gives one hit: the count is as if the note were never written");
+}
+
+/// The high of the outside reading of c-keeper-2: the band floor takes what the act was served THROUGH AN INNER CALL
+/// too. The keeper reads a RESTRICTED turn by Memory's read verb, called from its body, never through its own view,
+/// and writes the next turn at PRIVATE: refused by word; the same turn stamped RESTRICTED lands.
+#[test]
+fn g50_a_turn_below_what_an_inner_call_read_is_refused() {
+    let f = Folders::new();
+    let mut gate = vault(&f, &[BYSTANDER, TALKER]);
+    done(ask(&mut gate, "talker.begin", &Ask { level: level::RESTRICTED, ..said("t1", None, "the harbour plans") }, 4_000));
+    let (refusal, _) = refused(ask(&mut gate, "talker.reply_inner", &said("t2", Some("t1"), "a lower answer"), 4_100));
+    assert_eq!(refusal.word, core_gate::commit::words::KEPT_ROW_BELOW_ITS_READING, "{refusal}");
+    assert!(stored_turn(&gate, "t2").is_none());
+    done(ask(&mut gate, "talker.reply_inner", &Ask { level: level::RESTRICTED, ..said("t2", Some("t1"), "an answer at its band") }, 4_110));
+    assert!(stored_turn(&gate, "t2").is_some());
+}
+
+/// The med of the Opus reading of c-keeper-2: the PLACE is held as the band is. The keeper reads a private thread's
+/// turn and writes the next turn at home, outside the thread's place: refused by word, so the room's members and
+/// every holder of read at home are not given the thread's words; the same turn at the thread's place lands.
+#[test]
+fn g50_a_turn_of_a_threads_words_written_outside_the_thread_is_refused() {
+    let f = Folders::new();
+    let mut gate = vault(&f, &[BYSTANDER, TALKER]);
+    let me = owner(&gate);
+    let (room_place, thread_place) = room_and_thread(&mut gate);
+    done(call(&mut gate, me, "the turn in the thread", "talker.begin", &said("t1", None, "the private word"), thread_place, at(4_000)));
+    for (n, place) in [home(), room_place].into_iter().enumerate() {
+        let (refusal, _) = refused(call(&mut gate, me, &format!("a reply outside {n}"), "talker.reply", &said("t2", Some("t1"), "the private word, again"), place, at(4_100 + n as u64)));
+        assert_eq!(refusal.word, core_gate::commit::words::KEPT_ROW_OUTSIDE_ITS_READING, "{refusal}");
+    }
+    assert!(stored_turn(&gate, "t2").is_none());
+    done(call(&mut gate, me, "the reply in the thread", "talker.reply", &said("t2", Some("t1"), "the private word, again"), thread_place, at(4_200)));
+}
+
+/// The high of both readings of c-keeper-2: two keepers through two machines. Machine A installs `zeta`, machine B,
+/// apart, installs `alpha` (a vault of its own here: the two catalogue rows are what the merge brings together). In
+/// both arrival orders the open gives the port to the filler whose catalogue row came into force FIRST by its stamp,
+/// never by name (`alpha` sorts first), and leaves the later one out whole with the line the Owner is shown.
+#[test]
+fn g50_two_keepers_installed_apart_leave_the_port_with_the_first_by_stamp_in_both_orders() {
+    use core_rows::store::{Change, Row};
+    let installed = |pack: &str, ms: u64| -> (RowKey, Row) {
+        let f = Folders::new();
+        let mut gate = vault(&f, &[BYSTANDER]);
+        let me = owner(&gate);
+        let mut filler = declaration(Name::parse(pack).expect("a pack name"));
+        filler.ports_filled = vec![PORT_CONVERSATION_KEEPER];
+        done(call_raw(&mut gate, me, &format!("install {pack}"), "pack.install", filler.encode(), vault_place(), at(ms)));
+        let snapshot = gate.store.snapshot();
+        let row = snapshot.scan(&core_pack::TABLE_CATALOGUE, b"").into_iter().find(|(_, row)| core_pack::catalogue::read_body(&row.body).is_some_and(|c| c.name().as_str() == pack));
+        row.map(|(key, row)| (RowKey::new(core_pack::TABLE_CATALOGUE, key), row)).expect("its catalogue row")
+    };
+    for (first, later) in [("zeta", "alpha"), ("alpha", "zeta")] {
+        let rows = [installed(first, 4_000), installed(later, 9_000)];
+        for order in [[0, 1], [1, 0]] {
+            let (store, mut handle) = core_store::Store::open_in_memory();
+            for at in order {
+                let (key, row) = &rows[at];
+                let batch = Batch::new().put(Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone()));
+                handle.apply(Change::from_batch(batch, &row.stamp)).expect("the catalogue row lands");
+            }
+            let opened = crate::tables::open_tables_from(&crate::tables::core_decl().expect("the core's declaration"), &[declaration(BYSTANDER)], &store.snapshot()).expect("the tables open");
+            let keeper = opened.tables.keeper_of(&PORT_CONVERSATION_KEEPER).map(|pin| pin.name.to_string());
+            assert_eq!(keeper.as_deref(), Some(first), "{first} came into force first and keeps the port ({order:?})");
+            let told: Vec<_> = opened.left_out.iter().filter(|(pin, _)| pin.name.as_str() == later).map(|(_, refusal)| refusal.word.clone()).collect();
+            assert_eq!(told, vec![core_pack::words::KEEPER_PORT_FILLED_TWICE], "{later} is left out with its line ({order:?})");
+        }
+    }
 }
