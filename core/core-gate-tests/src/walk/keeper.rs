@@ -674,3 +674,29 @@ fn g50_two_keepers_installed_apart_leave_the_port_with_the_first_by_stamp_in_bot
         }
     }
 }
+
+/// TODAY'S LIMIT (a low of both readings of c-keeper-2; NEED in LEAD.md): the keeper's put is judged by its pack's NAME
+/// (`check_kept_put`), not by the pin `Tables::keeper_of` holds. That stands only because the call door runs a pack's
+/// body at its pin in force alone: an upgrade of the keeper installed beside it waits as a candidate and leaves the
+/// port's pin where it was. When the put is judged by the pin, this test is turned into that promise.
+#[test]
+fn todays_limit_an_upgrade_of_the_keeper_waits_beside_it_and_the_ports_pin_stays() {
+    use crate::core_body::part_a::pack::CatalogueAnswer;
+    let f = Folders::new();
+    let mut gate = vault(&f, &[BYSTANDER]);
+    let me = owner(&gate);
+    let zeta = Name::new("zeta");
+    let mut keeper = declaration(zeta.clone());
+    keeper.ports_filled = vec![PORT_CONVERSATION_KEEPER];
+    done(call_raw(&mut gate, me, "install zeta", "pack.install", keeper.encode(), vault_place(), at(4_000)));
+    tick_quiet(&mut gate, 4_050, 8);
+    let in_force = gate.tables.keeper_of(&PORT_CONVERSATION_KEEPER).cloned().expect("zeta keeps the port");
+    let hold = core_decls::setting::SlotValue { key: core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Bool(true) };
+    done(call(&mut gate, me, "hold code until tested", "setting.set", &hold, vault_place(), at(4_100)));
+    let mut upgrade = keeper.clone();
+    upgrade.version = Version::new(1, 1, 0);
+    let answer: CatalogueAnswer = done_as(call_raw(&mut gate, me, "upgrade zeta", "pack.upgrade", upgrade.encode(), vault_place(), at(4_200)));
+    assert_eq!(answer.row.and_then(|row| row.upgrade).map(|candidate| candidate.pin), Some(upgrade.pin()), "the upgrade waits beside the pin in force");
+    tick_quiet(&mut gate, 4_300, 8);
+    assert_eq!(gate.tables.keeper_of(&PORT_CONVERSATION_KEEPER), Some(&in_force), "the port's pin is still the one in force");
+}
