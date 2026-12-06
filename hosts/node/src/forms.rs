@@ -6,13 +6,22 @@
 //! form names come from the declarations it was handed and from the core's. Text that is not the form is refused here
 //! with the form's name and serde's sentence, and never reaches the Gate. A verb this host has no form line for keeps
 //! the plain reading by shape ([`crate::door::plain_bytes`]); a call can always give `args_raw`, in hex.
+//!
+//! A row's body is postcard bytes inside the core and between machines. In the door's text answer, the body of every
+//! row the output holds is written in its kind's open form ([`Forms::open_body`], Replica's [`OpenForms`] seam): a
+//! kind of Memory's shapes (a record, an entity, a claim, the core's or a handed pack's) is read as that shape's body.
+//! A body whose kind declares no open form, or that does not read whole as it, stays as it is; `output_raw` keeps
+//! every byte.
 
 use core_base::register::Name;
 use core_pack_api::Declaration;
 use core_pack_api::forms::FormWalker;
+use core_replica::copies::OpenForms;
+use core_rows::memory::{ClaimBody, EntityBody, RecordBody};
+use core_rows::store::{KindDecl, Shape};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The word of a line whose arguments are not the verb's form: nothing reaches the Gate.
@@ -34,6 +43,31 @@ pub struct Forms {
     typed: BTreeMap<Name, Typed>,
     bytes: BTreeSet<Name>,
     verbs: BTreeMap<Name, (Name, Name)>,
+    /// The open form of each kind of row this host reads, by the kind's name.
+    kinds: BTreeMap<Name, OpenBody>,
+}
+
+/// The step from a row's body to the JSON of its kind's open form.
+type OpenBody = fn(&[u8]) -> Option<Value>;
+
+/// The body read WHOLE as a `T`: the bytes are the one form of that value, never a prefix of a longer body.
+fn open_whole<T: Serialize + DeserializeOwned>(body: &[u8]) -> Option<Value> {
+    let typed: T = postcard::from_bytes(body).ok()?;
+    if postcard::to_allocvec(&typed).ok()? != body {
+        return None;
+    }
+    serde_json::to_value(&typed).ok()
+}
+
+/// The open form a kind declares: a kind of Memory's shapes is written as that shape's body; a plain table declares
+/// none here.
+fn open_form_of(kind: &KindDecl) -> Option<OpenBody> {
+    match kind.shape {
+        Shape::Record => Some(open_whole::<RecordBody>),
+        Shape::Entity { .. } => Some(open_whole::<EntityBody>),
+        Shape::Claim => Some(open_whole::<ClaimBody>),
+        Shape::Table => None,
+    }
 }
 
 fn text_to_bytes<T: Serialize + DeserializeOwned>(value: Value) -> Result<Vec<u8>, String> {
@@ -81,7 +115,43 @@ impl Forms {
         for verb in core.verbs.iter().chain(compiled.iter().flat_map(|d| &d.verbs)) {
             forms.verbs.insert(verb.name.clone(), (verb.input.clone(), verb.output.clone()));
         }
+        for kind in core.kinds.iter().chain(compiled.iter().flat_map(|d| &d.kinds)) {
+            if let Some(open) = open_form_of(kind) {
+                forms.kinds.insert(kind.name.clone(), open);
+            }
+        }
         forms
+    }
+
+    /// A row's body as the JSON of its kind's open form; `None` when the kind declares none here or the body does not
+    /// read whole as it (the emptied body of an erase).
+    pub fn open_body(&self, kind: &Name, body: &[u8]) -> Option<Value> {
+        (self.kinds.get(kind)?)(body)
+    }
+
+    /// Every row inside `value` (an object of a row's four fields: its kind, place, stamp and body) with its body
+    /// written in its kind's open form, where it has one.
+    fn open_rows(&self, value: &mut Value) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(|item| self.open_rows(item)),
+            Value::Object(fields) => match self.opened(fields) {
+                Some(open) => {
+                    fields.insert("body".into(), open);
+                }
+                None => fields.values_mut().for_each(|field| self.open_rows(field)),
+            },
+            _ => {}
+        }
+    }
+
+    /// The open form of the body of `fields` when they are a row's.
+    fn opened(&self, fields: &Map<String, Value>) -> Option<Value> {
+        if fields.len() != 4 || !fields.contains_key("place") || !fields.contains_key("stamp") {
+            return None;
+        }
+        let kind = Name::parse(fields.get("kind")?.as_str()?).ok()?;
+        let body: Vec<u8> = fields.get("body")?.as_array()?.iter().map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<_>>()?;
+        self.open_body(&kind, &body)
     }
 
     /// The input and output form of `verb`, when this host knows the verb.
@@ -112,13 +182,22 @@ impl Forms {
         })
     }
 
-    /// A done call's output as the JSON of `verb`'s output form, when this host reads that form.
+    /// A done call's output as the JSON of `verb`'s output form, when this host reads that form; each row it holds
+    /// with its body in its kind's open form.
     pub fn output(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
         let (_, form) = self.verbs.get(verb)?;
         if self.bytes.contains(form) {
             return Some(Value::String(core_base::hex::encode(bytes)));
         }
-        (self.typed.get(form)?.to_text)(bytes).ok()
+        let mut value = (self.typed.get(form)?.to_text)(bytes).ok()?;
+        self.open_rows(&mut value);
+        Some(value)
+    }
+}
+
+impl OpenForms for Forms {
+    fn open_form(&self, kind: &Name, body: &[u8]) -> Option<String> {
+        self.open_body(kind, body).map(|open| open.to_string())
     }
 }
 

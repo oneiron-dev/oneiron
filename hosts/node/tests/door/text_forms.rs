@@ -68,6 +68,36 @@ fn a_claim_typed_as_text_is_stated_and_found_by_key_and_by_search() {
     stop(&f, host);
 }
 
+/// A claim whose value is rhubarb is stated; the text answers of `memory.read_row` (by key) and of `memory.search` (by
+/// search) give the row's body in its kind's open form, so the word is read in both, as the claim's value.
+#[test]
+fn a_claims_value_is_read_as_text_by_key_and_by_search() {
+    let f = Folders::new();
+    f.make();
+    let host = f.run();
+    let place = place();
+    let subject = subject(&f, &place);
+    let key = done(&f, "memory.state_claim", &place, &claim_text(&subject)).to_string();
+
+    let by_key = f.client(&["call", "memory.read_row", "--place", &place, &key]);
+    assert!(by_key.status.success(), "memory.read_row: {}", text(&by_key.stderr));
+    assert!(text(&by_key.stdout).contains("rhubarb"), "the text answer by key holds the claim's word: {}", text(&by_key.stdout));
+    let body = &json(&by_key)["output"]["row"]["body"];
+    assert_eq!(body["value"], "rhubarb", "the body in its kind's open form: {body}");
+    assert_eq!(body["predicate"], "garden.grows", "{body}");
+    assert_eq!(body["subject"], subject.as_str(), "{body}");
+
+    let by_search = f.client(&["call", "memory.search", "--place", &place, r#"{"words":"rhubarb","vector":null,"tables":[],"limit":0}"#]);
+    assert!(by_search.status.success(), "memory.search: {}", text(&by_search.stderr));
+    assert!(text(&by_search.stdout).contains("rhubarb"), "the text answer by search holds the claim's word: {}", text(&by_search.stdout));
+    let hits = json(&by_search)["output"].clone();
+    let key: Value = serde_json::from_str(&key).expect("the key is JSON");
+    let hit = hits.as_array().expect("a list of hits").iter().find(|hit| hit["key"] == key).unwrap_or_else(|| panic!("the search finds the claim: {hits}"));
+    assert_eq!(hit["row"]["body"]["value"], "rhubarb", "the hit's body in its kind's open form: {hit}");
+    assert_eq!(hit["row"]["kind"], "memory.claim", "{hit}");
+    stop(&f, host);
+}
+
 /// Text that is not the verb's form is refused at the door, with the form's name and serde's sentence: the commit
 /// number does not move, and the same call's name, told again with the form, is a new call that is done.
 #[test]
