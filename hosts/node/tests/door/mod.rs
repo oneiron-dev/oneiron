@@ -1,6 +1,8 @@
 //! The door (run 1, pieces 1a and 1b): `make`, a host that stays up behind `<keys>/door`, and the program that calls
 //! any verb through it, found by `ONEIRON_DOOR`. Each test runs the real program as a second process.
 
+mod caller_key;
+
 use host_node::door::{ask_raw, plain_bytes};
 use proofs_host::output_of;
 use serde_json::Value;
@@ -33,11 +35,23 @@ impl Folders {
     fn make(&self) -> Output {
         output_of(Command::new(PROGRAM).arg("make").arg(self.data()).arg(self.keys()).args(["--first-person", "Ann"]))
     }
+    /// The seats' side of the door, outside the keys folder.
+    fn seats(&self) -> PathBuf {
+        self.dir.path().join("seats")
+    }
     /// `host-node run` on the made vault, once its door answers.
     fn run(&self) -> Child {
-        let child = Command::new(PROGRAM).arg("run").arg(self.data()).arg(self.keys()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("the host starts");
+        self.run_with(&[], &[self.door()])
+    }
+    /// `host-node run --seats` on the made vault, once both sides of its door answer.
+    fn run_with_seats(&self) -> Child {
+        let seats = self.seats();
+        self.run_with(&["--seats", seats.to_str().expect("a path in text")], &[self.door(), self.seats()])
+    }
+    fn run_with(&self, extra: &[&str], doors: &[PathBuf]) -> Child {
+        let child = Command::new(PROGRAM).arg("run").arg(self.data()).arg(self.keys()).args(extra).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("the host starts");
         let start = Instant::now();
-        while UnixStream::connect(self.door()).is_err() {
+        while doors.iter().any(|door| UnixStream::connect(door).is_err()) {
             assert!(start.elapsed() < Duration::from_secs(30), "the door answers within 30 s");
             std::thread::sleep(Duration::from_millis(20));
         }

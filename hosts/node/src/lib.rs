@@ -36,7 +36,7 @@ use core_replica::path::Port;
 use core_rows::scope::{Moment, Place};
 use core_secret::Keystore;
 use outside::{HttpPort, Network, NoPath, OsRandom, SharedPath, SteadyStd, SystemClock};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -112,6 +112,9 @@ pub struct Host {
     path: SharedPath,
     /// The moment each challenge handed out was made for, until its call comes in.
     asked: BTreeMap<CallId, Times>,
+    /// The verbs whose place is read from their input (`PlaceFrom::Input`), from the core's declaration and the
+    /// ones handed in: the door puts the call's place in such a call's frame, as the core's own calls do.
+    place_from_input: BTreeSet<Name>,
 }
 
 /// What one turn of the loop did.
@@ -126,6 +129,8 @@ impl Host {
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
         let Opening { data, keys, start, first_person, compiled, bodies, clock, random, path, network, mut ports, line_raise_allowed } = opening;
         let keystore = Keystore::open(&keys)?;
+        let core = core_gate::tables::core_decl()?;
+        let place_from_input = core.verbs.iter().chain(compiled.iter().flat_map(|d| &d.verbs)).filter(|v| v.place == core_pack_api::PlaceFrom::Input).map(|v| v.name.clone()).collect();
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(path.clone()));
         ports.steady.get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
@@ -143,7 +148,7 @@ impl Host {
             .fresh(random)
             .line_raise_allowed(line_raise_allowed)
             .open()?;
-        Ok(Host { gate, clock, path, asked: BTreeMap::new() })
+        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input })
     }
 
     /// The challenge a caller's key signs for the call `call`. The clock is read once, here, and the moment is kept

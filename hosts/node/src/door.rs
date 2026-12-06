@@ -1,24 +1,37 @@
 //! The door: a host that stays up behind a Unix socket, and the client side a program uses to call any verb through
-//! it (the host's door, run 1, pieces 1a and 1b).
+//! it (the host's door, run 1, pieces 1a and 1b; run 3, piece 3b: a caller's own key).
 //!
 //! The socket is `<keys folder>/door`; a client finds it by `ONEIRON_DOOR`. On it, one JSON object per line in the
-//! shape of JSON-RPC 2.0 (`{"jsonrpc":"2.0","id":..,"method":..,"params":{..}}`), one answer per line. Four methods:
+//! shape of JSON-RPC 2.0 (`{"jsonrpc":"2.0","id":..,"method":..,"params":{..}}`), one answer per line. Its methods:
 //!
 //! - `status`: the vault, this machine, the commit number and the first person.
-//! - `challenge` (`call`: the call's name): the challenge a caller's key signs for that call.
-//! - `call` (`verb`; `args` as JSON or `args_raw` in hex; `place` as the JSON of a place; `call`: the call's name):
-//!   one call through the Gate, proved by the key this machine signs with. A done call gives its output in hex
+//! - `challenge` (`call`: the call's name): the challenge a caller's key signs for that call, and its `message`.
+//! - `call` (`verb`; `args` as JSON or `args_raw` in hex; `place` as the JSON of a place; `call`: the call's name;
+//!   `as`: `"this_machine"` or none for the key this machine signs with, else `{key, signature}`, a key's signature
+//!   over the challenge of that call): one call through the Gate. A done call gives its output in hex
 //!   (`output_raw`) and its receipt; a held one its hold; a refused one is an error whose `data` is the refusal.
+//! - `acts_to_sign` (`call`): the acts the Gate asked the caller's own device to sign after it answered that call
+//!   `gate.sign_this_first`, as JSON (`acts`) and as the bytes that are signed (`acts_raw`, postcard in hex).
+//! - `hand_signed_acts` (`call`, `acts_raw`: each signed act, postcard in hex): handed to the Gate for the next telling
+//!   of that call.
 //! - `stop`: the host answers, stops serving, and closes the vault.
 //!
-//! The host decides nothing here: every refusal of a call is the Gate's.
+//! One door, two sides. The OWNER'S SIDE is `<keys>/door`, reached by whoever may read the keys folder: there `as`
+//! may be this machine's key, and only there is `stop` taken. The SEATS' SIDE is a second socket at a path the
+//! opener names, for a harness fenced away from the keys folder: a call there is proved by the caller's own key
+//! or not carried (`host.door_not_the_owners_side`). The door keeps no session and no table of who may: it fills
+//! what the caller presents, and every refusal of a call is the Gate's.
 
 use crate::Host;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::tick::TickBudget;
 use core_gate::types::{CallAnswer, CallId};
+use core_gate::types::CallReq;
+use core_people::Presented;
 use core_rows::scope::Place;
+use core_secret::{KeyHandle, Keystore, PublicKey, Signature};
+use core_vault::{ActBody, SignedAct};
 use serde::de;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -41,9 +54,26 @@ pub fn door_in(keys: &Path) -> PathBuf {
 /// The longest the host sleeps between two looks at its door when no work is due.
 const LONGEST_SLEEP: Duration = Duration::from_millis(50);
 
-/// One line that came in at the door, and where its answer goes.
+/// The word of a call the seats' side does not carry: it asks for this machine's key, or for a method of the
+/// Owner's side.
+pub const NOT_THE_OWNERS_SIDE: &str = "host.door_not_the_owners_side";
+
+/// The word the Gate answers a call with when the caller's own device must sign an act first.
+pub const SIGN_THIS_FIRST: &str = "gate.sign_this_first";
+
+/// The side of the door a line came in at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    /// `<keys>/door`: whoever may read the keys folder, who may lend this machine's key.
+    Owners,
+    /// The socket the opener named for seats: a caller proves itself with its own key.
+    Seats,
+}
+
+/// One line that came in at the door, the side it came in at, and where its answer goes.
 struct Asked {
     line: String,
+    side: Side,
     reply: mpsc::Sender<String>,
 }
 
@@ -51,19 +81,20 @@ impl Host {
     /// Serves the door at `door` until a `stop` comes in: between two turns of the loop, every line that came in is
     /// answered. A door file that no host answers is taken over; one a living host answers is refused.
     pub fn serve(&mut self, door: &Path) -> io::Result<()> {
-        if door.exists() {
-            if UnixStream::connect(door).is_ok() {
-                return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("a host already serves the door {}", door.display())));
-            }
-            std::fs::remove_file(door)?;
-        }
-        let listener = UnixListener::bind(door)?;
+        self.serve_with_seats(door, None)
+    }
+
+    /// [`Host::serve`], with the seats' side of the door at `seats` when it is named.
+    pub fn serve_with_seats(&mut self, door: &Path, seats: Option<&Path>) -> io::Result<()> {
+        let listeners = [Some((door, Side::Owners)), seats.map(|at| (at, Side::Seats))].into_iter().flatten().map(|(at, side)| bind(at).map(|l| (at.to_path_buf(), l, side))).collect::<io::Result<Vec<_>>>()?;
         let stopped = Arc::new(AtomicBool::new(false));
         let (send, asked) = mpsc::channel::<Asked>();
-        let accepting = {
-            let stopped = stopped.clone();
-            std::thread::spawn(move || accept(listener, send, stopped))
-        };
+        let mut accepting = Vec::new();
+        for (at, listener, side) in listeners {
+            let (send, stopped) = (send.clone(), stopped.clone());
+            accepting.push((at, std::thread::spawn(move || accept(listener, side, send, stopped))));
+        }
+        drop(send);
         let budget = TickBudget::default();
         let mut stop = false;
         while !stop {
@@ -75,7 +106,7 @@ impl Host {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             while let Some(one) = next {
-                let (answer, stops) = self.answer_line(&one.line);
+                let (answer, stops) = self.answer_line(&one.line, one.side);
                 let _ = one.reply.send(answer);
                 if stops {
                     stop = true;
@@ -85,15 +116,17 @@ impl Host {
             }
         }
         stopped.store(true, Ordering::SeqCst);
-        // The acceptor waits in `accept`: one knock lets it see the stop.
-        let _ = UnixStream::connect(door);
-        let _ = accepting.join();
-        let _ = std::fs::remove_file(door);
+        for (at, thread) in accepting {
+            // The acceptor waits in `accept`: one knock lets it see the stop.
+            let _ = UnixStream::connect(&at);
+            let _ = thread.join();
+            let _ = std::fs::remove_file(&at);
+        }
         Ok(())
     }
 
     /// The answer to one line, and whether it stops the host.
-    fn answer_line(&mut self, line: &str) -> (String, bool) {
+    fn answer_line(&mut self, line: &str, side: Side) -> (String, bool) {
         let request: Request = match serde_json::from_str(line) {
             Ok(request) => request,
             Err(e) => return (error(Value::Null, -32700, &format!("the line is no request: {e}"), None), false),
@@ -109,8 +142,11 @@ impl Host {
         let answered = match method.as_str() {
             "status" => Ok(self.door_status()),
             "challenge" => Ok(self.door_challenge(&params)),
-            "call" => self.door_call(params),
-            "stop" => return (result(id, json!({"stopping": true, "commit": self.gate.seq()})), true),
+            "call" => self.door_call(params, side),
+            "acts_to_sign" => Ok(self.door_acts_to_sign(&params)),
+            "hand_signed_acts" => self.door_hand_signed_acts(params),
+            "stop" if side == Side::Owners => return (result(id, json!({"stopping": true, "commit": self.gate.seq()})), true),
+            "stop" => Err(not_the_owners_side("stop is taken on the Owner's side of the door alone")),
             other => Err((-32601, format!("no method {other} at the door"), None)),
         };
         match answered {
@@ -132,11 +168,44 @@ impl Host {
     fn door_challenge(&mut self, params: &Params) -> Value {
         let call = call_id(params);
         let challenge = self.challenge(call);
-        json!({"call": serde_json::to_value(call).unwrap_or(Value::Null), "challenge": serde_json::to_value(challenge).unwrap_or(Value::Null)})
+        json!({
+            "call": serde_json::to_value(call).unwrap_or(Value::Null),
+            "message": core_base::hex::encode(&challenge.message()),
+            "challenge": serde_json::to_value(challenge).unwrap_or(Value::Null),
+        })
     }
 
-    fn door_call(&mut self, params: Params) -> Result<Value, (i64, String, Option<Value>)> {
+    fn door_acts_to_sign(&self, params: &Params) -> Value {
+        let acts = self.gate.acts_to_sign(call_id(params));
+        let raw: Vec<String> = acts.iter().map(|act| core_base::hex::encode(&postcard::to_allocvec(act).expect("an act body encodes"))).collect();
+        json!({"acts": serde_json::to_value(&acts).unwrap_or(Value::Null), "acts_raw": raw})
+    }
+
+    fn door_hand_signed_acts(&mut self, params: Params) -> Result<Value, (i64, String, Option<Value>)> {
+        let call = call_id(&params);
+        let mut acts = Vec::new();
+        for text in params.acts_raw.unwrap_or_default() {
+            let bytes = core_base::hex::decode_vec_any_case(&text).ok_or_else(|| (-32602, format!("a signed act is not hex: {text}"), None))?;
+            acts.push(postcard::from_bytes::<SignedAct>(&bytes).map_err(|e| (-32602, format!("a signed act does not read: {e}"), None))?);
+        }
+        let handed = acts.len();
+        self.gate.hand_signed_acts(call, acts);
+        Ok(json!({"handed": handed}))
+    }
+
+    fn door_call(&mut self, params: Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
         let bad = |message: String| (-32602, message, None);
+        let presented = match params.as_.as_ref() {
+            None | Some(Value::Null) => None,
+            Some(Value::String(this)) if this == "this_machine" => None,
+            Some(caller) => {
+                let caller: Caller = serde_json::from_value(caller.clone()).map_err(|e| bad(format!("`as` is neither \"this_machine\" nor a key and its signature: {e}")))?;
+                Some(Presented::Key { key: caller.key, signature: caller.signature })
+            }
+        };
+        if presented.is_none() && side == Side::Seats {
+            return Err(not_the_owners_side("the seats' side of the door never lends this machine's key: a call here is proved by the caller's own key (`as`)"));
+        }
         let call = call_id(&params);
         let verb = params.verb.ok_or_else(|| bad("the call names no verb".into()))?;
         let verb = Name::parse(&verb).map_err(|e| bad(format!("the verb {verb} is no name: {e:?}")))?;
@@ -149,9 +218,14 @@ impl Host {
             Some(place) if !place.is_null() => serde_json::from_value::<Place>(place).map_err(|e| bad(format!("the place does not read: {e}")))?,
             _ => core_vault::log::log_place(),
         };
-        let input = core_pack_api::ActInput { args, ..core_pack_api::ActInput::default() }.encode();
-        let Some(answer) = self.call_with_this_machines_key(call, verb, input, place) else {
-            return Err((-32001, "this machine keeps no key it signs with".into(), None));
+        let frame_place = self.place_from_input.contains(&verb).then_some(place);
+        let input = core_pack_api::ActInput { place: frame_place, args, ..core_pack_api::ActInput::default() }.encode();
+        let answer = match presented {
+            Some(presented) => self.call(CallReq { call, verb, input, presented, for_whom: None, place }),
+            None => match self.call_with_this_machines_key(call, verb, input, place) {
+                Some(answer) => answer,
+                None => return Err((-32001, "this machine keeps no key it signs with".into(), None)),
+            },
         };
         match answer {
             CallAnswer::Done { output, receipt } => Ok(json!({
@@ -189,6 +263,32 @@ struct Params {
     args_raw: Option<String>,
     place: Option<Value>,
     call: Option<String>,
+    #[serde(rename = "as")]
+    as_: Option<Value>,
+    acts_raw: Option<Vec<String>>,
+}
+
+/// A caller proved by its own key: the key, and its signature over the challenge of the call.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Caller {
+    key: PublicKey,
+    signature: Signature,
+}
+
+/// The carriage's refusal of a call the seats' side does not take: nothing reaches the Gate.
+fn not_the_owners_side(why: &str) -> (i64, String, Option<Value>) {
+    (1, format!("{NOT_THE_OWNERS_SIDE}: {why}"), Some(json!({"word": NOT_THE_OWNERS_SIDE, "why": why})))
+}
+
+/// Binds the socket at `at`: a door file that no host answers is taken over; one a living host answers is refused.
+fn bind(at: &Path) -> io::Result<UnixListener> {
+    if at.exists() {
+        if UnixStream::connect(at).is_ok() {
+            return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("a host already serves the door {}", at.display())));
+        }
+        std::fs::remove_file(at)?;
+    }
+    UnixListener::bind(at)
 }
 
 /// The call's id: from its name when the caller gives one, else fresh.
@@ -224,18 +324,18 @@ fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> String {
 }
 
 /// Takes every connection to the door, each on a thread of its own that hands its lines to the host's loop.
-fn accept(listener: UnixListener, send: mpsc::Sender<Asked>, stopped: Arc<AtomicBool>) {
+fn accept(listener: UnixListener, side: Side, send: mpsc::Sender<Asked>, stopped: Arc<AtomicBool>) {
     for stream in listener.incoming() {
         if stopped.load(Ordering::SeqCst) {
             return;
         }
         let Ok(stream) = stream else { continue };
         let send = send.clone();
-        std::thread::spawn(move || converse(stream, send));
+        std::thread::spawn(move || converse(stream, side, send));
     }
 }
 
-fn converse(stream: UnixStream, send: mpsc::Sender<Asked>) {
+fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>) {
     let Ok(mut out) = stream.try_clone() else { return };
     for line in BufReader::new(stream).lines() {
         let Ok(line) = line else { return };
@@ -243,7 +343,7 @@ fn converse(stream: UnixStream, send: mpsc::Sender<Asked>) {
             continue;
         }
         let (reply, answer) = mpsc::channel();
-        if send.send(Asked { line, reply }).is_err() {
+        if send.send(Asked { line, side, reply }).is_err() {
             return;
         }
         let Ok(answer) = answer.recv() else { return };
@@ -272,6 +372,121 @@ pub fn ask_raw(door: &Path, method: &str, params: &str) -> io::Result<Value> {
 /// Where a client finds the door: `ONEIRON_DOOR`.
 pub fn found_door() -> Option<PathBuf> {
     std::env::var_os(DOOR_VAR).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// The file beside a caller's keystore that names its key (the public half: no secret).
+pub const OWN_KEY_FILE: &str = "key.public";
+
+/// A caller's own key: one signing key in a sealed keystore of its own folder (Secret's keystore: the key file at
+/// 0600 in a folder at 0700), with the public half named in [`OWN_KEY_FILE`]. An agent's seat holds one; the Owner
+/// enrols its public half for the agent with `people.enrol_key`, and the agent's calls are proved by it.
+pub struct OwnKey {
+    keystore: Keystore,
+    handle: KeyHandle,
+    public: PublicKey,
+}
+
+impl OwnKey {
+    /// Makes the key in `folder`. A folder that names a key already keeps it: nothing is made over it.
+    pub fn make(folder: &Path) -> Result<OwnKey, String> {
+        if folder.join(OWN_KEY_FILE).exists() {
+            return Err(format!("host.key_here: {} holds a key already", folder.display()));
+        }
+        std::fs::create_dir_all(folder).map_err(|e| format!("host.key_folder: {}: {e}", folder.display()))?;
+        let mut keystore = Keystore::open(folder).map_err(|r| r.to_string())?;
+        let handle = keystore.try_generate().map_err(|r| r.to_string())?;
+        let public = keystore.public(&handle).ok_or("host.key_folder: the keystore keeps no key it made")?;
+        let named = serde_json::to_string(&public).map_err(|e| e.to_string())?;
+        std::fs::write(folder.join(OWN_KEY_FILE), named + "\n").map_err(|e| format!("host.key_folder: {}: {e}", folder.display()))?;
+        Ok(OwnKey { keystore, handle, public })
+    }
+
+    /// Opens the key `make` made in `folder`.
+    pub fn open(folder: &Path) -> Result<OwnKey, String> {
+        let named = std::fs::read_to_string(folder.join(OWN_KEY_FILE)).map_err(|e| format!("host.no_key: {} names no key ({e}); `key new` makes one", folder.display()))?;
+        let public: PublicKey = serde_json::from_str(named.trim()).map_err(|e| format!("host.no_key: {OWN_KEY_FILE} does not read: {e}"))?;
+        let keystore = Keystore::open(folder).map_err(|r| r.to_string())?;
+        let handle = KeyHandle(public.id());
+        if keystore.public(&handle) != Some(public) {
+            return Err(format!("host.no_key: the keystore in {} does not keep the key it names", folder.display()));
+        }
+        Ok(OwnKey { keystore, handle, public })
+    }
+
+    pub fn public(&self) -> PublicKey {
+        self.public
+    }
+
+    /// The arguments of `people.enrol_key` that bind this key to `person` in the vault `vault`, with this key's
+    /// proof that it is held (People's possession statement).
+    pub fn enrol_args(&self, vault: Option<core_vault::VaultId>, person: core_people::PersonId) -> core_gate::core_body::part_b::people::EnrolKeyArgs {
+        use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+        let possession = self.keystore.sign(&self.handle, PURPOSE_KEY_POSSESSION, &possession_message(vault, person, self.public, KeyClass::Device));
+        core_gate::core_body::part_b::people::EnrolKeyArgs { person, key: self.public, class: KeyClass::Device, possession }
+    }
+
+    /// This key's proof for a call: its signature over the challenge the door handed out (`challenge` as the door
+    /// gave it), under People's caller-proof purpose. The message is made here from the challenge, never taken as
+    /// bytes from the door.
+    fn prove(&self, challenge: &Value) -> Result<Value, String> {
+        let challenge: core_people::Challenge = serde_json::from_value(challenge.clone()).map_err(|e| format!("host.door: the challenge does not read: {e}"))?;
+        let signature = self.keystore.sign(&self.handle, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).ok_or("host.no_key: the keystore does not sign with the key")?;
+        serde_json::to_value(Caller { key: self.public, signature }).map_err(|e| e.to_string())
+    }
+}
+
+/// How many acts the Gate may ask this key to sign for one call: it asks one a round.
+const ROUNDS: usize = 8;
+
+/// One call through the door at `door`, proved by the caller's own `key`. `params` are the call's params as JSON
+/// text (`verb`, `args`, `place`, ...; `call`, its name, is drawn when absent). The challenge for the call is asked
+/// and signed, and the call told; while the Gate answers `gate.sign_this_first`, each act it asks of this key is
+/// signed as it stands, handed in, and the SAME call told again. Signs nothing the Gate did not ask of this key.
+/// Gives the last answer as it came, and the number of acts signed.
+pub fn call_as(door: &Path, key: &OwnKey, params: &str) -> io::Result<(Value, usize)> {
+    let invalid = |e: String| io::Error::new(io::ErrorKind::InvalidInput, e);
+    let read: Value = serde_json::from_str(params).map_err(|e| invalid(format!("the params are no JSON: {e}")))?;
+    let (name, rest) = match read.get("call").and_then(Value::as_str) {
+        Some(name) => (name.to_string(), params.to_string()),
+        None => {
+            let name = core_base::hex::encode(&fresh_bytes());
+            (name.clone(), with_first(&json!({"call": name}), params))
+        }
+    };
+    let mut signed = 0;
+    for _round in 0..=ROUNDS {
+        let asked = ask(door, "challenge", &json!({"call": name}))?;
+        let proof = key.prove(&asked["result"]["challenge"]).map_err(invalid)?;
+        let answer = ask_raw(door, "call", &with_first(&json!({"as": proof}), &rest))?;
+        if answer.pointer("/error/data/word").and_then(Value::as_str) != Some(SIGN_THIS_FIRST) {
+            return Ok((answer, signed));
+        }
+        let asked = ask(door, "acts_to_sign", &json!({"call": name}))?;
+        let frames: Vec<String> = asked.pointer("/result/acts_raw").and_then(|raw| serde_json::from_value(raw.clone()).ok()).unwrap_or_default();
+        if frames.is_empty() {
+            return Ok((answer, signed));
+        }
+        let mut acts = Vec::new();
+        for frame in frames {
+            let body: ActBody = core_base::hex::decode_vec_any_case(&frame).and_then(|bytes| postcard::from_bytes(&bytes).ok()).ok_or_else(|| invalid(format!("an act to sign does not read: {frame}")))?;
+            if body.signer != key.public {
+                // The act is another key's to sign: the Gate's answer stands as it came.
+                return Ok((answer, signed));
+            }
+            let act = SignedAct::sign(body, &key.keystore, &key.handle).ok_or_else(|| invalid("the keystore does not sign with the key".into()))?;
+            acts.push(core_base::hex::encode(&postcard::to_allocvec(&act).expect("a signed act encodes")));
+        }
+        signed += acts.len();
+        ask(door, "hand_signed_acts", &json!({"call": name, "acts_raw": acts}))?;
+    }
+    Err(io::Error::other(format!("the Gate asked this key to sign more than {ROUNDS} acts for one call")))
+}
+
+/// The JSON object `params` with the fields of `first` written before its own, in the order each is written.
+fn with_first(first: &Value, params: &str) -> String {
+    let first = first.to_string();
+    let rest = params.trim().strip_prefix('{').unwrap_or("}").trim_start();
+    if rest.starts_with('}') { first } else { format!("{},{rest}", &first[..first.len() - 1]) }
 }
 
 /// A verb's arguments written as JSON, in the plain bytes of the verb's form: an object's fields in the order they

@@ -1,0 +1,198 @@
+//! A caller's own key at the door (run 3, piece 3b): `key new <folder>` makes it, the Owner enrols it with
+//! `people.enrol_key` on his side of the door, and `--as <folder>` proves the caller's calls with it on the seats'
+//! side, signing each act the Gate asks of it first and telling the call again. Each step is the real program.
+
+use super::{Folders, PROGRAM, json, stop, text};
+use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, classes, mode_row_id};
+use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput, SearchQuery};
+use core_gate::core_body::part_a::setting::{SET, SlotValue};
+use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs, ModeChange, OPEN_ASKS, OpenAskSeen, WRITE_MODE_ROW};
+use core_gate::core_body::part_b::grant::GIVE;
+use core_gate::core_body::part_b::people::{ACCEPT, ENROL_KEY, INVITE, InvitationArgs, InviteArgs, Invited};
+use core_gate::tables::keys::RECOVERY_WAIT_MS;
+use core_grant::fold::Give;
+use core_grant::{GrantKind, Reach};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, roles};
+use core_pack_api::decls::setting::Value as SettingValue;
+use core_pack_api::rows::memory::Source;
+use core_pack_api::rows::scope::Place;
+use core_people::{PersonId, PersonKind};
+use core_setting::SettingPlace;
+use host_node::door::ask;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json as j};
+use std::path::Path;
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+fn hex<T: Serialize>(args: &T) -> String {
+    core_base::hex::encode(&postcard::to_allocvec(args).expect("plain data"))
+}
+
+/// The commit number the door says.
+fn commit(f: &Folders) -> u64 {
+    ask(&f.door(), "status", &j!({})).expect("the door answers")["result"]["commit"].as_u64().expect("a commit number")
+}
+
+/// One call of the Owner on his side of the door, proved by this machine's key: the answer as it came.
+fn owner<T: Serialize>(f: &Folders, verb: Name, args: &T) -> Value {
+    ask(&f.door(), "call", &j!({"verb": verb.as_str(), "args_raw": hex(args)})).expect("the door answers")
+}
+
+/// The output of a call that is done, read as its form.
+fn done<O: DeserializeOwned>(answer: &Value) -> O {
+    assert_eq!(answer["result"]["answer"], "done", "{answer}");
+    let raw = core_base::hex::decode_vec_any_case(answer["result"]["output_raw"].as_str().expect("the output")).expect("hex");
+    postcard::from_bytes(&raw).expect("the output reads as its form")
+}
+
+/// An act of the Owner's that is done, or held for his own confirm: every open ask is confirmed on his side of the
+/// door, and the host's own loop resumes the held act.
+fn done_or_confirmed(f: &Folders, answer: Value) {
+    match answer["result"]["answer"].as_str() {
+        Some("done") => {}
+        Some("held") => {
+            let before = commit(f);
+            let asks: Vec<OpenAskSeen> = done(&owner(f, OPEN_ASKS, &()));
+            assert!(!asks.is_empty(), "the held act opened an ask: {answer}");
+            for seen in asks {
+                let confirm = AnswerArgs { ask: seen.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: seen.effect };
+                let _: () = done(&owner(f, ANSWER, &confirm));
+            }
+            // The confirm is one commit; the held act, resumed by the host's own tick, is the next.
+            let start = Instant::now();
+            while commit(f) < before + 2 {
+                assert!(start.elapsed() < Duration::from_secs(20), "the confirmed act is resumed by the host's loop within 20 s");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        _ => panic!("the Owner's act is done or held for his confirm: {answer}"),
+    }
+}
+
+/// A person the Owner lets in at his side of the door (invited and accepted), whose own key `key new` makes in
+/// `folder`, and whose key the Owner enrols with the arguments `key new` printed.
+fn let_in_with_own_key(f: &Folders, kind: PersonKind, label: &str, folder: &Path) -> PersonId {
+    let invited: Invited = done(&owner(f, INVITE, &InviteArgs { kind, label: label.into(), lasts: 86_400_000, by_link: false, asks_account: false }));
+    let _: () = done(&owner(f, ACCEPT, &InvitationArgs { invitation: invited.invitation }));
+    let person = serde_json::to_value(invited.person).expect("an id");
+    let made = seat(f, &["key", "new", folder.to_str().expect("a path"), "--person", person.as_str().expect("an id in text")]);
+    assert!(made.status.success(), "key new: {}", text(&made.stderr));
+    let made = json(&made);
+    assert!(made["key"].is_string() && made["enrol_key"]["person"] == person, "{made}");
+    assert!(std::fs::metadata(folder.join("machine.key")).is_ok(), "the key is kept in a sealed keystore of its own");
+    let enrol = ask(&f.door(), "call", &j!({"verb": ENROL_KEY.as_str(), "args_raw": made["args_raw"]})).expect("the door answers");
+    done_or_confirmed(f, enrol);
+    invited.person
+}
+
+/// The Owner writes his row "reversible work never asks", for everyone, at the vault.
+fn never_ask_for_reversible_work(f: &Folders) {
+    let owner_id: PersonId = serde_json::from_value(ask(&f.door(), "status", &j!({})).expect("the door answers")["result"]["first_person"].clone()).expect("the Owner");
+    let (about, whom, author) = (Subject::Class(classes::REVERSIBLE_WORK), Whom::Everyone, Author::PolicyHolder(owner_id));
+    let row = ModeRow { id: mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: Mode::NeverAsk, author };
+    done_or_confirmed(f, owner(f, WRITE_MODE_ROW, &ModeChange::Put(row)));
+}
+
+/// The program as a client of the seats' side of the door.
+fn seat(f: &Folders, args: &[&str]) -> Output {
+    proofs_host::output_of(Command::new(PROGRAM).args(args).env("ONEIRON_DOOR", f.seats()))
+}
+
+/// The receipt of a done call names `person` as its actor.
+fn acted_as(answer: &Value, person: PersonId) -> bool {
+    let person = serde_json::to_value(person).expect("an id");
+    answer["receipt"]["actor"].to_string().contains(person.as_str().expect("an id in text"))
+}
+
+/// 3b: the Owner lets an agent in and enrols the key the agent's seat made with `key new`; the agent then writes,
+/// from the seats' side, a row the Gate takes as the agent's own. Before its key is enrolled the same call is
+/// refused with People's word, and the seats' side lends nobody this machine's key.
+#[test]
+fn an_agent_whose_key_the_owner_enrolled_writes_as_the_agent_from_the_seats_side() {
+    let f = Folders::new();
+    f.make();
+    let host = f.run_with_seats();
+    let home: Place = serde_json::from_str(&host_node::door::new_world_place()).expect("a place");
+    let place = serde_json::to_string(&home).expect("a place");
+    let record = PutRecordInput {
+        kind: Name::new("memory.record"),
+        text: "the heirloom tomatoes ripen in august".into(),
+        fields: Default::default(),
+        source: Source::Generated,
+        level: 0,
+        written_from: Vec::new(),
+        origin: b"scout's first note".to_vec(),
+    };
+    let write = |folder: &Path| seat(&f, &["--as", folder.to_str().expect("a path"), "call", PUT_RECORD.as_str(), "--args-raw", &hex(&record), "--place", &place]);
+
+    // The seats' side never lends this machine's key, and nothing reaches the Gate.
+    let before = commit(&f);
+    let lent = seat(&f, &["call", "people.read", "null"]);
+    assert_eq!(lent.status.code(), Some(1), "{}", text(&lent.stdout));
+    assert_eq!(json(&lent)["data"]["word"], "host.door_not_the_owners_side", "{}", text(&lent.stdout));
+    assert_eq!(commit(&f), before, "nothing was written");
+
+    // A key nobody enrolled is refused with People's word.
+    let stranger = f.dir.path().join("stranger");
+    let made = seat(&f, &["key", "new", stranger.to_str().expect("a path")]);
+    assert!(made.status.success(), "key new: {}", text(&made.stderr));
+    let refused = write(&stranger);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
+    assert_eq!(json(&refused)["data"]["word"], "people.key_not_bound", "{}", text(&refused.stdout));
+
+    // The agent, let in with its own key and given a member's role at the place.
+    let folder = f.dir.path().join("scout");
+    let scout = let_in_with_own_key(&f, PersonKind::Agent, "Scout", &folder);
+    done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(scout), Some(roles::MEMBER), Default::default(), Reach::At(home), GrantKind::Ordinary)));
+    let found = |f: &Folders| {
+        let query = SearchQuery { words: Some("heirloom".into()), vector: None, tables: Vec::new(), limit: 10 };
+        let answer = ask(&f.door(), "call", &j!({"verb": "memory.search", "args_raw": hex(&query), "place": home})).expect("the door answers");
+        assert_eq!(answer["result"]["answer"], "done", "the Owner's search: {answer}");
+        answer["result"]["output_raw"].as_str().expect("the output").contains(&core_base::hex::encode(b"heirloom"))
+    };
+    let written = write(&folder);
+    assert!(written.status.success(), "the agent's write: {} {}", text(&written.stdout), text(&written.stderr));
+    let answer = json(&written);
+    assert!(acted_as(&answer, scout), "the receipt names the agent as its actor, proved by its own key: {answer}");
+    // The core asks a person's yes for every write of an agent: the Owner gives it on his side of the door, and the
+    // host's own loop lands the agent's act.
+    assert!(matches!(answer["answer"].as_str(), Some("done" | "held")), "{answer}");
+    if answer["answer"] == "held" {
+        assert!(!found(&f), "a held write is not in the vault yet");
+        done_or_confirmed(&f, j!({"result": answer}));
+    }
+    assert!(found(&f), "the agent's row is found in the vault");
+    stop(&f, host);
+}
+
+/// 3b: a person's own change of a Setting is an act her own key must sign: the Gate answers the first telling
+/// `gate.sign_this_first`, the program signs the act it was asked, hands it in and tells the same call again, and
+/// the change lands as hers.
+#[test]
+fn a_call_the_gate_asks_the_device_to_sign_is_signed_and_told_again() {
+    let f = Folders::new();
+    f.make();
+    let host = f.run_with_seats();
+    let folder = f.dir.path().join("mia");
+    let mia = let_in_with_own_key(&f, PersonKind::Human, "Mia", &folder);
+    let powers = [SET, core_grant::judge::setting_key_power(&RECOVERY_WAIT_MS).expect("a key's power")];
+    done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(mia), None, powers.into_iter().collect(), Reach::Vault, GrantKind::Ordinary)));
+    never_ask_for_reversible_work(&f);
+
+    let set = SlotValue { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault, value: SettingValue::Int(86_400_000) };
+    let told = seat(&f, &["--as", folder.to_str().expect("a path"), "call", SET.as_str(), "--args-raw", &hex(&set), "--call", "mia's own set"]);
+    assert!(told.status.success(), "her set: {} {}", text(&told.stdout), text(&told.stderr));
+    assert!(text(&told.stderr).contains("signed 1 act"), "the Gate asked her key to sign one act first: {}", text(&told.stderr));
+    let answer = json(&told);
+    assert_eq!(answer["answer"], "done", "{answer}");
+    assert!(acted_as(&answer, mia), "the receipt names her as its actor: {answer}");
+
+    // Told again under the same name: the call's first answer, and nothing more to sign.
+    let again = seat(&f, &["--as", folder.to_str().expect("a path"), "call", SET.as_str(), "--args-raw", &hex(&set), "--call", "mia's own set"]);
+    assert!(again.status.success() && !text(&again.stderr).contains("signed"), "{} {}", text(&again.stdout), text(&again.stderr));
+    assert_eq!(json(&again)["receipt"], answer["receipt"], "the same call's same answer");
+    stop(&f, host);
+}
