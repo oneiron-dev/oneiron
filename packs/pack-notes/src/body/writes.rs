@@ -139,12 +139,14 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     if args.origin.is_some() {
         let EntityId(stands) = entity_id(&kinds::NOTE, &origin);
         if let Ok(note) = act.note_whoever_wrote_it(stands) {
-            return wrote(&Created { note: note.id, bytes }, Batch::new());
+            let pin = act.memory().read_at(act.view, DocumentId::head(EntityId(note.id)), None).and_then(|read| read.version.pin());
+            return wrote(&Created { note: note.id, bytes, pin }, Batch::new());
         }
         act.not_archived(stands)?;
     }
     let (note, batch) = act.put_note(origin, &args.kind, args.title, args.text, &args.tags, &args.about, &overrides, None, args.source, args.written_from)?;
-    wrote(&Created { note, bytes }, batch)
+    let pin = act.memory().version_written(act.view, &batch, EntityId(note)).and_then(|version| version.pin());
+    wrote(&Created { note, bytes, pin }, batch)
 }
 
 /// `notes.seal`: the head and its version are frozen once (FIX 2401): sealing a sealed note keeps the first seal.

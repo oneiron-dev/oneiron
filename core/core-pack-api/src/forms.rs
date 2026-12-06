@@ -162,4 +162,25 @@ mod tests {
         assert_eq!(names.twice(), vec![Name::new("test.count")]);
         assert_eq!(names.names().len(), 2);
     }
+
+    /// Row hole-note-pin: a version is taken as ONE pin (the id of its one head) in the door's text, and as its heads;
+    /// its bytes and the text it is written in do not change.
+    #[test]
+    fn a_version_is_taken_as_one_pin() {
+        use core_rows::document::{OpId, Version};
+        let (a, b) = (OpId::of(&[b"a".as_slice()]), OpId::of(&[b"b".as_slice()]));
+        let one = Version::of([a]);
+        let pin = serde_json::to_string(&a).unwrap();
+        let heads = serde_json::to_string(&one).unwrap();
+        assert_eq!(heads, format!("{{\"heads\":[{pin}]}}"));
+        assert_eq!(serde_json::from_str::<Version>(&pin).unwrap(), one);
+        assert_eq!(serde_json::from_str::<Version>(&heads).unwrap(), one);
+        assert_eq!(serde_json::from_str::<Option<Version>>("null").unwrap(), None);
+        assert_eq!(one.pin(), Some(a));
+        let two = Version::of([a, b]);
+        assert_eq!(two.pin(), None);
+        assert_eq!(serde_json::from_str::<Version>(&serde_json::to_string(&two).unwrap()).unwrap(), two);
+        assert_eq!(text_to_bytes::<Version>(&pin).unwrap(), postcard::to_allocvec(&vec![a]).unwrap());
+        assert_eq!(postcard::from_bytes::<Version>(&postcard::to_allocvec(&two).unwrap()).unwrap(), two);
+    }
 }

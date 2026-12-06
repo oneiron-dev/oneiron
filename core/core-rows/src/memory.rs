@@ -759,6 +759,12 @@ pub trait MemoryCalls {
     fn read_at(&self, _view: &dyn View, _document: DocumentId, _at: Option<&Version>) -> Option<DocumentRead> {
         None
     }
+    /// The pin of a write: the version the head of `entity`'s document stands at once `batch` (what a move of this
+    /// Memory answered) is written. It can NOT reach more than the ids of operations of a document the view gives
+    /// and of those the batch puts. A Memory that reads no document answers `None`.
+    fn version_written(&self, _view: &dyn View, _batch: &Batch, _entity: EntityId) -> Option<Version> {
+        None
+    }
     /// Need G37 (DOCED-CURSOR): the offset in the text of `document` at `at` (`None`: as it stands) where `cursor`
     /// stands: just after its character, or, where that character was deleted, where it stood among those that remain
     /// ([`DocumentRead::offset`] answers `None` for such a cursor). `None` where [`MemoryCalls::read_at`] gives no read,

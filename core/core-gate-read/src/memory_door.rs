@@ -387,6 +387,10 @@ impl MemoryCalls for ActMemory<'_> {
     fn read_at(&self, _handed: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
         self.document_given(document.entity).then(|| narrowed::NarrowedMemory.read_at(self.0, document, at)).flatten()
     }
+    /// Over the act's own view: the ids of the operations it gives and of those `batch` puts.
+    fn version_written(&self, _handed: &dyn View, batch: &Batch, entity: EntityId) -> Option<Version> {
+        core_memory::text_ops::version_written(self.0, batch, entity)
+    }
     /// Need G37: every read through the ONE view of the act (a pin of many files of one moment).
     fn read_many_at(&self, handed: &dyn View, at: &[(DocumentId, Option<Version>)]) -> Vec<Option<DocumentRead>> {
         at.iter().map(|(document, version)| self.read_at(handed, *document, version.as_ref())).collect()

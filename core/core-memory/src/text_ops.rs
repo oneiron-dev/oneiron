@@ -417,6 +417,36 @@ pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> O
     Some(DocumentRead { text: folded.text, version, places: folded.places, skipped: folded.skipped, waiting })
 }
 
+/// The pin of a write: the version the head of `entity`'s document stands at once `batch` is written over `view`.
+/// Read from the keys and the bodies of the rows the batch puts (the fold reads no stamp). `None` where the line is
+/// missing.
+pub fn version_written(view: &dyn View, batch: &core_rows::store::Batch, entity: EntityId) -> Option<Version> {
+    struct Written<'a> {
+        view: &'a dyn View,
+        puts: BTreeMap<RowKey, Row>,
+    }
+    impl View for Written<'_> {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.puts.get(key).cloned().or_else(|| self.view.get(key))
+        }
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            let mut rows: BTreeMap<Vec<u8>, Row> = self.view.scan(table, prefix).into_iter().collect();
+            rows.extend(self.puts.iter().filter(|(key, _)| key.table == *table && key.key.starts_with(prefix)).map(|(key, row)| (key.key.clone(), row.clone())));
+            rows.into_iter().collect()
+        }
+        fn seq(&self) -> u64 {
+            self.view.seq()
+        }
+    }
+    let stamp = core_rows::store::Stamp { who: entity.0, when: Moment::default(), basis: entity.0, machine: entity.0 };
+    let puts = batch.wants.iter().filter_map(|want| match want {
+        core_rows::store::Want::Put(draft) => Some(draft.clone().stamped(&stamp)),
+        _ => None,
+    });
+    let written = Written { view, puts: puts.collect() };
+    Loaded::of(&written, entity).line_now(&written, DocumentId::head(entity))
+}
+
 /// The text of an entity's document at its head: the one text every read of it gives.
 pub fn head_text(view: &dyn View, entity: EntityId) -> String {
     Loaded::of(view, entity).head_text_with(view, entity, &[])

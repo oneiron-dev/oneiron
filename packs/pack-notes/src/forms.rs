@@ -8,7 +8,7 @@
 
 use crate::note_kinds::{Extraction, Level, NoteOverrides, Retention};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::document::{TextCursor, Version};
+use core_pack_api::document::{OpId, TextCursor, Version};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
@@ -103,12 +103,14 @@ pub struct CreateArgs {
     pub origin: Option<Vec<u8>>,
 }
 
-/// What `notes.create` answers: the note's id (its row is `RowKey::by_id(TABLE_ENTITY, note)`) and the length of
-/// its text in bytes.
+/// What `notes.create` answers: the note's id (its row is `RowKey::by_id(TABLE_ENTITY, note)`), the length of
+/// its text in bytes, and the pin of the text it wrote: the one id `memory.read_document_at` takes as `at` to read
+/// the note as it stood here (`None`: a note of no text).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Created {
     pub note: Id,
     pub bytes: u64,
+    pub pin: Option<OpId>,
 }
 
 /// One note, named by its id.

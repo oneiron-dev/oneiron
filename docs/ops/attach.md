@@ -86,10 +86,13 @@ and the same for `decision` and `result`. The lead, through MCP:
   newest first) and reads one with `notes_brief_view` `{"note": <id>}`.
 - revises the plan in place with `memory_edit_document` `{"entity": <the plan's id>, "offset": 0, "remove": <characters
   taken out>, "insert": <the new text>, "source": "Observed", "written_from": []}`: the note's text is one document of the
-  core, which keeps every version. `memory_read_document_at` `{"document": {"entity": <id>, "fork": null}, "at": null}`
-  gives the text and its `version`, a pin; the same call with `"at": <pin>` reads that version again, on either machine.
-  No verb lists a document's pins: the lead reads the pin before it revises and keeps it in the decision that made the
-  revision (step 5 keeps it as the decision's last line, `the plan as it stood: <pin>`).
+  core, which keeps every version. A PIN is one id, a string: `notes_create` answers `"pin"`, the pin of the text it
+  wrote, and `memory_edit_document` answers the `"pin"` of the text as it stands with the edit.
+  `memory_read_document_at` `{"document": {"entity": <id>, "fork": null}, "at": <pin>}` reads the text as it stood at
+  that pin, on either machine, and answers that same `"pin"` (`"at": null`: the text as it stands, with its pin). A
+  document edited by two writers can stand on several heads: then `"pin"` is `null` and `"version"` (`{"heads": [...]}`)
+  beside it is what `at` takes. No verb lists a document's pins: the lead keeps the pin `notes_create` answered in the
+  decision that made the revision, as its last line, `the plan as it stood: <pin>`.
 
 ## The kit: a company attached to a vault that stands (tools/m2/attach.sh, tools/m2/step7.sh)
 

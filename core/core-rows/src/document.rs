@@ -47,12 +47,47 @@ impl DocumentId {
 /// named one, or one whose row an erase emptied, is chained to the same writer's edit before it among those that stand
 /// NOW; for such an edit a late edit of the same writer can still join a pin read before it. A pin that holds an erased
 /// edit of the old door reads its text as the edits that stand fold, not the text it was read at.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+///
+/// ONE PIN: a version of one head is cited by that head's id alone. In a form people read, a version is taken as
+/// that one id or as its heads; it is always written with its heads, and [`Version::pin`] beside it where a verb
+/// answers one.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct Version {
     pub heads: Vec<OpId>,
 }
 
+impl<'de> Deserialize<'de> for Version {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Version, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename = "Version")]
+        struct Heads {
+            heads: Vec<OpId>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Read {
+            Pin(OpId),
+            Heads(Heads),
+        }
+        if !from.is_human_readable() {
+            return Heads::deserialize(from).map(|read| Version { heads: read.heads });
+        }
+        Ok(match Read::deserialize(from)? {
+            Read::Pin(head) => Version::of([head]),
+            Read::Heads(read) => Version { heads: read.heads },
+        })
+    }
+}
+
 impl Version {
+    /// The one pin of a version of one head: that head. `None` for a version of several heads, or of none.
+    pub fn pin(&self) -> Option<OpId> {
+        match self.heads[..] {
+            [head] => Some(head),
+            _ => None,
+        }
+    }
+
     /// The version whose frontier is `heads`, sorted by value, each once.
     pub fn of(heads: impl IntoIterator<Item = OpId>) -> Version {
         let mut heads: Vec<OpId> = heads.into_iter().collect();

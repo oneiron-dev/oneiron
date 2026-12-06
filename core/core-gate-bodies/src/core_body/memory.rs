@@ -62,6 +62,7 @@ pub const ERASE_PICKED: Name = Name::new("memory.erase_picked");
 const F_NEW_RECORD: Name = Name::new("memory.new_record");
 const F_NEW_ENTITY: Name = Name::new("memory.new_entity");
 const F_DOCUMENT_EDIT: Name = Name::new("memory.document_edit");
+const F_DOCUMENT_EDITED: Name = Name::new("memory.document_edited");
 const F_NEW_CLAIM: Name = Name::new("memory.new_claim");
 const F_NEWER_CLAIM: Name = Name::new("memory.newer_claim");
 const F_CLAIM_REF: Name = Name::new("memory.claim_ref");
@@ -151,7 +152,7 @@ fn put_entity_decl() -> VerbDecl {
     write(PUT_ENTITY, F_NEW_ENTITY, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::Unstated, powers::WORK)
 }
 fn edit_document_decl() -> VerbDecl {
-    write(EDIT_DOCUMENT, F_DOCUMENT_EDIT, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: EDIT_DOCUMENT }, powers::WORK)
+    write(EDIT_DOCUMENT, F_DOCUMENT_EDIT, F_DOCUMENT_EDITED, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: EDIT_DOCUMENT }, powers::WORK)
 }
 fn state_claim_decl() -> VerbDecl {
     write(STATE_CLAIM, F_NEW_CLAIM, F_ROW_KEY, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: WITHDRAW_CLAIM }, powers::WORK)
@@ -328,12 +329,25 @@ pub struct DocumentAt {
 /// Need G37: what `memory.read_document_at` answers: the text, the version read (a pin to read it at again), and the
 /// operations the text leaves out: those that wait for a cause not here or not given (`waiting`) and those it could
 /// not place (`skipped`). Never a place, a writer or a source of an operation.
+/// `pin`: the version read as ONE id to cite and to read at again, where it has one head (`None`: several heads, or
+/// none; `version` holds them).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentSeen {
     pub text: String,
     pub version: core_rows::document::Version,
     pub waiting: Vec<core_rows::document::OpId>,
     pub skipped: Vec<core_rows::document::OpId>,
+    pub pin: Option<core_rows::document::OpId>,
+}
+
+/// What `memory.edit_document` answers: the entity's row, and the version its document stands at with the edit
+/// written (`None`: its line does not read), as ONE pin where it has one head. The row's key comes first, so the
+/// answer still reads as a `RowKey`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentEdited {
+    pub key: RowKey,
+    pub pin: Option<core_rows::document::OpId>,
+    pub version: Option<core_rows::document::Version>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SearchQuery {
@@ -584,7 +598,8 @@ fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     let wcx = write_context(cx, facts)?;
     let change = DocumentChange { offset: a.offset, remove: a.remove, insert: a.insert, source: a.source, written_from: a.written_from };
     let batch = core_memory::edit_document(view, kind, &wcx, a.entity, change)?;
-    Ok(answer(&key, batch))
+    let version = core_memory::text_ops::version_written(view, &batch, a.entity);
+    Ok(answer(&DocumentEdited { key, pin: version.as_ref().and_then(|version| version.pin()), version }, batch))
 }
 
 fn state_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -653,7 +668,7 @@ fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFa
 fn read_document_at(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: DocumentAt = args(&read_document_at_decl(), cx, input)?;
     let read = core_memory::read_document_at(view, &cx.scope, a.document, a.at.as_ref());
-    Ok(read_answer(&read.map(|read| DocumentSeen { text: read.text, version: read.version, waiting: read.waiting, skipped: read.skipped })))
+    Ok(read_answer(&read.map(|read| DocumentSeen { text: read.text, pin: read.version.pin(), version: read.version, waiting: read.waiting, skipped: read.skipped })))
 }
 
 fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -1239,6 +1254,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<PutRecordInput>(F_NEW_RECORD);
     w.form::<PutEntityInput>(F_NEW_ENTITY);
     w.form::<EditDocumentInput>(F_DOCUMENT_EDIT);
+    w.form::<DocumentEdited>(F_DOCUMENT_EDITED);
     w.form::<StateClaimInput>(F_NEW_CLAIM);
     w.form::<SupersedeClaimInput>(F_NEWER_CLAIM);
     w.form::<ClaimRef>(F_CLAIM_REF);
