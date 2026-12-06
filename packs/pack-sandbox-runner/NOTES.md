@@ -73,7 +73,8 @@ format is the pack's own and small; a caller that needs JavaScript waits for tha
 | 5. an import not admitted is refused | PASSED, with the Gate's word `gate.runner_import_not_named` (the START's list) and this pack's `sandbox.import_not_allowed` (the guest's own table) | `sentence_5_an_import_not_admitted_is_refused_and_the_caller_sees_whose_word` |
 | 6. erase the caller's run: its manifests gone | NOT PASSED | SBX-N1 (no manifest is written) |
 | 7. a guest with a slip, the broker, a file of the host, payment keys | NOT PASSED | G123, G25, J5; the payment key rule of this pack is in `sentence_4_...` |
-| 8. what a foreign guest wrote comes back as proposals | NOT PASSED | J5 (a foreign guest that writes files runs behind a strong fence; the port's `Done` carries output bytes only). The pure rules are ported (`proposed_change`, `overlay_entries`, `guest_frame::ProposalReceiver`) |
+| 8. nothing is written for a guest | PART: PASSED for the in-program fence: a guest's run writes no row by itself and leaves its input and output in none (`a_guests_input_and_output_stay_in_no_stored_row_after_its_run_with_the_body_switched_off`) | |
+| 8. what a foreign guest wrote to files comes back as proposals | NOT PASSED | J5 (a guest that writes files runs behind a strong fence; the port's `Done` carries output bytes only). The pure rules are ported (`proposed_change`, `overlay_entries`, `guest_frame::ProposalReceiver`) |
 
 The four every pack owes: installed and used with no step by hand (`the_pack_is_installed_and_used_with_no_step_by_hand`);
 close, reopen, tick (`sentence_3_...`); a second reader (the pack writes no row and its one verb answers no content:
