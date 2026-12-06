@@ -7,6 +7,8 @@ added about 1,930 lines of code and 940 of tests (5,912 lines in the crate at th
 MEND RUN 1 (Sun 6 Dec 2026): +67 lines of code and +113 of tests (lines that are not blank, comments counted;
 `hub_revision` lost its hub lookup, `weights_licence` gained the card's reader); the check after a one-line edit
 0.46 s (median of 3); 134 tests, all pure.
+MEND RUN 2 (Sun 6 Dec 2026): +56 lines of code and +79 of tests (same count); the check after a one-line edit 0.40 s
+(median of 3, load about 40-50); 137 tests, all pure.
 
 ## What this build is
 
@@ -99,7 +101,7 @@ The pure modules of the earlier run: `PORTED.md`.
   the id the caller put in the pin. A card that names none, or names one the table does not class, is `Unknown`:
   asked (shown with "none named on the card"), never taken as permissive; `local.licences.noncommercial` true takes
   it with no yes, as the old setting took an unknown licence. The card's bytes are bound to the commit by the GET's
-  path; the value function cannot see the path, so the body must GET `card_path(pin)` and nothing else (G32).
+  path (mend run 2: the want now checks that path itself, see below).
 - ONE PIN A ROW, ONE PIN A MODEL: a want whose pin is not the standing row's is refused (`NotTheStandingPin`); a
   want of a model that another pin of this machine holds is refused (`ModelPinnedOtherwise`: drop the other first).
   `model.slot` names a model, not a revision, so describe calls two pins of one model never ready.
@@ -122,6 +124,21 @@ The pure modules of the earlier run: `PORTED.md`.
 - NOT THE PACK'S (the lead files them): NEEDS[LOCAL-FETCH-REDIRECT] (the hub answers the resolve GET with a redirect
   to its file host, which the host does not follow) and NEEDS[G67] (a weights file is larger than the base host's
   1 MiB answer). No follow of redirects and no chunked GET is written here.
+
+### Mend run 2 (Sun 6 Dec 2026, on the reading of mend run 1)
+
+- THE CARD IS THE PIN'S: `want` takes the card only as `organ_entry::CardFetched`, the request its body sent through
+  `local.source.file` and the far side's answer. It classes the bytes only when that request is the GET of
+  `weights_pin::card_path(pin)` (the same repository and commit as the weights) at the declared source host, with no
+  query, header, body or login, and the answer is 200 (its bytes) or 404 (the commit holds no card: names none,
+  asked). Another repository's or commit's card, another host's bytes, a range, a part, a redirect, a failure, and a
+  want with no card read are refused (`CardNotOfThePin`, `CardNotFetched`), whatever yes it carries. If the hub
+  answers the card's GET with a redirect, the want is refused until NEEDS[LOCAL-FETCH-REDIRECT] is built.
+- A YES IS GIVEN TO A SHOWN ID: `WantAsked.licence_yes` is `Option<LicenceYes>`, the id the line showed (`None`: the
+  line said the card names none). The want honours it only when the card it reads shows that same id (exact text);
+  a yes to another id is answered with the line again. The row stores the yes that took this want in place of the
+  old bool (`None` when no yes was needed); drop's answer carries it, so drop's undo is taken only while the stored
+  pin's card still shows that id. No row of this form was ever stored (G32), so no old row needs reading.
 
 ## What stays after an erase
 
