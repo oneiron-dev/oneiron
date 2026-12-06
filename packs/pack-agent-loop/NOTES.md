@@ -13,8 +13,8 @@ of its own: such a step is closed `NotCarried` and the run fails with `loop.prog
 run fills is marked `NEEDS[CARRY-SEAT]`.
 
 ## The three numbers (on the builders' machine)
-- The carried part's run (Sun 6 Dec, agent-loop-5): no line of code; comments re-marked from G34 to the need that
-  blocks (CARRY-SEAT), two needs filed, NOTES' part "The carried part". After the merge of the carried call
+- The carried part's run (Sun 6 Dec, agent-loop-5): code +34 lines (`body/carry.rs` 32, two in `lib.rs`), comments
+  re-marked from G34 to CARRY-SEAT; tests +225 lines (`tests/agent_loop/carried.rs`, five doors through the base host). After the merge of the carried call
   `tools/test_change.py pack-agent-loop` 83 passed in 379.8 s (build 195.2 s, run 184.6 s) with the load average
   near 63 (other builders' builds); a warm build of the test binary after adding one test file 11.7 s.
 - The third mend (Sun 6 Dec): code +72 -34 lines (run.rs +32 -13, window.rs +33 -19, declaration.rs +5 -1, forms.rs
@@ -34,7 +34,7 @@ run fills is marked `NEEDS[CARRY-SEAT]`.
 ## The gate, sentence by sentence (the brief, part 6)
 | # | Result | Test or need |
 |---|--------|--------------|
-| 1 | NOT PASSED | CARRY-SEAT (a seat reaches no carry session) and CARRY-MANY-WRITES (a step makes one forward at most): the program's two calls cannot be made as the agent's acts. The step row under the pack's own Grant is written (sentence 4's and 6's doors write it) |
+| 1 | PART | Through a bridge of the tests, as the core allows it (ONE FORWARD A STEP): `a_program_of_two_calls_runs_as_two_steps_and_lands_two_acts_of_the_member_carried_by_the_bridge` (the loop's `carry::carried_step`; the caller a member). NOT PASSED on the seat: CARRY-SEAT (a seat reaches no carry session; `todays_limit_the_loops_step_in_a_seats_fill_reaches_no_carry_session_and_lands_nothing_carry_seat` pins it). The step row under the pack's own Grant is written (sentence 4's and 6's doors write it) |
 | 2 | NOT PASSED | G60 (a call's stable id across tries) and CARRY-SEAT. The pure rule is built: `replay::{call_id, replayed}` (properties `a_calls_id_is_the_same_on_every_try_...`, `the_first_changed_call_cuts_the_step_...`) |
 | 3 | NOT PASSED | G40 (a parked try woken with the held act's answer), CARRY-SEAT, and the carried call's run 2 (a held forward) |
 | 4 | PART | `a_reply_inside_one_fence_with_a_made_up_console_block_keeps_its_program_and_the_block_is_in_no_row` proves the heal and that the block is in no row; `a_healed_reply_is_counted_once_against_its_model` and `a_healed_reply_the_write_time_scan_refuses_is_not_counted` prove the heal reported to model-routing 0.2.0 (`model.heal.report`). NOT PASSED: the program runs (CARRY-SEAT) |
@@ -212,9 +212,21 @@ The pure modules are in PORTED.md.
   direct-only) and would show the Owner a carry line at install that never opens. Its targets must also name packs
   in force at install (core-pack `build.rs`, `carries_admitted`), while an agent's program reaches whatever its agent
   holds: which packs a seat may carry for is part of CARRY-SEAT's answer.
-- A SECOND GAP: the Gate marks a step handed ANY answer, a write's included, and refuses its next forward
-  `gate.carry_answer_not_kept` (the core's test `a_step_handed_a_carried_answer_forwards_nothing_more`): a step makes
-  ONE forward. The chief's line (b) of 11:20 allows several writes of the try's own bytes: need CARRY-MANY-WRITES.
+- ONE FORWARD A STEP (the chief's word of 11:46: the Gate's code is right, the page's line was loose): after ANY
+  answer of a forward, a write's Done included, the step forwards nothing more; a program of two calls runs as two
+  steps, each its own act. A later core row (a forward whose answer is withheld sets no carried answer) may allow
+  several withheld writes a step: marked NEEDS[CARRY-WITHHELD-WRITES] in `body/carry.rs`, nothing built for it.
+- BUILT (this run): `body::carry::{CarriedCall, carried_step}`, the step's forward, written so it works the moment a
+  try holds a session: a call of a verb of this pack's own is refused `loop.carry_own_pack` before any forward; the
+  one call is forwarded with no narrowing of its own and no caller named; whatever the forward answers (Done, a
+  refusal read by nothing but its end, held, not at hand) the step ends `NextMove::Done` with nothing. The forward's
+  id is the Gate's, so `replay::call_id` is not used by it (G60). Proved through the base host with a bridge pack of
+  the tests (its entry a member calls; its run runs the step): two calls as two steps land two acts of the member
+  with the bridge on the carriage; a call the member's Grant lacks is refused `grant.missing_power` as the member's
+  own; the Owner's send is refused `gate.carry_would_hold`; a call of `loop.steps` is refused by the loop's word and
+  no forward is made; the step run in a seat's fill inside the bridge's live run reaches no session and lands nothing
+  (the `todays_limit_` door of CARRY-SEAT). The seat's entry does not call it yet: it has no program's calls until
+  the runner is joined (G23) and no session until CARRY-SEAT.
 - THE PLAN WHEN THEY LAND (the chief's lines of 11:20, (a) to (d)): the closed part with the reply is committed first,
   in a try of its own (the journal, as built); the program runs in the NEXT try as a guest of the in-program runner
   (G23, c-runner-join-2b), each of its imports answered by `CoreCalls::forward` under the session, never `call_verb`
@@ -237,7 +249,7 @@ The pure modules are in PORTED.md.
   the Gate's record of the inner off-the-record call did not answer it as made before). What closes it: a mark
   committed before the send in an act of its own that the same try's rerun sees (NEED-NOW journal-before-send),
   or the Gate answering the rerun's inner call as not at hand (then it closes not confirmed, as the body reads it).
-- The program's calls and the speech's post (CARRY-SEAT, CARRY-MANY-WRITES); the step's `acts` and `turn` stay empty.
+- The program's calls on the seat and the speech's post (CARRY-SEAT); the step's `acts` and `turn` stay empty.
 - A note to a parked run, and a steer or an interrupt between steps (G162: `CoreCalls` has no note-to-try):
   `loop.seat.note` answers `taken: false`; `step_signals` is ported and not applied.
 - The four moments are declared and answer nothing; the loop does not call them around a step (G111, and the

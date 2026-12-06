@@ -100,7 +100,9 @@ pub mod words {
     /// A child's run names a version of its definition that the view does not show: its instructions cannot ride,
     /// so the model is not called, and the run fails.
     pub const DEFINITION_NOT_SHOWN: Name = Name::new("loop.definition_not_shown");
-    pub const ERRORS: [Name; 6] = [UNREADABLE, PROGRAM_NOT_CARRIED, NO_SOURCE, NOT_CONFIRMED, CAUSE_NOT_SHOWN, DEFINITION_NOT_SHOWN];
+    /// A step of a carried program names a verb of this pack's own: refused before any forward.
+    pub const CARRY_OWN_PACK: Name = Name::new("loop.carry_own_pack");
+    pub const ERRORS: [Name; 7] = [UNREADABLE, PROGRAM_NOT_CARRIED, NO_SOURCE, NOT_CONFIRMED, CAUSE_NOT_SHOWN, DEFINITION_NOT_SHOWN, CARRY_OWN_PACK];
 }
 
 pub mod effects {
