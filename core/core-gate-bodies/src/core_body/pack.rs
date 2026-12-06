@@ -462,6 +462,11 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
     let mut out = Moved { pack, row, widening, batch, acts: Vec::new(), give_asked: Vec::new(), gives: false, waits, warnings };
     let in_force = comes_into_force(view, &out.pack, &out.batch)?;
     if let Some((decl, ..)) = &in_force {
+        // Need G50: a held candidate comes into force by a verdict or a lifted hold, checked against the tables in force
+        // THEN (one filler of a keeper port among them), not only at its install; install, replace and upgrade ran it.
+        if ![pv::INSTALL, pv::REPLACE, pv::UPGRADE].contains(verb) {
+            check_install(view, facts, decl)?;
+        }
         out.batch = out.batch.and(first_due_rows(view, facts, decl)?);
     }
     let given_now = match in_force {
@@ -493,7 +498,10 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
 pub fn upgrade_accepted(view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, ask_settled: bool, place: core_rows::scope::Place) -> Result<Batch, Refusal> {
     let batch = core_pack::accept_upgrade_given(view, pack, ask_settled, hold_code(view, facts)?, place)?;
     match comes_into_force(view, pack, &batch)? {
-        Some((decl, ..)) => Ok(batch.and(first_due_rows(view, facts, &decl)?)),
+        Some((decl, ..)) => {
+            check_install(view, facts, &decl)?;
+            Ok(batch.and(first_due_rows(view, facts, &decl)?))
+        }
         None => Ok(batch),
     }
 }

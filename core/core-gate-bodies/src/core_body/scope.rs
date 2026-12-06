@@ -65,6 +65,10 @@ const F_CONTACT_SCOPE: Name = Name::new("scope.contact_scope");
 const F_ROSTER_QUERY: Name = Name::new("scope.roster_query");
 const F_ROSTER_SEEN: Name = Name::new("scope.roster_seen");
 
+#[cfg(test)]
+#[path = "scope_owner_tests.rs"]
+mod scope_owner_tests;
+
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
         CoreVerb { decl: make_room_decl(), run: make_room },
@@ -484,11 +488,12 @@ fn leave_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
     Ok(CoreAnswer { acts, ..answer(&changed.roster.roster(), batch) })
 }
 
-/// The owner gives a contact its scope; whether the giver is an Owner is Grant's answer.
+/// The owner gives a contact its scope; the giver is an Owner as every signed move of Scope's judges one
+/// (`owner_standing`: Grant's answer AND a signing key of owner grade), so a device key widens no contact's reach.
 fn give_contact_scope(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ContactSights = args(&give_contact_scope_decl(), cx, input)?;
     let (person, _) = person_of(cx, facts)?;
-    let is_owner = core_grant::owners(&facts.folded.grant, &facts.folded.people).contains(&person);
+    let is_owner = owner_standing(cx, facts) == VaultStanding::Owner;
     let given = ContactScope::give(a.contact, a.sights, &Giver { who: person.0, is_owner }, cx.at)?;
     let key = RowKey::by_id(TABLE_CONTACT, a.contact);
     let found = view.get(&key);
@@ -510,11 +515,15 @@ fn read_roster(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
 }
 
 fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &ScopeRosterQuery) -> Option<ScopeRoster> {
-    let reader = person_of(cx, facts).ok()?.0 .0;
+    let person = person_of(cx, facts).ok()?.0;
+    let reader = person.0;
+    // A read is no signed act and no fold judges it: an Owner is Grant's answer, whichever key of theirs the act runs
+    // under (the signed moves keep `owner_standing`).
+    let standing = if core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people) { VaultStanding::Owner } else { VaultStanding::Other };
     let (private_thread, place, seen) = match (view.get(&room_key(query.of)), view.get(&thread_key(query.of))) {
         (Some(row), _) => {
             let room = RoomRoster::from_bytes(&row.body).ok()?;
-            (false, *room.place(), room.read_by(&reader, owner_standing(cx, facts), &query.within))
+            (false, *room.place(), room.read_by(&reader, standing, &query.within))
         }
         (None, Some(row)) => {
             let thread = PrivateThread::of_thread(&query.of, &row.body).ok()?;
