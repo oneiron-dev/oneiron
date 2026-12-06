@@ -174,3 +174,25 @@ fn the_claim_a_cursor_is_written_from_is_the_one_whose_key_it_holds_and_none_wit
     assert_eq!(crate::body::cursor_written_from(&cursor), Some(RowKey::new(core_pack_api::rows::memory::TABLE_CLAIM, after)));
     assert_eq!(crate::body::cursor_written_from(&CursorRow::default()), None);
 }
+
+/// Line 5 of the third reading: a run stops BEFORE the first claim of a subject it could not finish (a refused read
+/// of the subject's claims, as a refused strength write), wherever in the run that subject's claims stand; a subject
+/// with no claim in the run stops nothing.
+#[test]
+fn a_run_stops_before_the_first_claim_of_the_subject_it_could_not_finish() {
+    use crate::body::stop_before_subject;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::memory::{ClaimId, EntityId, claim_key};
+    let id = |n: &str| Id::of(Purpose::new("consolidate.test"), &[n.as_bytes()]);
+    let (ana, bo, cy) = (EntityId(id("ana")), EntityId(id("bo")), EntityId(id("cy")));
+    let mut read = vec![claim_key(ana, ClaimId(id("1"))), claim_key(ana, ClaimId(id("2"))), claim_key(bo, ClaimId(id("3"))), claim_key(bo, ClaimId(id("4")))];
+    read.sort();
+    let of = |key: &core_pack_api::rows::store::RowKey| core_pack_api::rows::memory::claim_of_key(key).map(|(subject, _)| subject);
+    for subject in [ana, bo] {
+        let at = stop_before_subject(&read, subject).expect("the subject was read");
+        assert_eq!(of(&read[at]), Some(subject), "the stop is at a claim of that subject");
+        assert!(read[..at].iter().all(|key| of(key) != Some(subject)), "and before every other claim of it");
+    }
+    assert!(stop_before_subject(&read, ana).max(stop_before_subject(&read, bo)) == Some(2), "the later subject stops after the two claims of the first");
+    assert_eq!(stop_before_subject(&read, cy), None, "a subject the run did not read stops nothing");
+}

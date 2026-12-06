@@ -22,13 +22,15 @@ mod fixture {
     pub const STATE: Name = Name::new("fixture.fact.state");
     pub const REPLACE: Name = Name::new("fixture.fact.replace");
     pub const ACCEPT: Name = Name::new("fixture.fact.accept");
+    /// States `count` claims about one subject in one act, each labelled a tool's output, so each waits as proposed.
+    pub const STATE_MANY: Name = Name::new("fixture.fact.state_many");
 
     pub fn declaration() -> Declaration {
         let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
         d.body = BodyForm::Compiled;
         d.kinds = vec![KindDecl::new(FACT, TABLE_CLAIM, Shape::Claim)];
         d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-        d.verbs = [STATE, REPLACE, ACCEPT].into_iter().map(|name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS])).collect();
+        d.verbs = [STATE, REPLACE, ACCEPT, STATE_MANY].into_iter().map(|name| VerbDecl::write(name, FORM, FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS])).collect();
         d
     }
 
@@ -61,6 +63,14 @@ mod fixture {
                 let origin = format!("replacement/{value}");
                 let (ClaimId(id), batch) = core.supersede_own_claim(view, kind, &writer, &claim_key(EntityId(about), ClaimId(old)), fact(cx, about, &value, Source::ToolOutput, &origin))?;
                 done(&id, batch)
+            } else if name == &STATE_MANY {
+                let (about, count): (Id, u32) = postcard::from_bytes(&args).map_err(unreadable)?;
+                let mut batch = Batch::new();
+                for i in 0..count {
+                    let (_, put) = core.memory().state_claim(view, kind, &writer, fact(cx, about, &format!("tea {i}"), Source::ToolOutput, &format!("many/{i}")))?;
+                    batch = batch.and(put);
+                }
+                done(&(), batch)
             } else {
                 let (about, id): (Id, Id) = postcard::from_bytes(&args).map_err(unreadable)?;
                 done(&(), core.memory().accept_claim(view, kind, &writer, EntityId(about), ClaimId(id))?)
@@ -72,12 +82,9 @@ mod fixture {
     }
 }
 
-/// Sentence 5's marker (line 11 of the reading), with two live replacements written by Memory's own moves: the job
-/// finds the marker due and writes none (Memory takes a claim labelled Inferred from no writer of the class the Gate
-/// proves for a pack's own job: need CORE-WRITES-PACK-ROWS) and tells it as owed; the Owner's manual upkeep opens it,
-/// written from both members, and the marker page shows it with its members.
-#[test]
-fn two_live_replacements_of_one_claim_make_the_job_tell_a_marker_owed_and_the_owners_upkeep_open_it_over_both() {
+/// The vault of the marker doors: this pack and the fixture installed, Ana, her first claim and two replacements of
+/// it, each accepted, so the first claim has two live replacements at one place.
+fn two_live_replacements() -> (Vault, EntityId, Id, Id, Id) {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(fixture::declaration(), fixture::Body(fixture::declaration())));
     vault.install(&declaration());
     vault.install(&fixture::declaration());
@@ -87,19 +94,84 @@ fn two_live_replacements_of_one_claim_make_the_job_tell_a_marker_owed_and_the_ow
     let two: Id = vault.owner(fixture::REPLACE, &(ana.0, first, "water".to_string()), home());
     let _: () = vault.owner(fixture::ACCEPT, &(ana.0, one), home());
     let _: () = vault.owner(fixture::ACCEPT, &(ana.0, two), home());
-    let report = vault.tick_after(HOUR);
-    assert_eq!(firings(&report.receipts).len(), 1, "{:?}", report.refused);
-    let health: Health = vault.owner(verbs::HEALTH, &(), home());
-    assert_eq!((health.markers_owed, health.open_markers, health.upkeep_refused), (1, 0, 0), "the job tells the marker owed: {health:?}");
-    let run: UpkeepRun = vault.owner(verbs::UPKEEP, &(), home());
-    assert_eq!(run.markers_opened, 1, "the Owner's upkeep opens it: {run:?}");
+    (vault, ana, first, one, two)
+}
+
+fn markers_of(vault: &mut Vault, ana: EntityId) -> Vec<Vec<RowKey>> {
     let subject = RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ana.0.to_stored().to_vec());
-    let markers: ConflictPage = vault.owner(verbs::CONFLICT_PAGE, &ConflictPageAsked { subject, after: None, limit: 0 }, home());
-    let mut members = vec![core_pack_api::rows::memory::claim_key(ana, core_pack_api::rows::memory::ClaimId(one)), core_pack_api::rows::memory::claim_key(ana, core_pack_api::rows::memory::ClaimId(two))];
+    let page: ConflictPage = vault.owner(verbs::CONFLICT_PAGE, &ConflictPageAsked { subject, after: None, limit: 0 }, home());
+    page.markers.into_iter().map(|m| m.members).collect()
+}
+
+fn member(ana: EntityId, id: Id) -> RowKey {
+    core_pack_api::rows::memory::claim_key(ana, core_pack_api::rows::memory::ClaimId(id))
+}
+
+/// Sentence 5's marker (lines 11 of the second reading and 1 of the third), with two live replacements written by
+/// Memory's own moves: the SCHEDULED JOB opens the marker over both at their one place, written as an agent's
+/// inference under the job's proved id (the door keeps a body's class unless it claims a person), and owes none; the
+/// marker page shows it with its members, and neither the Owner's upkeep nor the next run opens a second.
+#[test]
+fn the_scheduled_job_opens_the_marker_over_two_live_replacements_of_one_claim_at_one_place_and_owes_none() {
+    let (mut vault, ana, _, one, two) = two_live_replacements();
+    let report = vault.tick_after(HOUR);
+    assert!(!firings(&report.receipts).is_empty() && firings(&report.receipts).iter().all(|r| r.end == ReceiptEnd::Applied), "{:?}", report.refused);
+    let health: Health = vault.owner(verbs::HEALTH, &(), home());
+    assert_eq!((health.markers_owed, health.open_markers, health.upkeep_refused), (0, 1, 0), "the job opened the marker: {health:?}");
+    let mut members = vec![member(ana, one), member(ana, two)];
     members.sort();
-    assert_eq!(markers.markers.iter().map(|m| m.members.clone()).collect::<Vec<_>>(), vec![members], "one marker over both members");
+    assert_eq!(markers_of(&mut vault, ana), vec![members], "one marker over both members");
+    let run: UpkeepRun = vault.owner(verbs::UPKEEP, &(), home());
+    assert_eq!(run.markers_opened, 0, "the Owner's upkeep opens no second marker: {run:?}");
+    vault.tick_after(HOUR);
+    assert_eq!(markers_of(&mut vault, ana).len(), 1, "nor does the next run");
+}
+
+/// Line 4 of the third reading: ONE open marker per replaced claim and place. A third live replacement of the same
+/// claim at the same place, while the marker over the first two is open, opens no second marker beside it.
+#[test]
+fn a_third_live_replacement_at_the_place_of_an_open_marker_opens_no_second_marker_beside_it() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(fixture::declaration(), fixture::Body(fixture::declaration())));
+    vault.install(&declaration());
+    vault.install(&fixture::declaration());
+    let ana = entity(&mut vault, "ana", home());
+    let first: Id = vault.owner(fixture::STATE, &ana.0, home());
+    // Three replacements wait while the first claim stands (Memory replaces no claim it has already replaced).
+    let [one, two, three]: [Id; 3] = ["mate", "water", "juice"].map(|value| vault.owner(fixture::REPLACE, &(ana.0, first, value.to_string()), home()));
+    let _: () = vault.owner(fixture::ACCEPT, &(ana.0, one), home());
+    let _: () = vault.owner(fixture::ACCEPT, &(ana.0, two), home());
+    let run: UpkeepRun = vault.owner(verbs::UPKEEP, &(), home());
+    assert_eq!(run.markers_opened, 1, "{run:?}");
+    let _: () = vault.owner(fixture::ACCEPT, &(ana.0, three), home());
     let again: UpkeepRun = vault.owner(verbs::UPKEEP, &(), home());
-    assert_eq!(again.markers_opened, 0, "no second marker over the same members");
+    vault.tick_after(HOUR);
+    let health: Health = vault.owner(verbs::HEALTH, &(), home());
+    assert_eq!((again.markers_opened, health.open_markers), (0, 1), "one open marker for one replaced claim at one place: {again:?} {health:?}");
+}
+
+/// Line 2 of the third reading (HIGH): a run that reads a full run's claims, the last of them still proposed (Memory
+/// names no proposed claim as a source, so the cursor cannot be written from it), keeps its place: the next run
+/// reaches the claims after it and the pass ends; it never reads the same window for ever.
+#[test]
+fn a_full_run_whose_last_claim_is_still_proposed_keeps_its_place_and_the_next_run_reaches_the_later_claims() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(fixture::declaration(), fixture::Body(fixture::declaration())));
+    vault.install(&declaration());
+    vault.install(&fixture::declaration());
+    let ana = entity(&mut vault, "ana", home());
+    let _: () = vault.owner(fixture::STATE_MANY, &(ana.0, pack_memory_consolidation::body::CLAIMS_PER_RUN_AT_MOST as u32 + 1), home());
+    let cursor = |vault: &mut Vault| -> CursorRow { stored::<CursorRow>(vault, &kinds::TABLE_CURSOR).into_iter().next().expect("the job's cursor").1 };
+    let mut runs = Vec::new();
+    for _ in 0..3 {
+        let report = vault.tick_after(HOUR);
+        assert!(firings(&report.receipts).iter().all(|r| r.end == ReceiptEnd::Applied), "{:?}", report.refused);
+        runs.push(cursor(&mut vault));
+        if runs.last().is_some_and(|c| c.pass_began.is_none()) {
+            break;
+        }
+    }
+    let last = runs.last().expect("a run");
+    assert_eq!((last.pass_began, last.after.clone()), (None, None), "the pass ended: {runs:?}");
+    assert!(last.claims < pack_memory_consolidation::body::CLAIMS_PER_RUN_AT_MOST as u32, "the last run read the later claims, not the same full window: {runs:?}");
 }
 
 /// PORT line 23 of the reading (old `settle/preference_pair.rs` lines 88 to 94, FIX 3079): a marker is open only

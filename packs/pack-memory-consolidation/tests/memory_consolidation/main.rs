@@ -375,10 +375,12 @@ fn a_weak_quiet_generated_claim_of_the_caller_passes_every_fence_and_is_restored
     assert_eq!(claims_stored(&mut vault), before, "no row is deleted");
 }
 
-/// A door of the declaration: the undo that `consolidate.restore` names takes a restored claim back to the archive
-/// at once (this pack's own archive would refuse it inside the fresh quiet window), and the claim's row stands.
+/// Line 3 of the third reading: a restore names NO undo until MC-3. Memory's archive checks no pending replacement,
+/// so naming it as the undo would let a restore be taken back while a replacement waits and hide the head; this
+/// pack's own archive refuses every caller until MC-3. The restore stands, the claim is shown, and the pack's archive
+/// refuses it.
 #[test]
-fn the_declared_undo_of_a_restore_takes_the_restored_claim_back_to_the_archive() {
+fn a_restore_names_no_undo_until_mc3_and_the_restored_claim_stands_shown() {
     let mut vault = vault();
     let ana = entity(&mut vault, "ana", home());
     let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
@@ -390,19 +392,11 @@ fn the_declared_undo_of_a_restore_takes_the_restored_claim_back_to_the_archive()
     agent_does(&mut vault, &agent, verbs::RESTORE, &ClaimNamed { claim: generated.clone() });
     assert!(page(&mut vault, false).iter().any(|row| row.claim == generated), "restored and shown");
     assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_ARCHIVABLE, "the pack's archive refuses it");
-    let undo = declaration()
-        .verbs
-        .into_iter()
-        .find(|v| v.name == verbs::RESTORE)
-        .and_then(|v| match v.access {
-            Access::Write { undo, .. } => undo.verb().cloned(),
-            _ => None,
-        })
-        .expect("a restore names the verb that takes it back");
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&generated).expect("plain data"), ..ActInput::default() };
-    let answer = vault.call(Some(agent.key.clone()), undo.clone(), frame, home());
-    applied(&mut vault, answer, &undo);
-    assert!(page(&mut vault, false).iter().all(|row| row.claim != generated), "archived again: shown no more");
+    let undo = declaration().verbs.into_iter().find(|v| v.name == verbs::RESTORE).map(|v| match v.access {
+        Access::Write { undo, .. } => undo,
+        _ => panic!("a restore is a write"),
+    });
+    assert_eq!(undo, Some(core_pack_api::Undo::Unstated), "a restore names no verb that takes it back until MC-3");
     let rows = vault.stored_rows();
     vault.reopen();
     assert!(rows.iter().any(|(key, _)| key == &generated), "no row is deleted: the claim's row stands");
