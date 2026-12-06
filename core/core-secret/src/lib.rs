@@ -88,7 +88,7 @@ pub use inventory::{ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInvento
 pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
 pub use keystore::part_keys::{Draw, PURPOSE_PART_KEY};
 pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
-pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore};
+pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore, PurposeSigner};
 /// The id and the facts of an algorithm of the catalogue, through the one door to the leaf: a crate above Secret names
 /// `core_secret::AlgorithmId` (`AlgorithmId::X25519`, `AlgorithmId::ML_KEM_1024`, ...) and never the leaf.
 pub use rule::{AlgorithmFacts, AlgorithmId};

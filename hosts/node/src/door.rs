@@ -35,6 +35,9 @@
 //! - `give` (`from`: a machine; `units`: each in hex): another machine hands this one what the path carries
 //!   ([`crate::outside::DoorPath`]). It is answered on the door's own thread, beside the host's loop, so that two
 //!   hosts that hand each other units at the same moment never wait on each other.
+//! - `prove` (`from`: a machine; `nonce`: in hex): this machine proves it is itself to a machine about to hand it
+//!   units, on the connection the `give` then comes on: its key (the one its id is made from) signs the nonce under
+//!   Replica's peer proof (`machine`, `key`, `signature`). Answered on the door's own thread, as `give`.
 //!
 //! One door, two sides. The OWNER'S SIDE is `<keys>/door`, reached by whoever may read the keys folder: there `as`
 //! may be this machine's key, and only there is `stop` taken. The SEATS' SIDE is a second socket at a path the
@@ -105,6 +108,17 @@ impl Host {
     /// opened with takes from (`outside::DoorPath::given`). A host that hears nothing at its door refuses a `give`.
     pub fn hear_at_door(&mut self, given: Given) {
         self.given = Some(given);
+        self.lend_peer_proof();
+    }
+
+    /// The door proves this machine with the key its id is made from (`Gate::peer_signer`), lent again whenever the
+    /// machine it proves is no longer this machine's (a copy named by its pairing).
+    fn lend_peer_proof(&mut self) {
+        if let Some(given) = &self.given
+            && given.proves() != Some(core_machine::MachineId(self.gate.machine()))
+        {
+            given.lend(self.gate.peer_signer());
+        }
     }
 }
 
@@ -145,6 +159,7 @@ impl Host {
         while !stop {
             let turn = self.turn(budget);
             self.state_keys_once();
+            self.lend_peer_proof();
             // A machine the path did not reach is said once per try, with the path's word (its next try waits out a pause).
             for (machine, refusal) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().err().map(|refusal| (machine, refusal))) {
                 eprintln!("host.path: the machine {} was not reached: {}: {}", machine.0.to_hex(), refusal.word.as_str(), refusal.why);
@@ -207,7 +222,8 @@ impl Host {
             "open_sealed_row" if side == Side::Owners => self.door_open_sealed_row(&params),
             "seal_row" | "open_sealed_row" => Err(not_the_owners_side("seal_row and open_sealed_row are taken on the Owner's side of the door alone")),
             "give" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it was opened with no path door to door".into(), None)),
-            "answer_pairing" | "give" => Err(not_the_owners_side("answer_pairing and give are taken on the Owner's side of the door alone")),
+            "prove" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it proves no machine to one".into(), None)),
+            "answer_pairing" | "give" | "prove" => Err(not_the_owners_side("answer_pairing, give and prove are taken on the Owner's side of the door alone")),
             "stop" if side == Side::Owners => return (result(id, json!({"stopping": true, "commit": self.gate.seq()})), true),
             "stop" => Err(not_the_owners_side("stop is taken on the Owner's side of the door alone")),
             other => Err((-32601, format!("no method {other} at the door"), None)),
@@ -510,17 +526,16 @@ fn accept(listener: UnixListener, side: Side, send: mpsc::Sender<Asked>, stopped
     }
 }
 
-/// The answer to a `give`, made on the door's thread when this host hears other machines at its door; `None` for
-/// every other line.
+/// The answer to a `give` or a `prove`, made on the door's thread when this host hears other machines at its door;
+/// `None` for every other line.
 fn given_here(line: &str, given: Option<&Given>) -> Option<String> {
     let given = given?;
     let request: Request = serde_json::from_str(line).ok()?;
-    if request.method.as_deref() != Some("give") {
-        return None;
-    }
+    let method = request.method.as_deref().filter(|method| ["give", "prove"].contains(method))?.to_string();
     let id = request.id.unwrap_or(Value::Null);
     let params = request.params.as_deref().and_then(|raw| serde_json::from_str::<Value>(raw.get()).ok());
-    Some(match given.give(params.as_ref()) {
+    let answered = if method == "give" { given.give(params.as_ref()) } else { given.prove(params.as_ref()) };
+    Some(match answered {
         Ok(taken) => result(id, taken),
         Err(why) => error(id, -32602, &why, None),
     })

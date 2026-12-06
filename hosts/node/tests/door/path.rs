@@ -252,6 +252,13 @@ fn a_peer_whose_door_is_gone_is_told_with_replicas_word_and_its_rows_arrive_when
     assert_eq!(refusal.word, core_replica::words::PEER_UNREACHABLE, "{refusal}");
     let unknown = path.send(a.id, a.id, vec![]).expect_err("a machine with no door named is not reached");
     assert_eq!(unknown.word, core_replica::words::PEER_UNREACHABLE, "{unknown}");
+    // F06: a stale mapping names b's id at a door another machine serves (here a's own): that door does not prove it
+    // is b, and nothing is handed to it.
+    let mut stale = DoorPath::new();
+    stale.peer(b.id, a.door());
+    let refusal = stale.send(a.id, b.id, vec![b"a unit for b".to_vec()]).expect_err("a door that does not prove it is b takes nothing");
+    assert_eq!(refusal.word, core_replica::words::PEER_UNREACHABLE, "{refusal}");
+    assert!(refusal.why.contains("does not prove it is that machine"), "{refusal}");
 
     let meanwhile = a.write("the medlar was picked while b was away");
     let start = Instant::now();

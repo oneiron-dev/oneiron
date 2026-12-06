@@ -55,6 +55,21 @@ pub(crate) fn machine_key_here(keystore: &Keystore, machines: &MachinePart, me: 
 }
 
 impl Gate {
+    /// This machine's own key, lent to the host to sign under Replica's peer proof alone
+    /// (`core_replica::path::PURPOSE_PEER_PROOF`): the door that is handed another machine's units proves with it that
+    /// it is this machine, beside the Gate's loop. The key is the one this machine's id is made from: the one its
+    /// profile names, or, on a copy that answered a pairing and holds no log yet, the key that answer made. `None`
+    /// when the keystore here keeps no such key.
+    pub fn peer_signer(&self) -> Option<core_secret::PurposeSigner> {
+        let me = MachineId(self.machine);
+        let named = self.folded.machine.record(&me).map(|r| KeyHandle(r.key.id()));
+        named
+            .into_iter()
+            .chain(self.signing_key)
+            .find(|k| self.keystore.public(k).is_some_and(|public| MachineId::of_key(&public) == me))
+            .and_then(|k| self.keystore.signer_for(&k, core_replica::path::PURPOSE_PEER_PROOF))
+    }
+
     /// This machine's signed mark of what its copy holds (Replica's `mark_full_copy`, signed with
     /// this machine's own key, the one Machine's fold names for it): the value the owner hands the
     /// home machine in [`HandOverArgs`] when he picks this machine as the new home. It reads every

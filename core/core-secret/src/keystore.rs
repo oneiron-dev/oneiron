@@ -83,6 +83,35 @@ struct Disk {
     _lock: File,
 }
 
+/// One signing key of a keystore that signs under one purpose and no other: what a thread beside the one that holds
+/// the keystore signs with (a host's door proves its machine to a peer with it while the Gate's loop holds the
+/// keystore). Its seed never leaves this type and is wiped when it is dropped.
+pub struct PurposeSigner {
+    seed: Secret32,
+    public: PublicKey,
+    purpose: Purpose,
+}
+
+impl PurposeSigner {
+    pub fn public(&self) -> PublicKey {
+        self.public
+    }
+    /// The one purpose it signs under.
+    pub fn purpose(&self) -> Purpose {
+        self.purpose
+    }
+    /// Signs `message` under its one purpose.
+    pub fn sign(&self, message: &[u8]) -> Signature {
+        sign_with(&self.seed.0, &self.public, self.purpose, message)
+    }
+}
+
+impl fmt::Debug for PurposeSigner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PurposeSigner({:?})", self.public.id())
+    }
+}
+
 /// The machine's keystore: private keys, outside the Store (step 2, 4.3). Private key bytes never
 /// leave this type.
 pub struct Keystore {
@@ -329,6 +358,13 @@ impl Keystore {
     pub fn sign(&self, handle: &KeyHandle, purpose: Purpose, message: &[u8]) -> Option<Signature> {
         let (seed, public) = self.keys.get(handle)?;
         Some(sign_with(&seed.0, public, purpose, message))
+    }
+
+    /// A kept signing key lent out to sign under `purpose` alone ([`PurposeSigner`]). `None` when the key is not kept
+    /// here.
+    pub fn signer_for(&self, handle: &KeyHandle, purpose: Purpose) -> Option<PurposeSigner> {
+        let (seed, public) = self.keys.get(handle)?;
+        Some(PurposeSigner { seed: seed.copy(), public: *public, purpose })
     }
 
     /// The pinned keys of every part of a kept signing key (format 2): its classical key and the public keys of the

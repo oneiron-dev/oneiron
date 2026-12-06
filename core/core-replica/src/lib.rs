@@ -223,7 +223,7 @@ pub const PURPOSE_HOLDING_DIGEST: Purpose = Purpose::new("replica.holding_digest
 
 /// Every purpose Replica's live part declares (the whole crate's: [`notion::purposes`]).
 pub fn purposes() -> Vec<Purpose> {
-    vec![PURPOSE_UNIT_DIGEST, PURPOSE_HOLDING_DIGEST]
+    vec![PURPOSE_UNIT_DIGEST, PURPOSE_HOLDING_DIGEST, path::PURPOSE_PEER_PROOF]
 }
 
 /// The live part's kinds of row (the whole crate's: [`notion::kinds`]). Most stay on one machine:

@@ -7,7 +7,8 @@
 //! [`crate::receive`]) and the form of what travels ([`crate::unit`]). A driver moves bytes only.
 
 use crate::words;
-use core_base::fingerprint::Id;
+use core_base::fingerprint::{Id, Purpose};
+use core_secret::{PublicKey, Signature};
 use core_machine::MachineId;
 use core_memory::index::graph_walk;
 use core_rows::memory::{EntityId, TABLE_ENTITY};
@@ -32,6 +33,24 @@ pub trait Port {
     /// Takes every unit that has arrived for `at`, each with the machine that sent it, in the
     /// order they arrived.
     fn take(&mut self, at: MachineId) -> Vec<(MachineId, Vec<u8>)>;
+}
+
+/// The purpose a machine's own key signs under when it proves, at the door that is handed its units, that it is the
+/// machine the Gate chose for them (finding F06 of the batch read of M1: the path names the peer by its machine id,
+/// and a door, a forward or a stale mapping does not prove which vault's machine answers there).
+pub const PURPOSE_PEER_PROOF: Purpose = Purpose::new("replica.peer_proof");
+
+/// The bytes the machine `to` signs with its own key to prove to `from` that it is `to`, for the fresh `nonce` that
+/// `from` drew for this one hand-over.
+pub fn peer_proof_message(from: MachineId, to: MachineId, nonce: &[u8]) -> Vec<u8> {
+    [&from.0.to_stored()[..], &to.0.to_stored()[..], nonce].concat()
+}
+
+/// Whether `key` and `signature` prove the machine `to` to `from` for `nonce`: `to` is the id made from `key`
+/// (`MachineId::of_key`: one key names one machine), and `key` signed [`peer_proof_message`] under
+/// [`PURPOSE_PEER_PROOF`]. A driver checks it before a unit leaves for `to`.
+pub fn peer_proved(from: MachineId, to: MachineId, nonce: &[u8], key: &PublicKey, signature: &Signature) -> bool {
+    MachineId::of_key(key) == to && core_secret::verify(key, PURPOSE_PEER_PROOF, &peer_proof_message(from, to, nonce), signature)
 }
 
 /// The driver in memory: one queue per machine, in one process. Starts nothing; whoever holds it
