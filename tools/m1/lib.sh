@@ -97,12 +97,27 @@ missing_of() {
     *) echo "";;
   esac
 }
+# usage_piece <command words...>: the row whose piece a command is, for a program that answers it with its usage
+usage_piece() {
+  case " $* " in
+    *" install "*) echo "\`install\` and the linked packs, the program of row host-home";;
+    *" key "*|*" --as "*) echo "a caller's own key at the door (\`key new\`, \`--as\`), row door-caller-key";;
+    *" pair "*|*" --peer "*|*" --joining "*) echo "the path between two doors (\`make --joining\`, \`pair answer\`, \`--peer\`), row door-path";;
+    *) echo "the door's commands, row door";;
+  esac
+}
+# missing_in <files...> -- <command words...>: missing_of, with a usage answer named by the command's own row
+missing_in() {
+  local files=() m; while [ $# -gt 0 ] && [ "$1" != -- ]; do files+=("$1"); shift; done; shift
+  m=$(missing_of "${files[@]}")
+  case "$m" in *"row door)") echo " (missing: $(usage_piece "$@"))";; *) echo "$m";; esac
+}
 # ask <what> <out> <command...>: run it; a non-zero exit sets WHY
 ask() {
   local what=$1 out=$2; shift 2
   "$@" > "$out" 2> "$out.err"; local rc=$?
   [ "$rc" = 0 ] && return 0
-  WHY="$what gave exit $rc: $(first "$out.err" "$out")$(missing_of "$out.err" "$out")"; return 1
+  WHY="$what gave exit $rc: $(first "$out.err" "$out")$(missing_in "$out.err" "$out" -- "$@")"; return 1
 }
 
 # ---- host A: this machine, in $T
@@ -114,7 +129,7 @@ start_a() {  # start_a [run flags...]: run A in the background until its door an
     [ -S "$T/a.keys/door" ] && oa status > "$T/a.status" 2> "$T/a.status.err" && return 0
     kill -0 "$A_PID" 2>/dev/null || break; sleep 0.5
   done
-  WHY="\`$(basename "$M1_PROGRAM") run <data> <keys>$( [ $# -gt 0 ] && printf ' %s' "$@")\` on A opened no door that answers status in 30 s: $(first "$T/a.run.log" "$T/a.status")$(missing_of "$T/a.run.log")"; return 1
+  WHY="\`$(basename "$M1_PROGRAM") run <data> <keys>$( [ $# -gt 0 ] && printf ' %s' "$@")\` on A opened no door that answers status in 30 s: $(first "$T/a.run.log" "$T/a.status")$(missing_in "$T/a.run.log" -- run "$@")"; return 1
 }
 stop_a() {
   [ -n "$A_PID" ] || return 0
@@ -221,7 +236,7 @@ _need_b() {
   start_b --peer "$A_MACHINE=$(peer_door_of_a)" || return 1
   unwrap < "$T/a.offer" > "$T/a.offer.json" || cp "$T/a.offer" "$T/a.offer.json"
   ob pair answer < "$T/a.offer.json" > "$T/b.answer" 2> "$T/b.answer.err" \
-    || { WHY="\`pair answer\` on B gave: $(first "$T/b.answer.err" "$T/b.answer")$(missing_of "$T/b.answer.err" "$T/b.answer")"; return 1; }
+    || { WHY="\`pair answer\` on B gave: $(first "$T/b.answer.err" "$T/b.answer")$(missing_in "$T/b.answer.err" "$T/b.answer" -- pair answer)"; return 1; }
   ask "machine.redeem on A" "$T/a.redeem" oa call machine.redeem "$(unwrap < "$T/b.answer" || cat "$T/b.answer")" || return 1
   grep -q "$B_MACHINE" "$T/a.redeem" || { WHY="machine.redeem on A did not answer B's machine $B_MACHINE: $(first "$T/a.redeem")"; return 1; }
   stop_a; start_a --peer "$B_MACHINE=$(peer_door_of_b)" || return 1
@@ -243,7 +258,7 @@ _need_b() {
 # b_note <title> <text>: notes.create on B with the owner's key there; NOTE is the note's id as JSON
 b_note() {
   ob --as "$TB/ann" call notes.create --place "$PLACE" "$(fill "$M1_NOTE" TITLE "$1" TEXT "$2")" > "$T/b.nc" 2> "$T/b.nc.err" \
-    || { WHY="notes.create on B (--as the owner's key there) was refused: $(first "$T/b.nc.err" "$T/b.nc")$(missing_of "$T/b.nc.err" "$T/b.nc")"; return 1; }
+    || { WHY="notes.create on B (--as the owner's key there) was refused: $(first "$T/b.nc.err" "$T/b.nc")$(missing_in "$T/b.nc.err" "$T/b.nc" -- --as)"; return 1; }
   NOTE=$(unwrap < "$T/b.nc" | python3 -I -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["note"]))' 2>/dev/null) \
     || { WHY="notes.create on B answered no note: $(first "$T/b.nc")"; return 1; }
 }
