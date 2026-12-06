@@ -187,7 +187,8 @@ ob() {  # ob <args...>: the program on B at B's door; standard input is passed o
   on_b "cd $TB && ONEIRON_DOOR=$TB/b.keys/door timeout ${M1_CALL_SECS:-60} $TB/o $q"
 }
 b_where() { [ -n "$M1_HOST_B" ] && echo "B (by ssh)" || echo "B (on this machine)"; }
-# need_b_made: B's folder, its program, and `make --joining` (once)
+# need_b_made: B's folder, its program, and `make --joining` (once). A joining copy has no machine id yet: its key, and so
+# its id, is made when it answers the pairing; b_machine reads it from what `pair answer` prints on B.
 need_b_made() {
   [ -n "$TB" ] && return 0
   if [ -n "$M1_HOST_B" ]; then
@@ -197,8 +198,12 @@ need_b_made() {
     TB=$T/b; mkdir -p "$TB"; ln -s "$M1_PROGRAM" "$TB/o"
   fi
   ask "\`make <data> <keys> --joining\` on $(b_where)" "$T/b.make" ob make "$TB/b.data" "$TB/b.keys" --joining || return 1
-  B_MACHINE=$(sed -n 's/.*machine \([0-9a-f]\{16,\}\).*/\1/p' "$T/b.make" | head -1)
-  [ -n "$B_MACHINE" ] || { WHY="make --joining on B printed no machine id: $(first "$T/b.make")"; return 1; }
+}
+# b_machine: B's machine id, the field "machine" of the JSON `pair answer` printed on B (what B says it is; A's redeem must
+# then answer that same id)
+b_machine() {
+  B_MACHINE=$(jget "$T/b.answer" machine)
+  [[ "$B_MACHINE" =~ ^[0-9a-f]{16,}$ ]] || { WHY="\`pair answer\` on B printed no machine id: $(first "$T/b.answer")"; B_MACHINE=""; return 1; }
 }
 start_b() {  # start_b [run flags...]
   local q; q=$(printf '%q ' "$@")
@@ -237,6 +242,7 @@ _need_b() {
   unwrap < "$T/a.offer" > "$T/a.offer.json" || cp "$T/a.offer" "$T/a.offer.json"
   ob pair answer < "$T/a.offer.json" > "$T/b.answer" 2> "$T/b.answer.err" \
     || { WHY="\`pair answer\` on B gave: $(first "$T/b.answer.err" "$T/b.answer")$(missing_in "$T/b.answer.err" "$T/b.answer" -- pair answer)"; return 1; }
+  b_machine || return 1
   ask "machine.redeem on A" "$T/a.redeem" oa call machine.redeem "$(unwrap < "$T/b.answer" || cat "$T/b.answer")" || return 1
   grep -q "$B_MACHINE" "$T/a.redeem" || { WHY="machine.redeem on A did not answer B's machine $B_MACHINE: $(first "$T/a.redeem")"; return 1; }
   stop_a; start_a --peer "$B_MACHINE=$(peer_door_of_b)" || return 1
@@ -248,7 +254,9 @@ _need_b() {
   [ "$ok" = yes ] || { WHY="\`status\` on B does not show the vault $A_VAULT joined in 60 s: $(first "$T/b.status")"; return 1; }
   # a row written on B needs the owner proved on B: a key of his own there, enrolled from A
   ask "\`key new <folder> --person <owner>\` on B" "$T/b.key" ob key new "$TB/ann" --person "$OWNER" || return 1
-  oa call people.enrol_key "$(cat "$T/b.key")" > "$T/a.enrol" 2> "$T/a.enrol.err"; local rc=$?
+  # `key new --person` prints {"key", "folder", "enrol_key": <the call's arguments>, "args_raw": <the same, encoded>}
+  local enrol; enrol=$(jget "$T/b.key" args_raw) || { WHY="\`key new --person\` on B printed no args_raw for people.enrol_key: $(first "$T/b.key")"; return 1; }
+  oa call people.enrol_key --args-raw "$enrol" > "$T/a.enrol" 2> "$T/a.enrol.err"; local rc=$?
   case "$rc" in
     0) ;;
     3) WHY="people.enrol_key on A was held for a confirm (exit 3): the owner's own act at his own door asks no confirm: $(first "$T/a.enrol")"; return 1 ;;
