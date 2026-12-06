@@ -22,6 +22,8 @@ user units and upgraded in place; step 7 reads it. Each verb prints one line `tr
 The header of trial.sh says what lies in its folder; who makes a place or a room in it adds a line to `places` or `rooms` there.
 
 `bash tools/m2/attach.sh <company>` (row m2-company-turn): the kit. It attaches a company to the trial vault (its lead with a key
-of its own, its place, its room) and prints the MCP config, the two hook lines and the Owner's two commands for the room's asks;
-the same lines are kept in `attach-<company>.txt` beside the vault. `bash tools/m2/rehearse.sh` runs the whole kit with a company
+of its own, its place, its room) and prints the MCP config and the two hook lines, kept in `attach-<company>.txt` beside the
+vault, then the Owner's two commands for the room's asks, kept apart in `attach-<company>.owner.txt`. A company is handed only
+its own keyed door (row m2-seat-door): the seats' side of the door (`run --seats`), where a call is proved by the caller's own
+key or not carried. `seat.sh` opens it in a step's own vault; the trial vault's units open it beside the vault's folder. `bash tools/m2/rehearse.sh` runs the whole kit with a company
 named rehearsal in a throwaway vault and prints `rehearsal green: ...` or `rehearsal red: ...`; it counts for nothing in step 7.

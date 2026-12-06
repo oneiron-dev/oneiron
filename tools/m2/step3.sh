@@ -17,6 +17,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../m1/lib.sh
 . "$HERE/../m1/lib.sh"
+# shellcheck source=seat.sh
+. "$HERE/seat.sh"
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
@@ -46,10 +48,12 @@ TRIED_TEXT="tried: the receipts with the first reading model"
 OUT_TEXT="came out: forty receipts read, three need a second look"
 LEAD=""; KA=""; KB=""
 
-as_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.keys/door" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }
+# as_a / as_b <args...>: the program, in a session that holds only the lead's key folder and the path of the seats' side of
+# the door, where a call is proved by the caller's own key alone (tools/m2/seat.sh)
+as_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.seat" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }
 as_b() {
   local q; q=$(printf '%q ' "$@")
-  on_b "cd $TB && env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$TB/b.keys/door timeout ${M1_CALL_SECS:-60} $TB/o --as $KB $q"
+  on_b "cd $TB && env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$TB/b.seat timeout ${M1_CALL_SECS:-60} $TB/o --as $KB $q"
 }
 # owner_b <args...>: the program on B with the Owner's key there
 owner_b() { ob --as "$TB/ann" "$@"; }

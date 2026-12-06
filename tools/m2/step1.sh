@@ -8,7 +8,7 @@
 # write notes, the work of a member), both machines named for it (machine.name_agent: an agent's Grant counts on a machine
 # named for it, GR-8), and a key of its own (`key new <folder> --person <builder>`, enrolled by the Owner with
 # people.enrol_key; a hold of it takes his one confirm, as in M1). The builder's key folder is copied to B. Then a session that
-# holds only that folder and the door's path (`env -i`, ONEIRON_DOOR, `--as <folder>`), on A and on B, is answered as the
+# holds only that folder and the path of the seats' side of the door (tools/m2/seat.sh), on A and on B, is answered as the
 # builder (the receipt's actor), finds the Owner's page note (its writer the Owner), and writes a note whose writer is the
 # builder, found on the other machine. One line: "step 1 green: ..." or "step 1 red: <the first answer not expected>"; lines
 # "passed: ..." (the Owner's confirms) come before it. --keep leaves both hosts' folders. Exit 0 green, 1 red, 2 usage.
@@ -16,6 +16,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../m1/lib.sh
 . "$HERE/../m1/lib.sh"
+# shellcheck source=seat.sh
+. "$HERE/seat.sh"
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
@@ -41,11 +43,12 @@ M2_NOTE=${M1_NOTE/UserStated/Observed}
 M2_NAME_AGENT='{"agent":"@PERSON@","machine":"@MACHINE@","moved_from":null}'
 BUILDER=""; KA=""; KB=""
 
-# as_a / as_b <args...>: the program, in a session that holds only the builder's key folder and the door's path
-as_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.keys/door" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }
+# as_a / as_b <args...>: the program, in a session that holds only the builder's key folder and the path of the seats' side
+# of the door, where a call is proved by the caller's own key alone (tools/m2/seat.sh)
+as_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.seat" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }
 as_b() {
   local q; q=$(printf '%q ' "$@")
-  on_b "cd $TB && env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$TB/b.keys/door timeout ${M1_CALL_SECS:-60} $TB/o --as $KB $q"
+  on_b "cd $TB && env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$TB/b.seat timeout ${M1_CALL_SECS:-60} $TB/o --as $KB $q"
 }
 # actor <file>: the id of the person the printed answer's receipt names as its actor
 actor() { python3 -I -c '
@@ -142,6 +145,8 @@ step1() {
   make_builder || return 1
   speaks a 30 || return 1
   speaks b 60 || return 1
+  own_key_only a && own_key_only b || return 1
+  passed "the door the builder is handed, on A and on B, carries no call that names no key (host.door_not_the_owners_side)"
   finds a lane "$page" "$OWNER" 90 || return 1
   finds b lane "$page" "$OWNER" 90 || return 1
   writes b "From the builder on B" "the builder wrote this walnut note on the second machine" || return 1; local nb; nb=$(strip "$NOTE")

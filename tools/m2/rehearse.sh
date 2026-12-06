@@ -13,6 +13,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=attach.sh
 . "$HERE/attach.sh"
+# shellcheck source=seat.sh
+. "$HERE/seat.sh"
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
@@ -36,6 +38,8 @@ M2_PLAN='{"kind":"plan","title":"The plan of the rehearsal","text":"@TEXT@","tag
 # line_after <words>: the kit's line after the one that begins with those words; line_with <words> [<not these>]: the one that holds them
 line_after() { grep -A1 -F -- "$1" "$T/kit" | sed -n 2p; }
 line_with() { grep -F -- "$1" "$T/kit" | grep -v -F -- "${2:-ssh -o BatchMode}" | head -1; }
+# owners_line <words>: the one of the Owner's two commands, which the kit prints apart from the company's lines, that holds them
+owners_line() { grep -F -- "$1" "$T/kit.owner" | head -1; }
 # plain <text>: bash with nothing in its environment, as a harness that was given only the kit's lines
 plain() { ( cd "$T/turn" && env -i PATH=/usr/bin:/bin bash -c "$1" ); }
 # session <turn|answer> <out> <the ask's turn>: an MCP session of the lead, its server started from the printed config
@@ -81,15 +85,16 @@ PY
 
 rehearse() {
   need_a && need_pack notes && need_b || return 1
-  PA=$M1_PROGRAM; DOOR_A=$T/a.keys/door; PB=$TB/o; DOOR_B=$TB/b.keys/door; FA=$T
-  attach rehearsal && kit rehearsal > "$T/kit" || return 1
+  PA=$M1_PROGRAM; DOOR_A=$T/a.keys/door; PB=$TB/o; DOOR_B=$TB/b.keys/door; FA=$T; SEAT_A=$T/a.seat; SEAT_B=$TB/b.seat
+  attach rehearsal && kit rehearsal > "$T/kit" && kit rehearsal owner > "$T/kit.owner" || return 1
+  ! grep -q -F -- "$DOOR_A" "$T/kit" || { WHY="the lines the kit hands the company name the Owner's side of the door ($DOOR_A): $(grep -m1 -F -- "$DOOR_A" "$T/kit" | cut -c1-200)"; return 1; }
   echo "passed: the kit attached the company rehearsal: lead ${LEAD:0:12}, room ${ROOM:0:12}, the lead's key speaks on A and on B"
   sed 's/^/kit: /' "$T/kit" >&2
   ask "notes.create of the plan at the company's place, by the Owner on A" "$T/plan" oa call notes.create --place "$COMPANY" "$(fill "$M2_PLAN" TEXT "$PLAN_TEXT")" || return 1
   local plan; plan=$(unwrap < "$T/plan" > "$T/plan.json" && jget "$T/plan.json" note) || { WHY="notes.create of the plan answered no note: $(first "$T/plan")"; return 1; }
   mkdir -p "$T/turn"
   local four h1 h2 asks answer; four=$(line_with 'export ONEIRON_DOOR='); h1=$(line_with ' hook start --query '); h2=$(line_with ' hook end')
-  asks=$(line_with ' call talk.read.asks '); answer=$(line_with ' call talk.turn.post ')
+  asks=$(owners_line ' call talk.read.asks '); answer=$(owners_line ' call talk.turn.post ')
   [ -n "$four" ] && [ -n "$h1" ] && [ -n "$h2" ] && [ -n "$asks" ] && [ -n "$answer" ] || { WHY="the kit did not print the hooks' variables, the two hook lines and the Owner's two commands: $(first "$T/kit")"; return 1; }
   # the start command
   plain "$four; TASK=$(printf '%q' "$TASK"); $h1" 2> "$T/h1.err" || { WHY="hook line 1 as printed gave exit $?: $(first "$T/h1.err")"; return 1; }

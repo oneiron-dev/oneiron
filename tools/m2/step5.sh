@@ -20,6 +20,8 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../m1/lib.sh
 . "$HERE/../m1/lib.sh"
+# shellcheck source=seat.sh
+. "$HERE/seat.sh"
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
@@ -81,8 +83,8 @@ make_lead() {
 # server_on <a|b>: the server as a harness starts it, holding only the lead's key folder, the door's path and the company's
 # place, into SRV
 server_on() {
-  if [ "$1" = a ]; then SRV=(env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.keys/door" "$M1_PROGRAM" --as "$KA" mcp --place "$COMPANY"); return; fi
-  local inner; inner="cd $TB && exec env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$TB/b.keys/door $TB/o --as $KB mcp --place $(printf '%q' "$COMPANY")"
+  if [ "$1" = a ]; then SRV=(env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.seat" "$M1_PROGRAM" --as "$KA" mcp --place "$COMPANY"); return; fi
+  local inner; inner="cd $TB && exec env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$TB/b.seat $TB/o --as $KB mcp --place $(printf '%q' "$COMPANY")"
   if [ -n "$M1_HOST_B" ]; then SRV=("${M1_SSH[@]}" "$M1_HOST_B" "$inner"); else SRV=(bash -c "$inner"); fi
 }
 # said <file> <key>...: a field of the client's one JSON line, by its path (a string bare, anything else as JSON)

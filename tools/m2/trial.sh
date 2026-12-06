@@ -21,7 +21,10 @@
 # ON EACH MACHINE, the folder ~/.local/share/oneiron/ja-ocr-trial (mode 700; never in the repo, a log or a hand-in):
 #   bin/oneiron  the COPY of the program the unit runs (never a file of a worktree)
 #   bin/commit   four lines: the commit of that copy, its sha256, the time it was put (seconds), and the verb that put it
-#   data keys    the vault and its keys; the door is keys/door (ONEIRON_DOOR)
+#   data keys    the vault and its keys; the Owner's side of the door is keys/door (ONEIRON_DOOR)
+#   BESIDE the folder, the socket ja-ocr-trial.seats: the seats' side of the door (the unit's `run --seats`), where a call
+#                is proved by the caller's own key or not carried. It is the only socket an attached company is handed
+#                (tools/m2/attach.sh); the Owner opens it to the lead's OS user as he would any file.
 #   A: made      the record of `start`: vault, machine_a, machine_b, owner, host_b
 #   A: places    one place (the JSON `--place` takes) a line; A: rooms, one "<room id> <place>" a line. Who makes a place or a
 #                room in the trial vault adds its line: upgrade reads the notes of each place and the turns of each room
@@ -36,7 +39,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
-case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,33p' "$0"; exit 2 ;; esac
+case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,36p' "$0"; exit 2 ;; esac
 # No input of its own: each ssh to B would read the caller's standard input.
 exec < /dev/null
 m1_config
@@ -80,7 +83,7 @@ unit_text() {  # unit_text <folder> <the other machine, or nothing> <its door in
 Description=The trial vault of ja-ocr: its host on this machine (tools/m2/trial.sh; restarted by its upgrade alone)
 
 [Service]
-ExecStart=$d/bin/oneiron run $d/data $d/keys$peer
+ExecStart=$d/bin/oneiron run $d/data $d/keys --seats $d.seats$peer
 ExecStop=/bin/sh -c 'ONEIRON_DOOR=$d/keys/door $d/bin/oneiron stop; while kill -0 \$MAINPID 2>/dev/null; do sleep 0.2; done'
 TimeoutStopSec=60
 Restart=always
@@ -136,6 +139,11 @@ door() {
   done
   [ -z "$A_VAULT" ] || [ "$1" = b ] || grep -q "$A_VAULT" "$T/a.status" || { WHY="\`status\` on A does not show the vault ${A_VAULT:0:12}: $(first "$T/a.status")"; return 1; }
 }
+# seat <a|b>: the seats' side of that machine's door, the socket beside the vault's folder, answers status
+seat() {
+  on "$1" "ONEIRON_DOOR=\$HOME/$REL.seats timeout 20 \$HOME/$REL/bin/oneiron status" > "$T/$1.seat" 2> "$T/$1.seat.err" && return 0
+  WHY="the seats' side of the door on ${1^^} (the socket $REL.seats, the unit's \`run --seats\`) does not answer status: $(first "$T/$1.seat.err" "$T/$1.seat")"; return 1
+}
 # runs <a|b>: the sha256 of the program the unit's main process runs
 runs() { on "$1" "p=\$(systemctl --user show -p MainPID --value $UNIT) && [ \"\$p\" -gt 0 ] && sha256sum /proc/\$p/exe | cut -c1-64" 2>/dev/null; }
 
@@ -167,9 +175,9 @@ put() {
     && on "$1" "cd \$HOME/$REL/bin && mv oneiron.new oneiron" 2> "$T/put.err" \
     || { WHY="the program does not get to its place on ${1^^}: $(first "$T/put.err")"; return 1; }
 }
-# runs_new <a|b> <verb>: that machine's door answers and its unit's process runs the new program; the commit is written beside the copy
+# runs_new <a|b> <verb>: both sides of that machine's door answer and its unit's process runs the new program; the commit is written beside the copy
 runs_new() {
-  door "$1" || return 1
+  door "$1" && seat "$1" || return 1
   local sha; sha=$(runs "$1")
   [ "$sha" = "$NEW_SHA" ] || { WHY="the unit on ${1^^} runs a program of sha256 ${sha:0:12}, not the new one (${NEW_SHA:0:12}, commit $COMMIT)"; return 1; }
   printf '%s\n%s\n%s\n%s\n' "$COMMIT" "$NEW_SHA" "$(date +%s)" "$2" | on "$1" "cat > \$HOME/$REL/bin/commit" \
@@ -300,7 +308,7 @@ status() {
   done
   what="units: $UNIT on A ${unit[a]}, on B ${unit[b]}, $UNIT-path on A $(sc a is-active "$UNIT-path" 2>&1); the vault's data: $(on a "du -sh \$HOME/$REL/data | cut -f1" 2>/dev/null) on A, $(on b "du -sh \$HOME/$REL/data | cut -f1" 2>/dev/null) on B"
   for side in a b; do
-    M1_CALL_SECS=20; door "$side" || { WHY="$WHY [$what]"; return 1; }
+    M1_CALL_SECS=20; door "$side" && seat "$side" || { WHY="$WHY [$what]"; return 1; }
     [ -n "${run[$side]}" ] && [ "${run[$side]}" = "${sha[$side]:-}" ] \
       || { WHY="the unit on ${side^^} runs a program of sha256 ${run[$side]:0:12}, and the record beside its copy names ${sha[$side]:0:12} (commit ${commit[$side]:-none}) [$what]"; return 1; }
   done
