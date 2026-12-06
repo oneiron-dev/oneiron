@@ -138,6 +138,20 @@ pub fn seal(vault: VaultId, heads: Vec<ActId>, covered: BTreeSet<ActId>, quorum:
     SealedCheckpoint { header, attestations: Vec::new(), covered, image }
 }
 
+/// The checkpoint of a history as a machine holds it, which owner-authorized pairing pins ("a challenge-bound pin to
+/// the exact checkpoint", identity hub `#checkpoints`): it covers every act of `acts`, its heads are the acts that no
+/// other of them names as a parent, and its image is the acts themselves in id order. It is made from that history
+/// alone, so a machine that holds the same history makes the same checkpoint, and a history with one act more,
+/// one act less or another act makes another. Roots attest it with [`attest`]; [`check_checkpoint`] takes it only
+/// as pinned.
+pub fn of_history(vault: VaultId, acts: &[SignedAct], quorum: QuorumPolicy) -> SealedCheckpoint {
+    let by_id: std::collections::BTreeMap<ActId, &SignedAct> = acts.iter().map(|act| (act.id(), act)).collect();
+    let named: BTreeSet<ActId> = by_id.values().flat_map(|act| act.body.parents.iter().copied()).collect();
+    let heads = by_id.keys().filter(|id| !named.contains(id)).copied().collect();
+    let image = postcard::to_allocvec(&by_id.values().collect::<Vec<_>>()).expect("the acts of a history encode");
+    seal(vault, heads, by_id.keys().copied().collect(), quorum, image)
+}
+
 /// A root signs a header.
 pub fn attest(ks: &Keystore, key: &KeyHandle, header: &CheckpointHeader) -> Option<Attestation> {
     let signer = ks.public(key)?;

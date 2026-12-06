@@ -762,6 +762,30 @@ fn a_checkpoint_is_taken_only_as_pinned_and_with_the_pinned_quorum() {
     assert_eq!(checkpoint::check_checkpoint(&sealed, &pin).unwrap_err().word, words::WRONG_VAULT);
 }
 
+/// The checkpoint a pairing pins (identity hub `#checkpoints`, finding F33): made from the history alone, so the same
+/// history read in any order makes the same checkpoint, which the pin's check takes once its quorum attests it; a
+/// history with one act fewer makes another, which the same pin refuses.
+#[test]
+fn the_checkpoint_of_a_history_is_made_again_from_that_history_and_from_no_other() {
+    let mut ks = Keystore::in_memory();
+    let (root, public) = key(&mut ks);
+    let policy = QuorumPolicy::owner_roots([public]);
+    let (_, acts) = branches();
+    let vault = acts[1].body.vault.unwrap();
+    let mut held = checkpoint::of_history(vault, &acts, policy.clone());
+    let pin = PairingPin { vault, checkpoint: Some(held.header.id()), quorum: policy.clone() };
+    let mut reversed = acts.clone();
+    reversed.reverse();
+    assert_eq!(checkpoint::of_history(vault, &reversed, policy.clone()), held, "the same history, read in another order");
+    assert_eq!(held.covered.len(), acts.len());
+    assert!(!held.header.heads.is_empty() && held.header.heads.iter().all(|head| acts.iter().all(|act| !act.body.parents.contains(head))));
+    held.attestations.push(checkpoint::attest(&ks, &root, &held.header).unwrap());
+    assert!(checkpoint::check_checkpoint(&held, &pin).is_ok());
+    let mut fewer = checkpoint::of_history(vault, &acts[..acts.len() - 1], policy.clone());
+    fewer.attestations.push(checkpoint::attest(&ks, &root, &fewer.header).unwrap());
+    assert_eq!(checkpoint::check_checkpoint(&fewer, &pin).unwrap_err().word, words::CHECKPOINT_NOT_PINNED);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The end of the vault
 // ---------------------------------------------------------------------------------------------

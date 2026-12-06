@@ -1376,3 +1376,30 @@ fn a_grant_holders_loosening_of_the_encryption_policy_is_refused_in_the_policys_
     let now = gate.folded.setting.read(&slot, &gate.tables.keys, &SlotRead::NoRow);
     assert_eq!(now, Some((SlotRead::Value(second.to_value()), core_setting::SlotStanding::Settled)), "the loosening counts for nothing");
 }
+
+/// Finding F29 (M1 row 14: a vault outlives the code that wrote it). A vault written by a build that stated this
+/// machine's receiving key alone holds no pin of the key its receipts are signed with: the Gate says its keys are not
+/// both stated (`states_its_keys`, what the host asks before it states them), and stating them again publishes the
+/// missing pin beside the receiving key that stands.
+#[test]
+fn a_vault_that_holds_the_receiving_key_without_the_pin_is_given_the_pin() {
+    let mut gate = open(Start::OwnersKey);
+    let me = MachineId(gate.machine);
+    assert!(!gate.states_its_keys() && !gate.states_its_receiving_key(), "a vault born now states neither key at its first commit");
+
+    // What a build from before the pin wrote: the receiving key, signed by this machine's own key, and nothing else.
+    let key = crate::core_body::part_b::replica::machine_key_here(&gate.keystore, &gate.folded.machine, me).expect("this machine's key is here");
+    let receives = gate.keystore.receiving_key().expect("a receiving key");
+    let drafts = [crate::core_body::part_b::act(core_machine::pairing::receiving_key_draft(me, receives))];
+    let read = gate.read_state(at(1_100));
+    let public = gate.keystore.public(&key).expect("its public half");
+    let acts = crate::call::sign::sign_drafts_with(&gate, &read, &crate::judge::ProvedActor::Machine(me), (key, public), &drafts, at(1_100)).expect("signed");
+    let mut plan = plan_of(CallId::of(&[b"a build from before the pin states its receiving key"]), VERB_MACHINE_KEYS_STATED, core_decls::grant::Holder::machine(me.0), Origin::Host, ReceiptEnd::Applied, Batch::new());
+    plan.acts = acts;
+    crate::commit::commit_at(&mut gate, plan, at(1_100)).expect("the receiving key alone is committed");
+    assert!(gate.states_its_receiving_key() && !gate.folded.machine.has_pinned_a_signing_key(&me));
+    assert!(!gate.states_its_keys(), "the receiving key alone is not both keys: the host states them again");
+
+    gate.state_this_machines_keys(at(1_200)).unwrap_or_else(|r| panic!("the keys stated again: {r}"));
+    assert!(gate.states_its_keys() && gate.folded.machine.signing_keys_of(&me).is_some(), "the missing pin is published and trusted");
+}

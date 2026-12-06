@@ -695,14 +695,15 @@ impl Host {
     /// This machine states its keys to the vault (`Gate::state_this_machines_keys`: the key it receives sealed things
     /// with, `machine.receiving_key`, and the key its receipts are signed with), once after each open, as soon as it
     /// can: a joining copy can once its join has arrived. Until then it is tried again after each new commit; a vault
-    /// that holds them stated already is not written to. Until a machine has stated its receiving key nothing can be
+    /// that holds both stated already is not written to, and one that holds the receiving key without the pin (a
+    /// vault from before the pin) is (`Gate::states_its_keys`). Until a machine has stated its receiving key nothing can be
     /// sealed for it. The door calls it before it opens and after each turn of its loop.
     pub fn state_keys_once(&mut self) {
         if self.keys_stated || self.keys_tried_at == Some(self.gate.seq()) {
             return;
         }
         self.keys_tried_at = Some(self.gate.seq());
-        self.keys_stated = self.gate.states_its_receiving_key() || self.gate.state_this_machines_keys(self.clock.now()).is_ok();
+        self.keys_stated = self.gate.states_its_keys() || self.gate.state_this_machines_keys(self.clock.now()).is_ok();
     }
 
     /// The one loop: a turn, then a sleep until the next moment something is due or the path may be tried again

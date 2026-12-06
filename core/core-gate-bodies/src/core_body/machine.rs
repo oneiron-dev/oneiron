@@ -130,17 +130,21 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     ]
 }
 
-/// The pin a joining machine receives: the vault, no checkpoint (it takes the log from the first
-/// act), and the quorum of the root that is in force.
-// TRIAL[verbs-b-12]: no notion keeps the pairing pin's checkpoint and its eligible roots as a value the Gate hands down; built from Vault's part: no checkpoint, the one root key in force.
-fn pin_of(facts: &CoreFacts<'_>) -> Result<PairingPin, Refusal> {
+/// The pin a joining machine receives: the vault, the exact checkpoint of the history this machine
+/// holds when the link is shown (Vault's `of_history`: every act of its log, made again by any
+/// machine that holds that history), and the quorum of the root that is in force. A machine that
+/// takes the whole log from the first act checks the first act against the vault; a checkpoint it
+/// is handed instead is taken only if it is this one.
+// TRIAL[verbs-b-12]: no notion keeps the pairing pin's eligible roots as a value the Gate hands down; built from Vault's part: the one root key in force.
+fn pin_of(view: &dyn View, facts: &CoreFacts<'_>) -> Result<PairingPin, Refusal> {
     let vault = facts.folded.vault.vault().ok_or_else(|| Refusal::new(words::NEEDS_ROOT, "a vault with no root has no id to pin"))?;
     let root = facts.folded.vault.root().ok_or_else(|| Refusal::new(words::NEEDS_ROOT, "the vault has no root key"))?;
     let quorum = match facts.folded.vault.rooted_by() {
         Some(core_vault::RootedBy::OurHost) => QuorumPolicy::our_host(root.key),
         _ => QuorumPolicy::owner_roots([root.key]),
     };
-    Ok(PairingPin { vault, checkpoint: None, quorum })
+    let held = core_vault::checkpoint::of_history(vault, &core_vault::log::acts(view), quorum.clone());
+    Ok(PairingPin { vault, checkpoint: Some(held.header.id()), quorum })
 }
 
 fn show_link(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -151,7 +155,7 @@ fn show_link(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
         &facts.folded.machine,
         this_machine(facts),
         super::bytes_of_act(cx),
-        pin_of(facts)?,
+        pin_of(view, facts)?,
         a.reach,
         a.answer,
         a.temporary,

@@ -76,6 +76,13 @@ impl MachinePart {
         let (lattice, _) = stated.iter().next().filter(|_| stated.len() == 1)?;
         Some(SignerKeys { classical: self.machines.get(machine)?.key, hash_based: None, lattice: Some(lattice.clone()) })
     }
+
+    /// Whether the machine has pinned a signing key in a signed act of its own (`machine.signing_key_pinned`), trusted
+    /// or not: then stating its pin again publishes nothing new. A vault written before machines pinned their keys
+    /// holds a machine's receiving key and no pin for it.
+    pub fn has_pinned_a_signing_key(&self, machine: &MachineId) -> bool {
+        self.signing_pins.get(machine).is_some_and(|pins| !pins.is_empty())
+    }
 }
 
 #[cfg(test)]

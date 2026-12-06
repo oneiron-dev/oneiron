@@ -143,7 +143,7 @@ impl Gate {
     /// key it receives sealed things with (`machine.receiving_key`, card T26: until then nothing can be sealed for
     /// it, the hand-over's image included) and the ML-DSA-87 key its receipts are signed with
     /// (`machine.signing_key_pinned`: until then another machine judges its receipts by the classical key alone).
-    /// The private halves never leave this machine's keystore. A host calls it once on each machine; called again
+    /// The private halves never leave this machine's keystore. A host calls it until [`Gate::states_its_keys`]; called again
     /// it states the same two keys again, which changes nothing (the same records, the same pin). It can NOT
     /// replace a key: a new receiving key is a new generation of the machine's key records.
     pub fn state_this_machines_keys(&mut self, times: Times) -> Result<(), Refusal> {
@@ -165,5 +165,14 @@ impl Gate {
         let mut plan = crate::open::plan_of(call, crate::open::VERB_MACHINE_KEYS_STATED, core_decls::grant::Holder::machine(me.0), crate::types::Origin::Host, crate::types::ReceiptEnd::Applied, core_rows::store::Batch::new());
         plan.acts = acts;
         crate::commit::commit_at(self, plan, times).map(|_| ())
+    }
+
+    /// Whether the vault as this machine holds it has BOTH keys of [`Gate::state_this_machines_keys`] stated by this
+    /// machine: its receiving key and the pin of the key its receipts are signed with. A vault written by a build
+    /// that stated the receiving key alone answers false, so its host states them again: the receiving key it
+    /// states again changes nothing and the pin that was missing is published.
+    pub fn states_its_keys(&self) -> bool {
+        let me = MachineId(self.machine);
+        self.states_its_receiving_key() && self.folded.machine.has_pinned_a_signing_key(&me)
     }
 }
