@@ -469,6 +469,7 @@ impl<'g> GateCalls<'g> {
     fn inner_act(&self, verb: &Name, input: Vec<u8>, chain: Vec<Holder>, fills: Option<(PortCall, CallId)>, bound: Option<(RowKey, core_base::fingerprint::Id)>, at: Option<Place>, forward: Option<(crate::types::CarriedBy, CallId)>) -> InnerCall {
         let (fills, slot) = fills.unzip();
         let (forward, forward_call) = forward.unzip();
+        let forwarded = forward.is_some();
         let req = CallReq {
             call: slot.or(forward_call).unwrap_or_else(|| self.inner_call(verb, &input)),
             verb: verb.clone(),
@@ -488,7 +489,8 @@ impl<'g> GateCalls<'g> {
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(super::words::NESTED_TOO_DEEP, "the Gate is already lent to a call of this body"));
         };
-        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone(), by_pack: Some(self.pack.clone()), random: Some(self.random.0), run: self.run.clone(), work_of_try: self.work_of_try, made_with: self.made_with.clone(), ..Default::default() };
+        let body_began = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let from_outer = super::FromOuter { inside_own_work: self.header.own_work && fills.is_some(), cover: self.header.cover.clone(), by_pack: Some(self.pack.clone()), random: Some(self.random.0), run: self.run.clone(), work_of_try: self.work_of_try, made_with: self.made_with.clone(), body_began: body_began.clone(), ..Default::default() };
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
@@ -530,6 +532,19 @@ impl<'g> GateCalls<'g> {
             }
             // The door of a fill's own slot turned the call (it left no receipt): the slot is bound to another
             // filler or request. The same word that comes up from the entry's own body is handed on as it is.
+            // Need G34: a forward its TARGET refused once its body began is a carried answer too. The target's word
+            // stands on the caller's receipt; the step is handed the Gate's one word and text and holds a carried
+            // answer from then on. A stop for a guess at a kept value stops this act with that same refusal, so no
+            // word or text of the target's is kept as the stop either. A refusal of the Gate's before the body began
+            // goes on below as it came.
+            (CallAnswer::Refused { refusal, .. }, ..) if forwarded && body_began.load(std::sync::atomic::Ordering::Relaxed) => {
+                self.carried_answer.set(true);
+                let handed = Refusal::new(carry::words::CARRY_TARGET_REFUSED, carry::TARGET_REFUSED_WHY);
+                if refusal.word == crate::effect::words::REQUEST_CARRIES_LOGIN {
+                    self.stopped.borrow_mut().get_or_insert_with(|| handed.clone());
+                }
+                InnerCall::Refused(handed)
+            }
             (CallAnswer::Refused { refusal, receipt: None }, ..) if slot.is_some() && refusal.word == crate::words::CALL_ID_REUSED => InnerCall::Refused(Refusal::new(super::words::FILL_CHANGED, refusal.why)),
             (CallAnswer::Refused { refusal, .. }, ..) => self.inner_refused(refusal),
         }
@@ -759,6 +774,7 @@ impl CoreCalls for GateCalls<'_> {
         self.next.set(n.saturating_add(1));
         let call = CallId::of(&[b"gate.forward", &session.id.0.to_stored()[..], &self.outer.0.to_stored()[..], &n.to_le_bytes()[..], verb.as_str().as_bytes()]);
         let carried = crate::types::CarriedBy { session: session.id, bridge: session.bridge.clone(), pin: session.pin.clone(), step: self.outer, work: work.0 };
+        // An answer, or a refusal of the target's (`inner_act` hands the Gate's word for it), is a carried answer.
         let answer = self.inner_act(verb, input.to_vec(), vec![session.caller], None, None, Some(at), Some((carried, call)));
         if matches!(answer, InnerCall::Done(_) | InnerCall::DoneNotAtHand(_)) {
             self.carried_answer.set(true);
