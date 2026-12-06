@@ -75,6 +75,10 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         if !kind.document_layout_fits() {
             return Err(Refusal::new(words::DOCUMENT_LAYOUT_UNFIT, format!("the pack {pack} declares the kind {} with the layout {:?}, which does not fit its shape {:?}", kind.name, kind.document_layout, kind.shape)));
         }
+        // Need G50: a keeper port admits one pack as the writer of a kind of the core's; no pack sets one.
+        if *pack != CORE && kind.keeper_port.is_some() {
+            return Err(Refusal::new(words::KEEPER_PORT_CORE_ONLY, format!("the pack {pack} declares the kind {} with a keeper port: only the core's own kinds name one", kind.name)));
+        }
     }
     for verb in &decl.verbs {
         if !under_own(&prefixes, &verb.name) {

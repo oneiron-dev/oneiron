@@ -364,8 +364,12 @@ fn memory_part() -> NotionPart {
     p.part.kinds = core_memory::kinds(); // the index kinds are in it since Memory's second pass
     p.part.jobs = vec![deadline_job(jobs::ERASE_SWEEP)];
     p.part.effects = vec![effect(effects::MEMORY)];
-    p.part.ports_offered =
-        vec![PortDecl::new(ports::EMBEDDER, Name::new("memory.index.text"), Name::new("memory.index.vector"))];
+    // Need G50: the keeper port; the one pack that fills it writes the four kinds of a conversation.
+    use core_rows::conversation::{PORT_CONVERSATION_KEEPER, TABLE_TURN};
+    p.part.ports_offered = vec![
+        PortDecl::new(ports::EMBEDDER, Name::new("memory.index.text"), Name::new("memory.index.vector")),
+        PortDecl::new(PORT_CONVERSATION_KEEPER, TABLE_TURN, TABLE_TURN),
+    ];
     p.part.words.error_words = core_memory::words();
     p.part.words.purposes = purpose_names(&memory_purposes());
     p
@@ -932,6 +936,21 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         }
     }
     pending.sort_by(|a, b| a.name.cmp(&b.name));
+    // Need G50: an installed keeper in force keeps its keeper port at the open; a compiled pack that fills the same port
+    // is left out whole, with a line the Owner is shown, never chosen by the build's order.
+    let keeper_ports: Vec<&Name> = core.kinds.iter().filter_map(|k| k.keeper_port.as_ref().map(|p| &p.port)).collect();
+    let installed_keeps = |port: &Name| pending.iter().find(|d| d.ports_filled.contains(port)).map(|d| d.name.clone());
+    let mut compiled_in_use: Vec<Declaration> = Vec::new();
+    for c in compiled {
+        match keeper_ports.iter().filter(|port| c.ports_filled.contains(port)).find_map(|port| installed_keeps(port).map(|keeper| (*port, keeper))) {
+            Some((port, keeper)) => left_out.push((
+                c.pin(),
+                Refusal::new(core_pack::words::KEEPER_PORT_FILLED_TWICE, format!("the compiled pack {} fills the keeper port {port}, which the installed pack {keeper} keeps", c.name)),
+            )),
+            None => compiled_in_use.push(c.clone()),
+        }
+    }
+    let compiled = &compiled_in_use[..];
 
     // TRIAL[gate-g2-8]: `core_pack::open_tables` refuses the whole open for an installed pack's reference that does not resolve (PK-5); each is tried here first with the build and those taken.
     let mut taken: Vec<Declaration> = Vec::new();

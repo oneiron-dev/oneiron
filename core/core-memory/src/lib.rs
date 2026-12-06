@@ -63,6 +63,7 @@ pub mod holders;
 pub mod index;
 pub mod indexing;
 pub mod keys;
+pub mod kept_readers;
 mod kinds;
 pub mod layout_ops;
 pub mod life;
@@ -79,6 +80,8 @@ pub mod words;
 
 #[cfg(test)]
 mod tests_marks_by_key;
+#[cfg(test)]
+mod tests_kept_readers;
 #[cfg(test)]
 mod tests_second_pass;
 

@@ -3416,6 +3416,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-agent-loop"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "pack-agent-definitions",
+ "pack-context-board",
+ "pack-model-routing",
+ "pack-recall-ranking",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-agent-voices"
 version = "0.0.1"
 dependencies = [
@@ -3690,6 +3707,24 @@ dependencies = [
  "serde",
  "tree-sitter",
  "tree-sitter-rust",
+]
+
+[[package]]
+name = "pack-code-mode"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-vault",
+ "postcard",
+ "proofs-host",
+ "proofs-test-client",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tree-sitter",
+ "tree-sitter-python",
 ]
 
 [[package]]
@@ -6557,6 +6592,16 @@ name = "tree-sitter-language"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
+
+[[package]]
+name = "tree-sitter-python"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
 
 [[package]]
 name = "tree-sitter-rust"

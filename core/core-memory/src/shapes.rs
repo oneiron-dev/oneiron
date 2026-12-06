@@ -183,9 +183,12 @@ pub(crate) fn key_from_bytes(bytes: &[u8]) -> Option<RowKey> {
     postcard::from_bytes(bytes).ok()
 }
 
-/// The tables whose rows are remembered content: what a source and a reader may name.
+/// The tables whose rows are remembered content: what a source and a reader may name. The four tables of a
+/// conversation (need G50, `core_rows::conversation::KEPT_TABLES`) are content too: a row written from turns names
+/// them as its sources at their bands, a read judges them as it judges a record, and they go with an erase. Being
+/// content lets no pack write one: the Gate admits only their keeper's birth of a row (`core_gate` commit check).
 pub fn is_content_table(table: &Name) -> bool {
-    [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM, TABLE_EDGE, TABLE_DOCUMENT].contains(table)
+    [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM, TABLE_EDGE, TABLE_DOCUMENT].contains(table) || core_rows::conversation::KEPT_TABLES.contains(table)
 }
 
 /// The tables of Memory's that hold no content: lineage, marks, archive marks, the records of a sweep, the index.
@@ -233,6 +236,6 @@ pub fn level_of(view: &dyn View, key: &RowKey, row: &Row) -> Option<u8> {
         let entity = view.get(&entity_key(crate::keys::entity_of_document_row(key, row)?))?;
         entity.body::<EntityBody>().map(|b| b.level)
     } else {
-        None
+        core_rows::conversation::level_of_kept(t, row)
     }
 }
