@@ -210,6 +210,34 @@ fn a_call_the_gate_asks_the_device_to_sign_is_signed_and_told_again() {
     stop(&f, host);
 }
 
+/// Several calls in one request at the door (`calls`, the challenges of all of them asked in one request before):
+/// each is proved by the caller's own key over its own challenge and answered as `call` answers it. One of them that
+/// names no key is not carried on the seats' side, and the others are.
+#[test]
+fn several_calls_in_one_request_are_each_proved_and_each_answered() {
+    let f = Folders::new();
+    f.make();
+    let host = f.run_with_seats();
+    let folder = f.dir.path().join("mia");
+    let mia = let_in_with_own_key(&f, PersonKind::Human, "Mia", &folder);
+    done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(mia), Some(roles::MEMBER), Default::default(), Reach::Vault, GrantKind::Ordinary)));
+    let key = host_node::door::OwnKey::open(&folder).expect("her key");
+    let names = ["mia's first".to_string(), "mia's second".to_string()];
+    let proofs = host_node::door::proofs_as(&f.seats(), &key, &names).expect("the door answers");
+    let calls = [
+        j!({"verb": OPEN_ASKS.as_str(), "args": null, "call": names[0], "as": proofs[0]}).to_string(),
+        j!({"verb": OPEN_ASKS.as_str(), "args": null}).to_string(),
+        j!({"verb": OPEN_ASKS.as_str(), "args": null, "call": names[1], "as": proofs[1]}).to_string(),
+    ];
+    let answers = host_node::door::ask_calls(&f.seats(), &calls).expect("the door answers");
+    for proved in [&answers[0], &answers[2]] {
+        assert_eq!(proved["result"]["answer"], "done", "{proved}");
+        assert!(acted_as(&proved["result"], mia), "the receipt names her as its actor: {proved}");
+    }
+    assert_eq!(answers[1]["error"]["data"]["word"], "host.door_not_the_owners_side", "{}", answers[1]);
+    stop(&f, host);
+}
+
 /// The start hook prints each open ask with its identifier, and the identifier is no secret: the Gate's judgement of
 /// the caller protects an ask. A second person with a key of their own (a human, then an agent; each a member at the
 /// vault) who holds the identifier and the effect of an ask of the Owner's is not shown it (by `checkin.open_asks`,

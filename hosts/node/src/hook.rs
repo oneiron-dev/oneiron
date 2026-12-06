@@ -10,6 +10,9 @@
 //!   its effect, which `checkin.answer` takes. No word is left out for its length. The lines are printed. With a
 //!   room, the start also opens the turn there: one message of an incomplete turn of the person (`talk.turn.post`)
 //!   that names what was recalled and what was asked, so the vault holds that the turn began with its recall.
+//!   A start is three requests at the door, however much the vault holds: the key's proofs for its calls, the
+//!   recall (the door's `calls`: the search, the room, the asks), and the post. Only a room of more turns than
+//!   one page of `talk.read.room` adds one call for each further page.
 //! - `[--as <folder>] hook end [--place <json>] [--room <id>]`: the turn from the standard input (plain text, or
 //!   Claude Code's `Stop` JSON, whose `transcript_path` gives what was asked and what was said) is kept as a turn of
 //!   the person in the room (`talk.turn.post`): it goes on with the turn the person's last start opened and
@@ -168,32 +171,79 @@ fn text_of(v: &Value) -> String {
     }
 }
 
+/// A call of a start that is told with others: its name and, for a hook with a key of its own, the key's proof for
+/// it (at the Owner's side of the door there is none, and the door lends this machine's key).
+struct Told {
+    name: String,
+    proof: Option<Value>,
+}
+
+/// A call's result (`answer`, `output`, `receipt`), or the refusal in the door's words.
+fn result_of(verb: &str, answer: &Value) -> Result<Value, String> {
+    match answer.get("result") {
+        Some(result) => Ok(result.clone()),
+        None => Err(format!("{verb}: {}", answer.pointer("/error/message").and_then(Value::as_str).unwrap_or("the door gave no answer"))),
+    }
+}
+
+fn read_room_args(room: &str, after: &Value) -> String {
+    format!("{{\"room\":{},\"after\":{after},\"rows\":null}}", json!(room))
+}
+
 impl Hook {
-    /// One call at the door, as the hook's person: the call's result (`answer`, `output`, `receipt`), or the refusal
-    /// in the door's words.
-    fn call(&self, verb: &str, args: &str) -> Result<Value, String> {
+    /// The params of one call; with `told`, under its name and with its proof.
+    fn params(&self, verb: &str, args: &str, told: Option<&Told>) -> String {
         let place = self.place.as_deref().map(|p| format!(",\"place\":{p}")).unwrap_or_default();
-        let request = format!("{{\"verb\":{}{place},\"args\":{args}}}", json!(verb));
+        let told = told.map(|t| format!(",\"call\":{}{}", json!(t.name), t.proof.as_ref().map(|p| format!(",\"as\":{p}")).unwrap_or_default())).unwrap_or_default();
+        format!("{{\"verb\":{}{place}{told},\"args\":{args}}}", json!(verb))
+    }
+
+    /// One call at the door, as the hook's person: the call's result, or the refusal in the door's words.
+    fn call(&self, verb: &str, args: &str) -> Result<Value, String> {
+        let request = self.params(verb, args, None);
         let answer = match &self.key {
             None => door::ask_raw(&self.door, "call", &request),
             Some(key) => door::call_as(&self.door, key, &request).map(|(answer, _)| answer),
         }
         .map_err(|e| format!("{verb}: {e}"))?;
-        match answer.get("result") {
-            Some(result) => Ok(result.clone()),
-            None => Err(format!("{verb}: {}", answer.pointer("/error/message").and_then(Value::as_str).unwrap_or("the door gave no answer"))),
-        }
+        result_of(verb, &answer)
+    }
+
+    /// The names of `n` calls to come and the key's proof for each: ONE request at the door for all of them (none
+    /// for a hook with no key of its own).
+    fn told(&self, n: usize) -> Result<Vec<Told>, String> {
+        let names: Vec<String> = (0..n).map(|_| door::fresh_name()).collect();
+        let proofs: Vec<Option<Value>> = match &self.key {
+            None => vec![None; n],
+            Some(key) => door::proofs_as(&self.door, key, &names).map_err(|e| e.to_string())?.into_iter().map(Some).collect(),
+        };
+        Ok(names.into_iter().zip(proofs).map(|(name, proof)| Told { name, proof }).collect())
+    }
+
+    /// What the door answered a call told with its proof, as [`Hook::call`] gives it. A call the Gate wants an act
+    /// of the key signed for first is told again under its name the long way ([`door::call_as`]).
+    fn answered(&self, verb: &str, args: &str, told: &Told, answer: Value) -> Result<Value, String> {
+        let answer = match &self.key {
+            Some(key) if answer.pointer("/error/data/word").and_then(Value::as_str) == Some(door::SIGN_THIS_FIRST) => {
+                let again = self.params(verb, args, Some(&Told { name: told.name.clone(), proof: None }));
+                door::call_as(&self.door, key, &again).map(|(answer, _)| answer).map_err(|e| format!("{verb}: {e}"))?
+            }
+            _ => answer,
+        };
+        result_of(verb, &answer)
     }
 
     /// The turns of the room, oldest first, as `talk.read.room` gives them page by page up to its newest (the
     /// last page is the one with no `next_after`), this machine's head, and the person the read was answered to.
-    /// A page that would start again where the one before it started is an error that says where the read stopped,
-    /// never a whole room.
-    fn room_turns(&self, room: &str) -> Result<(Vec<Value>, Value, Value), String> {
+    /// `first` is the room's first page when it was read already. A page that would start again where the one before
+    /// it started is an error that says where the read stopped, never a whole room.
+    fn room_turns(&self, room: &str, mut first: Option<Value>) -> Result<(Vec<Value>, Value, Value), String> {
         let (mut turns, mut after) = (Vec::new(), Value::Null);
         loop {
-            let args = format!("{{\"room\":{},\"after\":{after},\"rows\":null}}", json!(room));
-            let page = self.call("talk.read.room", &args)?;
+            let page = match first.take() {
+                Some(page) => page,
+                None => self.call("talk.read.room", &read_room_args(room, &after))?,
+            };
             let person = page.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
             let page = page.get("output").cloned().unwrap_or(Value::Null);
             turns.extend(page["turns"].as_array().cloned().unwrap_or_default());
@@ -208,14 +258,20 @@ impl Hook {
     }
 
     /// One post in the room: a turn after `head`, or further messages of the person's own open turn `continues`.
-    fn post(&self, room: &str, head: &Value, continues: &Value, text: &str, end: &str) -> Result<Value, String> {
+    /// With `told`, the post is one request at the door, under that name and proof.
+    fn post(&self, room: &str, head: &Value, continues: &Value, text: &str, end: &str, told: Option<&Told>) -> Result<Value, String> {
+        const POST: &str = "talk.turn.post";
         let args = format!(
             "{{\"placing\":{{\"room\":{},\"thread\":null,\"head\":{head},\"answers\":null,\"addressed\":[],\"once_for\":null,\"continues\":{continues},\"regenerates\":null,\"started_session\":null}},\"parts\":[{{\"text\":{},\"quote\":null}}],\"end\":{}}}",
             json!(room),
             json!(text),
             json!(end)
         );
-        match self.call("talk.turn.post", &args) {
+        let posted = match told {
+            None => self.call(POST, &args),
+            Some(told) => door::ask_raw(&self.door, "call", &self.params(POST, &args, Some(told))).map_err(|e| format!("{POST}: {e}")).and_then(|answer| self.answered(POST, &args, told, answer)),
+        };
+        match posted {
             Ok(posted) if posted["answer"] == "done" => Ok(posted),
             Ok(posted) => Err(format!("talk.turn.post answered {}, not done", one_line(&posted.to_string(), 300))),
             Err(e) => Err(e),
@@ -224,66 +280,76 @@ impl Hook {
 
     fn start(&self, asked: &str, count: usize) -> ExitCode {
         let words: Vec<String> = words_of(asked).into_iter().take(WORDS).collect();
+        if !words.is_empty() && self.place.is_none() {
+            return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
+        }
+        // The recall is ONE request at the door, whatever the vault holds: the notes' own search for all of the turn's
+        // words (the vault's word index ranks them: a note that holds more of the words, or rarer ones, comes first),
+        // the room's turns, and the person's open asks. Before it, one request gives the key's proofs for these calls
+        // and for the post that opens the turn; that post is the third and last.
+        let room = self.room.as_deref().filter(|_| !words.is_empty());
+        let mut calls: Vec<(&str, String)> = Vec::new();
+        if !words.is_empty() {
+            calls.push(("notes.find", format!("{{\"words\":{},\"kind\":null,\"count\":{count}}}", json!(words.join(" ")))));
+        }
+        if let Some(room) = room {
+            calls.push(("talk.read.room", read_room_args(room, &Value::Null)));
+        }
+        calls.push(("checkin.open_asks", "null".into()));
+        let told = match self.told(calls.len() + usize::from(room.is_some())) {
+            Ok(told) => told,
+            Err(e) => return said(&e),
+        };
+        let params: Vec<String> = calls.iter().zip(&told).map(|((verb, args), told)| self.params(verb, args, Some(told))).collect();
+        let answers = match door::ask_calls(&self.door, &params) {
+            Ok(answers) => answers,
+            Err(e) => return said(&e.to_string()),
+        };
+        let mut answered: BTreeMap<&str, Result<Value, String>> =
+            calls.iter().zip(&told).zip(answers).map(|(((verb, args), told), answer)| (*verb, self.answered(verb, args, told, answer))).collect();
         let mut lines = Vec::new();
         let mut recalled = Vec::new();
         let mut person = Value::Null;
         let mut head = None;
-        if !words.is_empty() {
-            if self.place.is_none() {
-                return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
-            }
-            // The notes: the notes' own search, one word at a time, so that a note that holds more of the turn's
-            // words comes first, then the one the search scores higher.
-            let mut notes: BTreeMap<String, (usize, f64, Value)> = BTreeMap::new();
-            for word in &words {
-                let found = match self.call("notes.find", &format!("{{\"words\":{},\"kind\":null,\"count\":null}}", json!(word))) {
-                    Ok(found) => found,
-                    Err(e) => return said(&e),
-                };
-                if person.is_null() {
-                    person = found.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
-                }
-                for hit in found["output"].as_array().into_iter().flatten() {
-                    let id = text_of(&hit["note"]["note"]);
-                    let entry = notes.entry(id).or_insert((0, 0.0, hit["note"].clone()));
-                    entry.0 += 1;
-                    entry.1 += hit["score"].as_f64().unwrap_or(0.0);
+        match answered.remove("notes.find") {
+            None => {}
+            Some(Err(e)) => return said(&e),
+            Some(Ok(found)) => {
+                person = found.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
+                for hit in found["output"].as_array().into_iter().flatten().take(count) {
+                    let (id, note) = (text_of(&hit["note"]["note"]), &hit["note"]);
+                    recalled.push(format!("note {id}"));
+                    lines.push(format!("- note {id}: \"{}\" (a note of kind {}, written by {})", one_line(&text_of(&note["title"]), 200), text_of(&note["kind"]), text_of(&note["writer"])));
                 }
             }
-            let mut notes: Vec<_> = notes.into_iter().collect();
-            notes.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(b.1.1.total_cmp(&a.1.1)).then(a.0.cmp(&b.0)));
-            for (id, (_, _, note)) in notes.into_iter().take(count) {
-                recalled.push(format!("note {id}"));
-                lines.push(format!("- note {id}: \"{}\" (a note of kind {}, written by {})", one_line(&text_of(&note["title"]), 200), text_of(&note["kind"]), text_of(&note["writer"])));
-            }
-            // The kept turns of the room: those whose text holds the most of the turn's words, the newest first.
-            if let Some(room) = &self.room {
-                match self.room_turns(room) {
-                    Err(e) => eprintln!("oneiron hook: the room's turns are not read: {e}"),
-                    Ok((turns, at_head, _)) => {
-                        head = Some(at_head);
-                        let mut kept: Vec<(usize, Value, Value, String)> = turns
-                            .into_iter()
-                            .filter(|t| t["end"] != "Incomplete")
-                            .filter_map(|t| {
-                                let text: Vec<String> =
-                                    t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).filter(|m| !m.starts_with(OPENED)).map(str::to_string).collect();
-                                let text = text.join(" ");
-                                let n = held_of(&words, &text);
-                                (n > 0).then(|| (n, t["row"]["at"].clone(), t, text))
-                            })
-                            .collect();
-                        kept.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.as_u64().cmp(&a.1.as_u64())));
-                        for (_, at, t, text) in kept.into_iter().take(count) {
-                            recalled.push(format!("turn {}", text_of(&t["turn"])));
-                            lines.push(format!("- turn {} in room {room}, kept by {} at {}: {}", text_of(&t["turn"]), text_of(&t["row"]["author"]), text_of(&at), one_line(&text, 400)));
-                        }
+        }
+        // The kept turns of the room: those whose text holds the most of the turn's words, the newest first.
+        if let (Some(room), Some(first)) = (room, answered.remove("talk.read.room")) {
+            match first.and_then(|first| self.room_turns(room, Some(first))) {
+                Err(e) => eprintln!("oneiron hook: the room's turns are not read: {e}"),
+                Ok((turns, at_head, _)) => {
+                    head = Some(at_head);
+                    let mut kept: Vec<(usize, Value, Value, String)> = turns
+                        .into_iter()
+                        .filter(|t| t["end"] != "Incomplete")
+                        .filter_map(|t| {
+                            let text: Vec<String> =
+                                t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).filter(|m| !m.starts_with(OPENED)).map(str::to_string).collect();
+                            let text = text.join(" ");
+                            let n = held_of(&words, &text);
+                            (n > 0).then(|| (n, t["row"]["at"].clone(), t, text))
+                        })
+                        .collect();
+                    kept.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.as_u64().cmp(&a.1.as_u64())));
+                    for (_, at, t, text) in kept.into_iter().take(count) {
+                        recalled.push(format!("turn {}", text_of(&t["turn"])));
+                        lines.push(format!("- turn {} in room {room}, kept by {} at {}: {}", text_of(&t["turn"]), text_of(&t["row"]["author"]), text_of(&at), one_line(&text, 400)));
                     }
                 }
             }
         }
         // The person's open asks, each as the vault gives it.
-        match self.call("checkin.open_asks", "null") {
+        match answered.remove("checkin.open_asks").unwrap_or_else(|| Err("checkin.open_asks: not asked".into())) {
             Ok(asks) => {
                 for ask in asks["output"].as_array().into_iter().flatten() {
                     lines.push(format!(
@@ -306,10 +372,10 @@ impl Hook {
             }
         }
         // The turn is opened in the room: what was recalled for it (ids, no text) and what was asked.
-        if let (Some(room), Some(head)) = (&self.room, head) {
+        if let (Some(room), Some(head)) = (room, head) {
             let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
             let text = format!("{OPENED}: {} lines{of}\nasked: {}", lines.len(), one_line(asked, 2000));
-            if let Err(e) = self.post(room, &head, &Value::Null, &text, "Incomplete") {
+            if let Err(e) = self.post(room, &head, &Value::Null, &text, "Incomplete", told.last()) {
                 eprintln!("oneiron hook: the turn is not opened in the room: {e}");
             }
         }
@@ -343,7 +409,7 @@ impl Hook {
         if text.trim().is_empty() {
             return said("the turn is empty: nothing kept");
         }
-        let (turns, head, person) = match self.room_turns(room) {
+        let (turns, head, person) = match self.room_turns(room, None) {
             Ok(read) => read,
             Err(e) => return said(&e),
         };
@@ -351,12 +417,12 @@ impl Hook {
         let open = turns.iter().rev().find(|t| t["end"] == "Incomplete" && t["row"]["author"] == person && t["messages"][0]["text"].as_str().is_some_and(|m| m.starts_with(OPENED)));
         let mut posted = Err(String::new());
         if let Some(open) = open {
-            posted = self.post(room, &head, &open["turn"], &format!("{text}{}", self.wrote_since(&person, &open["row"]["at"])), "Complete");
+            posted = self.post(room, &head, &open["turn"], &format!("{text}{}", self.wrote_since(&person, &open["row"]["at"])), "Complete", None);
             if let Err(e) = &posted {
                 eprintln!("oneiron hook: the open turn is not gone on with, the turn is kept as one of its own: {e}");
             }
         }
-        match posted.or_else(|_| self.post(room, &head, &Value::Null, &text, "Complete")) {
+        match posted.or_else(|_| self.post(room, &head, &Value::Null, &text, "Complete", None)) {
             Ok(posted) => {
                 println!("kept turn {} in room {room}", text_of(&posted["output"]["turn"]));
                 ExitCode::SUCCESS

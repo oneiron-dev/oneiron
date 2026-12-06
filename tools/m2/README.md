@@ -51,3 +51,11 @@ wrapped in it starts its send on a thread and says "it left" (`OutsidePort::send
 try running and asks at each tick how the send stands (`OutsidePort::beside`), and it takes the answer once and records it as
 the outcome of that send, told to the pack as every outcome. `fill_leaving_ports` (hosts/node/src/lib.rs) wraps the ports with
 an awaited send (the model call) and no other; another long effect moves beside the loop by wrapping its port there.
+
+`bash tools/m2/hook_start_time.sh` (row hole-hook-start): the start hook's time and its count of door calls, on an empty vault
+and again after 2000 notes, in its own vault through a seat's keyed door; it prints `hook start: green: ...` or
+`hook start: red: ...`, with both times, both counts and the host's load. A start is three requests at the door (the key's
+proofs for its calls in one `challenge`; the recall in one `calls`: `notes.find` for all the words, the room, the open asks; the
+post that opens the turn), where it was two for each of up to 19 calls. What still grows with the vault is each call itself: a
+call commits, and a commit of core-store copies the whole map of rows (`State::steps`, `Arc::make_mut` on a map a snapshot
+shares), so the check stays red on its time with 2000 notes until that is mended (row store-commit-copies-rows).

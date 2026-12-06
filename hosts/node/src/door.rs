@@ -6,6 +6,7 @@
 //!
 //! - `status`: the vault, this machine, the commit number and the first person.
 //! - `challenge` (`call`: the call's name): the challenge a caller's key signs for that call, and its `message`.
+//!   With `calls` (a list of names) in place of `call`: `challenges`, one for each name in their order, in one answer.
 //! - `call` (`verb`; `args` as the JSON of the verb's input form (`crate::forms`), or `args_raw` in hex; `stdin`: the
 //!   field of `args` the caller filled from its standard input; `place` as the JSON of a place; `call`: the call's name;
 //!   `as`: `"this_machine"` or none for the key this machine signs with, else `{key, signature}`, a key's signature
@@ -14,6 +15,9 @@
 //!   an error whose `data` is the refusal. Arguments that are not the form are refused at the door
 //!   (`host.door_frame`, with the form's name, the field and serde's sentence without the value) and never reach the
 //!   Gate. No answer of the door quotes a value a line gave that it could not read ([`crate::forms::unquoted`]).
+//! - `calls` (`calls`: a list, each item the params of one `call`): each is one call through the Gate, told in the
+//!   order of the list; `answers` holds for each what `call` would have answered, as `{"result": ..}` or
+//!   `{"error": ..}`. One request and one answer carry them all: a hook's recall is one line at the door.
 //! - `acts_to_sign` (`call`): the acts the Gate asked the caller's own device to sign after it answered that call
 //!   `gate.sign_this_first`, as JSON (`acts`) and as the bytes that are signed (`acts_raw`, postcard in hex).
 //! - `hand_signed_acts` (`call`, `acts_raw`: each signed act, postcard in hex): handed to the Gate for the next telling
@@ -212,9 +216,10 @@ impl Host {
         };
         let answered = match method.as_str() {
             "status" => Ok(self.door_status()),
-            "challenge" => Ok(self.door_challenge(&params)),
+            "challenge" => self.door_challenge(&params),
             "linked" => Ok(self.door_linked()),
             "call" => self.door_call(params, side),
+            "calls" => self.door_calls(&params, side),
             "acts_to_sign" => Ok(self.door_acts_to_sign(&params)),
             "hand_signed_acts" => self.door_hand_signed_acts(params),
             "answer_pairing" if side == Side::Owners => self.door_answer_pairing(&params),
@@ -304,14 +309,45 @@ impl Host {
         Ok(json!({"row": serde_json::to_value(&key).unwrap_or(Value::Null), "machine": self.gate.machine().to_hex(), "opened": opened}))
     }
 
-    fn door_challenge(&mut self, params: &Params) -> Value {
-        let call = call_id(params);
+    fn door_challenge(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+        let Some(names) = &params.calls else { return Ok(self.challenge_of(call_id(params))) };
+        let mut challenges = Vec::new();
+        for name in names {
+            let name: String = serde_json::from_str(name.get()).map_err(|_| (-32602, "`calls` of a challenge is a list of the calls' names".to_string(), None))?;
+            challenges.push(self.challenge_of(CallId::of(&[name.as_bytes()])));
+        }
+        Ok(json!({"challenges": challenges}))
+    }
+
+    fn challenge_of(&mut self, call: CallId) -> Value {
         let challenge = self.challenge(call);
         json!({
             "call": serde_json::to_value(call).unwrap_or(Value::Null),
             "message": core_base::hex::encode(&challenge.message()),
             "challenge": serde_json::to_value(challenge).unwrap_or(Value::Null),
         })
+    }
+
+    /// Each item of `calls` told as one `call`, in their order: what each was answered.
+    fn door_calls(&mut self, params: &Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
+        let mut answers = Vec::new();
+        for one in params.calls.iter().flatten() {
+            let answered = match serde_json::from_str::<Params>(one.get()) {
+                Ok(one) => self.door_call(one, side),
+                Err(e) => Err((-32602, format!("the params do not read: {}", unquoted_text(&e, one.get())), None)),
+            };
+            answers.push(match answered {
+                Ok(value) => json!({"result": value}),
+                Err((code, message, data)) => {
+                    let mut error = json!({"code": code, "message": message});
+                    if let Some(data) = data {
+                        error["data"] = data;
+                    }
+                    json!({"error": error})
+                }
+            });
+        }
+        Ok(json!({"answers": answers}))
     }
 
     fn door_acts_to_sign(&self, params: &Params) -> Value {
@@ -408,6 +444,8 @@ struct Params {
     args_raw: Option<String>,
     place: Option<Value>,
     call: Option<String>,
+    /// `challenge`: the names of several calls; `calls`: the params of several calls.
+    calls: Option<Vec<Box<RawValue>>>,
     #[serde(rename = "as")]
     as_: Option<Value>,
     acts_raw: Option<Vec<String>>,
@@ -682,7 +720,7 @@ pub fn call_as(door: &Path, key: &OwnKey, params: &str) -> io::Result<(Value, us
     let (name, rest) = match read.get("call").and_then(Value::as_str) {
         Some(name) => (name.to_string(), params.to_string()),
         None => {
-            let name = core_base::hex::encode(&fresh_bytes());
+            let name = fresh_name();
             (name.clone(), with_first(&json!({"call": name}), params))
         }
     };
@@ -713,6 +751,31 @@ pub fn call_as(door: &Path, key: &OwnKey, params: &str) -> io::Result<(Value, us
         ask(door, "hand_signed_acts", &json!({"call": name, "acts_raw": acts}))?;
     }
     Err(io::Error::other(format!("the Gate asked this key to sign more than {ROUNDS} acts for one call")))
+}
+
+/// A name no call was told under before.
+pub fn fresh_name() -> String {
+    core_base::hex::encode(&fresh_bytes())
+}
+
+/// The proofs of `key` for the calls of `names`, in their order: their challenges are asked in ONE request at the door
+/// and each is signed. A proof is what a call's `as` takes.
+pub fn proofs_as(door: &Path, key: &OwnKey, names: &[String]) -> io::Result<Vec<Value>> {
+    let asked = ask(door, "challenge", &json!({"calls": names}))?;
+    match asked.pointer("/result/challenges").and_then(Value::as_array) {
+        Some(challenges) if challenges.len() == names.len() => challenges.iter().map(|c| key.prove(&c["challenge"]).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))).collect(),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("the door gave no challenge for each of {} calls: {}", names.len(), asked.pointer("/error/message").and_then(Value::as_str).unwrap_or("its answer names none")))),
+    }
+}
+
+/// Several calls in ONE request at the door (`calls`): each item is the params of one call as JSON text. The answer to
+/// each as it came (`result` or `error`), in their order.
+pub fn ask_calls(door: &Path, calls: &[String]) -> io::Result<Vec<Value>> {
+    let asked = ask_raw(door, "calls", &format!("{{\"calls\":[{}]}}", calls.join(",")))?;
+    match asked.pointer("/result/answers").and_then(Value::as_array) {
+        Some(answers) if answers.len() == calls.len() => Ok(answers.clone()),
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, format!("the door did not answer each of {} calls: {}", calls.len(), asked.pointer("/error/message").and_then(Value::as_str).unwrap_or("its answer names none")))),
+    }
 }
 
 /// The JSON object `params` with the fields of `first` written before its own, in the order each is written.
