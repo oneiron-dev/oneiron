@@ -44,6 +44,8 @@ pub(crate) struct Ask {
     pub fail: bool,
     pub payer: Option<Id>,
     pub amount: Option<u64>,
+    /// Handed the first forward's answer, the step forwards this verb next with the answer as its args.
+    pub then: Option<String>,
 }
 
 /// What a target's write was judged for, as its body saw it: kept in the row it writes.
@@ -54,8 +56,8 @@ pub(crate) struct Seen {
     pub place: Place,
 }
 
-/// The target: a write, a write placed by its input's frame, and a send that asks; asked to, the body calls
-/// `grant.give` itself (a nested call).
+/// The target: a write, a write placed by its input's frame, a send that asks, and a read that answers a row's bytes;
+/// asked to, the body calls `grant.give` or `target.send` itself (a nested call).
 fn target() -> Declaration {
     let mut d = Declaration::new(Name::new("target"), Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
@@ -63,12 +65,15 @@ fn target() -> Declaration {
     d.effects = vec![EffectDecl { name: of("target", "keep"), guarded: false }];
     d.grant_asked.powers.insert(core_decls::grant::powers::READ);
     d.grant_asked.powers.insert(core_decls::grant::powers::WORK);
+    // Its body's own nested send is judged within this pack's Grant too (the meet of the holders on the way).
+    d.grant_asked.powers.insert(of("target", "send"));
     let form = of("target", "form");
     let write = |verb: &str| VerbDecl::write(of("target", verb), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::ByVerb { verb: of("target", verb) }, &[of("target", "keep")]);
     let send = VerbDecl::write(of("target", "send"), form.clone(), form.clone(), core_checkin::classes::OUTBOUND_SEND, Undo::OneWay, &[of("target", "keep")]);
     // A buy whose frame names its payer line and its amount.
     let money = core_pack_api::MoneyOut { quote: core_pack_api::Quote::Input { unit: of("target", "credit") }, payer: core_pack_api::PayerLine::Input };
-    d.verbs = vec![write("write"), VerbDecl { place: PlaceFrom::Input, ..write("write_at") }, send, VerbDecl { money: Some(money), losses: vec![core_decls::setting::Loss::MoneyLeaving], ..write("buy") }];
+    let read = VerbDecl::read(of("target", "read"), form.clone(), form.clone());
+    d.verbs = vec![write("write"), VerbDecl { place: PlaceFrom::Input, ..write("write_at") }, send, VerbDecl { money: Some(money), losses: vec![core_decls::setting::Loss::MoneyLeaving], ..write("buy") }, read];
     d
 }
 
@@ -114,8 +119,18 @@ impl CompiledBody for Target {
     fn pin(&self) -> Pin {
         target().pin()
     }
-    fn call(&self, _: &Name, cx: &ActContext, _: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| Refusal::new(Name::new("target.bad_input"), "no frame"))?;
+        if name.as_str() == "target.read" {
+            let row = view.get(&RowKey::new(of("target", "file"), frame.args)).ok_or_else(|| Refusal::new(Name::new("target.no_row"), "no such file"))?;
+            return Ok(Answer { output: row.body.clone(), ..Answer::default() });
+        }
+        if frame.args == b"send" {
+            return match core.call_verb(&of("target", "send"), &ActInput::default().encode()) {
+                InnerCall::Refused(refusal) => Err(refusal),
+                other => Ok(Answer { output: format!("{other:?}").into_bytes(), ..Answer::default() }),
+            };
+        }
         if frame.args == b"give" {
             return match core.call_verb(&Name::new("grant.give"), &ActInput::default().encode()) {
                 InnerCall::Refused(refusal) => Err(refusal),
@@ -153,7 +168,17 @@ impl CompiledBody for Relay {
         let inner = ActInput { args: ask.args, place: ask.place, payer: ask.payer, amount: ask.amount, ..ActInput::default() };
         let session = core.carry_session().is_some();
         let note = |text: String| Batch::new().put(Draft::of(RowKey::new(of("relay", "seen"), tr.key.clone()), of("relay", "seen"), cx.place, &text));
-        match core.forward(&Name::parse(&ask.verb).map_err(|_| bad())?, &inner.encode(), &Narrowing::default()) {
+        let first = core.forward(&Name::parse(&ask.verb).map_err(|_| bad())?, &inner.encode(), &Narrowing::default());
+        // Handed the first answer, the step forwards the next verb with its bytes: its act ends refused by that
+        // forward's word, or applied with nothing of its own.
+        if let (Some(then), InnerCall::Done(answer)) = (&ask.then, &first) {
+            let next = ActInput { args: answer.clone(), ..ActInput::default() };
+            return match core.forward(&Name::parse(then).map_err(|_| bad())?, &next.encode(), &Narrowing::default()) {
+                InnerCall::Refused(refusal) => Err(refusal),
+                _ => Ok(Answer { next: NextMove::Done, ..Answer::default() }),
+            };
+        }
+        match first {
             InnerCall::Refused(refusal) => Ok(Answer { batch: note(format!("{}|{session}", refusal.word)), next: NextMove::Done, ..Answer::default() }),
             InnerCall::Held(_) => Ok(Answer { batch: note(format!("held|{session}")), next: NextMove::Done, ..Answer::default() }),
             InnerCall::Done(answer) if ask.keep => Ok(Answer { batch: note(String::from_utf8_lossy(&answer).to_string()), next: NextMove::Done, ..Answer::default() }),
@@ -290,4 +315,81 @@ fn a_forward_outside_the_targets_or_outside_a_session_is_refused() {
     owner_runs(&mut gate, "again", b"none", ask("target.write", b"none"), 3_000);
     assert_eq!(noted(&gate, b"none").as_deref(), Some("gate.not_a_carry_entry|false"), "a call of a verb that is no carry entry opens no session");
     assert_eq!(written(&gate, b"none"), None);
+}
+
+fn step_ends(gate: &Gate) -> Vec<(crate::types::ReceiptEnd, Option<Name>)> {
+    receipts_of(gate, &of("relay", "step")).into_iter().map(|r| (r.end, r.word)).collect()
+}
+
+/// THE MEND'S HIGH, half (b): a step forwards a read of the Owner's file and is handed its bytes; its next forward,
+/// a write of those bytes into a table the bridge reads under its own Grant, is refused
+/// `gate.carry_answer_not_kept` and lands nowhere. A step that forwards a write alone still lands.
+#[test]
+fn a_step_handed_a_carried_answer_forwards_nothing_more() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    done(call(&mut gate, "owner writes a private file", "target.write", &"private".to_string(), home(), at(1_900)));
+    let private = gate.store.snapshot().get(&RowKey::new(of("target", "file"), postcard::to_allocvec(&"private".to_string()).expect("encodes"))).map(|row| row.body.clone());
+    let args = postcard::to_allocvec(&"private".to_string()).expect("encodes");
+    owner_runs(&mut gate, "start", b"copy", Ask { then: Some("target.write".into()), ..ask("target.read", &args) }, 2_000);
+    let answer = private.expect("the private file stands");
+    assert_eq!(written(&gate, &answer), None, "no row was written from the carried answer");
+    assert_eq!(receipts_of(&gate, &of("target", "write")).iter().filter(|r| r.carried.is_some()).count(), 0, "no carried write landed");
+    assert_eq!(step_ends(&gate), vec![(crate::types::ReceiptEnd::Refused, Some(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT))], "the second forward is refused by the word");
+    owner_runs(&mut gate, "start", b"write-only", ask("target.write", b"write-only"), 3_000);
+    assert!(written(&gate, b"write-only").is_some(), "a write-only step still lands");
+}
+
+/// THE MEND'S HIGH, half (a): a carry whose target is a verb of the bridge's own pack, Exact or Under, is not
+/// admitted: no forward's answer can be handed to the bridge's own write.
+#[test]
+fn a_carry_over_the_bridges_own_verb_is_not_admitted() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    let bridge = |name: &str, own: fn(&str) -> VerbPattern| {
+        let mut d = Declaration::new(Name::parse(name).expect("a name"), Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl { name: of(name, "keep"), guarded: false }];
+        let form = of(name, "form");
+        let write = |verb: &str| VerbDecl::write(of(name, verb), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[of(name, "keep")]);
+        d.verbs = vec![write("start"), write("keep")];
+        d.carries = vec![CarryDecl { entry: of(name, "start"), targets: vec![VerbPattern::Under(Name::new("target")), own(name)], reads_only: false, live: CarryLive::Run }];
+        d
+    };
+    let cases = [bridge("selfexact", |name| VerbPattern::Exact(of(name, "keep"))), bridge("selfunder", |name| VerbPattern::Under(Name::parse(name).expect("a name")))];
+    for (n, decl) in cases.into_iter().enumerate() {
+        let frame = ActInput { args: decl.encode(), ..ActInput::default() };
+        match crate::g1::call_framed(&mut gate, &format!("install {}", decl.name), &Name::new("pack.install"), frame, crate::open::vault_place(), at(2_000 + n as u64)) {
+            crate::types::CallAnswer::Refused { refusal, .. } => assert_eq!(refusal.word, core_pack::words::CARRY_NOT_ADMITTED, "{}: {refusal}", decl.name),
+            other => panic!("{} was installed: {other:?}", decl.name),
+        }
+    }
+}
+
+/// THE MEND'S HALF: a forward's mode is composed without the owner role. The Owner's send is never-ask only by that
+/// role; forwarded, it asks as a member's would, and asking is refused `gate.carry_would_hold` (until held forwards
+/// are built); the same at depth, a send the target's body calls under the forward.
+#[test]
+fn the_owners_forwarded_send_asks_as_a_members_and_is_refused_would_hold() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    owner_runs(&mut gate, "start", b"send", ask("target.send", b"s"), 2_000);
+    assert_eq!(noted(&gate, b"send").as_deref(), Some("gate.carry_would_hold|true"));
+    owner_runs(&mut gate, "start", b"deep", ask("target.write", b"send"), 3_000);
+    assert_eq!(noted(&gate, b"deep").as_deref(), Some("gate.carry_would_hold|true"), "an ask under the mark at depth is refused");
+    let sends: Vec<_> = receipts_of(&gate, &of("target", "send")).into_iter().map(|r| (r.end, r.word)).collect();
+    assert!(sends.iter().all(|(end, word)| *end == crate::types::ReceiptEnd::Refused && *word == Some(core_gate_read::carry::words::CARRY_WOULD_HOLD)), "no send landed or was held: {sends:?}");
+}
+
+/// THE MEND'S MED: an arming under a forward would outlive its session and fire as the caller's: `schedule` writes
+/// are direct-only.
+#[test]
+fn a_forward_to_a_schedule_write_is_refused_direct_only() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let gate = installed(&dir);
+    let arming = gate.tables.verbs.iter().find(|entry| entry.owner == core_pack::CORE && entry.what.decl.name.as_str().starts_with("schedule.") && entry.what.decl.is_write()).map(|entry| entry.what.decl.name.clone()).expect("the core has a schedule write");
+    assert!(gate.tables.verbs.iter().filter(|entry| entry.owner == core_pack::CORE && entry.what.decl.name.as_str().starts_with("schedule.") && entry.what.decl.is_write()).all(|entry| entry.what.direct_only), "every schedule write is direct-only");
+    let mut gate = gate;
+    owner_runs(&mut gate, "start", b"arm", ask(arming.as_str(), b""), 2_000);
+    assert_eq!(noted(&gate, b"arm").as_deref(), Some("gate.direct_only|true"));
 }
