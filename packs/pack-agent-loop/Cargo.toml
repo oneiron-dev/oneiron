@@ -1,0 +1,29 @@
+[package]
+name = "pack-agent-loop"
+description = "Our own agent's loop: one wake of an agent becomes model calls and acts, step by step, until it rests."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. This first run holds only the pure modules ported
+# ahead of the pack's build (PORTED.md): values in, values out; the declaration and the body come with the spine.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The inbox line of a signal is JSON, read as the old executor read it.
+serde_json = { workspace = true }
+
+# The pack in a real, rooted vault beside the real `model-routing` (the model slot's walk) and the core's Memory.
+[dev-dependencies]
+proofs-host = { workspace = true }
+pack-model-routing = { path = "../pack-model-routing" }
+pack-recall-ranking = { path = "../pack-recall-ranking" }
+pack-agent-definitions = { path = "../pack-agent-definitions" }
+pack-context-board = { path = "../pack-context-board" }
+core-gate = { workspace = true }
+proptest = { workspace = true }
