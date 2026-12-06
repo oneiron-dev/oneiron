@@ -1,4 +1,4 @@
-# pack-git-bridge: notes of the first build (brief `git-bridge`)
+# pack-git-bridge: notes of the first build and its first mend (brief `git-bridge`)
 
 THE THREE NUMBERS (on the builders' machine, shared with other builders): `cargo check -p pack-git-bridge` after a
 one-line edit 0.59 s (median of 3, `tools/crate_seconds.sh`; the workspace's check after it 0.72 s); its tests 19.5 s
@@ -16,8 +16,17 @@ and the first declared part of the pack, on the core as it is:
   erase (found by the erase test).
 - CHOICE[GIT-9] the brief makes `git.lfs` a Record of Memory's; it is a table written from the repository here: a
   large file is bytes with no text to index, it is read by git's id, and the repository's erase must take it.
-- `git.refs` (read), `git.push` (the ref moves of one push), `git.origin.move`, `git.keep`, `git.lfs.put`,
-  `git.lfs.get` (read), `git.lfs.verify` (read). Their forms: NAMES below.
+- `git.refs` (read), `git.push` (the creates of one push), `git.push.force` (any moves of one push: it asks),
+  `git.origin.move` (the Owner's direct call only), `git.lfs.put`, `git.lfs.get` (read), `git.lfs.verify` (read).
+  Their forms: NAMES below.
+- CHOICE[GIT-10] (the mend of the reading's HIGH line): a rewrite or a delete goes through `git.push.force`, which
+  declares the core's guarded effect `checkin.effect.protected_ref_move_or_delete`, so Check-in asks at EVERY call
+  (the Owner is held for one confirm, everyone else asked) until the Owner relaxes
+  `checkin.guard.protected_ref_move_or_delete`. Stricter than the brief, which asks only for a protected ref; never
+  looser. `git.push` takes creates only and refuses any move that names an old id or no new id with
+  `git.needs_push_force`, decided from the input before anything is read: this build holds no commit graph, so it
+  cannot tell a fast-forward from a rewrite, and a "this is not a force" flag would be the caller's word. The relaxed
+  form (only a protected ref asks) is GITB-N1. `git.push.force` declares the loss "data with no copy".
 - CHOICE[GIT-4] a large file's bytes are the Store's: `git.lfs.put` checks the declared size, then the SHA-256
   (`check_lfs_digest`, ported), also for a file the repository holds already, and stages and binds new bytes to the row
   in one batch. The bytes travel in the verb's input until a host stages a large body (G3).
@@ -25,13 +34,18 @@ and the first declared part of the pack, on the core as it is:
   moved origin lands nothing (the old landing's coordinator lock and compare-and-set for each ref, `SH/landing.rs`).
 - CHOICE[GIT-2] the body the brief names is an organ; no host starts one (G32), so this build's body is compiled and
   runs no process.
-- CHOICE[GIT-8] the undo of `git.origin.move` is the same verb naming the machine before.
-- In THIS build "here" is "a ref tip of the repository or a kept id": no git object is in the vault until a push's
-  pack (G3) or an export (G32) writes one. `git.keep` stands in for what those will write: a kept id is the word of
-  the caller who holds `git.keep` (given by name; in no preset). Because a new id must be a ref tip or a kept id, every
-  ref tip is a kept id after any run of pushes (property `after_any_run_of_landed_pushes_every_ref_tip_is_a_kept_id`):
-  no push of this build loses a commit, and `git.push` declares no loss. The brief's loss "data with no copy" and its
-  guarded effect come with the pack bytes (G3, GITB-N1).
+- `git.origin.move` is the Owner's: the body refuses `git.not_the_owner` unless
+  `cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body()`; a member who holds the verb is held by the Gate,
+  and after a yes still refused. Its undo is Unstated (the brief: ByVerb the same verb): a move back to the machine
+  before is a number one above, not the number before, so a push that expected the old number stays refused. It
+  becomes ByVerb when a call can restore the machine and the number before.
+- A push refused for an origin number names no number: the number is `git.refs`' to tell.
+- In THIS build "here" is "a ref tip of the repository or a kept id", and NO VERB WRITES A KEEP ROW: the first build's
+  `git.keep` let a holder write any id as present (the reading's LOW line), so it is not declared. A keep row comes
+  only with the objects it names (an export, G32; a push's pack, G3). Until then no ref can be created through the
+  base host: a create needs its commit here. The push's rules stand as properties
+  (`after_any_run_of_landed_pushes_every_ref_tip_is_a_kept_id`, the races, the grammar) and the doors prove their
+  refusals; the landing of a ref waits for G32 or G3.
 
 ## The gate (brief section 6), sentence by sentence
 1. NOT PASSED: G32 (no host starts the organ that runs `git http-backend`), G3, G16. The advertisement's rule (a ref
@@ -42,26 +56,31 @@ and the first declared part of the pack, on the core as it is:
    whole and in a stretch; verify needs the id and the size; the same bytes in two repositories are one file of large
    bytes in the Store (`large_bytes_holding`). NOT PASSED: through git's wire with a stock client (G16, G32) and a
    body larger than an input (G3).
-4. PART. Whole or none at the Gate: `sentence_4_part_a_refused_move_lands_no_other_move_of_its_push` (a raced move, a
-   missing object and a second create of one name each land no move). NOT PASSED: the stop of a process between steps of a push with a pack (G3, G32), the
+4. PART. Whole or none at the Gate: `sentence_4_part_a_push_with_a_move_whose_objects_are_not_here_lands_no_move`;
+   a raced move and a second create of one name are the pure rules' properties (no ref can stand through the base
+   host: G32, G3). NOT PASSED: the stop of a process between steps of a push with a pack (G3, G32), the
    workdir made again from rows (G38), `git.maintain` at a tick (G32, G38).
 5. PART. `sentence_5_a_caller_without_git_refs_for_the_repository_gets_no_ref`: without `git.refs` the Gate refuses;
    a member of another world who holds it there is answered `git.not_there`; the member given it at home reads the
-   ref first. NOT PASSED: no object (`git.fetch`: G3, G32); the masked bytes (G97).
-6. PART. `an_erase_of_the_repository_takes_its_origin_refs_keep_rows_and_large_files_with_the_body_switched_off`:
-   the four rows, the ref's name, the kept id and the large file's bytes are found first; after the erase no row of
-   the pack's, no table and no large bytes hold any of them. NOT PASSED: packs, maps (G3, G32), the mirror row (G7),
+   origin first (no ref can stand: G32, G3). NOT PASSED: no object (`git.fetch`: G3, G32); the masked bytes (G97).
+6. PART. `an_erase_of_the_repository_takes_its_origin_and_large_files_with_the_body_switched_off`: the origin and
+   large-file rows and the file's bytes are found first; after the erase no row of the pack's, no table and no large
+   bytes hold them. Refs and keep rows are written by the same `put` from the same row, but none can stand (G32, G3). NOT PASSED: packs, maps (G3, G32), the mirror row (G7),
    the workdir (G38).
 7. NOT PASSED: G7, G97, G16.
-8. PART. `sentence_8_a_commit_the_vault_still_needs_stays_under_its_git_keep_row_after_its_ref_is_deleted`.
-   NOT PASSED: the ask before a forced or deleting push of a protected ref, and its relaxed form (GITB-N1, G3);
-   `code.read` with every git file deleted (G32: no git file exists yet).
-9. PART. `sentence_9_after_git_origin_move_a_push_that_expects_the_old_number_is_refused_git_not_origin_here` and
-   `sentence_9_a_ref_write_where_no_origin_is_set_answers_git_not_origin_here`. NOT PASSED: a ref write on a machine
+8. PART. `sentence_8_a_members_force_of_the_protected_branch_is_held_for_an_ask_and_lands_nothing_until_the_yes`:
+   the plain push refuses a delete naming `git.push.force`; the forcing push is held for the Owner's one confirm and a
+   member's for an ask, nothing runs before the yes, and the act runs once after it. NOT PASSED: a kept commit that
+   outlives its ref, and the landing after the yes of a standing branch (no keep row and no ref can be written: G32,
+   G3); the relaxed form, only a protected ref asks (GITB-N1); `code.read` with every git file deleted (G32).
+9. PART. `sentence_9_after_git_origin_move_a_push_that_expects_the_old_number_is_refused_git_not_origin_here`,
+   `sentence_9_a_ref_write_where_no_origin_is_set_answers_git_not_origin_here`,
+   `sentence_9_a_push_refused_for_a_stale_origin_names_no_origin_number` and
+   `git_origin_move_by_a_member_who_holds_the_verb_is_refused_and_the_origin_stays`. NOT PASSED: a ref write on a machine
    that is not the origin (GITB-N2: a body is not told its machine; G86).
 The four every pack owes: installed and used with no step by hand (every test's set-up: `install`, no Grant by hand
 for the Owner; a member's `git.refs` is given by name, as the brief says, with `give`); close, reopen and tick
-(`close_reopen_and_tick_give_the_same_refs_once`); the second reader (sentence 5's test); the erase with the body
+(`close_reopen_and_tick_give_the_same_origin_and_refs_once`); the second reader (sentence 5's test); the erase with the body
 switched off (sentence 6's test).
 
 ## Old lines (brief section 3)
@@ -75,8 +94,8 @@ Not carried this run, and why: the publication journal (DROP rows); the landing'
 checkout lease's paths (`SH/push_paths.rs`: `workspace.form`, G1, G38).
 
 ## What stays after an erase, and why
-Of the pack's rows and bytes: nothing (the erase test scans every stored row for the ref's name and the kept id, and
-the large bytes for the file's content). The erase
+Of the pack's rows and bytes: nothing (the erase test scans every stored row and the large bytes for the file's
+content; refs and keep rows cannot be written in this build). The erase
 mark and the receipt lines keep each erased row's key: a plain fingerprint of the ref's name or kept id (CODEH-N9:
 a guesser can test a common name such as a default branch's).
 
@@ -91,6 +110,6 @@ a guesser can test a common name such as a default branch's).
 
 ## Names others lean on
 No pack leans on this one. The forms (`forms.rs`): `RefsArgs`, `RefsSeen`, `OriginRow`, `RefRow`, `KeepRow`, `PushArgs`
-(with `RefUpdate`), `Pushed`, `OriginMoveArgs`, `OriginMoved`, `KeepArgs`, `Kept`, `LfsRow`, `LfsPutArgs`, `LfsPut`,
+(with `RefUpdate`; also `git.push.force`'s), `Pushed`, `OriginMoveArgs`, `OriginMoved`, `LfsRow`, `LfsPutArgs`, `LfsPut`,
 `LfsGetArgs`, `LfsBytes`, `LfsVerifyArgs`, `LfsVerified`.
 
