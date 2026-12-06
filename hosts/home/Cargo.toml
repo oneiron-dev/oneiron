@@ -27,6 +27,7 @@ pack-model-wire = { path = "../../packs/pack-model-wire" }
 pack-notes = { path = "../../packs/pack-notes" }
 pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
 pack-talk = { path = "../../packs/pack-talk" }
+pack-tasks = { path = "../../packs/pack-tasks" }
 
 [dev-dependencies]
 core-gate = { workspace = true }

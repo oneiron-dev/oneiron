@@ -122,6 +122,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // A revision is set aside by the next one: the way back is the verb itself.
         write(verbs::REVISE, form::REVISE_ARGS, form::REVISED, by(verbs::REVISE)),
         VerbDecl::read(verbs::BRIEF, form::BRIEF_REF, form::BRIEF_SEEN),
+        VerbDecl::read(verbs::TRIES, form::TASK_REF, form::TRIES_SEEN),
         // A job is also a verb of its name. Each is armed for one row and settles it once; what it writes can be
         // set aside by a person (an ask asked again, a redo), and it names no verb for that.
         write(jobs::ASK_CUTOFF, form::ARMED, form::JOB_DONE, Undo::Unstated),

@@ -53,6 +53,7 @@ pub mod names {
     pub const REVISED: Name = Name::new("tasks.form.revised");
     pub const BRIEF_REF: Name = Name::new("tasks.form.brief_ref");
     pub const BRIEF_SEEN: Name = Name::new("tasks.form.brief_seen");
+    pub const TRIES_SEEN: Name = Name::new("tasks.form.tries_seen");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -474,6 +475,48 @@ pub struct TaskSeen {
     pub ask: Option<AskSeen>,
 }
 
+/// How a try ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TryEnd {
+    /// Its holder's result: done.
+    Done,
+    /// Its holder's result: failed.
+    Failed,
+    /// Given back (by its holder, with the reason; by an assign over it, with none).
+    GivenBack,
+    /// Its holder refused the task (the dial at veto or full).
+    Refused,
+    /// Closed by no row: its holder stands no more (an owner's assign that met a take).
+    SetAside,
+}
+
+/// The end of a try: how, when (`None` for one no row closed), and the words left: the result's text, the reason
+/// of the give-back or the refusal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TryEnded {
+    pub how: TryEnd,
+    pub at: Option<Moment>,
+    pub text: String,
+}
+
+/// One try of a task: who held it, from when, its number, and its end (`None`: it is the open try).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrySeen {
+    pub attempt: Id,
+    pub number: u32,
+    pub by: Id,
+    pub at: Moment,
+    pub ended: Option<TryEnded>,
+}
+
+/// What `tasks.tries` answers: every try of the task whose Accepted fact counts, in the order of their numbers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriesSeen {
+    pub task: Id,
+    pub state: TaskState,
+    pub tries: Vec<TrySeen>,
+}
+
 /// `tasks.list`: the tasks at the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ListArgs {
@@ -491,6 +534,13 @@ pub struct ListArgs {
     /// publication; the first form, which ends at `count`, still reads.)
     #[serde(default, deserialize_with = "tail")]
     pub after: Option<Id>,
+    /// Only what is next: the open tasks (taken by nobody, ended by nothing) whose every task waited on has a result,
+    /// in the order their owner gave (the priority of `tasks.revise`, 1 first; none last), then the list's; the
+    /// first `count` of them, with no going on by `after`. (Added at the end of the form after its second publication; the forms that end at
+    /// `count` and at `after` still read, as false; written only when set, so a list without it is the form before,
+    /// byte for byte.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", deserialize_with = "tail")]
+    pub ready_only: bool,
 }
 
 /// The first published form of [`ListArgs`], which a caller built against it still sends.
@@ -505,7 +555,7 @@ pub struct ListArgsFirst {
 
 impl From<ListArgsFirst> for ListArgs {
     fn from(first: ListArgsFirst) -> ListArgs {
-        ListArgs { asked: first.asked, origin: first.origin, role: first.role, live_only: first.live_only, count: first.count, after: None }
+        ListArgs { asked: first.asked, origin: first.origin, role: first.role, live_only: first.live_only, count: first.count, after: None, ready_only: false }
     }
 }
 
@@ -645,4 +695,58 @@ pub struct TrackerChanged {
 pub struct TrackerTold {
     /// False when the filler keeps no mirror of this task.
     pub mirrored: bool,
+}
+
+/// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
+/// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. An ask is
+/// read at the door in its form without a caller's key ([`AskArgs`]: its bytes are a [`KeyedAskArgs`] with none).
+/// The jobs' frames and counts are walked as bytes: only the core calls them.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    use crate::board_forms::{SectionAnswer, SectionRequest};
+    use crate::ports;
+    w.form::<CreateArgs>(names::CREATE_ARGS);
+    w.form::<Created>(names::CREATED);
+    w.form::<TaskRef>(names::TASK_REF);
+    w.form::<AssignArgs>(names::ASSIGN_ARGS);
+    w.form::<NoteArgs>(names::NOTE_ARGS);
+    w.form::<ReportArgs>(names::REPORT_ARGS);
+    w.form::<FinishArgs>(names::FINISH_ARGS);
+    w.form::<Moved>(names::MOVED);
+    w.form::<AskArgs>(names::ASK_ARGS);
+    w.form::<ConsultArgs>(names::CONSULT_ARGS);
+    w.form::<KeyedAsked>(names::ASKED);
+    w.form::<AnswerArgs>(names::ANSWER_ARGS);
+    w.form::<Answered>(names::ANSWERED);
+    w.form::<WaitArgs>(names::WAIT_ARGS);
+    w.form::<CheckinArgs>(names::CHECKIN_ARGS);
+    w.form::<CheckedIn>(names::CHECKED_IN);
+    w.form::<TaskSeen>(names::TASK_SEEN);
+    w.form::<ListArgs>(names::LIST_ARGS);
+    w.form::<TreeArgs>(names::TREE_ARGS);
+    w.form::<TasksSeen>(names::TASKS_SEEN);
+    w.bytes(names::ARMED);
+    w.bytes(names::HEARD);
+    w.bytes(names::JOB_DONE);
+    w.form::<TrackerChanged>(names::TRACKER_CHANGED);
+    w.form::<TrackerTold>(names::TRACKER_TOLD);
+    w.form::<ReviseArgs>(names::REVISE_ARGS);
+    w.form::<Revised>(names::REVISED);
+    w.form::<BriefRef>(names::BRIEF_REF);
+    w.form::<BriefSeen>(names::BRIEF_SEEN);
+    w.form::<TriesSeen>(names::TRIES_SEEN);
+    w.form::<SectionRequest>(ports::BOARD_FORM_REQUEST);
+    w.form::<SectionAnswer>(ports::BOARD_FORM_ANSWER);
+}
+
+#[cfg(test)]
+mod walked {
+    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
+    /// names is walked, none twice, and nothing is walked that it does not name.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = core_pack_api::FormNames::default();
+        crate::forms(&mut walked);
+        let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
+        println!("forms walked: {count}");
+    }
 }

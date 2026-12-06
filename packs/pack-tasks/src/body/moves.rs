@@ -363,8 +363,9 @@ impl Act<'_> {
         let task = self.load(args.task)?;
         self.not_forked(&task)?;
         self.no_watcher(&task, verb)?;
+        // A second take of a taken task is the refusal it always was, and says who took it and when.
         if let Some(holder) = task.standing.holder {
-            return Err(refuse(words::NOT_HOLDER, format!("the task is held by {}", holder.by.to_hex())));
+            return Err(refuse(words::NOT_HOLDER, format!("taken by {} at {} (try {})", holder.by.to_hex(), holder.at.0, holder.number)));
         }
         let mut batch = Batch::new();
         if take {

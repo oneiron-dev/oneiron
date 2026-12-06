@@ -57,6 +57,25 @@ fn two_members_take_one_open_task_one_holds_it_and_the_other_is_refused_and_told
     assert_eq!(tasks.get(None, task).holder, Some(bea.id), "one holds it");
 }
 
+/// `tasks.tries` reads every try of a task and how each ended: the first taker's with the reason of the give-back,
+/// the second taker's open, and then with its result.
+#[test]
+fn the_tries_of_a_task_read_back_each_with_who_held_it_and_how_it_ended() {
+    use pack_tasks::forms::{NoteArgs, TriesSeen, TryEnd};
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let task = tasks.create(None, &CreateArgs { open_to_take: Some(true), ..CreateArgs::line("turn the compost") });
+    let first = tasks.moved(Some(&bea), verbs::TAKE, &TaskRef { task });
+    tasks.moved(Some(&bea), verbs::GIVE_BACK, &NoteArgs { task, text: "no time this week".into() });
+    let second = tasks.moved(Some(&cal), verbs::TAKE, &TaskRef { task });
+    let ends = |seen: &TriesSeen| seen.tries.iter().map(|one| (Some(one.attempt), one.number, one.by, one.ended.as_ref().map(|end| (end.how, end.text.clone())))).collect::<Vec<_>>();
+    let open: TriesSeen = tasks.done(None, verbs::TRIES, &TaskRef { task });
+    assert_eq!(ends(&open), vec![(first.attempt, 1, bea.id, Some((TryEnd::GivenBack, "no time this week".to_string()))), (second.attempt, 2, cal.id, None)]);
+    tasks.moved(Some(&cal), verbs::FINISH, &FinishArgs { task, attempt: None, result: "turned".into(), behind: None, judged: None });
+    let done: TriesSeen = tasks.done(Some(&bea), verbs::TRIES, &TaskRef { task });
+    assert_eq!((done.state, ends(&done)[1].3.clone()), (TaskState::Done, Some((TryEnd::Done, "turned".to_string()))));
+}
+
 /// The declared undo of `tasks.take` is `tasks.give_back`: a take that is given back is spent, the task reads
 /// open again, and another member takes it; the first taker holds nothing of it any more.
 #[test]

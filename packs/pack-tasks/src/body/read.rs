@@ -3,9 +3,9 @@
 
 use super::rows::{Loaded, ceilings};
 use super::{Act, done};
-use crate::forms::{ListArgs, TaskRef, TaskSeen, TasksSeen, TreeArgs};
+use crate::forms::{ListArgs, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
 use crate::keys;
-use crate::state::TaskState;
+use crate::state::{Outcome, ReportKind, TaskState};
 use crate::tree::Role;
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -18,6 +18,23 @@ impl Act<'_> {
     pub fn get(&self, args: TaskRef) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         done(&self.seen(&task, true, &BTreeMap::new()), Batch::new())
+    }
+
+    /// `tasks.tries`: every try of a task and how each ended. A try ends in its holder's newest result, else in the
+    /// give-back or the refusal that names it, else it is set aside when the fold closed it; else it is open.
+    pub fn tries(&self, args: TaskRef) -> Result<Answer, Refusal> {
+        let task = self.load(args.task)?;
+        let tries = task.standing.tries.iter().map(|holder| {
+            let result = task.results.iter().filter(|(seen, _)| seen.attempt == Some(holder.attempt) && seen.by == holder.by).max_by_key(|(seen, _)| (seen.at, seen.id));
+            let result = result.map(|(seen, row)| TryEnded { how: if row.outcome == Outcome::Done { TryEnd::Done } else { TryEnd::Failed }, at: Some(seen.at), text: row.text.clone() });
+            let back = || {
+                let report = task.reports.iter().filter(|(seen, _)| seen.attempt == Some(holder.attempt) && matches!(seen.kind, ReportKind::GivenBack | ReportKind::Refused)).max_by_key(|(seen, _)| (seen.at, seen.id));
+                report.map(|(seen, row)| TryEnded { how: if seen.kind == ReportKind::Refused { TryEnd::Refused } else { TryEnd::GivenBack }, at: Some(seen.at), text: row.text.clone() })
+            };
+            let set_aside = || task.standing.overruled.contains(&holder.attempt).then(|| TryEnded { how: TryEnd::SetAside, at: None, text: String::new() });
+            TrySeen { attempt: holder.attempt, number: holder.number, by: holder.by, at: holder.at, ended: result.or_else(back).or_else(set_aside) }
+        });
+        done(&TriesSeen { task: task.id, state: task.state, tries: tries.collect() }, Batch::new())
     }
 
     fn states(tasks: &[Loaded]) -> BTreeMap<Id, TaskState> {
@@ -41,6 +58,16 @@ impl Act<'_> {
         };
         let walked = self.walk(args.after, ceilings::TASKS_READ, wanted);
         let states = Self::states(&walked.tasks);
+        if args.ready_only {
+            // What is next: open, and everything it waits on has a result (read once when it is not among these); in
+            // the order its owner gave (the priority of `tasks.revise`, 1 first; a task with none after those with
+            // one), then by id. The first `count` of them: `next` is only where the walk itself stopped.
+            let mut ordered: Vec<&Loaded> = walked.tasks.iter().collect();
+            ordered.sort_by_key(|task| task.meta.priority.filter(|priority| *priority != 0).map_or(u16::MAX, u16::from));
+            let next_only = |seen: &TaskSeen| seen.state == TaskState::Open && seen.ready;
+            let seen: Vec<(u32, TaskSeen)> = ordered.into_iter().map(|task| self.seen(task, false, &states)).filter(next_only).take(count).map(|task| (0, task)).collect();
+            return done(&TasksSeen { more: walked.next.is_some(), tasks: seen, unreadable: walked.unreadable, next: walked.next }, Batch::new());
+        }
         let seen: Vec<(u32, TaskSeen)> = walked.tasks.iter().take(count).map(|task| (0, self.seen(task, false, &states))).collect();
         // Cut at the count: the next call goes on after the last task given; else after the last row walked.
         let next = if walked.tasks.len() > seen.len() { seen.last().map(|(_, last)| last.task) } else { walked.next };

@@ -34,6 +34,11 @@ pub mod board_forms {
 }
 pub use declaration::{VERSION, declaration};
 
+/// Every form this pack's declaration names, once each, with its Rust type (the FormWalker seam): [`forms::walk`].
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
+
 use core_pack_api::base::fingerprint::Purpose;
 use core_pack_api::base::register::Name;
 
@@ -93,12 +98,15 @@ pub mod verbs {
     pub const REVISE: Name = Name::new("tasks.revise");
     /// One revision of a task's brief (0: the newest), with how many there are and the task's priority.
     pub const BRIEF: Name = Name::new("tasks.brief");
+    /// Every try of a task (who, from when, its number) and how each ended, with the words its holder left: the
+    /// result, or the reason of the give-back.
+    pub const TRIES: Name = Name::new("tasks.tries");
     /// The entry that fills `board.section` with the TASKS section: a read only the core calls.
     pub const BOARD_SECTION: Name = Name::new("tasks.board_section");
 
     /// The writes a member makes, the reads, and the two verbs only the pack's own jobs run.
     pub const WRITES: &[Name] = &[CREATE, ASSIGN, REASSIGN, ACCEPT, TAKE, DECLINE, REPORT, GIVE_BACK, REFUSE, FINISH, REDO, FAIL, CANCEL, ASK, CONSULT, ASK_WITHDRAW, ANSWER, WAIT, CHECKIN, REVISE];
-    pub const READS: &[Name] = &[GET, LIST, TREE, BRIEF];
+    pub const READS: &[Name] = &[GET, LIST, TREE, BRIEF, TRIES];
 }
 
 /// Its jobs; each is also a verb of the same name, run as the pack's own act.

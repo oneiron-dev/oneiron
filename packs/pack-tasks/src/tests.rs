@@ -579,6 +579,8 @@ fn the_landed_bytes_of_each_form_another_pack_spells_read_through_the_real_type_
     // `tasks.list` and `tasks.tree`, as landed and in their first forms.
     assert_eq!((again::<ListArgs>(&[0; 6]), again::<TreeArgs>(&[0; 3])), (ListArgs::default(), TreeArgs::default()));
     assert_eq!(postcard::from_bytes::<ListArgs>(&[0; 5]).expect("reads"), ListArgs::default());
+    // `ready_only` (what is next) is written after `after`, and only when set.
+    assert_eq!(again::<ListArgs>(&[0, 0, 0, 0, 0, 0, 1]), ListArgs { ready_only: true, ..ListArgs::default() });
     assert_eq!(postcard::from_bytes::<TreeArgs>(&[0; 2]).expect("reads"), TreeArgs::default());
     // The answers: `Asked` as landed, `Revised` before `edits`, `Created` before `already_stood`; the request of the
     // port before `edits`.

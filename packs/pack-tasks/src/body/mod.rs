@@ -144,6 +144,7 @@ impl TasksBody {
             v if v == &verbs::TREE => act.tree(args!()),
             v if v == &verbs::REVISE => act.revise(args!()),
             v if v == &verbs::BRIEF => act.brief(args!()),
+            v if v == &verbs::TRIES => act.tries(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),
             v if v == &jobs::WATCH => act.watch(input),
             v if v == &jobs::TRACKER_TELL => act.tracker_tell(input),
