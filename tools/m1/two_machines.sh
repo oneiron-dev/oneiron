@@ -25,6 +25,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 for s in ${STEPS//,/ }; do case "$s" in 2|4|5|6|8) ;; *) echo "--steps takes 2, 4, 5, 6 and 8" >&2; exit 2 ;; esac; done
+# No input of its own: each ssh to B would read the caller's standard input (the grader feeds its steps to `bash -s`
+# on the build host, and an ssh here ate the rest of them); `pair answer` is handed its offer by a redirect.
+exec < /dev/null
 m1_config
 M1_PROGRAM=${M1_PROGRAM:-}
 # a program named relative to where this was started is still found from each host's own folder

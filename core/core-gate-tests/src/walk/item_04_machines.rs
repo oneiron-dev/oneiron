@@ -441,3 +441,36 @@ fn start_c_the_one_machine_is_in_and_is_the_home_and_a_line_opens_with_it_as_iss
     let seen: LineSeen = done_as(call(&mut gate, me, "read line", "line.read", &line, vault_place(), at(1_210)));
     assert_eq!(seen.line.issuer, here, "the one machine is the line's issuer");
 }
+
+/// Row joined-key-speaks (1), the core's half: a key the Owner enrols on A speaks for him on the joined B. The
+/// Owner enrols a second key of his own on A (a device's, with its proof of possession; held for his one confirm,
+/// card T10), A's commits are carried to B by the base host's one driver, B folds the enrolment, and a call on B
+/// signed by that key is proved as the Owner: a read and a write of his at the home world.
+#[test]
+fn item_4_a_key_the_owner_enrols_on_the_first_machine_speaks_for_him_on_the_joined_copy() {
+    use crate::core_body::part_b::people::EnrolKeyArgs;
+    use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+    let f = Folders::new();
+    let (mut a, mut b, _m) = two_machines_in_step(&f);
+    let me = owner(&a);
+    let first = first_person(&a);
+    let device = Device::new();
+    let key = device.keys.public(&device.key).expect("the device's key");
+    let statement = possession_message(a.folded.vault.vault(), first, key, KeyClass::Device);
+    let possession = device.keys.sign(&device.key, PURPOSE_KEY_POSSESSION, &statement).expect("the device proves it holds its key");
+    let enrol = EnrolKeyArgs { person: first, key, class: KeyClass::Device, possession: Some(possession) };
+    match call(&mut a, me, "enrol a second key", "people.enrol_key", &enrol, vault_place(), at(4_000)) {
+        crate::CallAnswer::Done { .. } => {}
+        crate::CallAnswer::Held { held, .. } => drop(confirm_own(&mut a, me, "confirm the second key", &held, at(4_001))),
+        other => panic!("the Owner's enrolment is done or held for his confirm: {other:?}"),
+    }
+    assert_eq!(a.folded.people.person_of_key(&key), Some(first), "the key speaks for the Owner on A");
+    in_step(&mut a, &mut b.gate, 4_100);
+    assert_eq!(b.gate.folded.people.person_of_key(&key), Some(first), "B folds the enrolment carried from A");
+    assert_same_fold(&a, &b.gate);
+    let (_, receipt) = done(call_from_device(&mut b.gate, &device, "read on b", "people.read", &(), home(), at(4_200)));
+    assert_eq!(receipt.actor, Holder::person(first), "proved on B as the Owner");
+    let r = super::item_05_memory::record("written on b with the owner's second key", "b 1");
+    let (_, receipt) = done(call_from_device(&mut b.gate, &device, "write on b", "memory.put_record", &r, home(), at(4_210)));
+    assert_eq!((receipt.actor, receipt.end), (Holder::person(first), crate::types::ReceiptEnd::Applied), "the Owner's write on B");
+}

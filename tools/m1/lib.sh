@@ -262,6 +262,8 @@ _need_b() {
   # `key new --person` prints {"key", "folder", "enrol_key": <the call's arguments>, "args_raw": <the same, encoded>}
   local enrol; enrol=$(jget "$T/b.key" args_raw) || { WHY="\`key new --person\` on B printed no args_raw for people.enrol_key: $(first "$T/b.key")"; return 1; }
   oa call people.enrol_key --args-raw "$enrol" > "$T/a.enrol" 2> "$T/a.enrol.err"; local rc=$?
+  # the program prints a held call with exit 0: a held enrolment (no key enrolled) is the case 3 below
+  [ "$rc" = 0 ] && [ "$(jget "$T/a.enrol" answer)" = held ] && rc=3
   case "$rc" in
     0) ;;
     3) WHY="people.enrol_key on A was held for a confirm (exit 3): the owner's own act at his own door asks no confirm: $(first "$T/a.enrol")"; return 1 ;;

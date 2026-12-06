@@ -265,3 +265,90 @@ fn a_peer_whose_door_is_gone_is_told_with_replicas_word_and_its_rows_arrive_when
     b.stop();
     a.stop();
 }
+
+/// Row joined-key-speaks (2), the door's half, as tools/m1 runs step 2 with two hosts on one machine: make, make
+/// --joining, pair, redeem, set_residence, `key new <folder> --person <owner>` on the joined machine, the Owner's
+/// `people.enrol_key` with the arguments it printed on the first, and then a write on the joined machine proved by
+/// that key alone (`--as <folder>`) answers exit 0 within 30 s.
+#[test]
+fn a_key_made_on_the_joined_machine_and_enrolled_on_the_first_speaks_on_the_joined_machine() {
+    let mut a = Side::made(&["--first-person", "Ann"]);
+    let mut b = Side::made(&["--joining"]);
+    a.run(None);
+    b.run(Some(&a));
+    let owner = ask(&a.door(), "status", &json!({})).expect("a's status")["result"]["first_person"].clone();
+    let owner_id: PersonId = serde_json::from_value(owner.clone()).expect("the Owner");
+    let link = ShowLinkArgs { reach: Reach::Vault, answer: Some(LinkAnswer { owner: owner_id, class: MachineClass::Yours }), temporary: None };
+    let shown = a.call("show link", "machine.show_link", &link, None).expect("the link is shown");
+    let mut pair = Command::new(PROGRAM).args(["pair", "answer"]).env("ONEIRON_DOOR", b.door()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("pair answer");
+    pair.stdin.take().expect("its input").write_all(shown.to_string().as_bytes()).expect("the offer");
+    let answered = pair.wait_with_output().expect("pair answer ends");
+    assert!(answered.status.success(), "pair answer: {} {}", text(&answered.stdout), text(&answered.stderr));
+    let answer: Value = serde_json::from_str(text(&answered.stdout).trim()).expect("the answer as JSON");
+    let redeemed = a.call_bytes("redeem", "machine.redeem", &raw(&answer), None).expect("the answer is redeemed");
+    b.id = postcard::from_bytes::<MachineId>(&raw(&redeemed)).expect("the redeem names the machine paired");
+    a.stop();
+    a.run(Some(&b));
+    let residence = a.call("a full copy for b", "machine.set_residence", &ResidenceArgs { machine: b.id, level: ResidenceLevel::FullCopy }, None).expect("set_residence answers");
+    let start = Instant::now();
+    loop {
+        let (here, there) = (ask(&a.door(), "status", &json!({})).expect("a's status"), ask(&b.door(), "status", &json!({})).expect("b's status"));
+        if there["result"]["joined"] == true && there["result"]["vault"] == here["result"]["vault"] {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "b holds the vault within 60 s: {there}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // The Owner's key on b, made there and enrolled on a with the arguments `key new --person` printed.
+    let folder = b.m.folder().join("ann");
+    let made = output_of(Command::new(PROGRAM).args(["key", "new", folder.to_str().expect("a path"), "--person", owner.as_str().expect("an id in text")]).env("ONEIRON_DOOR", b.door()));
+    assert!(made.status.success(), "key new on b: {}", text(&made.stderr));
+    let made: Value = serde_json::from_str(text(&made.stdout).trim()).expect("key new prints JSON");
+    let enrolled = ask(&a.door(), "call", &json!({"verb": "people.enrol_key", "args_raw": made["args_raw"]})).expect("a's door answers");
+    assert!(enrolled.get("result").is_some(), "people.enrol_key on a: {enrolled}");
+    // A change of keys is a guarded act (card T10): the Owner's own is held for his one confirm, which he gives at his
+    // side of a's door; the program's `call` prints that hold with exit 0, so a caller that reads only the exit code
+    // goes on with a key that is not enrolled (row joined-key-speaks: the first red line of this test).
+    if enrolled["result"]["answer"] == "held" {
+        let held: HeldId = serde_json::from_value(enrolled["result"]["held"].clone()).expect("the held act's id");
+        let asks: Vec<OpenAskSeen> = postcard::from_bytes(&a.done("enrol: asks", "checkin.open_asks", &(), None)).expect("the open asks");
+        let ask = asks.iter().find(|ask| ask.ask == AskId::of(&[&held.0.to_stored(), &ask.effect.to_stored()])).unwrap_or_else(|| panic!("an ask of the held enrolment: {asks:?}"));
+        let confirm = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
+        a.done("enrol: confirm", "checkin.answer", &confirm, None);
+    }
+
+    // A write on b, proved by that key alone.
+    let record = PutRecordInput {
+        kind: Name::new("memory.record"),
+        text: "the owner's own key writes on the joined machine".into(),
+        fields: BTreeMap::new(),
+        source: core_rows::memory::Source::UserStated,
+        level: 0,
+        written_from: Vec::new(),
+        origin: b"joined key speaks".to_vec(),
+    };
+    let args = core_base::hex::encode(&postcard::to_allocvec(&record).expect("plain data"));
+    let place = serde_json::to_string(&home()).expect("a place");
+    let start = Instant::now();
+    loop {
+        let written = output_of(Command::new(PROGRAM).args(["--as", folder.to_str().expect("a path"), "call", "memory.put_record", "--args-raw", &args, "--place", &place]).env("ONEIRON_DOOR", b.door()));
+        if written.status.success() {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            let commits = |s: &Side| ask(&s.door(), "status", &json!({})).map(|v| v["result"]["commit"].clone()).unwrap_or(Value::Null);
+            panic!(
+                "the write on b with the key enrolled on a answers exit 0 within 30 s: {} {}\n  set_residence on a: {residence}\n  enrol_key on a: {enrolled}\n  commits: a {} b {}\n  b's log: {}",
+                text(&written.stdout),
+                text(&written.stderr),
+                commits(&a),
+                commits(&b),
+                std::fs::read_to_string(b.log()).unwrap_or_default().lines().rev().take(20).collect::<Vec<_>>().join(" | ")
+            );
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    b.stop();
+    a.stop();
+}
