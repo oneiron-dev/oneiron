@@ -3,7 +3,7 @@
 THE THREE NUMBERS (on the builders' machine, loaded by other work; `tools/crate_seconds.sh`, one run of three
 checks, the median): `cargo check -p pack-local-inference` after a one-line edit 0.95 s (the workspace's check after
 it 6.64 s), its tests 7.49 s; 4,681 lines of Rust in the crate when measured. This build
-added about 1,610 lines of code and 785 of tests (5,444 lines in the crate at the hand-in). 110 tests, all pure.
+added about 1,710 lines of code and 840 of tests (about 5,600 lines in the crate at the hand-in). 114 tests, all pure.
 
 ## What this build is
 
@@ -22,6 +22,8 @@ licence/hash/state/failover and offline-no-payment rules, organ-side logic in is
   `slot_failure` (the failover line), `served_at_home` (the no-payment line);
 - `organ_entry`: what each verb decides, as values (want, the fetch's steps, drop, status, serve's admission);
 - `bundle_ustar`: a tagger bundle's ustar archive read header by header, every old refusal kept;
+- `llama_launch_identity`: which launch answered (the one alias parser, the manifest's header check, a call's
+  execution settings in canonical form);
 - `runtime_probe`: the one-token qualification, the speech runtimes' synthetic tone, and the judgement of a
   runtime's pins (ready, unverified, failed);
 - `settings_read`: every declared key read into the value a rule takes (a test proves each key moves its reader and
@@ -60,6 +62,7 @@ compiled body or none (`with_declaration` refuses a declaration with verbs).
 | `served_at_home` | 14 | REWRITE |
 | `organ_entry` | 98 | REWRITE of `embedder/local/mod.rs` (722), `oneironer/mod.rs` (659), `oneironer/wire.rs` (73): the decisions only |
 | `bundle_ustar` | 200 | `oneironer/bundle/archive/ustar.rs` (278; the reads and the hasher left out) |
+| `llama_launch_identity` | 106 | `models/llama_identity.rs` (408; about 150 of it) and `oneiron-model/src/llm/backend_identity.rs` lines 1-55 |
 | `runtime_probe` | 177 | `models/worker_host/probe.rs` lines 1-32, 61-87, 521-638 (about 180 of 714); `media_worker.rs` lines 13-21, 48-67, 318-325, 343-361, 425-442 (about 60 of 453) |
 | `settings_read` | 107 | the old constants the keys replace (each module's own row) |
 | `declaration`, `forms`, `lib` | 99, 318, 138 | the declaration (brief section 2); 190 lines of `forms` are model-routing's forms copied |
