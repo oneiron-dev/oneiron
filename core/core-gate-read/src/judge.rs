@@ -273,9 +273,12 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
                 return refuse(crate::carry::words::CARRY_SESSION_ENDED, "the forward this act is under went over another session than the live one of its run");
             }
             crate::carry::direct_only_refused(read, &req.verb, &carried.bridge)?;
+            crate::carry::reads_only_refused(read, &session, &req.verb)?;
+            // One rule with the forward's own proof: the actor is the session's caller, never a holder the chain names
+            // first; the packs on the way after it stay in the chain, so a target's body still calls within its own Grant.
             match chain.first() {
-                Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone(), owner_grade: false, sign_in_alone: session.sign_in_alone }),
-                None => refuse(words::NESTED_WITHOUT_CHAIN, "a nested call names no holder on the way"),
+                Some(first) if *first == session.caller => Ok(ProvedActor::Carried { outer: *outer, first: session.caller, chain: chain.clone(), owner_grade: false, sign_in_alone: session.sign_in_alone }),
+                _ => refuse(crate::carry::words::CARRY_SESSION_ENDED, "an act under a forward names a first holder other than its session's caller"),
             }
         }
         Origin::Nested { outer, chain, .. } => match chain.first() {

@@ -123,10 +123,16 @@ pub fn target_admitted(read: &ReadState, session: &CarrySession, verb: &Name) ->
     if !session.targets.iter().any(|pattern| pattern.matches(verb)) {
         return Err(Refusal::new(words::CARRY_NOT_THIS_TARGET, format!("{} carries no call of {verb}", session.bridge)));
     }
-    if session.reads_only && read.verbs.get(verb).is_some_and(|row| row.entry.decl.is_write()) {
-        return Err(Refusal::new(words::CARRY_NOT_A_READ, format!("{} carries reads only, and {verb} writes", session.bridge)));
+    reads_only_refused(read, session, verb)
+}
+
+/// Refused `gate.carry_not_a_read` when the session carries reads only and `verb` writes: at a forward and at every
+/// act nested inside one.
+pub fn reads_only_refused(read: &ReadState, session: &CarrySession, verb: &Name) -> Result<(), Refusal> {
+    match session.reads_only && read.verbs.get(verb).is_some_and(|row| row.entry.decl.is_write()) {
+        true => Err(Refusal::new(words::CARRY_NOT_A_READ, format!("{} carries reads only, and {verb} writes", session.bridge))),
+        false => Ok(()),
     }
-    Ok(())
 }
 
 /// Refused `gate.direct_only` when `verb` is direct-only (`core_pack::VerbEntry::direct_only`): at a forward and at
@@ -141,7 +147,8 @@ pub fn direct_only_refused(read: &ReadState, verb: &Name, bridge: &Name) -> Resu
 /// Correction 2 of the design's reading: the place a forwarded act is judged at (the frame's, after every hook's
 /// rewrite) lies inside the session's place, and the frame names no payer and no amount. THE MONEY RULE: a forward
 /// pays only from the line of the session's place, at a price a Setting sets, within the caller's own maxima (the
-/// caller's direct call there pays so); a payer line or an amount the bridge's frame names is refused.
+/// caller's direct call there pays so); a payer line or an amount the bridge's frame names is refused, and so is a
+/// forward whose place has a line of the unit of its own, inside the session's place, other than that one.
 /// Asked where the flight is judged, so again after a before-hook rewrote the input.
 pub fn input_bound(read: &ReadState, carried: &CarriedBy, work: WorkId, input: &core_pack_api::InputRead) -> Result<(), Refusal> {
     let session = live_session(read, work)?;
@@ -153,6 +160,14 @@ pub fn input_bound(read: &ReadState, carried: &CarriedBy, work: WorkId, input: &
     }
     if input.money.as_ref().is_some_and(|money| matches!(money.line, core_pack_api::LineRead::Line(_)) || matches!(money.amount, core_pack_api::Amount::Given(_))) {
         return Err(Refusal::new(words::CARRY_PAYER_NOT_BOUND, format!("a forward through {} names no payer line and no amount: it pays only from the line of the session's place, at the price a Setting sets", session.bridge)));
+    }
+    // `OfPlace` pays from the line nearest the act's place: a line of the unit at a place between the act's and the
+    // session's (the session's own excluded) would pay in place of the session place's line.
+    if let Some(money) = &input.money {
+        let lines = read.snapshot.scan(&core_line::TABLE_LINE, &[]).into_iter().filter_map(|(_, row)| row.read::<core_line::LineRow>());
+        if lines.into_iter().any(|line| line.unit.name == money.unit && line.place != session.place && input.place.is_inside(&line.place) && line.place.is_inside(&session.place)) {
+            return Err(Refusal::new(words::CARRY_PAYER_NOT_BOUND, format!("the place of a forward through {} has a line of its own in {}: a forward pays only from the line of the session's place", session.bridge, money.unit)));
+        }
     }
     Ok(())
 }
