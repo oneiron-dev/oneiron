@@ -658,6 +658,11 @@ struct Started {
 
 /// A project in the root project at home, started by the Owner with a signed birth (a rooted vault), and its place.
 fn a_project_at_home(gate: &mut Gate) -> (Id, Place) {
+    a_project_in(gate, home().world)
+}
+
+/// A project in the root project in `world`, started by the Owner with a signed birth (a rooted vault), and its place.
+pub(crate) fn a_project_in(gate: &mut Gate, world: Id) -> (Id, Place) {
     let ann = gate.first_person().expect("the Owner");
     let root = core_project::read::root_project(&gate.store.snapshot()).expect("the root project");
     let card = core_project::moves::NewCard {
@@ -667,7 +672,7 @@ fn a_project_at_home(gate: &mut Gate) -> (Id, Place) {
         board: vec![ann],
         members: Vec::new(),
         parents: vec![root],
-        world: home().world,
+        world,
         slice: core_project::Slice::default(),
     };
     let id: core_project::CardId = postcard::from_bytes(&done(call(gate, "propose the market", "project.propose", &CardProposal { card, shown_to: ann }, vault_place(), at(1_600))).0).expect("the card");

@@ -415,6 +415,10 @@ fn land_with_outcomes(
         },
         proved: plan.header.proved.map(|how| how.says().to_string()),
         made_with,
+        carried: match &plan.header.origin {
+            Origin::Nested { carried, .. } => carried.clone(),
+            _ => None,
+        },
     };
     if with_receipt {
         let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);

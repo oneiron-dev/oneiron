@@ -14,6 +14,10 @@ pub(crate) use core_gate::*;
 #[cfg(test)]
 mod call;
 #[cfg(test)]
+mod carried_call;
+#[cfg(test)]
+mod carried_probe;
+#[cfg(test)]
 mod commit;
 #[cfg(test)]
 mod g1;

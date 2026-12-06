@@ -100,5 +100,7 @@ pub fn kinds() -> Vec<KindDecl> {
             .stays_on_one_machine("a call again under its id reaches the machine that keeps its answer (GA-3), and the seed with it"),
         KindDecl::new(KIND_LOCAL, TABLE_LOCAL, Shape::Table)
             .stays_on_one_machine("facts of this one copy: its storage id, whether it has joined"),
+        // Need G34: one row per run of a bridge's work, written only by the Gate.
+        KindDecl::new(core_gate_read::carry::KIND_CARRY_SESSION, core_gate_read::carry::TABLE_CARRY_SESSION, Shape::Table),
     ]
 }
