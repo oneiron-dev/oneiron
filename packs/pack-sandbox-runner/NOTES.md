@@ -57,7 +57,7 @@ format is the pack's own and small; a caller that needs JavaScript waits for tha
 | The input past the memory budget: refused at the load | `InProgram::load` | `each_trap_of_a_step_ends_the_guest_with_its_word` |
 | Fuel spent: out of budget between two ops, never inside an import | `Guest::run_op` | `a_step_out_of_fuel_stops_between_two_ops...`, `a_guest_past_the_fuel_of_a_step_ends_out_of_budget_through_the_host` |
 | The stack past the memory budget, an empty stack, an answer not asked, args or output past 8 MiB, no `Done`, a step after the end | `Guest` | `each_trap_of_a_step_ends_the_guest_with_its_word`, the two properties |
-| A refused import or one done and not at hand: the guest ends with the caller's word, never an empty output | `Guest::step` | `each_trap_of_a_step_ends_the_guest_with_its_word` |
+| A refused import or one done and not at hand: the guest ends with the caller's word, never an empty output | `Guest::step` | `each_trap_of_a_step_ends_the_guest_with_its_word`; through the host `sentence_5_an_import_not_admitted_is_refused_and_the_caller_sees_whose_word` |
 
 ## The gate, sentence by sentence (brief section 6)
 

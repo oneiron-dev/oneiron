@@ -18,8 +18,10 @@ pub const RUN: Name = Name::new("caller.run");
 pub const RUN_KEPT: Name = Name::new("caller.run_kept");
 /// The import the caller answers: `echo:` followed by the arguments.
 pub const ECHO: Name = Name::new("caller.import.echo");
-/// An import the caller never names in a START.
+/// An import the caller refuses with [`REFUSED`] when a START names it.
 pub const OTHER: Name = Name::new("caller.import.other");
+/// The caller's own word for [`OTHER`].
+pub const REFUSED: Name = Name::new("caller.refused");
 const EFFECT: Name = Name::new("caller.rows");
 const FORM: Name = Name::new("caller.form.any");
 const UNREADABLE: Name = Name::new("caller.unreadable");
@@ -50,7 +52,7 @@ pub fn declaration() -> Declaration {
     let kept = VerbDecl { name: RUN_KEPT, ..run.clone() };
     run.answer_not_kept = true;
     d.verbs = vec![run, kept];
-    d.words.error_words = vec![UNREADABLE];
+    d.words.error_words = vec![UNREADABLE, REFUSED];
     d
 }
 
@@ -80,7 +82,7 @@ impl CompiledBody for Caller {
         let mut asked = Vec::new();
         while let RunnerStep::Import { import, args, step: number, .. } = &now {
             asked.push((import.clone(), args.clone(), *number));
-            let answer = if import == &ECHO { ImportAnswer::Answered { output: [b"echo:".as_slice(), args].concat() } } else { ImportAnswer::Refused { word: runner::IMPORT_NOT_NAMED } };
+            let answer = if import == &ECHO { ImportAnswer::Answered { output: [b"echo:".as_slice(), args].concat() } } else { ImportAnswer::Refused { word: REFUSED } };
             let resume = now.resume_with(answer).expect("an import step");
             now = step(core, runner::RESUME, runner::RunnerResume::encode(&resume))?;
         }

@@ -143,6 +143,9 @@ fn sentence_5_an_import_not_admitted_is_refused_and_the_caller_sees_whose_word()
     let ran = run(&mut vault, &not_named, b"x", vec![ECHO]);
     assert_eq!(ran.ended, RunnerStep::Trapped { word: runner::IMPORT_NOT_NAMED });
     assert!(ran.asked.is_empty(), "the caller was never handed the import: {ran:?}");
+    let refused = run(&mut vault, &not_named, b"x", vec![ECHO, OTHER]);
+    assert_eq!(refused.ended, RunnerStep::Trapped { word: caller::REFUSED }, "named and refused by the caller: the guest ends with the caller's word");
+    assert_eq!(refused.asked, vec![(OTHER, b"x".to_vec(), 1)]);
     let mut unlinked = not_named.clone();
     unlinked.imports = vec![ECHO];
     let ran = run(&mut vault, &unlinked, b"x", vec![ECHO, OTHER]);
