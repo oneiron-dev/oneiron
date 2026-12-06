@@ -319,14 +319,12 @@ impl ClaimWrite<'_> {
         let leaves_to = match shown.able.iter().find(|offer| offer.offer == version.offer).map(|offer| offer.locality) {
             Some(Locality::OnDevice) => LeavesTo::Home,
             Some(Locality::OwnServer) => LeavesTo::OwnMachines,
-            Some(Locality::ThirdParty) | None => LeavesTo::Hosted,
+            Some(Locality::ThirdParty) => LeavesTo::Hosted,
+            // An offer the model pack does not show as able is asked nothing: there is nothing to ask.
+            None => return Err(not_asked("the offer is not shown here as able: the model pack shows no such offer, so the probe is asked of nothing")),
         };
-        // THE OFFER DECIDES, before any row is read for a kit: the probe is the Owner's held-out question, and an offer
-        // with a host (or one the model pack does not show) is asked nothing until the may-leave rule (the plan's N7)
-        // says what may leave. An empty book makes no difference: the question itself would leave.
-        if leaves_to == LeavesTo::Hosted {
-            return Err(not_asked(format!("the offer runs at a provider with a host or is not shown here; a probe leaves to no host yet ({})", words::MAY_LEAVE_NOT_BUILT)));
-        }
+        // The Owner is sovereign in his own vault (PAGE point 7): an offer with a host he chose is asked his probe as
+        // an offer on his own machines is.
         // A case of the casebook that is the situation of a probe of this person is cut from the kit: a kit never
         // hands a candidate the answer of the question it is asked.
         let held_out: Vec<String> = self.probes(&person).into_iter().map(|probe| probe.stored.asks).chain([probe.text.clone()]).collect();

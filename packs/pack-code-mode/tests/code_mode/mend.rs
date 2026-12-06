@@ -89,10 +89,9 @@ fn a_program_named_by_the_owners_record_is_the_vaults_own_and_a_runs_own_record_
     assert!(outside(&mut vault, again.run), "a run's record holds handed code: it is no record of the vault's own");
     let started = script.loaded.load(Ordering::SeqCst);
     review_on(&mut vault);
-    for execute in [&named, &laundered] {
-        assert_eq!(answer_of(vault.owner_answer(verbs::EXECUTE, execute, home())).state, RunState::AwaitingReview, "the key on: kept unrun");
-    }
-    assert_eq!(script.loaded.load(Ordering::SeqCst), started, "no guest was started while the key is on");
+    assert_eq!(answer_of(vault.owner_answer(verbs::EXECUTE, &laundered, home())).state, RunState::AwaitingReview, "the key on: laundered code kept unrun");
+    assert_eq!(script.loaded.load(Ordering::SeqCst), started, "no guest was started for it");
+    assert_eq!(answer_of(vault.owner_answer(verbs::EXECUTE, &named, home())).state, RunState::Finished, "the key on: the Owner's own record runs");
 
     let both = Execute { code: "list".into(), ..named };
     assert_eq!(word(vault.owner_answer(verbs::EXECUTE, &both, home())), words::INPUT_UNREADABLE, "a named record and handed bytes at once are refused");

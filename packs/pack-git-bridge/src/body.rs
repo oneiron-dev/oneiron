@@ -168,11 +168,15 @@ impl Act<'_> {
 
     /// `git.push` and `git.push.force`: the moves land whole in one batch or not at all. The batch expects the origin
     /// row and every moved ref row as this act read them (a new name: still absent), so a push that raced another on
-    /// a ref it moves, or an origin that moved, lands nothing. `git.push` takes creates only, decided from the input
-    /// before anything is read: a move that names an old id or no new id may rewrite or delete (no commit graph here
-    /// tells a fast-forward), so it goes through `git.push.force`, whose guarded effect asks at every call.
+    /// a ref it moves, or an origin that moved, lands nothing. `git.push` by anyone but the Owner takes creates only,
+    /// decided from the input before anything is read: a move that names an old id or no new id may rewrite or delete
+    /// (no commit graph here tells a fast-forward), so it goes through `git.push.force`, whose guarded effect asks.
+    /// The Owner's own direct `git.push` moves and deletes standing refs as they are.
     fn push(&self, args: PushArgs, forced: bool) -> Result<Answer, Refusal> {
-        if !forced && args.moves.iter().any(|update| update.old_oid.is_some() || update.new_oid.is_none()) {
+        // The Owner is sovereign in his own vault (PAGE point 7): his own direct `git.push` moves or deletes a
+        // standing ref with no forcing verb and no confirm. Anyone else's move goes through `git.push.force`.
+        let owners_own = self.cx.actor_is_owner(&self.core.owners()?) && !self.core.called_by_a_body();
+        if !forced && !owners_own && args.moves.iter().any(|update| update.old_oid.is_some() || update.new_oid.is_none()) {
             return Err(Refusal::new(words::NEEDS_PUSH_FORCE, "a move of a standing ref or a delete may rewrite history: git.push.force carries it, and asks first"));
         }
         let repository = self.repository(args.repository)?;

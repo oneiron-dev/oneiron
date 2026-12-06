@@ -337,26 +337,22 @@ fn a_definition_with_a_persona_hole_is_sent_its_agents_kit_as_a_second_system_pa
     assert_eq!(word_of_the_entry(&mut vault), Some(words::ANSWERED), "the try ran as its person");
 }
 
-/// FAIL CLOSED UNTIL THE MAY-LEAVE RULE: an endpoint at a provider with a host is handed NONE of the Owner's words
-/// about the agent. The kit for that reader names every row in `cut` with `persona.may_leave_not_built` and serves
-/// none; the request holds the definition's instructions and the wakes only; and the try is not silent about it: its
-/// receipt says it ran without its person.
+/// The Owner is sovereign in his own vault: an endpoint at a provider with a host is handed his words about the
+/// agent as an endpoint on his own machines is. The kit for that reader serves its rows and cuts none for leaving.
 #[test]
-fn a_hosted_endpoint_is_handed_none_of_the_owners_words_and_the_try_says_it_ran_without_its_person() {
+fn a_hosted_endpoint_is_handed_the_owners_words_about_the_agent() {
     use pack_persona::forms::{Kit, KitCompileArgs, LeavesTo};
     let mut vault = vault(with_a_persona_hole(true, pack_model_routing::forms::Locality::ThirdParty));
     the_owners_words_about_the_agent(&mut vault);
     let ended = try_once(&mut vault);
     assert_eq!(ended.end, SeatEnd::Ended);
     let sent = handed(&mut vault);
-    assert_eq!(sent, vec![Handed { host: Some("endpoint.example.com".to_string()), texts: vec!["answer the wake".to_string(), "[]".to_string()] }]);
-    for word in ["zq-kit-fact", "a long build was wanted", "start long work", "outlives the turn"] {
-        assert!(!sent[0].texts.iter().any(|text| text.contains(word)), "the Owner's words do not leave: {word}");
-    }
-    assert_eq!(word_of_the_entry(&mut vault), Some(words::ANSWERED_WITHOUT_PERSON));
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].texts.iter().any(|text| text.contains("zq-kit-fact")), "the Owner's words reach the reader he chose: {sent:?}");
+    assert_ne!(word_of_the_entry(&mut vault), Some(words::ANSWERED_WITHOUT_PERSON));
     let kit: Kit = persona(&mut vault, pack_persona::verbs::KIT_COMPILE, &KitCompileArgs { person: agent(), situation: String::new(), room_tokens: u32::MAX, reader: SLUG.to_string(), leaves_to: LeavesTo::Hosted });
-    assert!(kit.text.is_empty() && kit.parts.is_empty(), "{kit:?}");
-    assert_eq!(kit.cut.iter().map(|cut| cut.why.as_str()).collect::<Vec<_>>(), ["persona.may_leave_not_built"; 2], "both rows named, neither served");
+    assert!(!kit.text.is_empty() && !kit.parts.is_empty(), "{kit:?}");
+    assert!(!kit.cut.iter().any(|cut| cut.why.as_str() == "persona.may_leave_not_built"), "no row is cut for leaving: {kit:?}");
 }
 
 /// A persona hole that cannot be filled ends the try before any request: with no `persona` in the vault the kit's

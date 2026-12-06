@@ -78,7 +78,7 @@ fn a_body_that_names_another_interpreter_is_refused_under_the_python_name() {
 /// review like every program; with the key off it runs only after the screen (a record of the Owner's that calls
 /// `exec` is refused).
 #[test]
-fn the_owners_plain_record_is_parked_while_the_key_is_on_and_screened_while_it_is_off() {
+fn the_owners_plain_record_runs_with_the_key_on_or_off_and_is_screened() {
     let script = Arc::new(Script::default());
     let mut vault = vault_with(&script);
     let plain = owners_record(&mut vault, "origin-plain-0001", "# list\n");
@@ -90,9 +90,9 @@ fn the_owners_plain_record_is_parked_while_the_key_is_on_and_screened_while_it_i
     assert_eq!(ran.state, RunState::Finished, "key off: the Owner's plain record runs after the screen");
     let started = script.loaded.load(Ordering::SeqCst);
     review_on(&mut vault);
-    let parked = answer_of(vault.owner_answer(verbs::EXECUTE, &named, home()));
-    assert_eq!((parked.state, parked.calls), (RunState::AwaitingReview, 0), "key on: the Owner's own record is parked");
-    assert_eq!(script.loaded.load(Ordering::SeqCst), started, "no guest was started while the key is on");
+    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &named, home()));
+    assert_eq!(ran.state, RunState::Finished, "key on: the Owner's own record runs, with no review");
+    assert_eq!(script.loaded.load(Ordering::SeqCst), started + 1, "the guest was started");
 }
 
 /// Ruling 4: a call row holds the verb and the call's number, and no digest of the args a reader of the run could

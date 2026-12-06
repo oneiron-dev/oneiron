@@ -67,9 +67,9 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Read: the refs of a repository the caller is shown, whose objects are here.
     pub const REFS: Name = Name::new("git.refs");
-    /// Write: the creates of one push, in one commit, expecting the origin's number. A move of a standing ref or a
-    /// delete is refused here (`git.needs_push_force`): this build holds no commit graph, so it cannot tell a
-    /// fast-forward from a rewrite.
+    /// Write: the ref moves of one push, in one commit, expecting the origin's number. The Owner's own direct push
+    /// moves and deletes standing refs as they are; anyone else's move of a standing ref or delete is refused here
+    /// (`git.needs_push_force`): this build holds no commit graph, so it cannot tell a fast-forward from a rewrite.
     pub const PUSH: Name = Name::new("git.push");
     /// Write: any ref moves of one push (a rewrite or a delete among them), in one commit. It declares the core's
     /// guarded effect on a protected ref, so Check-in asks at every call until the Owner relaxes that guard.

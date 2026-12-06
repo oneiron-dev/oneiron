@@ -189,9 +189,9 @@ impl SeatEndpoint {
         // `persona` compiles it for this try, in every request: a try of this seat is ONE request, the first model
         // call of its session, and nothing folds inside it. A kit that cannot be compiled (a refusal) ends the try
         // before any send. A kit that serves NO row does not: the try runs without its person and its receipt says
-        // so (below). An endpoint with a host is served no row until the may-leave rule (the plan's N7), so today
-        // every try at a hosted endpoint runs without its person. The seat knows no window of the endpoint, so it
-        // names no room: the kit's own Setting bounds it.
+        // so (below). An endpoint with a host the Owner chose is served the kit as one on his own machines is (the
+        // Owner is sovereign in his own vault). The seat knows no window of the endpoint, so it names no room: the
+        // kit's own Setting bounds it.
         let kit = match &seen.fields.persona_hole {
             None => None,
             Some(_) => {
@@ -204,7 +204,7 @@ impl SeatEndpoint {
             }
         };
         // A hole the kit filled with no row is never dropped silently: the try runs, and its receipt says it ran
-        // without its person (a reader with a host is served none; a view may give none of the person's rows).
+        // without its person (a view may give none of the person's rows).
         let answered_as = if kit.as_ref().is_some_and(|kit| kit.parts.is_empty()) { words::ANSWERED_WITHOUT_PERSON } else { words::ANSWERED };
         let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run, kit.as_ref().map(|kit| kit.text.as_str())), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
         let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };

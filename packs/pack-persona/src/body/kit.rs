@@ -44,9 +44,8 @@ impl ClaimWrite<'_> {
     /// (`persona.not_the_packs_row`), a ruling replaced or not named by the situation, a case or an exchange past the
     /// Setting's count, an exchange corrected, not shown or said before, and the rows the room or the host cut.
     ///
-    /// `reader` changes no byte. `leaves_to`: `Home` and `OwnMachines` are served the whole kit; `Hosted` (a reader
-    /// at a provider with a host, or of a locality the caller does not know) is served NO row until the plan's N7
-    /// marks which rows may leave: every row is in `cut` with `persona.may_leave_not_built`.
+    /// `reader` changes no byte. `leaves_to` changes no byte either: `Home`, `OwnMachines` and `Hosted` are served the
+    /// whole kit (the Owner chose where his reader runs).
     pub fn kit_compile(&self, args: KitCompileArgs) -> Result<Answer, Refusal> {
         self.kit_compile_by(args, None, &[])
     }
@@ -135,11 +134,10 @@ impl ClaimWrite<'_> {
         }
         past.into_iter().for_each(|(((key, _), _, _, _), _)| leave(KitSection::Exchange, key, words::KIT_CUT_MOST));
 
-        // FAIL CLOSED until the may-leave rule (the plan's N7): a reader with a host is served no row of the person,
-        // every chosen row is named in `cut` with the word that says why, and the text is empty.
+        // The Owner is sovereign in his own vault (PAGE point 7): a reader with a host is served the kit as a reader
+        // on his own machines is; he chose the offer.
         let (why, (text, taken)) = match args.leaves_to {
-            LeavesTo::Hosted => (words::MAY_LEAVE_NOT_BUILT, (String::new(), vec![false; chosen.len()])),
-            LeavesTo::Home | LeavesTo::OwnMachines => {
+            LeavesTo::Home | LeavesTo::OwnMachines | LeavesTo::Hosted => {
                 let room = args.room_tokens.min(u32::try_from(self.most(&keys::KIT_ROOM, declaration::KIT_ROOM)).unwrap_or(u32::MAX)).min(choice.map_or(u32::MAX, |c| c.room_tokens));
                 (words::KIT_CUT_ROOM, kit::lay_out(&chosen, room))
             }

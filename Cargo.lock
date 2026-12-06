@@ -3751,6 +3751,8 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "pack-code-history",
+ "pack-git-bridge",
  "postcard",
  "proofs-host",
  "proofs-test-client",

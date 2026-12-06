@@ -88,8 +88,8 @@ impl CodeModeBody {
     }
 
     /// `codemode.execute`: every program screened first; the run's record put at the call's place; while the review
-    /// key is on, EVERY program kept unrun for review, the Owner's own record included (the free lane is closed until
-    /// the core stamps that no body chose a record's text: CMODE-BODY-WROTE; the lead's ruling 2 of the third mend);
+    /// key is on, every program not of the Owner's own hand kept unrun for review (a record of his own hand, named
+    /// by his direct call, runs: the Owner is sovereign in his own vault);
     /// else the program run through the runner port, each import answered by the real nested call, journalled, and
     /// the run's end written. Code is the vault's own ONLY when the call names a record of the vault's that the body
     /// reads itself through the act's view; bytes handed in with the call are outside code, whatever label stands
@@ -141,7 +141,8 @@ impl CodeModeBody {
         };
         let (RecordId(run), batch) = core.memory().put_record(view, self.kind(&kinds::RUN), &wcx, new)?;
         let stored = StoredRun { run, key: record_key(RecordId(run)), place: cx.place, starter: cx.actor.id, code, vault_own, imports: args.imports, framed: args.framed, guest_input };
-        if review_waits(cx) {
+        // The Owner is sovereign in his own vault: a program of his own hand runs with no review (PAGE point 7).
+        if !stored.vault_own && review_waits(cx) {
             return self.park_for_review(cx, view, core, &stored, 0, batch);
         }
         self.run_and_record(cx, view, core, &stored, &[], batch)
@@ -181,7 +182,7 @@ impl CodeModeBody {
         let journal = journal_of(cx, view, args.run)?;
         // No reviewer's yes can be stored on a run yet (G171), so while the key is on every resume parks the run:
         // the key in force at the call's place, or at the run's own place, which may be a narrower project.
-        if review_waits(cx) || review_waits_at(core, &stored.place) {
+        if !stored.vault_own && (review_waits(cx) || review_waits_at(core, &stored.place)) {
             return self.park_for_review(cx, view, core, &stored, journal.len() as u64, Batch::new());
         }
         self.run_and_record(cx, view, core, &stored, &journal, Batch::new())
@@ -355,9 +356,8 @@ impl CodeModeBody {
     }
 }
 
-/// While `codemode.outside_code.review` is on, EVERY program waits on a review, at its opening and at each resume:
-/// the free lane is closed until the core stamps that no body chose a record's text (CMODE-BODY-WROTE). The Owner's
-/// yes runs it (G171).
+/// While `codemode.outside_code.review` is on, a program not of the Owner's own hand waits on a review, at its
+/// opening and at each resume. The Owner's yes runs it (G171).
 fn review_waits(cx: &ActContext) -> bool {
     !matches!(cx.settings.get(&keys::OUTSIDE_CODE_REVIEW), Some(Value::Bool(false)))
 }

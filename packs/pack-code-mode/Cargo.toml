@@ -27,3 +27,6 @@ core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proptest = { workspace = true }
+# The Owner's own push in `owner_sovereign` (tests/code_mode/owner_sovereign.rs).
+pack-git-bridge = { path = "../pack-git-bridge" }
+pack-code-history = { path = "../pack-code-history" }

@@ -92,22 +92,34 @@ fn sentence_3_a_large_file_up_and_down_a_body_that_does_not_match_its_sha256_ans
     assert_eq!(vault.large_bytes_holding(b"large-file-marker-wren").len(), 1, "the bytes of two repositories' rows are one copy");
 }
 
-/// Sentence 8, its ask (the reading's HIGH line). The Owner's plain push of a delete is refused at once and names
-/// the forcing verb; the Owner's `git.push.force` of it is HELD for the Owner's one confirm (the Owner's plain pushes are done at
-/// once: the hold is the guarded effect's), and a member's is held too. Nothing lands before the yes; after it the
-/// act runs once. No ref can stand in this build (its objects come with G32, G3), so after the yes the body finds
-/// the branch absent and refuses: `git.ref_moved`.
+/// Sentence 8, its ask (the reading's HIGH line), as the Owner's ruling has it: the Owner's own plain push of a
+/// delete is neither refused for a forcing verb nor held: it reaches the landing rules at once (no ref can stand in
+/// this build, so it finds the branch absent: `git.ref_moved`). A member's plain push of it is refused and names the
+/// forcing verb; `git.push.force` is HELD for the Owner's one confirm. Nothing lands before the yes; after it the
+/// act runs once and finds the branch absent: `git.ref_moved`.
 #[test]
 fn sentence_8_a_members_force_of_the_protected_branch_is_held_for_an_ask_and_lands_nothing_until_the_yes() {
     let mut vault = vault();
     let repository = repository(&mut vault);
     let delete = PushArgs { repository, expect_origin: 1, moves: vec![update("refs/heads/main", Some(1), None)] };
-    let plain = call(&mut vault, None, verbs::PUSH, &delete, home());
-    assert_eq!(refused_word(&plain), "git.needs_push_force");
-    assert!(refusal_text(&plain).contains("git.push.force"), "the refusal names the forcing verb");
+    let owners = call(&mut vault, None, verbs::PUSH, &delete, home());
+    assert_eq!(refused_word(&owners), "git.ref_moved", "the Owner's plain push is taken as it is: {owners:?}");
     let member = vault.let_in("a member", Some(home()));
-    vault.give(Holder::person(member.person), None, &[verbs::PUSH_FORCE], Reach::At(home()));
-    for who in [None, Some(&member.key)] {
+    vault.give(Holder::person(member.person), None, &[verbs::PUSH, verbs::PUSH_FORCE], Reach::At(home()));
+    let plain = match call(&mut vault, Some(&member.key), verbs::PUSH, &delete, home()) {
+        CallAnswer::Held { held, .. } => {
+            vault.answer_the_ask_of(held);
+            let refusals = vault.ticks_and_refusals(8).1;
+            assert!(refusals.iter().any(|r| r.word.as_str() == "git.needs_push_force" && r.why.contains("git.push.force")), "the refusal names the forcing verb: {refusals:?}");
+            None
+        }
+        other => Some(other),
+    };
+    if let Some(plain) = plain {
+        assert_eq!(refused_word(&plain), "git.needs_push_force");
+        assert!(refusal_text(&plain).contains("git.push.force"), "the refusal names the forcing verb");
+    }
+    for who in [Some(&member.key)] {
         let asked = call(&mut vault, who, verbs::PUSH_FORCE, &delete, home());
         let CallAnswer::Held { held, receipt } = asked else { panic!("a forcing push is held for an ask: {asked:?}") };
         assert!(vault.ticks(8).iter().all(|r| r.call != receipt.call), "the held push does not run before the yes");
