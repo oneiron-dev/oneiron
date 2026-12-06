@@ -4098,9 +4098,13 @@ name = "pack-git-bridge"
 version = "0.0.1"
 dependencies = [
  "bstr",
+ "core-pack",
  "core-pack-api",
  "gix-quote",
+ "pack-code-history",
  "postcard",
+ "proofs-host",
+ "proptest",
  "serde",
  "serde_json",
  "sha2 0.10.9",

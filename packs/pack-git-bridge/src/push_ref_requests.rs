@@ -19,8 +19,8 @@ pub const KEPT_REASONS: usize = 8;
 /// Ceiling of one hook request in bytes: it keeps the process alive and is no policy.
 pub const HOOK_REQUEST_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// One proposed move: `None` is git's all-zero id, "absent".
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One proposed move: `None` is git's all-zero id, "absent". It is also the form of one move of `git.push`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RefUpdate {
     pub name: String,
     pub old_oid: Option<String>,
