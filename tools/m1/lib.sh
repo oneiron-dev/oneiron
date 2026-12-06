@@ -298,6 +298,33 @@ _need_b() {
     held) owners_confirm "$call" "$enrol" || return 1 ;;
     *) WHY="people.enrol_key on A answered neither done nor held: $(first "$T/a.enrol")"; return 1 ;;
   esac
+  enrol_reaches_b
+}
+# ---- THE ENROLMENT'S TRAVEL TO B (question q16). The enrolment done on A binds the Owner's key on B only once A's commit
+# of it has reached B by the path; a write on B before that is refused people.key_not_bound. So need_b waits for it, at
+# most M1_TRAVEL_SECS (30 s, the limit of the door test a_key_made_on_the_joined_machine_and_enrolled_on_the_first_speaks_on_
+# the_joined_machine), as one printed line with the seconds it took; past that the step is red. B's status gives B's own
+# commit number, never A's, so what is read on B is what A's commit changes there: B's Gate binds the key, i.e. a read
+# (people.read, which writes nothing) proved by that key at B's door is no longer refused people.key_not_bound. Both
+# commit numbers are in the line. The write on B that follows is told once, as before: nothing refused is told again.
+M1_TRAVEL_SECS=${M1_TRAVEL_SECS:-30}
+enrol_reaches_b() {
+  local t0 ms a_commit b_commit secs refused=0
+  t0=$(date +%s%N)
+  oa status > "$T/a.enrolled" 2> "$T/a.enrolled.err"; a_commit=$(jget "$T/a.enrolled" commit) || a_commit="?"
+  while :; do
+    M1_CALL_SECS=10 ob --as "$TB/ann" call people.read null > "$T/b.bound" 2> "$T/b.bound.err" && break
+    ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+    grep -q 'people.key_not_bound' "$T/b.bound.err" "$T/b.bound" \
+      || { WHY="people.read on B (--as the Owner's key there), to see the enrolment arrived, was refused, and not people.key_not_bound: $(first "$T/b.bound.err" "$T/b.bound")$(missing_in "$T/b.bound.err" "$T/b.bound" -- --as)"; return 1; }
+    refused=$(( refused + 1 ))
+    [ "$ms" -lt $(( M1_TRAVEL_SECS * 1000 )) ] \
+      || { WHY="the Owner's key enrolled on A (A at commit $a_commit) is not bound on B $M1_TRAVEL_SECS s after the enrolment was done: people.read on B --as that key is still refused people.key_not_bound, $refused times ($(first "$T/b.bound.err"))"; return 1; }
+    sleep 0.5
+  done
+  ms=$(( ($(date +%s%N) - t0) / 1000000 )); secs=$(( ms / 1000 )).$(( ms % 1000 / 100 ))
+  ob status > "$T/b.status" 2> "$T/b.status.err"; b_commit=$(jget "$T/b.status" commit) || b_commit="?"
+  passed "the enrolment reached B in $secs s (at most $M1_TRAVEL_SECS): A's commit of it (A at commit $a_commit) binds the Owner's key on B, people.read on B --as that key answers (B at commit $b_commit; refused people.key_not_bound $refused times before)"
 }
 # ---- THE OWNER'S ONE CONFIRM of his held key enrolment, given as he gives it at his own door (the door test
 # a_key_made_on_the_joined_machine_and_enrolled_on_the_first_speaks_on_the_joined_machine): the hold is the T10 guard's,

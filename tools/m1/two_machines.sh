@@ -6,7 +6,7 @@
 # expected one>", naming the missing piece when the answer shows it. Steps 1, 3 and 7 are the grader's (m1_steps.sh runs this
 # script for 2, 4, 5, 6 and 8). Each step stops at its first unexpected answer; the steps share one vault on A (and one on B).
 # Where B joins, each check of the Owner's confirm of his key enrolment (lib.sh, owners_confirm) is a line "passed: ..." first;
-# so is the room the Owner makes at the door before step 4's first turn.
+# so are the enrolment's travel to B with its seconds (enrol_reaches_b, at most 30 s) and the room made before step 4's turn.
 #   step 2  a second machine joins and rows travel both ways            step 4  a turn posted and read back with its thread
 #   step 5  one Dreamer pass asks a model of our own and writes its row  step 6  the encryption policy stated, one seal, one open
 #   step 8  the 24 hours: reads the record of tools/m1/day.sh (it runs the loop; this script never waits a day)
