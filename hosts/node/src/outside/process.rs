@@ -1,7 +1,8 @@
 //! The port that runs one program on this machine for the pack `program` (its port `program.process`): one
 //! `sh -c` line, in the worktree the request names, with this host's own environment and the pairs the request
-//! adds. It waits until the program ends. It has no deadline, no cap and no sandbox. The program leads its own
-//! process group, and a host that goes while it runs takes that group with it.
+//! adds. It waits until the program ends, so the host program hands it in wrapped (`super::Beside`): its send runs
+//! on a thread beside the host's loop, and the door answers while the program runs. It has no deadline, no cap and no
+//! sandbox. The program leads its own process group, and a host that goes while it runs takes that group with it.
 //!
 //! The request's body is JSON: `{"worktree","command","env","keep"}`. The answer's body is JSON too:
 //! `{"exit","millis","out","err"}`, where `out` and `err` are the last `keep` lines of the two outputs and

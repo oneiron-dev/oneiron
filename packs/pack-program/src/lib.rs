@@ -2,7 +2,7 @@
 //!
 //! [`verbs::RUN`] keeps the run under the caller's plain work id (who asked, what, where; `Running`) and journals one
 //! request to the host's port [`PORT`]: the host starts `sh -c <command>` in the worktree at its next turn, as its own
-//! user process, and its answer (exit code, milliseconds, last lines) reaches [`verbs::OUTCOME`], which only the
+//! user process beside its loop (the door answers while the program runs), and its answer (exit code, milliseconds, last lines) reaches [`verbs::OUTCOME`], which only the
 //! core calls. A run whose host stopped while the program ran is told "not confirmed" (the operation is never sent
 //! again) and is kept as `Cut`.
 //! [`verbs::READ`] reads a kept run and says how it reads against the expected output.

@@ -62,3 +62,12 @@ proofs for its calls in one `challenge`; the recall in one `calls`: `notes.find`
 post that opens the turn), where it was two for each of up to 19 calls. What still grows with the vault is each call itself: a
 call commits, and a commit of core-store copies the whole map of rows (`State::steps`, `Arc::make_mut` on a map a snapshot
 shares), so the check stays red on its time with 2000 notes until that is mended (row store-commit-copies-rows).
+
+`bash tools/m2/run_beside.sh` (row m2-run-beside): a builder's program runs beside the host's loop and the door answers while it
+runs. Alone, in its own vault on A and on B; it prints `beside green: ...` or `beside red: ...`. The port `program.process` is
+wrapped in the same piece as the model call (`hosts/node/src/outside/beside.rs`; the opener names it in `Opening::beside`,
+`hosts/node/src/program.rs`): `program.run` answers `{work, state: Running}` at once, the program is started on a thread of
+its own at the host's next turn, and its end (exit code, milliseconds, last lines) is taken by the Gate at a later tick and
+told to `program.outcome` as every outcome. A caller waits for the end by asking `program.read "<work id>"` until `state` is
+`Ended` or `Cut`. Several programs run at once, and a program may ask the door of its own machine. A host that goes while a
+program runs takes the program with it; after the reopen that run reads `cut`.

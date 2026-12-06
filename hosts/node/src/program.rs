@@ -161,7 +161,9 @@ impl Program {
         let Linked { compiled, bodies, forms } = (self.linked)();
         let network = network_of(&compiled, &[], DEADLINE, LARGEST_ANSWER);
         let mut opening = Opening { compiled, bodies, forms, network, ..Opening::on_this_machine(data.into(), keys.into()) };
+        // A program may run for minutes and may ask this machine's own door: its port sends beside the host's loop.
         opening.ports.outside.insert(Name::new("program.process"), Arc::new(ProcessPort));
+        opening.beside.push(Name::new("program.process"));
         opening
     }
 

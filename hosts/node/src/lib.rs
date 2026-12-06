@@ -92,6 +92,9 @@ pub struct Opening {
     /// program keeps it on no disk: not in the keystore's folder, not in the Store's. With no file named, the kit's
     /// text is [`Host::take_recovery_kit`]'s alone, for the opener to hand to the Owner.
     pub recovery_kit: Vec<PathBuf>,
+    /// The outside ports handed in under `ports` whose sends run beside the host's loop once it serves
+    /// ([`outside::Beside`]): a port whose far side takes minutes (a program that runs on this machine).
+    pub beside: Vec<Name>,
 }
 
 /// The first line of a recovery kit's text. The second line is the kit's seed, 64 hex characters: the seed alone
@@ -235,6 +238,7 @@ impl Opening {
             line_raise_allowed: false,
             carriage: Carriage::default(),
             recovery_kit: Vec::new(),
+            beside: Vec::new(),
         }
     }
 }
@@ -342,7 +346,7 @@ pub struct Turn {
 impl Host {
     /// Opens the vault in the folders given; on an empty folder, makes it.
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
-        let Opening { data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network, mut ports, line_raise_allowed, carriage, recovery_kit } = opening;
+        let Opening { data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network, mut ports, line_raise_allowed, carriage, recovery_kit, beside } = opening;
         let mut keystore = Keystore::open(&keys)?;
         // The first recovery root of a vault this open makes (start A) is a kit's. Its seed is drawn here; its two
         // keys are held in memory for the rooting's proof of possession and are in no file of the keystore; its text
@@ -364,6 +368,12 @@ impl Host {
         ports.path = Some(Box::new(UnitFrames(path.clone())));
         ports.steady.get_or_insert_with(|| Arc::new(SteadyStd::started_now()));
         let serving = Arc::new(AtomicBool::new(false));
+        // The ports the opener names for it send beside the loop as well (a program that runs on this machine).
+        for name in beside {
+            if let Some(port) = ports.outside.remove(&name) {
+                ports.outside.insert(name, Arc::new(outside::Beside::new(port, serving.clone())));
+            }
+        }
         // A host that reaches no destination fills no leaving port: the Gate then refuses a verb that needs one at
         // the call ("not available here"), before anything is journalled.
         if !network.leads_to.is_empty() {
