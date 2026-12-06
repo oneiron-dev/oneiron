@@ -4,7 +4,7 @@
 # the person whose key the kit makes. THE COMPANY IS HANDED ONLY ITS OWN KEYED DOOR: the seats' side of the vault's door
 # (`run --seats <path>`, a socket outside the keys folder), where a call is proved by the caller's own key or not carried;
 # nothing it is handed names the Owner's side, <keys>/door. Host A is the machine this runs on; host B is reached by ssh.
-#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh <company>
+#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity] <company>
 # The vault is the trial vault of tools/m2/trial.sh (tools/m2/rehearse.sh sources this file and attaches to a throwaway
 # vault). With the Owner's key at A's door it:
 #   installs the packs notes and talk when their verbs are not in force (and waits for them on B);
@@ -20,6 +20,10 @@
 # handed: the MCP config, the two hook lines with their four variables and the call the lead asks the Owner with. After
 # them it prints, and keeps apart in attach-<company>.owner.txt, what is for the holder of the vault's Owner key alone:
 # the two commands that list the room's open asks and answer one. A second run makes nothing and prints the same.
+# --harness antigravity prints the company's lines as Antigravity reads them instead, each file ready to write into the
+# lead's workspace, and keeps them in attach-<company>.antigravity.txt: the plugin with the MCP server
+# (.agents/plugins/oneiron-vault/plugin.json and mcp_config.json) and .agents/hooks.json with the two hook lines
+# (SessionStart and Stop), for a harness on A and for one on another machine. tools/m2/attach_antigravity.sh checks them.
 # The last line is "attach green: ..." or "attach red: <the first answer that was not the expected one>". Exit 0, 1, 2.
 set -uo pipefail
 M2_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -36,6 +40,31 @@ M2_ROOM_READ='{"room":"@ROOM@","after":@AFTER@,"rows":null}'
 M2_NOTES='{"kind":null,"tag":null,"about":null,"count":null}'
 # the turn that answers an ask: in the ask's thread, after it, naming its message, addressed to the asker
 M2_ANSWER='{"placing":{"room":"@ROOM@","thread":"TURN","head":"TURN","answers":"MESSAGE","addressed":[{"Person":"@PERSON@"}],"once_for":null,"continues":null,"regenerates":null,"started_session":null},"parts":[{"text":"ANSWER","quote":null}],"end":"Complete"}'
+# Antigravity's hook contract (antigravity.google/docs/hooks): a hook reads one JSON object on its standard input
+# (camelCase: lastUserInput, transcriptPath) and answers with one on its standard output. This is the command of both
+# hook lines in hooks.json: `python3 -c <this> start|end <the words that run the program with the four variables>`.
+# start hands `hook start` the turn's words and gives its recall back as a system message of the session; end reads
+# what the lead said from Antigravity's transcript (JSON lines: USER_INPUT, then PLANNER_RESPONSE rows with content),
+# hands `hook end` what was asked and said, and lets the session stop. No single quote in it: it is quoted whole.
+M2_ANTIGRAVITY_HOOK='import json, subprocess, sys
+event, run = sys.argv[1], sys.argv[2:] + ["hook", sys.argv[1]]
+hook = json.load(sys.stdin)
+asked, said = hook.get("lastUserInput") or "", []
+if event == "start":
+    recall = subprocess.run(run, input=json.dumps({"prompt": asked}), stdout=subprocess.PIPE, text=True).stdout
+    print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recall}}]} if recall.strip() else {}))
+else:
+    try:
+        for line in open(hook.get("transcriptPath") or ""):
+            row = json.loads(line)
+            if row.get("type") == "USER_INPUT":
+                said = []
+            elif row.get("type") == "PLANNER_RESPONSE" and row.get("content"):
+                said.append(row["content"])
+    except (OSError, ValueError):
+        pass
+    subprocess.run(run, input=json.dumps({"asked": asked, "said": "\n".join(said)}), stdout=sys.stderr, text=True)
+    print(json.dumps({"decision": "stop"}))'
 # what `hook start` and `hook end` write (hosts/node/src/hook.rs, OPENED and WROTE)
 M2_OPENED="turn started with the vault's recall"
 M2_WROTE="wrote: "
@@ -165,11 +194,12 @@ attach() {
 }
 
 # kit <company> [owner]: the lines an attached lead's harness is wired with, which name the seats' side of the door and
-# never the Owner's; with `owner`, the Owner's two commands instead, which are his alone and are kept apart
+# never the Owner's; with `owner`, the Owner's two commands instead, which are his alone and are kept apart. HARNESS
+# (claude-code when unset, or antigravity) says in whose form the company's lines are printed
 kit() {
-  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" <<'PY'
+  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" <<'PY'
 import json, shlex, sys
-name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part = sys.argv[1:]
+name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter = sys.argv[1:]
 q = shlex.quote
 env = {"ONEIRON_DOOR": seat, "ONEIRON_PLACE": place}
 four = f"ONEIRON_DOOR={q(seat)} ONEIRON_AS={q(key)} ONEIRON_PLACE={q(place)} ONEIRON_ROOM={room}"
@@ -182,7 +212,7 @@ company = [
     f"attached: the company {name} to the vault {vault}: its lead is the person {lead} (an agent, the role member at the company's place), its key folder {key} on A ({host}) and {key_b} on B ({host_b}); the company's room is {room}, the Owner {owner} in it",
     f"the company's place: {place}",
     f"the company's door on A: {seat} (the seats' side of the vault's door: it carries a call proved by the key in the lead's key folder, and no other; the company is handed no other socket)",
-    "MCP config (Claude Code: .mcp.json; Antigravity: mcp_config.json), for a harness on A:",
+    "MCP config (Claude Code: .mcp.json; for Antigravity's files run the kit with --harness antigravity), for a harness on A:",
     json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": env}}}),
     "MCP config for a harness on another machine (the server runs on A, through ssh):",
     json.dumps({"mcpServers": {"oneiron": {"command": "ssh", "args": ["-o", "BatchMode=yes", host, far]}}}),
@@ -198,6 +228,26 @@ company = [
     "the lead asks the Owner in the room through MCP, tool talk_turn_post (HEAD: the head talk_read_room gives, null in an empty room), and reads the answer in the ask's thread (talk_read_thread):",
     json.dumps(ask),
 ]
+if harness == "antigravity":
+    # Antigravity reads a workspace's plugins (plugin.json and mcp_config.json in .agents/plugins/<name>/; the server is
+    # named <plugin>_<server>) and its hooks (.agents/hooks.json: a name, then the events with their commands)
+    plugin, at = "oneiron-vault", "<workspace>/.agents"
+    here = "env " + " ".join(q(f"{k}={v}") for k, v in [("ONEIRON_DOOR", seat), ("ONEIRON_AS", key), ("ONEIRON_PLACE", place), ("ONEIRON_ROOM", room)]) + " " + q(program)
+    there = f"ssh -o BatchMode=yes {host} {q(four + ' ' + q(program))}"
+    hooks = lambda run: json.dumps({"oneiron": {event: [{"type": "command", "command": f"python3 -c {q(adapter)} {word} {run}", "timeout": 60}]
+                                                for event, word in [("SessionStart", "start"), ("Stop", "end")]}})
+    company = company[:3] + [
+        f"Antigravity: three files in the lead's workspace, each the one line after its path. The plugin, {at}/plugins/{plugin}/plugin.json:",
+        json.dumps({"name": plugin, "version": "1.0.0", "description": f"The vault of {name} through its own keyed door, as its lead: notes (plan, decision, result), the room, the asks."}),
+        f"{at}/plugins/{plugin}/mcp_config.json, for a harness on A (the lead sees the server as {plugin}_oneiron; a session allows its tools with the permission mcp({plugin}_oneiron/*); with the sandbox on, Antigravity starts it outside the sandbox):",
+        company[4],
+        f"{at}/hooks.json, for a harness on A (SessionStart: the vault's recall reaches the lead as a system message and the turn is opened in the room; Stop: the turn is kept in the room, with the notes the lead wrote in it):",
+        hooks(here),
+        f"{at}/plugins/{plugin}/mcp_config.json, for a harness on another machine (the server runs on A, through ssh):",
+        company[6],
+        f"{at}/hooks.json, for a harness on another machine (the two hook lines run on A, through ssh):",
+        hooks(there),
+    ] + company[-2:]
 owners = [
     f"for the holder of the vault's Owner key alone, on A (no line of the company's; the Owner's side of the door): the open asks of the room of {name}, each with its turn, its messages and its text:",
     f"ONEIRON_DOOR={q(door)} {q(program)} call talk.read.asks --place {q(place)} null",
@@ -277,16 +327,25 @@ turn_kept() {
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
-case "$#:${1:-}" in 1:-*|0:*) sed -n '2,23p' "$0"; exit 2 ;; 1:*) NAME=$1 ;; *) sed -n '2,23p' "$0"; exit 2 ;; esac
+NAME=""; HARNESS=claude-code
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --harness) [ $# -ge 2 ] || { sed -n '2,27p' "$0"; exit 2; }; HARNESS=$2; shift 2 ;;
+    -*) sed -n '2,27p' "$0"; exit 2 ;;
+    *) [ -z "$NAME" ] || { sed -n '2,27p' "$0"; exit 2; }; NAME=$1; shift ;;
+  esac
+done
+case "$HARNESS" in claude-code) KEPT="" ;; antigravity) KEPT=.antigravity ;; *) sed -n '2,27p' "$0"; exit 2 ;; esac
+[ -n "$NAME" ] || { sed -n '2,27p' "$0"; exit 2; }
 exec < /dev/null
 m1_config
 T=$(mktemp -d /tmp/m2-attach.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 WHY=""
 if trial_vault && attach "$NAME" && no_key_refused a && no_key_refused b && kit "$NAME" > "$T/kit" && kit "$NAME" owner > "$T/kit.owner"; then
-  ( umask 077; cp "$T/kit" "$FA/attach-$NAME.txt"; cp "$T/kit.owner" "$FA/attach-$NAME.owner.txt" )
+  ( umask 077; cp "$T/kit" "$FA/attach-$NAME$KEPT.txt"; cp "$T/kit.owner" "$FA/attach-$NAME.owner.txt" )
   cat "$T/kit" "$T/kit.owner"
-  echo "attach green: the company $NAME is attached to the vault ${A_VAULT:0:12}: its lead ${LEAD:0:12} speaks with its own key at the seats' side of A's door and of B's ($M1_HOST_B), which carries no call without a key; its room is ${ROOM:0:12}; the company's lines above are kept in $FA/attach-$NAME.txt (they name no socket of the Owner's) and the Owner's two commands in $FA/attach-$NAME.owner.txt"
+  echo "attach green: the company $NAME is attached to the vault ${A_VAULT:0:12}: its lead ${LEAD:0:12} speaks with its own key at the seats' side of A's door and of B's ($M1_HOST_B), which carries no call without a key; its room is ${ROOM:0:12}; the company's lines above are kept in $FA/attach-$NAME$KEPT.txt (they name no socket of the Owner's) and the Owner's two commands in $FA/attach-$NAME.owner.txt"
   exit 0
 fi
 echo "attach red: ${WHY:-no answer}"; exit 1

@@ -20,11 +20,16 @@ Each command below reads `ONEIRON_DOOR` (for an agent: `<seat door>`), `ONEIRON_
 
 `oneiron mcp` is a server on stdio. Its tools are the door's own verbs (`pack.list_verbs`, asked as the person), each with
 `.` written `_` (`notes_create`), its arguments `{"args": <the verb's input form as JSON>, "place": <a place>}`; a refusal is
-the tool's error in the Gate's words. Claude Code (`.mcp.json`) and Antigravity (MCP Servers, Manage, View raw config:
-`mcp_config.json`) take the same block. With Antigravity's sandbox on, the harness starts the server outside the sandbox.
+the tool's error in the Gate's words. Claude Code (`.mcp.json` in the workspace) and Antigravity take the same block:
 
     {"mcpServers": {"oneiron": {"command": "<path of oneiron>", "args": ["--as", "<key folder>", "mcp"],
       "env": {"ONEIRON_DOOR": "<seat door>", "ONEIRON_PLACE": "<place JSON>"}}}}
+
+Antigravity (its CLI and its app) reads it from a plugin of the workspace: `<workspace>/.agents/plugins/<name>/mcp_config.json`,
+beside `<workspace>/.agents/plugins/<name>/plugin.json` (`{"name": "<name>", "description": "..."}`). The lead sees the
+server as `<name>_oneiron`; a session allows its tools with the permission `mcp(<name>_oneiron/*)` (in print mode:
+`--settings '{"permissions": {"allow": ["mcp(<name>_oneiron/*)"]}}'`). With Antigravity's sandbox on, the harness starts
+the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the same block with no plugin around it.)
 
 ## The hooks: recall at the start of a turn, the turn kept at its end (tools/m2/step4.sh)
 
@@ -47,7 +52,22 @@ Claude Code, in `.claude/settings.json` (the hooks inherit `env`):
      "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "oneiron hook start"}]}],
                "Stop": [{"hooks": [{"type": "command", "command": "oneiron hook end"}]}]}}
 
-A company's loop (Antigravity has no hooks), with the same four variables set, around each turn:
+Antigravity, in `<workspace>/.agents/hooks.json` (a name, then its events; antigravity.google/docs/hooks). Its hooks get
+no `env` block and speak JSON both ways: a hook reads Antigravity's payload on its standard input (`lastUserInput`,
+`transcriptPath`) and answers with JSON. So each of the two commands names the four variables itself and runs the hook
+through a small adapter, which `tools/m2/attach.sh --harness antigravity` prints whole (`M2_ANTIGRAVITY_HOOK` there):
+
+    {"oneiron": {"SessionStart": [{"type": "command", "timeout": 60, "command": "python3 -c '<the adapter>' start env
+                   ONEIRON_DOOR=<seat door> ONEIRON_AS=<key folder> ONEIRON_PLACE='<place JSON>' ONEIRON_ROOM=<room> <oneiron>"}],
+                 "Stop": [{"type": "command", "timeout": 60, "command": "python3 -c '<the adapter>' end env ... <oneiron>"}]}}
+
+`SessionStart` hands `hook start` the session's prompt and gives the recall to the lead as a system message
+(`{"injectSteps": [{"systemMessage": {"systemMessage": <the recall>}}]}`); `Stop` hands `hook end` what was asked and what
+the lead said (the `PLANNER_RESPONSE` rows with `content` after the last `USER_INPUT` of the transcript) and answers
+`{"decision": "stop"}`. A turn of a company's lead is one session (`agy -p`), so the pair brackets the turn. A hook has
+30 seconds unless `timeout` says more.
+
+A company's loop that runs the hooks itself, with the same four variables set, around each turn:
 
     oneiron hook start --query "$TASK" > recall.txt          # before: recall.txt goes to the lead with the task
     printf 'asked: %s\ndone and said: %s\n' "$TASK" "$RESULT" | oneiron hook end   # after: the turn is kept
@@ -84,6 +104,14 @@ the Owner with. No line of it names `<keys>/door`. After them it prints, and kee
 the Owner's two commands at his own side of the door: `oneiron call talk.read.asks` lists the room's open asks, and a
 `talk.turn.post` in the ask's thread that names its message answers one.
 `bash tools/m2/rehearse.sh` runs the whole kit once, with the printed lines alone, in a throwaway vault.
+
+`bash tools/m2/attach.sh --harness antigravity <company>` (Claude Code's lines are the default) prints the company's lines
+as Antigravity's files instead, each ready to write into the lead's workspace, and keeps them in
+`attach-<company>.antigravity.txt`: `.agents/plugins/oneiron-vault/plugin.json` and `mcp_config.json`, and
+`.agents/hooks.json`, each for a harness on A and for one on another machine (through ssh), all with the seat door alone.
+`bash tools/m2/attach_antigravity.sh` checks them in a vault of its own: the files parse, the two hook commands answer
+Antigravity's payloads through the seat door and the MCP command lists the seat's tools. It starts no Antigravity
+session: what Antigravity itself does with the files (the events it fires, the payload of each) is taken from its docs.
 
 Step 7 of M2 (`tools/m2/step7.sh`) reads the trial vault through the company's seat door alone, with the lead's key, and
 is green when the company's room holds a real turn of the lead: opened by `hook start` and completed by `hook end` with the lead's key, naming at least one plan, decision or result

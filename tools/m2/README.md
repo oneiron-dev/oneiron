@@ -36,6 +36,14 @@ key of one's own is read to sign and nothing of its folder is held (`OwnKey::ope
 `Keystore::read`, core/core-secret/src/keystore.rs); `keystore.lock` guards the folder's writer (`key new`, a host's own
 keystore), not a process that signs.
 
+`bash tools/m2/attach.sh --harness antigravity <company>` (row attach-antigravity; Claude Code's lines are the default) prints the
+company's lines as Antigravity's files, each ready to write into the lead's workspace: the plugin with the MCP server
+(`.agents/plugins/oneiron-vault/plugin.json` and `mcp_config.json`) and `.agents/hooks.json` with the two hook lines (SessionStart
+and Stop, through the adapter `M2_ANTIGRAVITY_HOOK` of attach.sh, which speaks Antigravity's JSON to the two hook commands), kept
+in `attach-<company>.antigravity.txt`. `bash tools/m2/attach_antigravity.sh` checks them alone, in its own vault: the files parse
+as JSON, the two hook commands answer Antigravity's payloads through the keyed door, the MCP command lists the seat's tools; it
+prints `attach antigravity green: ...` or `attach antigravity red: ...`.
+
 `bash tools/m2/model_beside.sh` (row m2-model-beside): the door answers while a model call is open. Alone, in its own vault on A
 and on B, with a model server of its own that holds its answer 30 seconds (`held_model.py`); it prints `model beside green: ...`
 or `model beside red: ...`. The piece that runs an effect beside the host's loop is `hosts/node/src/outside/beside.rs`: a port
