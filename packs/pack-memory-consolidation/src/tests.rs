@@ -162,3 +162,15 @@ proptest::proptest! {
         }
     }
 }
+
+/// Line 29 of the second reading: a cursor that goes on after a claim's key is written from that claim (an erase of
+/// the claim takes it); a cursor that holds no key is written from nothing.
+#[test]
+fn a_cursor_that_holds_a_claims_key_is_written_from_that_claim_and_one_with_no_key_from_nothing() {
+    use crate::forms::CursorRow;
+    use core_pack_api::rows::store::RowKey;
+    let after = vec![7u8; 66];
+    let cursor = CursorRow { after: Some(after.clone()), ..CursorRow::default() };
+    assert_eq!(crate::body::cursor_written_from(&cursor), Some(RowKey::new(core_pack_api::rows::memory::TABLE_CLAIM, after)));
+    assert_eq!(crate::body::cursor_written_from(&CursorRow::default()), None);
+}

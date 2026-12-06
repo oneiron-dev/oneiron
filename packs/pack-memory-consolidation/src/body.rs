@@ -64,6 +64,11 @@ fn job_cursor_key() -> RowKey {
     RowKey::by_id(kinds::TABLE_CURSOR, Id::of(CURSOR_KEY, &[b"the upkeep's job"]))
 }
 
+/// The claim a cursor row is written from: the one whose key it holds to go on after, if any.
+pub fn cursor_written_from(cursor: &CursorRow) -> Option<RowKey> {
+    cursor.after.as_ref().map(|after| RowKey::new(TABLE_CLAIM, after.clone()))
+}
+
 /// The claims one run of the upkeep counts: written from the cursor's moment (inclusive) until the moment its pass
 /// began (exclusive). The cutoff is fixed when the pass begins and kept in the cursor row while the pass goes on, so
 /// a claim written after the pass began is counted by the next pass, once, whatever its key.
@@ -476,7 +481,16 @@ impl ConsolidateBody {
             markers_owed: cursor.markers_owed.saturating_add(run.markers_owed),
         };
         let draft = Draft::in_form(job_cursor_key(), kinds::CURSOR, cx.place, &next).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the cursor does not encode: {e}")))?;
-        Ok(Answer { output: encode(&run), batch: batch.put(draft), ..Answer::default() })
+        // A cursor that holds a claim's key is written FROM that claim: an erase of the claim takes the cursor (the
+        // next run is a full pass), so no key of an erased claim stays in it (line 29 of the second reading). The
+        // cursor rows of the first build (one per place) are no longer read: the job deletes them.
+        let stale = view.scan(&kinds::TABLE_CURSOR, &[]).into_iter().map(|(stored, _)| RowKey::new(kinds::TABLE_CURSOR, stored)).filter(|key| *key != job_cursor_key());
+        let batch = stale.fold(batch, |batch, key| batch.delete(key));
+        let cursor = match cursor_written_from(&next) {
+            Some(claim) => core.memory().put_table_row(view, self.kind(&kinds::CURSOR), &self.write_context(cx, core), draft, &[claim])?,
+            None => Batch::new().put(draft),
+        };
+        Ok(Answer { output: encode(&run), batch: batch.and(cursor), ..Answer::default() })
     }
 
     /// The marker over the live replacements `members` of one claim, at their one place, written by a person's act.
@@ -582,13 +596,13 @@ impl ConsolidateBody {
             }
         }
         // A strength row is counted as the page gives it: its claim shown and every source of it shown now.
-        health.strength_rows = view
-            .scan(&kinds::TABLE_STRENGTH, &[])
-            .into_iter()
-            .filter(|(_, row)| row.kind == kinds::STRENGTH && row.place.is_inside(&cx.place))
-            .filter_map(|(stored, _)| stored.strip_suffix(b"/strength").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())))
-            .filter(|claim_key| self.claim_shown(cx, view, core, claim_key).is_ok() && self.every_source_shown(view, core, claim_key))
-            .count() as u32;
+        // Walked in bounded windows, as the page reads them (line 15's twin): the table is never held whole.
+        let read = |after: Option<&[u8]>, window: usize| view.scan_range(&kinds::TABLE_STRENGTH, &after.map(|a| [a, &[0]].concat()).unwrap_or_default(), None, window);
+        let (counted, _, _) = page_in_windows(read, None, usize::MAX, |stored, row: Row| {
+            let claim_key = stored.strip_suffix(b"/strength").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())).filter(|_| row.kind == kinds::STRENGTH && row.place.is_inside(&cx.place));
+            Ok::<_, Refusal>(claim_key.filter(|key| self.claim_shown(cx, view, core, key).is_ok() && self.every_source_shown(view, core, key)).map(|_| ()))
+        })?;
+        health.strength_rows = counted.len() as u32;
         if let Some(told) = view.get(&job_cursor_key()).and_then(|row| row.read_in_form::<CursorRow>().ok()) {
             (health.upkeep_refused, health.upkeep_refused_word, health.markers_owed) = (told.refused, told.refused_word, told.markers_owed);
         }
