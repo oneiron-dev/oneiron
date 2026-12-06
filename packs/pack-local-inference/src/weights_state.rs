@@ -7,8 +7,8 @@
 //! row is `Present` only when EVERY pinned file was checked, in the pin's order, in ONE run of the fetch: a fetch
 //! cut by a close starts again and checks every file from its first byte (the old record went in last; a list of
 //! checked files from a cut run is trusted for nothing). A want of a pin that is present changes nothing; a want
-//! of a failed one wants it again. A drop removes the row; a want and one fetch bring the same hashes back (the key
-//! is the pin's digest).
+//! of a wanted one arms its fetch again; a want of a failed one wants it again. A drop removes the row; a want and
+//! one fetch bring the same hashes back (the key is the pin's digest).
 //! Not kept: the stamps of verified files and the reuse of an installed directory without hashing (a cache: none;
 //! the organ hashes at each fetch), the quarantine of a mismatched install (the organ's files), the token.
 
@@ -22,11 +22,13 @@ pub fn wanted(pin: ModelPin, pin_digest: String, licence_shown: bool) -> Weights
     WeightsRow { pin, pin_digest, licence_shown, state: WeightsState::Wanted, checked: Vec::new() }
 }
 
-/// What a want does to the row that stands (None: no row). `None` back: the want changes nothing (already wanted or
-/// present: the fetch job is not armed again).
+/// What a want does to the row that stands. `None` back: the want changes nothing and arms nothing (present). A
+/// wanted row is handed back as it is, to be armed again (arming again replaces the time: a fetch whose arming was
+/// lost is never stuck); a failed one is wanted again from the first file.
 pub fn want_again(row: &WeightsRow) -> Option<WeightsRow> {
     match row.state {
-        WeightsState::Wanted | WeightsState::Present => None,
+        WeightsState::Present => None,
+        WeightsState::Wanted => Some(row.clone()),
         WeightsState::Failed { .. } => Some(WeightsRow { state: WeightsState::Wanted, checked: Vec::new(), ..row.clone() }),
     }
 }
@@ -113,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fetch_cut_by_a_close_checks_every_file_again_from_the_first() {
+    fn a_new_fetch_run_after_a_cut_one_checks_every_file_again_from_the_first() {
         let half = file_held(&wanted(pin(), "d".into(), true), "LICENSE", 11, &digest(DIGEST_A));
         assert_eq!(half.state, WeightsState::Wanted);
         assert!(!loadable(&half), "half of the pin is not loaded");
@@ -134,10 +136,12 @@ mod tests {
     }
 
     #[test]
-    fn a_want_of_a_failed_pin_wants_it_again_and_of_a_present_one_changes_nothing() {
+    fn a_want_of_a_failed_or_wanted_pin_arms_it_again_and_of_a_present_one_changes_nothing() {
         let failed = file_held(&wanted(pin(), "d".into(), true), "LICENSE", 1, &digest(DIGEST_A));
         assert_eq!(want_again(&failed).map(|r| r.state), Some(WeightsState::Wanted));
         assert_eq!(want_again(&fetched_whole(&wanted(pin(), "d".into(), true))), None);
+        let still_wanted = wanted(pin(), "d".into(), true);
+        assert_eq!(want_again(&still_wanted), Some(still_wanted.clone()), "a wanted row is armed again, never stuck");
     }
 
     proptest! {

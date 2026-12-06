@@ -30,7 +30,7 @@ pub enum WantOutcome {
 }
 
 /// `local.weights.want`: the pin is checked, the licence line shown where a yes is needed, the row put Wanted and the
-/// fetch armed; a pin present or already wanted changes nothing; a failed one is wanted again.
+/// fetch armed; a pin present changes nothing; one already wanted is armed again; a failed one is wanted again.
 pub fn want(asked: &WantAsked, standing: Option<&WeightsRow>, pin_digest: String, noncommercial_without_yes: bool) -> WantOutcome {
     if let Err(refusal) = check_pin(&asked.pin) {
         return WantOutcome::PinRefused(refusal);
