@@ -165,7 +165,7 @@ impl PrivateThread {
         &self.log
     }
 
-    fn fold(&self) -> BTreeMap<Id, MemberFold> {
+    pub(crate) fn fold(&self) -> BTreeMap<Id, MemberFold> {
         self.log.fold(&NoRoles)
     }
 
@@ -214,7 +214,15 @@ impl PrivateThread {
     /// gives "from now" only. The Owner gives either.
     pub fn add_by(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         let on = self.footing(actor, standing, history == History::Full)?;
-        self.added(actor.who, on, who, history, at)
+        self.added(actor.who, on, who, history, at, false)
+    }
+
+    /// [`Self::add_by`] of a person this thread's log holds erased and whom People let back in, as the act knew it
+    /// (as [`crate::room::RoomRoster::add_let_back_in`]): the Gate calls it only on People's answer. It can NOT bring
+    /// back a window from before the erasure, nor add anyone People still holds out.
+    pub fn add_let_back_in(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
+        let on = self.footing(actor, standing, history == History::Full)?;
+        self.added(actor.who, on, who, history, at, true)
     }
 
     /// Removes `who`: access ends from that moment (SP-3).
@@ -226,7 +234,7 @@ impl PrivateThread {
     /// Adds `who`, by the thread's starter (the old signature; see [`Self::add_by`]).
     pub fn add(&self, actor: &Actor, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
         self.require_starter(actor)?;
-        self.added(actor.who, self.basis(self.state_of(&actor.who) == ThreadState::In), who, history, at)
+        self.added(actor.who, self.basis(self.state_of(&actor.who) == ThreadState::In), who, history, at, false)
     }
 
     /// Removes `who`, by the starter (the old signature; see [`Self::remove_by`]).
@@ -235,8 +243,8 @@ impl PrivateThread {
         self.removed(actor.who, self.basis(self.state_of(&actor.who) == ThreadState::In), who, at)
     }
 
-    fn added(&self, by: Id, on: Basis, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
-        crate::room::refuse_erased(&self.log, &who)?;
+    fn added(&self, by: Id, on: Basis, who: Id, history: History, at: Moment, let_back_in: bool) -> Result<Changed<PrivateThread>, Refusal> {
+        crate::room::refuse_erased(&self.log, &who, let_back_in)?;
         THREAD_LIFE.go(self.state_of(&who), ThreadMove::Add, ThreadState::In)?;
         Ok(self.with(at, by, on, ChangeWhat::Add { who, history, role: None }))
     }
@@ -284,6 +292,7 @@ impl PrivateThread {
         let known = PrivateThread { log: self.log.as_proved_for(line, after)?, ..self.clone() };
         let actor = Actor { who: mover.who, kind: mover.kind };
         let again = match line.what() {
+            ChangeWhat::Add { who, history, .. } if mover.let_back_in == Some(*who) => known.add_let_back_in(&actor, mover.standing, *who, *history, line.at())?,
             ChangeWhat::Add { who, history, .. } => known.add_by(&actor, mover.standing, *who, *history, line.at())?,
             ChangeWhat::Leave { .. } => known.leave(&actor, line.at())?,
             ChangeWhat::Remove { who } => known.remove_by(&actor, mover.standing, *who, line.at())?,

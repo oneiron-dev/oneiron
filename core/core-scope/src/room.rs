@@ -53,10 +53,10 @@ pub static ROOM_LIFE: Life<RoomState, RoomMove> = Life {
 /// Gate declares it in Setting's catalogue and hands its value in; Scope reads no Setting.
 pub const SETTING_AGENT_JOINS_BY_ITSELF: Name = Name::new("scope.room.agent_joins_by_itself");
 
-/// An erased person is added to no roster again.
-pub(crate) fn refuse_erased(log: &ChangeLog, who: &Id) -> Result<(), Refusal> {
-    match log.is_erased(who) {
-        true => Err(Refusal::new(words::PERSON_ERASED, format!("{who} was erased from the vault and is added to no roster"))),
+/// An erased person is added to no roster again, unless People let them back in (`let_back_in`, handed in by the Gate).
+pub(crate) fn refuse_erased(log: &ChangeLog, who: &Id, let_back_in: bool) -> Result<(), Refusal> {
+    match log.is_erased(who) && !let_back_in {
+        true => Err(Refusal::new(words::PERSON_ERASED, format!("{who} was erased from the vault and is added to no roster until People lets them back in"))),
         false => Ok(()),
     }
 }
@@ -148,7 +148,7 @@ impl RoomRoster {
         &self.log
     }
 
-    fn fold(&self) -> BTreeMap<Id, MemberFold> {
+    pub(crate) fn fold(&self) -> BTreeMap<Id, MemberFold> {
         self.log.fold(&self.roles)
     }
 
@@ -198,6 +198,19 @@ impl RoomRoster {
 
     /// [`Self::add`] by a mover whose standing in the vault the Gate proved.
     pub fn add_by(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, role: Option<Name>, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        self.add_judged(actor, standing, who, history, role, at, false)
+    }
+
+    /// [`Self::add_by`] of a person this room's log holds erased and whom People let back in, as the act knew it: the
+    /// Gate calls it only on People's answer (`erased_before` says no after a put-out). It adds as any add does, under
+    /// the same powers and roles; it can NOT bring back a window from before the erasure, nor add anyone People still
+    /// holds out.
+    pub fn add_let_back_in(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, role: Option<Name>, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        self.add_judged(actor, standing, who, history, role, at, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_judged(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, role: Option<Name>, at: Moment, let_back_in: bool) -> Result<Changed<RoomRoster>, Refusal> {
         if actor.who == who && actor.kind == ActorKind::Agent {
             return Err(self.joins_only_when_added(&who));
         }
@@ -205,7 +218,7 @@ impl RoomRoster {
         let role = role.unwrap_or_else(|| self.roles.on_add().clone());
         let what = ChangeWhat::Add { who, history, role: Some(role.clone()) };
         let on = self.require_powers(&fold, actor, standing, &what)?;
-        refuse_erased(&self.log, &who)?;
+        refuse_erased(&self.log, &who, let_back_in)?;
         if self.roles.get(&role).is_none() {
             return Err(Refusal::new(words::UNKNOWN_ROLE, format!("the room {} declares no role {role}", self.room)));
         }
@@ -230,7 +243,7 @@ impl RoomRoster {
         if !setting_is_on {
             return Err(self.joins_only_when_added(&agent.who));
         }
-        refuse_erased(&self.log, &agent.who)?;
+        refuse_erased(&self.log, &agent.who, false)?;
         ROOM_LIFE.go(self.state_of(&agent.who), RoomMove::Add, RoomState::In)?;
         Ok(self.with(at, agent.who, Basis::Outside, ChangeWhat::Add { who: agent.who, history: History::FromNow, role: Some(self.roles.on_add().clone()) }))
     }
@@ -297,7 +310,7 @@ impl RoomRoster {
         let actor = Actor { who: mover.who, kind: mover.kind };
         let again = match line.what() {
             ChangeWhat::Add { who, .. } if *who == mover.who && mover.kind == ActorKind::Agent => known.join_by_itself(&actor, mover.agent_joins_by_itself, line.at())?,
-            ChangeWhat::Add { who, history, role } => known.add_by(&actor, mover.standing, *who, *history, role.clone(), line.at())?,
+            ChangeWhat::Add { who, history, role } => known.add_judged(&actor, mover.standing, *who, *history, role.clone(), line.at(), mover.let_back_in == Some(*who))?,
             ChangeWhat::SetRole { who, role } => known.set_role_by(&actor, mover.standing, *who, role.clone(), line.at())?,
             ChangeWhat::Leave { .. } => known.leave(&actor, line.at())?,
             ChangeWhat::Remove { who } => known.remove_by(&actor, mover.standing, *who, line.at())?,

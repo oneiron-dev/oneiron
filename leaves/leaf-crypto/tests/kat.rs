@@ -296,3 +296,61 @@ fn slhdsa_sha2_256s_acvp_sigver_and_siggen() {
         .expect("sign");
     assert_eq!(sig.to_vec(), hex_field(&v, n, "signature"));
 }
+
+/// ML-DSA-87 SigGen and SigVer (FIPS 204, external interface, pure) against NIST's ACVP
+/// vectors, as the SLH-DSA ones stand: from the published expanded key the deterministic
+/// signer and the hedged signer (with the prompt's randomness) give the published
+/// signature, with the empty context the leaf signs under and with a context; the verifier
+/// gives each published verdict, a refusal among them.
+#[test]
+fn mldsa87_acvp_siggen_and_sigver() {
+    use ml_dsa::{B32, ExpandedSigningKey, MlDsa87, Signature, VerifyingKey};
+    let v = vectors();
+    for mode in ["deterministic", "hedged"] {
+        for case in ["empty_context", "context"] {
+            let n = &format!("mldsa87_acvp_siggen_{mode}_{case}");
+            #[expect(deprecated, reason = "ACVP signing vectors carry the expanded key form")]
+            let sk = ExpandedSigningKey::<MlDsa87>::from_expanded(
+                &Array::try_from(hex_field(&v, n, "sk").as_slice()).expect("sk"),
+            );
+            let (msg, ctx) = (hex_field(&v, n, "message"), hex_field(&v, n, "context"));
+            let sig = match mode {
+                "deterministic" => sk.sign_deterministic(&msg, &ctx).expect("sign"),
+                _ => {
+                    let rnd = B32::try_from(hex_field(&v, n, "rnd").as_slice()).expect("rnd");
+                    sk.sign_internal(&[&[0, ctx.len() as u8], &ctx, &msg], &rnd)
+                }
+            };
+            assert_eq!(sig.encode().to_vec(), hex_field(&v, n, "signature"), "{n}");
+        }
+    }
+    for case in ["empty_context", "context", "refused"] {
+        let n = &format!("mldsa87_acvp_sigver_{case}");
+        let vk = VerifyingKey::<MlDsa87>::decode(
+            &Array::try_from(hex_field(&v, n, "pk").as_slice()).expect("pk"),
+        );
+        let sig = Signature::<MlDsa87>::try_from(hex_field(&v, n, "signature").as_slice());
+        let verified = sig.is_ok_and(|sig| {
+            vk.verify_with_context(&hex_field(&v, n, "message"), &hex_field(&v, n, "context"), &sig)
+        });
+        let expected = v[n.as_str()]["testPassed"].as_str().expect("a verdict") == "True";
+        assert_eq!(verified, expected, "{n}");
+    }
+}
+
+/// ML-DSA-87 KeyGen (FIPS 204 Algorithm 6) through the leaf's own key: the IETF LAMPS
+/// example key, its seed `00 01 .. 1f`, gives the published 2,592-byte public key, and
+/// the leaf's reader takes that key back unchanged.
+#[test]
+fn mldsa87_lamps_example_keygen() {
+    let v = vectors();
+    let n = "mldsa87_keygen_lamps";
+    let seed = arr32(&hex_field(&v, n, "seed"));
+    let public = leaf_crypto::SigningKey::mldsa87_from_seed(&seed)
+        .verifying_key()
+        .to_bytes();
+    assert_eq!(public, hex_field(&v, n, "pk"));
+    let read = leaf_crypto::VerifyingKey::from_bytes(leaf_crypto::SuiteId::SIG_MLDSA87_V1, &public)
+        .expect("the published key reads");
+    assert_eq!(read.to_bytes(), public);
+}

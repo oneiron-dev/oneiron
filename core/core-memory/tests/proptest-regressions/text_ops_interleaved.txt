@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 12bf4e14b1aae1d98507214de389589d06dea87f49115f0fc65fe247dfb4b2ad # shrinks to acts = [Op(false, 1, 0, ""), OldDoor(false, 0, 0, ""), EraseOldDoor(false), OldDoor(false, 0, 0, "a"), EraseOp(false, 0)]
+cc b98bc48e98f37557fd593df7816c544bc2740d705d84647154a96325a179d1c6 # shrinks to acts = [OldDoor(true, 3, 0, ""), Op(true, 0, 3, "MCR"), Meet, OldDoor(false, 1, 0, ""), OldDoor(false, 0, 0, ""), EraseOp(true, 0), Pin(false)]
+cc a0f14afabfcfa47980e5abb6934a0add293d728821a27415ad671ff281ea1b19 # shrinks to acts = [EraseOldDoor(false), Pin(true), Meet]

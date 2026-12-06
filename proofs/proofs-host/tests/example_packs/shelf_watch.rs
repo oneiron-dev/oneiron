@@ -4,8 +4,8 @@
 //! What it shows: a kind of a plain table whose rows are read by "anyone in the place"
 //! (`ReaderRule::AnyoneInThePlace`) is told to a pack that lists it in `hears`, where that pack's own Grant reaches
 //! the row's place, and the entry reads the row through the view of its own act, as it reads a row of Memory's. A
-//! kind with another reader rule (the library's cards, read by the readers of their sources) is listed too, and
-//! nothing of it is told. The names are the publisher's, spelt here a second time.
+//! kind read by the readers of its sources (the library's cards) is told where the pack's own act may read the row
+//! by that rule: its place and every source of it (need CHID-N4). The names are the publisher's, spelt here a second time.
 
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
@@ -18,7 +18,7 @@ pub const PACK: Name = Name::new("shelfwatch");
 
 /// The library's plain table read by anyone in the place.
 pub const HEARD_SHELF: Name = Name::new("library.shelf");
-/// The library's plain table read by the readers of its sources: listed, and never told.
+/// The library's plain table read by the readers of its sources: told where the pack may read the card's page.
 pub const HEARD_CARD: Name = Name::new("library.card");
 
 /// The entry that hears: the job, and the verb of the same name that only the core calls.

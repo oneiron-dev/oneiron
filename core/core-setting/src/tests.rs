@@ -9,6 +9,7 @@ use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
 mod accepted_keys;
+mod body_read;
 mod deep_value;
 mod list_of_changes;
 mod projection_at_open;
@@ -16,8 +17,11 @@ mod rooting_batch;
 mod row_act;
 mod row_making;
 mod row_place;
+mod one_judge;
+mod parallel_proposal;
 mod row_unsigned;
 mod supplied_rule;
+mod signed_line;
 mod unreadable_standing;
 
 const P: Purpose = Purpose::new("test.setting");
@@ -510,7 +514,7 @@ fn act(name: &str, writes: Vec<SlotWrite>) -> TestAct {
 fn fold(part: &mut SettingPart, a: &TestAct, proofs: &ActProofs, keys: &KeyTable) -> Result<(), core_base::register::Refusal> {
     use crate::slot::{CountsBy, SettingAct, fold_act_per_key};
     let by_proofs = |_: &Name, place: &SettingPlace| if place.row().is_some() { CountsBy::NotHeld } else { CountsBy::Proofs };
-    fold_act_per_key(part, &SettingAct { id: a.id, kind: &a.kind, payload: &a.payload }, keys, &by_proofs, proofs, ChangeSigner::UnderGrant, &BTreeSet::new(), false)
+    fold_act_per_key(part, &SettingAct { id: a.id, kind: &a.kind, payload: &a.payload, line: None, asks: None }, keys, &by_proofs, proofs, ChangeSigner::UnderGrant, &BTreeSet::new(), false)
 }
 
 fn vault_slot(key: &Name) -> SlotId {

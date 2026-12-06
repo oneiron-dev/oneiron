@@ -1,0 +1,46 @@
+[package]
+name = "pack-maker-feedback"
+description = "Feedback to makers: what a vault tells the maker of something it runs, and what a maker's vault takes in."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core. The outside crates are the old code's, for reading
+# and writing text: serde_json for the signature's canonical wire body;
+# rmp-serde for the bundle's named MessagePack; unicode-normalization, unicode-script and
+# icu_segmenter for the verbatim check of an invented example, which folds and splits words as the old check did.
+# All are already in the workspace's lock file.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+serde_json = { workspace = true }
+rmp-serde = { workspace = true }
+# The code host takes a bundle as text: the old wire carried its MessagePack as base64 in the issue body.
+base64 = "=0.22.1"
+unicode-normalization = "0.1"
+unicode-script = "0.5"
+icu_segmenter = { version = "2.2", default-features = false, features = ["compiled_data", "auto"] }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-secret = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+pack-hubs = { path = "../pack-hubs" }
+pack-model-routing = { path = "../pack-model-routing" }
+pack-self-heal = { path = "../pack-self-heal" }
+pack-tasks = { path = "../pack-tasks" }
+proptest = { workspace = true }
+rmpv = { workspace = true, features = ["with-serde"] }
+
+# The tests through the base host are ONE binary.
+[[test]]
+name = "feedback"
+path = "tests/feedback/main.rs"

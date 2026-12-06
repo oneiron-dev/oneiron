@@ -24,6 +24,7 @@ core-machine = { workspace = true }
 core-pack = { workspace = true }
 core-pack-api = { workspace = true }
 core-people = { workspace = true }
+core-project = { workspace = true }
 core-replica = { workspace = true }
 core-secret = { workspace = true }
 core-setting = { workspace = true }
@@ -36,4 +37,4 @@ tempfile = { workspace = true }
 # The crate's own tests use each helper once, on the core alone.
 [dev-dependencies]
 # The example pack that hears (`tests/example_packs/labels.rs`) hears the notes pack: its tests install both.
-pack-notes = { path = "../../packs/pack-notes" }
+proofs-test-client = { path = "../proofs-test-client" }

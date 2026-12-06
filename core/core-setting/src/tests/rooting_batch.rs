@@ -28,7 +28,7 @@ fn revision_table() -> KeyTable {
     let key = KeyDecl::new(REVISION, Value::Int(1), Value::Int(i64::MAX), CompareRule::OrderedNeverMerged).supplied_rule(REVISION_RULE).risky();
     let mut all = decls();
     all.push((CORE, key));
-    KeyTable::build_with(all, [(CORE, REVISION_RULE, SuppliedRule { no_wider: larger_is_no_wider, check: one_step })]).expect("the revision key holds together")
+    KeyTable::build_with(all, [(CORE, REVISION_RULE, SuppliedRule { no_wider: larger_is_no_wider, check: one_step, check_signed: None })]).expect("the revision key holds together")
 }
 
 /// One act of `kind` that writes the revision at the vault.

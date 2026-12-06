@@ -5,11 +5,13 @@ use crate::{GateTwins, Vault, Who, decode, encode, id, line_spec, read_verbs, va
 use core_gate::CallAnswer;
 use core_gate::core_body::part_a::memory::{self as memory_verbs, PutEntityInput, PutRecordInput};
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
+use core_gate::core_body::part_a::scope::{self as scope_verbs, History, Nothing, RoomAdd, ThreadAdd};
 use core_gate::core_body::part_b::line as line_verbs;
 use core_line::LineId;
 use core_people::PersonId;
 use core_project::ProjectId;
 use core_grant::Reach;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::setting::Value;
@@ -17,7 +19,7 @@ use core_pack_api::rows::memory::{EntityId, Source};
 use core_pack_api::rows::scope::{Axis, Place, level};
 use core_pack_api::rows::store::RowKey;
 use core_secret::{KeyHandle, Keystore};
-use pack_notes::forms::PutArgs;
+use proofs_test_client::forms::PutArgs;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Whose reads are compared.
@@ -53,6 +55,12 @@ pub struct Scene {
     pub hidden_project: Option<ProjectId>,
     /// An entity at the garden, written in every twin (`memory.read_document` is asked about it), or why the bench could not write it.
     pub document: Result<EntityId, String>,
+    /// A room inside the garden, made in every twin, with the reader and the other person in it (`scope.read_roster`
+    /// is asked about it).
+    pub room: Id,
+    /// The rosters only the woven twin holds, each with what hides it from the reader: a private thread of the room
+    /// with a member added, the reader not in it, at a place inside the garden; and a room at the cellar.
+    pub hidden_rosters: Vec<(&'static str, Id)>,
     /// An entity at the cellar, and a cap switched on at the hidden line (a value of a family
     /// key at one item): both in the woven twin only, when the reader's Grant does not reach the cellar.
     pub hidden_document: Option<EntityId>,
@@ -75,6 +83,9 @@ pub struct Scene {
 pub struct Base {
     pub reader: KeyHandle,
     pub other: KeyHandle,
+    /// The persons who sign with `reader` and with `other`.
+    pub reader_person: PersonId,
+    pub other_person: PersonId,
     pub owner: PersonId,
     /// A key on a device of the Owner's own, which signs a project's birth.
     pub owners_device: KeyHandle,
@@ -82,6 +93,8 @@ pub struct Base {
     pub project: ProjectId,
     pub document: Result<EntityId, String>,
     pub readable: Vec<RowKey>,
+    /// The garden's room, with the reader and the other person in it.
+    pub room: Id,
 }
 
 /// An entity of Memory's contact kind, made by `act`; its id comes from its kind and its origin. No kind this build
@@ -149,7 +162,7 @@ impl Scene {
         base.never_asks(owner, other.0);
         let first = key_of(base.act(&devices, Who::Owner, &memory_verbs::PUT_RECORD, encode(&record("seeds for the garden", "first", level::PRIVATE)), garden))
             .unwrap_or_else(|why| panic!("the Owner's record in the garden: {why}"));
-        crate::done(base.act(&devices, Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: "buy seeds for the tomatoes".into() }), garden));
+        crate::done(base.act(&devices, Who::Owner, &proofs_test_client::verbs::PUT, encode(&PutArgs { text: "buy seeds for the tomatoes".into() }), garden));
         // A plot in the garden with a value of the plots pack's key set at it: what `setting.read_at_row` answers about.
         crate::done(base.act(&devices, Who::Owner, &crate::plots::PUT, encode(&"garden bed".to_string()), garden));
         crate::done(base.act(&devices, Who::Owner, &setting_verbs::SET_AT_ROW, encode(&water_days_at("garden bed", 5)), garden));
@@ -165,7 +178,25 @@ impl Scene {
         // `memory.read_document` answer about.
         crate::done(base.act(&devices, Who::Owner, &setting_verbs::SET, cap_of(line, 100), vault_place()));
         let document = document("a contact of the garden", |verb, args| base.act(&devices, Who::Owner, verb, args, garden));
-        (base, devices, Base { reader: reader_key, other: other_key, owner, owners_device, line, project, document, readable: vec![first] })
+        // A room inside the garden with the reader and the other person in it: what `scope.read_roster` answers about.
+        let room_place = Scene::room_place(garden);
+        let room: Id = crate::done_as(base.act(&devices, Who::Owner, &scope_verbs::MAKE_ROOM, encode(&Nothing), room_place));
+        for who in [reader, other] {
+            crate::done(base.act(&devices, Who::Owner, &scope_verbs::ADD_TO_ROOM, encode(&RoomAdd { room, who: who.0, history: History::FromNow, role: None }), room_place));
+        }
+        (base, devices, Base { reader: reader_key, other: other_key, reader_person: reader, other_person: other, owner, owners_device, line, project, document, readable: vec![first], room })
+    }
+
+    /// The garden's room: a place inside the garden, on the facet axis, so that a thread of the room can have a place
+    /// of its own inside the garden too (Scope's start: a thread shares no row with its room).
+    pub fn room_place(garden: Place) -> Place {
+        Place { facet: Axis::One(id("the garden room's facet")), ..garden }
+    }
+
+    /// A private thread's place inside the garden, apart from the room's: the reader of one place reaches it, and
+    /// only the thread's own roster keeps the reader out.
+    pub fn private_thread_place(garden: Place) -> Place {
+        Place { facet: Axis::One(id("a private thread's facet")), ..garden }
     }
 
     /// The scene: the base, copied into its twins, then the hidden acts woven into the second.
@@ -176,7 +207,7 @@ impl Scene {
         let garden = Place { world, facet: Axis::Whole, relationship: Axis::One(id("the garden's thread")), project: Axis::Whole };
         let thread = Place { world, facet: Axis::Whole, relationship: Axis::One(id("another person's own thread")), project: Axis::Whole };
         let cellar = Place::whole_world(id("the cellar's world"));
-        let (base, devices, Base { reader, other, owner, owners_device, line, project, document: page, mut readable }) = Scene::base(reader_of, garden, thread);
+        let (base, devices, Base { reader, other, other_person, owner, reader_person: _, owners_device, line, project, document: page, mut readable, room }) = Scene::base(reader_of, garden, thread);
         let twins = GateTwins::of(base, devices, reader, garden);
         let put = |who: Who, text: &str, origin: &str, band: u8, place: Place| key_of(twins.hidden(who, &memory_verbs::PUT_RECORD, encode(&record(text, origin, band)), place));
 
@@ -187,6 +218,7 @@ impl Scene {
         let mut hidden_project = None;
         let mut hidden_document = None;
         let mut hidden_cap = false;
+        let mut hidden_rosters = Vec::new();
         let mut woven = |what: &'static str, made: Result<RowKey, String>| match made {
             Ok(key) => hidden.push((what, key)),
             Err(why) => not_woven.push(format!("{what}: {why}")),
@@ -234,11 +266,29 @@ impl Scene {
                 ("a note of the notes pack at a place the reader's Grant does not reach", "seeds noted in the cellar", cellar),
                 ("a note of the notes pack in another reader's own thread", "seeds noted in the thread", thread),
             ] {
-                match landed(twins.hidden(Who::Owner, &pack_notes::verbs::PUT, encode(&PutArgs { text: text.into() }), place)) {
+                match landed(twins.hidden(Who::Owner, &proofs_test_client::verbs::PUT, encode(&PutArgs { text: text.into() }), place)) {
                     Ok(()) => hidden_notes.push(what),
                     Err(why) => not_woven.push(format!("{what}: {why}")),
                 }
             }
+        }
+        // Rosters the reader is not in, for both readers: a private thread of the garden's room, inside the garden,
+        // with the other person added to it; and a room at the cellar (out of the reader of one place's reach too).
+        let in_thread = Scene::private_thread_place(garden);
+        match twins.hidden(Who::Owner, &scope_verbs::START_THREAD, encode(&room), in_thread) {
+            CallAnswer::Done { output, .. } => {
+                let thread: Id = decode(&output);
+                let add = ThreadAdd { thread, who: other_person.0, history: History::Full };
+                match landed(twins.hidden(Who::Owner, &scope_verbs::ADD_TO_THREAD, encode(&add), in_thread)) {
+                    Ok(()) => hidden_rosters.push(("a private thread of the garden's room, a member added, the reader not in it", thread)),
+                    Err(why) => not_woven.push(format!("a member added to a private thread of the garden's room: {why}")),
+                }
+            }
+            other => not_woven.push(format!("a private thread of the garden's room: {:?}", landed(other))),
+        }
+        match twins.hidden(Who::Owner, &scope_verbs::MAKE_ROOM, encode(&Nothing), cellar) {
+            CallAnswer::Done { output, .. } => hidden_rosters.push(("a room at the cellar, the reader not in it", decode(&output))),
+            other => not_woven.push(format!("a room at the cellar: {:?}", landed(other))),
         }
         // A Grant's sight is every moment up to band 3 (`core-gate-read`, `judge.rs`, where a Grant's reach becomes
         // a `Sight`): below the sealed band no band and no window hides a row from a holder at its place.
@@ -259,7 +309,7 @@ impl Scene {
         for _ in 0..2 {
             twins.tick_every_twin();
         }
-        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, owner, line, hidden_line, project, hidden_project, document: page, hidden_document, hidden_cap, readable, hidden, hidden_notes, not_woven, write_after };
+        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, owner, line, hidden_line, project, hidden_project, document: page, room, hidden_rosters, hidden_document, hidden_cap, readable, hidden, hidden_notes, not_woven, write_after };
         let keys: Vec<RowKey> = scene.readable.iter().chain(scene.hidden.iter().map(|(_, key)| key)).cloned().collect();
         for key in keys {
             scene.twins.ask_about(key);

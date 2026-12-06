@@ -29,10 +29,16 @@ pub fn kinds() -> Vec<KindDecl> {
 
     let mut contact = KindDecl::new(KIND_CONTACT, TABLE_ENTITY, Shape::Entity { document: None });
     contact.indexed = Indexed { words: true, vector: false, graph: true };
-    contact.erased_with = [vec![KIND_CLAIM, KIND_EDGE, KIND_DOCUMENT_EDIT], with_any_row.clone()].concat();
+    contact.erased_with = [vec![KIND_CLAIM, KIND_EDGE, KIND_DOCUMENT_EDIT, crate::text_ops::KIND_DOCUMENT_OP, crate::layout_ops::KIND_LAYOUT_OP], with_any_row.clone()].concat();
 
     let mut edit = KindDecl::new(KIND_DOCUMENT_EDIT, TABLE_DOCUMENT, Shape::Table);
     edit.erased_with = with_any_row.clone();
+    // Need G37: a text operation is a row of the same table, and goes as an edit goes.
+    let mut op = KindDecl::new(crate::text_ops::KIND_DOCUMENT_OP, TABLE_DOCUMENT, Shape::Table);
+    op.erased_with = with_any_row.clone();
+    // Need G48: a layout operation is a row of the same table too, and goes as an edit goes.
+    let mut layout_op = KindDecl::new(crate::layout_ops::KIND_LAYOUT_OP, TABLE_DOCUMENT, Shape::Table);
+    layout_op.erased_with = with_any_row.clone();
 
     let mut edge = KindDecl::new(KIND_EDGE, TABLE_EDGE, Shape::Table);
     edge.indexed = Indexed { words: false, vector: false, graph: true };
@@ -67,6 +73,8 @@ pub fn kinds() -> Vec<KindDecl> {
         claim,
         contact,
         edit,
+        op,
+        layout_op,
         edge,
         lineage,
         mark(KIND_REDACTION_MARK),
@@ -75,6 +83,13 @@ pub fn kinds() -> Vec<KindDecl> {
         archive,
         swept,
         by_key,
+        // The row only named holders read: a held row's holders travel with it, as its lineage does.
+        KindDecl::new(core_rows::memory::KIND_HOLDERS, core_rows::memory::TABLE_HOLDERS, Shape::Table),
+        // PERSONBAND-OWNER-READ: the Owner's access log of this machine's acts; the Gate writes it, no body does.
+        KindDecl::new(core_rows::memory::KIND_OWNER_ACCESS, core_rows::memory::TABLE_OWNER_ACCESS, Shape::Table)
+            .stays_on_one_machine("the Owner's access log names the acts of this machine; a second machine judges its own"),
+        // Need TASK-ABOUT-READ: an entity's erase-only bind to a row travels as the entity does.
+        KindDecl::new(crate::goes_with::KIND_GOES_WITH, crate::goes_with::TABLE_GOES_WITH, Shape::Table),
     ]
     .into_iter()
     .chain(crate::index::index_kinds())

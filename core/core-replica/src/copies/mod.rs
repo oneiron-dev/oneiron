@@ -38,7 +38,7 @@ mod legal_tests;
 pub(crate) mod handover_arrival_tests;
 
 pub use archive::{
-    Attached, BringIn, BringInReport, BringInStep, BroughtIn, CarriedSecret, Fullness, MembersRowsCarried, PersonalRows, TakeOut, TakenOut,
+    Approved, Attached, BringIn, BringInReport, BringInStep, BroughtIn, CarriedSecret, Fullness, MembersRowsCarried, PersonalRows, TakeOut, TakenOut,
     VaultArchive, approve_retained, attached_files, bring_in, bring_in_with_zones, drop_retained, export_fullness, take_out, take_out_judged,
     verify_archive,
 };
@@ -53,7 +53,7 @@ pub use image::{ImageForm, KeyCustody, RestoreFacts, RestoreReport, RestoreStep,
 #[cfg(test)]
 pub(crate) use image::restore_over_live_under;
 pub use join::{
-    CopiesPart, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, WorkOnCopy, fold_act, join_on_owners_word,
+    CopiesPart, KIND_ACT_NO_OTHER_MACHINE_LEFT, NoOtherMachineLeft, WorkOnCopy, fold_act, join_on_owners_word, joined_on_owners_word,
     join_through_joined_machine, may_run, may_vouch, record_own_enrolment,
 };
 pub use legal::{LegalOrder, SealForOwner, SealedCopyForLegalOrder, legal_copy_binding, make_sealed_copy};

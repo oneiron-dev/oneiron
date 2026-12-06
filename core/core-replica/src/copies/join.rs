@@ -115,7 +115,7 @@ pub fn join_through_joined_machine(
 ) -> Result<Batch, Refusal> {
     let (row, body) = unjoined(view)?;
     let enrolment = body.enrolment.ok_or_else(|| refuse(words::NO_OWN_ENROLMENT, "this copy has no enrolment of its own yet"))?;
-    if !act.verify() || !ancestry.contains(&act.id()) || !ancestry.is_ancestor(&enrolment, &act.id()) {
+    if !core_vault::log::counts_in_log(view, act) || !ancestry.contains(&act.id()) || !ancestry.is_ancestor(&enrolment, &act.id()) {
         return Err(refuse(words::ENROLMENT_NOT_AN_ANCESTOR, "the act does not have this install's own enrolment among its ancestors"));
     }
     if own_keys.contains(&act.body.signer) {
@@ -151,6 +151,17 @@ pub fn join_on_owners_word(view: &dyn View, act: &SignedAct, owner_keys: &BTreeS
     }
     COPY_BACK_LIFE.go(CopyBackState::RestoredNotJoinedNoOtherMachineLeft, CopyBackMove::JoinOnOwnersWord, CopyBackState::Joined)?;
     Ok(joined(&row, body, JoinedBy::OwnersWord(act.id())))
+}
+
+/// The owner's act by which this copy joined on his word that no other machine is left, when it joined that way: the
+/// policy of encryption its backup held is then not sealed under until the owner states the policy again in an act
+/// written after this one (the switch's design, part 15, R7). `None` for a copy that joined through a joined machine
+/// (the live chain came with the join), that has not joined, or that never came back from an image or an archive.
+pub fn joined_on_owners_word(view: &dyn View) -> Option<ActId> {
+    match copy_state_row(view)?.1.joined_by? {
+        JoinedBy::OwnersWord(act) => Some(act),
+        JoinedBy::ThroughJoinedMachine(_) => None,
+    }
 }
 
 /// This part's share of the folded state: the copies that joined on the owner's word, by storage id.

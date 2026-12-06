@@ -1,0 +1,43 @@
+[package]
+name = "pack-claim-extraction"
+description = "Claim extraction: reads someone's own words and answers with candidates bound to an exact quote."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The old reply wire (`executor/extraction/wire.rs`) read the model's reply with serde_json.
+serde_json = { workspace = true }
+# The old name rules (`extracted_people.rs`, through the old analyzer's `normalize.rs`) folded a name with ICU4X:
+# NFKC and case folding. Brought at the versions and features `leaves/leaf-analyzer` already builds.
+icu_normalizer = { version = "2.2", default-features = false, features = ["compiled_data"] }
+icu_casemap = { version = "2.2", default-features = false, features = ["compiled_data"] }
+# The old sieve rules (`dreamer_wake/sieve/rules.rs`) matched their nine date patterns with `regex`: at the
+# version the workspace's lock already holds, with only the Unicode classes and case folding the patterns use.
+regex = { version = "1.13.1", default-features = false, features = ["std", "unicode-perl", "unicode-case"] }
+
+[dev-dependencies]
+core-gate = { workspace = true }
+core-grant = { workspace = true }
+core-pack = { workspace = true }
+core-setting = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
+# Landed packs whose kinds this pack hears or whose verb it calls: compared byte for byte in the tests.
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
+pack-tagging = { path = "../pack-tagging" }
+pack-model-routing = { path = "../pack-model-routing" }
+pack-entity-resolution = { path = "../pack-entity-resolution" }
+
+[[test]]
+name = "claim_extraction"
+path = "tests/claim_extraction/main.rs"

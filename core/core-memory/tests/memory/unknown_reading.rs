@@ -15,28 +15,28 @@ fn elsewhere() -> Place {
     Place::whole_world(id("another world"))
 }
 /// A reader of both places up to `floor`.
-fn reader(floor: u8) -> ScopeValue {
+pub(super) fn reader(floor: u8) -> ScopeValue {
     let sight = |place| Sight { place, window: Window::ALWAYS, floor };
     ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![sight(whole()), sight(elsewhere())] }
 }
-fn note(band: u8, place: Place) -> NewEntity {
+pub(super) fn note(band: u8, place: Place) -> NewEntity {
     NewEntity { level: band, place, ..page("act-1/note", Some("the heron stands"), vec![]) }
 }
-fn put(v: &mut Vault, at: u64, new: NewEntity) -> RowKey {
+pub(super) fn put(v: &mut Vault, at: u64, new: NewEntity) -> RowKey {
     let (eid, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &page_kind(), &human(at), new).expect("the entity is put");
     v.apply(&human(at), batch);
     entity_key(eid)
 }
-fn put_card(v: &mut Vault, at: u64, card: &RowKey, from: &[RowKey]) {
+pub(super) fn put_card(v: &mut Vault, at: u64, card: &RowKey, from: &[RowKey]) {
     let draft = Draft::of(card.clone(), card_kind().name, whole(), &"a card of the note".to_string());
     let batch = put_table_row(&v.view(), SideRows(&v.view()), &|_: &RowKey| true, &card_kind(), &human(at), draft, from).expect("the card is put");
     v.apply(&human(at), batch);
 }
-fn card_shown_to(v: &Vault, card: &RowKey, to: &ScopeValue) -> bool {
+pub(super) fn card_shown_to(v: &Vault, card: &RowKey, to: &ScopeValue) -> bool {
     let row = v.view().get(card).expect("the card stands");
     plain_row_shown_to(&v.view(), &card_kind(), card, &row, [to])
 }
-fn card(name: &[u8]) -> RowKey {
+pub(super) fn card(name: &[u8]) -> RowKey {
     RowKey::new(card_kind().table, name)
 }
 
@@ -92,7 +92,7 @@ fn a_row_one_write_made_from_a_source_in_two_states_opens_when_written_again_fro
     }
     let open = lineage_of(&v.view(), &c).expect("the lineage");
     assert_eq!(open.sources[&n], SourceMark::Seen { place: whole(), written: Moment(30), level: level::RESTRICTED });
-    assert!(open.kept_levels.is_empty() && open.sources.contains_key(&d), "nothing is kept beside a known reading, and no source is shed");
+    assert!(open.kept_levels.is_empty() && !open.sources.contains_key(&d), "nothing is kept beside a known reading, and a source not named again is shed (need CHID-N8)");
 
     // A row made anew from two states is closed the same way and opens the same way: the band is kept from its first write.
     let anew = card(b"card-of-both/2");

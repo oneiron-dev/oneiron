@@ -1,0 +1,203 @@
+//! The holders of a held row (`ReaderRule::Holders`; the row only named holders read, NOTE-N9 and its family): the
+//! side row that names them, written by Memory's move at the row's birth (it names its writer), read beside the row
+//! by the one judge of a read ([`crate::read`]), taken out with the row, and left by an erased person. A held row is
+//! read by its holders and by the vault's Owner, whose access is logged (`core_rows::memory::TABLE_OWNER_ACCESS`,
+//! the owner's ruling PERSONBAND-OWNER-READ): the log's keys and steps are here too.
+
+use crate::lineage::{Held, band_and_sources, shown};
+use crate::stored::Body;
+use crate::shapes::{key_bytes, key_from_bytes};
+use core_base::fingerprint::Id;
+use core_base::register::Name;
+use core_rows::memory::{Holder, Holders, KIND_HOLDERS, KIND_OWNER_ACCESS, OwnerAccess, OwnerAct, TABLE_HOLDERS, TABLE_OWNER_ACCESS};
+use core_rows::scope::{Place, level};
+use core_rows::store::{Batch, Expected, KindDecl, ReaderRule, Row, RowKey, View, Want};
+use core_scope::ScopeValue;
+use core_scope::reader::Asked;
+
+/// The key of a row's holders row: the row's own key under [`TABLE_HOLDERS`], as its lineage row is keyed.
+pub fn holders_key(row: &RowKey) -> RowKey {
+    RowKey::new(TABLE_HOLDERS, key_bytes(row))
+}
+
+/// The row a holders row is about, from its key: the inverse of [`holders_key`] (fails closed).
+pub fn row_of_holders_key(key: &RowKey) -> Option<RowKey> {
+    let row = (key.table == TABLE_HOLDERS).then(|| key_from_bytes(&key.key)).flatten()?;
+    (holders_key(&row) == *key).then_some(row)
+}
+
+/// The holders of the row at `key` as `view` holds them: `None` for a row that is not held. A holders row that does
+/// not read answers a list of nobody, read by nobody (it fails closed, never open).
+pub fn holders_of(view: &dyn View, key: &RowKey) -> Option<Holders> {
+    let stands = view.get(&holders_key(key))?;
+    Some(stands.body::<Holders>().unwrap_or(Holders { named: Vec::new() }))
+}
+
+/// The holders row of a row BORN now (`key`, written at `place` by `writer`) of a kind that declares
+/// `ReaderRule::Holders`: a list that names its writer, in the row's own batch, expected absent. A kind with any other rule adds
+/// nothing. A rewrite of a row that stands never writes it: only a give changes a list (a later run).
+pub(crate) fn with_holders_at_birth(batch: Batch, kind: &KindDecl, writer: Id, key: &RowKey, place: Place) -> Batch {
+    let ReaderRule::Holders = kind.readers else { return batch };
+    let at = holders_key(key);
+    batch.expect(at.clone(), Expected::Absent).put(crate::stored::draft(at, KIND_HOLDERS, place, &Holders::of_writer(writer)))
+}
+
+/// Every holders list on a row's way to a reader: the row's own, the subject entity's of a claim (a claim about a
+/// held entity says something of it), and each source's of its lineage (a row written from a held row carries its
+/// words). Empty for a row nothing held reaches; one more read per source only for a row with a lineage.
+pub(crate) fn on_the_way(view: &dyn View, key: &RowKey, lineage: &Held) -> Vec<Holders> {
+    let subject = core_rows::memory::claim_of_key(key).map(|(entity, _)| crate::entity_key(entity));
+    let sources = match lineage {
+        Held::Lineage(lineage) => lineage.sources.keys().cloned().collect(),
+        Held::Ground | Held::Unreadable => Vec::new(),
+    };
+    // A row of a kind that declares `Holders` with no list stands held by no member (the Owner alone), never open.
+    let held_by_its_kind = |on: &RowKey| view.get(on).filter(|row| view.kind_of(&row.kind) == Some(ReaderRule::Holders)).map(|_| Holders { named: Vec::new() });
+    std::iter::once(key.clone()).chain(subject).chain(sources).filter_map(|on| holders_of(view, &on).or_else(|| held_by_its_kind(&on))).collect()
+}
+
+/// The holders rule beside the band, for ONE reader's own value (`scope`): true where every holders list on the
+/// row's way ([`on_the_way`]) admits the reader by Scope's judge (`core_scope::reader::held_row_readable`) at the
+/// row's place, moment and sources; true for a row no list reaches. It narrows what the band admits; it never
+/// widens it.
+pub(crate) fn held_admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held, on_the_way: &[Holders]) -> bool {
+    let (level, sources) = band_and_sources(level, lineage);
+    let asked = Asked { row: shown(row.place, row.stamp.when, level), sources, body: () };
+    on_the_way.iter().all(|holders| core_scope::reader::held_row_readable(scope, holders, &asked))
+}
+
+/// The erase of a person: every holders list that names them, written again without them, in the erase's commit.
+/// A row whose last person holder went is read by nobody, or by the Owner alone where its kind said so. It scans
+/// the holders table once.
+pub fn holders_without(view: &dyn View, person: Id) -> Batch {
+    let gone = Holder::Person(person);
+    let mut batch = Batch::new();
+    for (key, row) in view.scan(&TABLE_HOLDERS, b"") {
+        let Some(mut holders) = row.body::<Holders>().filter(|holders| holders.named.contains(&gone)) else { continue };
+        holders.named.retain(|holder| *holder != gone);
+        let key = RowKey::new(TABLE_HOLDERS, key);
+        batch = batch.expect(key.clone(), Expected::Version(row.version())).put(crate::stored::draft(key, KIND_HOLDERS, row.place, &holders));
+    }
+    batch
+}
+
+/// True when the row at `key` is HELD: a holders list stands for it, or it stands and its kind declares
+/// `ReaderRule::Holders` (such a row with no list is held by no member: [`on_the_way`]). THE one test of "held" for
+/// every answer that names a row: the view's index arm, a receipt line, the commit's rule, the Owner's access record.
+pub fn is_held(view: &dyn View, key: &RowKey) -> bool {
+    holders_of(view, key).is_some() || view.get(key).is_some_and(|row| view.kind_of(&row.kind) == Some(ReaderRule::Holders))
+}
+
+/// The row the row at `key` speaks of: the row it is a side row of (its lineage, mark, archive mark, holders row, an
+/// access record of the Owner's), the entity it, or the row it is a side row of, is a document row of (the mark of an
+/// edit speaks of its entity), else itself. So a receipt line of an access record is judged as a line of its row.
+pub fn row_named_by(key: &RowKey) -> RowKey {
+    let about = crate::keys::row_of_side_key(key).or_else(|| row_of_owner_access_key(key)).unwrap_or_else(|| key.clone());
+    crate::keys::entity_of_document_key(&about).map(crate::entity_key).unwrap_or(about)
+}
+
+/// The held rows whose words the row at `key` carries ([`is_held`] each): the row it speaks of ([`row_named_by`]), the
+/// subject of a claim, and each source of its lineage, as [`on_the_way`] judges a read. What an access record names
+/// when the Owner is given a claim about a held row or a row written from one.
+pub fn held_rows_carried_by(view: &dyn View, key: &RowKey) -> Vec<RowKey> {
+    let row = row_named_by(key);
+    let subject = core_rows::memory::claim_of_key(&row).map(|(entity, _)| crate::entity_key(entity));
+    let sources: Vec<RowKey> = match crate::lineage::lineage_held(view, &row) {
+        Held::Lineage(lineage) => lineage.sources.keys().cloned().collect(),
+        Held::Ground | Held::Unreadable => Vec::new(),
+    };
+    std::iter::once(row).chain(subject).chain(sources).filter(|on| is_held(view, on)).collect()
+}
+
+/// Every row that has a holders list here: what an export of the whole vault gives of held rows.
+pub fn rows_with_holders(view: &dyn View) -> Vec<RowKey> {
+    view.scan(&TABLE_HOLDERS, b"").into_iter().filter_map(|(key, _)| row_of_holders_key(&RowKey::new(TABLE_HOLDERS, key))).collect()
+}
+
+/// True when the one judge of a read shows `own` (one reader's own value) the row at `key`, archived or not: what a
+/// write on a held row asks of its caller (a holder, or the Owner through `core_scope::reader::owner_access`).
+pub fn shown_ignoring_archive(view: &dyn View, own: &ScopeValue, key: &RowKey) -> bool {
+    crate::read_row_ignoring_archive(view, own, key).is_some() || crate::read_row_by_one_reader(view, own, key).is_some()
+}
+
+/// True when the row at `key`, or the held row it is a side row or a document row of ([`row_named_by`]), is HELD
+/// ([`is_held`]) and the one judge of a read withholds that row from `own` (one reader's own value): what a receipt
+/// line, a list of keys or any other answer that names a row must leave out (the key of a held row tells that it
+/// exists). False for a key that hangs on no held row, and for a held row no longer there (the receipt of the
+/// commit that took it out judges that one, by the holders row its own lines name).
+pub fn held_from(view: &dyn View, own: &ScopeValue, key: &RowKey) -> bool {
+    let row = row_named_by(key);
+    is_held(view, &row) && !shown_ignoring_archive(view, own, &row)
+}
+
+/// The key of one record of the Owner's access log (`core_rows::memory::TABLE_OWNER_ACCESS`): the row's key as its
+/// holders row is keyed (prefix-free), then the act's call, then the act's tag, so one row's records are one prefix.
+pub fn owner_access_key(row: &RowKey, call: Id, act: OwnerAct) -> RowKey {
+    RowKey::new(TABLE_OWNER_ACCESS, [key_bytes(row).as_slice(), &call.to_stored(), &[act as u8]].concat())
+}
+
+/// The row an access record's key names (the inverse of [`owner_access_key`]'s first part; fails closed).
+pub fn row_of_owner_access_key(key: &RowKey) -> Option<RowKey> {
+    let (row, rest) = (key.table == TABLE_OWNER_ACCESS).then(|| postcard::take_from_bytes::<RowKey>(&key.key).ok()).flatten()?;
+    (key_bytes(&row).len() + rest.len() == key.key.len()).then_some(row)
+}
+
+/// The step of one access record in the act's own batch, at the held row's place: expected absent, so a record is
+/// never written over and a commit that cannot write it lands nothing (the act's answer goes with it).
+pub fn owner_access_step(record: &OwnerAccess, place: Place) -> Batch {
+    let at = owner_access_key(&record.row, record.call, record.act);
+    batch_expecting_absent(at.clone()).put(crate::stored::draft(at, KIND_OWNER_ACCESS, place, record))
+}
+
+fn batch_expecting_absent(at: RowKey) -> Batch {
+    Batch::new().expect(at, Expected::Absent)
+}
+
+/// The access records of the row `row` (or of every row, `None`) as `view` holds them, in key order. A body's view
+/// gives none ([`TABLE_OWNER_ACCESS`] is no table it is shown); the core's log verb judges who is handed which.
+pub fn owner_access_of(view: &dyn View, row: Option<&RowKey>) -> Vec<OwnerAccess> {
+    let prefix = row.map(key_bytes).unwrap_or_default();
+    let records = view.scan(&TABLE_OWNER_ACCESS, &prefix).into_iter().filter_map(|(_, stored)| stored.body::<OwnerAccess>());
+    records.filter(|record| row.is_none_or(|row| record.row == *row)).collect()
+}
+
+/// The access records of `row` as deletes: they go with their row when it is taken out ([`crate::moves::take_out`]).
+pub(crate) fn owner_access_taken_out(view: &dyn View, row: &RowKey) -> Batch {
+    view.scan(&TABLE_OWNER_ACCESS, &key_bytes(row)).into_iter().fold(Batch::new(), |batch, (key, _)| batch.delete(RowKey::new(TABLE_OWNER_ACCESS, key)))
+}
+
+/// What a step of an act named `verb` does to the held row it names ([`row_named_by`]), as the access record words
+/// it: by the verb's last word for an erase, a delete, an archive or its restore; by the band of a put at the row
+/// itself (to the sealed band: a seal; to another band: a level change); else an edit.
+pub fn owner_act_of_step(view: &dyn View, verb: &Name, want: &Want) -> OwnerAct {
+    let last = verb.as_str().rsplit('.').next().unwrap_or_default();
+    if last.starts_with("erase") {
+        return OwnerAct::Erase;
+    }
+    if last.starts_with("delete") {
+        return OwnerAct::Delete;
+    }
+    if last.starts_with("archive") || last.starts_with("restore") {
+        return OwnerAct::Archive;
+    }
+    let Want::Put(d) = want else { return OwnerAct::Delete };
+    let now = view.get(&d.key).and_then(|stands| crate::shapes::level_of(view, &d.key, &stands));
+    match (now, level_in_body(&d.key.table, &d.body)) {
+        (Some(was), Some(level::SEALED)) if was != level::SEALED => OwnerAct::Seal,
+        (Some(was), Some(new)) if was != new => OwnerAct::Level,
+        _ => OwnerAct::Edit,
+    }
+}
+
+/// The band a content row's body carries, read whole by its table's form.
+fn level_in_body(table: &Name, body: &[u8]) -> Option<u8> {
+    use crate::stored::read_whole;
+    use core_rows::memory::{ClaimBody, EdgeBody, EntityBody, RecordBody, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY, TABLE_RECORD};
+    match table {
+        t if *t == TABLE_ENTITY => read_whole::<EntityBody>(body).map(|b| b.level),
+        t if *t == TABLE_RECORD => read_whole::<RecordBody>(body).map(|b| b.level),
+        t if *t == TABLE_CLAIM => read_whole::<ClaimBody>(body).map(|b| b.level),
+        t if *t == TABLE_EDGE => read_whole::<EdgeBody>(body).map(|b| b.level),
+        _ => None,
+    }
+}
