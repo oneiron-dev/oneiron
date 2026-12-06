@@ -212,6 +212,53 @@ fn a_path_that_refuses_loses_nothing_and_the_pause_between_tries_doubles_to_its_
     assert!(two.b_holds(b"a record written while the path was down"), "nothing was lost");
 }
 
+/// F28 of the batch read of M1, the promise: this machine's progress with another machine moves on that machine's
+/// word that its Gate applied the units, never on the path's taking them. The second machine is stopped while the
+/// Owner writes a record on the first: the path takes the first machine's units and they are lost before the second
+/// machine's loop had them. With no new commit, the first machine hands the same units again when its wait for the
+/// word is over (1 s, not sooner); the second machine, back, applies them and says so, and then nothing is handed
+/// again at that commit: a pair at rest stays at rest.
+#[test]
+fn units_lost_before_the_other_machine_applied_them_are_handed_again_at_the_same_commit_until_it_says_so() {
+    let mut two = Two::paired(|opening| opening);
+    two.rounds(4);
+    two.give_b_a_full_copy();
+    let b = two.b_id();
+    two.a.later(100);
+    write_record(&mut two.owners, "a record lost on the way and handed again");
+    let mut lost = 0;
+    for _ in 0..4 {
+        turns(&mut two.owners, 1);
+        lost += two.line.wire().port.take(b).len();
+    }
+    assert!(lost > 0, "the path took the first machine's units for the second, and they are lost");
+    let (commit, tried) = (two.owners.gate().seq(), two.line.tried(b));
+
+    turns(&mut two.owners, 3);
+    two.a.later(999);
+    turns(&mut two.owners, 3);
+    assert_eq!((two.owners.gate().seq(), two.line.tried(b)), (commit, tried), "while the wait for the other machine's word lasts, nothing is handed again");
+    two.a.later(1);
+    turns(&mut two.owners, 3);
+    assert_eq!((two.owners.gate().seq(), two.line.tried(b)), (commit, tried + 1), "the same units are handed again at the same commit, once");
+    assert!(two.line.wire().port.waiting_for(b) > 0, "the path holds them for the second machine");
+
+    let a = MachineId(two.owners.gate().machine());
+    let rest = (0..12).any(|_| {
+        let tried = (two.line.tried(a), two.line.tried(b));
+        two.rounds(1);
+        tried == (two.line.tried(a), two.line.tried(b))
+    });
+    assert!(rest, "the pair comes to rest: a round in which neither machine hands the other anything");
+    let (commit, tried) = (two.owners.gate().seq(), two.line.tried(b));
+    for _ in 0..8 {
+        two.a.later(30_000);
+        turns(&mut two.owners, 1);
+    }
+    assert_eq!((two.owners.gate().seq(), two.line.tried(b)), (commit, tried), "units the other machine said it applied are not handed again");
+    assert!(two.b_holds(b"a record lost on the way and handed again"), "nothing was lost");
+}
+
 /// Piece 4, the promise: a machine removed after its pairing is handed nothing more, though its loop and the
 /// Owner's go on and the Owner writes. While it is in, the same loop hands it what the Owner writes.
 #[test]

@@ -41,15 +41,22 @@ tick, then hand each machine what the Gate says it is owed (`carry_out`). THE HO
 is `Gate::units_for(peer)`, every piece of large bytes is `Gate::piece_for(peer, ask)`, and every unit and piece is judged
 by the Gate's `receive_asking`. The loop keeps carrier state only:
 - the frames on the path: every message is a kind byte and its bytes (unit 0, ask 1, piece 2: the ask's length in 4 bytes,
-  the ask, the piece). The Gate's own sends through the path (Replica's retry, an erase's marks) go through `UnitFrames`,
-  which frames them as units. A message of a kind not known here is handed to the Gate as it came: it refuses it with its word;
+  the ask, the piece; at 3: the sender's commit number before the units of one hand-over; applied 4: the receiver's word
+  for the hand-over at that commit number). The Gate's own sends through the path (Replica's retry, an erase's marks) go
+  through `UnitFrames`, which frames them as units. A message of a kind not known here is handed to the Gate as it came: it
+  refuses it with its word;
 - the asks: an ask of the Gate that no piece kept here answers is owed to the sending machine, the row waits (the report
   counts it in `waiting`, nothing of it written), and the run is handed in again in the turn its piece arrives; a newer run of
   the same sender replaces it (there is no cursor per peer: every run is the whole state its sender gives). A piece is kept
   only from a machine whose run waits here, until that run lands. A refused ask is answered with nothing;
-- the hand-overs: per machine, the commit its units were last handed at (`units_for` is asked again only after a commit),
-  and the pause after the path refused it: 1 s, doubled with each refusal in a row up to 60 s. Everything owed is kept while
-  it lasts; `run` sleeps until the earliest of the tick's next wake and the next try (never longer than `longest_sleep`);
+- the hand-overs: per machine, the commit it SAID IT APPLIED this machine's units of (F28 of the batch read of M1: progress
+  moves on the receiver's word, not on the path's taking the units, which says only that they wait in the other door's
+  memory). A receiver owes that word once its Gate took or knew a unit of the run and no row of it waits for a piece. Until
+  the word for the commit last handed at is in, `units_for` is asked again at the same commit after a wait of 1 s, doubled
+  with each hand-over in a row up to 60 s (the frames owed still go meanwhile); after it, only after a new commit: a pair
+  at rest hands nothing. And the pause after the path refused a machine: 1 s, doubled with each refusal in a row up to
+  60 s. Everything owed is kept while it lasts; `run` sleeps until the earliest of the tick's next wake and the next try
+  (never longer than `longest_sleep`);
 - the work of one turn: at most `Carriage::machines_a_turn` (16) machines are looked at, in turn from where the last turn
   stopped, each with at most one `units_for` and one send. The units a machine is handed are the Gate's whole answer (no
   cursor yet); a piece is bounded by the Gate's Setting for the bytes of one staging; a turn takes everything that arrived.
@@ -74,6 +81,9 @@ memory that can be taken down and counts what it carries, paired the real way, t
 - `carriage::a_machine_removed_after_its_pairing_is_handed_nothing_more` (piece 4);
 - `carriage::with_no_path_the_loop_turns_as_before_and_a_turn_costs_no_error` (piece 5: `NoPath`, the base host as it ships).
 Pieces 1 to 4 fail on the host before this run; piece 5 holds before and after.
+- `carriage::units_lost_before_the_other_machine_applied_them_are_handed_again_at_the_same_commit_until_it_says_so` (row
+  read-delivery-progress, F28: what the path took is lost before the other loop had it; the same units go again at the
+  same commit after 1 s, and not again once the other machine said it applied them).
 
 Where a stopwatch or a counter of the engine will hang in this crate (named, not built; the meter is a value handed in at
 open beside the ports, and the host owns the stopwatch because nothing below it reads a clock):
