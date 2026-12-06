@@ -2012,6 +2012,7 @@ dependencies = [
 name = "host-home"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-pack-api",
  "host-node",
  "pack-claim-extraction",

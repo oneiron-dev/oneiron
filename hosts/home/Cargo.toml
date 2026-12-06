@@ -26,6 +26,7 @@ pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
 pack-talk = { path = "../../packs/pack-talk" }
 
 [dev-dependencies]
+core-gate = { workspace = true }
 core-pack-api = { workspace = true }
 postcard = { workspace = true }
 proofs-host = { workspace = true }

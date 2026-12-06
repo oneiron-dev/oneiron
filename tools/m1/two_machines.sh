@@ -27,6 +27,8 @@ done
 for s in ${STEPS//,/ }; do case "$s" in 2|4|5|6|8) ;; *) echo "--steps takes 2, 4, 5, 6 and 8" >&2; exit 2 ;; esac; done
 m1_config
 M1_PROGRAM=${M1_PROGRAM:-}
+# a program named relative to where this was started is still found from each host's own folder
+case "$M1_PROGRAM" in ""|/*) ;; *) M1_PROGRAM=$PWD/$M1_PROGRAM ;; esac
 T=$(mktemp -d /tmp/m1-two.XXXXXX)
 trap m1_cleanup EXIT
 
@@ -71,17 +73,30 @@ step5() {
   ask "setting.set of model.roles on A" "$T/m4" oa call setting.set "$M1_ROLES_SET" || return 1
   ask "model.here.report on A" "$T/m5" oa call model.here.report --place "$PLACE" 'null' || return 1
   a_note "Orchard" "the pear tree was pruned in february and set fruit in may" || return 1
-  M1_CALL_SECS=${M1_MODEL_SECS:-600} ask "dreamer.pass on A" "$T/dp" oa call dreamer.pass --place "$PLACE" "$(fill "$M1_PASS" ROW "$(entity_key "$NOTE")")" || return 1
   # an awaited send: the call is answered "held", the request leaves at the host's next turn and the Gate runs the act again
-  # with the model's answer. The door has no way yet to read how a held call ended (the same call told again is refused
-  # gate.call_id_reused), so the step stays red here although the request reached the server.
-  if grep -q '"answer":"held"' "$T/dp"; then
-    WHY="dreamer.pass on A is held for the model's answer (its request leaves for $M1_MODEL_SERVER at the host's next turn); the door does not give the end of a held call, so the Dreamer's note is not read (missing: the end of a held call at the door)"; return 1
-  fi
+  # with the model's answer. The end of a held call is read by telling the SAME call again (the same name, arguments and
+  # place: a retry with the same id is the same act), until it is done or the call's own time has passed.
+  local pass; pass=$(fill "$M1_PASS" ROW "$(entity_key "$NOTE")")
+  local name; name="m1-pass-$(basename "$T")"
+  local secs=${M1_MODEL_SECS:-600} ends; ends=$(( $(date +%s) + secs ))
+  M1_CALL_SECS=$secs ask "dreamer.pass on A" "$T/dp" oa call dreamer.pass --place "$PLACE" --call "$name" "$pass" || return 1
+  while grep -q '"answer":"held"' "$T/dp"; do
+    [ "$(date +%s)" -lt "$ends" ] \
+      || { WHY="dreamer.pass on A is still held $secs s after it was told (its request left for $M1_MODEL_SERVER at the host's next turn; the same call told again answers held)"; return 1; }
+    sleep 1
+    M1_CALL_SECS=$secs ask "dreamer.pass on A, the same call told again" "$T/dp" oa call dreamer.pass --place "$PLACE" --call "$name" "$pass" || return 1
+  done
   local dn; dn=$(unwrap < "$T/dp" > "$T/dp.json" && jget "$T/dp.json" note) || { WHY="dreamer.pass answered no note: $(first "$T/dp")"; return 1; }
   ask "memory.read_row of the Dreamer's note on A" "$T/dr" oa call memory.read_row --place "$PLACE" "$(entity_key "$dn")" || return 1
   grep -q 'dreamer.note' "$T/dr" || { WHY="the Dreamer's row is no dreamer.note: $(first "$T/dr")"; return 1; }
-  WHY="dreamer.pass asked $M1_MODEL_ID at $M1_MODEL_SERVER once and wrote the dreamer.note $dn"
+  # a stand-in that keeps what it saw (stand_in_model.py <port> <seen file>, named here by M1_MODEL_SEEN) saw one request
+  local posts=""
+  if [ -n "${M1_MODEL_SEEN:-}" ]; then
+    posts=$(grep -c . "$M1_MODEL_SEEN" 2>/dev/null); posts=${posts:-0}
+    [ "$posts" = 1 ] || { WHY="the model server at $M1_MODEL_SERVER saw $posts requests for one pass, not one ($M1_MODEL_SEEN)"; return 1; }
+    posts="; the server saw exactly one POST"
+  fi
+  WHY="dreamer.pass was held, the same call told again answered done, and its dreamer.note $dn was read; $M1_MODEL_ID at $M1_MODEL_SERVER was asked once$posts"
 }
 
 # ---- STEP 6: the encryption policy stated, and one seal and one open under it (design (e)6; row policy-seal)

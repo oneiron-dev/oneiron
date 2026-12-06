@@ -3,8 +3,9 @@
 //! `model.generate.unkept`, and writes ONE `dreamer.note` whose `written_from` is every row it read: the reader rule
 //! and the erase of a source then come from Memory's lineage. A refusal writes nothing and sends nothing.
 //!
-//! The steps (the model-call design, part e): the bounds; the reads; the model's row by the switch and one read of
-//! `model.offers` (every able offer of the switch's model, none paid by use); the ask, which waits on `Held`; the note.
+//! The steps (the model-call design, part e): the bounds; the reads; the model's row by the switch and one
+//! `model.bind` (every able offer of the switch's model, none paid by use; its moment starts the call's deadline, the
+//! same at a run again); the ask, which waits on `Held`; the note.
 //! The kept output is ids and a count, no word of the model, so a repeat of the call after `Held` finds it.
 
 use crate::{PACK, keys, kinds, model, model_switch, note_fields};
@@ -157,9 +158,12 @@ pub mod routing {
         pub locality: Locality,
         pub paid: PaidBy,
     }
-    /// The head of `model.offers`' answer: the role and the able offers (what follows is not read).
+    /// The head of `model.bind`'s answer: the moment of the bind, then what `model.offers` shows, the role and the
+    /// able offers (what follows is not read). The Gate keeps the answer with the act that bound: a run again of
+    /// that act is handed the SAME moment.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct OffersHead {
+    pub struct BoundHead {
+        pub at: Moment,
         pub role: String,
         pub able: Vec<OfferAble>,
     }
@@ -360,15 +364,18 @@ fn pass(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &core_pack
     let row = model::row_in_force(&position);
     let role = row.position.as_str().to_string();
     let offers_asked = routing::OffersAsked { bind: routing::Bind::Role(role.clone()), kind: routing::CallKind::Generate };
-    let offers = match core.call_verb(&outside::MODEL_OFFERS, &framed(&offers_asked)) {
-        InnerCall::Done(bytes) => postcard::take_from_bytes::<routing::OffersHead>(&bytes).map(|(head, _)| head).ok(),
-        _ => None,
+    // The bind is an act of its own that the Gate keeps with this one: the pass that waited and runs again is handed
+    // the binding of its first run, with that run's moment.
+    let bound = match core.call_verb(&outside::MODEL_BIND, &framed(&offers_asked)) {
+        InnerCall::Done(bytes) => postcard::take_from_bytes::<routing::BoundHead>(&bytes).map(|(head, _)| head).ok(),
+        InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+        InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(Name::new("model.not_confirmed"), "this pass was bound before and its binding is not at hand: nothing is asked again")),
+        InnerCall::Refused(_) => None,
     };
     let of_the_switch = |able: &routing::OfferAble| able.model == row.model || able.model.ends_with(&format!("/{}", row.model));
-    let bound = offers.is_some_and(|head| !head.able.is_empty() && head.able.iter().all(|able| able.paid != routing::PaidBy::Use && of_the_switch(able)));
-    if !bound {
+    let Some(bound) = bound.filter(|head| !head.able.is_empty() && head.able.iter().all(|able| able.paid != routing::PaidBy::Use && of_the_switch(able))) else {
         return Err(Refusal::new(words::MODEL_NOT_BOUND, format!("the role {role} binds no able free offer of the switch's model")));
-    }
+    };
     // 4. ASK ONCE.
     let lines: String = rows.iter().zip(&read).map(|(key, one)| format!("[{}]\n{}\n\n", key_text(key), one.text)).collect();
     let wrap_ms = u64::try_from(int_key(cx, &keys::WAKE_WRAP_AFTER_MS, 180_000)).unwrap_or(0);
@@ -385,7 +392,9 @@ fn pass(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &core_pack
         tools: Vec::new(),
         params,
         schema: None,
-        deadline: Some(Moment(cx.at.0.saturating_add(wrap_ms))),
+        // The one deadline of the call, counted from the moment of the bind: the same at the first run and at the run
+        // again, so the pass that runs again asks with the request it waited on.
+        deadline: Some(Moment(bound.at.0.saturating_add(wrap_ms))),
         nobody_waits: false,
         voice: None,
     };

@@ -281,3 +281,201 @@ fn a_provider_key_put_at_the_door_reaches_the_service_in_its_header_once_and_is_
     let holding: Vec<_> = stored.iter().filter(|(_, bytes)| holds(bytes, KEY.as_bytes())).map(|(path, _)| path.display().to_string()).collect();
     assert!(holding.is_empty(), "files of the data folder hold the key: {holding:?}");
 }
+
+/// A chat-completions server on the loopback that answers every request with one sentence about a pear tree.
+fn a_model_server() -> Service {
+    let body = r#"{"id":"chatcmpl-1","object":"chat.completion","model":"own-model","choices":[{"index":0,"message":{"role":"assistant","content":"The pear tree was pruned in february and set fruit in may."},"finish_reason":"stop"}]}"#;
+    Service::start(vec![Route::new("POST", "/v1/chat/completions", move |_| Answer::new(200, body))])
+}
+
+/// A call at the door with its arguments as JSON text, under the call's name `call`.
+fn told(f: &Folders, verb: &str, args: &str, place: &str, call: &str) -> Output {
+    f.client(&["call", verb, args, "--place", place, "--call", call])
+}
+
+fn done_at_the_door(output: &Output, what: &str) -> Value {
+    assert!(output.status.success(), "{what} is done: {} {}", text(&output.stdout), text(&output.stderr));
+    let answer = json(output);
+    assert_eq!(answer["answer"], "done", "{what}: {answer}");
+    answer
+}
+
+/// Step 5 of M1 through the door of the real program, against the loopback service: the Owner's `dreamer.pass` is
+/// answered held (its one request leaves at the host's next turn); the SAME call told again, with the same name,
+/// arguments and place, answers its kept end, `PassDone`; the note it names reads as a `dreamer.note`; and the
+/// service saw exactly one request.
+#[test]
+fn a_held_call_told_again_at_the_door_with_the_same_id_answers_its_kept_end() {
+    let service = a_model_server();
+    let server = service.address().to_string();
+    let f = Folders::new();
+    f.make();
+    let host = f.run_with(&["--reach", &format!("{server}={server}")]);
+    let place = a_place();
+    for pack in ["notes", "model", "wire_chat", "dreamer"] {
+        let installed = f.client(&["install", pack]);
+        assert!(installed.status.success(), "install {pack}: {} {}", text(&installed.stdout), text(&installed.stderr));
+    }
+    let model = pack_dreamer::model::row(&pack_dreamer::model_switch::FIRST).expect("the switch's first position has its row").model.to_string();
+    let set_server = format!(r#"{{"key":"wire_chat.own_server","place":"Vault","value":{{"Text":"{server}"}}}}"#);
+    let provider = format!(r#"{{"name":"own-server","filler":"wire_chat","locality":"OwnServer","host":"{server}","base_path":"/v1","login":null,"codecs":{{"Generate":"openai.chat"}},"requests_a_minute":0,"cache":{{"warm_secs":0,"long_warm_secs":0,"blocks":0}},"prepaid":false,"sends_output_cap":false,"max_output_tokens":0}}"#);
+    let model_row = format!(r#"{{"id":"own/{model}","kinds":["Generate"],"takes_images":false,"takes_audio":false,"context_tokens":32768,"max_output_tokens":4096,"prices":{{"input":0,"output":0,"cache_read":0,"cache_write":0,"image":0,"audio_in_second":0,"audio_out_second":0}},"descriptions":["a model of our own","","",""],"scores":[],"retires_at":null,"abilities":[]}}"#);
+    let offer = format!(r#"{{"name":"offer-own-server","model":"own/{model}","provider":"own-server","wire_model":"{model}","kinds":["Generate"],"paid":"Free"}}"#);
+    let roles = r#"{"key":"model.roles","place":"Vault","value":{"Map":{"dreamer.model.first":{"List":[{"Text":"offer-own-server"}]}}}}"#;
+    let note = r#"{"kind":"observation","title":"Orchard","text":"the pear tree was pruned in february and set fruit in may","tags":[],"about":[],"overrides":{"extraction":null,"level":null,"retention":null,"archive_after_days":null},"source":"UserStated","written_from":[],"origin":null}"#;
+    done_at_the_door(&f.client(&["call", "setting.set", &set_server]), "setting.set of wire_chat.own_server");
+    done_at_the_door(&told(&f, "model.provider.put", &provider, &place, "provider"), "model.provider.put");
+    done_at_the_door(&told(&f, "model.model.put", &model_row, &place, "model"), "model.model.put");
+    done_at_the_door(&told(&f, "model.offer.put", &offer, &place, "offer"), "model.offer.put");
+    done_at_the_door(&f.client(&["call", "setting.set", roles]), "setting.set of model.roles");
+    done_at_the_door(&told(&f, "model.here.report", "null", &place, "here"), "model.here.report");
+    let created = done_at_the_door(&told(&f, "notes.create", note, &place, "note"), "notes.create");
+    let source = hex::decode_vec_any_case(created["output"]["note"].as_str().expect("the note's id")).expect("hex");
+    let pass = format!(r#"{{"rows":[{{"table":"memory.entity","key":{}}}]}}"#, serde_json::to_string(&source).expect("bytes"));
+
+    let first = told(&f, "dreamer.pass", &pass, &place, "the pass");
+    assert!(first.status.success(), "dreamer.pass: {} {}", text(&first.stdout), text(&first.stderr));
+    assert_eq!(json(&first)["answer"], "held", "the pass waits for the model's answer: {}", text(&first.stdout));
+
+    let start = Instant::now();
+    let ended = loop {
+        let again = told(&f, "dreamer.pass", &pass, &place, "the pass");
+        assert!(again.status.success(), "the same call told again is not refused: {} {}", text(&again.stdout), text(&again.stderr));
+        let answer = json(&again);
+        if answer["answer"] == "done" {
+            break answer;
+        }
+        assert_eq!(answer["answer"], "held", "{answer}");
+        assert!(start.elapsed() < Duration::from_secs(30), "the held pass ends within 30 s: {answer}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(ended["output"]["sources"], 1, "the kept end is PassDone: {ended}");
+    let dreamt = hex::decode_vec_any_case(ended["output"]["note"].as_str().expect("PassDone names its note")).expect("hex");
+    let read = done_at_the_door(&told(&f, "memory.read_row", &format!(r#"{{"table":"memory.entity","key":{}}}"#, serde_json::to_string(&dreamt).expect("bytes")), &place, "read"), "memory.read_row of the Dreamer's note");
+    assert!(read.to_string().contains("dreamer.note"), "the row PassDone names is a dreamer.note: {read}");
+    f.stop(host);
+    let seen = service.seen();
+    assert_eq!(seen.len(), 1, "the model server saw one request: {seen:?}");
+    assert_eq!((seen[0].method.as_str(), seen[0].path.as_str()), ("POST", "/v1/chat/completions"));
+}
+
+mod in_one_host {
+    use super::a_model_server;
+    use core_gate::core_body::part_a::memory::{SearchHit, SearchQuery};
+    use core_gate::core_body::part_a::setting::SET;
+    use core_gate::types::{CallAnswer, CallId};
+    use core_pack_api::ActInput;
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
+    use core_pack_api::rows::scope::Place;
+    use core_pack_api::rows::store::RowKey;
+    use pack_model_routing::forms::{CacheWindows, CallKind, Locality, Model, OfferRow, PaidBy, Prices, Provider, RowsChanged};
+    use pack_model_wire::Wire;
+    use pack_notes::forms::{CreateArgs, Created, Overrides};
+    use proofs_host::{Build, Vault, decode};
+    use std::collections::BTreeMap;
+
+    const SERVER: &str = "model.home.arpa";
+    const OFFER: &str = "offer-own-server";
+
+    fn home() -> Place {
+        Place::whole_world(Id::of(Purpose::new("host.home.test"), &[b"the home world"]))
+    }
+
+    /// The Gate's T1 with the Dreamer's pass, in one host with the real packs of step 5 and the loopback service:
+    /// the Owner's pass answers held and nothing has left; after the ticks the service has seen one request; the
+    /// same call with the same id and bytes answers done with `PassDone`; and its caller's `memory.search` finds
+    /// the note.
+    #[test]
+    fn the_note_of_a_held_pass_is_found_by_its_caller_after_the_ticks() {
+        let service = a_model_server();
+        let packs = || [pack_notes::declaration(), pack_model_routing::declaration(), pack_model_wire::declaration(Wire::Chat), pack_dreamer::declaration()];
+        let build = Build::default()
+            .with_pack(pack_notes::declaration(), pack_notes::body())
+            .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
+            .with_pack(pack_model_wire::declaration(Wire::Chat), pack_model_wire::body(Wire::Chat))
+            .with_pack(pack_dreamer::declaration(), pack_dreamer::body())
+            .reaching(SERVER, &service);
+        let mut vault = Vault::open(build);
+        for declaration in packs() {
+            vault.install(&declaration);
+        }
+        let set = vault.set(None, pack_model_wire::keys::CHAT_OWN_SERVER, Value::Text(SERVER.to_string()));
+        vault.done_or_confirmed(set, &SET);
+        let provider = Provider {
+            name: "own-server".to_string(),
+            filler: Name::new("wire_chat"),
+            locality: Locality::OwnServer,
+            host: Some(SERVER.to_string()),
+            base_path: "/v1".to_string(),
+            login: None,
+            codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
+            requests_a_minute: 0,
+            cache: CacheWindows::default(),
+            prepaid: false,
+            sends_output_cap: false,
+            max_output_tokens: 0,
+        };
+        let wire_model = pack_dreamer::model::row(&pack_dreamer::model_switch::FIRST).expect("the switch's first position has its row").model.to_string();
+        let model = Model {
+            id: format!("own/{wire_model}"),
+            kinds: vec![CallKind::Generate],
+            takes_images: false,
+            takes_audio: false,
+            context_tokens: 32_768,
+            max_output_tokens: 4_096,
+            prices: Prices::default(),
+            descriptions: ["a model of our own".to_string(), String::new(), String::new(), String::new()],
+            scores: Vec::new(),
+            retires_at: None,
+            abilities: Vec::new(),
+        };
+        let offer = OfferRow { name: OFFER.to_string(), model: model.id.clone(), provider: provider.name.clone(), wire_model, kinds: vec![CallKind::Generate], paid: PaidBy::Free, outside_agent: false };
+        let _: RowsChanged = vault.owner(pack_model_routing::verbs::PROVIDER_PUT, &provider, home());
+        let _: RowsChanged = vault.owner(pack_model_routing::verbs::MODEL_PUT, &model, home());
+        let _: RowsChanged = vault.owner(pack_model_routing::verbs::OFFER_PUT, &offer, home());
+        let roles = Value::Map(BTreeMap::from([(pack_dreamer::model_switch::FIRST.as_str().to_string(), Value::List(vec![Value::Text(OFFER.to_string())]))]));
+        let set = vault.set(None, pack_model_routing::keys::ROLES, roles);
+        vault.done_or_confirmed(set, &SET);
+        let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), home());
+        let note = CreateArgs {
+            kind: "observation".into(),
+            title: "Orchard".into(),
+            text: "the pear tree was pruned in february and set fruit in may".into(),
+            tags: Vec::new(),
+            about: Vec::new(),
+            overrides: Overrides::default(),
+            source: Source::UserStated,
+            written_from: Vec::new(),
+            origin: None,
+        };
+        let created: Created = vault.owner(Name::new("notes.create"), &note, home());
+
+        let call = CallId::of(&[b"the pass"]);
+        let asked = pack_dreamer::forms::PassAsked { rows: vec![RowKey::by_id(TABLE_ENTITY, created.note)] };
+        let input = ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode();
+        vault.machine.later(10);
+        let first = vault.host().call_with_this_machines_key(call, pack_dreamer::verbs::PASS, input.clone(), home()).expect("this machine keeps the Owner's key");
+        assert!(matches!(first, CallAnswer::Held { .. }), "the pass waits on the model's answer: {first:?}");
+        assert!(service.seen().is_empty(), "nothing leaves inside the call");
+
+        let (receipts, refused) = vault.ticks_and_refusals(8);
+        assert!(refused.is_empty(), "the ticks refuse nothing: {refused:?}");
+        assert_eq!(service.seen().len(), 1, "one request left at the ticks: {receipts:?}");
+
+        vault.machine.later(10);
+        let again = vault.host().call_with_this_machines_key(call, pack_dreamer::verbs::PASS, input, home()).expect("this machine keeps the Owner's key");
+        let CallAnswer::Done { output, .. } = again else { panic!("the same call with the same id and bytes answers its kept end: {again:?}; the ticks landed {receipts:?}") };
+        let passed: pack_dreamer::forms::PassDone = decode(&output);
+        assert_eq!(passed.sources, 1, "the note is written from the one row");
+        assert_eq!(service.seen().len(), 1, "the repeat sends nothing");
+
+        vault.ticks(3);
+        let query = SearchQuery { words: Some("pear".into()), vector: None, tables: Vec::new(), limit: 0 };
+        let hits: Vec<SearchHit> = vault.owner(Name::new("memory.search"), &query, home());
+        let found: Vec<&SearchHit> = hits.iter().filter(|hit| hit.row.kind == pack_dreamer::kinds::NOTE).collect();
+        assert_eq!(found.iter().map(|hit| hit.key.clone()).collect::<Vec<_>>(), vec![RowKey::by_id(TABLE_ENTITY, passed.note.0)], "the caller's search finds the Dreamer's note: {:?}", hits.iter().map(|hit| (&hit.key, &hit.row.kind)).collect::<Vec<_>>());
+    }
+}
