@@ -58,6 +58,30 @@ finds its inner act done and writes the mark then; a refusal of the outer act th
 claim restored with no fresh quiet window. One commit needs Memory's restore of a claim of the core's kind as a move
 the body joins to its own batch (need MC-4).
 
+## The old rules: ported back, and the departures kept (port lines 19 to 26 of the second reading)
+Ported back as they were (old file and lines in `PORTED.md`, "Ported back by the second mend run"): an exact
+restatement only beside ONE head and folding only for a predicate whose rule says so (19); an unvetted generated head
+restated is already said, FIX 12043, and a tool's or an import's evidence waits for a person at every lane (21); a
+marker open only while two members stand, FIX 3079 (23); the cohort is the old partition, its id bound to its
+members (26). The departures kept, one line each (why it is better, what the old rule cost):
+- 19, the topic: the candidate's value is text until `claim-extraction` and this pack freeze the value form, so no map
+  field names a topic; with no topic two values of one identity conflict where the old split them by topic. It is the
+  stricter side (a marker, never a replacement across topics; no predicate is single-valued until MC-2); the old cost
+  of a topic read from a caller-made map: a caller chose the identity a candidate conflicts in.
+- 20, the passage: an evidence edge of Memory names a source ROW, so the plan counts and dedups by row; two passages of
+  one row are one source (the old counted each (source, content) pair as independent: one turn quoted twice met a
+  floor of two). The trust of the duplicates is met over every candidate of the group, as the old meet. What it costs:
+  a derived item does not say which passage carried it until G49's item form can hold it.
+- 22, the verdict: NEEDS THE CORE (G9). No verdict is read, so no missing or partial answer is ever taken for one: the
+  set stays one open marker, which is the old reducer's own answer to an abstention; arbitration waits with G9.
+- 24, the strength signals: the variety counts distinct proved writers of the sources and the activity is the latest
+  stamp of the claim or a source; a turn's sitting and speaker are `talk`'s fields (NAMES[talk]) and no read gives
+  the moment an evidence edge arrived. It costs a variety that may count one agent for many speakers (lower strength:
+  the archive, shut until MC-3, is the side it errs to) and an activity an update may move (a claim stays live longer).
+- 25, parallel children: no child runs (a child is an agent's run: G9), so the plan's width is the Settings' value for
+  the round and FIX 7019 (serial width from the actual slices, the full read set pinned) is ported when children run;
+  nothing today fans out on it.
+
 ## The old lines (old paths relative to the old repository at commit fc850abbb26)
 | New | Lines | Old it stands for | Old lines |
 |---|---|---|---|

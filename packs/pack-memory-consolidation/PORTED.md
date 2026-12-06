@@ -134,3 +134,22 @@ after a one-line edit 0.33 s (median of 3), the workspace check after it 0.47 s,
   `corrections.rs`, `admission.rs`: every write in the caller's transaction; the checks move to Memory's write (G49).
   Seen pure but small and tied to stored forms: `scope_with_taint` (a taint stamp in a scope map) and `same_axes` of
   `corrections.rs` (a marker against its replacement).
+
+## Ported back by the second mend run (Sun 6 Dec 2026; the port lines 19 to 26 of the second reading)
+- `plan::plan_round` | `dreamer_consolidation/resources/prior.rs` lines 178 to 201: a candidate is an exact restatement
+  only when exactly one head matches its identity and that head's value equals it; else it is a member of the conflict
+  with every head (`matches.len() == 1 && matches[0].1`). Test: `a_candidate_equal_to_one_of_two_competing_heads_adds_no_evidence_and_both_heads_stand_under_one_marker`.
+- `plan::plan_round` | `dreamer_consolidation/routing.rs` lines 43 to 65: a value is folded only when its predicate's
+  rule says `normalize_text`; else its exact bytes (`PlanRules::normalized_text`; empty until MC-2). Test:
+  `only_a_predicate_whose_rule_folds_its_text_compares_folded_values`.
+- `plan::plan_round` | `dreamer_consolidation/resources/restated.rs` lines 1 to 101, FIX 12043: a candidate equal to an
+  unvetted generated head (believed, proposed, Generated or Inferred) of its identity is already said, whether or not
+  the round listed it; an import keeps its review. Test: `a_candidate_that_restates_an_unvetted_head_is_already_said_and_writes_nothing`.
+- `plan::plan_round` | `dreamer_promotion/admission.rs` lines 27 to 53 (`UnvettedTaint`): evidence from a tool's output
+  or an import is held (`HeldWhy::TaintedEvidence`) at the new-claim and the support lanes; at the replace lane it was
+  already a proposal. Test: `evidence_from_a_tool_or_an_import_is_held_at_every_lane_and_never_a_new_claim_or_support`.
+- `body::open_marker_members` | `dreamer_consolidation/settle/preference_pair.rs` lines 88 to 94, FIX 3079: a member
+  stands while believed, not refused and holding now; a marker with fewer than two standing members is not open, on
+  the page and in the count. Test: `a_marker_one_of_whose_two_members_is_replaced_is_no_longer_open_on_the_page_or_in_the_count`.
+- `body::cohorts` | `memory/claim_cluster.rs` lines 166 to 200: the partition is (subject, predicate root, place), no
+  value; the cohort id is bound to its members. Test: `claims_of_one_root_at_one_place_with_two_values_are_one_cohort_whose_id_is_bound_to_its_members`.
