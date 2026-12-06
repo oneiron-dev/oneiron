@@ -39,9 +39,10 @@
 
 use crate::door::{self, DOOR_VAR, OwnKey};
 use crate::forms::WalkForms;
-use crate::outside::{Address, DoorPath, Network, Reached, Resolver, SharedPath};
+use crate::outside::{Address, DoorPath, Network, ProcessPort, Reached, Resolver, SharedPath};
 use crate::{Host, Opening};
 use core_base::fingerprint::Id;
+use core_base::register::Name;
 use core_gate::open::Start;
 use core_gate::tick::TickBudget;
 use core_machine::MachineId;
@@ -151,7 +152,9 @@ impl Program {
     fn opening(&self, data: &str, keys: &str) -> Opening {
         let Linked { compiled, bodies, forms } = (self.linked)();
         let network = network_of(&compiled, &[], DEADLINE, LARGEST_ANSWER);
-        Opening { compiled, bodies, forms, network, ..Opening::on_this_machine(data.into(), keys.into()) }
+        let mut opening = Opening { compiled, bodies, forms, network, ..Opening::on_this_machine(data.into(), keys.into()) };
+        opening.ports.outside.insert(Name::new("program.process"), Arc::new(ProcessPort));
+        opening
     }
 
     fn make(&self, data: &str, keys: &str, rest: &[&str]) -> ExitCode {

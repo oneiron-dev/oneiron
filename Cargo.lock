@@ -2024,6 +2024,7 @@ dependencies = [
  "pack-model-routing",
  "pack-model-wire",
  "pack-notes",
+ "pack-program",
  "pack-recall-ranking",
  "pack-talk",
  "pack-tasks",
@@ -4645,6 +4646,16 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "pack-program"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "postcard",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

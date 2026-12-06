@@ -25,6 +25,7 @@ pack-memory-consolidation = { path = "../../packs/pack-memory-consolidation" }
 pack-model-routing = { path = "../../packs/pack-model-routing" }
 pack-model-wire = { path = "../../packs/pack-model-wire" }
 pack-notes = { path = "../../packs/pack-notes" }
+pack-program = { path = "../../packs/pack-program" }
 pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
 pack-talk = { path = "../../packs/pack-talk" }
 pack-tasks = { path = "../../packs/pack-tasks" }

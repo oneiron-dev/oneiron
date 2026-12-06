@@ -1,0 +1,88 @@
+//! The pack `program` (M2, row m2-run): the Engine runs a builder's program in its worktree and keeps the run.
+//!
+//! [`verbs::RUN`] keeps the run under the caller's plain work id (who asked, what, where; `Running`) and journals one
+//! request to the host's port [`PORT`]: the host starts `sh -c <command>` in the worktree at its next turn, as its own
+//! user process, and its answer (exit code, milliseconds, last lines) reaches [`verbs::OUTCOME`], which only the
+//! core calls. A run whose host stopped while the program ran is told "not confirmed" (the operation is never sent
+//! again) and is kept as `Cut`.
+//! [`verbs::READ`] reads a kept run and says how it reads against the expected output.
+
+mod body;
+pub mod forms;
+
+pub use body::ProgramBody;
+
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::grant::roles::MEMBER;
+use core_pack_api::decls::secret::{RequestClass, RequestShape};
+use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+
+pub const PACK: Name = Name::new("program");
+pub const VERSION: Version = Version::new(0, 1, 0);
+pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// The kept runs, by work id; and which work a sent request belongs to, by the act it was sent under.
+pub const RUN_ROW: Name = Name::new("program.run_kept");
+pub const SENT_ROW: Name = Name::new("program.sent");
+pub const EFFECT_ROWS: Name = Name::new("program.rows");
+
+/// The host's port a program is started through, and its one operation.
+pub const PORT: Name = Name::new("program.process");
+pub const PORT_RUN: Name = Name::new("program.process.run");
+/// The request's marker host (no host of the network: the port is the machine's own), method and path.
+pub const HOST: &str = "@this-machine";
+pub const METHOD: &str = "POST";
+pub const PATH: &str = "/program/run";
+
+pub mod verbs {
+    use core_pack_api::base::register::Name;
+    /// Write: keep the run and ask the host to start the program.
+    pub const RUN: Name = Name::new("program.run");
+    /// Read: the kept run under a work id.
+    pub const READ: Name = Name::new("program.read");
+    /// The entry only the core calls: what became of the run.
+    pub const OUTCOME: Name = Name::new("program.outcome");
+}
+
+pub mod words {
+    use core_pack_api::base::register::Name;
+    pub const INPUT_UNREADABLE: Name = Name::new("program.input_unreadable");
+    pub const NO_SUCH_RUN: Name = Name::new("program.no_such_run");
+    /// The work id is already kept: a run is told once under its id.
+    pub const WORK_KEPT: Name = Name::new("program.work_kept");
+    pub const NO_SUCH_ENTRY: Name = Name::new("program.no_such_entry");
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, WORK_KEPT, NO_SUCH_ENTRY];
+}
+
+pub fn declaration() -> Declaration {
+    use forms::names as form;
+    let mut d = Declaration::new(PACK, VERSION);
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(RUN_ROW, RUN_ROW, Shape::Table), KindDecl::new(SENT_ROW, SENT_ROW, Shape::Table)];
+    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
+    // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
+    // The core closes that send not confirmed, and the run is kept as cut.
+    let run_op = PortOperation::new(PORT_RUN, Reach::EffectOutside, form::REQUEST, form::ANSWER);
+    d.ports_offered = vec![PortDecl::new(PORT, form::REQUEST, form::ANSWER).with(run_op)];
+    d.never_sent_again = vec![(PORT, PORT_RUN)];
+    let mut run = VerbDecl::write(verbs::RUN, form::RUN_ARGS, form::STARTED, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_RUN);
+    run.on_outcome = Some(verbs::OUTCOME);
+    let outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::OUTCOME, form::OUTCOME, form::NOTHING, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]) };
+    d.verbs = vec![run, VerbDecl::read(verbs::READ, form::WORK, form::RUN_SEEN), outcome];
+    d.grant_asked.powers.insert(verbs::OUTCOME);
+    d.requests.shapes = vec![RequestShape { host: HOST.into(), method: METHOD.into(), path: PATH.into(), class: RequestClass::Send }];
+    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: vec![RolePreset { role: MEMBER, powers: vec![verbs::RUN, verbs::READ] }] };
+    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+pub fn body() -> ProgramBody {
+    ProgramBody
+}
+
+/// Every form the declaration names, with its Rust type.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}

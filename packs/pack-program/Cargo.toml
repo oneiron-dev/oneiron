@@ -1,0 +1,18 @@
+[package]
+name = "pack-program"
+description = "A builder's program run in its worktree by the Engine, and the run kept under a work id: who ran what and where, the exit code, the seconds, the output's last lines, held against the expected output."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The request to the host's process port and its answer are JSON.
+serde_json = { workspace = true }
