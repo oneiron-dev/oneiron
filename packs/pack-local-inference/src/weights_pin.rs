@@ -115,9 +115,11 @@ pub fn sha256_bytes(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-/// The one outside request: the path of a GET of one file of a CHECKED pin, with no body and no login. `None` for a
-/// path the pin does not name: nothing but a pinned file is ever asked for.
+/// The one outside request: the path of a GET of one file of a pin, with no body and no login. `None` for a pin that
+/// does not check (whatever row it came from) and for a path the pin does not name: nothing but a pinned file of a
+/// checked pin is ever asked for.
 pub fn fetch_path(pin: &ModelPin, path: &str) -> Option<String> {
+    check_pin(pin).ok()?;
     pin.files.iter().any(|file| file.path == path).then(|| format!("/{}/resolve/{}/{}", pin.source.repo, pin.source.revision, path))
 }
 
@@ -177,6 +179,9 @@ pub(crate) mod tests {
         let p = pin();
         assert_eq!(fetch_path(&p, "model.safetensors").as_deref(), Some(&*format!("/example-org/example-embed/resolve/{}/model.safetensors", "a".repeat(40))));
         assert_eq!(fetch_path(&p, "other.safetensors"), None);
+        let mut climbing = pin();
+        climbing.source.repo = "../../etc".into();
+        assert_eq!(fetch_path(&climbing, "model.safetensors"), None, "a pin that does not check asks nothing");
     }
 
     proptest! {

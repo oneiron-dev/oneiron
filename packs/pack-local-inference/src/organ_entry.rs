@@ -6,7 +6,7 @@
 //! NEEDS[G67] and NEEDS[G3]: the files the organ holds by hash. The pin's digest is the core's fingerprint of
 //! [`pin_stored_bytes`], handed in: hashing is one place.
 
-use crate::forms::slot::{FailureClass, Failure, ModelHere, SlotAnswer, SlotRequestOnRoute};
+use crate::forms::slot::{Failure, FailureClass, ModelHere, SlotAnswer, SlotRequest};
 use crate::forms::{ModelPin, WantAsked, WeightsNamed, WeightsRow, WeightsStatus};
 use crate::slot_failure::{may_serve, unserved_answer};
 use crate::weights_licence::{LicenceAnswer, admit_want};
@@ -86,20 +86,22 @@ pub fn status(rows: &[WeightsRow]) -> WeightsStatus {
     WeightsStatus { rows }
 }
 
-/// `serve`'s first half: the request read and judged servable here, or the failure that answers it. An unreadable
-/// request is the caller's fault and ends the call (`InvalidRequest`); nothing was done.
-pub fn serve_admits(request: &[u8], here: &[ModelHere]) -> Result<SlotRequestOnRoute, SlotAnswer> {
-    let Ok(asked) = postcard::from_bytes::<SlotRequestOnRoute>(request) else {
+/// `serve`'s first half: the request read and judged servable here, or the failure that answers it. The request is
+/// read as `SlotRequest`, the head of `SlotRequestOnRoute` (the route's name after it is not needed here), so a walk
+/// that hands either is read alike. An unreadable request ends the call (`InvalidRequest`); nothing was done.
+pub fn serve_admits(request: &[u8], here: &[ModelHere]) -> Result<SlotRequest, SlotAnswer> {
+    let Ok((asked, _route_name)) = postcard::take_from_bytes::<SlotRequest>(request) else {
         let failure = Failure { class: FailureClass::InvalidRequest, retry_after_secs: None, resets_at: Vec::new(), spent: None, detail: "local.request_unreadable".into() };
         return Err(SlotAnswer::Failed(failure));
     };
-    may_serve(&asked.request, here).map(|()| asked).map_err(unserved_answer)
+    may_serve(&asked, here).map(|()| asked).map_err(unserved_answer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::forms::WeightsState;
+    use crate::forms::slot::SlotRequestOnRoute;
     use crate::slot_failure::tests::request;
     use crate::weights_pin::sha256_bytes;
     use crate::weights_pin::tests::pin;

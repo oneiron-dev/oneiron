@@ -1,0 +1,96 @@
+# pack-local-inference: notes of the first build (the core wave)
+
+THE THREE NUMBERS (on the builders' machine, loaded by other work; `tools/crate_seconds.sh`, one run of three
+checks, the median): `cargo check -p pack-local-inference` after a one-line edit 0.95 s (the workspace's check after
+it 6.64 s), its tests 7.49 s; 4,681 lines of Rust in the crate (about 3,300 code, 1,500 tests). This build added
+about 1,110 lines of code and 545 of tests. 96 tests, all pure.
+
+## What this build is
+
+The pack's body is an ORGAN (`BodyForm::Organ`), one supervised process on each machine (the owner's ruling of
+3 Nov 2026). The Gate calls no organ body yet (need G32), so NO verb of this pack runs in a vault, and none of the
+nine sentences of the gate can pass. Built now, as the chief's plan for this pack says ("recipe/port ABI, pure
+licence/hash/state/failover and offline-no-payment rules, organ-side logic in isolation"):
+
+- the declaration whole (brief section 2), its names published (`NAMES.md` of the job), and validated by the core's
+  own `core_pack::validate`;
+- the forms: the pin of a model's weights (its recipe), the row of `local.weights`, the verbs' inputs and answers,
+  and the forms of `model.slot` copied from model-routing's published names and compared with that pack's own forms
+  byte for byte;
+- one module per rule, each naming its old file and lines: `weights_licence` (the licence line), `weights_pin` (the
+  pin and the one outside request), `weights_state` (the hash and the state), `this_machine` (the process line),
+  `slot_failure` (the failover line), `served_at_home` (the no-payment line);
+- `organ_entry`: what each verb decides, as values (want, the fetch's steps, drop, status, serve's admission);
+- the pure modules ported before (`PORTED.md`), unchanged but for one helper made visible to the crate.
+
+No stand-in process, no loopback server, no private process cache.
+
+## The gate, sentence by sentence (brief section 6)
+
+| # | sentence | result | the pure part proved now |
+|---|----------|--------|--------------------------|
+| 1 | embed served by the organ's process; receipt names this machine; loopback not this machine | NOT PASSED: G32 | `this_machine::tests::a_server_on_loopback_is_not_taken_as_this_machine`, `no_host_is_this_machine` |
+| 2 | the process ended from outside: served by the one started again, or `local.not_ready` and the walk goes on | NOT PASSED: G32 | `slot_failure::tests::a_call_during_a_start_is_answered_not_ready_and_the_walk_goes_on`, `this_machine::tests::an_answer_of_an_ended_process_is_not_this_processs` |
+| 3 | want shows the licence; the job fetches; every hash matches, present; a wrong byte: `local.hash_mismatch`, nothing loaded | NOT PASSED: G32, G26, G67 | `weights_licence::tests::*`, `weights_state::tests::every_hash_matches_and_the_state_is_present`, `a_wrong_byte_ends_in_hash_mismatch_and_nothing_is_loaded`, `organ_entry::tests::a_wrong_byte_anywhere_ends_failed_and_asks_nothing_more` |
+| 4 | a fetch cut by a close fires again after the reopen and checks every hash from the first byte | NOT PASSED: G32, G26, G67 | `weights_state::tests::a_fetch_cut_by_a_close_checks_every_file_again_from_the_first` |
+| 5 | the process opens no socket, reads no file of the vault, is handed no key; the one request is a GET of a pinned path, no body | NOT PASSED: G32 (the fence is the organ host's), G67 | `weights_pin::tests::the_hub_address_of_a_pinned_file_and_of_nothing_else`, `a_checked_pins_request_stays_under_its_commit` |
+| 6 | a second caller does not read the parked session of the first | NOT PASSED: G32, NEW (brief section 5) | none |
+| 7 | an erase of the rows a session was made from leaves no snapshot | NOT PASSED: NEW (brief section 5), G32 | none |
+| 8 | a call served at home reaches no verb that declares money | NOT PASSED: G32 (no call is served) | `served_at_home::tests::money_leaving_no_verb_of_the_pack_declares_money_and_the_serve_entry_calls_no_port` |
+| 9 | drop removes the files and the row; want and one fetch bring the same hashes back | NOT PASSED: G32, G67 | `organ_entry::tests::a_drop_then_a_want_and_one_fetch_bring_the_same_hashes_back` |
+
+The four every pack owes (installed and used; close, reopen, tick; a second reader; an erase with the body off):
+NOT PASSED, G32: an organ pack's verbs are not called through the base host, and `proofs_host::Build` takes a
+compiled body or none (`with_declaration` refuses a declaration with verbs).
+
+## Old lines (code lines without tests)
+
+| new module | lines | old file, lines it stands for |
+|------------|-------|-------------------------------|
+| `weights_licence` | 119 | `crates/oneiron-server/src/model_artifacts/licence.rs` (231) |
+| `weights_pin` | 123 | `crates/oneiron-server/src/model_artifacts/manifest.rs` (213); `embedder/local/model_manager.rs` lines 31, 936-942 |
+| `weights_state` | 76 | `crates/oneiron-server/src/model_artifacts/install.rs` lines 198-216, 499-530, 691-712 (about 75 of 799) |
+| `this_machine` | 51 | DROP rows: `oneironer/endpoint.rs` lines 9-11, 154-170; the supervisor's "ready after the probe" |
+| `slot_failure` | 69 | REWRITE (model-routing's closed list) |
+| `served_at_home` | 14 | REWRITE |
+| `organ_entry` | 98 | REWRITE of `embedder/local/mod.rs` (722), `oneironer/mod.rs` (659), `oneironer/wire.rs` (73): the decisions only |
+| `declaration`, `forms`, `lib` | 99, 318, 138 | the declaration (brief section 2); 190 lines of `forms` are model-routing's forms copied |
+
+The pure modules of the earlier run: `PORTED.md`.
+
+## What the port changed, rule by rule (a second reader's list)
+
+- LICENCE (ruling (b) of the brief): the old code REFUSED a non-commercial or unknown licence without the owner's
+  `models.install.allow_noncommercial_licences`, and a conditional one without a decision named in the manifest. Now
+  each is answered `local.licence_shown` with the licence's one line, and the same want with the person's yes is
+  taken. `local.licences.noncommercial` true takes a non-commercial or unknown licence with no yes; it never stood for
+  a conditional one (as before). The table is kept row for row; the class still comes from the table alone.
+- PIN: the old `class`, `format`, `quant` and `base_models` fields are not in the pin (the catalogue's model row and
+  the organ's loader hold them). Added ceilings: 4,096 files, 256 bytes and no control character in a licence id.
+  "Listed twice" is one ordered set (the old scan of the earlier files per file was quadratic).
+- HASH: the old code resumed a partial file across runs and reused an installed directory whose stamps had not
+  moved. Now a fetch run checks every file from its first byte (the brief: "a fetch that a crash cut is checked again
+  from the first byte"); the organ's files and their partials are the organ's (G67).
+- PROCESS: the old endpoint read a loopback server as on-device; now no route with a host is this machine.
+
+## What stays after an erase
+
+`local.weights` holds pins of public models (ids, a hub repository, a commit, file paths, digests and lengths, a
+licence id) and states: no word of the vault, no person. An erase reaches none of its rows and needs to reach none.
+The parked sessions, which are made from private text, are not built (sentences 6 and 7, the brief's NEW need).
+
+## What is NOT done, and why
+
+- Every verb's body in a vault: G32 (the organ host). The organ's binary, its engines (Candle, Core ML, MLX, the
+  llama runtime, EXL3), the embedder's model code (COPY row): a leaf of the organ's build, measured on its own when
+  the organ host is joined.
+- The parked session's seal and open (on core-secret's seal) and its sealed format's declaration: nothing parks a
+  session yet, so nothing is declared. Its capsule class is a question to the lead.
+- `PACK.md` (text for models): not written in this run.
+- The rest of the PORT rows: `PORTED.md`, "Left for the spine".
+
+## Names other packs lean on
+
+The port it fills, `model.slot` (`local.slot.serve`, `local.slot.describe`); its forms in `forms`; the provider row
+for it: `filler = "local"`, no host, codec `local`; an offer's `wire_model` is the pin's `model`. The job's
+`NAMES.md` has every form.

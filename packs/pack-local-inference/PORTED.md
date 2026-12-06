@@ -1,6 +1,7 @@
 # pack-local-inference: the pure modules ported ahead of the pack's first build
 
-The pack waits for the organ host (G32) before its first build. These modules take values and give values: no
+The first build (the core wave) added the declaration, the forms and the rule modules: see `NOTES.md`. The pack
+still waits for the organ host (G32) before any verb runs in a vault. These modules take values and give values: no
 clock, no random number, no thread, no file, no socket, no state kept by the process. Old paths are relative to the
 old repository at fc850abbb26. Each module's tests are in the module (`cargo test -p pack-local-inference --lib`).
 Hashing (SHA-256 of a file or a manifest, the session digests) is the core's fingerprint: every module takes the

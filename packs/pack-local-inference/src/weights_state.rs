@@ -45,6 +45,11 @@ pub fn next_file(row: &WeightsRow) -> Option<&crate::forms::PinnedFile> {
 /// one of the pin; a match adds it to the checked list (and makes the row `Present` when it was the last), a
 /// mismatch ends the row `Failed` with `local.hash_mismatch` and that file's path.
 pub fn file_held(row: &WeightsRow, path: &str, held_len: u64, held_sha256: &[u8; 32]) -> WeightsRow {
+    // Only a run that began (`fetch_begins`) and has not failed checks files: a failed or present row is left as it
+    // is, so no hold after a mismatch can make it present.
+    if row.state != WeightsState::Wanted {
+        return row.clone();
+    }
     let mut next = row.clone();
     let failed = |file: &str| WeightsState::Failed { word: words::HASH_MISMATCH.as_str().to_string(), file: Some(file.to_string()) };
     let Some(file) = next_file(row).filter(|file| file.path == path) else {
@@ -120,6 +125,15 @@ mod tests {
     }
 
     #[test]
+    fn no_hold_after_a_mismatch_makes_the_row_present() {
+        let failed = file_held(&wanted(pin(), "d".into(), true), "LICENSE", 11, &[0u8; 32]);
+        assert!(matches!(failed.state, WeightsState::Failed { .. }));
+        let after = file_held(&file_held(&failed, "LICENSE", 11, &digest(DIGEST_A)), "model.safetensors", 1024, &digest(DIGEST_B));
+        assert_eq!(after, failed);
+        assert!(!loadable(&after));
+    }
+
+    #[test]
     fn a_want_of_a_failed_pin_wants_it_again_and_of_a_present_one_changes_nothing() {
         let failed = file_held(&wanted(pin(), "d".into(), true), "LICENSE", 1, &digest(DIGEST_A));
         assert_eq!(want_again(&failed).map(|r| r.state), Some(WeightsState::Wanted));
@@ -135,7 +149,7 @@ mod tests {
             let mut row = fetch_begins(&wanted(pins.clone(), "d".into(), false));
             let mut clean = true;
             for (index, (which, len_off, right_digest)) in holds.iter().enumerate() {
-                if matches!(row.state, WeightsState::Failed { .. }) { break; }
+                if row.state != WeightsState::Wanted { break; }
                 let (path, len, hex) = match which {
                     0 => ("LICENSE", 11, DIGEST_A),
                     1 => ("model.safetensors", 1024, DIGEST_B),
