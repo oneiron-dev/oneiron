@@ -10,14 +10,18 @@
 
 use crate::{PACK, words};
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::{ActInput, Answer, CoreCalls, Narrowing, NextMove};
 use serde::{Deserialize, Serialize};
 
-/// One call of a program as the try's own bytes carry it: the verb and the call's arguments.
+/// One call of a program as the try's own bytes carry it: the verb, the call's arguments, and the place its frame
+/// names: `Some` for a verb that reads its place from its input (`PlaceFrom::Input`, talk's writes), whose frame
+/// with no place the core refuses (`pack.input_frame`); `None` for a verb that acts at the call's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarriedCall {
     pub verb: Name,
     pub args: Vec<u8>,
+    pub place: Option<Place>,
 }
 
 /// The step. A verb of this pack's own is never forwarded (an answer handed to it would land where this pack's own
@@ -28,6 +32,6 @@ pub fn carried_step(core: &dyn CoreCalls, call: &CarriedCall) -> Result<Answer, 
     if call.verb.is_under(&PACK) {
         return Ok(Answer { next: NextMove::GiveUp { word: words::CARRY_OWN_PACK }, ..Answer::default() });
     }
-    let _ended = core.forward(&call.verb, &ActInput { args: call.args.clone(), ..ActInput::default() }.encode(), &Narrowing::default());
+    let _ended = core.forward(&call.verb, &ActInput { args: call.args.clone(), place: call.place, ..ActInput::default() }.encode(), &Narrowing::default());
     Ok(Answer { next: NextMove::Done, ..Answer::default() })
 }

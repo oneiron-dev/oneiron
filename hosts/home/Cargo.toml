@@ -17,6 +17,8 @@ test = false
 [dependencies]
 host-mcp = { path = "../mcp" }
 host-node = { workspace = true }
+pack-agent-definitions = { path = "../../packs/pack-agent-definitions" }
+pack-agent-loop = { path = "../../packs/pack-agent-loop" }
 pack-claim-extraction = { path = "../../packs/pack-claim-extraction" }
 pack-dreamer = { path = "../../packs/pack-dreamer" }
 pack-memory-consolidation = { path = "../../packs/pack-memory-consolidation" }

@@ -2016,6 +2016,8 @@ dependencies = [
  "core-pack-api",
  "host-mcp",
  "host-node",
+ "pack-agent-definitions",
+ "pack-agent-loop",
  "pack-claim-extraction",
  "pack-dreamer",
  "pack-memory-consolidation",

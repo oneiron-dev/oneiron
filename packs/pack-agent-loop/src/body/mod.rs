@@ -1,6 +1,7 @@
 //! The body: the read of steps, the four moments, and the three entries of `dispatch.seat`.
 
 pub mod carry;
+pub mod one_try;
 pub mod run;
 pub mod steps;
 pub mod window;
@@ -21,6 +22,11 @@ pub fn body() -> AgentLoop {
     AgentLoop { declaration: crate::declaration() }
 }
 
+/// The body beside [`crate::declaration::declaration_at_the_door`].
+pub fn body_at_the_door() -> AgentLoop {
+    AgentLoop { declaration: crate::declaration::declaration_at_the_door() }
+}
+
 pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data encodes")
 }
@@ -35,6 +41,12 @@ impl CompiledBody for AgentLoop {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if name == &verbs::CARRY {
+            // One call of a try's program, forwarded as the agent's own act (the session of its work).
+            let tried = core_pack_api::WorkTry::read(input)?;
+            let call: carry::CarriedCall = decode(&tried.bytes, "a carried call of a try's program")?;
+            return carry::carried_step(core, &call);
+        }
         let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(words::UNREADABLE, format!("{name} is no verb of this pack")))?;
         let args = read_input(verb, &cx.place, input)?.args;
         let output = if name == &verbs::SEAT_DESCRIBE {
@@ -54,6 +66,8 @@ impl CompiledBody for AgentLoop {
             encode(&built.window)
         } else if name == &verbs::STEPS {
             steps::steps(cx, view, &args)?
+        } else if name == &verbs::TRY {
+            return one_try::entry(cx, view, core, &args);
         } else if name == &verbs::SEAT_RUN {
             let kind = self.declaration.kinds.iter().find(|kind| kind.name == crate::kinds::STEP).expect("the pack declares its kind");
             return run::run(cx, view, core, kind, &args);

@@ -91,7 +91,8 @@ fn a_reply_that_did_not_finish_cleanly_keeps_no_program() {
 #[test]
 fn the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_windows_reads_the_heal_report_and_read() {
     let d = declaration();
-    let allowed: Vec<_> = [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ, outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET, outside::BOARD_FRAME_PEEK].into_iter().chain(outside::MODEL_CALL_POWERS).collect();
+    let allowed: Vec<_> = [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ, outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET, outside::BOARD_FRAME_PEEK, verbs::TRY, verbs::CARRY, core_pack_api::decls::grant::powers::WORK].into_iter().chain(outside::MODEL_CALL_POWERS).collect();
+    // One try at the door (`body::one_try`): its entry, the work of one carried call, and the power to enqueue it.
     for power in &d.grant_asked.powers {
         assert!(allowed.contains(power), "{power} is not a power the pack needs");
         assert!(!power.as_str().starts_with("grant."), "{power} gives a Grant");

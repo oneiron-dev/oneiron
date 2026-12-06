@@ -17,8 +17,8 @@ pub mod step_moves;
 pub mod speech;
 pub mod continuation;
 
-pub use body::{AgentLoop, body};
-pub use declaration::declaration;
+pub use body::{AgentLoop, body, body_at_the_door};
+pub use declaration::{declaration, declaration_at_the_door};
 
 use core_pack_api::base::register::Name;
 
@@ -47,6 +47,10 @@ pub mod verbs {
     pub const SEAT_RUN: Name = Name::new("loop.seat.run");
     /// The entry of `dispatch.seat.note`: a steer or an interrupt for a parked run.
     pub const SEAT_NOTE: Name = Name::new("loop.seat.note");
+    /// One try at the door: the agent's own call, a carry entry (`body::one_try`).
+    pub const TRY: Name = Name::new("loop.try");
+    /// The work of one carried call of a try's program: only the core calls it.
+    pub const CARRY: Name = Name::new("loop.carry");
 }
 
 /// The Settings (all NORMAL, the brief's ruling (a)). No key holds a count of steps or a time (LOOP-I5).
@@ -58,6 +62,8 @@ pub mod keys {
     pub const STEPS_PAGE_MAX: Name = Name::new("loop.steps.page_max");
     pub const REPLY_KEPT_BYTES_MAX: Name = Name::new("loop.reply.kept_bytes_max");
     pub const CONSOLE_INLINE_BYTES: Name = Name::new("loop.console.inline_bytes");
+    /// The Owner's deadline of one try at the door, in ms from the bind (the call's one deadline).
+    pub const TRY_WRAP_AFTER_MS: Name = Name::new("loop.try.wrap_after_ms");
 }
 
 /// The words the pack answers with.
@@ -169,7 +175,33 @@ pub mod outside {
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names
     /// `chat` and `compaction`; the agent's definition does not name a role yet).
     pub const MODEL_ROLE: &str = "chat";
+    /// The two verbs a try's program reaches, forwarded as the agent's own acts.
+    pub const NOTES_CREATE: Name = Name::new("notes.create");
+    pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
 }
 
 #[cfg(test)]
 mod tests;
+
+/// Every form this pack's declaration names, once each, with its Rust type (the FormWalker seam): a host that links
+/// the pack reads and writes its verbs' arguments as text at the door through it. The two forms of nothing are `()`.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    use forms::names as n;
+    use forms::*;
+    w.form::<StepRow>(n::STEP);
+    w.form::<StepsAsked>(n::STEPS_ASKED);
+    w.form::<StepsShown>(n::STEPS_SHOWN);
+    w.form::<MomentAt>(n::MOMENT);
+    w.form::<()>(n::NOTHING);
+    w.form::<WindowAsked>(n::WINDOW_ASKED);
+    w.form::<Window>(n::WINDOW);
+    w.form::<()>(n::SEAT_NOTHING);
+    w.form::<SeatDescribed>(n::SEAT_DESCRIBED);
+    w.form::<SeatRun>(n::SEAT_RUN);
+    w.form::<SeatEnded>(n::SEAT_ENDED);
+    w.form::<SeatNote>(n::SEAT_NOTE);
+    w.form::<SeatNoted>(n::SEAT_NOTED);
+    w.form::<TryAsked>(n::TRY_ASKED);
+    w.form::<TryDone>(n::TRY_DONE);
+    w.form::<body::carry::CarriedCall>(n::CARRIED);
+}

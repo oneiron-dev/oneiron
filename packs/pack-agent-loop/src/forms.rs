@@ -25,6 +25,28 @@ pub mod names {
     pub const SEAT_ENDED: Name = Name::new("dispatch.form.seat_ended");
     pub const SEAT_NOTE: Name = Name::new("dispatch.form.seat_note");
     pub const SEAT_NOTED: Name = Name::new("dispatch.form.seat_noted");
+    /// One try at the door (`loop.try`) and its answer; the work of one carried call (`loop.carry`).
+    pub const TRY_ASKED: Name = Name::new("loop.form.try_asked");
+    pub const TRY_DONE: Name = Name::new("loop.form.try_done");
+    pub const CARRIED: Name = Name::new("loop.form.carried");
+}
+
+/// `loop.try`: the agent's own call at the door. The room and the task's turn its answer is posted after, and the rows
+/// the model reads (the task's turn, the lane's page note), in order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TryAsked {
+    pub room: Id,
+    pub turn: Id,
+    pub rows: Vec<RowKey>,
+}
+
+/// What `loop.try` answers: the verbs of the reply's program, in order (each enqueued as one carried call), the model
+/// that served the reply, and the number of model calls the try made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TryDone {
+    pub calls: Vec<String>,
+    pub model: String,
+    pub model_calls: u32,
 }
 
 // ---- this pack's own ----

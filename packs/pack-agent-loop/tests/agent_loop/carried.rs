@@ -140,7 +140,7 @@ fn vault() -> (Vault, LetIn) {
 }
 
 fn call(verb: Name, args: &[u8]) -> CarriedCall {
-    CarriedCall { verb, args: args.to_vec() }
+    CarriedCall { verb, args: args.to_vec(), place: None }
 }
 
 /// One person's call of the bridge's entry, then the ticks that run its step: what those ticks refused.

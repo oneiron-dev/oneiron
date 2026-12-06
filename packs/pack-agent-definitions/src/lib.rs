@@ -183,3 +183,27 @@ pub mod words {
 pub fn body() -> AgentDefinitionsBody {
     AgentDefinitionsBody::new()
 }
+
+/// Every form this pack's declaration names, once each, with its Rust type (the FormWalker seam): a host that links
+/// the pack reads and writes its verbs' arguments as text at the door through it.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    use forms::names as n;
+    use forms::*;
+    w.form::<SaveArgs>(n::SAVE_ARGS);
+    w.form::<Saved>(n::SAVED);
+    w.form::<ForkArgs>(n::FORK_ARGS);
+    w.form::<SwitchArgs>(n::SWITCH_ARGS);
+    w.form::<Switched>(n::SWITCHED);
+    w.form::<AdmitArgs>(n::ADMIT_ARGS);
+    w.form::<Admitted>(n::ADMITTED);
+    w.form::<GetArgs>(n::GET_ARGS);
+    w.form::<DefinitionSeen>(n::DEFINITION_SEEN);
+    w.form::<ListArgs>(n::LIST_ARGS);
+    w.form::<Vec<DefinitionListed>>(n::LISTED);
+    w.form::<MadeFromArgs>(n::MADE_FROM_ARGS);
+    w.form::<Vec<MadeSeen>>(n::MADE_SEEN);
+    w.form::<SeatOfArgs>(n::SEAT_OF_ARGS);
+    w.form::<SeatOf>(n::SEAT_OF);
+    w.form::<Fetched>(n::FETCHED);
+    w.form::<Taken>(n::TAKEN);
+}

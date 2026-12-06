@@ -4,12 +4,12 @@
 use crate::forms::names as form;
 use crate::{PACK, effects, keys, kinds, outside, verbs, words};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::powers::READ;
+use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::grant::powers::{READ, WORK};
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{BodyForm, Callers, CarryDecl, CarryLive, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, VerbPattern, Version, Words, WorkDecl};
 
 pub const VERSION: Version = Version::new(0, 1, 0);
 
@@ -39,7 +39,7 @@ pub fn declaration() -> Declaration {
         purposes: Vec::new(),
         receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
-        role_presets: vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::STEPS] }],
+        role_presets: vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::STEPS, verbs::TRY] }],
     };
     // The Grant the pack asks for itself: its three entries, its four moments, and the seat's own model call (every
     // holder on the way narrows the onward calls, so the filler holds the power of the call its entry makes, as
@@ -51,8 +51,21 @@ pub fn declaration() -> Declaration {
     // vault's reach, so inside it this seat, holding READ, is shown a Memory row of ANY world, not only the run's place.
     // READ stays (no run starts without it); this pack leans on no row outside the run's place, and the limit narrows
     // when the core narrows a work try's view to its run's place and person.
-    d.grant_asked = GrantAsked { powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ].into_iter().chain(outside::MODEL_CALL_POWERS).chain([outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET, outside::BOARD_FRAME_PEEK]).collect() };
+    d.grant_asked = GrantAsked { powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ].into_iter().chain(outside::MODEL_CALL_POWERS).chain([outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET, outside::BOARD_FRAME_PEEK, verbs::TRY, verbs::CARRY, WORK]).collect() };
+    // ONE TRY AT THE DOOR (`body::one_try`): `loop.try` is the agent's own call; each call of its reply's program is
+    // one work of `loop.carry`, carried as the agent's own act (the core's carried call, one session per work).
+    d.work = vec![WorkDecl::new(verbs::CARRY)];
+    // The carry itself is declared by `declaration_at_the_door`: its targets must be packs in force at the install.
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d
+}
+
+/// The declaration a host links where notes and talk are installed before the loop (host-home): the same, with the
+/// carry of one try at the door, `loop.try`, whose targets are the verbs of notes and talk (the core admits a carry
+/// only over packs in force at the install, `pack.carry_not_admitted`).
+pub fn declaration_at_the_door() -> Declaration {
+    let mut d = declaration();
+    d.carries = vec![CarryDecl { entry: verbs::TRY, targets: vec![VerbPattern::Under(Name::new("notes")), VerbPattern::Under(Name::new("talk"))], reads_only: false, live: CarryLive::Run }];
     d
 }
 
@@ -78,6 +91,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::SEAT_DESCRIBE, form::SEAT_NOTHING, form::SEAT_DESCRIBED).filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_DESCRIBE),
         run,
         note,
+        VerbDecl::write(verbs::TRY, form::TRY_ASKED, form::TRY_DONE, REVERSIBLE_WORK, Undo::Unstated, &[effects::STEP_ROWS]),
+        VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::CARRY, form::CARRIED, form::NOTHING, STANDING_GRANT_WORK, Undo::Unstated, &[effects::STEP_ROWS]) },
     ]
 }
 
@@ -95,5 +110,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::STEPS_PAGE_MAX, STEPS_PAGE_MAX, CompareRule::SmallerIsStricter),
         int(keys::REPLY_KEPT_BYTES_MAX, REPLY_KEPT_BYTES_MAX, CompareRule::NotComparable),
         int(keys::CONSOLE_INLINE_BYTES, CONSOLE_INLINE_BYTES, CompareRule::NotComparable),
+        // The Owner's deadline of one try at the door (M2's step 6 states it).
+        int(keys::TRY_WRAP_AFTER_MS, crate::body::one_try::WRAP_AFTER_MS, CompareRule::NotComparable),
     ]
 }

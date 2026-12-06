@@ -5,7 +5,8 @@ use host_node::program::Linked;
 use pack_model_wire::Wire;
 
 /// The packs of M1: talk, notes, recall, consolidation, the Dreamer, and the three model packs: model routing, one
-/// wire, and claim extraction.
+/// wire, and claim extraction. Of M2 (the builders move in): agent definitions, the saved recipe an agent is made from, and the
+/// agent loop, our own seat (one try at the door: `loop.try`).
 pub fn linked() -> Linked {
     Linked::default()
         .pack(pack_talk::declaration(), pack_talk::body(), pack_talk::forms)
@@ -16,4 +17,6 @@ pub fn linked() -> Linked {
         .pack(pack_model_routing::declaration(), pack_model_routing::body(), pack_model_routing::forms)
         .pack(pack_model_wire::declaration(Wire::Chat), pack_model_wire::body(Wire::Chat), pack_model_wire::forms)
         .pack(pack_claim_extraction::declaration(), pack_claim_extraction::body(), pack_claim_extraction::forms)
+        .pack(pack_agent_definitions::declaration(), pack_agent_definitions::body(), pack_agent_definitions::forms)
+        .pack(pack_agent_loop::declaration_at_the_door(), pack_agent_loop::body_at_the_door(), pack_agent_loop::forms)
 }
