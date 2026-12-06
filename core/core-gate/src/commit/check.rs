@@ -532,7 +532,9 @@ pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core
     };
     let read = || shown.iter().chain(inner.iter().map(|s| &s.shown));
     let strictest = read().map(|s| s.level).max();
-    let rosters: Vec<Place> = [core_scope::TABLE_ROOM, core_scope::TABLE_THREAD].iter().flat_map(|table| view.scan(table, b"")).map(|(_, r)| r.place).collect();
+    // The places of every room's and thread's roster, read once and only for an act that puts a kept row.
+    let rosters = std::cell::OnceCell::new();
+    let rosters = || -> &Vec<Place> { rosters.get_or_init(|| [core_scope::TABLE_ROOM, core_scope::TABLE_THREAD].iter().flat_map(|table| view.scan(table, b"")).map(|(_, r)| r.place).collect()) };
     let put_here = |key: &RowKey| batch.wants.iter().any(|want| matches!(want, Want::Put(d) if d.key == *key));
     for want in &batch.wants {
         let Want::Put(d) = want else { continue };
@@ -543,7 +545,7 @@ pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core
         if let Some(read) = strictest.filter(|read| stamped < *read) {
             return refuse(KEPT_ROW_BELOW_ITS_READING, format!("a row of {} is stamped at band {stamped}, below band {read}, the strictest its act read", d.kind));
         }
-        if let Some(roster) = read().flat_map(|s| rosters.iter().filter(move |at| s.place.is_inside(at))).find(|at| !d.place.is_inside(at)) {
+        if let Some(roster) = read().flat_map(|s| rosters().iter().filter(move |at| s.place.is_inside(at))).find(|at| !d.place.is_inside(at)) {
             return refuse(KEPT_ROW_OUTSIDE_ITS_READING, format!("a row of {} is put outside the place {roster:?} of a roster that holds a row its act read", d.kind));
         }
         if let Some(missing) = core_rows::conversation::names_under_its_conversation(&d.key, &d.body).into_iter().find(|key| !put_here(key) && view.get(key).is_none()) {
