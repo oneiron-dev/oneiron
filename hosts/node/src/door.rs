@@ -240,14 +240,15 @@ impl Host {
     }
 
     fn door_status(&self) -> Value {
-        let vault = self.gate.open_report().ok().and_then(|r| r.vault).map(|v| v.0.to_hex());
+        // One open report: each is a walk of the vault's tables.
+        let report = self.gate.open_report().ok();
         json!({
-            "vault": vault,
+            "vault": report.as_ref().and_then(|r| r.vault.as_ref()).map(|v| v.0.to_hex()),
             "machine": self.gate.machine().to_hex(),
             "commit": self.gate.seq(),
             "first_person": self.gate.first_person().map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
-            "joined": self.gate.open_report().is_ok_and(|r| r.joined),
-            "rooted": self.gate.open_report().is_ok_and(|r| r.rooted),
+            "joined": report.as_ref().is_some_and(|r| r.joined),
+            "rooted": report.as_ref().is_some_and(|r| r.rooted),
         })
     }
 

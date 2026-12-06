@@ -5,6 +5,7 @@ use crate::files::{FolderFiles, StoreFiles};
 use crate::journal::JournalEngine;
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
+use crate::shared::SharedMap;
 use crate::state::{Cursor, MarkerKey, Record, State};
 use crate::carriers::{Carrier, Scrubbed};
 use crate::constraints::Relaxed;
@@ -103,13 +104,17 @@ pub enum SnapshotMode {
 #[derive(Clone)]
 pub struct Snapshot {
     seq: u64,
-    rows: Arc<BTreeMap<RowKey, Row>>,
-    markers: Arc<BTreeMap<MarkerKey, Marker>>,
+    rows: SharedMap<RowKey, Row>,
+    markers: SharedMap<MarkerKey, Marker>,
     kinds: Option<Arc<BTreeMap<Name, KindDecl>>>,
     mode: SnapshotMode,
-    blob_uses: Arc<BTreeMap<BlobHash, u64>>,
-    blob_rows: Arc<BTreeMap<RowKey, BTreeSet<BlobHash>>>,
-    commit_of_row: Arc<BTreeMap<RowKey, u64>>,
+    blob_uses: SharedMap<BlobHash, u64>,
+    blob_rows: SharedMap<RowKey, BTreeSet<BlobHash>>,
+    commit_of_row: SharedMap<RowKey, u64>,
+    changed: SharedMap<Name, u64>,
+    kept: Arc<crate::kept::Kept>,
+    /// The tables read from this snapshot since [`Snapshot::note_reads`]; `None`: reads are not noted.
+    reads: Option<Arc<Mutex<crate::kept::Reads>>>,
 }
 
 impl Snapshot {
@@ -123,18 +128,71 @@ impl Snapshot {
             blob_uses: state.blob_uses.clone(),
             blob_rows: state.blob_rows.clone(),
             commit_of_row: state.commit_of_row.clone(),
+            changed: state.changed.clone(),
+            kept: state.kept.clone(),
+            reads: None,
+        }
+    }
+
+    /// The mark of the last change of a row of `table` on the way to this moment; 0: none since the store was
+    /// opened. Two moments of one store that give the same mark hold the same rows of the table.
+    fn changed(&self, table: &Name) -> u64 {
+        self.changed.get(table).copied().unwrap_or(0)
+    }
+
+    /// The value a reader kept under `what` beside the store ([`Snapshot::keep`]), when no table it was read
+    /// from has changed between the moment it was kept at and this one. The keeper puts in `what` everything
+    /// else the value hangs on (who reads, what was asked).
+    pub fn kept(&self, what: &[u8]) -> Option<crate::KeptValue> {
+        self.kept.get(what, |table| self.changed(table))
+    }
+
+    /// Keeps `value` under `what` beside the store, never in it (no row, no commit; gone when the store
+    /// closes or takes a new table of kinds), as computed at this moment from the tables `read`.
+    pub fn keep(&self, what: &[u8], read: &BTreeSet<Name>, value: crate::KeptValue) {
+        self.kept.put(what, read, |table| self.changed(table), value);
+    }
+
+    /// From here every table this snapshot (and a copy made of it after) is read from is noted, until
+    /// [`Snapshot::reads_noted`].
+    pub fn note_reads(&mut self) {
+        self.reads = Some(Arc::default());
+    }
+
+    /// The tables read since [`Snapshot::note_reads`], and the noting ends. `None` when reads were not noted,
+    /// or when the snapshot was read as a whole (every row, the markers, the blobs): no list of tables covers that.
+    pub fn reads_noted(&mut self) -> Option<BTreeSet<Name>> {
+        let reads = self.reads.take()?;
+        let reads = hold(&reads);
+        (!reads.whole).then(|| reads.tables.clone())
+    }
+
+    fn note(&self, table: &Name) {
+        if let Some(reads) = &self.reads {
+            let mut reads = hold(reads);
+            if !reads.tables.contains(table) {
+                reads.tables.insert(table.clone());
+            }
+        }
+    }
+
+    fn note_whole(&self) {
+        if let Some(reads) = &self.reads {
+            hold(reads).whole = true;
         }
     }
 
     /// Every blob some use holds at this moment, with its count of uses, in hash order
     /// (replica-28: what an archive carries, and how many uses each file comes back with).
     pub fn blobs_in_use(&self) -> Vec<(BlobHash, u64)> {
+        self.note_whole();
         self.blob_uses.iter().map(|(h, n)| (*h, *n)).collect()
     }
 
     /// The blobs the row at `key` uses by a use that names it ([`Op::UseBlobFor`]): the files an
     /// erase of the row must see gone. Empty for a row this snapshot does not show.
     pub fn blobs_of_row(&self, key: &RowKey) -> Vec<BlobHash> {
+        self.note_whole();
         if self.rows.get(key).is_some_and(|r| !self.admits(r)) {
             return Vec::new();
         }
@@ -164,16 +222,19 @@ impl Snapshot {
     /// Every row of this moment whatever its kind and whatever the mode, in key order, bytes
     /// untouched: what Replica sends and export writes (ST-7).
     pub fn raw_rows(&self) -> impl Iterator<Item = (&RowKey, &Row)> {
+        self.note_whole();
         self.rows.iter()
     }
 
     /// The rows of kinds this machine does not know, kept untouched (ST-7).
     pub fn unknown_rows(&self) -> impl Iterator<Item = (&RowKey, &Row)> {
+        self.note_whole();
         self.rows.iter().filter(|(_, r)| !self.is_known(&r.kind))
     }
 
     /// The markers of work owed for `work` at this moment, in key order.
     pub fn markers(&self, work: &Name) -> Vec<Marker> {
+        self.note_whole();
         self.markers.values().filter(|m| &m.work == work).cloned().collect()
     }
 
@@ -187,6 +248,7 @@ impl Snapshot {
 
 impl WholeView for Snapshot {
     fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a> {
+        self.note_whole();
         Box::new(self.rows.iter())
     }
     fn kind(&self, kind: &Name) -> Option<&KindDecl> {
@@ -195,21 +257,24 @@ impl WholeView for Snapshot {
     /// Whatever the mode: a raw or a shown snapshot is a trusted reader's (only the Gate's narrowed
     /// view reaches a body or a reader, and it is a `View`, not a `WholeView`).
     fn written_at(&self, key: &RowKey) -> Option<u64> {
+        self.note(&key.table);
         self.commit_of_row.get(key).copied()
     }
 }
 
 impl View for Snapshot {
     fn get(&self, key: &RowKey) -> Option<Row> {
+        self.note(&key.table);
         self.rows.get(key).filter(|r| self.admits(r)).cloned()
     }
     fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
         Snapshot::kind(self, kind).map(|kind| kind.readers)
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.note(table);
         let start = RowKey { table: table.clone(), key: prefix.to_vec() };
         self.rows
-            .range(start..)
+            .range_from(&start)
             .take_while(|(k, _)| &k.table == table && k.key.starts_with(prefix))
             .filter(|(_, r)| self.admits(r))
             .map(|(k, r)| (k.key.clone(), r.clone()))
@@ -218,9 +283,10 @@ impl View for Snapshot {
     /// A real range read: it starts at `from` and stops at `to` or after `limit` rows shown,
     /// whichever comes first, and reads nothing else (schedule-8).
     fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, Row)> {
+        self.note(table);
         let start = RowKey { table: table.clone(), key: from.to_vec() };
         self.rows
-            .range(start..)
+            .range_from(&start)
             .take_while(|(k, _)| &k.table == table && to.is_none_or(|to| k.key.as_slice() < to))
             .filter(|(_, r)| self.admits(r))
             .take(limit)
@@ -374,8 +440,7 @@ impl Store {
     /// order. A reader with a cursor uses [`Store::read_feed`], which tells it of a gap.
     pub fn feed_since(&self, after: u64) -> Vec<FeedEntry> {
         let s = self.now();
-        let start = s.feed.partition_point(|i| i.entry.seq <= after);
-        s.feed[start..].iter().map(|i| i.entry.clone()).collect()
+        s.feed.after(|i| i.entry.seq <= after).map(|i| i.entry.clone()).collect()
     }
 
     /// The next page of one reader's feed, from its cursor (ST-8). Refused with

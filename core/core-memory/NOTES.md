@@ -303,8 +303,12 @@ under fleet load, mean of 5):
 - 131 ms for a reader whose sight has a window. Before, this reader scanned the same documents (`Admission::InPart`).
 - `counts_in` takes 158 ms.
 
-A cache of sums per partition held by the Gate outside the commit would bring back the fast case without a shared row in the
-store. Not built.
+A cache of sums held by the Gate outside the commit brings back the fast case without a shared row in the store. Built by
+the row store-commit-copies-rows, for the narrowed door: the Gate's view keeps the corpus beside the store
+(`View::kept` and `View::keep`; `core_store::Snapshot::keep`), one sum for each body, list of readers and list of queried
+tables, with the tables the sum was read from. It is given again while none of those tables has changed and is summed again
+after any write to one of them (a new note changes the word documents). So the first search after a write still scans the
+word documents once; a sum that is kept up by the rows that changed is not built. The scoped door sums at every search.
 
 Test: `gate_j7c_1_two_writers_who_see_different_windows_of_one_place_both_write_in_either_order`. Two writers have windows from
 50 and from 80 over one place, which already holds rows from 10 and 60. Each builds a put from a narrowed view taken at the

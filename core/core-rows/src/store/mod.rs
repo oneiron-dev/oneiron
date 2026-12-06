@@ -422,6 +422,15 @@ pub trait View {
     fn kind_of(&self, _kind: &Name) -> Option<ReaderRule> {
         None
     }
+    /// A sum over this view's rows that was computed before and handed to [`View::keep`] under the same `what`
+    /// (the name of the sum and what was asked of it), where the view keeps such sums and can tell that it would
+    /// give the same rows now. `None`: sum the rows, then hand the sum to [`View::keep`]; every read between the
+    /// two calls is taken as a read for the sum. A view that keeps nothing answers `None` and drops what it is handed.
+    fn kept(&self, _what: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    /// Takes the sum computed since [`View::kept`] answered `None` for `what`.
+    fn keep(&self, _what: &[u8], _sum: &[u8]) {}
     /// The rows of `table` with a key from `from` (included) up to `to` (left out; `None`: to
     /// the end of the table), at most `limit` of them, in key order (schedule-8: "what is due"
     /// is a range of an index keyed by time, not a prefix).

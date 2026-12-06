@@ -202,7 +202,7 @@ pub(super) fn scan_by_table(view: &dyn View, table: &Name, prefix: &[u8], tables
 
 /// The corpus a search is scored against: the word documents its reader may see, how many of
 /// them have text in each channel, and their total length in each channel.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Corpus {
     documents: u64,
     with: [u64; 4],
@@ -212,8 +212,22 @@ struct Corpus {
 /// The corpus the reader may see in `tables`, summed over the word documents the narrowing admits
 /// (each document is the count of its one row, so no count of a row the reader may not see is
 /// ever read; behind a view the Gate narrowed, every document it gives).
-// TRIAL[memory-25]: no shared count row; the corpus scans the word documents of the queried tables on every search (cost in NOTES.md, fourth pass).
+///
+/// Behind a view the Gate narrowed the sum is the view's to keep ([`View::kept`]): it is summed again only when a
+/// table it was read from has changed, or for other readers.
+// TRIAL[memory-25]: no shared count row; the corpus scans the word documents of the queried tables on a search by a scope value, and behind a narrowed view on the first search after a change to a table the sum read (cost in NOTES.md, fourth pass).
 fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) -> Corpus {
+    let what = matches!(narrowing, Narrowing::View).then(|| {
+        let mut what = b"memory.index.words.corpus".to_vec();
+        for table in tables {
+            what.push(0);
+            what.extend_from_slice(table.as_str().as_bytes());
+        }
+        what
+    });
+    if let Some(kept) = what.as_ref().and_then(|what| view.kept(what)).and_then(|sum| postcard::from_bytes(&sum).ok()) {
+        return kept;
+    }
     let mut corpus = Corpus::default();
     for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
         let Some(doc) = row.body::<WordDocument>() else { continue };
@@ -225,6 +239,9 @@ fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) ->
             corpus.with[c] += u64::from(doc.length[c] > 0);
             corpus.length[c] = corpus.length[c].saturating_add(u64::from(doc.length[c]));
         }
+    }
+    if let Some(what) = &what {
+        view.keep(what, &postcard::to_allocvec(&corpus).expect("a corpus encodes"));
     }
     corpus
 }

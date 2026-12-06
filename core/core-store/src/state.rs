@@ -7,6 +7,7 @@
 use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace};
 use crate::constraints::{self, Relaxed};
+use crate::shared::{SharedList, SharedMap};
 use crate::{BlobHash, Change, Expected, FeedEntry, Marker, Op, PURPOSE_MARKER, Row, RowKey, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -42,28 +43,34 @@ pub struct Cursor {
     pub at: Moment,
 }
 
-/// One moment of the store.
+/// One moment of the store. Its maps and its feed share their unchanged chunks with the moments
+/// before and after it ([`crate::shared`]): a commit costs what it changes, not the whole vault.
 #[derive(Clone, Default)]
 pub(crate) struct State {
     pub seq: u64,
-    pub rows: Arc<BTreeMap<RowKey, Row>>,
-    pub markers: Arc<BTreeMap<MarkerKey, Marker>>,
+    pub rows: SharedMap<RowKey, Row>,
+    pub markers: SharedMap<MarkerKey, Marker>,
     /// The feed that is kept, in commit order.
-    pub feed: Arc<Vec<FeedItem>>,
+    pub feed: SharedList<FeedItem>,
     /// The entries of every commit up to this one are no longer kept (ST-8). Kept on disk, so a
     /// later, longer retention cannot hide an interval already lost.
     pub pruned_through: u64,
-    pub cursors: Arc<BTreeMap<Vec<u8>, Cursor>>,
+    pub cursors: SharedMap<Vec<u8>, Cursor>,
     /// The table of kinds last handed in; `None` before any (then no kind is known).
     pub kinds: Option<Arc<BTreeMap<Name, KindDecl>>>,
     /// How many rows use each blob. A blob no row uses is not in the map.
-    pub blob_uses: Arc<BTreeMap<BlobHash, u64>>,
+    pub blob_uses: SharedMap<BlobHash, u64>,
     /// The blobs each row uses, for the uses written with the row's key ([`Op::UseBlobFor`]).
     /// Each such use is also counted in `blob_uses`; a delete of the row drops them (store-10,
     /// replica-28, fourth pass).
-    pub blob_rows: Arc<BTreeMap<RowKey, BTreeSet<BlobHash>>>,
+    pub blob_rows: SharedMap<RowKey, BTreeSet<BlobHash>>,
     /// The commit that last put each row (for [`core_rows::store::WholeView::written_at`]).
-    pub commit_of_row: Arc<BTreeMap<RowKey, u64>>,
+    pub commit_of_row: SharedMap<RowKey, u64>,
+    /// For each table, the mark of the last change that put or deleted a row of it since this state was opened
+    /// or read from an image ([`crate::kept::change_mark`]). In memory only.
+    pub changed: SharedMap<Name, u64>,
+    /// What readers keep beside the rows ([`crate::kept`]). In memory only; a new table of kinds starts it empty.
+    pub kept: Arc<crate::kept::Kept>,
 }
 
 /// One record of the journal: what the engine on disk keeps, one per commit. Its body is read
@@ -92,15 +99,15 @@ pub(crate) enum Record {
 #[derive(Serialize)]
 struct ImageOut<'a> {
     seq: u64,
-    rows: &'a BTreeMap<RowKey, Row>,
-    markers: &'a BTreeMap<MarkerKey, Marker>,
-    feed: &'a [FeedItem],
+    rows: &'a SharedMap<RowKey, Row>,
+    markers: &'a SharedMap<MarkerKey, Marker>,
+    feed: &'a SharedList<FeedItem>,
     pruned_through: u64,
-    cursors: &'a BTreeMap<Vec<u8>, Cursor>,
+    cursors: &'a SharedMap<Vec<u8>, Cursor>,
     kinds: Option<&'a BTreeMap<Name, KindDecl>>,
-    blob_uses: &'a BTreeMap<BlobHash, u64>,
-    blob_rows: &'a BTreeMap<RowKey, BTreeSet<BlobHash>>,
-    commit_of_row: &'a BTreeMap<RowKey, u64>,
+    blob_uses: &'a SharedMap<BlobHash, u64>,
+    blob_rows: &'a SharedMap<RowKey, BTreeSet<BlobHash>>,
+    commit_of_row: &'a SharedMap<RowKey, u64>,
 }
 
 /// The same layout, read back.
@@ -182,6 +189,7 @@ impl State {
         let last = next.seq;
         let seq = last + 1;
         next.seq = seq;
+        let mark = crate::kept::change_mark();
         let mut owes = false;
         let mut dropped = BTreeSet::new();
         // Steps are checked in order against the moment being built, so a step sees the steps
@@ -200,22 +208,24 @@ impl State {
                             place: old.place,
                             written: old.stamp.when,
                         };
-                        Arc::make_mut(&mut next.feed).push(gone);
+                        next.feed.push(gone);
                     }
-                    Arc::make_mut(&mut next.feed).push(FeedItem {
+                    next.feed.push(FeedItem {
                         entry: FeedEntry { seq, key: key.clone(), kind: row.kind.clone(), deleted: false },
                         place: row.place,
                         written: row.stamp.when,
                     });
-                    Arc::make_mut(&mut next.rows).insert(key.clone(), row.clone());
-                    Arc::make_mut(&mut next.commit_of_row).insert(key.clone(), seq);
+                    next.rows.insert(key.clone(), row.clone());
+                    next.commit_of_row.insert(key.clone(), seq);
+                    next.changed.insert(key.table.clone(), mark);
                 }
                 Op::Delete { key } => {
                     if next.rows.contains_key(key)
-                        && let Some(old) = Arc::make_mut(&mut next.rows).remove(key)
+                        && let Some(old) = next.rows.remove(key)
                     {
-                        Arc::make_mut(&mut next.commit_of_row).remove(key);
-                        Arc::make_mut(&mut next.feed).push(FeedItem {
+                        next.commit_of_row.remove(key);
+                        next.changed.insert(key.table.clone(), mark);
+                        next.feed.push(FeedItem {
                             entry: FeedEntry { seq, key: key.clone(), kind: old.kind, deleted: true },
                             place: old.place,
                             written: old.stamp.when,
@@ -223,7 +233,7 @@ impl State {
                     }
                     // The uses written with the row's key go with the row (fourth pass).
                     if next.blob_rows.contains_key(key)
-                        && let Some(used) = Arc::make_mut(&mut next.blob_rows).remove(key)
+                        && let Some(used) = next.blob_rows.remove(key)
                     {
                         for hash in used {
                             next.drop_one_use(&hash, &mut dropped);
@@ -232,7 +242,7 @@ impl State {
                 }
                 Op::Owe { work, key } => {
                     let token = marker_token(work, key, seq, n as u64);
-                    Arc::make_mut(&mut next.markers)
+                    next.markers
                         .insert((work.clone(), key.clone()), Marker { work: work.clone(), key: key.clone(), token });
                     owes = true;
                 }
@@ -247,7 +257,7 @@ impl State {
                         }
                     }
                     CHANGE_LIFE.go(ChangeState::CommittedWorkOwed, ChangeMove::Drain, ChangeState::CommittedClean)?;
-                    Arc::make_mut(&mut next.markers).remove(&at);
+                    next.markers.remove(&at);
                 }
                 Op::Acknowledge { reader, through, at } => {
                     match next.place_of(reader) {
@@ -273,7 +283,7 @@ impl State {
                         return Err(Refusal::new(words::CURSOR_AHEAD, "a cursor cannot pass the last commit"));
                     }
                     FEED_PLACE_LIFE.go(FeedPlace::Place, FeedMove::Acknowledge, FeedPlace::Place)?;
-                    Arc::make_mut(&mut next.cursors).insert(reader.clone(), Cursor { through: *through, at: *at });
+                    next.cursors.insert(reader.clone(), Cursor { through: *through, at: *at });
                 }
                 Op::Resync { reader, through, at } => {
                     FEED_PLACE_LIFE.go(next.place_of(reader), FeedMove::Resync, FeedPlace::Place)?;
@@ -291,7 +301,7 @@ impl State {
                     {
                         return Err(Refusal::new(words::CURSOR_BACK, "a cursor of the feed never moves back"));
                     }
-                    Arc::make_mut(&mut next.cursors).insert(reader.clone(), Cursor { through: *through, at: *at });
+                    next.cursors.insert(reader.clone(), Cursor { through: *through, at: *at });
                 }
                 Op::UseBlob { hash } => {
                     if !next.blob_uses.contains_key(hash) && !staged(hash) {
@@ -300,7 +310,7 @@ impl State {
                             format!("the large bytes {} were not staged", &hash.to_hex()[..12]),
                         ));
                     }
-                    *Arc::make_mut(&mut next.blob_uses).entry(*hash).or_insert(0) += 1;
+                    *next.blob_uses.get_or_insert_with(*hash, || 0) += 1;
                 }
                 Op::DropBlob { hash } => {
                     // A use written with a row's key goes only with that row (its delete or
@@ -330,11 +340,11 @@ impl State {
                             format!("the large bytes {} were not staged", &hash.to_hex()[..12]),
                         ));
                     }
-                    Arc::make_mut(&mut next.blob_rows).entry(key.clone()).or_default().insert(*hash);
-                    *Arc::make_mut(&mut next.blob_uses).entry(*hash).or_insert(0) += 1;
+                    next.blob_rows.get_or_insert_with(key.clone(), BTreeSet::new).insert(*hash);
+                    *next.blob_uses.get_or_insert_with(*hash, || 0) += 1;
                 }
                 Op::DropBlobFor { key, hash } => {
-                    let rows = Arc::make_mut(&mut next.blob_rows);
+                    let rows = &mut next.blob_rows;
                     let held = rows.get_mut(key).is_some_and(|used| used.remove(hash));
                     if !held {
                         return Err(Refusal::new(
@@ -361,7 +371,7 @@ impl State {
 
     /// One use fewer of a blob that has one; at none its file goes after the commit.
     fn drop_one_use(&mut self, hash: &BlobHash, dropped: &mut BTreeSet<BlobHash>) {
-        let counts = Arc::make_mut(&mut self.blob_uses);
+        let counts = &mut self.blob_uses;
         match counts.get(hash).copied() {
             Some(uses) if uses > 1 => {
                 counts.insert(*hash, uses - 1);
@@ -380,6 +390,7 @@ impl State {
     pub fn with_kinds(&self, table: BTreeMap<Name, KindDecl>) -> State {
         let mut next = self.clone();
         next.kinds = Some(Arc::new(table));
+        next.kept = Arc::default();
         next
     }
 
@@ -402,10 +413,7 @@ impl State {
     /// The moment without the feed entries of commits up to `through`.
     pub fn pruned(&self, through: u64) -> State {
         let mut next = self.clone();
-        let cut = self.feed.partition_point(|i| i.entry.seq <= through);
-        if cut > 0 {
-            Arc::make_mut(&mut next.feed).drain(..cut);
-        }
+        next.feed.drop_front(|i| i.entry.seq <= through);
         next.pruned_through = through.max(self.pruned_through);
         next
     }
@@ -473,15 +481,17 @@ impl State {
         }
         Ok(State {
             seq: image.seq,
-            rows: Arc::new(image.rows),
-            markers: Arc::new(image.markers),
-            feed: Arc::new(image.feed),
+            rows: image.rows.into(),
+            markers: image.markers.into(),
+            feed: image.feed.into(),
             pruned_through: image.pruned_through,
-            cursors: Arc::new(image.cursors),
+            cursors: image.cursors.into(),
             kinds: image.kinds.map(Arc::new),
-            blob_uses: Arc::new(image.blob_uses),
-            blob_rows: Arc::new(image.blob_rows),
-            commit_of_row: Arc::new(image.commit_of_row),
+            blob_uses: image.blob_uses.into(),
+            blob_rows: image.blob_rows.into(),
+            commit_of_row: image.commit_of_row.into(),
+            changed: SharedMap::default(),
+            kept: Arc::default(),
         })
     }
 
@@ -502,11 +512,10 @@ impl State {
             ));
         }
         let limit = limit.max(1);
-        let start = self.feed.partition_point(|i| i.entry.seq <= cursor.through);
         let mut items = Vec::new();
         let mut through = self.seq;
         let mut last = None;
-        for item in &self.feed[start..] {
+        for item in self.feed.after(|i| i.entry.seq <= cursor.through) {
             if last != Some(item.entry.seq) {
                 if let Some(previous) = last
                     && items.len() >= limit

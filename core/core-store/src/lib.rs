@@ -62,10 +62,12 @@ mod engine;
 mod files;
 mod folder;
 mod journal;
+mod kept;
 #[cfg(feature = "lmdb")]
 mod lmdb;
 mod life;
 mod overlay;
+mod shared;
 mod state;
 mod step_files;
 #[cfg(test)]
@@ -103,6 +105,7 @@ pub use constraints::{KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_R
 pub use engine::{CommitStep, CompactionStep, StoreStep};
 pub use files::{FOLDER_FILE_MOST, FolderFiles, LockTaken, StoreFiles};
 pub use folder::{FolderDelta, FolderEnded, FolderEntry, FolderLease};
+pub use kept::KeptValue;
 pub use door::{Compacted, FeedPage, OpenedAs, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle};
 pub use life::{
     CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace, INVARIANTS, OVERLAY_LIFE,

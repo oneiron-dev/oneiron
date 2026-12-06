@@ -146,6 +146,16 @@ pub struct NarrowedView {
     /// machine on the act's way (the actor, the one it acts for), never a pack's own Grant nor the audience. The
     /// caller alone until [`NarrowedView::judging_writes_by`] says more.
     judges_writes: Vec<bool>,
+    /// `Some` while a sum is computed that this view will keep ([`View::kept`]): the held rows read for it so far.
+    summing: RefCell<Option<Vec<ServedRow>>>,
+}
+
+/// A sum a view keeps beside the store (`core_store::Snapshot::keep`), under a name that says who reads: the
+/// tables it was made with (the same ones, not ones like them), the sum, and the held rows that were read for it.
+struct KeptSum {
+    tables: Arc<Tables>,
+    sum: Vec<u8>,
+    held: Vec<ServedRow>,
 }
 
 /// What Memory's moves made for the body of one act, kept by the act's own view as its door answers
@@ -292,7 +302,26 @@ impl NarrowedView {
             writer: None,
             kept_from: None,
             judges_writes,
+            summing: RefCell::new(None),
         }
+    }
+
+    /// The name a sum is kept under: what was asked, whose body reads, each reader (the moment its value was
+    /// made left out: no rule that gives a row reads it) and the bound of the kept kinds.
+    fn kept_name(&self, what: &[u8]) -> Vec<u8> {
+        let readers: Vec<(u8, Id, &[Sight])> = self
+            .readers
+            .iter()
+            .map(|reader| match reader {
+                Reader::Everything { reader, .. } => (0, *reader, &[][..]),
+                Reader::EveryWorld { reader, .. } => (1, *reader, &[][..]),
+                Reader::Value(value) => (2, value.reader, &value.sights[..]),
+            })
+            .collect();
+        let mut name = what.to_vec();
+        name.push(0);
+        name.extend_from_slice(format!("{:?} {:?} {:?}", self.body, readers, self.kept_from).as_bytes());
+        name
     }
 
     /// The view whose core writes are judged by every reader `judges` marks (in the order of the readers, the caller
@@ -461,6 +490,20 @@ impl NarrowedView {
 
     fn record(&self, key: &RowKey, row: &Row) {
         let served = ServedRow { key: key.clone(), version: row.version(), place: row.place, written: row.stamp.when, part: None, readers: row.readers.clone() };
+        // A row read for a sum this view keeps is given as part of the sum, the first time and each time the sum
+        // is given again alike: every reader of the act may read it (`gives`), and only a held row is recorded as
+        // served, so the served floor is the same whether the sum was kept or not.
+        if let Some(held) = self.summing.borrow_mut().as_mut() {
+            if served.readers.is_none() {
+                return;
+            }
+            held.push(served.clone());
+        }
+        self.record_served(served);
+    }
+
+    fn record_served(&self, served: ServedRow) {
+        let key = &served.key;
         let mut first = self.served.borrow_mut();
         match first.get(key) {
             None => {
@@ -608,22 +651,27 @@ impl NarrowedView {
             };
         }
         if t.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(t) {
-            let worlds = match reader {
-                Reader::Everything { .. } | Reader::EveryWorld { .. } => match worlds_of_entry(key, row) {
-                    Some(worlds) => worlds,
-                    None => return false,
-                },
-                Reader::Value(_) => BTreeSet::new(),
-            };
+            // The entry's body is read once for every rule below. A row that does not read as an entry of one row (a
+            // shared count, a node of the vector graph, a body that does not decode) is given to no one.
+            let Some(of) = core_memory::index::entry_of(key, row) else { return false };
+            // For a reader over every world, the worlds the entry's marks name: its row's place and every seen source.
+            let mut worlds = BTreeSet::new();
+            if reader.over_every_world() {
+                worlds.insert(of.place.world);
+                worlds.extend(of.sources.iter().filter_map(|source| match source {
+                    SourceMark::Seen { place, .. } => Some(place.world),
+                    SourceMark::Unknown => None,
+                }));
+            }
             // The entry carries the marks of its write. The row's lineage is read as it stands NOW, on the base
             // snapshot: a lineage that stopped reading leaves the row's sources unproved, the scoped read admits no
             // one to such a row, and so no entry of it is given either (the rule of Memory's scoped search).
             // A held row (`ReaderRule::Holders`; a list stands, or its kind declares it) has no entry in a shared index:
             // none is given, whoever wrote one (an entry made before its kind turned `Holders` included).
-            let lineage_reads_now = core_memory::index::entry_of(key, row)
-                .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable) && !core_memory::is_held(&*self.base.borrow(), &of.row));
+            let base = self.base.borrow();
+            let lineage_reads_now = !matches!(core_memory::lineage_held(&*base, &of.row), core_memory::Held::Unreadable) && !core_memory::is_held(&*base, &of.row);
             let value = reader.value_over(&worlds);
-            return lineage_reads_now && core_memory::index::entry_admitted(&value, key, row) && core_memory::index::entry_of(key, row).is_none_or(|of| core_memory::kept_readers::roster_admits_row(&*self.base.borrow(), &value, &of.row));
+            return lineage_reads_now && of.admitted(&value) && core_memory::kept_readers::roster_admits_row(&*base, &value, &of.row);
         }
         false
     }
@@ -677,6 +725,31 @@ impl View for NarrowedView {
 
     fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
         self.tables.kinds.get(kind).map(|kind| kind.readers)
+    }
+
+    /// The sum kept under `what` for this view's body and readers, when no table it was read from has changed
+    /// (`core_store::Snapshot::kept`). `None`: from here the tables the store is read from are noted, until `keep`.
+    fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
+        let kept = self.base.borrow().kept(&self.kept_name(what)).and_then(|value| value.downcast::<KeptSum>().ok()).filter(|kept| Arc::ptr_eq(&kept.tables, &self.tables));
+        match kept {
+            Some(kept) => {
+                for served in &kept.held {
+                    self.record_served(served.clone());
+                }
+                Some(kept.sum.clone())
+            }
+            None => {
+                self.base.borrow_mut().note_reads();
+                *self.summing.borrow_mut() = Some(Vec::new());
+                None
+            }
+        }
+    }
+
+    fn keep(&self, what: &[u8], sum: &[u8]) {
+        let Some(held) = self.summing.borrow_mut().take() else { return };
+        let Some(read) = self.base.borrow_mut().reads_noted() else { return };
+        self.base.borrow().keep(&self.kept_name(what), &read, Arc::new(KeptSum { tables: self.tables.clone(), sum: sum.to_vec(), held }));
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
@@ -736,40 +809,6 @@ fn add_source_worlds(base: &Snapshot, key: &RowKey, into: &mut BTreeSet<Id>) {
             }
         }
     }
-}
-
-/// The worlds an index row's marks name (its row's or partition's place and every seen source),
-/// for an Owner's value made per row. `None` when the row does not read as the index row its table
-/// holds: Memory's rule would not admit it either.
-fn worlds_of_entry(key: &RowKey, row: &Row) -> Option<BTreeSet<Id>> {
-    use core_memory::index::{self as ix, EdgeEntry, RowEntries, TextEntry, VectorEntry, WordCount};
-    let t = &key.table;
-    let (place, sources) = if *t == ix::TABLE_COUNT {
-        row.read::<WordCount>().map(|c| (c.place, c.sources))?
-    } else {
-        let of = if *t == ix::TABLE_ROW {
-            row.read::<RowEntries>().map(|e| e.of)
-        } else if *t == ix::TABLE_POSTING {
-            row.read::<ix::Posting>().map(|e| e.of)
-        } else if *t == ix::TABLE_DOCUMENT {
-            row.read::<ix::WordDocument>().map(|e| e.of)
-        } else if *t == ix::TABLE_EDGE {
-            row.read::<EdgeEntry>().map(|e| e.of)
-        } else if *t == ix::TABLE_TEXT {
-            row.read::<TextEntry>().map(|e| e.of)
-        } else if *t == ix::TABLE_VECTOR {
-            row.read::<VectorEntry>().map(|e| e.of)
-        } else {
-            None
-        }?;
-        (of.place, of.sources)
-    };
-    let mut worlds: BTreeSet<Id> = BTreeSet::from([place.world]);
-    worlds.extend(sources.iter().filter_map(|s| match s {
-        SourceMark::Seen { place, .. } => Some(place.world),
-        SourceMark::Unknown => None,
-    }));
-    Some(worlds)
 }
 
 /// The band of a served row, for Scope's `Shown`. A row of a pack's plain table carries none and is
@@ -987,6 +1026,41 @@ mod tests {
         assert!(with.store.snapshot().scan(&ix::TABLE_COUNT, b"").is_empty(), "no shared count row");
         assert_eq!(search(&view(&with, owner()), "harbour").len(), 5, "the Owner counts every row");
         assert!(search(&view(&with, owner()), "harbour").iter().any(|(k, _)| *k == other));
+    }
+
+    /// The corpus of a word search is kept beside the store for the view's body and readers. A second search is given
+    /// the kept sum and scores bit for bit as the first; a note written since is counted (a kept sum is not given once
+    /// a table it was read from has changed); and a sum made for one reader is not given to another. Each answer is
+    /// held against a vault written alike that was never searched before.
+    #[test]
+    fn a_kept_corpus_scores_as_a_summed_one_and_is_not_given_after_a_change_or_to_another_reader() {
+        let ann = || person("ann", &[world("a")], level::PRIVATE);
+        let (mut kept, mut fresh) = (vault(), vault());
+        for v in [&mut kept, &mut fresh] {
+            put(v, owner(), world("a"), level::PRIVATE, "the harbour lights", "a1").expect("a row ann sees");
+            put(v, owner(), world("a"), level::PRIVATE, "harbour cranes and harbour gulls over a quiet street", "a2").expect("a second one");
+            put(v, owner(), world("b"), level::PRIVATE, "harbour of another world", "b1").expect("another world");
+        }
+        let what = [b"memory.index.words.corpus\0".as_slice(), core_rows::memory::TABLE_RECORD.as_str().as_bytes()].concat();
+        let is_kept = |v: &Vault| {
+            let seen = view(v, ann());
+            let name = seen.kept_name(&what);
+            seen.base.borrow().kept(&name).is_some()
+        };
+        assert!(!is_kept(&kept), "nothing is kept before the first search");
+        let first = search(&view(&kept, ann()), "harbour");
+        assert!(is_kept(&kept), "the first search keeps its corpus");
+        assert_eq!(search(&view(&kept, ann()), "harbour"), first, "the second search, from the kept corpus");
+        assert_eq!(first.len(), 2);
+        assert_eq!(search(&view(&kept, owner()), "harbour"), search(&view(&fresh, owner()), "harbour"), "the Owner is not given ann's sum");
+        for v in [&mut kept, &mut fresh] {
+            put(v, owner(), world("a"), level::PRIVATE, "a long walk along the harbour wall to the far end of the old pier", "a3").expect("a third row ann sees");
+        }
+        assert!(!is_kept(&kept), "a sum read from a table that changed is not given");
+        let after = search(&view(&kept, ann()), "harbour");
+        assert_eq!(after, search(&view(&fresh, ann()), "harbour"), "the note written since is counted");
+        assert_eq!(after.len(), 3);
+        assert_ne!(after[..], first[..]);
     }
 
     /// A door: an index entry keeps the marks of its write, and the view judges it against the row's lineage as it
