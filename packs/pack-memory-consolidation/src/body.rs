@@ -294,11 +294,35 @@ impl ConsolidateBody {
                 Some(_) => {}
             }
         }
+        // Every witness is shown to the caller at the version named (a witness of the subject, such as its entity,
+        // may stand at a wider place than the round's: the caller's view alone decides it).
+        for witness in &candidate.witnesses {
+            match core.memory().read_row(view, &witness.key) {
+                None => return (SourceRead::NotShown, age_ms),
+                Some(row) if row.version() != witness.version => return (SourceRead::Moved, age_ms),
+                Some(_) => {}
+            }
+        }
+        // The text row is a row the candidate pins (the source, or a cited row), so its version is one checked above.
+        if candidate.text_row != candidate.source.key && !candidate.evidence.iter().any(|cited| cited.text.key == candidate.text_row) {
+            return (SourceRead::Moved, age_ms);
+        }
+        let text_of = |key: &RowKey| match shown(key) {
+            Some(row) if key.table == TABLE_RECORD => row.read::<RecordBody>().map(|body| body.text),
+            Some(_) if key.table == TABLE_ENTITY => Id::from_stored(&key.key).and_then(|id| core.memory().read_document(view, EntityId(id))),
+            _ => None,
+        };
+        // Every cited quote is a non-empty stretch of its row's text, on character boundaries.
+        for cited in &candidate.evidence {
+            let (start, end) = (cited.quote.start as usize, cited.quote.end as usize);
+            if !text_of(&cited.text.key).is_some_and(|text| start < end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end)) {
+                return (SourceRead::QuoteMissing, age_ms);
+            }
+        }
         let text = match shown(&candidate.text_row) {
             Some(row) if row.place != candidate.place => return (SourceRead::NotOnePlace, age_ms),
-            Some(row) if candidate.text_row.table == TABLE_RECORD => row.read::<RecordBody>().map(|body| body.text),
-            Some(_) if candidate.text_row.table == TABLE_ENTITY => Id::from_stored(&candidate.text_row.key).and_then(|id| core.memory().read_document(view, EntityId(id))),
-            _ => None,
+            Some(_) => text_of(&candidate.text_row),
+            None => None,
         };
         match text {
             None => (SourceRead::NotShown, age_ms),
