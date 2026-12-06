@@ -2014,6 +2014,7 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-pack-api",
+ "host-mcp",
  "host-node",
  "pack-claim-extraction",
  "pack-dreamer",
@@ -2029,6 +2030,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "host-mcp"
+version = "0.0.1"
+dependencies = [
+ "host-node",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

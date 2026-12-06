@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""mcp_client.py: the MCP client of M2's step 2. It starts the server command given after `--` (the program's
+`--as <key folder> mcp`, on this machine or through ssh) and speaks MCP to it on its standard input and output, one
+JSON-RPC message a line, as a harness does. It holds nothing but what it is given: the command, the place, the ids to
+look for. One JSON object on standard output: {"ok": true, ...what it read} or {"ok": false, "why": the first answer
+that was not the expected one}. Exit 0 or 1.
+  side a: initialize; tools/list; notes.create, read back by notes.brief.view; the Owner's note read; notes.find finds
+          the note; talk.turn.post in the room, read back by talk.read.room; grant.give_role of admin to itself, which
+          the Gate refuses. Every done call's receipt names the person (--person) as its actor.
+  side b: initialize; tools/list; the note written on A read by notes.brief.view (waited for, the path carries it).
+"""
+import argparse
+import json
+import subprocess
+import sys
+import time
+
+NEEDED = ["notes_create", "notes_brief_view", "notes_find", "talk_turn_post", "talk_read_room", "grant_give_role"]
+
+
+class Red(Exception):
+    pass
+
+
+class Session:
+    def __init__(self, command, secs):
+        self.p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.next_id = 0
+        self.secs = secs
+
+    def send(self, method, params=None, notify=False):
+        msg = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        if not notify:
+            self.next_id += 1
+            msg["id"] = self.next_id
+        self.p.stdin.write(json.dumps(msg) + "\n")
+        self.p.stdin.flush()
+        if notify:
+            return None
+        line = self.p.stdout.readline()
+        if not line:
+            raise Red(f"the server ended without answering {method} (exit {self.p.poll()})")
+        answer = json.loads(line)
+        if answer.get("id") != msg["id"]:
+            raise Red(f"the answer to {method} carries the id {answer.get('id')}, not {msg['id']}")
+        return answer
+
+    def call(self, tool, args, place):
+        arguments = {"args": args}
+        if place is not None:
+            arguments["place"] = place
+        a = self.send("tools/call", {"name": tool, "arguments": arguments})
+        if "error" in a:
+            raise Red(f"tools/call {tool} was answered with a protocol error: {json.dumps(a['error'])[:300]}")
+        return a["result"]
+
+    def done(self, tool, args, place, person):
+        r = self.call(tool, args, place)
+        if r.get("isError"):
+            raise Red(f"tools/call {tool} came back as an error: {r['content'][0]['text'][:300]}")
+        s = r.get("structuredContent") or json.loads(r["content"][0]["text"])
+        actor = (s.get("receipt") or {}).get("actor") or {}
+        if person and actor.get("id") != person:
+            raise Red(f"tools/call {tool} was answered as {json.dumps(actor)}, not the person {person}")
+        if s.get("answer") != "done":
+            raise Red(f"tools/call {tool} answered {s.get('answer')}, not done: {json.dumps(s)[:300]}")
+        return s["output"]
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(timeout=20)
+        except Exception:
+            self.p.kill()
+
+
+def opened(s, side):
+    a = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "m2-step2", "version": "1"}})
+    r = a.get("result") or {}
+    if r.get("protocolVersion") != "2025-06-18" or "tools" not in (r.get("capabilities") or {}):
+        raise Red(f"initialize on {side} was not answered with the revision and the tools capability: {json.dumps(a)[:300]}")
+    s.send("notifications/initialized", notify=True)
+    a = s.send("tools/list")
+    if "error" in a:
+        raise Red(f"tools/list on {side} was refused: {a['error'].get('message', '')[:300]}")
+    names = [t["name"] for t in a["result"]["tools"]]
+    missing = [n for n in NEEDED if n not in names]
+    if missing:
+        raise Red(f"tools/list on {side} names {len(names)} tools and not {', '.join(missing)}")
+    return {"server": r.get("serverInfo"), "tools": len(names)}
+
+
+def waited(secs, what, fn):
+    t0, last = time.time(), None
+    while time.time() - t0 < secs:
+        try:
+            got = fn()
+            if got is not None:
+                return got
+        except Red as e:
+            last = str(e)
+        time.sleep(1)
+    raise Red(f"{what} in {secs} s{': ' + last if last else ''}")
+
+
+def side_a(s, o):
+    seen = opened(s, "A")
+    place = json.loads(o.place)
+    note_args = json.loads(o.note_args)
+    made = s.done("notes_create", note_args, place, o.person)
+    note = made["note"]
+    view = s.done("notes_brief_view", {"note": note}, place, o.person)
+    if view.get("text") != note_args["text"] or view["note"]["writer"] != o.person:
+        raise Red(f"notes.brief.view of the note written through MCP gives {json.dumps(view)[:300]}")
+    owners = s.done("notes_brief_view", {"note": o.owner_note}, place, o.person)
+    if owners.get("text") != o.owner_text or owners["note"]["writer"] != o.owner:
+        raise Red(f"notes.brief.view of the Owner's note gives {json.dumps(owners)[:300]}")
+    word = o.words
+
+    def found():
+        hits = s.done("notes_find", {"words": word, "kind": None, "count": None}, place, o.person)
+        return hits if any(h["note"]["note"] == note for h in hits) else None
+    waited(60, f"notes.find of '{word}' through MCP does not find the note {note}", found)
+    turn_args = json.loads(o.turn_args)
+    posted = s.done("talk_turn_post", turn_args, place, o.person)
+    page = s.done("talk_read_room", {"room": o.room, "after": None, "rows": None}, place, o.person)
+    turns = [t for t in page["turns"] if t["turn"] == posted["turn"]]
+    if not turns or turn_args["parts"][0]["text"] not in json.dumps(turns[0]):
+        raise Red(f"talk.read.room does not give the turn {posted['turn']} with its text: {json.dumps(page)[:300]}")
+    r = s.call("grant_give_role", {"holder": {"kind": "Person", "id": o.person}, "role": "admin", "reach": "Vault"}, place)
+    err = (r.get("structuredContent") or {}).get("error") or {}
+    gate_word = (err.get("data") or {}).get("word", "")
+    text = r["content"][0]["text"]
+    if not r.get("isError") or not gate_word or gate_word.startswith("host.") or gate_word not in text:
+        raise Red(f"grant.give_role of admin to itself, outside its grant, did not come back as the Gate's refusal: {json.dumps(r)[:300]}")
+    return {**seen, "note": note, "turn": posted["turn"], "refused": text[:200], "word": gate_word}
+
+
+def side_b(s, o):
+    seen = opened(s, "B")
+    place = json.loads(o.place)
+
+    def read():
+        view = s.done("notes_brief_view", {"note": o.note}, place, o.person)
+        return view if view.get("text") == o.note_text else None
+    view = waited(o.secs, f"notes.brief.view on B does not give the note {o.note} written through MCP on A", read)
+    if view["note"]["writer"] != o.person:
+        raise Red(f"the note read on B names the writer {view['note']['writer']}, not {o.person}")
+    return {**seen, "note": o.note}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--side", choices=["a", "b"], required=True)
+    ap.add_argument("--place", required=True)
+    ap.add_argument("--person", required=True)
+    ap.add_argument("--owner", default="")
+    ap.add_argument("--owner-note", default="")
+    ap.add_argument("--owner-text", default="")
+    ap.add_argument("--note-args", default="")
+    ap.add_argument("--words", default="")
+    ap.add_argument("--turn-args", default="")
+    ap.add_argument("--room", default="")
+    ap.add_argument("--note", default="")
+    ap.add_argument("--note-text", default="")
+    ap.add_argument("--secs", type=int, default=90)
+    ap.add_argument("command", nargs=argparse.REMAINDER)
+    o = ap.parse_args()
+    command = o.command[1:] if o.command[:1] == ["--"] else o.command
+    s = Session(command, o.secs)
+    try:
+        got = side_a(s, o) if o.side == "a" else side_b(s, o)
+        print(json.dumps({"ok": True, **got}))
+        return 0
+    except Red as e:
+        print(json.dumps({"ok": False, "why": str(e)}))
+        return 1
+    except Exception as e:  # an answer that is not the shape expected
+        print(json.dumps({"ok": False, "why": f"{type(e).__name__}: {e}"}))
+        return 1
+    finally:
+        s.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

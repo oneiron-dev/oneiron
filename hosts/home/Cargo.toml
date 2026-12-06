@@ -15,6 +15,7 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+host-mcp = { path = "../mcp" }
 host-node = { workspace = true }
 pack-claim-extraction = { path = "../../packs/pack-claim-extraction" }
 pack-dreamer = { path = "../../packs/pack-dreamer" }
