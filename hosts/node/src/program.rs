@@ -19,6 +19,8 @@
 //! - `<program> [--as <folder>] call <verb> [<arguments as JSON>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>]`:
 //!   one call through the door; the answer is printed as JSON. With `--as`, the call is proved by the key in that
 //!   folder: it signs the Gate's challenge, and each act the Gate asks it to sign first, and the call is told again.
+//! - `<program> [--as <folder>] hook start|end ...`: a turn of an agent in its own harness starts with what the vault
+//!   recalls for it and ends kept in its room ([`crate::hook`]); never blocks the harness.
 //! - `<program> key new <folder> [--person <id>]`: makes a caller's own key in a sealed keystore in that folder and
 //!   prints its public half; with `--person`, the arguments of `people.enrol_key` that bind it to that person in
 //!   the vault behind the door (`args_raw`, for `call people.enrol_key --args-raw`).
@@ -117,6 +119,8 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
         ["pair", "answer"] => pair_answer(),
         ["call", verb, rest @ ..] => call(None, verb, rest),
         ["--as", folder, "call", verb, rest @ ..] => call(Some(folder), verb, rest),
+        ["hook", event, rest @ ..] => crate::hook::main(None, event, rest),
+        ["--as", folder, "hook", event, rest @ ..] => crate::hook::main(Some(folder), event, rest),
         ["key", "new", folder] => key_new(folder, None),
         ["key", "new", folder, "--person", person] => key_new(folder, Some(person)),
         ["install", pack] => program.install(pack),
@@ -139,7 +143,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
-        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | key new <folder> [--person <id>] | install <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
+        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] < turn | key new <folder> [--person <id>] | install <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
         ExitCode::from(2)
     }
 

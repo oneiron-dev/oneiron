@@ -1,0 +1,369 @@
+//! `hook start` and `hook end`: a turn of an agent that stays in its own harness starts with what the vault recalls
+//! for it and ends kept in the vault. For Claude Code they are two hooks (`UserPromptSubmit` or `SessionStart`, and
+//! `Stop`); a company's loop runs the same two commands around each turn. Both speak at the door as the person whose
+//! key `--as <folder>` names (else as the door's own holder), and neither asks a model.
+//!
+//! - `[--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>]`: the turn's words,
+//!   from `--query` or the standard input (plain text, or a hook's JSON with `prompt`), are looked up: the notes
+//!   `notes.find` gives for them, and the kept turns of the room whose text holds them, the best `count` (3) of each,
+//!   each with where it is from; then the person's open asks (`checkin.open_asks`). The lines are printed.
+//! - `[--as <folder>] hook end [--place <json>] [--room <id>]`: the turn from the standard input (plain text, or
+//!   Claude Code's `Stop` JSON, whose `transcript_path` gives what was asked and what was said) is kept as a turn of
+//!   the person in the room (`talk.turn.post`), after the room's head.
+//!
+//! The place and the room may also come from `ONEIRON_PLACE` and `ONEIRON_ROOM`, the key folder from `ONEIRON_AS`.
+//! A hook never blocks its harness: what cannot reach the door, or is refused, is one line on the standard error and
+//! exit 0; only a command line that does not read exits 1 (never 2, which a harness reads as "block").
+
+use crate::door::{self, OwnKey};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+/// The variables a harness may set in place of the flags.
+pub const PLACE_VAR: &str = "ONEIRON_PLACE";
+pub const ROOM_VAR: &str = "ONEIRON_ROOM";
+pub const AS_VAR: &str = "ONEIRON_AS";
+
+/// How many pages of a room a start reads at most (256 turns a page).
+const ROOM_PAGES: usize = 64;
+/// How many of the turn's words are looked up.
+const WORDS: usize = 16;
+
+const SMALL_WORDS: &[&str] = &[
+    "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her", "was", "one", "our", "out", "has", "his", "how", "its",
+    "may", "new", "now", "old", "see", "two", "way", "who", "did", "get", "let", "say", "she", "too", "use", "that", "this", "with", "from",
+    "what", "when", "where", "which", "will", "would", "there", "their", "them", "then", "than", "they", "have", "been", "were", "into", "your",
+    "about", "some", "just", "like", "does", "done", "said", "asked", "should", "could", "also", "only", "here", "these", "those", "please",
+];
+
+struct Hook {
+    door: PathBuf,
+    key: Option<OwnKey>,
+    place: Option<String>,
+    room: Option<String>,
+}
+
+/// `hook <event> ...`, with the key folder `--as` named before it (or `ONEIRON_AS`).
+pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
+    let (mut query, mut place, mut room, mut count) = (None, std::env::var(PLACE_VAR).ok(), std::env::var(ROOM_VAR).ok(), 3usize);
+    for pair in rest.chunks(2) {
+        match pair {
+            ["--query", words] => query = Some(words.to_string()),
+            ["--place", at] => place = Some(at.to_string()),
+            ["--room", id] => room = Some(id.to_string()),
+            ["--count", n] => match n.parse() {
+                Ok(n) => count = n,
+                Err(_) => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    let place = place.filter(|p| !p.trim().is_empty());
+    let room = room.map(|r| r.trim().trim_matches('"').to_string()).filter(|r| !r.is_empty());
+    if let Some(p) = &place
+        && serde_json::from_str::<&serde_json::value::RawValue>(p).is_err()
+    {
+        return said("the place is no JSON (it is what `id` prints)");
+    }
+    let Some(at) = door::found_door() else { return said(&format!("no door: set {} to the door's socket", door::DOOR_VAR)) };
+    let folder = as_folder.map(str::to_string).or_else(|| std::env::var(AS_VAR).ok().filter(|f| !f.is_empty()));
+    let key = match folder.map(|f| OwnKey::open(std::path::Path::new(&f))) {
+        None => None,
+        Some(Ok(key)) => Some(key),
+        Some(Err(e)) => return said(&e),
+    };
+    let hook = Hook { door: at, key, place, room };
+    match event {
+        "start" => {
+            let words = match query {
+                Some(words) => words,
+                None => words_of_input(&stdin()),
+            };
+            hook.start(&words, count)
+        }
+        "end" => hook.end(&stdin()),
+        _ => usage(),
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("usage: [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>] | [--as <folder>] hook end [--place <json>] [--room <id>] < turn");
+    ExitCode::from(1)
+}
+
+/// One line on the standard error, and exit 0: a hook never blocks its harness.
+fn said(line: &str) -> ExitCode {
+    eprintln!("oneiron hook: {}", line.replace('\n', " "));
+    ExitCode::SUCCESS
+}
+
+fn stdin() -> String {
+    let mut text = String::new();
+    let _ = std::io::stdin().read_to_string(&mut text);
+    text
+}
+
+/// The words of a start's input: a hook's JSON gives its `prompt` (or `query`); a JSON with neither (a
+/// `SessionStart`) gives none; anything else is the words.
+fn words_of_input(text: &str) -> String {
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(Value::Object(o)) => ["prompt", "query", "words"].iter().find_map(|k| o.get(*k).and_then(Value::as_str)).unwrap_or("").to_string(),
+        _ => text.to_string(),
+    }
+}
+
+/// The distinct words worth looking up, in their order, lowercased.
+fn words_of(text: &str) -> Vec<String> {
+    let mut seen = Vec::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase) {
+        if word.chars().count() >= 3 && !SMALL_WORDS.contains(&word.as_str()) && !seen.contains(&word) {
+            seen.push(word);
+        }
+    }
+    seen
+}
+
+fn one_line(text: &str, most: usize) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match flat.char_indices().nth(most) {
+        Some((cut, _)) => format!("{}...", &flat[..cut]),
+        None => flat,
+    }
+}
+
+fn text_of(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => "-".into(),
+        other => other.to_string(),
+    }
+}
+
+impl Hook {
+    /// One call at the door, as the hook's person: the call's result (`answer`, `output`, `receipt`), or the refusal
+    /// in the door's words.
+    fn call(&self, verb: &str, args: &str) -> Result<Value, String> {
+        let place = self.place.as_deref().map(|p| format!(",\"place\":{p}")).unwrap_or_default();
+        let request = format!("{{\"verb\":{}{place},\"args\":{args}}}", json!(verb));
+        let answer = match &self.key {
+            None => door::ask_raw(&self.door, "call", &request),
+            Some(key) => door::call_as(&self.door, key, &request).map(|(answer, _)| answer),
+        }
+        .map_err(|e| format!("{verb}: {e}"))?;
+        match answer.get("result") {
+            Some(result) => Ok(result.clone()),
+            None => Err(format!("{verb}: {}", answer.pointer("/error/message").and_then(Value::as_str).unwrap_or("the door gave no answer"))),
+        }
+    }
+
+    /// The turns of the room, oldest first, as `talk.read.room` gives them page by page, and this machine's head.
+    fn room_turns(&self, room: &str) -> Result<(Vec<Value>, Value), String> {
+        let (mut turns, mut after, mut head) = (Vec::new(), Value::Null, Value::Null);
+        for _ in 0..ROOM_PAGES {
+            let args = format!("{{\"room\":{},\"after\":{after},\"rows\":null}}", json!(room));
+            let page = self.call("talk.read.room", &args)?;
+            let page = page.get("output").cloned().unwrap_or(Value::Null);
+            turns.extend(page["turns"].as_array().cloned().unwrap_or_default());
+            head = page["head"].clone();
+            match &page["next_after"] {
+                Value::Null => break,
+                next => after = next.clone(),
+            }
+        }
+        Ok((turns, head))
+    }
+
+    fn start(&self, words: &str, count: usize) -> ExitCode {
+        let words: Vec<String> = words_of(words).into_iter().take(WORDS).collect();
+        let mut lines = Vec::new();
+        let mut person = Value::Null;
+        if !words.is_empty() {
+            if self.place.is_none() {
+                return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
+            }
+            // The notes: the notes' own search, one word at a time, so that a note that holds more of the turn's
+            // words comes first, then the one the search scores higher.
+            let mut notes: BTreeMap<String, (usize, f64, Value)> = BTreeMap::new();
+            for word in &words {
+                let found = match self.call("notes.find", &format!("{{\"words\":{},\"kind\":null,\"count\":null}}", json!(word))) {
+                    Ok(found) => found,
+                    Err(e) => return said(&e),
+                };
+                if person.is_null() {
+                    person = found.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
+                }
+                for hit in found["output"].as_array().into_iter().flatten() {
+                    let id = text_of(&hit["note"]["note"]);
+                    let entry = notes.entry(id).or_insert((0, 0.0, hit["note"].clone()));
+                    entry.0 += 1;
+                    entry.1 += hit["score"].as_f64().unwrap_or(0.0);
+                }
+            }
+            let mut notes: Vec<_> = notes.into_iter().collect();
+            notes.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(b.1.1.total_cmp(&a.1.1)).then(a.0.cmp(&b.0)));
+            for (id, (_, _, note)) in notes.into_iter().take(count) {
+                lines.push(format!("- note {id}: \"{}\" (a note of kind {}, written by {})", one_line(&text_of(&note["title"]), 200), text_of(&note["kind"]), text_of(&note["writer"])));
+            }
+            // The kept turns of the room: those whose text holds the most of the turn's words, the newest first.
+            if let Some(room) = &self.room {
+                match self.room_turns(room) {
+                    Err(e) => eprintln!("oneiron hook: the room's turns are not read: {e}"),
+                    Ok((turns, _)) => {
+                        let mut kept: Vec<(usize, Value, Value, String)> = turns
+                            .into_iter()
+                            .filter_map(|t| {
+                                let text: Vec<String> = t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str().map(str::to_string)).collect();
+                                let text = text.join(" ");
+                                let held = words_of(&text);
+                                let n = words.iter().filter(|w| held.contains(w)).count();
+                                (n > 0).then(|| (n, t["row"]["at"].clone(), t, text))
+                            })
+                            .collect();
+                        kept.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.as_u64().cmp(&a.1.as_u64())));
+                        for (_, at, t, text) in kept.into_iter().take(count) {
+                            lines.push(format!("- turn {} in room {room}, kept by {} at {}: {}", text_of(&t["turn"]), text_of(&t["row"]["author"]), text_of(&at), one_line(&text, 400)));
+                        }
+                    }
+                }
+            }
+        }
+        // The person's open asks, each as the vault gives it.
+        match self.call("checkin.open_asks", "null") {
+            Ok(asks) => {
+                for ask in asks["output"].as_array().into_iter().flatten() {
+                    lines.push(format!("- open ask {} ({}), asked by {}, {}", text_of(&ask["id"]), text_of(&ask["class"]), text_of(&ask["asker"]), one_line(&text_of(&ask["state"]), 200)));
+                }
+            }
+            Err(e) => eprintln!("oneiron hook: the open asks are not read: {e}"),
+        }
+        if !lines.is_empty() {
+            let who = if person.is_null() { String::new() } else { format!(" for {}", text_of(&person)) };
+            println!("the vault recalls{who} ({} lines):", lines.len());
+            for line in lines {
+                println!("{line}");
+            }
+        }
+        ExitCode::SUCCESS
+    }
+
+    fn end(&self, input: &str) -> ExitCode {
+        let Some(room) = &self.room else { return said(&format!("no room: give --room <id> or set {ROOM_VAR}")) };
+        if self.place.is_none() {
+            return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
+        }
+        let text = turn_of(input);
+        if text.trim().is_empty() {
+            return said("the turn is empty: nothing kept");
+        }
+        let head = match self.room_turns(room) {
+            Ok((_, head)) => head,
+            Err(e) => return said(&e),
+        };
+        let args = format!(
+            "{{\"placing\":{{\"room\":{},\"thread\":null,\"head\":{head},\"answers\":null,\"addressed\":[],\"once_for\":null,\"continues\":null,\"regenerates\":null,\"started_session\":null}},\"parts\":[{{\"text\":{},\"quote\":null}}],\"end\":\"Complete\"}}",
+            json!(room),
+            json!(text)
+        );
+        match self.call("talk.turn.post", &args) {
+            Ok(posted) if posted["answer"] == "done" => {
+                println!("kept turn {} in room {room}", text_of(&posted["output"]["turn"]));
+                ExitCode::SUCCESS
+            }
+            Ok(posted) => said(&format!("talk.turn.post answered {}, not done", one_line(&posted.to_string(), 300))),
+            Err(e) => said(&e),
+        }
+    }
+}
+
+/// The turn's text: Claude Code's `Stop` JSON gives what was last asked and what was said after it (from its
+/// transcript, or its `last_assistant_message`); a JSON with `asked` and `said` (or `prompt` and `response`) gives
+/// those; anything else is the turn as it is.
+fn turn_of(input: &str) -> String {
+    let Ok(Value::Object(o)) = serde_json::from_str::<Value>(input.trim()) else { return input.trim().to_string() };
+    let field = |keys: &[&str]| keys.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).map(str::to_string);
+    let (mut asked, mut said) = (field(&["asked", "prompt"]), field(&["said", "response", "last_assistant_message"]));
+    if let Some(path) = field(&["transcript_path"])
+        && let Ok(log) = std::fs::read_to_string(&path)
+    {
+        let (a, s) = last_exchange(&log);
+        asked = asked.or(a);
+        if s.is_some() {
+            said = s;
+        }
+    }
+    match (asked, said) {
+        (None, None) => input.trim().to_string(),
+        (asked, said) => format!("asked: {}\ndone and said: {}", asked.unwrap_or_default(), said.unwrap_or_default()),
+    }
+}
+
+/// In a Claude Code transcript (JSON lines), the last prompt a person typed and the assistant's text after it.
+fn last_exchange(log: &str) -> (Option<String>, Option<String>) {
+    let (mut asked, mut said): (Option<String>, Vec<String>) = (None, Vec::new());
+    for line in log.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
+        let content = &entry["message"]["content"];
+        match entry["type"].as_str() {
+            Some("user") => {
+                let typed = match content {
+                    Value::String(s) => Some(s.clone()),
+                    Value::Array(parts) => {
+                        let texts: Vec<&str> = parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect();
+                        (!texts.is_empty() && !parts.iter().any(|p| p["type"] == "tool_result")).then(|| texts.join("\n"))
+                    }
+                    _ => None,
+                };
+                if let Some(typed) = typed {
+                    asked = Some(typed);
+                    said.clear();
+                }
+            }
+            Some("assistant") => {
+                for part in content.as_array().into_iter().flatten() {
+                    if part["type"] == "text"
+                        && let Some(t) = part["text"].as_str()
+                    {
+                        said.push(t.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (asked, (!said.is_empty()).then(|| said.join("\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_looks_up_the_words_that_carry_the_turn() {
+        assert_eq!(words_of("Where do the grafted WALNUTS go, and the quince?"), vec!["grafted", "walnuts", "quince"]);
+        assert_eq!(words_of_input("{\"prompt\":\"walnut grafting\",\"session_id\":\"s\"}"), "walnut grafting");
+        assert_eq!(words_of_input("{\"hook_event_name\":\"SessionStart\"}"), "");
+        assert_eq!(words_of_input("walnut grafting"), "walnut grafting");
+    }
+
+    #[test]
+    fn an_end_keeps_what_was_asked_and_what_was_said() {
+        assert_eq!(turn_of("  the walnuts go north  "), "the walnuts go north");
+        assert_eq!(turn_of("{\"asked\":\"where\",\"said\":\"north\"}"), "asked: where\ndone and said: north");
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("t.jsonl");
+        let lines = [
+            json!({"type": "user", "message": {"content": "first"}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "old"}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "text", "text": "where do the walnuts go"}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read"}]}}),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "north, by the quince hedge"}]}}),
+        ];
+        std::fs::write(&log, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
+        let stop = json!({"session_id": "s", "transcript_path": log, "hook_event_name": "Stop"}).to_string();
+        assert_eq!(turn_of(&stop), "asked: where do the walnuts go\ndone and said: north, by the quince hedge");
+    }
+}
