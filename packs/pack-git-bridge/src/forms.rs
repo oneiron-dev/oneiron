@@ -67,20 +67,6 @@ pub struct OriginMoved {
     pub number: u64,
 }
 
-/// `git.keep` input: keep `oid` of `repository` for `needed_by` (a snapshot's or a conflict's id).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KeepArgs {
-    pub repository: Id,
-    pub oid: String,
-    pub needed_by: Id,
-}
-
-/// `git.keep` answer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Kept {
-    pub created: bool,
-}
-
 /// The stored body of a `git.lfs` row (stored by name): git's id of a large file (its SHA-256, 64 lower-case hex),
 /// its length, and the Store's hash of the same bytes, which the row uses.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

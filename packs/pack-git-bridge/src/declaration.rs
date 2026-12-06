@@ -3,6 +3,8 @@
 use crate::{EFFECT_ROWS, PACK, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::effects::PROTECTED_REF_MOVE_OR_DELETE;
+use core_pack_api::decls::setting::Loss;
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, Undo, VerbDecl, Version, Words};
 
@@ -18,12 +20,15 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         at_input(VerbDecl::read(verbs::REFS, form("refs_args"), form("refs_seen"))),
         // CHOICE[GIT-1]: the ref moves land in one commit. The brief's undo `queue.withdraw` holds once a push is a
         // change in the queue (G3: its pack). A plain ref move names no verb that takes it back: Unstated.
-        // NEEDS[GITB-N1]: the guarded effect on a protected ref that is forced back or deleted, per move.
         at_input(VerbDecl::write(verbs::PUSH, form("push_args"), form("pushed"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS])),
-        // CHOICE[GIT-8]: a move back is the same verb naming the machine before.
-        at_input(VerbDecl::write(verbs::ORIGIN_MOVE, form("origin_move_args"), form("origin_moved"), REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::ORIGIN_MOVE }, &[EFFECT_ROWS])),
-        // A keep row is never taken by a verb of this build (what needs it ends, and its erase takes the row).
-        at_input(VerbDecl::write(verbs::KEEP, form("keep_args"), form("kept"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS])),
+        // CHOICE[GIT-10]: a rewrite or a delete has a verb of its own that names the core's guarded effect on a
+        // protected ref, so it asks at EVERY call, for any ref: stricter than the brief (only a protected ref
+        // asks), never looser, until GITB-N1 lets one call reach the effect for one ref.
+        at_input(VerbDecl { losses: vec![Loss::DataWithNoCopy], ..VerbDecl::write(verbs::PUSH_FORCE, form("push_args"), form("pushed"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS, PROTECTED_REF_MOVE_OR_DELETE]) }),
+        // CHOICE[GIT-8]: the brief's undo is the same verb naming the machine before, but that move is a number one
+        // above, not the number before: a push that expected the old number stays refused. Unstated until a call
+        // can restore the machine and the number before.
+        at_input(VerbDecl::write(verbs::ORIGIN_MOVE, form("origin_move_args"), form("origin_moved"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS])),
         // CHOICE[GIT-4]: the store of large files is the Store's; the row binds its bytes. No verb takes a file back.
         at_input(VerbDecl::write(verbs::LFS_PUT, form("lfs_put_args"), form("lfs_put"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS])),
         at_input(VerbDecl::read(verbs::LFS_GET, form("lfs_get_args"), form("lfs_bytes"))),

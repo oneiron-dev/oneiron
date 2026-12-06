@@ -12,7 +12,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_secret::KeyHandle;
 use pack_code_history::forms::{Kept, RegisterArgs, RepositoryNamed};
-use pack_git_bridge::forms::{KeepArgs, LfsPut, LfsPutArgs, OriginMoveArgs, OriginMoved, PushArgs, RefUpdate, RefsArgs, RefsSeen};
+use pack_git_bridge::forms::{LfsPut, LfsPutArgs, OriginMoveArgs, OriginMoved, PushArgs, RefUpdate, RefsArgs, RefsSeen};
 use pack_git_bridge::{body, declaration, verbs};
 use proofs_host::{Build, Vault, decode};
 use serde::Serialize;
@@ -46,14 +46,12 @@ pub fn vault() -> Vault {
     vault
 }
 
-/// A repository at home kept in the vault, its origin set by the Owner (number 1), and `kept` commits kept.
-pub fn repository(vault: &mut Vault, kept: &[u8]) -> Id {
+/// A repository at home kept in the vault, its origin set by the Owner (number 1). No commit is here: what brings
+/// a commit's objects (the export, a push's pack) waits for G32 and G3, so no ref can stand in this build.
+pub fn repository(vault: &mut Vault) -> Id {
     let named: RepositoryNamed = owner(vault, pack_code_history::verbs::REPO_REGISTER, &RegisterArgs { name: "a repository".into(), kept: Kept::InVault, came_from: String::new() });
     let moved: OriginMoved = owner(vault, verbs::ORIGIN_MOVE, &OriginMoveArgs { repository: named.repository, machine: id("the first machine") });
     assert_eq!(moved.number, 1);
-    for n in kept {
-        let _: pack_git_bridge::forms::Kept = owner(vault, verbs::KEEP, &KeepArgs { repository: named.repository, oid: oid(*n), needed_by: id("a snapshot") });
-    }
     named.repository
 }
 
@@ -67,8 +65,12 @@ pub fn push(vault: &mut Vault, repository: Id, expect_origin: u64, moves: Vec<Re
 
 /// The refs as the Owner reads them at home, by name.
 pub fn refs(vault: &mut Vault, repository: Id) -> Vec<(String, String)> {
-    let seen: RefsSeen = owner(vault, verbs::REFS, &RefsArgs { repository });
-    seen.refs.into_iter().map(|row| (row.name, row.oid)).collect()
+    seen(vault, repository).refs.into_iter().map(|row| (row.name, row.oid)).collect()
+}
+
+/// The origin and the refs as the Owner reads them at home.
+pub fn seen(vault: &mut Vault, repository: Id) -> RefsSeen {
+    owner(vault, verbs::REFS, &RefsArgs { repository })
 }
 
 pub fn frame<T: Serialize>(args: &T, place: Place) -> ActInput {
@@ -116,4 +118,12 @@ pub fn lfs_put(vault: &mut Vault, repository: Id, oid: String, size: u64, bytes:
 pub fn lfs_put_true(vault: &mut Vault, repository: Id, bytes: &[u8]) -> bool {
     let put: LfsPut = done_as(lfs_put(vault, repository, lfs_oid(bytes), bytes.len() as u64, bytes));
     put.created
+}
+
+/// The sentence a refused act's refusal says.
+pub fn refusal_text(answer: &CallAnswer) -> String {
+    match answer {
+        CallAnswer::Refused { refusal, .. } => refusal.why.clone(),
+        other => panic!("the act was not refused: {other:?}"),
+    }
 }

@@ -1,5 +1,6 @@
 //! The body of the pack `git`: the refs read through the caller's view, the ref moves of a push in one batch that
-//! expects the origin's number and each ref as it was read, the origin's move, and a kept commit. Every row is
+//! expects the origin's number and each ref as it was read (a rewrite or a delete only through the verb that asks),
+//! the origin's move, and the large files. Every row is
 //! written FROM the repository's row (`code.repository`) and read at the act's place: a repository out of reach
 //! reads as one that is not there.
 
@@ -14,9 +15,8 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, Ho
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::forms::{KeepArgs, KeepRow, Kept, LfsBytes, LfsGetArgs, LfsPut, LfsPutArgs, LfsRow, LfsVerified, LfsVerifyArgs, OriginMoveArgs, OriginMoved, OriginRow, PushArgs, Pushed, RefRow, RefsArgs, RefsSeen};
+use crate::forms::{KeepRow, LfsBytes, LfsGetArgs, LfsPut, LfsPutArgs, LfsRow, LfsVerified, LfsVerifyArgs, OriginMoveArgs, OriginMoved, OriginRow, PushArgs, Pushed, RefRow, RefsArgs, RefsSeen};
 use crate::lfs_batch_wire::{LfsOid, check_lfs_digest};
-use crate::push_ref_requests::parse_git_oid;
 use crate::ref_landing_rules::{RefLandingRefusal, check_origin, check_ref_moves, ids_here};
 use crate::{PACK, declaration, kinds, leaned, verbs, words};
 
@@ -37,12 +37,12 @@ impl CompiledBody for GitBody {
         let act = Act { decl: &self.0, cx, view, core };
         match name {
             _ if name == &verbs::REFS => act.refs(read(&args)?),
-            _ if name == &verbs::PUSH => act.push(read(&args)?),
+            _ if name == &verbs::PUSH => act.push(read(&args)?, false),
+            _ if name == &verbs::PUSH_FORCE => act.push(read(&args)?, true),
             _ if name == &verbs::ORIGIN_MOVE => act.origin_move(read(&args)?),
             _ if name == &verbs::LFS_PUT => act.lfs_put(read(&args)?),
             _ if name == &verbs::LFS_GET => act.lfs_get(read(&args)?),
-            _ if name == &verbs::LFS_VERIFY => act.lfs_verify(read(&args)?),
-            _ => act.keep(read(&args)?),
+            _ => act.lfs_verify(read(&args)?),
         }
     }
 
@@ -78,8 +78,9 @@ fn answer<T: Serialize>(output: &T, batch: Batch, word: Option<Name>) -> Answer 
 /// The refusal of a push's ref rules, in the pack's words. The bounded reasons are git's names, printable.
 fn landing_refusal(refusal: RefLandingRefusal) -> Refusal {
     match refusal {
-        RefLandingRefusal::NotOriginHere { expected, number: Some(number) } => Refusal::new(words::NOT_ORIGIN_HERE, &format!("the push expects origin number {expected}; the repository's origin is number {number} (it moved)")),
-        RefLandingRefusal::NotOriginHere { .. } => Refusal::new(words::NOT_ORIGIN_HERE, "the repository has no origin: the Owner sets one with git.origin.move"),
+        // The number is git.refs' to tell: a holder of git.push alone learns only that the origin moved.
+        RefLandingRefusal::NotOriginHere { number: Some(_), .. } => Refusal::new(words::NOT_ORIGIN_HERE, "the push expects an origin number that is not the repository's (the origin moved)"),
+        RefLandingRefusal::NotOriginHere { number: None, .. } => Refusal::new(words::NOT_ORIGIN_HERE, "the repository has no origin: the Owner sets one with git.origin.move"),
         RefLandingRefusal::Unlandable(reasons) => Refusal::new(words::REF_REFUSED, &reasons.join("; ")),
         RefLandingRefusal::NotAnId { .. } => Refusal::new(words::INVALID, "a move names an id that is not 40 lower-case hex characters, or the null id"),
         RefLandingRefusal::RefMoved { .. } => Refusal::new(words::REF_MOVED, "a ref was moved by another push since this one read it"),
@@ -164,10 +165,15 @@ impl Act<'_> {
         Ok(answer(&RefsSeen { origin, refs }, Batch::new(), None))
     }
 
-    /// `git.push`: the moves land whole in one batch or not at all. The batch expects the origin row and every moved
-    /// ref row as this act read them (a new name: still absent), so a push that raced another on a ref it moves, or
-    /// an origin that moved, lands nothing.
-    fn push(&self, args: PushArgs) -> Result<Answer, Refusal> {
+    /// `git.push` and `git.push.force`: the moves land whole in one batch or not at all. The batch expects the origin
+    /// row and every moved ref row as this act read them (a new name: still absent), so a push that raced another on
+    /// a ref it moves, or an origin that moved, lands nothing. `git.push` takes creates only, decided from the input
+    /// before anything is read: a move that names an old id or no new id may rewrite or delete (no commit graph here
+    /// tells a fast-forward), so it goes through `git.push.force`, whose guarded effect asks at every call.
+    fn push(&self, args: PushArgs, forced: bool) -> Result<Answer, Refusal> {
+        if !forced && args.moves.iter().any(|update| update.old_oid.is_some() || update.new_oid.is_none()) {
+            return Err(Refusal::new(words::NEEDS_PUSH_FORCE, "a move of a standing ref or a delete may rewrite history: git.push.force carries it, and asks first"));
+        }
         let repository = self.repository(args.repository)?;
         let origin = self.origin(args.repository)?;
         check_origin(origin.as_ref().map(|(_, origin)| origin), args.expect_origin).map_err(landing_refusal)?;
@@ -196,9 +202,13 @@ impl Act<'_> {
         Ok(answer(&Pushed { moved }, batch, Some(words::PUSHED)))
     }
 
-    /// `git.origin.move`: the origin row names the machine and a number one above the last; the first move sets
-    /// number 1. The batch expects the row as read, so two moves never both land on one number.
+    /// `git.origin.move`, the Owner's act: the origin row names the machine and a number one above the last; the
+    /// first move sets number 1. The batch expects the row as read, so two moves never both land on one number.
+    /// A holder of the verb who is not the Owner, or a body inside an Owner's act, is refused.
     fn origin_move(&self, args: OriginMoveArgs) -> Result<Answer, Refusal> {
+        if !(self.cx.actor_is_owner(&self.core.owners()?) && !self.core.called_by_a_body()) {
+            return Err(Refusal::new(words::NOT_THE_OWNER, "only the Owner moves a repository's origin, and only by a direct call"));
+        }
         let repository = self.repository(args.repository)?;
         let key = RowKey::by_id(kinds::ORIGIN, args.repository);
         let (number, expected) = match self.origin(args.repository)? {
@@ -210,18 +220,6 @@ impl Act<'_> {
         Ok(answer(&OriginMoved { number }, batch, Some(words::ORIGIN_MOVED)))
     }
 
-    /// `git.keep`: a commit the vault still needs, kept under a row keyed by the repository and the id. A second keep
-    /// of the same id writes nothing.
-    fn keep(&self, args: KeepArgs) -> Result<Answer, Refusal> {
-        let repository = self.repository(args.repository)?;
-        let oid = parse_git_oid(&args.oid).map_err(|_| invalid("the kept id is not 40 lower-case hex characters, or is the null id"))?;
-        let key = key_under(kinds::KEEP, KEEP_KEY, args.repository, &oid);
-        if self.view.get(&key).is_some_and(|row| row.kind == kinds::KEEP && self.reaches(&row.place)) {
-            return Ok(answer(&Kept { created: false }, Batch::new(), None));
-        }
-        let batch = self.put(&kinds::KEEP, key.clone(), &repository, args.repository, &KeepRow { oid, needed_by: args.needed_by })?.expect(key, Expected::Absent);
-        Ok(answer(&Kept { created: true }, batch, Some(words::KEPT)))
-    }
     /// A large file's row of the repository, shown to this act, by git's id (64 lower-case hex).
     fn lfs_row(&self, repository: Id, oid: &str) -> Result<(RowKey, Option<LfsRow>), Refusal> {
         let oid = LfsOid::parse_hex(oid).map_err(|_| invalid("a large file's id is 64 hex characters"))?.to_hex();

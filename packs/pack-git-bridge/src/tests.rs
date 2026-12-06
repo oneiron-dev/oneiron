@@ -116,3 +116,31 @@ fn an_id_that_is_not_lower_hex_or_is_null_is_refused() {
         assert!(matches!(check_ref_moves(&moves, &BTreeMap::new(), &here), Err(RefLandingRefusal::NotAnId { .. })));
     }
 }
+
+/// The reading's MED line on `git.origin.move`: a call that names the machine before does not bring the number back
+/// (each move is the number one above the last), so the verb declares no undo of its own.
+#[test]
+fn git_origin_move_declares_no_undo_because_a_move_back_does_not_restore_the_number() {
+    let d = declaration();
+    let verb = d.verbs.iter().find(|verb| verb.name == verbs::ORIGIN_MOVE).expect("git.origin.move is declared");
+    assert!(matches!(&verb.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", verb.access);
+}
+
+/// The reading's LOW line on `git.keep`: no declared verb writes a kept id on the caller's word; a keep row comes
+/// only with the objects it names (the export, a push's pack: G32, G3).
+#[test]
+fn no_declared_verb_writes_a_kept_id_on_the_callers_word() {
+    let names: Vec<String> = declaration().verbs.iter().map(|verb| verb.name.to_string()).collect();
+    assert!(!names.iter().any(|name| name == "git.keep"), "{names:?}");
+}
+
+/// The reading's HIGH line: the move of a standing ref or a delete goes through the verb that declares the core's
+/// guarded effect on a protected ref, so it asks at every call; `git.push` reaches no guarded effect.
+#[test]
+fn only_the_forcing_push_declares_the_protected_ref_guarded_effect() {
+    let protected = core_pack_api::decls::checkin::effects::PROTECTED_REF_MOVE_OR_DELETE;
+    let d = declaration();
+    let effects_of = |name: &str| d.verbs.iter().find(|verb| verb.name.as_str() == name).map(|verb| verb.effects.clone());
+    assert_eq!(effects_of("git.push.force").map(|effects| effects.contains(&protected)), Some(true));
+    assert_eq!(effects_of("git.push").map(|effects| effects.contains(&protected)), Some(false));
+}

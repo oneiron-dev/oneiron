@@ -14,40 +14,35 @@ fn rows_of_the_pack(vault: &mut Vault) -> Vec<String> {
     named
 }
 
+/// No ref can stand in this build (G3, G32): the origin and the empty refs read the same after a close and ticks.
 #[test]
-fn close_reopen_and_tick_give_the_same_refs_once() {
+fn close_reopen_and_tick_give_the_same_origin_and_refs_once() {
     let mut vault = vault();
-    let repository = repository(&mut vault, &[1]);
-    let _: pack_git_bridge::forms::Pushed = done_as(push(&mut vault, repository, 1, vec![update("refs/heads/main", None, Some(1))]));
-    let before = refs(&mut vault, repository);
+    let repository = repository(&mut vault);
+    let before = seen(&mut vault, repository);
+    assert!(before.origin.is_some());
     vault.reopen();
     vault.ticks(2);
-    assert_eq!(refs(&mut vault, repository), before);
+    assert_eq!(seen(&mut vault, repository), before);
 }
 
-/// The origin, the refs, the keep rows and the large files are written from the repository's row: its erase takes
-/// every one and the large file's bytes, with this pack switched off. Each distinctive value is found first.
+/// The origin and the large files are written from the repository's row: its erase takes every one and the large
+/// file's bytes, with this pack switched off. Each distinctive value is found first. The refs and the keep rows are
+/// written from the same row by the same `put`, but none can stand in this build (G3, G32).
 #[test]
-fn an_erase_of_the_repository_takes_its_origin_refs_keep_rows_and_large_files_with_the_body_switched_off() {
+fn an_erase_of_the_repository_takes_its_origin_and_large_files_with_the_body_switched_off() {
     let mut vault = vault();
-    let repository = repository(&mut vault, &[7]);
-    let _: pack_git_bridge::forms::Pushed = done_as(push(&mut vault, repository, 1, vec![update("refs/heads/distinctive-branch-name", None, Some(7))]));
+    let repository = repository(&mut vault);
     assert!(lfs_put_true(&mut vault, repository, b"large-file-marker-heron"));
-    assert_eq!(rows_of_the_pack(&mut vault), vec!["git.keep (git.keep)", "git.lfs (git.lfs)", "git.origin (git.origin)", "git.ref (git.ref)"]);
+    assert_eq!(rows_of_the_pack(&mut vault), vec!["git.lfs (git.lfs)", "git.origin (git.origin)"]);
     assert!(!vault.large_bytes_holding(b"large-file-marker-heron").is_empty(), "the large file's bytes are stored before the erase");
     vault.reopen();
     let rows_before = vault.tables_holding(b"large-file-marker-heron");
-    vault.reopen();
-    assert!(!vault.tables_holding(b"distinctive-branch-name").is_empty(), "the ref's name sits in a stored row before the erase");
-    vault.reopen();
-    assert!(!vault.tables_holding(oid(7).as_bytes()).is_empty(), "the kept id sits in a stored row before the erase");
+
     vault.reopen();
     proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, repository), home());
     assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no row of the pack's is left of the erased repository");
-    assert_eq!(vault.tables_holding(b"distinctive-branch-name"), Vec::<String>::new());
-    vault.reopen();
-    assert_eq!(vault.tables_holding(oid(7).as_bytes()), Vec::<String>::new());
     vault.reopen();
     assert_eq!(vault.large_bytes_holding(b"large-file-marker-heron"), Vec::<String>::new(), "the erase took the large file's bytes");
     vault.reopen();

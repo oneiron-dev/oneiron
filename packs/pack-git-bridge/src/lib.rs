@@ -48,7 +48,8 @@ pub mod kinds {
     /// written FROM the repository's row.
     pub const REF: Name = Name::new("git.ref");
     /// A git commit the vault still needs. Table `git.keep`, keyed `<repository stored id>/<git id>`, written FROM
-    /// the repository's row (what needs it is named in the row).
+    /// the repository's row (what needs it is named in the row). Only what brings the objects writes one (the
+    /// export, a push's pack: G32, G3); no verb of this build does, so a push reads none yet.
     pub const KEEP: Name = Name::new("git.keep");
     /// Named for a later build (G3): a set of git objects as large bytes.
     pub const PACK_BYTES: Name = Name::new("git.pack");
@@ -66,12 +67,15 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Read: the refs of a repository the caller is shown, whose objects are here.
     pub const REFS: Name = Name::new("git.refs");
-    /// Write: the ref moves of one push, in one commit, expecting the origin's number.
+    /// Write: the creates of one push, in one commit, expecting the origin's number. A move of a standing ref or a
+    /// delete is refused here (`git.needs_push_force`): this build holds no commit graph, so it cannot tell a
+    /// fast-forward from a rewrite.
     pub const PUSH: Name = Name::new("git.push");
+    /// Write: any ref moves of one push (a rewrite or a delete among them), in one commit. It declares the core's
+    /// guarded effect on a protected ref, so Check-in asks at every call until the Owner relaxes that guard.
+    pub const PUSH_FORCE: Name = Name::new("git.push.force");
     /// Write, an Owner's act: the repository's origin moves to a machine; its number grows by one.
     pub const ORIGIN_MOVE: Name = Name::new("git.origin.move");
-    /// Write, the Owner's or a Grant's: a commit the vault still needs, kept under a `git.keep` row.
-    pub const KEEP: Name = Name::new("git.keep");
     /// Write: one large file's bytes, checked against the SHA-256 and the size they claim.
     pub const LFS_PUT: Name = Name::new("git.lfs.put");
     /// Read: a stretch of a large file's bytes.
@@ -115,20 +119,23 @@ pub mod words {
     use core_pack_api::base::register::Name;
     pub const PUSHED: Name = Name::new("git.pushed");
     pub const ORIGIN_MOVED: Name = Name::new("git.origin_moved");
-    pub const KEPT: Name = Name::new("git.kept");
     pub const LFS_STORED: Name = Name::new("git.lfs_stored");
-    pub const RECEIPTS: &[Name] = &[PUSHED, ORIGIN_MOVED, KEPT, LFS_STORED];
+    pub const RECEIPTS: &[Name] = &[PUSHED, ORIGIN_MOVED, LFS_STORED];
     /// A ref write that expects an origin number other than the repository's, or where no origin is set.
     pub const NOT_ORIGIN_HERE: Name = Name::new("git.not_origin_here");
     /// A ref move whose old id is not the ref's id now (another push moved it first).
     pub const REF_MOVED: Name = Name::new("git.ref_moved");
     /// A push the ref rules refuse (a name outside git's grammar, a ref twice, `refs/replace/`, an object not here).
     pub const REF_REFUSED: Name = Name::new("git.ref_refused");
+    /// A move of a standing ref or a delete sent to `git.push`: `git.push.force` carries it, and asks first.
+    pub const NEEDS_PUSH_FORCE: Name = Name::new("git.needs_push_force");
+    /// An Owner's verb called by someone else, or by a body inside an Owner's act.
+    pub const NOT_THE_OWNER: Name = Name::new("git.not_the_owner");
     pub const NOT_THERE: Name = Name::new("git.not_there");
     pub const INVALID: Name = Name::new("git.invalid");
     /// A large file's bytes whose length or SHA-256 is not what its pointer claims.
     pub const LFS_DIGEST_DIFFERS: Name = Name::new("git.lfs_digest_differs");
-    pub const ERRORS: &[Name] = &[NOT_ORIGIN_HERE, REF_MOVED, REF_REFUSED, NOT_THERE, INVALID, LFS_DIGEST_DIFFERS];
+    pub const ERRORS: &[Name] = &[NOT_ORIGIN_HERE, REF_MOVED, REF_REFUSED, NEEDS_PUSH_FORCE, NOT_THE_OWNER, NOT_THERE, INVALID, LFS_DIGEST_DIFFERS];
     /// Named for a later build (G7, G97).
     pub const MIRROR_HAS_MARKED_KEY: Name = Name::new("git.mirror_has_marked_key");
 }
