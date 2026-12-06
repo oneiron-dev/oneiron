@@ -173,6 +173,8 @@ pub enum HeldWhy {
     Soaking,
     /// An observed preference below `consolidate.observed.min_observations` or `.min_sessions`.
     ObservedBelowBar,
+    /// Its evidence is a tool's output or an import: it waits for a person at every lane (old admission's rule).
+    TaintedEvidence,
 }
 
 /// Why a candidate was refused alone.

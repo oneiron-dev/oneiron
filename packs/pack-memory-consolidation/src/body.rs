@@ -182,18 +182,19 @@ impl ConsolidateBody {
         Ok((row, claim))
     }
 
-    /// `consolidate.cohorts`: the believed claims about one subject, grouped by exact key. One group holds claims of
-    /// one predicate root and ONE place: the place is part of the group's key, so no group joins two worlds, two
-    /// relationships or two projects. Likeness needs the claims' vectors, which no read of the contract gives.
+    /// `consolidate.cohorts`: the believed claims about one subject, grouped by the old partition key (old
+    /// `memory/claim_cluster.rs` lines 166 to 200): one predicate root and ONE place, whatever the values; no group
+    /// joins two worlds, two relationships or two projects. Its id is bound to its members. Likeness inside a
+    /// partition needs the claims' vectors, which no read of the contract gives (G201).
     fn cohorts(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: CohortsAsked) -> Result<Answer, Refusal> {
         let subject = EntityId(Id::from_stored(&asked.subject.key).filter(|_| asked.subject.table == TABLE_ENTITY).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "the subject is an entity's key"))?);
-        let mut groups: BTreeMap<(String, Place, String), Vec<RowKey>> = BTreeMap::new();
+        let mut groups: BTreeMap<(String, Place), Vec<RowKey>> = BTreeMap::new();
         for (key, row, claim) in self.claims_about(cx, view, core, subject)?.into_iter().filter(|(_, row, claim)| is_head(row, claim)) {
-            groups.entry((cohort::predicate_root(claim.predicate.as_str()).to_string(), row.place, lanes::normalize_text(&claim.value))).or_default().push(key);
+            groups.entry((cohort::predicate_root(claim.predicate.as_str()).to_string(), row.place)).or_default().push(key);
         }
         let mut cohorts: Vec<CohortSeen> = groups
             .into_iter()
-            .map(|((root, place, value), claims)| CohortSeen { id: Id::of(EXACT_COHORT, &[&subject.0.to_stored(), root.as_bytes(), &encode(&place), value.as_bytes()]), place, claims, by: CohortBy::ExactKey, cohesion: 1000 })
+            .map(|((root, place), claims)| CohortSeen { id: Id::of(EXACT_COHORT, &[&subject.0.to_stored(), root.as_bytes(), &encode(&place), &encode(&claims)]), place, claims, by: CohortBy::ExactKey, cohesion: 1000 })
             .collect();
         cohorts.sort_by(|a, b| a.claims[0].cmp(&b.claims[0]));
         Ok(read_only(&CohortsFound { cohorts }))
@@ -235,13 +236,17 @@ impl ConsolidateBody {
         }
         let mut heads = Vec::new();
         for subject in subjects {
-            for (key, row, claim) in self.claims_about(cx, view, core, subject)?.into_iter().filter(|(_, row, claim)| is_head(row, claim)) {
-                let Some((_, id)) = claim_of_key(&key) else { continue };
-                let counted = core.memory().sources_of(view, &key).map(|s| s.shown.into_iter().collect()).unwrap_or_default();
+            for (key, row, claim) in self.claims_about(cx, view, core, subject)? {
+                // A head takes part as vetted (believed, approved) or as unvetted: a generated claim still proposed,
+                // which a candidate equal to it restates (old FIX 12043). No other claim is a head.
+                let vetted = is_head(&row, &claim);
+                let unvetted = !row.kind.is_under(&PACK) && claim.belief == BeliefState::Believed && claim.approval == ApprovalState::Proposed && matches!(claim.source, Source::Generated | Source::Inferred);
+                let Some((_, id)) = claim_of_key(&key).filter(|_| vetted || unvetted) else { continue };
+                let counted = if vetted { core.memory().sources_of(view, &key).map(|s| s.shown.into_iter().collect()).unwrap_or_default() } else { BTreeSet::new() };
                 // CHOICE[CONS-RESTRICTS]: no kind or Setting says yet which claims restrict someone's access (need
                 // G99: a claim's stake declared with its kind); until then a claim of critical standing is not known
                 // here, so no head is marked, and the plan's rule is held by its own tests.
-                heads.push(PlanHead { claim: id, subject, predicate: claim.predicate.as_str().to_string(), value: claim.value, place: row.place, source: claim.source, stated_by_person: claim.writer.class == WriterClass::Human && claim.source == Source::UserStated, counted, restricts_access: false });
+                heads.push(PlanHead { claim: id, subject, predicate: claim.predicate.as_str().to_string(), value: claim.value, place: row.place, source: claim.source, stated_by_person: claim.writer.class == WriterClass::Human && claim.source == Source::UserStated, counted, restricts_access: false, vetted });
             }
         }
         let rules = PlanRules {
@@ -249,6 +254,9 @@ impl ConsolidateBody {
             soak_ms: self.int(cx, &keys::SOAK_MS)?,
             // The predicate rules are not a Setting yet: with none named, no head is replaced with no verdict.
             single_valued: BTreeSet::new(),
+            // Nor which predicate folds its text (MC-2): with none named, every value compares by its exact bytes,
+            // the old rule for a predicate with no rule.
+            normalized_text: BTreeSet::new(),
             may_lift_restriction: self.value(cx, &keys::MAY_LIFT_RESTRICTION).as_bool().ok_or_else(|| unreadable(keys::MAY_LIFT_RESTRICTION.as_str()))?,
             fanout_clean: self.int(cx, &keys::FANOUT_CLEAN)?.min(u64::from(u32::MAX)) as u32,
             fanout_tainted: self.int(cx, &keys::FANOUT_TAINTED)?.min(u64::from(u32::MAX)) as u32,
@@ -520,10 +528,10 @@ impl ConsolidateBody {
         let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(PAGE_AT_MOST) };
         let mut page = ConflictPage { markers: Vec::new(), next: None };
         for (key, row, claim) in self.claims_about(cx, view, core, subject)? {
-            if row.kind != kinds::CONFLICT_OPEN || claim.belief != BeliefState::Believed || asked.after.as_ref().is_some_and(|after| key <= *after) {
+            if asked.after.as_ref().is_some_and(|after| key <= *after) {
                 continue;
             }
-            let Some(members) = core.memory().sources_of(view, &key).filter(|s| s.not_shown == 0).map(|s| s.shown) else { continue };
+            let Some(members) = self.open_marker_members(cx, view, core, &key, &row, &claim) else { continue };
             if page.markers.len() == limit {
                 page.next = page.markers.last().map(|last: &MarkerSeen| last.marker.clone());
                 break;
@@ -531,6 +539,18 @@ impl ConsolidateBody {
             page.markers.push(MarkerSeen { marker: key, members, opened_at: row.stamp.when, answer: None });
         }
         Ok(read_only(&page))
+    }
+
+    /// The members of a marker while it is OPEN, for the page and the count alike: the marker believed, every member
+    /// shown, and at least two members still standing (believed, not refused, still holding at the act's moment;
+    /// old `settle/preference_pair.rs` lines 88 to 94, FIX 3079). A marker that fails any of these is not open.
+    fn open_marker_members(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row, claim: &ClaimBody) -> Option<Vec<RowKey>> {
+        if row.kind != kinds::CONFLICT_OPEN || claim.belief != BeliefState::Believed {
+            return None;
+        }
+        let members = core.memory().sources_of(view, key).filter(|s| s.not_shown == 0)?.shown;
+        let stands = |member: &RowKey| core.memory().read_row(view, member).and_then(|row| row.read::<ClaimBody>()).is_some_and(|c| c.belief == BeliefState::Believed && c.approval != ApprovalState::Rejected && c.holds_at(cx.at));
+        (members.iter().filter(|member| stands(member)).count() >= 2).then_some(members)
     }
 
     /// `consolidate.health`: counts over the claims the caller may read inside the call's place.
@@ -545,7 +565,7 @@ impl ConsolidateBody {
         for s in &seen {
             let Some(claim) = s.row.read::<ClaimBody>() else { continue };
             match &s.row.kind {
-                kind if *kind == kinds::CONFLICT_OPEN => health.open_markers += u32::from(claim.belief == BeliefState::Believed),
+                kind if *kind == kinds::CONFLICT_OPEN => health.open_markers += u32::from(self.open_marker_members(cx, view, core, &s.key, &s.row, &claim).is_some()),
                 kind if *kind == kinds::CONFLICT_RESOLVED => health.answered_markers += 1,
                 _ if is_head(&s.row, &claim) => {
                     health.believed += 1;

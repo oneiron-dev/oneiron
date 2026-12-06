@@ -77,6 +77,9 @@ pub struct PlanHead {
     pub counted: BTreeSet<RowKey>,
     /// It restricts someone's access.
     pub restricts_access: bool,
+    /// Approved by a person or a rule. An unvetted head (a generated claim still proposed) takes no evidence, is
+    /// never replaced and joins no conflict: a candidate equal to it is already said (old FIX 12043).
+    pub vetted: bool,
 }
 
 /// The Settings in force and the predicate rules, as values.
@@ -86,6 +89,9 @@ pub struct PlanRules {
     pub soak_ms: u64,
     /// The predicates that hold one value at a time. A predicate not named here is never replaced with no verdict.
     pub single_valued: BTreeSet<String>,
+    /// The predicates whose text values are compared folded (case, spacing, punctuation; old `PredicateKeyRules`'
+    /// `normalize_text`). Every other predicate compares its value's exact bytes.
+    pub normalized_text: BTreeSet<String>,
     pub may_lift_restriction: bool,
     pub fanout_clean: u32,
     pub fanout_tainted: u32,
@@ -112,6 +118,8 @@ pub enum Planned {
     NewClaim { item: usize },
     Supported { head: ClaimId, item: usize },
     CountedBefore { head: ClaimId },
+    /// Equal to an unvetted head of the same identity: nothing is written and nothing attaches (old FIX 12043).
+    AlreadySaid { head: ClaimId },
     Replaced { head: ClaimId, item: usize },
     Proposed { head: ClaimId, item: usize },
     ConflictOpen { item: usize },
@@ -152,13 +160,14 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
     let mut outcomes: Vec<Option<Planned>> = candidates.iter().map(|c| before_the_lanes(c, rules)).collect();
     let mut items: Vec<DerivedItem> = Vec::new();
     let identity_of = |subject: EntityId, predicate: &str, place: Place| ConflictIdentity { subject, predicate: predicate.to_string(), place, topic: None };
-    let value_key = |value: &str| normalize_text(value).into_bytes();
+    // PORT of old `routing.rs` lines 43 to 65: only a predicate whose rule says so folds its text.
+    let value_key = |predicate: &str, value: &str| if rules.normalized_text.contains(predicate) { normalize_text(value).into_bytes() } else { value.as_bytes().to_vec() };
 
     // The candidates that reach the lanes, grouped by identity and value: one group is one restatement.
     let mut groups: BTreeMap<(ConflictIdentity, Vec<u8>), Vec<usize>> = BTreeMap::new();
     for (i, c) in candidates.iter().enumerate().filter(|(i, _)| outcomes[*i].is_none()) {
         let subject = c.subject.expect("a candidate with no entity was refused above");
-        groups.entry((identity_of(subject, &c.predicate, c.place), value_key(&c.value))).or_default().push(i);
+        groups.entry((identity_of(subject, &c.predicate, c.place), value_key(&c.predicate, &c.value))).or_default().push(i);
     }
     // A restatement with fewer distinct sources than the floor is held and named.
     groups.retain(|_, group| {
@@ -169,13 +178,17 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
         enough
     });
 
-    let head_of: BTreeMap<ClaimId, &PlanHead> = heads.iter().map(|h| (h.claim, h)).collect();
+    let head_of: BTreeMap<ClaimId, &PlanHead> = heads.iter().filter(|h| h.vetted).map(|h| (h.claim, h)).collect();
+    let mut unvetted: BTreeMap<(ConflictIdentity, Vec<u8>), ClaimId> = BTreeMap::new();
+    for head in heads.iter().filter(|h| !h.vetted) {
+        unvetted.entry((identity_of(head.subject, &head.predicate, head.place), value_key(&head.predicate, &head.value))).or_insert(head.claim);
+    }
     let mut heads_by_identity: BTreeMap<ConflictIdentity, Vec<&PlanHead>> = BTreeMap::new();
     for head in head_of.values() {
         heads_by_identity.entry(identity_of(head.subject, &head.predicate, head.place)).or_default().push(head);
     }
     let live: Vec<(ConflictIdentity, Vec<u8>)> = groups.iter().flat_map(|((identity, value), group)| group.iter().map(move |_| (identity.clone(), value.clone()))).collect();
-    let priors: Vec<PriorHead> = head_of.values().map(|h| PriorHead { claim: h.claim, identity: identity_of(h.subject, &h.predicate, h.place), value: value_key(&h.value), consolidatable: true }).collect();
+    let priors: Vec<PriorHead> = head_of.values().map(|h| PriorHead { claim: h.claim, identity: identity_of(h.subject, &h.predicate, h.place), value: value_key(&h.predicate, &h.value), consolidatable: true }).collect();
     let contested: BTreeMap<ConflictIdentity, crate::lanes::ConflictSet> = detect_conflicts(&live, &priors)?.into_iter().map(|set| (set.identity.clone(), set)).collect();
 
     // Identity by identity, in identity order; inside one, the groups in value order.
@@ -185,14 +198,18 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
     }
     for (identity, value_groups) in by_identity {
         let stored = heads_by_identity.get(identity).cloned().unwrap_or_default();
-        let mut contesting: Vec<&Vec<usize>> = Vec::new();
+        let mut contesting: Vec<(&Vec<u8>, &Vec<usize>)> = Vec::new();
         for (value, group) in value_groups {
-            match stored.iter().find(|h| &value_key(&h.value) == value) {
-                // Equal to a head: support, each distinct source once; the head keeps its author and value.
-                Some(head) => {
+            // An exact restatement only beside ONE head of its identity (old `prior.rs` lines 178 to 201): beside a
+            // competing head the candidate is a member of the conflict and supports neither.
+            match stored.as_slice() {
+                // Equal to the one head: support, each distinct source once; the head keeps its author and value.
+                [head] if value_key(&head.predicate, &head.value) == *value => {
                     let mut counted = head.counted.clone();
                     for i in group {
-                        outcomes[*i] = Some(if counted.insert(candidates[*i].source.clone()) {
+                        outcomes[*i] = Some(if evidence_taint_blocks_consolidation(candidates[*i].evidence) {
+                            Planned::Held(HeldWhy::TaintedEvidence)
+                        } else if counted.insert(candidates[*i].source.clone()) {
                             items.push(DerivedItem::Evidence { head: head.claim, source: candidates[*i].source.clone() });
                             Planned::Supported { head: head.claim, item: items.len() - 1 }
                         } else {
@@ -200,15 +217,25 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
                         });
                     }
                 }
-                None => contesting.push(group),
+                _ => contesting.push((value, group)),
             }
         }
         let Some(set) = contested.get(identity) else {
-            // No value differs: what met no head is one new claim.
-            for group in contesting {
+            // No value differs: what met no head is one new claim, unless it restates an unvetted head (already said,
+            // old FIX 12043; an import keeps its review) or its evidence is a tool's or an import (held for a person,
+            // old `admission.rs` lines 27 to 53).
+            for (value, group) in contesting {
                 let (sources, source) = sources_and_meet(candidates, group);
-                items.push(DerivedItem::Claim { candidates: group.clone(), sources, source });
-                group.iter().for_each(|i| outcomes[*i] = Some(Planned::NewClaim { item: items.len() - 1 }));
+                let said = unvetted.get(&(identity.clone(), value.clone())).filter(|_| source != Source::Imported);
+                let outcome = match said {
+                    Some(head) => Planned::AlreadySaid { head: *head },
+                    None if evidence_taint_blocks_consolidation(source) => Planned::Held(HeldWhy::TaintedEvidence),
+                    None => {
+                        items.push(DerivedItem::Claim { candidates: group.clone(), sources, source });
+                        Planned::NewClaim { item: items.len() - 1 }
+                    }
+                };
+                group.iter().for_each(|i| outcomes[*i] = Some(outcome.clone()));
             }
             continue;
         };
@@ -216,7 +243,7 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
             continue;
         }
         let lone = match (contesting.as_slice(), set.prior_head.and_then(|claim| head_of.get(&claim))) {
-            ([group], Some(head)) if rules.single_valued.contains(&identity.predicate) => Some((*group, *head)),
+            ([(_, group)], Some(head)) if rules.single_valued.contains(&identity.predicate) => Some((*group, *head)),
             _ => None,
         };
         let decided = lone.and_then(|(group, head)| {
@@ -246,7 +273,7 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
             }
             _ => {
                 // No rule decides: an open marker over every member; nothing is closed.
-                let members: Vec<usize> = contesting.iter().flat_map(|g| g.iter().copied()).collect();
+                let members: Vec<usize> = contesting.iter().flat_map(|(_, g)| g.iter().copied()).collect();
                 items.push(DerivedItem::Marker { heads: set.prior_heads.clone(), candidates: members.clone() });
                 members.iter().for_each(|i| outcomes[*i] = Some(Planned::ConflictOpen { item: items.len() - 1 }));
             }
@@ -279,10 +306,10 @@ mod tests {
         PlanCandidate { subject: Some(EntityId(id(1))), predicate: "lives_in".into(), value: value.into(), place: place(0), source: row(source), evidence, read: SourceRead::QuoteAtSpan, age_ms: 0 }
     }
     fn head(n: u8, value: &str, source: Source) -> PlanHead {
-        PlanHead { claim: ClaimId(id(100 + n)), subject: EntityId(id(1)), predicate: "lives_in".into(), value: value.into(), place: place(0), source, stated_by_person: false, counted: BTreeSet::new(), restricts_access: false }
+        PlanHead { claim: ClaimId(id(100 + n)), subject: EntityId(id(1)), predicate: "lives_in".into(), value: value.into(), place: place(0), source, stated_by_person: false, counted: BTreeSet::new(), restricts_access: false, vetted: true }
     }
     fn rules() -> PlanRules {
-        PlanRules { min_sources: 1, soak_ms: 0, single_valued: ["lives_in".to_string()].into(), may_lift_restriction: false, fanout_clean: 8, fanout_tainted: 1 }
+        PlanRules { min_sources: 1, soak_ms: 0, single_valued: ["lives_in".to_string()].into(), normalized_text: ["lives_in".to_string()].into(), may_lift_restriction: false, fanout_clean: 8, fanout_tainted: 1 }
     }
     fn closes(plan: &RoundPlan, claim: ClaimId) -> bool {
         plan.items.iter().any(|item| matches!(item, DerivedItem::Replace { head, .. } if *head == claim))
@@ -368,6 +395,56 @@ mod tests {
         assert_eq!(soaking.outcomes, vec![Planned::Held(HeldWhy::Soaking)]);
     }
 
+    /// PORT of old `dreamer_consolidation/resources/prior.rs` lines 178 to 201: a candidate is an exact restatement
+    /// only when EXACTLY ONE head matches its identity and that head's value equals it; beside a competing head it is
+    /// a member of the conflict, with both heads, and adds no evidence to either.
+    #[test]
+    fn a_candidate_equal_to_one_of_two_competing_heads_adds_no_evidence_and_both_heads_stand_under_one_marker() {
+        let (a, b) = (head(1, "Porto", Source::Generated), head(2, "Faro", Source::Generated));
+        let plan = plan_round(&[candidate("Porto", 7, Source::UserStated)], &[a.clone(), b.clone()], &rules()).unwrap();
+        assert!(!plan.items.iter().any(|i| matches!(i, DerivedItem::Evidence { .. })), "no support beside a competing head");
+        assert_eq!(plan.items, vec![DerivedItem::Marker { heads: vec![a.claim, b.claim], candidates: vec![0] }]);
+        assert!(!closes(&plan, a.claim) && !closes(&plan, b.claim));
+    }
+
+    /// PORT of old `dreamer_promotion/admission.rs` lines 27 to 53: evidence from a tool's output or an import is
+    /// held for a person at EVERY lane (a new claim, support of a head), not only where it would replace.
+    #[test]
+    fn evidence_from_a_tool_or_an_import_is_held_at_every_lane_and_never_a_new_claim_or_support() {
+        for tainted in [Source::Imported, Source::ToolOutput] {
+            let plan = plan_round(&[candidate("Lisbon", 7, tainted)], &[], &rules()).unwrap();
+            assert_eq!((plan.items.len(), plan.outcomes.clone()), (0, vec![Planned::Held(HeldWhy::TaintedEvidence)]));
+            let h = head(1, "Lisbon", Source::Generated);
+            let plan = plan_round(&[candidate("Lisbon", 7, tainted)], &[h], &rules()).unwrap();
+            assert_eq!((plan.items.len(), plan.outcomes), (0, vec![Planned::Held(HeldWhy::TaintedEvidence)]));
+        }
+    }
+
+    /// PORT of old `resources/restated.rs` lines 1 to 101 (FIX 12043): a candidate equal to an unvetted generated
+    /// head of its identity is already said, listed or not beside a vetted one; nothing is written and nothing
+    /// attaches. An unvetted head takes no evidence and joins no conflict; an import keeps its review.
+    #[test]
+    fn a_candidate_that_restates_an_unvetted_head_is_already_said_and_writes_nothing() {
+        let unvetted = PlanHead { vetted: false, ..head(1, "Porto", Source::Generated) };
+        let plan = plan_round(&[candidate("Porto", 7, Source::UserStated)], &[unvetted.clone()], &rules()).unwrap();
+        assert_eq!((plan.items.len(), plan.outcomes), (0, vec![Planned::AlreadySaid { head: unvetted.claim }]));
+        let plan = plan_round(&[candidate("Lisbon", 7, Source::UserStated)], &[unvetted.clone()], &rules()).unwrap();
+        assert_eq!(plan.outcomes, vec![Planned::NewClaim { item: 0 }], "an unvetted head is no member of a conflict");
+        let plan = plan_round(&[candidate("Porto", 7, Source::Imported)], &[unvetted], &rules()).unwrap();
+        assert_eq!(plan.outcomes, vec![Planned::Held(HeldWhy::TaintedEvidence)], "an import is not already said: it waits");
+    }
+
+    /// PORT of old `routing.rs` lines 43 to 65: only a predicate whose rule folds its text compares folded values;
+    /// every other compares exact bytes.
+    #[test]
+    fn only_a_predicate_whose_rule_folds_its_text_compares_folded_values() {
+        let h = head(1, "Porto", Source::Generated);
+        let folded = plan_round(&[candidate("  porto ", 7, Source::UserStated)], &[h.clone()], &rules()).unwrap();
+        assert_eq!(folded.outcomes, vec![Planned::Supported { head: h.claim, item: 0 }]);
+        let exact = plan_round(&[candidate("  porto ", 7, Source::UserStated)], &[h.clone()], &PlanRules { normalized_text: BTreeSet::new(), ..rules() }).unwrap();
+        assert!(!exact.items.iter().any(|i| matches!(i, DerivedItem::Evidence { .. })), "with no rule the values differ");
+    }
+
     #[test]
     fn the_quote_is_at_its_span_only_inside_the_passage_and_exactly_once() {
         let text = "Ana said: I live in Porto. Then: I live in Porto too.";
@@ -396,8 +473,9 @@ mod tests {
         })
     }
     fn arb_head() -> impl Strategy<Value = PlanHead> {
-        (0u8..3, 0u8..3, arb_source(), any::<bool>(), any::<bool>(), 0u8..2, 0u8..2).prop_map(|(n, value, source, person, restricts, where_, what)| PlanHead {
+        (0u8..3, 0u8..3, arb_source(), any::<bool>(), any::<bool>(), 0u8..2, 0u8..2, 0u8..4).prop_map(|(n, value, source, person, restricts, where_, what, vetting)| PlanHead {
             predicate: ["lives_in", "likes"][what as usize].into(),
+            vetted: vetting != 0,
             place: place(where_),
             stated_by_person: person,
             restricts_access: restricts,

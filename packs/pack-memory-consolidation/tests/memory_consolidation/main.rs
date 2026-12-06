@@ -590,6 +590,25 @@ fn equal_claims_at_two_sibling_projects_under_one_read_are_two_cohorts_each_of_o
     assert_eq!(seen, wanted, "one cohort for each project, its members asserted");
 }
 
+/// PORT line 26 of the reading (old `memory/claim_cluster.rs` lines 166 to 200): a cohort is the partition of one
+/// subject, one predicate root and one place, whatever its members' values; its id is bound to its members, so a
+/// cohort that gains a member is another cohort.
+#[test]
+fn claims_of_one_root_at_one_place_with_two_values_are_one_cohort_whose_id_is_bound_to_its_members() {
+    let mut vault = vault();
+    let garden = vault.start_project("garden", world());
+    let ben = entity(&mut vault, "ben", home());
+    let subject = CohortsAsked { subject: RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ben.0.to_stored().to_vec()) };
+    let tea = claim(&mut vault, ben, "tea", Source::UserStated, &[], "t", garden);
+    let first: CohortsFound = vault.owner(verbs::COHORTS, &subject, home());
+    let coffee = claim(&mut vault, ben, "coffee", Source::UserStated, &[], "c", garden);
+    let found: CohortsFound = vault.owner(verbs::COHORTS, &subject, home());
+    let mut both = vec![tea, coffee];
+    both.sort();
+    assert_eq!(found.cohorts.iter().map(|c| (c.place, c.claims.clone())).collect::<Vec<_>>(), vec![(garden, both)], "one partition, two values");
+    assert_ne!(first.cohorts[0].id, found.cohorts[0].id, "the id names the members");
+}
+
 /// Line 17 of the reading: a round is at ONE place, the call's. A candidate whose text row stands at another place
 /// (here a project narrower than the place the candidate names), or that names a place narrower than the call's, is
 /// refused by name (`NotOnePlace`) and changes nothing for the other candidate, which is planned.
@@ -871,4 +890,33 @@ fn two_live_replacements_of_one_claim_make_the_job_tell_a_marker_owed_and_the_ow
     assert_eq!(markers.markers.iter().map(|m| m.members.clone()).collect::<Vec<_>>(), vec![members], "one marker over both members");
     let again: UpkeepRun = vault.owner(verbs::UPKEEP, &(), home());
     assert_eq!(again.markers_opened, 0, "no second marker over the same members");
+}
+
+/// PORT line 23 of the reading (old `settle/preference_pair.rs` lines 88 to 94, FIX 3079): a marker is open only
+/// while two of its members still stand (believed, not refused, still holding). Once a member is replaced, the
+/// page answers no marker and the count holds none open; the marker row itself stays as it was.
+#[test]
+fn a_marker_one_of_whose_two_members_is_replaced_is_no_longer_open_on_the_page_or_in_the_count() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(fixture::declaration(), fixture::Body(fixture::declaration())));
+    vault.install(&declaration());
+    vault.install(&fixture::declaration());
+    let ana = entity(&mut vault, "ana", home());
+    let first: Id = vault.owner(fixture::STATE, &ana.0, home());
+    let one: Id = vault.owner(fixture::REPLACE, &(ana.0, first, "mate".to_string()), home());
+    let two: Id = vault.owner(fixture::REPLACE, &(ana.0, first, "water".to_string()), home());
+    let _: () = vault.owner(fixture::ACCEPT, &(ana.0, one), home());
+    let _: () = vault.owner(fixture::ACCEPT, &(ana.0, two), home());
+    let run: UpkeepRun = vault.owner(verbs::UPKEEP, &(), home());
+    assert_eq!(run.markers_opened, 1, "{run:?}");
+    let subject = RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ana.0.to_stored().to_vec());
+    let page = |vault: &mut Vault| -> ConflictPage { vault.owner(verbs::CONFLICT_PAGE, &ConflictPageAsked { subject: subject.clone(), after: None, limit: 0 }, home()) };
+    assert_eq!(page(&mut vault).markers.len(), 1);
+    let three: Id = vault.owner(fixture::REPLACE, &(ana.0, one, "tea".to_string()), home());
+    let _: () = vault.owner(fixture::ACCEPT, &(ana.0, three), home());
+    let replaced = vault.stored_rows().into_iter().find(|(k, _)| *k == core_pack_api::rows::memory::claim_key(ana, core_pack_api::rows::memory::ClaimId(one))).and_then(|(_, row)| row.read::<ClaimBody>()).expect("stored");
+    assert_eq!(replaced.belief, BeliefState::Replaced, "the member no longer stands");
+    vault.reopen();
+    assert!(page(&mut vault).markers.is_empty(), "a marker with one standing member is not open");
+    let health: Health = vault.owner(verbs::HEALTH, &(), home());
+    assert_eq!(health.open_markers, 0, "{health:?}");
 }
