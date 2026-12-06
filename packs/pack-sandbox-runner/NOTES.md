@@ -28,7 +28,9 @@ handed code, input and fuel only: not the caller, not the START's imports, no Se
 A stack machine: `Op::Input`, `Op::Bytes`, `Op::Concat`, `Op::Import(name)`, `Op::Done`. No loop, no branch, no file,
 network, clock, random number or environment: a guest reaches nothing but its imports. Bounds: the program 64 MiB
 (the old component bound), one import's arguments and the output 8 MiB (the guest protocol's frame), the guest's
-stack 64 MiB (the old `ComponentBudget.memory_bytes`, the interpreter's construction value). Fuel: one unit per op and
+data (its input and its stack) 64 MiB (the old `ComponentBudget.memory_bytes`, the interpreter's construction value);
+2^20 ops and 2^20 imports, counted while the bytes are read (a ceiling that keeps the process alive: no program past it
+could load under the Gate's 100,000 units of fuel). Fuel: one unit per op and
 per KiB an op puts on the stack; the load spends one per op and per KiB of code (the Gate's runner gives a step
 100,000). HONEST MEASURE: this is NOT the old Wasm engine with its JavaScript interpreter (`AR/wasmtime_runtime/`,
 `AR/quickjs.rs`): no Wasm engine is in the workspace, and the brief (section 7) asks that it be measured first. The
@@ -50,7 +52,7 @@ format is the pack's own and small; a caller that needs JavaScript waits for tha
 | Network: own code none; foreign the key; a value that does not read `none` | `body::fence_for` | `the_pack_is_installed...`, `sentence_4_...` |
 | The load links only the imports the program names; another is refused `sandbox.import_not_allowed` | `GuestProgram::read` | `sentence_5_...`, `the_load_refuses_...` |
 | An import the START does not name: the Gate's `gate.runner_import_not_named`, the caller never handed it | the Gate | `sentence_5_an_import_not_admitted_is_refused_and_the_caller_sees_whose_word` |
-| Not this format, a byte after the form, an import table naming one twice, a program past 64 MiB: `sandbox.guest_unknown` | `GuestProgram::read` | `the_load_refuses_...` |
+| Not this format, a byte after the form, an import table naming one twice, a program past 64 MiB, past 2^20 ops or imports (counted while read): `sandbox.guest_unknown` | `GuestProgram::read`, `forms::bounded` | `the_load_refuses_what_is_no_program_of_this_format_and_an_import_it_does_not_link` |
 | The load's fuel not covered: `sandbox.fuel_spent_at_load` | `InProgram::load` | `the_load_refuses_...` |
 | The input past the memory budget: refused at the load | `InProgram::load` | `each_trap_of_a_step_ends_the_guest_with_its_word` |
 | Fuel spent: out of budget between two ops, never inside an import | `Guest::run_op` | `a_step_out_of_fuel_stops_between_two_ops...`, `a_guest_past_the_fuel_of_a_step_ends_out_of_budget_through_the_host` |

@@ -26,6 +26,35 @@ pub const MAX_PROGRAM_BYTES: usize = crate::guest_frame::MAX_COMPONENT_BYTES;
 /// The bound of one import's arguments and of the output: the guest protocol's frame (`MAX_FRAME_BYTES`).
 pub const MAX_FRAME_BYTES: usize = crate::guest_frame::MAX_FRAME_BYTES;
 
+/// The ceiling of a program's ops and of its import table, counted while the bytes are read (rule 5 of the core's
+/// page: a ceiling that keeps the process alive, no policy). Each op costs a unit of fuel at the load, and the
+/// Gate's runner gives a step 100,000: no program past this ceiling could load. Without it 64 MiB of one-byte ops
+/// would be read into about 2 GiB of ops before any fuel is spent.
+pub const MAX_PROGRAM_ITEMS: usize = 1 << 20;
+
+/// A sequence read one item at a time, refused at its [`MAX_PROGRAM_ITEMS`]-th item plus one (the length the bytes
+/// claim is never trusted for an allocation).
+fn bounded<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(reader: D) -> Result<Vec<T>, D::Error> {
+    struct Items<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Items<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "at most {MAX_PROGRAM_ITEMS} items")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut items = Vec::new();
+            while let Some(item) = seq.next_element()? {
+                if items.len() == MAX_PROGRAM_ITEMS {
+                    return Err(serde::de::Error::custom("past the ceiling of a program's items"));
+                }
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+    reader.deserialize_seq(Items(std::marker::PhantomData))
+}
+
 /// A guest of the in-program fence: the bytes a caller stages (`core.stage_blob(&program.encode())`) and names by
 /// their hash in `RunnerStart::guest`, with `RunnerStart::fence = runner::FENCE_IN_PROGRAM`. The guest is a stack
 /// machine: each op takes and puts byte strings on its stack; it reaches nothing but its imports.
@@ -41,7 +70,9 @@ pub struct GuestProgram {
     /// The imports the guest links, each once. An op that asks another is refused at the load
     /// (`sandbox.import_not_allowed`). The caller's `RunnerStart::imports` must name each one it asks, else the
     /// Gate ends the guest `gate.runner_import_not_named`.
+    #[serde(deserialize_with = "bounded")]
     pub imports: Vec<Name>,
+    #[serde(deserialize_with = "bounded")]
     pub ops: Vec<Op>,
 }
 

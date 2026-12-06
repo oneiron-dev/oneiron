@@ -71,6 +71,10 @@ fn the_load_refuses_what_is_no_program_of_this_format_and_an_import_it_does_not_
     assert_eq!(load(&GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(OTHER), Op::Done]), b"").err(), Some(words::IMPORT_NOT_ALLOWED));
     let past = vec![0u8; forms::MAX_PROGRAM_BYTES + 1];
     assert_eq!(InProgram::default().load(&past, b"", &mut PLENTY.clone()).err(), Some(words::GUEST_UNKNOWN));
+    let past_items = GuestProgram::new(vec![], vec![Op::Input; forms::MAX_PROGRAM_ITEMS + 1]);
+    assert_eq!(load(&past_items, b"").err(), Some(words::GUEST_UNKNOWN), "a program past the ceiling of its ops");
+    let at_items = GuestProgram::new(vec![], vec![Op::Input; forms::MAX_PROGRAM_ITEMS]);
+    assert_eq!(GuestProgram::read(&at_items.encode()).map(|program| program.ops.len()), Ok(forms::MAX_PROGRAM_ITEMS), "at the ceiling it reads");
     let mut little = 1;
     assert_eq!(load(&GuestProgram::new(vec![], vec![Op::Input, Op::Done]), b"").map(|_| ()).err(), None);
     assert_eq!(InProgram::default().load(&GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode(), b"", &mut little).err(), Some(words::FUEL_SPENT_AT_LOAD));
