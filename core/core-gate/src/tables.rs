@@ -936,9 +936,17 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         }
     }
     pending.sort_by(|a, b| a.name.cmp(&b.name));
+    let keeper_ports: Vec<&Name> = core.kinds.iter().filter_map(|k| k.keeper_port.as_ref().map(|p| &p.port)).collect();
+    for port in &keeper_ports {
+        for later in later_fillers(catalogue, &pending, port) {
+            let Some(at) = pending.iter().position(|d| d.name == later) else { continue };
+            let d = pending.remove(at);
+            let why = format!("{} fills the keeper port {port}, which a pack whose catalogue row came into force first keeps: it writes no more until the Owner removes that pack", d.name);
+            left_out.push((d.pin(), Refusal::new(core_pack::words::KEEPER_PORT_FILLED_TWICE, why)));
+        }
+    }
     // Need G50: an installed keeper in force keeps its keeper port at the open; a compiled pack that fills the same port
     // is left out whole, with a line the Owner is shown, never chosen by the build's order.
-    let keeper_ports: Vec<&Name> = core.kinds.iter().filter_map(|k| k.keeper_port.as_ref().map(|p| &p.port)).collect();
     let installed_keeps = |port: &Name| pending.iter().find(|d| d.ports_filled.contains(port)).map(|d| d.name.clone());
     let mut compiled_in_use: Vec<Declaration> = Vec::new();
     for c in compiled {
@@ -977,6 +985,25 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
     tables.kinds = with_kept_kinds(&tables.kinds, kept_kinds);
     left_out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(OpenedTables { tables, left_out, unreadable, no_pin_in_force, core_row })
+}
+
+/// Need G50, two keepers through two machines: of the installed packs in force (`pending`) that fill the keeper port
+/// `port`, every one but the FIRST, the filler whose catalogue row stands with the earliest stamp (its moment, a tie by
+/// the machine's id, then by name): the same answer on every machine that holds the same catalogue, whatever order its
+/// rows arrived in, never the name order. Each later filler is left out of the tables whole at the open and at the
+/// rebuild after a catalogue merge (Replica's `Then::RebuildTables`): its verbs write nothing, and the four kinds it
+/// kept while apart stay readable as written (they are the core's kinds). The port moves only by an act of the
+/// Owner's that takes the first filler out of force (`pack.remove`); a switch off keeps the port where it is.
+// TRIAL[cw-c-keeper-3]: the catalogue row keeps no moment of its own coming into force (core-pack, NEED in LEAD.md), so its stamp as it stands stands in for it; a later write of the first filler's row (a verdict, a switch) moves its stamp.
+fn later_fillers(catalogue: &dyn View, pending: &[Declaration], port: &Name) -> Vec<Name> {
+    let stamps: BTreeMap<Name, (core_rows::scope::Moment, core_base::fingerprint::Id)> = catalogue
+        .scan(&core_pack::TABLE_CATALOGUE, b"")
+        .into_iter()
+        .filter_map(|(_, row)| core_pack::catalogue::read_body(&row.body).map(|c| (c.name().clone(), (row.stamp.when, row.stamp.machine))))
+        .collect();
+    let mut fillers: Vec<_> = pending.iter().filter(|d| d.ports_filled.contains(port)).map(|d| (stamps.get(&d.name).copied().is_none(), stamps.get(&d.name).copied(), d.name.clone())).collect();
+    fillers.sort();
+    fillers.into_iter().skip(1).map(|(_, _, name)| name).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
