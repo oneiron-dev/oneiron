@@ -144,10 +144,14 @@ step6() {
 
 # ---- STEP 8: 24 hours with a call every few minutes, on both machines: the record of tools/m1/day.sh
 step8() {
-  local res=$M1_DAY_DIR/result
+  local res=$M1_DAY_DIR/result h
   if [ -f "$res" ]; then
     case "$(head -1 "$res")" in
-      green:*) WHY="$(head -1 "$res" | sed 's/^green: *//') (record of $(stat -c %y "$res" | cut -c1-16))"; return 0 ;;
+      green:*)  # the day is 24 hours: a green record counts only when day.sh's line says it ran "over N h" with N of 24 or more
+        h=$(head -1 "$res" | sed -n 's/.* over \([0-9][0-9]*\) h .*/\1/p')
+        if [ -z "$h" ]; then WHY="the last day run's record is green and names no hours (no \"over N h\"), so it is not the day: $(head -1 "$res" | cut -c1-200) (record of $(stat -c %y "$res" | cut -c1-16))"; return 1; fi
+        if [ "$h" -lt 24 ]; then WHY="the last day run is green over $h h, and a run of $h h is not the day (24 h): $(head -1 "$res" | cut -c1-200) (record of $(stat -c %y "$res" | cut -c1-16))"; return 1; fi
+        WHY="$(head -1 "$res" | sed 's/^green: *//') (record of $(stat -c %y "$res" | cut -c1-16))"; return 0 ;;
       *) WHY="the last day run ended $(head -1 "$res" | cut -c1-240) (record of $(stat -c %y "$res" | cut -c1-16))"; return 1 ;;
     esac
   fi
