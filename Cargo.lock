@@ -4296,6 +4296,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-memory-consolidation"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-setting",
+ "core-vault",
+ "pack-claim-extraction",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "pack-merge-queue"
 version = "0.0.1"
 dependencies = [
