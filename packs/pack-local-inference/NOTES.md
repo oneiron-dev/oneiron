@@ -62,7 +62,7 @@ compiled body or none (`with_declaration` refuses a declaration with verbs).
 
 | new module | lines | old file, lines it stands for |
 |------------|-------|-------------------------------|
-| `weights_licence` | 152 | `crates/oneiron-server/src/model_artifacts/licence.rs` (231) |
+| `weights_licence` | 142 | `crates/oneiron-server/src/model_artifacts/licence.rs` (231) |
 | `weights_pin` | 123 | `crates/oneiron-server/src/model_artifacts/manifest.rs` (213); `embedder/local/model_manager.rs` lines 31, 936-942 |
 | `weights_state` | 78 | `crates/oneiron-server/src/model_artifacts/install.rs` lines 198-216, 499-530, 691-712 (about 75 of 799) |
 | `this_machine` | 58 | DROP rows: `oneironer/endpoint.rs` lines 9-11, 154-170; the supervisor's "ready after the probe" |
