@@ -1,0 +1,68 @@
+//! The body: the read of steps, the four moments, and the three entries of `dispatch.seat`.
+
+pub mod run;
+pub mod steps;
+pub mod window;
+
+use crate::forms::*;
+use crate::{verbs, words};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::store::View;
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+pub struct AgentLoop {
+    declaration: Declaration,
+}
+
+pub fn body() -> AgentLoop {
+    AgentLoop { declaration: crate::declaration() }
+}
+
+pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data encodes")
+}
+
+pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
+    postcard::from_bytes(bytes).map_err(|_| Refusal::new(words::UNREADABLE, format!("{what} does not read as its form")))
+}
+
+impl CompiledBody for AgentLoop {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(words::UNREADABLE, format!("{name} is no verb of this pack")))?;
+        let args = read_input(verb, &cx.place, input)?.args;
+        let output = if name == &verbs::SEAT_DESCRIBE {
+            // Our own seat: inside the vault, its run is taken again.
+            encode(&SeatDescribed { outside: false })
+        } else if name == &verbs::SEAT_NOTE {
+            let _: SeatNote = decode(&args, "the request of dispatch.seat.note")?;
+            // NEEDS[G162]: a parked run takes no note yet; the wake waits for the agent's next run.
+            encode(&SeatNoted { taken: false })
+        } else if [verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST].contains(name) {
+            let _: MomentAt = decode(&args, "the input of a moment")?;
+            Vec::new()
+        } else if name == &verbs::WINDOW {
+            let asked: WindowAsked = decode(&args, "the input of loop.window")?;
+            let kept = crate::steps::kept_steps(view, &asked.run.id);
+            let built = window::build(cx, view, core, &asked.run, &kept).map_err(|word| Refusal::new(word, "the view shows no text of the row the step is written from, or no version of the child's definition"))?;
+            encode(&built.window)
+        } else if name == &verbs::STEPS {
+            steps::steps(cx, view, &args)?
+        } else if name == &verbs::SEAT_RUN {
+            let kind = self.declaration.kinds.iter().find(|kind| kind.name == crate::kinds::STEP).expect("the pack declares its kind");
+            return run::run(cx, view, core, kind, &args);
+        } else {
+            return Err(Refusal::new(words::UNREADABLE, format!("{name} has no entry in this body")));
+        };
+        Ok(Answer { output, ..Answer::default() })
+    }
+
+    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(vec![HookOutcome::Continue])
+    }
+}

@@ -3416,6 +3416,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pack-agent-loop"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "pack-agent-definitions",
+ "pack-context-board",
+ "pack-model-routing",
+ "pack-recall-ranking",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "pack-agent-voices"
 version = "0.0.1"
 dependencies = [
