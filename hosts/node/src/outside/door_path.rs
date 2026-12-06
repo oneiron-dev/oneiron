@@ -34,11 +34,12 @@ impl Given {
     /// The answer of the door to one `give`: its params are `from` (a machine as JSON) and `units` (each in hex).
     pub fn give(&self, params: Option<&Value>) -> Result<Value, String> {
         let params = params.ok_or("give names no machine and no units")?;
-        let from: MachineId = serde_json::from_value(params.get("from").cloned().unwrap_or(Value::Null)).map_err(|e| format!("give's from is no machine: {e}"))?;
+        let from = params.get("from").cloned().unwrap_or(Value::Null);
+        let from: MachineId = serde_json::from_value(from.clone()).map_err(|e| format!("give's from is no machine: {}", crate::forms::unquoted(&e.to_string(), &from)))?;
         let units = params.get("units").and_then(Value::as_array).ok_or("give holds no list of units")?;
         let units = units
             .iter()
-            .map(|unit| unit.as_str().and_then(core_base::hex::decode_vec_any_case).ok_or_else(|| format!("a unit of give is not hex: {unit}")))
+            .map(|unit| unit.as_str().and_then(core_base::hex::decode_vec_any_case).ok_or("a unit of give is not hex"))
             .collect::<Result<Vec<_>, _>>()?;
         let count = units.len();
         self.put(from, units);

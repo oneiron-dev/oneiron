@@ -12,7 +12,8 @@
 //!   over the challenge of that call): one call through the Gate. A done call gives its output as the JSON of the
 //!   verb's output form (`output`) and in hex (`output_raw`), and its receipt; a held one its hold; a refused one is
 //!   an error whose `data` is the refusal. Arguments that are not the form are refused at the door
-//!   (`host.door_frame`, with the form's name and serde's sentence) and never reach the Gate.
+//!   (`host.door_frame`, with the form's name, the field and serde's sentence without the value) and never reach the
+//!   Gate. No answer of the door quotes a value a line gave that it could not read ([`crate::forms::unquoted`]).
 //! - `acts_to_sign` (`call`): the acts the Gate asked the caller's own device to sign after it answered that call
 //!   `gate.sign_this_first`, as JSON (`acts`) and as the bytes that are signed (`acts_raw`, postcard in hex).
 //! - `hand_signed_acts` (`call`, `acts_raw`: each signed act, postcard in hex): handed to the Gate for the next telling
@@ -42,6 +43,7 @@
 //! what the caller presents, and every refusal of a call is the Gate's.
 
 use crate::Host;
+use crate::forms::unquoted;
 use crate::outside::Given;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -176,12 +178,12 @@ impl Host {
     fn answer_line(&mut self, line: &str, side: Side) -> (String, bool) {
         let request: Request = match serde_json::from_str(line) {
             Ok(request) => request,
-            Err(e) => return (error(Value::Null, -32700, &format!("the line is no request: {e}"), None), false),
+            Err(e) => return (error(Value::Null, -32700, &format!("the line is no request: {}", unquoted_text(&e, line)), None), false),
         };
         let id = request.id.unwrap_or(Value::Null);
         let params: Params = match request.params.as_deref().map(|raw| serde_json::from_str(raw.get())).transpose() {
             Ok(params) => params.unwrap_or_default(),
-            Err(e) => return (error(id, -32602, &format!("the params do not read: {e}"), None), false),
+            Err(e) => return (error(id, -32602, &format!("the params do not read: {}", unquoted_text(&e, request.params.as_deref().map_or("", RawValue::get))), None), false),
         };
         let Some(method) = request.method else {
             return (error(id, -32600, "the request names no method", None), false);
@@ -234,10 +236,10 @@ impl Host {
         let bad = |message: String| (-32602, message, None);
         let offer: core_machine::pairing::ChallengeBoundPin = match (&params.offer_raw, &params.offer) {
             (Some(text), _) => {
-                let bytes = core_base::hex::decode_vec_any_case(text).ok_or_else(|| bad(format!("offer_raw is not hex: {text}")))?;
+                let bytes = core_base::hex::decode_vec_any_case(text).ok_or_else(|| bad("offer_raw is not hex".into()))?;
                 postcard::from_bytes(&bytes).map_err(|e| bad(format!("offer_raw is no offer: {e}")))?
             }
-            (None, Some(offer)) => serde_json::from_value(offer.clone()).map_err(|e| bad(format!("the offer does not read: {e}")))?,
+            (None, Some(offer)) => serde_json::from_value(offer.clone()).map_err(|e| bad(format!("the offer does not read: {}", unquoted(&e.to_string(), offer))))?,
             (None, None) => return Err(bad("answer_pairing names no offer".into())),
         };
         match self.answer_pairing(&offer) {
@@ -254,7 +256,7 @@ impl Host {
     fn door_seal_row(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
         let key = row_key_of(params)?;
         let text = params.machine.as_deref().ok_or_else(|| (-32602, "seal_row names no machine".to_string(), None))?;
-        let machine = core_base::hex::decode_vec_any_case(text).and_then(|bytes| Id::from_stored(&bytes)).map(core_machine::MachineId).ok_or_else(|| (-32602, format!("the machine is no machine id in hex: {text}"), None))?;
+        let machine = core_base::hex::decode_vec_any_case(text).and_then(|bytes| Id::from_stored(&bytes)).map(core_machine::MachineId).ok_or_else(|| (-32602, "the machine is no machine id in hex".to_string(), None))?;
         let (sealed, registration) = self.gate.seal_row_for(&machine, &key, self.clock.now()).map_err(refused)?;
         Ok(json!({
             "row": serde_json::to_value(&key).unwrap_or(Value::Null),
@@ -299,7 +301,7 @@ impl Host {
         let call = call_id(&params);
         let mut acts = Vec::new();
         for text in params.acts_raw.unwrap_or_default() {
-            let bytes = core_base::hex::decode_vec_any_case(&text).ok_or_else(|| (-32602, format!("a signed act is not hex: {text}"), None))?;
+            let bytes = core_base::hex::decode_vec_any_case(&text).ok_or_else(|| (-32602, "a signed act is not hex".to_string(), None))?;
             acts.push(postcard::from_bytes::<SignedAct>(&bytes).map_err(|e| (-32602, format!("a signed act does not read: {e}"), None))?);
         }
         let handed = acts.len();
@@ -313,7 +315,7 @@ impl Host {
             None | Some(Value::Null) => None,
             Some(Value::String(this)) if this == "this_machine" => None,
             Some(caller) => {
-                let caller: Caller = serde_json::from_value(caller.clone()).map_err(|e| bad(format!("`as` is neither \"this_machine\" nor a key and its signature: {e}")))?;
+                let caller: Caller = serde_json::from_value(caller.clone()).map_err(|e| bad(format!("`as` is neither \"this_machine\" nor a key and its signature: {}", unquoted(&e.to_string(), caller))))?;
                 Some(Presented::Key { key: caller.key, signature: caller.signature })
             }
         };
@@ -324,7 +326,7 @@ impl Host {
         let verb = params.verb.ok_or_else(|| bad("the call names no verb".into()))?;
         let verb = Name::parse(&verb).map_err(|e| bad(format!("the verb {verb} is no name: {e:?}")))?;
         let args = match (params.args_raw, params.args) {
-            (Some(text), _) => core_base::hex::decode_vec_any_case(&text).ok_or_else(|| bad(format!("args_raw is not hex: {text}")))?,
+            (Some(text), _) => core_base::hex::decode_vec_any_case(&text).ok_or_else(|| bad("args_raw is not hex".into()))?,
             (None, Some(args)) => match self.forms.args(&verb, args.get(), params.stdin.as_deref()) {
                 Some(Ok(bytes)) => bytes,
                 Some(Err(not)) => return Err(not_the_form(&not)),
@@ -333,7 +335,7 @@ impl Host {
             (None, None) => Vec::new(),
         };
         let place = match params.place {
-            Some(place) if !place.is_null() => serde_json::from_value::<Place>(place).map_err(|e| bad(format!("the place does not read: {e}")))?,
+            Some(place) if !place.is_null() => serde_json::from_value::<Place>(place.clone()).map_err(|e| bad(format!("the place does not read: {}", unquoted(&e.to_string(), &place))))?,
             _ => core_vault::log::log_place(),
         };
         let frame_place = self.place_from_input.contains(&verb).then_some(place);
@@ -401,7 +403,12 @@ struct Params {
 /// The row's key a line names.
 fn row_key_of(params: &Params) -> Result<core_rows::store::RowKey, (i64, String, Option<Value>)> {
     let row = params.row.clone().ok_or_else(|| (-32602, "the line names no row".to_string(), None))?;
-    serde_json::from_value(row).map_err(|e| (-32602, format!("the row is no row's key: {e}"), None))
+    serde_json::from_value(row.clone()).map_err(|e| (-32602, format!("the row is no row's key: {}", unquoted(&e.to_string(), &row)), None))
+}
+
+/// Serde's sentence for a `text` that does not read, without a word of what the text's fields hold.
+fn unquoted_text(e: &serde_json::Error, text: &str) -> String {
+    unquoted(&e.to_string(), &serde_json::from_str(text).unwrap_or(Value::Null))
 }
 
 /// The Gate's refusal, as the door gives every refusal: the word and the why in `data`.

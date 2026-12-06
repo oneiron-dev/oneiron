@@ -4,8 +4,9 @@
 //! The host walks the core's forms (`core_gate_bodies::forms::all`) and each linked pack's (`Opening::forms`) once at
 //! open, over the FormWalker seam, and keeps for each form name the step from JSON text to bytes and back. A verb's
 //! form names come from the declarations it was handed and from the core's. Text that is not the form is refused here
-//! with the form's name and serde's sentence, and never reaches the Gate. A verb this host has no form line for keeps
-//! the plain reading by shape ([`crate::door::plain_bytes`]); a call can always give `args_raw`, in hex.
+//! with the form's name, the field and serde's sentence WITHOUT the value ([`unquoted`]), and never reaches the Gate.
+//! A verb this host has no form line for keeps the plain reading by shape ([`crate::door::plain_bytes`]); a call can
+//! always give `args_raw`, in hex.
 //!
 //! A row's body is postcard bytes inside the core and between machines. In the door's text answer, the body of every
 //! row the output holds is written in its kind's open form ([`Forms::open_body`], Replica's [`OpenForms`] seam): a
@@ -175,10 +176,13 @@ impl Forms {
         };
         Some(match (typed.to_bytes)(value.clone()) {
             Ok(bytes) => Ok(bytes),
-            Err(first) => match as_bytes_field(value, from_input) {
-                Some(value) => (typed.to_bytes)(value).map_err(|_| refused(first)),
-                None => Err(refused(first)),
-            },
+            Err(first) => {
+                let first = refused(unquoted(&first, &value));
+                match as_bytes_field(value, from_input) {
+                    Some(value) => (typed.to_bytes)(value).map_err(|_| first),
+                    None => Err(first),
+                }
+            }
         })
     }
 
@@ -213,9 +217,75 @@ fn as_bytes_field(mut value: Value, field: Option<&str>) -> Option<Value> {
 /// The arguments of a form that is bytes taken as they come: their hex text, or a list of numbers.
 fn raw_bytes(text: &str) -> Result<Vec<u8>, String> {
     match serde_json::from_str::<Value>(text).map_err(|e| e.to_string())? {
-        Value::String(hex) => core_base::hex::decode_vec_any_case(&hex).ok_or_else(|| format!("the text {hex} is not hex")),
-        list @ Value::Array(_) => serde_json::from_value::<Vec<u8>>(list).map_err(|e| e.to_string()),
-        other => Err(format!("a run of bytes is written as hex text or a list of numbers, not {other}")),
+        Value::String(hex) => core_base::hex::decode_vec_any_case(&hex).ok_or_else(|| "the text is not hex".to_string()),
+        list @ Value::Array(_) => serde_json::from_value::<Vec<u8>>(list.clone()).map_err(|e| unquoted(&e.to_string(), &list)),
+        other => Err(format!("a run of bytes is written as hex text or a list of numbers, not as a {}", kind(&shown(&other)))),
+    }
+}
+
+/// A value as serde's sentences show it: its kind, and for a text, a number and a boolean its content after it.
+fn shown(value: &Value) -> String {
+    use serde::de::Unexpected;
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => Unexpected::Bool(*b).to_string(),
+        Value::Number(n) => n.as_u64().map(Unexpected::Unsigned).or_else(|| n.as_i64().map(Unexpected::Signed)).or_else(|| n.as_f64().map(Unexpected::Float)).map_or_else(|| "number".to_string(), |n| n.to_string()),
+        Value::String(text) => Unexpected::Str(text).to_string(),
+        Value::Array(_) => Unexpected::Seq.to_string(),
+        Value::Object(_) => Unexpected::Map.to_string(),
+    }
+}
+
+/// The kind alone of what [`shown`] gave: its words before the content.
+fn kind(shown: &str) -> &str {
+    shown.split(['`', '"']).next().unwrap_or_default().trim_end()
+}
+
+/// Every value `value` holds, itself last, each with the path of fields to it (`bindings[0].name`).
+fn held<'a>(value: &'a Value, path: String, all: &mut Vec<(String, &'a Value)>) {
+    match value {
+        Value::Array(items) => items.iter().enumerate().for_each(|(at, item)| held(item, format!("{path}[{at}]"), all)),
+        Value::Object(fields) => fields.iter().for_each(|(name, field)| held(field, if path.is_empty() { name.clone() } else { format!("{path}.{name}") }, all)),
+        _ => {}
+    }
+    all.push((path, value));
+}
+
+/// Serde's `sentence` for an `input` that is not a form, WITHOUT a word of what the input's fields hold: a field of a
+/// custody verb holds a credential, and a diagnostic is logged and read by an agent (ARCH-0069: a credential is named
+/// by its handle; the typed reveal, never an error, lifts its value).
+///
+/// Of serde's own sentence about a value (a wrong type, a wrong value, an unknown variant) the kind of the value and
+/// what the form expects stay, and the field is named when one value alone of the input is shown that way. Serde's
+/// sentence about a field's name or a length stays whole. Any other sentence (a form's own check) stays only when
+/// no text the input holds stands in it.
+pub fn unquoted(sentence: &str, input: &Value) -> String {
+    let mut all = Vec::new();
+    held(input, String::new(), &mut all);
+    for head in ["invalid type: ", "invalid value: ", "unknown variant "] {
+        let Some(rest) = sentence.strip_prefix(head) else { continue };
+        let quoted = |value: &Value| if head.starts_with("unknown") { value.as_str().map(|variant| format!("`{variant}`")) } else { Some(shown(value)) };
+        let mut fits: Vec<(&str, String)> =
+            all.iter().filter_map(|(path, value)| Some((path.as_str(), quoted(value)?))).filter(|(_, quoted)| rest.strip_prefix(quoted.as_str()).is_some_and(|after| after.starts_with(", "))).collect();
+        // The longest is the one serde wrote: a shorter one that fits too is the start of it.
+        let Some(longest) = fits.iter().map(|(_, quoted)| quoted.len()).max() else { break };
+        fits.retain(|(_, quoted)| quoted.len() == longest);
+        let kind = kind(&fits[0].1);
+        let said = format!("{}{kind}{}", if kind.is_empty() { head.trim_end() } else { head }, &rest[longest..]);
+        return match fits.as_slice() {
+            [(field, _)] if !field.is_empty() => format!("the field {field}: {said}"),
+            _ => said,
+        };
+    }
+    let of_names = ["unknown field `", "missing field `", "duplicate field `", "invalid length "].iter().any(|head| sentence.starts_with(head));
+    let quotes = |text: &str| {
+        let escaped = format!("{text:?}");
+        !text.is_empty() && (sentence.contains(text) || sentence.contains(&escaped[1..escaped.len() - 1]))
+    };
+    if of_names || !all.iter().filter_map(|(_, value)| value.as_str()).any(quotes) {
+        sentence.to_string()
+    } else {
+        "a value is not what the form takes there".to_string()
     }
 }
 
@@ -247,5 +317,22 @@ mod tests {
         assert_eq!(read.value, b"abc");
         let refused = forms.args(&put, text, None).expect("a form line").expect_err("a text is not bytes unless it came from the input");
         assert_eq!(refused.form, Name::new("secret.put_args"));
+        assert_eq!(refused.why, "the field value: invalid type: string, expected a sequence");
+    }
+
+    /// Serde's sentence keeps the kind, what the form expects and the field, and no word a field holds.
+    #[test]
+    fn a_sentence_names_the_field_and_never_what_it_holds() {
+        let input = serde_json::json!({"a": "kept, expected shown", "b": ["kept", 300], "c": "Kept"});
+        let said = |sentence: &str| unquoted(sentence, &input);
+        assert_eq!(said(r#"invalid type: string "kept, expected shown", expected a sequence"#), "the field a: invalid type: string, expected a sequence");
+        assert_eq!(said("invalid value: integer `300`, expected u8"), "the field b[1]: invalid value: integer, expected u8");
+        assert_eq!(said("unknown variant `Kept`, expected `One` or `Two`"), "the field c: unknown variant, expected `One` or `Two`");
+        assert_eq!(said("invalid type: map, expected a string"), "invalid type: map, expected a string");
+        assert_eq!(said("missing field `value`"), "missing field `value`");
+        assert_eq!(said("a setting value nests at most 8 levels"), "a setting value nests at most 8 levels");
+        assert_eq!(said("the handle Kept is not one"), "a value is not what the form takes there");
+        assert_eq!(raw_bytes(r#""not hex""#), Err("the text is not hex".to_string()));
+        assert_eq!(raw_bytes("[1, 300]"), Err("the field [1]: invalid value: integer, expected u8".to_string()));
     }
 }
