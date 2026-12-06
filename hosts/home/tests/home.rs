@@ -359,6 +359,38 @@ fn a_held_call_told_again_at_the_door_with_the_same_id_answers_its_kept_end() {
     assert_eq!((seen[0].method.as_str(), seen[0].path.as_str()), ("POST", "/v1/chat/completions"));
 }
 
+/// Step 4 of M1 through the door of the real program: the Owner makes a room at the door (`scope.make_room` at the
+/// place answers the room's id; its roster stands with him in it), posts a turn in it and a reply in that turn's
+/// thread; `talk.read.room` gives the turn with its words, and `talk.read.thread` of the turn gives the reply.
+#[test]
+fn a_turn_posted_in_a_room_made_at_the_door_is_read_back_with_its_thread() {
+    let f = Folders::new();
+    f.make();
+    let host = f.run();
+    let place = a_place();
+    let installed = f.client(&["install", "talk"]);
+    assert!(installed.status.success(), "install talk: {} {}", text(&installed.stdout), text(&installed.stderr));
+
+    let made = done_at_the_door(&told(&f, "scope.make_room", "null", &place, "the room"), "scope.make_room");
+    let room = made["output"].as_str().expect("scope.make_room answers the room's id").to_string();
+    let post = |thread: &str, words: &str| {
+        format!(r#"{{"placing":{{"room":"{room}","thread":{thread},"head":{thread},"answers":null,"addressed":[],"once_for":null,"continues":null,"regenerates":null,"started_session":null}},"parts":[{{"text":"{words}","quote":null}}],"end":"Complete"}}"#)
+    };
+    let first = done_at_the_door(&told(&f, "talk.turn.post", &post("null", "shall we plant the beans this week"), &place, "the turn"), "talk.turn.post");
+    let turn = first["output"]["turn"].as_str().expect("the post answers its turn").to_string();
+    let reply = done_at_the_door(&told(&f, "talk.turn.post", &post(&format!(r#""{turn}""#), "yes, after the rain on thursday"), &place, "the reply"), "talk.turn.post of a reply in the thread");
+    let reply = reply["output"]["turn"].as_str().expect("the reply answers its turn").to_string();
+
+    let trunk = done_at_the_door(&told(&f, "talk.read.room", &format!(r#"{{"room":"{room}","after":null,"rows":null}}"#), &place, "the room read"), "talk.read.room")["output"].to_string();
+    assert!(trunk.contains(&turn) && trunk.contains("shall we plant the beans this week"), "the room read back holds the turn and its words: {trunk}");
+    let thread = format!(r#"{{"room":"{room}","thread":"{turn}","after":null,"rows":null}}"#);
+    let read = done_at_the_door(&told(&f, "talk.read.thread", &thread, &place, "the thread read"), "talk.read.thread")["output"].to_string();
+    for part in [turn.as_str(), reply.as_str(), "yes, after the rain on thursday"] {
+        assert!(read.contains(part), "the turn's thread read back holds {part}: {read}");
+    }
+    f.stop(host);
+}
+
 mod in_one_host {
     use super::a_model_server;
     use core_gate::core_body::part_a::memory::{SearchHit, SearchQuery};

@@ -5,13 +5,14 @@
 # first answer that is not the expected one, and names the piece that is missing when the answer shows it.
 
 # ---- THE ARGUMENT TEXTS, from the Rust forms (notes CreateArgs and FindArgs, memory StateClaimInput, talk PostArgs and
-# ReadThreadArgs, machine ShowLinkArgs and ResidenceArgs, model-routing Provider and Offer, checkin AnswerArgs). @X@ is replaced
-# before the call.
+# ReadThreadArgs, Scope's Nothing, machine ShowLinkArgs and ResidenceArgs, model-routing Provider and Offer, checkin
+# AnswerArgs). @X@ is replaced before the call.
 # A row whose step is red only because one of these texts is not the real form mends it HERE.
 M1_NOTE='{"kind":"observation","title":"@TITLE@","text":"@TEXT@","tags":[],"about":[],"overrides":{"extraction":null,"level":null,"retention":null,"archive_after_days":null},"source":"UserStated","written_from":[],"origin":null}'
 M1_FIND='{"words":"@WORDS@","kind":null,"count":null}'
 M1_SHOW_LINK='{"reach":"Vault","answer":{"owner":"@OWNER@","class":"Yours"},"temporary":null}'
 M1_RESIDENCE='{"machine":"@MACHINE@","level":"FullCopy"}'
+M1_MAKE_ROOM='null'
 M1_TURN='{"placing":{"room":"@ROOM@","thread":@THREAD@,"head":@HEAD@,"answers":null,"addressed":[],"once_for":null,"continues":null,"regenerates":null,"started_session":null},"parts":[{"text":"@TEXT@","quote":null}],"end":"Complete"}'
 M1_THREAD='{"room":"@ROOM@","thread":"@TURN@","after":null,"rows":null}'
 M1_POLICY_READ='"vault.crypto_policy"'
@@ -313,6 +314,14 @@ d = json.load(open(sys.argv[1])); r = d["receipt"]
 ids = [bytes(k["key"]).hex() for k in r["changed"] if k["table"] == "checkin.ask"]
 if d["answer"] != "held" or r["verb"] != sys.argv[2] or r["end"] != "Held" or len(ids) != 1: sys.exit(1)
 print(ids[0])' "$@" 2>/dev/null; }
+# room_made <file>: the id of the room the printed scope.make_room made: the call is done, and its receipt shows the roster
+# row of that room (scope.room) written on this machine
+room_made() { python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1])); room = d["output"]
+rows = [bytes(k["key"]).hex() for k in d["receipt"]["changed"] if k["table"] == "scope.room"]
+if d["answer"] != "done" or rows != [room]: sys.exit(1)
+print(room)' "$@" 2>/dev/null; }
 # ask_effect <file> <ask id>: the effect of that ask, when the printed checkin.open_asks shows it exactly once
 ask_effect() { python3 -I -c '
 import json, sys

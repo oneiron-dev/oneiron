@@ -5,7 +5,8 @@
 # It prints one line per step asked, in order: "step N green: <what ran>" or "step N red: <the first answer that was not the
 # expected one>", naming the missing piece when the answer shows it. Steps 1, 3 and 7 are the grader's (m1_steps.sh runs this
 # script for 2, 4, 5, 6 and 8). Each step stops at its first unexpected answer; the steps share one vault on A (and one on B).
-# Where B joins, each check of the Owner's confirm of his key enrolment (lib.sh, owners_confirm) is a line "passed: ..." first.
+# Where B joins, each check of the Owner's confirm of his key enrolment (lib.sh, owners_confirm) is a line "passed: ..." first;
+# so is the room the Owner makes at the door before step 4's first turn.
 #   step 2  a second machine joins and rows travel both ways            step 4  a turn posted and read back with its thread
 #   step 5  one Dreamer pass asks a model of our own and writes its row  step 6  the encryption policy stated, one seal, one open
 #   step 8  the 24 hours: reads the record of tools/m1/day.sh (it runs the loop; this script never waits a day)
@@ -54,16 +55,21 @@ step2() {
 }
 
 # ---- STEP 4: a conversation (design (e)4): a turn posted and read back with its thread
+# The Owner makes the room first, at the door: scope.make_room at the place answers the room's id, and its roster stands
+# with him in it. A turn lands only in a room whose roster stands on the machine (the Gate's floor for a kept row).
 step4() {
   need_a && need_pack talk || return 1
-  local room; room=$(firststr "$PLACE") || { WHY="the place \`id\` drew holds no id for a room: $PLACE"; return 1; }
+  ask "scope.make_room on A (the Owner makes the room the turns land in)" "$T/rm" oa call scope.make_room --place "$PLACE" "$M1_MAKE_ROOM" || return 1
+  local room; room=$(room_made "$T/rm") || { WHY="scope.make_room on A did not answer done with a room's id whose roster row (scope.room) its receipt shows written: $(first "$T/rm")"; return 1; }
+  local made="scope.make_room on A made the room ${room:0:12} at the door, the Owner's own act: its receipt shows the room's roster row (scope.room) written on A"
+  echo "passed: $made"
   ask "talk.turn.post on A" "$T/t1" oa call talk.turn.post --place "$PLACE" "$(fill "$M1_TURN" ROOM "$room" THREAD null HEAD null TEXT "shall we plant the beans this week")" || return 1
   local turn; turn=$(unwrap < "$T/t1" > "$T/t1.json" && jget "$T/t1.json" turn) || { WHY="talk.turn.post answered no turn: $(first "$T/t1")"; return 1; }
   ask "talk.turn.post of a reply in the thread on A" "$T/t2" oa call talk.turn.post --place "$PLACE" "$(fill "$M1_TURN" ROOM "$room" THREAD "\"$turn\"" HEAD "\"$turn\"" TEXT "yes, after the rain on thursday")" || return 1
   ask "talk.read.thread on A" "$T/th" oa call talk.read.thread --place "$PLACE" "$(fill "$M1_THREAD" ROOM "$room" TURN "$turn")" || return 1
   grep -q "$turn" "$T/th" && grep -q "thursday" "$T/th" \
     || { WHY="talk.read.thread does not give the turn and its reply: $(first "$T/th")"; return 1; }
-  WHY="a turn and its reply posted (talk.turn.post) and read back with the thread (talk.read.thread)"
+  WHY="a turn and its reply posted (talk.turn.post) and read back with the thread (talk.read.thread) [$made]"
 }
 
 # ---- STEP 5: one Dreamer pass against a model of our own (design (e)5, MODEL-CALL-DESIGN (c) and (e))
