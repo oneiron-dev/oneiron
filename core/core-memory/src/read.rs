@@ -7,7 +7,7 @@ use crate::stored::Body;
 use crate::index::{self, Hit, Query};
 use crate::life::PresenceState;
 use crate::holders::held_admits;
-use crate::kept_readers::roster_admits;
+use crate::kept_readers::{Rosters, roster_admits};
 use crate::lineage::{admits, lineage_held};
 use crate::marks::presence;
 use crate::moves::claim_row;
@@ -23,13 +23,13 @@ pub use core_rows::memory::{Filter, Found, Seen};
 /// True when `scope` may be shown this row: it is shown (not archived, deleted or erased), the
 /// row's own place, moment and level are admitted, and so is every source. A sealed row goes to
 /// the reader rule at the sealed band ([`admits`]): the Owner's scope opens it, no other does.
-fn shows(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
-    shows_at(view, scope, key, row, false)
+fn shows(view: &dyn View, rosters: &Rosters<'_>, scope: &ScopeValue, key: &RowKey, row: &Row) -> bool {
+    shows_at(view, rosters, scope, key, row, false)
 }
 
 /// [`shows`], and with `ignoring_archive` the same rule for a row that carries an archive mark.
-fn shows_at(view: &dyn View, scope: &ScopeValue, key: &RowKey, row: &Row, ignoring_archive: bool) -> bool {
-    shows_by(view, key, row, ignoring_archive, &|level, lineage, holders| admits(scope, row, level, lineage) && held_admits(scope, row, level, lineage, holders) && roster_admits(view, scope, key, row))
+fn shows_at(view: &dyn View, rosters: &Rosters<'_>, scope: &ScopeValue, key: &RowKey, row: &Row, ignoring_archive: bool) -> bool {
+    shows_by(view, key, row, ignoring_archive, &|level, lineage, holders| admits(scope, row, level, lineage) && held_admits(scope, row, level, lineage, holders) && roster_admits(rosters, scope, key, row, lineage))
 }
 
 /// THE test of one content row for a read: its table, its presence, its level, and then `admitted`, the judgement
@@ -56,7 +56,7 @@ fn shows_by(view: &dyn View, key: &RowKey, row: &Row, ignoring_archive: bool, ad
 /// reader may not see it: the two are one answer.
 pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
-    shows(view, scope, key, &row).then_some(row)
+    shows(view, &Rosters::of(view, scope.reader), scope, key, &row).then_some(row)
 }
 
 /// [`read_row`] for ONE reader's own value, with one thing more: a row that its WRITER stamped at the sealed band
@@ -69,7 +69,7 @@ pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row
 /// deleted or erased row; an edit of a document; an index entry (a search does not find the row).
 pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
-    shows_by(view, key, &row, false, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(view, own, key, &row)).then_some(row)
+    shows_by(view, key, &row, false, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage)).then_some(row)
 }
 
 /// THE read of a write's target (piece 0 of the row only named holders read: a row a caller is not shown is a row
@@ -91,7 +91,7 @@ pub fn write_target(view: &dyn View, own: &ScopeValue, key: &RowKey, ignoring_ar
     let shown = match key.table {
         ref table if !is_content_table(table) => true,
         ref table if *table == TABLE_DOCUMENT => edit_shown(view, own, key),
-        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(view, own, key, &row)),
+        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage)),
     };
     shown.then_some(row).ok_or_else(absent)
 }
@@ -113,7 +113,7 @@ pub fn erase_target(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Result<(
 /// stage of its erase, an edit of a document, a side row, or a row the scope does not admit; it lifts no mark.
 pub fn read_row_ignoring_archive(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
     let row = view.get(key)?;
-    shows_at(view, scope, key, &row, true).then_some(row)
+    shows_at(view, &Rosters::of(view, scope.reader), scope, key, &row, true).then_some(row)
 }
 
 /// The rows of a table the filter selects and the reader may see, in key order, cut at `limit`
@@ -141,12 +141,13 @@ pub fn read_page(view: &dyn View, scope: &ScopeValue, table: &Name, filter: &Fil
         return (Vec::new(), None);
     }
     let cut = if limit == 0 { usize::MAX } else { limit };
+    let rosters = Rosters::of(view, scope.reader);
     let mut seen: Vec<Seen> = view
         .scan(table, b"")
         .into_iter()
         .filter(|(k, _)| after.is_none_or(|cursor| k.as_slice() > cursor.after.as_slice()))
         .map(|(k, row)| (RowKey::new(table.clone(), k), row))
-        .filter(|(key, row)| filter.selects(row) && shows(view, scope, key, row))
+        .filter(|(key, row)| filter.selects(row) && shows(view, &rosters, scope, key, row))
         .map(|(key, row)| Seen { key, row })
         .take(cut.saturating_add(1))
         .collect();
@@ -201,11 +202,12 @@ pub fn read_claim(view: &dyn View, scope: &ScopeValue, subject: EntityId, id: Cl
 /// Every claim about an entity the reader may see, replaced and withdrawn ones included: the old
 /// beliefs stay readable as history.
 pub fn claims_about(view: &dyn View, scope: &ScopeValue, subject: EntityId) -> Vec<(ClaimId, ClaimBody)> {
+    let rosters = Rosters::of(view, scope.reader);
     view.scan(&TABLE_CLAIM, &subject.0.to_stored())
         .into_iter()
         .filter_map(|(k, row)| {
             let key = RowKey::new(TABLE_CLAIM, k.clone());
-            if !shows(view, scope, &key, &row) {
+            if !shows(view, &rosters, scope, &key, &row) {
                 return None;
             }
             Some((core_rows::memory::claim_of_key(&key)?.1, row.body::<ClaimBody>()?))
@@ -329,6 +331,7 @@ pub fn plain_search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<F
 
 /// Reads hits back through the reader's scope, then cuts at `limit` (0: no cut).
 pub fn narrow_hits(view: &dyn View, scope: &ScopeValue, hits: Vec<Hit>, limit: usize) -> Vec<Found> {
-    let found = hits.into_iter().filter_map(|hit| read_row(view, scope, &hit.row).map(|row| Found { hit, row }));
+    let rosters = Rosters::of(view, scope.reader);
+    let found = hits.into_iter().filter_map(|hit| view.get(&hit.row).filter(|row| shows(view, &rosters, scope, &hit.row, row)).map(|row| Found { hit, row }));
     if limit == 0 { found.collect() } else { found.take(limit).collect() }
 }

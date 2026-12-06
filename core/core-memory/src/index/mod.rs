@@ -306,7 +306,11 @@ pub fn entry_admitted_as_held(scope: &ScopeValue, key: &RowKey, row: &core_rows:
 /// entry of a scoped search; none behind a view the Gate narrowed.
 pub(crate) fn admitted_now(view: &dyn View, narrowing: Narrowing<'_>, of: &IndexedRow) -> bool {
     match narrowing {
-        Narrowing::Scope(scope) => row_admitted_as_held(scope, of, &lineage_held(view, &of.row)),
+        Narrowing::Scope(scope) => {
+            let held = lineage_held(view, &of.row);
+            // Need G50: an entry of a kept row or of a row written from one counts only where its row is given.
+            row_admitted_as_held(scope, of, &held) && (!crate::kept_readers::names_kept(&of.row, &held) || crate::kept_readers::roster_admits_row(view, scope, &of.row))
+        }
         Narrowing::View => true,
     }
 }

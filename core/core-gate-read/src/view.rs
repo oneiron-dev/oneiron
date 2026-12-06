@@ -579,7 +579,8 @@ impl NarrowedView {
             // none is given, whoever wrote one (an entry made before its kind turned `Holders` included).
             let lineage_reads_now = core_memory::index::entry_of(key, row)
                 .is_none_or(|of| !matches!(core_memory::lineage_held(&*self.base.borrow(), &of.row), core_memory::Held::Unreadable) && !core_memory::is_held(&*self.base.borrow(), &of.row));
-            return lineage_reads_now && core_memory::index::entry_admitted(&reader.value_over(&worlds), key, row);
+            let value = reader.value_over(&worlds);
+            return lineage_reads_now && core_memory::index::entry_admitted(&value, key, row) && core_memory::index::entry_of(key, row).is_none_or(|of| core_memory::kept_readers::roster_admits_row(&*self.base.borrow(), &value, &of.row));
         }
         false
     }

@@ -1,6 +1,8 @@
 //! Need G50: a turn of a private thread is read by the thread's roster and the Owner, by no one else, through Memory's
-//! one read test (`crate::read`): the member in it, a member added later (only from the join), a member who left, a
-//! holder of vault-wide read outside it, and the Owner. A turn at a place no roster holds is judged by place and band.
+//! one read test (`crate::read`): the member in it, a member added later (only from the join), a member who left (what
+//! was written while they were in), a holder of vault-wide read outside it, and the Owner. A turn at a place no roster
+//! holds is judged by place and band. A row written FROM such a turn is read by the same roster, whether the turn
+//! stands, is gone, or has not arrived.
 
 use crate::read::{read_row, read_row_by_one_reader, write_target};
 use core_base::fingerprint::{Id, Purpose};
@@ -78,9 +80,58 @@ fn g50_a_private_threads_turn_is_read_by_its_roster_and_the_owner_alone() {
     assert!(given(&member("ana", &room, &thread), &early) && given(&member("ana", &room, &thread), &late), "the member in it reads both turns");
     assert!(!given(&member("cy", &room, &thread), &early) && given(&member("cy", &room, &thread), &late), "a member added later reads from the join on");
     let dee_with_old_sights = reader_scope(id("dee"), Moment(100), Proved::Sights(&[Sight { place: place("thread"), window: Window { from: Some(Moment(4)), until: Some(Moment(8)) }, floor: level::RESTRICTED }]));
-    assert!(!given(&dee_with_old_sights, &early) && !given(&dee_with_old_sights, &late), "a member who left reads none of it");
+    assert!(given(&dee_with_old_sights, &early) && !given(&dee_with_old_sights, &late), "a member who left reads what was written while they were in, nothing after (SP-3)");
     assert!(!given(&admin, &early) && !given(&admin, &late), "a holder of vault-wide read outside the thread is given nothing");
     assert!(!given(&in_room_only, &early), "a member of the room outside the thread is given nothing");
     assert!(given(&owner, &early) && given(&owner, &late), "the Owner reads them");
     assert!(given(&admin, &plain), "a turn at no roster's place is judged by place and band alone");
+}
+
+/// A record written from a private thread's turn (a summary, a stub) is read as the turn is: by the thread's roster
+/// and the Owner. A holder of vault-wide read outside the thread is given nothing while the turn stands, after the
+/// turn is gone (judged by its lineage mark against the thread's roster), and on a machine where neither the turn nor
+/// the thread's roster has arrived (absence never opens: the Owner alone). The thread's member is given it while the
+/// turn stands and after it is gone, and not on that machine until it can be judged.
+#[test]
+fn g50_a_record_written_from_a_private_threads_turn_is_read_by_its_roster_standing_or_gone() {
+    use core_rows::memory::{RecordBody, RecordId, Source, Writer, WriterClass, record_key};
+    let (store, mut handle) = Store::open_in_memory();
+    let ana = human("ana");
+    let mut room = RoomRoster::make_at(place("room"), RoomRoles::shipped(), &ana, Moment(1)).expect("a room").roster;
+    room = room.add(&ana, id("eve"), History::Full, None, Moment(2)).expect("in the room").roster;
+    let thread = PrivateThread::start_in(&room, place("thread"), &ana, VaultStanding::Other, Moment(3)).expect("a thread").roster;
+    let turn = say(&mut handle, 5, place("thread"), "the private word");
+    let rows = |b: Batch, table, kind: &core_base::register::Name, p: Place, body: Vec<u8>, key: Id| b.put(Draft::new(RowKey::by_id(table, key), kind.clone(), p, body));
+    let batch = rows(Batch::new(), TABLE_ROOM, &KIND_ROOM_ROSTER, place("room"), room.to_bytes(), id("the room"));
+    apply(&mut handle, 6, rows(batch, TABLE_THREAD, &KIND_THREAD_AUDIENCE, place("thread"), thread.to_bytes(), id("the thread")));
+    let summary = record_key(RecordId::of(&[b"a summary"]));
+    let lineage = crate::lineage::lineage_for(&store.snapshot(), std::slice::from_ref(&turn)).expect("the turn is a source");
+    let body = RecordBody { text: "a summary of the private word".into(), fields: Default::default(), writer: Writer { id: id("ana"), class: WriterClass::Human }, source: Source::UserStated, level: level::PRIVATE };
+    let written = Batch::new().put(Draft::of(summary.clone(), crate::shapes::KIND_RECORD, place("room"), &body)).put(crate::lineage::lineage_draft(&summary, place("room"), &lineage));
+    apply(&mut handle, 7, written.clone());
+
+    let owner = reader_scope(id("owner"), Moment(100), Proved::Owner { worlds: &[world()] });
+    let admin = reader_scope(id("eve"), Moment(100), Proved::Sights(&[Sight { place: Place::whole_world(world()), window: Window::ALWAYS, floor: level::RESTRICTED }]));
+    let in_thread = member("ana", &room, &thread);
+    let given = |view: &dyn core_rows::store::View, scope: &ScopeValue| {
+        let one = read_row_by_one_reader(view, scope, &summary).is_some();
+        assert_eq!(one, read_row(view, scope, &summary).is_some(), "every read path answers alike");
+        assert_eq!(one, write_target(view, scope, &summary, false).is_ok(), "a write's target as its read");
+        one
+    };
+    let standing = store.snapshot();
+    assert!(!given(&standing, &admin), "a holder of vault-wide read outside the thread is given nothing");
+    assert!(given(&standing, &in_thread) && given(&standing, &owner), "the thread's member and the Owner are given it");
+
+    apply(&mut handle, 8, Batch::new().delete(turn.clone()));
+    let gone = store.snapshot();
+    assert!(core_rows::store::View::get(&gone, &turn).is_none(), "the turn is gone");
+    assert!(!given(&gone, &admin), "the turn gone: its mark is judged by the thread's roster, and the outsider is given nothing");
+    assert!(given(&gone, &in_thread) && given(&gone, &owner), "the turn gone: its member and the Owner still read the summary");
+
+    let (elsewhere, mut other) = Store::open_in_memory();
+    apply(&mut other, 7, written);
+    let not_arrived = elsewhere.snapshot();
+    assert!(!given(&not_arrived, &admin) && !given(&not_arrived, &in_thread), "neither the turn nor its roster here: nothing until it can be judged");
+    assert!(given(&not_arrived, &owner), "the Owner alone reads it there");
 }
