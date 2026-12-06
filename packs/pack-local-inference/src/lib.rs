@@ -15,6 +15,9 @@ pub mod slot_failure;
 pub mod this_machine;
 pub mod served_at_home;
 
+// The organ's entries, as values (NEEDS[G32]: nothing calls them yet).
+pub mod organ_entry;
+
 // The pure modules ported ahead of the first build (`PORTED.md`).
 pub mod hub_revision;
 pub mod exl3_frame;
