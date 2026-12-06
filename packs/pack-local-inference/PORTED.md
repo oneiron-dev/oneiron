@@ -98,7 +98,7 @@ digest as an argument and never computes one.
 - Weights: `E/model_manager.rs` (the download client, resume, redirects, waits, lock on a partial file, the hash of
   each file, the repositories and pins typed in code: all replaced by the brief), `O/release.rs` and `O/release/`
   (the catalogue becomes rows of `model.model`), `O/bundle/archive.rs` (ustar extraction writes files: the organ's;
-  its header reading may be a pure module for a next run), `W/install.rs`, `W/bundle.rs`, `W/stock.rs` (not read in
+  its header reading and the walk's order are `bundle_ustar` since the first build), `W/install.rs`, `W/bundle.rs`, `W/stock.rs` (not read in
   this run).
 - Engines: the parity bar (`calibration.rs` `clears`) compares the tagger's output form, which is the pack
   `tagging`'s; `parity.json` and the rows file are read from disk; `rows.rs` row key (not read in this run);
