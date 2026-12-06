@@ -107,14 +107,59 @@ pub fn card_licence(card: &[u8]) -> Option<String> {
     }
     let front: Vec<&str> = lines.by_ref().take_while(|line| line.trim_end() != "---").collect();
     let closed = text.lines().nth(1 + front.len()).is_some_and(|line| line.trim_end() == "---");
-    let mut ids = front.iter().filter_map(|line| line.strip_prefix("license:"));
-    let (value, None) = (ids.next()?, ids.next()) else { return None };
-    if !closed {
+    let (at, None) = ({ let mut keys = (0..front.len()).filter(|&at| may_be_the_license_key(front[at])); (keys.next()?, keys.next()) }) else { return None };
+    let value = front[at].strip_prefix("license:")?.trim();
+    let continued = front[at + 1..].iter().find(|line| !line.trim().is_empty()).is_some_and(|line| line.starts_with([' ', '\t']));
+    if !closed || continued || leaves_a_value_open(&front[..at]) {
         return None;
     }
-    let value = value.trim();
-    let id = ['"', '\''].into_iter().find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote)).unwrap_or(value).trim();
+    let id = one_quote_pair(value).unwrap_or(value).trim();
     (!id.is_empty() && !id.starts_with('[') && !id.chars().any(char::is_control)).then(|| id.to_string())
+}
+
+/// `value` inside ONE matched pair of the same quote, or `None`.
+fn one_quote_pair(value: &str) -> Option<&str> {
+    ['"', '\''].into_iter().find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+}
+
+/// Whether a YAML reader may read this top-level line's key as `license`: plain, with spaces before the colon, in one
+/// pair of quotes, double-quoted with an escape this reader does not decode, or an explicit (`?`), aliased (`*`),
+/// anchored (`&`) or tagged (`!`) key, which this reader does not resolve. Two such lines: the id is unclear.
+fn may_be_the_license_key(line: &str) -> bool {
+    if line.starts_with(['?', '*', '&', '!']) {
+        return true;
+    }
+    let Some((key, _)) = line.split_once(':') else { return false };
+    let key = key.trim_end();
+    one_quote_pair(key).map_or(key == "license", |inner| inner == "license" || (key.starts_with('"') && inner.contains('\\')))
+}
+
+/// Whether these front lines leave a quoted or flow (`[`, `{`) value open at their end, so that a YAML reader may read
+/// the next line as part of that value. A quote or bracket opens a value only where one starts: after the indentation,
+/// `: ` or `- `, and inside a flow value after `[`, `{` or `,`; a `#` there or after a space starts a comment.
+fn leaves_a_value_open(lines: &[&str]) -> bool {
+    let (mut quote, mut depth) = (None, 0usize);
+    for line in lines {
+        let (mut chars, mut start, mut previous) = (line.chars().peekable(), quote.is_none(), ' ');
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (Some('"'), '\\') => _ = chars.next(),
+                (Some('\''), '\'') if chars.peek() == Some(&'\'') => _ = chars.next(),
+                (Some(open), _) if c == open => (quote, start) = (None, false),
+                (Some(_), _) => {}
+                (None, ' ' | '\t') => start |= previous == ':',
+                (None, '-') if start => {}
+                (None, '"' | '\'') if start => quote = Some(c),
+                (None, '#') if start || previous.is_whitespace() => break,
+                (None, '[' | '{') if start => depth += 1,
+                (None, ']' | '}') if depth > 0 => (depth, start) = (depth - 1, false),
+                (None, ',') if depth > 0 => start = true,
+                _ => start = false,
+            }
+            previous = c;
+        }
+    }
+    quote.is_some() || depth > 0
 }
 
 /// The one plain line shown to the person: the model, the card's licence (or that it names none), its class, the
@@ -225,6 +270,33 @@ mod tests {
             assert_eq!(card_licence(card).as_deref(), Some("apache-2.0"));
         }
         assert_eq!(card_licence(b"---\nlicense: \"\"\n---\n"), None, "an empty pair names none");
+    }
+
+    /// The same fault in other forms: the line read must not take an id that a YAML reader reads otherwise. A second
+    /// key a YAML reader reads as `license` (spaced, quoted, escaped, explicit, aliased), a value continued on the next
+    /// line, or a `license:` line inside a value an earlier line left open: the id is unclear, so the line is asked.
+    #[test]
+    fn a_licence_line_that_a_yaml_reader_reads_otherwise_names_none() {
+        for card in [
+            &b"---\nlicense: apache-2.0\nlicense : cc-by-nc-4.0\n---\n"[..],
+            b"---\nlicense: apache-2.0\n\"license\": cc-by-nc-4.0\n---\n",
+            b"---\nlicense: apache-2.0\n'license': cc-by-nc-4.0\n---\n",
+            b"---\nlicense: apache-2.0\n\"licens\\u0065\": cc-by-nc-4.0\n---\n",
+            b"---\nlicense: apache-2.0\n? license\n: cc-by-nc-4.0\n---\n",
+            b"---\nname: &n license\nlicense: apache-2.0\n*n : cc-by-nc-4.0\n---\n",
+            b"---\nlicense: apache-2.0\n  -nc\n---\n",
+            b"---\nlicense: apache-2.0\n\n\t-nc\n---\n",
+            b"---\ndescription: \"a card\nlicense: apache-2.0\nends\"\n---\n",
+            b"---\ndescription: 'it''s\nlicense: apache-2.0\n'\n---\n",
+            b"---\ndescription: \"a \\\" quote\nlicense: apache-2.0\n\"\n---\n",
+            b"---\ntags: [a, \"]\nlicense: apache-2.0\n\"]\n---\n",
+            b"---\ntags: [a,\nlicense: apache-2.0]\n---\n",
+            b"---\nwidget:\n- text: {a: b,\nlicense: apache-2.0}\n---\n",
+        ] {
+            assert_eq!(card_licence(card), None, "{}", String::from_utf8_lossy(card));
+        }
+        let plain = b"---\nlanguage: en\ntags:\n- \"text\"\n- 'it''s'\ndescription: It's \"plain\" text # a comment \"\nwidget: [{text: \"a, b\"}, 'c']\nlicense: apache-2.0\nlicense_name: x\nlanguage_bcp47:\n  - en\n---\n";
+        assert_eq!(card_licence(plain).as_deref(), Some("apache-2.0"), "closed quotes, flow values and comments before it");
     }
 
     #[test]
