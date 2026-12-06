@@ -252,6 +252,18 @@ mod tests {
         assert_eq!(want(&asked(None), Some(&card_of(&pin(), CARD)), &[present.row().clone()], "k".into(), false), WantOutcome::Unchanged(unchanged));
     }
 
+    #[test]
+    fn a_stray_quote_on_the_cards_licence_is_asked_never_taken_as_permissive() {
+        for card in [&b"---\nlicense: apache-2.0\"\n---\n"[..], b"---\nlicense: '\"apache-2.0\"'\n---\n"] {
+            let outcome = want(&asked(None), Some(&card_of(&pin(), card)), &[], "k".into(), false);
+            assert!(matches!(&outcome, WantOutcome::LicenceShown { .. }), "{outcome:?}");
+        }
+        for card in [&b"---\nlicense: apache-2.0\n---\n"[..], b"---\nlicense: 'apache-2.0'\n---\n", b"---\nlicense: \"apache-2.0\"\n---\n"] {
+            let outcome = want(&asked(None), Some(&card_of(&pin(), card)), &[], "k".into(), false);
+            assert!(matches!(&outcome, WantOutcome::Taken { row } if row.licence_yes.is_none()), "{outcome:?}");
+        }
+    }
+
     /// The model card at the pinned commit, declaring a non-commercial licence.
     const CARD_NONCOMMERCIAL: &[u8] = b"---\nlicense: cc-by-nc-4.0\n---\n# example-embed\n";
 

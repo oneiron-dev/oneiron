@@ -92,9 +92,10 @@ pub const CARD_FILE: &str = "README.md";
 pub const CARD_BYTES_AT_MOST: usize = 1 << 20;
 
 /// The licence id a model card declares: the top-level `license:` of the YAML front matter that opens the card (a
-/// line `---`, the keys, a line `---`), its quotes taken off. `None` (the unclear case: asked) when the card opens
-/// with no front matter or never closes it, names no `license:` at the top level or names two, names it as a list or
-/// empty, or is longer than [`CARD_BYTES_AT_MOST`].
+/// line `---`, the keys, a line `---`), ONE matched pair of the same quote taken off: an unmatched quote, or a quote
+/// left inside after that pair, stays in the id, which is then no table id (asked). `None` (the unclear case: asked)
+/// when the card opens with no front matter or never closes it, names no `license:` at the top level or names two,
+/// names it as a list or empty, or is longer than [`CARD_BYTES_AT_MOST`].
 pub fn card_licence(card: &[u8]) -> Option<String> {
     if card.len() > CARD_BYTES_AT_MOST {
         return None;
@@ -111,7 +112,8 @@ pub fn card_licence(card: &[u8]) -> Option<String> {
     if !closed {
         return None;
     }
-    let id = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    let value = value.trim();
+    let id = ['"', '\''].into_iter().find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote)).unwrap_or(value).trim();
     (!id.is_empty() && !id.starts_with('[') && !id.chars().any(char::is_control)).then(|| id.to_string())
 }
 
@@ -205,6 +207,26 @@ mod tests {
         assert_eq!(card_licence(&long), None);
     }
 
+    /// A quote is taken off only as ONE matched pair of the same quote. An unmatched quote, or a quote left inside
+    /// after one pair, stays in the id: it is no table id, so the line is asked (a YAML read of it is no table id).
+    #[test]
+    fn a_quote_is_taken_off_only_as_one_matched_pair_of_the_same_quote() {
+        for (card, id) in [
+            (&b"---\nlicense: apache-2.0\"\n---\n"[..], "apache-2.0\""),
+            (b"---\nlicense: '\"apache-2.0\"'\n---\n", "\"apache-2.0\""),
+            (b"---\nlicense: \"apache-2.0'\n---\n", "\"apache-2.0'"),
+            (b"---\nlicense: 'apache-2.0\n---\n", "'apache-2.0"),
+            (b"---\nlicense: \"\n---\n", "\""),
+        ] {
+            assert_eq!(card_licence(card).as_deref(), Some(id));
+            assert!(matches!(admit_want("m", Some(id), &licence("apache-2.0"), false, false), LicenceAnswer::ShowFirst { .. }), "{id}");
+        }
+        for card in [&b"---\nlicense: apache-2.0\n---\n"[..], b"---\nlicense: 'apache-2.0'\n---\n", b"---\nlicense: \"apache-2.0\"\n---\n"] {
+            assert_eq!(card_licence(card).as_deref(), Some("apache-2.0"));
+        }
+        assert_eq!(card_licence(b"---\nlicense: \"\"\n---\n"), None, "an empty pair names none");
+    }
+
     #[test]
     fn a_card_whose_front_matter_never_closes_or_names_two_licences_names_none() {
         assert_eq!(card_licence(b"---\n\nA model card.\nlicense: mit\n"), None, "a rule line opens no front matter");
@@ -231,6 +253,15 @@ mod tests {
             let line = licence_line("org-model", Some(&id), &licence(&id));
             prop_assert!(!line.contains('\n'));
             prop_assert!(line.contains("org-model") && line.contains(&id) && line.contains(classify(&id).as_str()));
+        }
+
+        /// One matched pair of quotes around a table id reads as that id; any other quotes leave it no table id.
+        #[test]
+        fn only_one_matched_pair_of_quotes_is_taken_off(index in 0..LICENCE_CLASSES.len(), open in "['\"]{0,2}", close in "['\"]{0,2}") {
+            let (id, class) = LICENCE_CLASSES[index];
+            let read = card_licence(format!("---\nlicense: {open}{id}{close}\n---\n").as_bytes());
+            let bare_or_one_pair = (open.is_empty() && close.is_empty()) || (open.len() == 1 && open == close);
+            prop_assert_eq!(classify(read.as_deref().unwrap_or("")), if bare_or_one_pair { class } else { LicenceClass::Unknown });
         }
 
         /// Case never changes the class (the old `eq_ignore_ascii_case`).
