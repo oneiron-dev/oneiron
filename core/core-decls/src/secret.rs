@@ -39,6 +39,21 @@ impl RequestShape {
     pub fn at_the_bound_logins_destination(method: &str, path: &str, class: RequestClass) -> RequestShape {
         RequestShape { host: Self::BOUND_LOGIN_DESTINATION.into(), method: method.into(), path: path.into(), class }
     }
+
+    /// MW-1, the host of a row that a Setting of the pack's own names (the Owner's own server, reached with no key):
+    /// this marker and the key's name. The Gate reads such a row with the host put in from that key's value at the
+    /// vault; a row whose key is unset, empty or not the pack's own covers nothing. A marker, never a host's name.
+    pub const NAMED_BY_SETTING: &'static str = "@setting:";
+
+    /// A row at the host the Setting `key` names ([`RequestShape::NAMED_BY_SETTING`]): `method` and `path` of `class`.
+    pub fn at_the_host_a_setting_names(key: &Name, method: &str, path: &str, class: RequestClass) -> RequestShape {
+        RequestShape { host: format!("{}{}", Self::NAMED_BY_SETTING, key.as_str()), method: method.into(), path: path.into(), class }
+    }
+
+    /// The name of the Setting whose value is this row's host, for a row at [`RequestShape::NAMED_BY_SETTING`].
+    pub fn setting_naming_the_host(&self) -> Option<&str> {
+        self.host.strip_prefix(Self::NAMED_BY_SETTING)
+    }
 }
 
 /// A pack's table of request classes, as data (step 2, 5.2, D10). The Gate hands it down.

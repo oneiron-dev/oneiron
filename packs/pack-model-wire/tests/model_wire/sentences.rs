@@ -3,7 +3,6 @@
 
 use crate::caller::{ATTEMPT, Attempt, DESCRIBED, home, vault_reaching};
 use pack_model_wire::Wire;
-use core_pack_api::base::register::Name;
 use pack_model_wire::forms::{CallKind, FailureClass, Message, Part, Role, Route, SlotAnswer, SlotDescribed, SlotRequest};
 use proofs_host::{Answer, Route as ServiceRoute, Service, refused};
 use std::collections::BTreeMap;
@@ -96,32 +95,24 @@ fn words() -> Part {
     Part::Text { text: "the-request-words-41c7".to_string(), signature: None }
 }
 
-/// SENTENCE 1 (a `model.generate` on `wire_chat` is served) IS NOT PASSED: need MW-1. What this proves today: the
-/// chat codec builds the request through the real Gate, the filler's entry is not held (no ask is open), the send
-/// is refused with MW-1's word, no request leaves (before the close, after the reopen and three ticks) and no
-/// stored row holds the request's words.
+/// SENTENCE 1 (a `model.generate` on `wire_chat` is served), its first half (MW-1 run 3): the chat codec builds the
+/// request through the real Gate, the send is an awaited send, so the call waits on it with no ask open, and no
+/// request leaves inside the call. The send at the tick and the answer handed to the act run again are MW-1 run 2's
+/// (`mw1-gate-send`, T1 to T7).
 #[test]
-fn a_chat_request_its_codec_builds_reaches_the_send_unheld_and_is_refused_for_mw_1_so_nothing_leaves_and_no_row_holds_its_words() {
+fn a_chat_request_its_codec_builds_reaches_an_awaited_send_and_waits_unasked_and_nothing_leaves_inside_the_call() {
     let service = a_chat_completion();
     let mut vault = vault_reaching(&service, &[OPENAI]);
-    let refusal = refused(vault.owner_answer(ATTEMPT, &attempt(&chat_request(Some(OPENAI), CallKind::Generate)), home()));
-    assert_eq!(refusal.word, Wire::Chat.name("answer_not_at_hand"), "{}", refusal.why);
-    assert!(vault.open_asks().is_empty(), "the filler's entry is not held: no ask waits for the Owner");
-    vault.reopen();
-    let (receipts, refusals) = vault.ticks_and_refusals(3);
-    // The core may keep its own one-machine bookkeeping of a refused act that called a port (the act's random seed, kept
-    // for a try of the same call) and end it at a tick: such a tick changes no row and holds no act.
-    let left: Vec<_> = receipts.iter().filter(|r| !(r.verb == Name::new("gate.tick") && r.changed.is_empty() && r.acts.is_empty())).collect();
-    assert!(left.is_empty() && refusals.is_empty(), "a refused act left no work behind: {left:?}");
-    assert!(service.seen().is_empty(), "the service saw no request, before the close and after the reopen");
-    vault.close();
-    assert!(!vault.machine.a_stored_row_holds(b"the-request-words-41c7"), "no row keeps the request's words");
+    let answer = vault.owner_answer(ATTEMPT, &attempt(&chat_request(Some(OPENAI), CallKind::Generate)), home());
+    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "the attempt waits on the chat wire's send: {answer:?}");
+    assert!(vault.open_asks().is_empty(), "the filler's entry is not held for a person: no ask waits for the Owner");
+    assert!(service.seen().is_empty(), "the service saw no request inside the call");
 }
 
 /// Every wire whose codec is filled: its request is built from the port's form through the real Gate, its host,
 /// method and path are under a row of the wire's own declared requests (else the Gate's `gate.request_not_declared`
-/// would stand here), and the send meets MW-1's refusal: nothing leaves. It proves the building and the table,
-/// not a served call.
+/// would stand here), and the send meets MW-1's refusal, or, for the chat wire whose send is awaited, waits on it:
+/// nothing leaves. It proves the building and the table, not a served call.
 #[test]
 fn every_wire_with_a_filled_codec_builds_a_request_its_own_table_covers_and_meets_the_refusal_of_mw_1() {
     const ANTHROPIC: &str = "api.anthropic.com";
@@ -152,7 +143,12 @@ fn every_wire_with_a_filled_codec_builds_a_request_its_own_table_covers_and_meet
     rerank.messages.push(Message { role: Role::User, parts: vec![Part::Text { text: "a document".to_string(), signature: None }] });
     for (wire, request) in cases.chain([(Wire::Rerank, rerank)]) {
         let attempt = Attempt { filler: wire.pack(), request: postcard::to_allocvec(&request).expect("plain data") };
-        let refusal = refused(vault.owner_answer(ATTEMPT, &attempt, home()));
+        let answer = vault.owner_answer(ATTEMPT, &attempt, home());
+        if pack_model_wire::awaits_answer(wire) {
+            assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "{wire:?} waits on its awaited send: {answer:?}");
+            continue;
+        }
+        let refusal = refused(answer);
         assert_eq!(refusal.word, wire.name("answer_not_at_hand"), "{wire:?} through {}: {}", request.route.codec, refusal.why);
     }
     assert!(vault.open_asks().is_empty(), "no filler's entry is held");
@@ -160,14 +156,16 @@ fn every_wire_with_a_filled_codec_builds_a_request_its_own_table_covers_and_meet
 }
 
 /// The other side of the test above, so that it cannot pass for the wrong reason: a request the codec builds for
-/// a path that no row of the wire's table covers is refused by the Gate as not declared, and is not sent.
+/// a path that no row of the wire's table covers is refused by the Gate as not declared, and is not sent. The chat
+/// wire hands the Gate's refusal before the send on as the failure `not_sent` with the Gate's word (MW-1).
 #[test]
 fn a_request_built_for_a_path_no_row_of_the_wire_covers_is_refused_as_not_declared_and_not_sent() {
     let service = a_chat_completion();
     let mut vault = vault_reaching(&service, &[OPENAI]);
     let request = request_for(CallKind::Generate, "openai.chat", OPENAI, "/v9", vec![words()]);
-    let refusal = refused(vault.owner_answer(ATTEMPT, &attempt(&request), home()));
-    assert_eq!(refusal.word, Name::new("gate.request_not_declared"), "{}", refusal.why);
+    let answer: SlotAnswer = vault.owner(ATTEMPT, &attempt(&request), home());
+    let SlotAnswer::Failed(failure) = answer else { panic!("a path no row covers is not served: {answer:?}") };
+    assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::NotSent, "gate.request_not_declared"));
     vault.reopen();
     assert!(service.seen().is_empty(), "the service saw no request, before the close and after the reopen");
 }

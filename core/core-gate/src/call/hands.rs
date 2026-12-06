@@ -431,7 +431,7 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
             // The core audit's H6 for a pack's act that calls this verb nested: its request leaves only under a row
             // of the calling pack's own requests (a row at the bound login's destination among them).
             if let Some(pack) = f.from_outer.by_pack.as_ref().filter(|pack| **pack != core_pack::CORE) {
-                crate::effect::declared_by(&gate.tables, Some(pack), verb, &frame)?;
+                crate::effect::declared_by(&gate.tables, &gate.store.snapshot(), Some(pack), verb, &frame)?;
             }
             let mut out = plain(answer.output, answer.batch, &view);
             out.outside = vec![OutsideRequest::new(port, frame.encode())];

@@ -21,6 +21,9 @@ pub mod hosts {
     pub const ELEVENLABS: &str = "api.elevenlabs.io";
     /// A host known only at run time: the destination of the kept login the route carries.
     pub const AT_LOGIN: &str = core_pack_api::decls::secret::RequestShape::BOUND_LOGIN_DESTINATION;
+    /// MW-1: the Owner's own model server, reached with no key: the host the risky Setting `wire_chat.own_server`
+    /// names at the vault. The Gate reads the row with that value as its host; unset, the row covers nothing.
+    pub const OWN_SERVER: &str = "@setting:wire_chat.own_server";
 }
 
 /// The table of outside requests of one wire. No row is class pay (brief section 2).
@@ -28,7 +31,7 @@ pub fn requests(wire: Wire) -> RequestTable {
     use RequestClass::{Destructive, Read, Send};
     use hosts::*;
     let rows: &[(&str, &str, &str, RequestClass)] = match wire {
-        Wire::Chat => &[(OPENAI, "POST", "/v1/chat/completions", Send), (OPENROUTER, "POST", "/api/v1/chat/completions", Send), (OPENAI, "GET", "/v1/models", Read)],
+        Wire::Chat => &[(OPENAI, "POST", "/v1/chat/completions", Send), (OPENROUTER, "POST", "/api/v1/chat/completions", Send), (OPENAI, "GET", "/v1/models", Read), (OWN_SERVER, "POST", "/v1/chat/completions", Send)],
         Wire::Messages => &[(ANTHROPIC, "POST", "/v1/messages", Send), (ANTHROPIC, "POST", "/v1/messages/count_tokens", Read), (ANTHROPIC, "GET", "/v1/models", Read)],
         // CHOICE[G17]: a `*` cannot split Gemini's last segment (`<model>:generateContent` from `<model>:countTokens`):
         // every POST under `/v1beta/models/` is a send until a row can say more.
@@ -76,4 +79,12 @@ pub fn requests(wire: Wire) -> RequestTable {
 /// operation, a SEND row through the send operation, a DESTRUCTIVE row through the delete operation.
 pub fn has_class(wire: Wire, class: RequestClass) -> bool {
     requests(wire).shapes.iter().any(|shape| shape.class == class)
+}
+
+/// Whether the send of a wire is an awaited send (MW-1): the act that sends waits, and runs again with the far side's
+/// answer. The chat wire first (MW-1 run 3): one request for one generation. The others still meet MW-1's refusal: a
+/// call of several requests (embed, rerank) waits on the core's run again of a partly answered act, and the hosted
+/// speech wire's send is also the cloner's make, whose end is told after the commit.
+pub fn awaits_answer(wire: Wire) -> bool {
+    wire == Wire::Chat
 }

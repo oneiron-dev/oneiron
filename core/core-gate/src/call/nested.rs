@@ -1056,7 +1056,7 @@ impl GateCalls<'_> {
             }
             if reach == Reach::EffectOutside {
                 // Before it is journalled: the request is one a row of the pack's own declared requests covers.
-                crate::effect::RequestFrame::read(request).map_or(Ok(()), |frame| crate::effect::declared(&gate.tables, &self.header.act.verb, &frame))?;
+                crate::effect::RequestFrame::read(request).map_or(Ok(()), |frame| crate::effect::declared(&gate.tables, &gate.store.snapshot(), &self.header.act.verb, &frame))?;
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;
                 // MW-1 run 2: the act run again after its awaited send's outcome was recorded. The same call answers

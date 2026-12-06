@@ -1,7 +1,7 @@
 //! The declarations of the wires, item by item: one for each protocol. Data only.
 
 use crate::forms::names as form;
-use crate::requests::{has_class, requests};
+use crate::requests::{awaits_answer, has_class, requests};
 use crate::{Wire, keys, kinds, ports, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
@@ -95,7 +95,9 @@ pub fn operation(wire: Wire, last: &str) -> Name {
     wire.name(&format!("provider.{last}"))
 }
 
-/// The port a wire's requests leave through: a read sent inside the act, a send and a delete journalled with it.
+/// The port a wire's requests leave through: a read sent inside the act, a send and a delete journalled with it. The
+/// send of a wire that awaits its answer is journalled with the commit that keeps the act waiting, and the act runs
+/// again with the far side's answer (MW-1).
 fn provider_port(wire: Wire) -> PortDecl {
     let (frame, answer) = (wire.name(form::REQUEST_FRAME), wire.name(form::FAR_ANSWER));
     let op = |last: &str, reach: Reach| PortOperation::new(operation(wire, last), reach, frame.clone(), answer.clone());
@@ -104,7 +106,8 @@ fn provider_port(wire: Wire) -> PortDecl {
         port = port.with(op(ports::OP_READ, Reach::ReadOutside));
     }
     if has_class(wire, RequestClass::Send) {
-        port = port.with(op(ports::OP_SEND, Reach::EffectOutside));
+        let send = op(ports::OP_SEND, Reach::EffectOutside);
+        port = port.with(if awaits_answer(wire) { send.awaited() } else { send });
     }
     if has_class(wire, RequestClass::Destructive) {
         port = port.with(op(ports::OP_DELETE, Reach::EffectOutside));
@@ -160,7 +163,8 @@ pub mod defaults {
     pub const SONIOX_CONNECT_WAIT_MAX_SECS: i64 = 30;
 }
 
-/// The keys of one wire, each at the vault (one at a project too), all NORMAL (ruling (a)).
+/// The keys of one wire, each at the vault (one at a project too), all NORMAL (ruling (a)) but the chat wire's own
+/// server, RISKY (MW-1).
 fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
     use defaults::*;
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable).at(&[PlaceKind::Vault]);
@@ -170,7 +174,11 @@ fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
             // Off: the chain lives only on the socket; on, the provider keeps the answers.
             KeyDecl::new(keys::RESPONSES_STORE_AT_PROVIDER, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&[PlaceKind::Vault]),
         ],
-        Wire::Chat => vec![int(keys::CHAT_REFUSAL_MESSAGE_MAX_BYTES, CHAT_REFUSAL_MESSAGE_MAX_BYTES)],
+        Wire::Chat => vec![
+            int(keys::CHAT_REFUSAL_MESSAGE_MAX_BYTES, CHAT_REFUSAL_MESSAGE_MAX_BYTES),
+            // MW-1: where a request without a key may go, the Owner's own act names (owner decision 1 A).
+            KeyDecl::new(keys::CHAT_OWN_SERVER, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky(),
+        ],
         Wire::Messages => vec![int(keys::MESSAGES_MAX_OUTPUT_TOKENS, MESSAGES_MAX_OUTPUT_TOKENS).at(&[PlaceKind::Vault, PlaceKind::Project])],
         Wire::SystemOne => vec![int(keys::SYSTEM_ONE_RESPONSE_MAX_BYTES, SYSTEM_ONE_RESPONSE_MAX_BYTES), int(keys::SYSTEM_ONE_IMAGE_EDGE_MAX, SYSTEM_ONE_IMAGE_EDGE_MAX)],
         Wire::Rerank => vec![int(keys::RERANK_BATCH_DOCUMENTS, RERANK_BATCH_DOCUMENTS)],

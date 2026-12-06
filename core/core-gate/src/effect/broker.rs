@@ -80,8 +80,8 @@ fn route_check(leaving: &Leaving) -> Result<(), Refusal> {
 /// verb's pack's table of requests (D10), the act's hold for a paid use (LN-4).
 fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFrame) -> Result<Option<(CustodyRecord, AdmittedUse)>, Refusal> {
     match leaving.called_by {
-        Some(pack) => declared_by(&gate.tables, Some(pack), leaving.verb, frame)?,
-        None => declared(&gate.tables, leaving.verb, frame)?,
+        Some(pack) => declared_by(&gate.tables, view, Some(pack), leaving.verb, frame)?,
+        None => declared(&gate.tables, view, leaving.verb, frame)?,
     }
     let Some(login) = &frame.login else { return Ok(None) };
     // TRIAL[gate-g7-12]: "the purpose its verb declared": `VerbDecl` declares no purpose, so the verb's own name is the purpose of the binding the use is admitted under; Secret refuses a value that is not bound to it.
@@ -91,20 +91,33 @@ fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFra
         .and_then(|r| r.read::<CustodyRecord>())
         .ok_or_else(|| Refusal::new(words::SECRET_RECORD_MISSING, "the request names a secret this machine keeps no record of"))?;
     // A nested use is admitted, its class (and so its pay) included, under the calling pack's table.
-    let table = table_of_pack(&gate.tables, leaving.called_by.or_else(|| gate.tables.verbs.owner_of(leaving.verb)));
+    let table = table_of_pack(&gate.tables, view, leaving.called_by.or_else(|| gate.tables.verbs.owner_of(leaving.verb)));
     let ask = UseAsk { granted: Some(binding), request: asked_of(frame), hold: leaving.hold.map(|h| h.0) };
     let admitted = admit_use(&record, ask, &table)?;
     Ok(Some((record, admitted)))
 }
 
 /// The table of request classes of the pack that owns `verb` (D10); empty when it declares none.
-fn table_of(tables: &core_pack::Tables, verb: &Name) -> RequestTable {
-    table_of_pack(tables, tables.verbs.owner_of(verb))
+fn table_of(tables: &core_pack::Tables, view: &dyn View, verb: &Name) -> RequestTable {
+    table_of_pack(tables, view, tables.verbs.owner_of(verb))
 }
 
-/// The table of request classes of `pack` (D10); empty for none or one that declares none.
-fn table_of_pack(tables: &core_pack::Tables, pack: Option<&Name>) -> RequestTable {
-    pack.and_then(|pack| crate::tables::requests_for_broker(tables, pack)).cloned().unwrap_or_default()
+/// The table of request classes of `pack` (D10); empty for none or one that declares none. MW-1: a row at the host
+/// a Setting names (`RequestShape::NAMED_BY_SETTING`) is read with that Setting's value at the vault in `view` as
+/// its host, when the key is the pack's own and its value a text that is not empty; else it covers nothing.
+fn table_of_pack(tables: &core_pack::Tables, view: &dyn View, pack: Option<&Name>) -> RequestTable {
+    let Some(pack) = pack else { return RequestTable::default() };
+    let mut table = crate::tables::requests_for_broker(tables, pack).cloned().unwrap_or_default();
+    let own = |key: &str| key.strip_prefix(pack.as_str()).is_some_and(|rest| rest.starts_with('.'));
+    let host_named = |key: &str| {
+        let key = Name::parse(key).ok().filter(|key| own(key.as_str()))?;
+        crate::tables::value_at_vault(view, &tables.keys, &key)?.as_text().map(str::trim).filter(|host| !host.is_empty()).map(str::to_string)
+    };
+    table.shapes.retain_mut(|shape| match shape.setting_naming_the_host().map(str::to_string) {
+        None => true,
+        Some(key) => host_named(&key).map(|host| shape.host = host).is_some(),
+    });
+    table
 }
 
 /// What a request in the contract's form asks of the far side, as the broker sorts it: the host, the method, the path.
@@ -122,17 +135,17 @@ fn asked_of(frame: &RequestFrame) -> BrokerRequest {
 /// Two requests are not held to the table, and no other:
 /// - one of a verb of the core's own: the use of a kept login, held to the binding the Owner made;
 /// - one that is not in the contract's form: it names no destination, and its wire request carries none (`wire_of`).
-pub(crate) fn declared(tables: &core_pack::Tables, verb: &Name, frame: &RequestFrame) -> Result<(), Refusal> {
+pub(crate) fn declared(tables: &core_pack::Tables, view: &dyn View, verb: &Name, frame: &RequestFrame) -> Result<(), Refusal> {
     match tables.verbs.owner_of(verb) {
         Some(pack) if *pack == core_pack::CORE => Ok(()),
-        pack => declared_by(tables, pack, verb, frame),
+        pack => declared_by(tables, view, pack, verb, frame),
     }
 }
 
 /// [`declared`], held to the table of `pack` (`None`: a pack not in force, whose table is empty). The core's own
 /// `secret.use` called by a PACK's act (any depth) is held here to the CALLING pack's rows, as that pack's own
 /// request would be: the core verb lends its hands, never a row the pack did not declare.
-pub(crate) fn declared_by(tables: &core_pack::Tables, pack: Option<&Name>, verb: &Name, frame: &RequestFrame) -> Result<(), Refusal> {
+pub(crate) fn declared_by(tables: &core_pack::Tables, view: &dyn View, pack: Option<&Name>, verb: &Name, frame: &RequestFrame) -> Result<(), Refusal> {
     use core_secret::broker::{Classified, classify_for};
     let asked = asked_of(frame);
     // As Secret asks of a login's use: a path with an escape or a dot segment is one a row's pattern cannot sort.
@@ -140,9 +153,9 @@ pub(crate) fn declared_by(tables: &core_pack::Tables, pack: Option<&Name>, verb:
         return Err(Refusal::new(core_secret::words::PATH_NOT_PLAIN, format!("{verb} asked for a path that is not plain (an escape, a dot segment, an empty segment or a fragment): the pack's table cannot sort it")));
     }
     let login = frame.login.as_ref().map(|l| &l.destination);
-    match classify_for(&table_of_pack(tables, pack), &asked, login) {
+    match classify_for(&table_of_pack(tables, view, pack), &asked, login) {
         Classified::Listed(_) => Ok(()),
-        Classified::Unlisted => Err(Refusal::new(words::REQUEST_NOT_DECLARED, format!("{verb} asked for {} {}{}{}, and no row of the declared requests of {} covers it: a request leaves only under a row of its own pack's table (`requests`: host, method, path), with a kept login or without; a host known only at run time is the row's `RequestShape::BOUND_LOGIN_DESTINATION`", asked.method, asked.host, asked.path, if login.is_some() { " under a kept login" } else { "" }, pack.map_or("a pack that is not in force".to_string(), |pack| format!("the pack {pack}"))))),
+        Classified::Unlisted => Err(Refusal::new(words::REQUEST_NOT_DECLARED, format!("{verb} asked for {} {}{}{}, and no row of the declared requests of {} covers it: a request leaves only under a row of its own pack's table (`requests`: host, method, path), with a kept login or without; a host known only at run time is the row's `RequestShape::BOUND_LOGIN_DESTINATION`, or the host a Setting of the pack's names (`RequestShape::NAMED_BY_SETTING`)", asked.method, asked.host, asked.path, if login.is_some() { " under a kept login" } else { "" }, pack.map_or("a pack that is not in force".to_string(), |pack| format!("the pack {pack}"))))),
     }
 }
 
@@ -156,7 +169,7 @@ pub(super) fn sorted_as_a_read(gate: &Gate, verb: &Name, request: &[u8]) -> Resu
     let not_a_read = |why: String| Err(Refusal::new(words::READ_NOT_A_READ, format!("{why}; a request that changes the far side goes through an operation declared as an effect outside")));
     let Some(frame) = RequestFrame::read(request) else { return not_a_read("the request is not in the contract's form, so no row of the pack's table of request classes covers it".into()) };
     let asked = asked_of(&frame);
-    match classify_for(&table_of(&gate.tables, verb), &asked, frame.login.as_ref().map(|l| &l.destination)) {
+    match classify_for(&table_of(&gate.tables, &gate.store.snapshot(), verb), &asked, frame.login.as_ref().map(|l| &l.destination)) {
         Classified::Listed(RequestClass::Read) => Ok(()),
         Classified::Listed(class) => not_a_read(format!("the pack's table of request classes sorts {} {}{} as {class:?}, not as a read", asked.method, asked.host, asked.path)),
         Classified::Unlisted => not_a_read(format!("no row of the pack's table of request classes covers {} {}{}", asked.method, asked.host, asked.path)),

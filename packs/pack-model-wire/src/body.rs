@@ -23,6 +23,9 @@ use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Decla
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+// NAMES[core-gate]: the word a send ends with when nobody can tell whether it reached the far side.
+const SEND_NOT_CONFIRMED: &str = "gate.send_not_confirmed";
+
 /// The body of one wire.
 pub struct WireBody {
     wire: Wire,
@@ -129,8 +132,10 @@ impl WireBody {
     /// The check before a request is built: the kind and codec this wire carries, a host its table declares. A
     /// request this wire cannot carry ends the call (`unsupported`); a host it has no row for is a route refused
     /// (it hands on). A row at the bound login's destination names no host here: the wires that have only such rows
-    /// (System One, ComfyUI) are not served through the body yet (MW-1).
-    fn admit(&self, request: &SlotRequest) -> Result<String, SlotAnswer> {
+    /// (System One, ComfyUI) are not served through the body yet (MW-1). A row at the host a Setting names (the
+    /// Owner's own server, MW-1) admits a route while that Setting names a server; the Gate then holds the request
+    /// to that very host (another is `gate.request_not_declared`, handed on as `not_sent`).
+    fn admit(&self, cx: &ActContext, request: &SlotRequest) -> Result<String, SlotAnswer> {
         if !kinds(self.wire).contains(&request.kind) {
             return Err(failed(FailureClass::Unsupported, "kind"));
         }
@@ -138,7 +143,10 @@ impl WireBody {
             return Err(failed(FailureClass::Unsupported, "codec"));
         }
         let host = request.route.host.clone().ok_or_else(|| failed(FailureClass::RouteRefused, "no host"))?;
-        if !self.declaration.requests.shapes.iter().any(|shape| shape.host == host) {
+        let named = |shape: &core_pack_api::decls::secret::RequestShape| {
+            shape.setting_naming_the_host().and_then(|key| Name::parse(key).ok()).and_then(|key| cx.settings.get(&key).and_then(Value::as_text).map(|named| !named.trim().is_empty())).unwrap_or(false)
+        };
+        if !self.declaration.requests.shapes.iter().any(|shape| shape.host == host || named(shape)) {
             return Err(failed(FailureClass::RouteRefused, "host not declared"));
         }
         Ok(host)
@@ -224,8 +232,17 @@ impl WireBody {
 
     /// Sends one request of this call through the wire's own port and answers the far side's answer, or the act's
     /// answer when the request is not answered inside the act.
+    /// MW-1: a send this wire awaits ([`crate::awaits_answer`]) that the Gate refuses proves that no byte left (the
+    /// failure `not_sent`, with the Gate's word, which hands on), but for `gate.send_not_confirmed`, an end nobody can
+    /// tell after the first byte (`cut_after_send`).
     fn send(&self, request: &SlotRequest, host: &str, built: WireRequest, core: &dyn CoreCalls) -> Result<FarAnswer, Result<Answer, Refusal>> {
-        self.request_out(&request.route, host, ports::OP_SEND, built, core)
+        match self.call_out(&request.route, host, ports::OP_SEND, built, core) {
+            PortAnswer::Refused(refusal) if crate::awaits_answer(self.wire) => {
+                let class = if refusal.word.as_str() == SEND_NOT_CONFIRMED { FailureClass::CutAfterSend } else { FailureClass::NotSent };
+                Err(Ok(answered(&failed(class, refusal.word.as_str()))))
+            }
+            answer => self.far_answer(answer),
+        }
     }
 
     /// One request through the operation `op` of the wire's own port, to `host`, signed in with the route's login
@@ -245,8 +262,10 @@ impl WireBody {
     fn far_answer(&self, answer: PortAnswer) -> Result<FarAnswer, Result<Answer, Refusal>> {
         match answer {
             PortAnswer::Answered(bytes) => FarAnswer::read(&bytes).ok_or_else(|| Err(self.refusal(words::UNREADABLE, "the far answer does not read as one"))),
-            // Need MW-1: a send is journalled and leaves after the commit; its answer, the model's words, is not
-            // handed back inside this act. Refusing the act sends nothing.
+            // Need MW-1: a send that is not awaited is journalled and leaves after the commit; its answer, the
+            // model's words, is not handed back inside this act. Refusing the act sends nothing.
+            // An awaited send (`requests::awaits_answer`) answers `Held` below: the act waits on it, the send leaves
+            // at the tick after the commit, and the act runs again with the far side's answer (`Answered`).
             PortAnswer::Journalled(_) => Err(Err(self.refusal(words::ANSWER_NOT_AT_HAND, "the request is journalled and its answer is not handed back inside the act (need MW-1)"))),
             PortAnswer::Held(held) => Err(Ok(Answer::waiting_on(held))),
             PortAnswer::DoneNotAtHand(why) => Err(Err(self.refusal(words::ANSWER_NOT_AT_HAND, format!("the request's answer is not at hand ({why:?})")))),
@@ -256,7 +275,7 @@ impl WireBody {
 
     /// The entry for `model.slot.serve`: one request, one answer (an embedding call: one request per document).
     fn serve(&self, cx: &ActContext, request: SlotRequest, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let host = match self.admit(&request) {
+        let host = match self.admit(cx, &request) {
             Ok(host) => host,
             Err(answer) => return Ok(answered(&answer)),
         };

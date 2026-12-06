@@ -51,7 +51,7 @@ mod tests_entries;
 
 pub use body::{WireBody, body, bounded, codecs, kinds as call_kinds};
 pub use declaration::{declaration, declarations};
-pub use requests::requests;
+pub use requests::{awaits_answer, requests};
 
 use core_pack_api::base::register::Name;
 
@@ -219,12 +219,16 @@ pub mod kinds {
     pub const CLONE_SENT_ROWS: Name = Name::new("wire_speech_hosted.clone_sent_rows");
 }
 
-/// The Setting keys, each with today's value as its default (`declaration.rs`). All NORMAL (ruling (a)).
+/// The Setting keys, each with today's value as its default (`declaration.rs`). All NORMAL (ruling (a)) but
+/// `wire_chat.own_server`, which is RISKY (MW-1).
 pub mod keys {
     use core_pack_api::base::register::Name;
     pub const RESPONSES_SOCKET: Name = Name::new("wire_responses.socket");
     pub const RESPONSES_STORE_AT_PROVIDER: Name = Name::new("wire_responses.store_at_provider");
     pub const CHAT_REFUSAL_MESSAGE_MAX_BYTES: Name = Name::new("wire_chat.refusal_message_max_bytes");
+    /// MW-1: the host of the Owner's own model server, which the chat wire reaches with no key; empty by default
+    /// (no such server). RISKY: only the Owner sets it, so no body and no row names where a request may go.
+    pub const CHAT_OWN_SERVER: Name = Name::new("wire_chat.own_server");
     pub const MESSAGES_MAX_OUTPUT_TOKENS: Name = Name::new("wire_messages.max_output_tokens");
     pub const SYSTEM_ONE_RESPONSE_MAX_BYTES: Name = Name::new("wire_system_one.response_max_bytes");
     pub const SYSTEM_ONE_IMAGE_EDGE_MAX: Name = Name::new("wire_system_one.image_edge_max");
