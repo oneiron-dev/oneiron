@@ -746,7 +746,7 @@ fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
     } else if *t == core_memory::shapes::TABLE_DOCUMENT {
         // An old-door edit and a text operation (need G37) alike: the level of the entity their KEY names.
         core_memory::level_of(base, key, row)
-    } else if let Some(band) = core_rows::conversation::level_of_kept(t, row) {
+    } else if let Some(band) = core_rows::conversation::stamped_level(t, &row.body) {
         // Need G50: a conversation's row at the band its keeper stamped.
         return band;
     } else {

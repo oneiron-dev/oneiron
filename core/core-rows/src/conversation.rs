@@ -20,7 +20,7 @@
 //! ask-again) travel in `kept`, its own stored form, which the core never reads.
 
 use crate::scope::Moment;
-use crate::store::{Row, RowKey};
+use crate::store::RowKey;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use serde::{Deserialize, Serialize};
@@ -124,14 +124,8 @@ pub struct MessageBody {
     pub kept: Vec<u8>,
 }
 
-/// The band stamped on a row of one of the four tables: `None` for a row of another table; SEALED (`u8::MAX`) for a
-/// row whose form does not read.
-pub fn level_of_kept(table: &Name, row: &Row) -> Option<u8> {
-    stamped_level(table, &row.body)
-}
-
-/// [`level_of_kept`] for the bytes of a body: what a put of one of the four kinds stamps (the commit holds it at or
-/// above what its act read).
+/// The band stamped on a body of one of the four tables (a row's, or a put's: the commit holds it at or above what its
+/// act read): `None` for another table; SEALED (`u8::MAX`) for a body whose form does not read. THE one read of it.
 pub fn stamped_level(table: &Name, body: &[u8]) -> Option<u8> {
     decode_kept(table, body).map(|kept| kept.map_or(u8::MAX, |kept| kept.level()))
 }
@@ -207,13 +201,42 @@ pub fn fits_its_form(key: &RowKey, body: &[u8]) -> bool {
 }
 
 /// The keys a row of the four kinds names beside its own, each under the same conversation: a session's
-/// conversation; a turn's conversation, its session and the turn it follows; a message's turn. The commit asks that
-/// each stands or is put in the same batch, so no row hangs on a session or turn of another conversation or of none.
+/// conversation, the turn it is anchored at and the turn its seat starts from; a turn's conversation, its session,
+/// the turn it follows and the trunk turn of its thread; a message's turn. The commit asks that each stands or is put
+/// in the same batch, so no row hangs on a session or turn of another conversation or of none.
 pub fn names_under_its_conversation(key: &RowKey, body: &[u8]) -> Vec<RowKey> {
     match decode_kept(&key.table, body).flatten() {
-        Some(Kept::Session(b)) => vec![conversation_key(b.conversation)],
-        Some(Kept::Turn(b)) => [conversation_key(b.conversation), session_key(b.conversation, b.session)].into_iter().chain(b.follows.map(|t| turn_key(b.conversation, t))).collect(),
+        Some(Kept::Session(b)) => {
+            let turns = b.anchor.into_iter().chain(b.seated.map(|seat| seat.from));
+            std::iter::once(conversation_key(b.conversation)).chain(turns.map(|t| turn_key(b.conversation, t))).collect()
+        }
+        Some(Kept::Turn(b)) => {
+            let turns = b.follows.into_iter().chain(b.thread);
+            [conversation_key(b.conversation), session_key(b.conversation, b.session)].into_iter().chain(turns.map(|t| turn_key(b.conversation, t))).collect()
+        }
         Some(Kept::Message(b)) => vec![turn_key(b.conversation, b.turn)],
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The low of the Opus reading of c-keeper-2: a session's anchor and the turn its seat starts from, and a turn's
+    /// trunk, are named under the same conversation, so the commit refuses one that does not stand there.
+    #[test]
+    fn g50_a_sessions_anchor_and_seat_and_a_turns_trunk_stand_under_its_conversation() {
+        let c = ConversationId::of(&[b"c"]);
+        let (anchor, from, trunk) = (TurnId::of(&[b"anchor"]), TurnId::of(&[b"from"]), TurnId::of(&[b"trunk"]));
+        let seated = Some(Seated { route: Name::new("test.route"), from });
+        let session = SessionBody { conversation: c, at: Moment(1), anchor: Some(anchor), seated, level: 1, kept: Vec::new() };
+        let key = session_key(c, SessionId::of(&[b"s"]));
+        let named = names_under_its_conversation(&key, &crate::form::encode(&session).expect("a form encodes"));
+        assert_eq!(named, vec![conversation_key(c), turn_key(c, anchor), turn_key(c, from)]);
+        let turn = TurnBody { conversation: c, session: SessionId::of(&[b"s"]), author: Id::of(core_base::fingerprint::Purpose::new("test.rows"), &[b"a"]), at: Moment(2), follows: None, thread: Some(trunk), text: "t".into(), level: 1, kept: Vec::new() };
+        let key = turn_key(c, TurnId::of(&[b"t"]));
+        let named = names_under_its_conversation(&key, &crate::form::encode(&turn).expect("a form encodes"));
+        assert_eq!(named, vec![conversation_key(c), session_key(c, SessionId::of(&[b"s"])), turn_key(c, trunk)]);
     }
 }
