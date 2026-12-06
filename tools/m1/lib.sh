@@ -5,7 +5,8 @@
 # first answer that is not the expected one, and names the piece that is missing when the answer shows it.
 
 # ---- THE ARGUMENT TEXTS, from the Rust forms (notes CreateArgs and FindArgs, memory StateClaimInput, talk PostArgs and
-# ReadThreadArgs, machine ShowLinkArgs and ResidenceArgs, model-routing Provider and Offer). @X@ is replaced before the call.
+# ReadThreadArgs, machine ShowLinkArgs and ResidenceArgs, model-routing Provider and Offer, checkin AnswerArgs). @X@ is replaced
+# before the call.
 # A row whose step is red only because one of these texts is not the real form mends it HERE.
 M1_NOTE='{"kind":"observation","title":"@TITLE@","text":"@TEXT@","tags":[],"about":[],"overrides":{"extraction":null,"level":null,"retention":null,"archive_after_days":null},"source":"UserStated","written_from":[],"origin":null}'
 M1_FIND='{"words":"@WORDS@","kind":null,"count":null}'
@@ -22,6 +23,7 @@ M1_MODEL_ROW='{"id":"own/@MODEL@","kinds":["Generate"],"takes_images":false,"tak
 M1_OFFER='{"name":"offer-own-server","model":"own/@MODEL@","provider":"own-server","wire_model":"@MODEL@","kinds":["Generate"],"paid":"Free"}'
 M1_ROLES_SET='{"key":"model.roles","place":"Vault","value":{"Map":{"dreamer.model.first":{"List":[{"Text":"offer-own-server"}]}}}}'
 M1_PASS='{"rows":[@ROW@]}'
+M1_CONFIRM='{"ask":"@ASK@","reply":"ApproveOnce","proof":"ConfirmByHand","effect":"@EFFECT@"}'
 
 M1_SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10)
 WHY=""
@@ -285,14 +287,61 @@ _need_b() {
   ask "\`key new <folder> --person <owner>\` on B" "$T/b.key" ob key new "$TB/ann" --person "$OWNER" || return 1
   # `key new --person` prints {"key", "folder", "enrol_key": <the call's arguments>, "args_raw": <the same, encoded>}
   local enrol; enrol=$(jget "$T/b.key" args_raw) || { WHY="\`key new --person\` on B printed no args_raw for people.enrol_key: $(first "$T/b.key")"; return 1; }
-  oa call people.enrol_key --args-raw "$enrol" > "$T/a.enrol" 2> "$T/a.enrol.err"; local rc=$?
-  # the program prints a held call with exit 0: a held enrolment (no key enrolled) is the case 3 below
-  [ "$rc" = 0 ] && [ "$(jget "$T/a.enrol" answer)" = held ] && rc=3
-  case "$rc" in
-    0) ;;
-    3) WHY="people.enrol_key on A was held for a confirm (exit 3): the owner's own act at his own door asks no confirm: $(first "$T/a.enrol")"; return 1 ;;
-    *) WHY="people.enrol_key on A gave exit $rc: $(first "$T/a.enrol.err" "$T/a.enrol")$(missing_of "$T/a.enrol.err")"; return 1 ;;
+  local call; call="m1-enrol-$(basename "$T")"
+  oa call people.enrol_key --call "$call" --args-raw "$enrol" > "$T/a.enrol" 2> "$T/a.enrol.err"; local rc=$?
+  [ "$rc" = 0 ] || { WHY="people.enrol_key on A gave exit $rc: $(first "$T/a.enrol.err" "$T/a.enrol")$(missing_of "$T/a.enrol.err")"; return 1; }
+  # the program prints a held call with exit 0. A change of keys is guarded (card T10) by a setting of the Owner's: an
+  # enrolment done at once passes, and a held one (no key enrolled yet) takes his one confirm at A's door
+  case "$(jget "$T/a.enrol" answer)" in
+    done) passed "people.enrol_key on A answered done at once (the Owner was asked no confirm)" ;;
+    held) owners_confirm "$call" "$enrol" || return 1 ;;
+    *) WHY="people.enrol_key on A answered neither done nor held: $(first "$T/a.enrol")"; return 1 ;;
   esac
+}
+# ---- THE OWNER'S ONE CONFIRM of his held key enrolment, given as he gives it at his own door (the door test
+# a_key_made_on_the_joined_machine_and_enrolled_on_the_first_speaks_on_the_joined_machine): the hold is the T10 guard's,
+# checkin.open_asks shows the one ask of this enrolment, checkin.answer takes his yes and the enrolment is done. Each of
+# the three is one printed line ("passed: ..."); M1_ENROL keeps them for a step's green line. A held call names no guard:
+# the hold's receipt names the verb and the ask its commit opened, and the guard's own setting says whether it asks.
+M1_GUARD=checkin.guard.keys_or_recovery_change
+M1_ENROL=""
+passed() { M1_ENROL="${M1_ENROL:+$M1_ENROL; }$1"; echo "passed: $1"; }
+# held_ask <file> <verb>: the id of the one ask the printed hold of that verb opened (its receipt's row of checkin.ask)
+held_ask() { python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1])); r = d["receipt"]
+ids = [bytes(k["key"]).hex() for k in r["changed"] if k["table"] == "checkin.ask"]
+if d["answer"] != "held" or r["verb"] != sys.argv[2] or r["end"] != "Held" or len(ids) != 1: sys.exit(1)
+print(ids[0])' "$@" 2>/dev/null; }
+# ask_effect <file> <ask id>: the effect of that ask, when the printed checkin.open_asks shows it exactly once
+ask_effect() { python3 -I -c '
+import json, sys
+e = [a["effect"] for a in json.load(open(sys.argv[1]))["output"] if a["ask"] == sys.argv[2]]
+if len(e) != 1: sys.exit(1)
+print(e[0])' "$@" 2>/dev/null; }
+owners_confirm() {  # owners_confirm <call name> <args_raw>: people.enrol_key on A answered held, in $T/a.enrol
+  local call=$1 enrol=$2 id effect i
+  id=$(held_ask "$T/a.enrol" people.enrol_key) \
+    || { WHY="people.enrol_key on A answered held with no receipt of its hold and of the one ask it opened: $(first "$T/a.enrol")"; return 1; }
+  ask "setting.read of $M1_GUARD on A" "$T/a.guard" oa call setting.read "\"$M1_GUARD\"" || return 1
+  [ "$(jget "$T/a.guard" value)" = '{"Bool": true}' ] \
+    || { WHY="people.enrol_key on A was held, and not by the T10 guard: $M1_GUARD does not read on ($(unwrap < "$T/a.guard" | head -c 200)), so another guard holds the Owner's enrolment"; return 1; }
+  passed "people.enrol_key on A was held by the T10 guard ($M1_GUARD reads on; its receipt ends Held and opened the ask ${id:0:12})"
+  ask "checkin.open_asks on A" "$T/a.asks" oa call checkin.open_asks null || return 1
+  effect=$(ask_effect "$T/a.asks" "$id") \
+    || { WHY="checkin.open_asks on A does not show the one ask ${id:0:12} of the held enrolment: $(unwrap < "$T/a.asks" | head -c 300)"; return 1; }
+  passed "checkin.open_asks on A shows the one ask of that enrolment (${id:0:12})"
+  ask "checkin.answer on A" "$T/a.confirm" oa call checkin.answer "$(fill "$M1_CONFIRM" ASK "$id" EFFECT "$effect")" || return 1
+  [ "$(jget "$T/a.confirm" answer)" = done ] || { WHY="checkin.answer on A did not take the Owner's yes to the ask ${id:0:12}: $(first "$T/a.confirm")"; return 1; }
+  # the enrolment's end is read by telling the same call again (as step 5 reads a held call's end)
+  for i in $(seq 1 30); do
+    ask "people.enrol_key on A, the same call told again" "$T/a.enrol" oa call people.enrol_key --call "$call" --args-raw "$enrol" || return 1
+    [ "$(jget "$T/a.enrol" answer)" = done ] && break
+    sleep 1
+  done
+  [ "$(jget "$T/a.enrol" answer)" = done ] \
+    || { WHY="people.enrol_key on A is still held 30 s after checkin.answer took the Owner's yes: $(first "$T/a.enrol")"; return 1; }
+  passed "checkin.answer on A took the Owner's yes (ApproveOnce, ConfirmByHand) and the enrolment, told again, answers done"
 }
 # b_note <title> <text>: notes.create on B with the owner's key there; NOTE is the note's id as JSON
 b_note() {
