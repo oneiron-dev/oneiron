@@ -534,11 +534,16 @@ impl<'g> GateCalls<'g> {
             // filler or request. The same word that comes up from the entry's own body is handed on as it is.
             // Need G34: a forward its TARGET refused once its body began is a carried answer too. The target's word
             // stands on the caller's receipt; the step is handed the Gate's one word and text and holds a carried
-            // answer from then on. A refusal of the Gate's before the body began goes on below as it came.
+            // answer from then on. A stop for a guess at a kept value stops this act with that same refusal, so no
+            // word or text of the target's is kept as the stop either. A refusal of the Gate's before the body began
+            // goes on below as it came.
             (CallAnswer::Refused { refusal, .. }, ..) if forwarded && body_began.load(std::sync::atomic::Ordering::Relaxed) => {
-                let _ = self.inner_refused(refusal);
                 self.carried_answer.set(true);
-                InnerCall::Refused(Refusal::new(carry::words::CARRY_TARGET_REFUSED, carry::TARGET_REFUSED_WHY))
+                let handed = Refusal::new(carry::words::CARRY_TARGET_REFUSED, carry::TARGET_REFUSED_WHY);
+                if refusal.word == crate::effect::words::REQUEST_CARRIES_LOGIN {
+                    self.stopped.borrow_mut().get_or_insert_with(|| handed.clone());
+                }
+                InnerCall::Refused(handed)
             }
             (CallAnswer::Refused { refusal, receipt: None }, ..) if slot.is_some() && refusal.word == crate::words::CALL_ID_REUSED => InnerCall::Refused(Refusal::new(super::words::FILL_CHANGED, refusal.why)),
             (CallAnswer::Refused { refusal, .. }, ..) => self.inner_refused(refusal),
