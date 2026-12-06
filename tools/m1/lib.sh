@@ -15,11 +15,11 @@ M1_TURN='{"placing":{"room":"@ROOM@","thread":@THREAD@,"head":@HEAD@,"answers":n
 M1_THREAD='{"room":"@ROOM@","thread":"@TURN@","after":null,"rows":null}'
 M1_POLICY_READ='{"key":"vault.crypto_policy","place":"Vault"}'
 M1_OWN_SERVER_SET='{"key":"wire_chat.own_server","place":"Vault","value":{"Text":"@SERVER@"}}'
-M1_PROVIDER='{"name":"own-server","filler":"wire_chat","locality":"OwnServer","host":"@SERVER@","base_path":"/v1","login":null,"codecs":{"Generate":"openai.chat"},"requests_a_minute":0,"cache":{"short_warm_secs":0,"long_warm_secs":0,"blocks":0},"prepaid":false,"sends_output_cap":false,"max_output_tokens":0}'
-M1_MODEL_ROW='{"id":"own/@MODEL@","family":"own","kinds":["Generate"],"context_tokens":32768,"max_output_tokens":4096,"prices":{"input":0,"output":0,"cache_read":0},"retires_at":null,"abilities":[]}'
+M1_PROVIDER='{"name":"own-server","filler":"wire_chat","locality":"OwnServer","host":"@SERVER@","base_path":"/v1","login":null,"codecs":{"Generate":"openai.chat"},"requests_a_minute":0,"cache":{"warm_secs":0,"long_warm_secs":0,"blocks":0},"prepaid":false,"sends_output_cap":false,"max_output_tokens":0}'
+M1_MODEL_ROW='{"id":"own/@MODEL@","kinds":["Generate"],"takes_images":false,"takes_audio":false,"context_tokens":32768,"max_output_tokens":4096,"prices":{"input":0,"output":0,"cache_read":0,"cache_write":0,"image":0,"audio_in_second":0,"audio_out_second":0},"descriptions":["a model of our own","","",""],"scores":[],"retires_at":null,"abilities":[]}'
 M1_OFFER='{"name":"offer-own-server","model":"own/@MODEL@","provider":"own-server","wire_model":"@MODEL@","kinds":["Generate"],"paid":"Free"}'
 M1_ROLES_SET='{"key":"model.roles","place":"Vault","value":{"Map":{"dreamer.model.first":{"List":[{"Text":"offer-own-server"}]}}}}'
-M1_PASS='{"rows":[@NOTE@]}'
+M1_PASS='{"rows":[@ROW@]}'
 
 M1_SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10)
 WHY=""
@@ -120,10 +120,15 @@ ask() {
   WHY="$what gave exit $rc: $(first "$out.err" "$out")$(missing_in "$out.err" "$out" -- "$@")"; return 1
 }
 
+# entity_key <id>: the row key of the entity with that id (bare, or quoted as JSON), as the text a row key takes
+entity_key() { python3 -I -c 'import json, sys; print(json.dumps({"table": "memory.entity", "key": list(bytes.fromhex(sys.argv[1].strip(chr(34))))}))' "$1"; }
+
 # ---- host A: this machine, in $T
 oa() { ( cd "$T" && ONEIRON_DOOR=$T/a.keys/door timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" "$@" ); }
 A_PID=""; A_UP=no; A_VAULT=""; A_MACHINE=""; OWNER=""; PLACE=""
 start_a() {  # start_a [run flags...]: run A in the background until its door answers status
+  # the model server of our own is in A's network table under the name the vault's rows give it (step 5)
+  [ -z "${M1_MODEL_SERVER:-}" ] || set -- --reach "$M1_MODEL_SERVER=$M1_MODEL_SERVER" "$@"
   ( cd "$T" && exec "$M1_PROGRAM" run "$T/a.data" "$T/a.keys" "$@" ) >> "$T/a.run.log" 2>&1 & A_PID=$!
   local i; for i in $(seq 1 60); do
     [ -S "$T/a.keys/door" ] && oa status > "$T/a.status" 2> "$T/a.status.err" && return 0

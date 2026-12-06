@@ -2014,6 +2014,7 @@ version = "0.0.1"
 dependencies = [
  "core-pack-api",
  "host-node",
+ "pack-claim-extraction",
  "pack-dreamer",
  "pack-memory-consolidation",
  "pack-model-routing",
@@ -2023,6 +2024,7 @@ dependencies = [
  "pack-talk",
  "postcard",
  "proofs-host",
+ "proofs-outside-service",
  "serde",
  "serde_json",
  "tempfile",

@@ -9,6 +9,10 @@
 //!   door, the socket `<keys>/door`, until `stop`; with `--seats`, also the seats' side of the door at that path,
 //!   where a caller is proved by its own key alone. Each `--peer` names another machine of the vault and the socket
 //!   its door is reached at on this machine (its own door, or the Owner's ssh forward of it): the path door to door.
+//!   The network table is written from the request tables of the linked packs ([`network_of`]): each host they
+//!   declare, resolved at port 443, over TLS. Each `--reach <name>=<address>` adds a server of the Owner's own under
+//!   that name at that address (`host:port`), in the clear. `--deadline-secs <n>` and `--largest-answer <bytes>` are
+//!   the two bounds of every request that leaves. Each destination is printed as a line `reaches ...`.
 //! - `<program> pair answer`: the offer `machine.show_link` gave on a machine of the vault, read from the standard
 //!   input (that call's answer as printed, or the offer's JSON, or its hex), is answered by this joining host through
 //!   its door; the answer is printed, to be redeemed there with `machine.redeem`.
@@ -29,7 +33,7 @@
 
 use crate::door::{self, DOOR_VAR, OwnKey};
 use crate::forms::WalkForms;
-use crate::outside::{DoorPath, SharedPath};
+use crate::outside::{Address, DoorPath, Network, Reached, Resolver, SharedPath};
 use crate::{Host, Opening};
 use core_base::fingerprint::Id;
 use core_gate::open::Start;
@@ -38,6 +42,7 @@ use core_machine::MachineId;
 use core_pack_api::{CompiledBody, Declaration};
 use serde_json::{Map, Value, json};
 use std::io::Read;
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -67,6 +72,28 @@ impl Linked {
         self.compiled.push(declaration);
         self
     }
+}
+
+/// The longest one request that leaves may take, when `--deadline-secs` does not say: a model's answer may take
+/// minutes.
+pub const DEADLINE: Duration = Duration::from_secs(600);
+
+/// The most bytes of one answer that are read, when `--largest-answer` does not say.
+pub const LARGEST_ANSWER: usize = 1 << 20;
+
+/// The network table of a program that links `compiled`: every host their request tables name (a marker, which
+/// starts with `@`, is no host) is resolved at port 443 when a request leaves, and reached over TLS alone; each of
+/// `reach` is a server of the Owner's own, under the name the vault's rows give it, at a fixed address and in the
+/// clear (beyond this machine too when the address is not this machine's loopback). `reach` wins over a declared
+/// host of the same name.
+pub fn network_of(compiled: &[Declaration], reach: &[(String, SocketAddr)], deadline: Duration, largest_answer: usize) -> Network {
+    let declared = compiled.iter().flat_map(|d| &d.requests.shapes).filter(|shape| !shape.host.starts_with('@')).map(|shape| {
+        (shape.host.clone(), Reached { address: Address::ResolvedAtPort(443), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false })
+    });
+    let own = reach.iter().map(|(name, address)| {
+        (name.clone(), Reached { address: Address::Fixed(*address), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: !address.ip().is_loopback() })
+    });
+    Network { leads_to: declared.chain(own).collect(), deadline, largest_answer, more_trusted_roots: Vec::new(), resolver: Resolver::OfThisMachine }
 }
 
 /// A host program: its name, as its messages say it, and the packs it links.
@@ -103,14 +130,15 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
-        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | key new <folder> [--person <id>] | install <pack> | status | stop | id | <data folder> <keys folder> <turns>");
+        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | key new <folder> [--person <id>] | install <pack> | status | stop | id | <data folder> <keys folder> <turns>");
         ExitCode::from(2)
     }
 
-    /// The base host on this machine, with the packs this program links.
+    /// The base host on this machine, with the packs this program links and the network their request tables name.
     fn opening(&self, data: &str, keys: &str) -> Opening {
         let Linked { compiled, bodies, forms } = (self.linked)();
-        Opening { compiled, bodies, forms, ..Opening::on_this_machine(data.into(), keys.into()) }
+        let network = network_of(&compiled, &[], DEADLINE, LARGEST_ANSWER);
+        Opening { compiled, bodies, forms, network, ..Opening::on_this_machine(data.into(), keys.into()) }
     }
 
     fn make(&self, data: &str, keys: &str, rest: &[&str]) -> ExitCode {
@@ -152,9 +180,23 @@ impl Program {
         let path = DoorPath::new();
         let mut peers = Vec::new();
         let mut seats = None;
+        let (mut reach, mut deadline, mut largest_answer) = (Vec::new(), DEADLINE, LARGEST_ANSWER);
         for pair in rest.chunks(2) {
             match pair {
                 ["--seats", at] => seats = Some(*at),
+                ["--reach", named] => {
+                    let Some((name, at)) = named.split_once('=') else { return bad(&format!("--reach takes <name>=<host:port>: {named}")) };
+                    let Some(address) = at.to_socket_addrs().ok().and_then(|mut found| found.next()) else { return bad(&format!("--reach names no address (host:port): {at}")) };
+                    reach.push((name.to_string(), address));
+                }
+                ["--deadline-secs", secs] => match secs.parse() {
+                    Ok(secs) => deadline = Duration::from_secs(secs),
+                    Err(_) => return bad(&format!("--deadline-secs takes a number of seconds: {secs}")),
+                },
+                ["--largest-answer", bytes] => match bytes.parse() {
+                    Ok(bytes) => largest_answer = bytes,
+                    Err(_) => return bad(&format!("--largest-answer takes a number of bytes: {bytes}")),
+                },
                 ["--peer", peer] => {
                     let Some((machine, at)) = peer.split_once('=') else { return bad(&format!("--peer takes <machine>=<door>: {peer}")) };
                     let Some(machine) = machine_of(machine) else { return bad(&format!("--peer names no machine id: {machine}")) };
@@ -164,7 +206,15 @@ impl Program {
                 _ => return self.usage(),
             }
         }
-        let mut host = match open(Opening { path: SharedPath::new(path.clone()), ..self.opening(data, keys) }) {
+        let opening = self.opening(data, keys);
+        let network = network_of(&opening.compiled, &reach, deadline, largest_answer);
+        for (name, reached) in &network.leads_to {
+            match reached.address {
+                Address::Fixed(address) => println!("reaches {name} at {address}, in the clear"),
+                Address::ResolvedAtPort(port) => println!("reaches {name}, resolved at port {port}, over TLS"),
+            }
+        }
+        let mut host = match open(Opening { path: SharedPath::new(path.clone()), network, ..opening }) {
             Ok(host) => host,
             Err(code) => return code,
         };

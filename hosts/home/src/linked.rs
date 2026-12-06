@@ -4,11 +4,8 @@
 use host_node::program::Linked;
 use pack_model_wire::Wire;
 
-/// The packs of M1: talk, notes, recall, consolidation, the Dreamer, model routing and one wire.
-// NOT LINKED: claim extraction. It hears `talk.turn` and `talk.message`, which no pack declares since talk 0.2.0 (the
-// core's kinds are `memory.turn` and `memory.message`), and a build that links it is refused at the open with
-// `pack.unknown_reference`. Its line goes in when it hears the core's names:
-//     .pack(pack_claim_extraction::declaration(), pack_claim_extraction::body())
+/// The packs of M1: talk, notes, recall, consolidation, the Dreamer, and the three model packs: model routing, one
+/// wire, and claim extraction.
 pub fn linked() -> Linked {
     Linked::default()
         .pack(pack_talk::declaration(), pack_talk::body(), pack_talk::forms)
@@ -18,4 +15,5 @@ pub fn linked() -> Linked {
         .pack(pack_dreamer::declaration(), pack_dreamer::body(), pack_dreamer::forms)
         .pack(pack_model_routing::declaration(), pack_model_routing::body(), pack_model_routing::forms)
         .pack(pack_model_wire::declaration(Wire::Chat), pack_model_wire::body(Wire::Chat), pack_model_wire::forms)
+        .pack(pack_claim_extraction::declaration(), pack_claim_extraction::body(), pack_claim_extraction::forms)
 }

@@ -64,14 +64,22 @@ step5() {
     || { WHY="no model server of our own is named: M1_MODEL_SERVER (host:port) and M1_MODEL_ID are not set (nor in $M1_CONF_FILE); the Orchestrator starts one for the grader"; return 1; }
   local p; for p in notes model wire_chat dreamer; do need_pack "$p" || return 1; done
   ask "setting.set of wire_chat.own_server on A" "$T/m0" oa call setting.set "$(fill "$M1_OWN_SERVER_SET" SERVER "$M1_MODEL_SERVER")" || return 1
-  ask "model.provider.put on A" "$T/m1" oa call model.provider.put "$(fill "$M1_PROVIDER" SERVER "$M1_MODEL_SERVER")" || return 1
-  ask "model.model.put on A" "$T/m2" oa call model.model.put "$(fill "$M1_MODEL_ROW" MODEL "$M1_MODEL_ID")" || return 1
-  ask "model.offer.put on A" "$T/m3" oa call model.offer.put "$(fill "$M1_OFFER" MODEL "$M1_MODEL_ID")" || return 1
+  # the catalogue's rows are put in the world the pass runs in: model.offers reads them there
+  ask "model.provider.put on A" "$T/m1" oa call model.provider.put --place "$PLACE" "$(fill "$M1_PROVIDER" SERVER "$M1_MODEL_SERVER")" || return 1
+  ask "model.model.put on A" "$T/m2" oa call model.model.put --place "$PLACE" "$(fill "$M1_MODEL_ROW" MODEL "$M1_MODEL_ID")" || return 1
+  ask "model.offer.put on A" "$T/m3" oa call model.offer.put --place "$PLACE" "$(fill "$M1_OFFER" MODEL "$M1_MODEL_ID")" || return 1
   ask "setting.set of model.roles on A" "$T/m4" oa call setting.set "$M1_ROLES_SET" || return 1
+  ask "model.here.report on A" "$T/m5" oa call model.here.report --place "$PLACE" 'null' || return 1
   a_note "Orchard" "the pear tree was pruned in february and set fruit in may" || return 1
-  M1_CALL_SECS=${M1_MODEL_SECS:-600} ask "dreamer.pass on A" "$T/dp" oa call dreamer.pass --place "$PLACE" "$(fill "$M1_PASS" NOTE "$NOTE")" || return 1
+  M1_CALL_SECS=${M1_MODEL_SECS:-600} ask "dreamer.pass on A" "$T/dp" oa call dreamer.pass --place "$PLACE" "$(fill "$M1_PASS" ROW "$(entity_key "$NOTE")")" || return 1
+  # an awaited send: the call is answered "held", the request leaves at the host's next turn and the Gate runs the act again
+  # with the model's answer. The door has no way yet to read how a held call ended (the same call told again is refused
+  # gate.call_id_reused), so the step stays red here although the request reached the server.
+  if grep -q '"answer":"held"' "$T/dp"; then
+    WHY="dreamer.pass on A is held for the model's answer (its request leaves for $M1_MODEL_SERVER at the host's next turn); the door does not give the end of a held call, so the Dreamer's note is not read (missing: the end of a held call at the door)"; return 1
+  fi
   local dn; dn=$(unwrap < "$T/dp" > "$T/dp.json" && jget "$T/dp.json" note) || { WHY="dreamer.pass answered no note: $(first "$T/dp")"; return 1; }
-  ask "memory.read_row of the Dreamer's note on A" "$T/dr" oa call memory.read_row --place "$PLACE" "\"$dn\"" || return 1
+  ask "memory.read_row of the Dreamer's note on A" "$T/dr" oa call memory.read_row --place "$PLACE" "$(entity_key "$dn")" || return 1
   grep -q 'dreamer.note' "$T/dr" || { WHY="the Dreamer's row is no dreamer.note: $(first "$T/dr")"; return 1; }
   WHY="dreamer.pass asked $M1_MODEL_ID at $M1_MODEL_SERVER once and wrote the dreamer.note $dn"
 }
