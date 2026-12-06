@@ -287,8 +287,13 @@ mod tests {
         for other in [other_repo, other_commit] {
             assert_eq!(refused(Some(&card_of(&other, CARD))), WantOutcome::PinRefused(PinRefusal::CardNotOfThePin));
         }
-        let shaped: [&dyn Fn(&mut RequestFrame); 6] = [
+        let shaped: [&dyn Fn(&mut RequestFrame); 7] = [
             &|r| r.headers = vec![("range".into(), "bytes=0-3".into())],
+            &|r| {
+                let id = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("test.stand-in-login"), &[b"0001"]);
+                let destination = core_pack_api::decls::secret::Destination { host: WEIGHTS_SOURCE_HOST.into(), subdomains: false };
+                r.login = Some(core_pack_api::LoginUse { login: id, account: id, destination });
+            },
             &|r| r.host = "127.0.0.1".into(),
             &|r| r.method = "POST".into(),
             &|r| r.body = CARD.to_vec(),
