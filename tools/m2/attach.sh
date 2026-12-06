@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# attach.sh: THE KIT that attaches a company to a vault that stands (row m2-company-turn; M2 step 7, its first half). The
+# company's lead stays in its own harness (Claude Code, Antigravity, a loop) and works with the vault through the door, as
+# the person whose key the kit makes. Host A is the machine this runs on; host B is reached by ssh, as in tools/m1.
+#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh <company>
+# The vault is the trial vault of tools/m2/trial.sh (tools/m2/rehearse.sh sources this file and attaches to a throwaway
+# vault). With the Owner's key at A's door it:
+#   installs the packs notes and talk when their verbs are not in force (and waits for them on B);
+#   draws the company's own place and registers there the kinds plan, decision and result (docs/ops/attach.md);
+#   makes the lead: a person of the kind agent, named as the company, the role member at the company's place and no
+#   further (its own notes, its room, its asks: not a second Owner), both machines named for it, a key of its own in the
+#   folder lead-<company> beside the vault (mode 700), enrolled, and copied to the same place on B;
+#   makes the company's room at that place (the Owner, who made it, is in it) and adds the lead;
+#   checks that the lead's key speaks at A's door and at B's;
+#   writes the record lead-<company>.made beside the vault, and the place and the room into `places` and `rooms` there
+#   (tools/m2/trial.sh upgrade reads them).
+# Then it prints, and keeps in attach-<company>.txt beside the vault (the keys' paths, never a key): the MCP config, the
+# two hook lines with their four variables, the call the lead asks the Owner with, and, for whoever holds the vault's Owner
+# key, the two commands that list the room's open asks and answer one. A second run makes nothing and prints the same.
+# The last line is "attach green: ..." or "attach red: <the first answer that was not the expected one>". Exit 0, 1, 2.
+set -uo pipefail
+M2_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../m1/lib.sh
+declare -F m1_config > /dev/null || . "$M2_HERE/../m1/lib.sh"
+
+M2_INVITE='{"kind":"Agent","label":"@NAME@","lasts":86400000,"by_link":false,"asks_account":false}'
+M2_ACCEPT='{"invitation":"@INVITATION@"}'
+M2_ROLE='{"holder":{"kind":"Person","id":"@PERSON@"},"role":"member","reach":{"At":@PLACE@}}'
+M2_NAME_AGENT='{"agent":"@PERSON@","machine":"@MACHINE@","moved_from":null}'
+M2_KIND='{"kind":"@KIND@","name":"@NAME@","extraction":"allowed","level":"vault","retention":"durable","archive_after_days":null}'
+M2_ROOM_ADD='{"room":"@ROOM@","who":"@PERSON@","history":"Full","role":null}'
+M2_ROOM_READ='{"room":"@ROOM@","after":@AFTER@,"rows":null}'
+M2_NOTES='{"kind":null,"tag":null,"about":null,"count":null}'
+# the turn that answers an ask: in the ask's thread, after it, naming its message, addressed to the asker
+M2_ANSWER='{"placing":{"room":"@ROOM@","thread":"TURN","head":"TURN","answers":"MESSAGE","addressed":[{"Person":"@PERSON@"}],"once_for":null,"continues":null,"regenerates":null,"started_session":null},"parts":[{"text":"ANSWER","quote":null}],"end":"Complete"}'
+# what `hook start` and `hook end` write (hosts/node/src/hook.rs, OPENED and WROTE)
+M2_OPENED="turn started with the vault's recall"
+M2_WROTE="wrote: "
+
+# ---- WHERE THE VAULT STANDS. The Owner speaks through oa and ob of tools/m1/lib.sh (his key on B is $TB/ann); the lead
+# through lead_a and lead_b. PA and PB are the program on A and on B, DOOR_A and DOOR_B the two doors, FA and TB the folders
+# the lead's key folder lies in on A and on B.
+PA=""; PB=""; DOOR_A=""; DOOR_B=""; FA=""; LEAD=""; COMPANY=""; ROOM=""; KA=""; KB=""
+# trial_vault: the trial vault of tools/m2/trial.sh, read from its record `made`
+trial_vault() {
+  local rel=.local/share/oneiron/ja-ocr-trial host home
+  FA=$HOME/$rel
+  [ -f "$FA/made" ] || { WHY="no trial vault stands on this machine (no record \`made\` in its folder): \`tools/m2/trial.sh start\` makes it"; return 1; }
+  made() { sed -n "s/^$1=//p" "$FA/made" | head -1; }
+  A_VAULT=$(made vault); A_MACHINE=$(made machine_a); B_MACHINE=$(made machine_b); OWNER=$(made owner); host=$(made host_b)
+  [ -z "$M1_HOST_B" ] || [ "$M1_HOST_B" = "$host" ] || { WHY="the trial vault's second machine is $host, and M1_HOST_B names $M1_HOST_B"; return 1; }
+  M1_HOST_B=$host
+  home=$("${M1_SSH[@]}" "$M1_HOST_B" 'echo $HOME' 2> "$T/b.ssh.err") && [ -n "$home" ] || { WHY="ssh to M1_HOST_B failed: $(first "$T/b.ssh.err")"; return 1; }
+  TB=$home/$rel; PA=$FA/bin/oneiron; DOOR_A=$FA/keys/door; PB=$TB/bin/oneiron; DOOR_B=$TB/keys/door
+  oa() { ( cd "$T" && ONEIRON_DOOR=$DOOR_A timeout "${M1_CALL_SECS:-60}" "$PA" "$@" ); }
+  ob() { local q; q=$(printf '%q ' "$@"); on_b "cd $TB && ONEIRON_DOOR=$DOOR_B timeout ${M1_CALL_SECS:-60} $PB $q"; }
+}
+# lead_a / lead_b <args...>: the program in a session that holds only the lead's key folder and the door's path
+lead_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$DOOR_A" timeout "${M1_CALL_SECS:-60}" "$PA" --as "$KA" "$@" ); }
+lead_b() { local q; q=$(printf '%q ' "$@"); on_b "cd $TB && env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$DOOR_B timeout ${M1_CALL_SECS:-60} $PB --as $KB $q"; }
+actor() { python3 -I -c '
+import json, sys
+a = json.load(open(sys.argv[1]))["receipt"]["actor"]
+if a.get("kind") != "Person": sys.exit(1)
+print(a["id"])' "$1" 2>/dev/null; }
+# attached <company>: the record of an attachment is read: LEAD, COMPANY (its place), ROOM, KA and KB
+attached() {
+  local f=$FA/lead-$1.made
+  [ -f "$f" ] || { WHY="the company $1 is not attached to this vault (no record lead-$1.made beside it): \`tools/m2/attach.sh $1\` attaches it"; return 1; }
+  LEAD=$(sed -n 's/^person=//p' "$f"); COMPANY=$(sed -n 's/^place=//p' "$f"); ROOM=$(sed -n 's/^room=//p' "$f"); KA=$FA/lead-$1; KB=$TB/lead-$1
+  [ -n "$LEAD" ] && [ -n "$COMPANY" ] && [ -n "$ROOM" ] || { WHY="the record lead-$1.made names no person, place or room"; return 1; }
+}
+# speaks <a|b> <secs>: people.read at the company's place (where the lead's Grant reaches) with the lead's key on that machine
+# is answered as the lead (on B once the enrolment is there)
+speaks() {
+  local side=$1 secs=$2 out=$T/$1.speaks t0; t0=$(date +%s)
+  while :; do
+    M1_CALL_SECS=10 "lead_$side" call people.read --place "$COMPANY" null > "$out" 2> "$out.err" && break
+    grep -q 'people.key_not_bound' "$out.err" "$out" && [ $(( $(date +%s) - t0 )) -lt "$secs" ] \
+      || { WHY="people.read on ${side^^} with the lead's key was refused: $(first "$out.err" "$out")"; return 1; }
+    sleep 0.5
+  done
+  [ "$(actor "$out")" = "$LEAD" ] || { WHY="people.read on ${side^^} with the lead's key was answered as $(actor "$out"), not the lead $LEAD"; return 1; }
+}
+# pack_in <pack>: its verbs are in force at A's door (installed now when they are not), and at B's
+pack_in() {
+  local p=$1 i
+  has() { python3 -I -c 'import json, sys; sys.exit(0 if any(v["name"].startswith(sys.argv[2] + ".") for v in json.load(open(sys.argv[1]))["output"]) else 1)' "$1" "$p" 2>/dev/null; }
+  ask "pack.list_verbs on A" "$T/verbs" oa call pack.list_verbs null || return 1
+  if ! has "$T/verbs"; then
+    ask "\`install $p\` at A's door" "$T/install.$p" oa install "$p" || return 1
+    echo "passed: the pack $p was installed at A's door" >&2
+  fi
+  for i in $(seq 1 60); do
+    oa call pack.list_verbs null > "$T/verbs" 2> "$T/verbs.err" && has "$T/verbs" \
+      && ob --as "$TB/ann" call pack.list_verbs null > "$T/verbs.b" 2> "$T/verbs.b.err" && has "$T/verbs.b" && return 0
+    sleep 1
+  done
+  WHY="the verbs of the pack $p are not in force on A and on B 60 s after its install: $(first "$T/verbs.err" "$T/verbs.b.err")"; return 1
+}
+
+# attach <company>: the Owner's acts at A's door (as tools/m2/step5.sh makes a lead, and step3.sh its room)
+attach() {
+  local name=$1 k m inv enrol call
+  KA=$FA/lead-$name; KB=$TB/lead-$name
+  if [ -f "$FA/lead-$name.made" ]; then attached "$name" && speaks a 30 && speaks b 60; return; fi
+  [ ! -e "$KA" ] || { WHY="a half-made attachment of $name lies beside the vault (the key folder lead-$name, and no record lead-$name.made): an earlier run ended red; move the folder away on both machines, then attach"; return 1; }
+  pack_in notes && pack_in talk || return 1
+  ask "\`id\` on A (the company's own place)" "$T/company" oa id || return 1
+  COMPANY=$(head -1 "$T/company"); [ -n "$COMPANY" ] || { WHY="\`id\` on A drew no place for the company"; return 1; }
+  for k in plan decision result; do
+    ask "notes.kind.register of the kind $k at the company's place on A" "$T/kind.$k" oa call notes.kind.register --place "$COMPANY" "$(fill "$M2_KIND" KIND "$k" NAME "${k^}")" || return 1
+    [ "$(jget "$T/kind.$k" answer)" = done ] || { WHY="notes.kind.register of the kind $k at the company's place on A did not answer done: $(first "$T/kind.$k")"; return 1; }
+  done
+  ask "people.invite of an agent on A" "$T/inv" oa call people.invite "$(fill "$M2_INVITE" NAME "$name")" || return 1
+  inv=$(unwrap < "$T/inv" > "$T/inv.json" && jget "$T/inv.json" invitation) || { WHY="people.invite on A answered no invitation: $(first "$T/inv")"; return 1; }
+  LEAD=$(jget "$T/inv.json" person) || { WHY="people.invite on A answered no person: $(first "$T/inv")"; return 1; }
+  ask "people.accept of the agent's invitation on A" "$T/acc" oa call people.accept "$(fill "$M2_ACCEPT" INVITATION "$inv")" || return 1
+  ask "grant.give_role of member at the company's place to the lead on A" "$T/role" oa call grant.give_role "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$COMPANY")" || return 1
+  [ "$(jget "$T/role" answer)" = done ] || { WHY="grant.give_role of member at the company's place to the lead on A did not answer done: $(first "$T/role")"; return 1; }
+  for m in "$A_MACHINE" "$B_MACHINE"; do
+    ask "machine.name_agent of the lead for machine ${m:0:12} on A" "$T/named.$m" oa call machine.name_agent "$(fill "$M2_NAME_AGENT" PERSON "$LEAD" MACHINE "$m")" || return 1
+    [ "$(jget "$T/named.$m" answer)" = done ] || { WHY="machine.name_agent of the lead for machine ${m:0:12} on A did not answer done: $(first "$T/named.$m")"; return 1; }
+  done
+  ask "\`key new <folder> --person <lead>\` on A" "$T/key" oa key new "$KA" --person "$LEAD" || return 1
+  chmod 700 "$KA"
+  enrol=$(jget "$T/key" args_raw) || { WHY="\`key new --person\` on A printed no args_raw: $(first "$T/key")"; return 1; }
+  call="m2-attach-$name-${LEAD:0:12}"
+  oa call people.enrol_key --call "$call" --args-raw "$enrol" > "$T/a.enrol" 2> "$T/a.enrol.err" \
+    || { WHY="people.enrol_key of the lead's key on A was refused: $(first "$T/a.enrol.err" "$T/a.enrol")"; return 1; }
+  case "$(jget "$T/a.enrol" answer)" in
+    done) ;;
+    held) owners_confirm "$call" "$enrol" >&2 || return 1 ;;
+    *) WHY="people.enrol_key of the lead's key on A answered neither done nor held: $(first "$T/a.enrol")"; return 1 ;;
+  esac
+  ask "scope.make_room at the company's place on A" "$T/rm" oa call scope.make_room --place "$COMPANY" "$M1_MAKE_ROOM" || return 1
+  ROOM=$(room_made "$T/rm") || { WHY="scope.make_room on A did not answer done with a room: $(first "$T/rm")"; return 1; }
+  ask "scope.add_to_room of the lead on A" "$T/add" oa call scope.add_to_room --place "$COMPANY" "$(fill "$M2_ROOM_ADD" ROOM "$ROOM" PERSON "$LEAD")" || return 1
+  [ "$(jget "$T/add" answer)" = done ] || { WHY="scope.add_to_room of the lead on A did not answer done: $(first "$T/add")"; return 1; }
+  if [ -n "$M1_HOST_B" ]; then
+    scp -q -r -p -o BatchMode=yes "$KA" "$M1_HOST_B:$KB" 2> "$T/kb.err" || { WHY="the lead's key folder does not copy to B: $(first "$T/kb.err")"; return 1; }
+  else cp -a "$KA" "$KB"; fi
+  speaks a 30 && speaks b 60 || return 1
+  printf '%s\n' "$COMPANY" >> "$FA/places"; printf '%s %s\n' "$ROOM" "$COMPANY" >> "$FA/rooms"
+  printf 'company=%s\nperson=%s\nplace=%s\nroom=%s\nmade_at=%s\n' "$name" "$LEAD" "$COMPANY" "$ROOM" "$(date '+%F %T')" > "$FA/lead-$name.made"
+}
+
+# kit <company>: the lines an attached lead's harness is wired with, and the Owner's two commands
+kit() {
+  python3 -I - "$1" "$PA" "$KA" "$DOOR_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" <<'PY'
+import json, shlex, sys
+name, program, key, door, place, room, lead, owner, host, answer, key_b, host_b, vault = sys.argv[1:]
+q = shlex.quote
+env = {"ONEIRON_DOOR": door, "ONEIRON_PLACE": place}
+four = f"ONEIRON_DOOR={q(door)} ONEIRON_AS={q(key)} ONEIRON_PLACE={q(place)} ONEIRON_ROOM={room}"
+far = f"ONEIRON_DOOR={q(door)} ONEIRON_PLACE={q(place)} {q(program)} --as {q(key)} mcp"
+answer = answer.replace("@ROOM@", room).replace("@PERSON@", lead)
+ask = {"args": {"placing": {"room": room, "thread": None, "head": "HEAD", "answers": None, "addressed": [{"Person": owner}], "once_for": None,
+                            "continues": None, "regenerates": None, "started_session": None},
+                "parts": [{"text": "QUESTION", "quote": None}], "end": "Complete"}}
+for line in [
+    f"attached: the company {name} to the vault {vault}: its lead is the person {lead} (an agent, the role member at the company's place), its key folder {key} on A ({host}) and {key_b} on B ({host_b}); the company's room is {room}, the Owner {owner} in it",
+    f"the company's place: {place}",
+    "MCP config (Claude Code: .mcp.json; Antigravity: mcp_config.json), for a harness on A:",
+    json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": env}}}),
+    "MCP config for a harness on another machine (the server runs on A, through ssh):",
+    json.dumps({"mcpServers": {"oneiron": {"command": "ssh", "args": ["-o", "BatchMode=yes", host, far]}}}),
+    "the hooks' four variables:",
+    f"export {four}",
+    "hook line 1, before a turn (recall.txt goes to the lead with the task; the turn is opened in the room):",
+    f'{q(program)} hook start --query "$TASK" > recall.txt',
+    "hook line 2, after it (the turn is kept in the room, with the notes the lead wrote in it):",
+    f"printf 'asked: %s\\ndone and said: %s\\n' \"$TASK\" \"$RESULT\" | {q(program)} hook end",
+    "the two hook lines from another machine:",
+    f'ssh -o BatchMode=yes {host} {q(four + " " + q(program) + " hook start --query ")}"$(printf %q "$TASK")" > recall.txt',
+    f"printf 'asked: %s\\ndone and said: %s\\n' \"$TASK\" \"$RESULT\" | ssh -o BatchMode=yes {host} {q(four + ' ' + q(program) + ' hook end')}",
+    "the lead asks the Owner in the room through MCP, tool talk_turn_post (HEAD: the head talk_read_room gives, null in an empty room), and reads the answer in the ask's thread (talk_read_thread):",
+    json.dumps(ask),
+    "for the holder of the vault's Owner key, on A: the room's open asks, each with its turn, its messages and its text:",
+    f"ONEIRON_DOOR={q(door)} {q(program)} call talk.read.asks --place {q(place)} null",
+    "and the answer to one (TURN: the ask's turn; MESSAGE: its first message; ANSWER: the words):",
+    f"ONEIRON_DOOR={q(door)} {q(program)} call talk.turn.post --place {q(place)} {q(answer)}",
+]:
+    print(line)
+PY
+}
+
+# ---- WHAT STEP 7 COUNTS: a real turn of the lead, as the vault holds it. `hook start` with the lead's key opened the turn
+# in the company's room (its first message begins with M2_OPENED: the recall), `hook end` with the same key completed it,
+# and its line `wrote: <kind> <note>, ...` names at least one note of the kind plan, decision or result that the lead's key
+# wrote at the company's place after the turn's start. The Gate proves the key of each of the three acts and keeps no
+# word of the program that spoke for it: the kit gives the lead's harness two ways to the door, the hooks and the MCP
+# server, and a note the hooks did not write came through the other.
+# room_of <a|b> <out>: every turn of the company's room as the lead reads it on that machine, one JSON list
+room_of() {
+  local side=$1 out=$2 after=null
+  echo '[]' > "$out"
+  while [ -n "$after" ]; do
+    "lead_$side" call talk.read.room --place "$COMPANY" "$(fill "$M2_ROOM_READ" ROOM "$ROOM" AFTER "$after")" > "$T/page" 2> "$T/page.err" \
+      && after=$(python3 -I -c '
+import json, sys
+page, out = json.load(open(sys.argv[1]))["output"], sys.argv[2]
+json.dump(json.load(open(out)) + page["turns"], open(out + ".new", "w"))
+print(json.dumps(page["next_after"]) if page["next_after"] else "")' "$T/page" "$out" 2> "$T/page.err") && mv "$out.new" "$out" \
+      || { WHY="talk.read.room on ${side^^} with the lead's key does not give the turns of the company's room ${ROOM:0:12}: $(first "$T/page.err" "$T/page")"; return 1; }
+  done
+}
+# notes_of <a|b> <out>: the notes of the company's place as the lead lists them on that machine
+notes_of() {
+  "lead_$1" call notes.list --place "$COMPANY" "$M2_NOTES" > "$T/listed" 2> "$T/listed.err" && unwrap < "$T/listed" > "$2" \
+    || { WHY="notes.list on ${1^^} with the lead's key does not give the notes of the company's place: $(first "$T/listed.err" "$T/listed")"; return 1; }
+}
+# real_turn <room file> <notes file> [<turn>]: the newest real turn of the lead (or that one): "<turn> <kind> <note>, ..."
+real_turn() { python3 -I -c '
+import json, sys
+room, notes, lead, opened, wrote = json.load(open(sys.argv[1])), {n["note"]: n for n in json.load(open(sys.argv[2]))}, *sys.argv[3:6]
+for t in reversed(room):
+    said = [m.get("text") or "" for m in t["messages"]]
+    if t["row"]["author"] != lead or t["end"] != "Complete" or len(said) < 2 or not said[0].startswith(opened): continue
+    if len(sys.argv) > 6 and t["turn"] != sys.argv[6]: continue
+    named = [line[len(wrote):] for line in "".join(said[1:]).splitlines() if line.startswith(wrote)]
+    held = []
+    for pair in (named[-1].split(", ") if named else []):
+        kind, _, note = pair.partition(" ")
+        n = notes.get(note)
+        if n and kind in ("plan", "decision", "result") and n["kind"] == kind and n["writer"] == lead and n["written"] >= t["row"]["at"]:
+            held.append(pair)
+    if held:
+        print(t["turn"], ", ".join(held)); sys.exit(0)
+sys.exit(1)' "$1" "$2" "$LEAD" "$M2_OPENED" "$M2_WROTE" "${@:3}" 2>/dev/null; }
+# turn_kept: the vault answers on A and on B and the lead's key speaks on both; TURN is the newest real turn of the lead
+# read on A ("" when there is none yet) and WROTE the notes it names; with a turn, B gives the same within 90 s
+TURN=""; WROTE=""
+turn_kept() {
+  local s got i
+  for s in a b; do
+    if [ "$s" = a ]; then oa status > "$T/a.status" 2> "$T/a.status.err"; else ob status > "$T/b.status" 2> "$T/b.status.err"; fi \
+      || { WHY="the door on ${s^^} does not answer status: $(first "$T/$s.status.err" "$T/$s.status")"; return 1; }
+    grep -q "$A_VAULT" "$T/$s.status" || { WHY="\`status\` on ${s^^} does not show the vault ${A_VAULT:0:12}: $(first "$T/$s.status")"; return 1; }
+    speaks "$s" 30 || return 1
+  done
+  room_of a "$T/a.room" && notes_of a "$T/a.notes" || return 1
+  got=$(real_turn "$T/a.room" "$T/a.notes") || { TURN=""; return 0; }
+  TURN=${got%% *}; WROTE=${got#* }
+  for i in $(seq 1 90); do
+    room_of b "$T/b.room" && notes_of b "$T/b.notes" || return 1
+    [ "$(real_turn "$T/b.room" "$T/b.notes" "$TURN")" = "$got" ] && return 0
+    sleep 1
+  done
+  WHY="the turn ${TURN:0:12} of the lead, kept on A with the notes it names ($WROTE), is not read the same on B in 90 s"; return 1
+}
+
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+case "$#:${1:-}" in 1:-*|0:*) sed -n '2,20p' "$0"; exit 2 ;; 1:*) NAME=$1 ;; *) sed -n '2,20p' "$0"; exit 2 ;; esac
+exec < /dev/null
+m1_config
+T=$(mktemp -d /tmp/m2-attach.XXXXXX)
+trap 'rm -rf "$T"' EXIT
+WHY=""
+if trial_vault && attach "$NAME" && kit "$NAME" > "$T/kit"; then
+  ( umask 077; cp "$T/kit" "$FA/attach-$NAME.txt" )
+  cat "$T/kit"
+  echo "attach green: the company $NAME is attached to the vault ${A_VAULT:0:12}: its lead ${LEAD:0:12} speaks with its own key at A's door and at B's ($M1_HOST_B), its room is ${ROOM:0:12}; the lines above are kept in $FA/attach-$NAME.txt"
+  exit 0
+fi
+echo "attach red: ${WHY:-no answer}"; exit 1

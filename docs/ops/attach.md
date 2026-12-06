@@ -20,9 +20,13 @@ the tool's error in the Gate's words. Claude Code (`.mcp.json`) and Antigravity 
 
 - `oneiron hook start [--query <words>]`: the turn's words (from `--query`, or the standard input: plain text or a hook's
   JSON with `prompt`) recall the notes the vault finds for them and the kept turns of the room that hold them, the few
-  best, each with its id and writer, then the person's open asks. Printed on the standard output.
+  best, each with its id and writer, then the person's open asks. Printed on the standard output. With a room, the
+  start also opens the turn there: the first message of an incomplete turn of the person, which names what was recalled
+  (ids, no text) and what was asked. An open turn is recalled by no later start.
 - `oneiron hook end`: the turn from the standard input (plain text, `{"asked": ..., "said": ...}`, or Claude Code's
-  `Stop` JSON, whose transcript gives what was asked and what was said) is kept as a turn of the person in the room.
+  `Stop` JSON, whose transcript gives what was asked and what was said) is kept as a turn of the person in the room: it
+  goes on with the turn the person's last start opened and completes it, and adds one line `wrote: <kind> <note>, ...`
+  for the notes the person wrote at the place since that start. With no open turn it is a turn of its own.
 
 Neither asks a model. Both also read `ONEIRON_ROOM` (the person's room), or `--place` and `--room`. A hook that cannot
 reach the door, or is refused, says one line on the standard error and exits 0: it never blocks the harness.
@@ -56,3 +60,18 @@ and the same for `decision` and `result`. The lead, through MCP:
   gives the text and its `version`, a pin; the same call with `"at": <pin>` reads that version again, on either machine.
   No verb lists a document's pins: the lead reads the pin before it revises and keeps it in the decision that made the
   revision (step 5 keeps it as the decision's last line, `the plan as it stood: <pin>`).
+
+## The kit: a company attached to a vault that stands (tools/m2/attach.sh, tools/m2/step7.sh)
+
+`bash tools/m2/attach.sh <company>` does the Owner's part in the trial vault of tools/m2/trial.sh: the packs notes and
+talk in force, the company's own place with the three kinds, the lead (an agent named as the company, the role member at
+that place, both machines named for it, a key of its own in `lead-<company>` beside the vault on A and on B), and the
+company's room with the Owner and the lead in it. It prints, and keeps in `attach-<company>.txt` beside the vault, the
+blocks above filled in (the MCP config and the two hook lines, each also in the form that reaches A through ssh from
+another machine), the `talk_turn_post` call the lead asks the Owner with, and the Owner's two commands: `oneiron call
+talk.read.asks` lists the room's open asks, and a `talk.turn.post` in the ask's thread that names its message answers one.
+`bash tools/m2/rehearse.sh` runs the whole kit once, with the printed lines alone, in a throwaway vault.
+
+Step 7 of M2 (`tools/m2/step7.sh`) reads the trial vault and is green when the company's room holds a real turn of the
+lead: opened by `hook start` and completed by `hook end` with the lead's key, naming at least one plan, decision or result
+the lead wrote in between, and read the same with the lead's key on the second machine.
