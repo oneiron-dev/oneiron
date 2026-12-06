@@ -37,3 +37,22 @@ A company's loop (Antigravity has no hooks), with the same four variables set, a
 
     oneiron hook start --query "$TASK" > recall.txt          # before: recall.txt goes to the lead with the task
     printf 'asked: %s\ndone and said: %s\n' "$TASK" "$RESULT" | oneiron hook end   # after: the turn is kept
+
+## The plan, the decisions and the results: notes of three kinds (tools/m2/step5.sh)
+
+No store of its own: each is a note at the company's place (the place the lead's role reaches, `ONEIRON_PLACE`), told apart
+by its `kind`. The Owner registers the three kinds once, at that place: `oneiron call notes.kind.register --place <place>
+'{"kind":"plan","name":"Plan","extraction":"allowed","level":"vault","retention":"durable","archive_after_days":null}'`,
+and the same for `decision` and `result`. The lead, through MCP:
+
+- writes with `notes_create` (`"kind": "plan"`, `"decision"` or `"result"`; `"source": "Observed"`). A decision says what
+  was decided and why, and names the plan in `about`. A result says what was measured, the numbers, and where the
+  artefact is (a path and a commit: the file stays where it is).
+- lists with `notes_list` `{"kind": "plan", "tag": null, "about": null, "count": null}` (a kind, or `null` for all: the
+  newest first) and reads one with `notes_brief_view` `{"note": <id>}`.
+- revises the plan in place with `memory_edit_document` `{"entity": <the plan's id>, "offset": 0, "remove": <characters
+  taken out>, "insert": <the new text>, "source": "Observed", "written_from": []}`: the note's text is one document of the
+  core, which keeps every version. `memory_read_document_at` `{"document": {"entity": <id>, "fork": null}, "at": null}`
+  gives the text and its `version`, a pin; the same call with `"at": <pin>` reads that version again, on either machine.
+  No verb lists a document's pins: the lead reads the pin before it revises and keeps it in the decision that made the
+  revision (step 5 keeps it as the decision's last line, `the plan as it stood: <pin>`).

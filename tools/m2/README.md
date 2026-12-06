@@ -6,7 +6,8 @@ The company (ja-ocr first) moves in ATTACHED: its lead stays in its own harness 
 3. `step3.sh` (row m2-ask): the lead asks in a room and is answered; the room keeps its turns.
 4. `step4.sh` (row m2-hooks): a turn starts with the vault's recall and ends kept (the hooks of Claude Code, the same two commands
    for a company's loop).
-5. `step5.sh` (row m2-memory): plan, decisions and results written and read back.
+5. `step5.sh` (row m2-memory): plan, decisions and results written and read back: notes of three kinds, through MCP
+   (`memory_client.py`).
 6. `step6.sh` (row m2-own-seat): one try on our own seat, against our own model.
 7. `step7.sh` (row m2-company-turn): one real turn of ja-ocr with the vault as its memory.
 A step file, written by its own row to the statement in that row: it runs alone (`bash tools/m2/stepN.sh` from the tree's root,
