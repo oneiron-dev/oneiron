@@ -48,10 +48,11 @@ fn sentence_5_a_caller_without_git_refs_for_the_repository_gets_no_ref() {
     assert!(matches!(call(&mut vault, Some(&outsider.key), verbs::REFS, &RefsArgs { repository }, home()), CallAnswer::Refused { .. }));
 }
 
-/// Sentence 4, the part of it the core reaches today: a push lands whole or not at all. One move of two names an
-/// old id that is not the ref's now: neither lands. And a push whose new id has no objects here lands nothing.
+/// Sentence 4, the part of it the core reaches today: a push lands whole or not at all at the Gate. One move of two
+/// names an old id that is not the ref's now: neither lands. And a push whose new id has no objects here lands
+/// nothing. The stop of a process between steps of a push with a pack is NOT tested here (G3, G32).
 #[test]
-fn sentence_4_a_push_lands_whole_or_not_at_all() {
+fn sentence_4_part_a_refused_move_lands_no_other_move_of_its_push() {
     let mut vault = vault();
     let repository = repository(&mut vault, &[1, 2]);
     let _: pack_git_bridge::forms::Pushed = done_as(push(&mut vault, repository, 1, vec![update("refs/heads/main", None, Some(1))]));
@@ -59,6 +60,8 @@ fn sentence_4_a_push_lands_whole_or_not_at_all() {
     assert_eq!(refused_word(&raced), "git.ref_moved");
     let missing = push(&mut vault, repository, 1, vec![update("refs/heads/next", None, Some(2)), update("refs/heads/far", None, Some(9))]);
     assert_eq!(refused_word(&missing), "git.ref_refused");
+    let second_create = push(&mut vault, repository, 1, vec![update("refs/heads/main", None, Some(2))]);
+    assert_eq!(refused_word(&second_create), "git.ref_moved", "a create of a name that stands is a raced move");
     assert_eq!(refs(&mut vault, repository), vec![("refs/heads/main".to_owned(), oid(1))], "no move of a refused push landed");
 }
 

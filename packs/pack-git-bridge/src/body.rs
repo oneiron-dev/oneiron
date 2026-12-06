@@ -158,8 +158,9 @@ impl Act<'_> {
         Ok(answer(&RefsSeen { origin, refs }, Batch::new(), None))
     }
 
-    /// `git.push`: the moves land whole in one batch or not at all. The batch expects the origin row and every ref
-    /// row as this act read them, so a push that raced another, or an origin that moved, lands nothing.
+    /// `git.push`: the moves land whole in one batch or not at all. The batch expects the origin row and every moved
+    /// ref row as this act read them (a new name: still absent), so a push that raced another on a ref it moves, or
+    /// an origin that moved, lands nothing.
     fn push(&self, args: PushArgs) -> Result<Answer, Refusal> {
         let repository = self.repository(args.repository)?;
         let origin = self.origin(args.repository)?;
@@ -173,9 +174,13 @@ impl Act<'_> {
         let mut batch = Batch::new().expect(RowKey::by_id(kinds::ORIGIN, args.repository), Expected::Version(origin_row.version()));
         for update in &landing {
             let key = key_under(kinds::REF, REF_KEY, args.repository, &update.name);
-            if let Some((row, _)) = refs.iter().find(|(_, row)| row.name == update.name) {
-                batch = batch.expect(key.clone(), Expected::Version(row.version()));
-            }
+            // A ref that stood is expected unchanged; one that did not is expected still absent, so two pushes that
+            // create one name never both land.
+            let expected = match refs.iter().find(|(_, row)| row.name == update.name) {
+                Some((row, _)) => Expected::Version(row.version()),
+                None => Expected::Absent,
+            };
+            batch = batch.expect(key.clone(), expected);
             batch = match &update.new_oid {
                 Some(oid) => batch.and(self.put(&kinds::REF, key, &repository, args.repository, &RefRow { name: update.name.clone(), oid: oid.clone() })?),
                 None => batch.delete(key),
