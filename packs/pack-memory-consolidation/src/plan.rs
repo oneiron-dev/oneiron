@@ -410,7 +410,7 @@ mod tests {
     /// PORT of old `dreamer_promotion/admission.rs` lines 27 to 53: evidence from a tool's output or an import is
     /// held for a person at EVERY lane (a new claim, support of a head), not only where it would replace.
     #[test]
-    fn evidence_from_a_tool_or_an_import_is_held_at_every_lane_and_never_a_new_claim_or_support() {
+    fn evidence_from_a_tool_or_an_import_is_held_and_never_makes_a_new_claim_or_supports_a_head() {
         for tainted in [Source::Imported, Source::ToolOutput] {
             let plan = plan_round(&[candidate("Lisbon", 7, tainted)], &[], &rules()).unwrap();
             assert_eq!((plan.items.len(), plan.outcomes.clone()), (0, vec![Planned::Held(HeldWhy::TaintedEvidence)]));

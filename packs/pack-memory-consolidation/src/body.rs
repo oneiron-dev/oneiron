@@ -312,10 +312,13 @@ impl ConsolidateBody {
             Some(_) if key.table == TABLE_ENTITY => Id::from_stored(&key.key).and_then(|id| core.memory().read_document(view, EntityId(id))),
             _ => None,
         };
-        // Every cited quote is a non-empty stretch of its row's text, on character boundaries.
+        // Every cited quote is a non-empty stretch of its row's text, on character boundaries. Each row's text is read
+        // once, however many quotes cite it.
+        let mut texts: BTreeMap<&RowKey, Option<String>> = BTreeMap::new();
         for cited in &candidate.evidence {
             let (start, end) = (cited.quote.start as usize, cited.quote.end as usize);
-            if !text_of(&cited.text.key).is_some_and(|text| start < end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end)) {
+            let text = texts.entry(&cited.text.key).or_insert_with(|| text_of(&cited.text.key));
+            if !text.as_ref().is_some_and(|text| start < end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end)) {
                 return (SourceRead::QuoteMissing, age_ms);
             }
         }
@@ -510,8 +513,11 @@ impl ConsolidateBody {
         // cursor rows of the first build (one per place) are no longer read: the job deletes them.
         let stale = view.scan(&kinds::TABLE_CURSOR, &[]).into_iter().map(|(stored, _)| RowKey::new(kinds::TABLE_CURSOR, stored)).filter(|key| *key != job_cursor_key());
         let batch = stale.fold(batch, |batch, key| batch.delete(key));
-        let cursor = match cursor_written_from(&next) {
-            Some(claim) => core.memory().put_table_row(view, self.kind(&kinds::CURSOR), &self.write_context(cx, core), draft, &[claim])?,
+        // A claim Memory will not name as the source (erased since a cursor of the first build took its key) leaves
+        // no job stuck on it: the cursor is then written keyed to nothing, and the pass starts again from its window.
+        let cursor = match cursor_written_from(&next).map(|claim| core.memory().put_table_row(view, self.kind(&kinds::CURSOR), &self.write_context(cx, core), draft.clone(), &[claim])) {
+            Some(Ok(put)) => put,
+            Some(Err(_)) => Batch::new().put(Draft::in_form(job_cursor_key(), kinds::CURSOR, cx.place, &CursorRow { after: None, ..next }).map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the cursor does not encode: {e}")))?),
             None => Batch::new().put(draft),
         };
         Ok(Answer { output: encode(&run), batch: batch.and(cursor), ..Answer::default() })

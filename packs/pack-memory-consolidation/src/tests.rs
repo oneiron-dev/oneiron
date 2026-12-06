@@ -166,7 +166,7 @@ proptest::proptest! {
 /// Line 29 of the second reading: a cursor that goes on after a claim's key is written from that claim (an erase of
 /// the claim takes it); a cursor that holds no key is written from nothing.
 #[test]
-fn a_cursor_that_holds_a_claims_key_is_written_from_that_claim_and_one_with_no_key_from_nothing() {
+fn the_claim_a_cursor_is_written_from_is_the_one_whose_key_it_holds_and_none_without_a_key() {
     use crate::forms::CursorRow;
     use core_pack_api::rows::store::RowKey;
     let after = vec![7u8; 66];

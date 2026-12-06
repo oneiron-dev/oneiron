@@ -148,7 +148,7 @@ after a one-line edit 0.33 s (median of 3), the workspace check after it 0.47 s,
   the round listed it; an import keeps its review. Test: `a_candidate_that_restates_an_unvetted_head_is_already_said_and_writes_nothing`.
 - `plan::plan_round` | `dreamer_promotion/admission.rs` lines 27 to 53 (`UnvettedTaint`): evidence from a tool's output
   or an import is held (`HeldWhy::TaintedEvidence`) at the new-claim and the support lanes; at the replace lane it was
-  already a proposal. Test: `evidence_from_a_tool_or_an_import_is_held_at_every_lane_and_never_a_new_claim_or_support`.
+  already a proposal. Test: `evidence_from_a_tool_or_an_import_is_held_and_never_makes_a_new_claim_or_supports_a_head`.
 - `body::open_marker_members` | `dreamer_consolidation/settle/preference_pair.rs` lines 88 to 94, FIX 3079: a member
   stands while believed, not refused and holding now; a marker with fewer than two standing members is not open, on
   the page and in the count. Test: `a_marker_one_of_whose_two_members_is_replaced_is_no_longer_open_on_the_page_or_in_the_count`.
