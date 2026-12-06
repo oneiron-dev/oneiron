@@ -24,9 +24,11 @@ core-people = { workspace = true }
 core-replica = { workspace = true }
 core-rows = { workspace = true }
 core-secret = { workspace = true }
+core-vault = { workspace = true }
 getrandom = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 webpki-roots = { workspace = true }
 zeroize = { workspace = true }
 
@@ -34,7 +36,7 @@ zeroize = { workspace = true }
 core-checkin = { workspace = true }
 core-grant = { workspace = true }
 core-setting = { workspace = true }
-core-vault = { workspace = true }
 postcard = { workspace = true }
 proofs-harness = { workspace = true }
 proofs-host = { workspace = true }
+tempfile = { workspace = true }

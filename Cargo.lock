@@ -2030,6 +2030,8 @@ dependencies = [
  "proofs-host",
  "rustls",
  "serde",
+ "serde_json",
+ "tempfile",
  "webpki-roots",
  "zeroize",
 ]

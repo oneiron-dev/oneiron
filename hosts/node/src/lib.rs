@@ -16,6 +16,7 @@
 //! [`runner`] the runner of guests inside this program.
 
 pub mod child;
+pub mod door;
 pub mod outside;
 pub mod runner;
 

@@ -1,30 +1,194 @@
-//! `host-node <data folder> <keys folder> <turns>`: opens the vault in the data folder (on an empty folder: makes one
-//! whose Owner holds the key on this machine), runs that many turns of the loop, and closes. One line is printed at
-//! the close. A refusal at the open is printed to the standard error with its word, and the exit code is 1.
+//! The program of the base host. Its commands:
 //!
-//! No server, no MCP and no other command line: those are generated from the verbs' declarations.
+//! - `host-node make <data> <keys> [--first-person <name>]`: makes the vault in the empty data folder (its Owner
+//!   holds the key on this machine) and prints `made vault <id> on machine <id>, commit N`.
+//! - `host-node run <data> <keys>`: opens the vault and serves its door, the socket `<keys>/door`, until `stop`.
+//! - `host-node call <verb> [<arguments as JSON>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>]`:
+//!   one call through the door; the answer is printed as JSON.
+//! - `host-node status` and `host-node stop`: through the door.
+//! - `host-node id`: prints a new world's place as the JSON that `--place` takes.
+//! - `host-node <data> <keys> <turns>`: opens the vault, runs that many turns of the loop, and closes.
+//!
+//! A client finds the door by `ONEIRON_DOOR`. A refusal is printed to the standard error with its word, and the exit
+//! code is 1; a command line that does not read gives 2.
 
 use core_gate::tick::TickBudget;
+use host_node::door::{self, DOOR_VAR};
 use host_node::{Host, Opening};
+use serde_json::{Map, Value, json};
+use std::io::Read;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+const USAGE: &str = "usage: host-node make <data> <keys> [--first-person <name>] | run <data> <keys> | call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | status | stop | id | <data folder> <keys folder> <turns>";
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let parsed = match args.as_slice() {
-        [data, keys, turns] => turns.parse::<u32>().ok().map(|turns| (data, keys, turns)),
-        _ => None,
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["make", data, keys, rest @ ..] => make(data, keys, rest),
+        ["run", data, keys] => run(data, keys),
+        ["call", verb, rest @ ..] => call(verb, rest),
+        ["status"] => through_door("status", json!({})),
+        ["stop"] => through_door("stop", json!({})),
+        ["id"] => {
+            println!("{}", door::new_world_place());
+            ExitCode::SUCCESS
+        }
+        [data, keys, turns] if turns.parse::<u32>().is_ok() => turns_of(data, keys, turns.parse().unwrap_or(0)),
+        _ => usage(),
+    }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+fn open(opening: Opening) -> Result<Host, ExitCode> {
+    Host::open(opening).map_err(|refusal| {
+        eprintln!("{refusal}");
+        ExitCode::from(1)
+    })
+}
+
+fn make(data: &str, keys: &str, rest: &[&str]) -> ExitCode {
+    let first_person = match rest {
+        [] => String::new(),
+        ["--first-person", name] => (*name).to_string(),
+        _ => return usage(),
     };
-    let Some((data, keys, turns)) = parsed else {
-        eprintln!("usage: host-node <data folder> <keys folder> <turns>");
+    let full = std::fs::read_dir(data).map(|mut entries| entries.next().is_some()).unwrap_or(false);
+    if full {
+        eprintln!("host.not_empty: the folder {data} already holds a vault; `host-node run {data} {keys}` opens it");
+        return ExitCode::from(1);
+    }
+    let host = match open(Opening { first_person, ..Opening::on_this_machine(data.into(), keys.into()) }) {
+        Ok(host) => host,
+        Err(code) => return code,
+    };
+    let vault = host.gate().open_report().ok().and_then(|report| report.vault).map_or_else(|| "-".to_string(), |v| v.0.to_hex());
+    println!("made vault {vault} on machine {}, commit {}", host.gate().machine().to_hex(), host.gate().seq());
+    host.close();
+    ExitCode::SUCCESS
+}
+
+fn run(data: &str, keys: &str) -> ExitCode {
+    let mut host = match open(Opening::on_this_machine(data.into(), keys.into())) {
+        Ok(host) => host,
+        Err(code) => return code,
+    };
+    let at = door::door_in(&PathBuf::from(keys));
+    println!("serving at {} (export {DOOR_VAR}={})", at.display(), at.display());
+    if let Err(e) = host.serve(&at) {
+        eprintln!("host.door: {e}");
+        return ExitCode::from(1);
+    }
+    println!("closed at commit {}", host.gate().seq());
+    host.close();
+    ExitCode::SUCCESS
+}
+
+fn call(verb: &str, rest: &[&str]) -> ExitCode {
+    let mut params = Map::new();
+    params.insert("verb".into(), json!(verb));
+    let mut args: Option<String> = None;
+    let mut stdin_field: Option<&str> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        match (rest[i], rest.get(i + 1)) {
+            ("--place", Some(place)) => match serde_json::from_str::<Value>(place) {
+                Ok(place) => drop(params.insert("place".into(), place)),
+                Err(e) => return bad(&format!("the place is no JSON: {e}")),
+            },
+            ("--stdin", Some(field)) => stdin_field = Some(field),
+            ("--args-raw" | "--raw", Some(hex)) => drop(params.insert("args_raw".into(), json!(hex))),
+            ("--call", Some(name)) => drop(params.insert("call".into(), json!(name))),
+            (text, _) if args.is_none() && !text.starts_with("--") => {
+                if let Err(e) = serde_json::from_str::<&serde_json::value::RawValue>(text) {
+                    return bad(&format!("the arguments are no JSON: {e}"));
+                }
+                args = Some(text.to_string());
+                i += 1;
+                continue;
+            }
+            _ => return usage(),
+        }
+        i += 2;
+    }
+    if let Some(field) = stdin_field {
+        let mut text = String::new();
+        if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+            return bad(&format!("the standard input does not read: {e}"));
+        }
+        args = Some(with_field(args.as_deref(), field, &text));
+    }
+    // The arguments travel as the text they were written in, so the order of their fields is kept.
+    let mut request = Value::Object(params).to_string();
+    if let Some(args) = args {
+        request.pop();
+        request.push_str(",\"args\":");
+        request.push_str(&args);
+        request.push('}');
+    }
+    through_door_raw("call", &request)
+}
+
+/// The arguments with one more text field, set to `text`, written last.
+fn with_field(args: Option<&str>, field: &str, text: &str) -> String {
+    let added = format!("{}:{}", json!(field), json!(text));
+    match args.map(str::trim) {
+        None | Some("{}") | Some("") => format!("{{{added}}}"),
+        Some(object) => {
+            let body = object.trim_end().trim_end_matches('}');
+            format!("{body},{added}}}")
+        }
+    }
+}
+
+fn bad(message: &str) -> ExitCode {
+    eprintln!("{message}");
+    ExitCode::from(2)
+}
+
+fn through_door(method: &str, params: Value) -> ExitCode {
+    through_door_raw(method, &params.to_string())
+}
+
+fn through_door_raw(method: &str, params_text: &str) -> ExitCode {
+    let Some(at) = door::found_door() else {
+        eprintln!("host.no_door: set {DOOR_VAR} to the socket `host-node run <data> <keys>` serves (<keys>/door)");
         return ExitCode::from(2);
     };
-    let mut host = match Host::open(Opening::on_this_machine(data.into(), keys.into())) {
-        Ok(host) => host,
-        Err(refusal) => {
-            eprintln!("{refusal}");
-            return ExitCode::from(1);
+    match door::ask_raw(&at, method, params_text) {
+        Ok(answer) => {
+            if let Some(result) = answer.get("result") {
+                println!("{result}");
+                ExitCode::SUCCESS
+            } else {
+                let error = answer.get("error").cloned().unwrap_or(Value::Null);
+                println!("{error}");
+                let word = error.pointer("/data/word").and_then(Value::as_str);
+                let message = error.get("message").and_then(Value::as_str).unwrap_or("the door gave no answer");
+                match word {
+                    Some(_) => eprintln!("{message}"),
+                    None => eprintln!("host.door: {message}"),
+                }
+                ExitCode::from(1)
+            }
         }
+        Err(e) => {
+            eprintln!("host.door: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn turns_of(data: &str, keys: &str, turns: u32) -> ExitCode {
+    let mut host = match open(Opening::on_this_machine(data.into(), keys.into())) {
+        Ok(host) => host,
+        Err(code) => return code,
     };
     let mut left = turns;
     if turns > 0 {
