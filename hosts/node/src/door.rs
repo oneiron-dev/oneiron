@@ -74,8 +74,17 @@ enum Side {
 struct Asked {
     line: String,
     side: Side,
-    reply: mpsc::Sender<String>,
+    reply: mpsc::Sender<Answer>,
 }
+
+/// An answer for the conversation to write, and a token it drops once the line is written (or cannot be).
+struct Answer {
+    line: String,
+    _written: mpsc::Sender<()>,
+}
+
+/// The longest the host waits for the answer to a `stop` to be written before it ends.
+const STOP_ANSWER_WAIT: Duration = Duration::from_secs(5);
 
 impl Host {
     /// Serves the door at `door` until a `stop` comes in: between two turns of the loop, every line that came in is
@@ -107,8 +116,11 @@ impl Host {
             };
             while let Some(one) = next {
                 let (answer, stops) = self.answer_line(&one.line, one.side);
-                let _ = one.reply.send(answer);
+                let (written, wait_written) = mpsc::channel::<()>();
+                let _ = one.reply.send(Answer { line: answer, _written: written });
                 if stops {
+                    // The process may end right after the stop: its answer leaves first.
+                    let _ = wait_written.recv_timeout(STOP_ANSWER_WAIT);
                     stop = true;
                     break;
                 }
@@ -347,7 +359,7 @@ fn converse(stream: UnixStream, side: Side, send: mpsc::Sender<Asked>) {
             return;
         }
         let Ok(answer) = answer.recv() else { return };
-        if writeln!(out, "{answer}").and_then(|()| out.flush()).is_err() {
+        if writeln!(out, "{}", answer.line).and_then(|()| out.flush()).is_err() {
             return;
         }
     }
