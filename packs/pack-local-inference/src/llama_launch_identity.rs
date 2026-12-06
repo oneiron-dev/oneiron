@@ -13,6 +13,7 @@
 //! spine hands in the digest of the held bytes, and fingerprints the execution settings' bytes under
 //! [`EXECUTION_MODE_DOMAIN`]).
 
+use crate::runtime_probe::RuntimeIdentity;
 use serde::Deserialize;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
@@ -57,6 +58,14 @@ pub fn parse_llama_alias(value: &str) -> Option<LlamaAlias> {
 /// The wire id a reply's `returned` model stands for on a route whose configured target is `configured_target`.
 pub fn returned_model_wire_id<'a>(returned: &'a str, configured_target: &'a str) -> &'a str {
     if parse_llama_alias(returned).is_some() { configured_target } else { returned }
+}
+
+/// The identity an answer of this launch shows (old `for_chat` and `for_native`, lines 245-272): the launch's
+/// pinned identity under the alias's epoch. A native answer, a prompt the host rendered, carries NO template: the
+/// chat template never ran on it, so a chat judgement that requires one never takes it as ready.
+pub fn answer_identity(launch: &RuntimeIdentity, alias: &LlamaAlias, native: bool) -> RuntimeIdentity {
+    let template = if native { None } else { launch.template.clone() };
+    RuntimeIdentity { template, backend_epoch: Some(alias.epoch.clone()), ..launch.clone() }
 }
 
 #[derive(Deserialize)]
@@ -115,6 +124,19 @@ mod tests {
 
     fn alias() -> String {
         format!("{LLAMA_ALIAS_PREFIX}{EPOCH}/{MANIFEST_DIGEST}")
+    }
+
+    #[test]
+    fn a_native_answer_carries_no_template_so_it_never_claims_the_chat_template_ran() {
+        use crate::runtime_probe::{Observed, Readiness, RuntimeIdentity, judge_chat};
+        let launch = RuntimeIdentity { model: Some("a".repeat(64)), runtime: Some("b".repeat(64)), template: Some("c".repeat(64)), ..Default::default() };
+        let alias = parse_llama_alias(&alias()).unwrap();
+        let chat = answer_identity(&launch, &alias, false);
+        assert_eq!((chat.template.as_ref(), chat.backend_epoch.as_deref()), (launch.template.as_ref(), Some(EPOCH)));
+        let native = answer_identity(&launch, &alias, true);
+        assert_eq!(native.template, None);
+        assert_eq!(RuntimeIdentity { template: launch.template.clone(), ..native.clone() }, chat);
+        assert_ne!(judge_chat(&Observed { identity: native, artifacts_verified: true }, &launch, None), Readiness::Ready);
     }
 
     #[test]
