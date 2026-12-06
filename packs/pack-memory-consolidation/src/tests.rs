@@ -117,21 +117,23 @@ fn a_pass_counts_up_to_its_fixed_cutoff_and_the_next_pass_counts_what_was_writte
 }
 
 proptest::proptest! {
-    /// What arrives is data: whatever speaker a caller names, a candidate's trust is never above the label of the
-    /// record it was read from, nor above its speaker's own class; with no label the speaker's class stands.
+    /// What arrives is data: whatever speaker a caller names, a candidate's trust is never above the label of ANY
+    /// record it cites (line 18 of the reading), nor above its speaker's own class; with no label the speaker's class
+    /// stands.
     #[test]
-    fn a_candidates_trust_is_never_above_its_records_label_or_its_speakers_class(speaker in 0usize..7, imported in proptest::bool::ANY, label in proptest::option::of(0usize..6)) {
+    fn a_candidates_trust_is_never_above_the_label_of_any_record_it_cites_or_its_speakers_class(speaker in 0usize..7, imported in proptest::bool::ANY, cited in proptest::collection::vec(0usize..6, 0..4)) {
         use crate::forms::Speaker;
         use core_pack_api::rows::memory::Source;
         let speakers = [Speaker::Person, Speaker::Agent, Speaker::Counterparty, Speaker::System, Speaker::Tool, Speaker::Injected, Speaker::Unknown];
         let labels = [Source::UserStated, Source::Observed, Source::Inferred, Source::Generated, Source::ToolOutput, Source::Imported];
-        let label = label.map(|i| labels[i]);
-        let alone = crate::body::candidate_evidence(speakers[speaker], imported, None);
-        let bounded = crate::body::candidate_evidence(speakers[speaker], imported, label);
+        let cited: Vec<Source> = cited.into_iter().map(|i| labels[i]).collect();
+        let alone = crate::body::candidate_evidence(speakers[speaker], imported, &[]);
+        let bounded = crate::body::candidate_evidence(speakers[speaker], imported, &cited);
         proptest::prop_assert!(crate::trust::source_rank(bounded) <= crate::trust::source_rank(alone));
-        if let Some(label) = label {
-            proptest::prop_assert!(crate::trust::source_rank(bounded) <= crate::trust::source_rank(label));
-        } else {
+        for label in &cited {
+            proptest::prop_assert!(crate::trust::source_rank(bounded) <= crate::trust::source_rank(*label));
+        }
+        if cited.is_empty() {
             proptest::prop_assert_eq!(bounded, alone);
         }
     }

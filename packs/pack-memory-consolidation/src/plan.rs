@@ -29,6 +29,9 @@ pub enum SourceRead {
     QuoteMissing,
     /// Read at the pinned version, the quote at its span.
     QuoteAtSpan,
+    /// The candidate names another place than the round's, or its text row or a cited row stands at another place
+    /// than the one it names.
+    NotOnePlace,
 }
 
 /// The quote-at-span check on the text of a pinned source: both spans lie in the text on character boundaries, the
@@ -130,6 +133,7 @@ fn before_the_lanes(candidate: &PlanCandidate, rules: &PlanRules) -> Option<Plan
         SourceRead::NotShown => Planned::Refused(RefusedWhy::SourceNotShown),
         SourceRead::Moved => Planned::Refused(RefusedWhy::SourceMoved),
         SourceRead::QuoteMissing => Planned::Refused(RefusedWhy::QuoteNotFound),
+        SourceRead::NotOnePlace => Planned::Refused(RefusedWhy::NotOnePlace),
         SourceRead::QuoteAtSpan if candidate.subject.is_none() => Planned::Refused(RefusedWhy::SubjectNotAnEntity),
         SourceRead::QuoteAtSpan if candidate.predicate.trim().is_empty() || candidate.value.trim().is_empty() => Planned::Refused(RefusedWhy::Unstated),
         SourceRead::QuoteAtSpan if candidate.age_ms < rules.soak_ms => Planned::Held(HeldWhy::Soaking),
@@ -381,7 +385,7 @@ mod tests {
         prop_oneof![Just(Source::UserStated), Just(Source::Observed), Just(Source::Generated), Just(Source::Imported), Just(Source::ToolOutput)]
     }
     fn arb_read() -> impl Strategy<Value = SourceRead> {
-        prop_oneof![6 => Just(SourceRead::QuoteAtSpan), 1 => Just(SourceRead::NotShown), 1 => Just(SourceRead::Moved), 1 => Just(SourceRead::QuoteMissing)]
+        prop_oneof![6 => Just(SourceRead::QuoteAtSpan), 1 => Just(SourceRead::NotShown), 1 => Just(SourceRead::Moved), 1 => Just(SourceRead::QuoteMissing), 1 => Just(SourceRead::NotOnePlace)]
     }
     fn arb_candidate() -> impl Strategy<Value = PlanCandidate> {
         (0u8..3, 0u8..4, arb_source(), arb_read(), 0u8..2, 0u8..2).prop_map(|(value, source, evidence, read, where_, what)| PlanCandidate {
@@ -449,6 +453,7 @@ mod tests {
                     SourceRead::NotShown => Some(RefusedWhy::SourceNotShown),
                     SourceRead::Moved => Some(RefusedWhy::SourceMoved),
                     SourceRead::QuoteMissing => Some(RefusedWhy::QuoteNotFound),
+                    SourceRead::NotOnePlace => Some(RefusedWhy::NotOnePlace),
                     SourceRead::QuoteAtSpan => None,
                 };
                 if let Some(why) = named {

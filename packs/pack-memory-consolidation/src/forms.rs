@@ -192,6 +192,9 @@ pub enum RefusedWhy {
     TaintedEvidence,
     /// It depends on a candidate of the same round that was refused.
     DependsOnRefused,
+    /// The candidate names a place other than the round's one place (the call's), or its text row or a cited row
+    /// stands at another place than the one it names (`consolidate.not_one_place`).
+    NotOnePlace,
 }
 
 // ---- `consolidate.revert`

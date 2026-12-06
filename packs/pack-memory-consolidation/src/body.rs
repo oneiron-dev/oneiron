@@ -3,7 +3,7 @@
 
 use crate::declaration::declaration;
 use crate::forms::*;
-use crate::plan::{PlanCandidate, PlanHead, PlanRules, SourceRead, plan_round, quote_at_span};
+use crate::plan::{PlanCandidate, PlanHead, PlanRules, Planned, SourceRead, plan_round, quote_at_span};
 use crate::strength::{ArchiveCandidate, ArchivePolicy, StrengthScales, StrengthWeights, archive_fence, offered_to_archive, signals_from_evidence, strength_score};
 use crate::trust::{TurnRole, source_meet, turn_trust_class};
 use crate::{PACK, cohort, evidence, keys, kinds, lanes, verbs, words};
@@ -220,10 +220,17 @@ impl ConsolidateBody {
                 _ => None,
             };
             subjects.extend(subject);
-            let (read, age_ms) = self.source_read(cx, view, core, candidate);
-            // The speaker is the caller's word; the pinned record's own label bounds it (need G131 until then).
-            let label = core.memory().read_row(view, &candidate.source.key).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read::<RecordBody>()).map(|body| body.source);
-            let evidence = candidate_evidence(candidate.speaker, candidate.imported, label);
+            // A round is at ONE place, the call's: a candidate that names another is refused by name, alone.
+            let (read, age_ms) = if candidate.place == cx.place { self.source_read(cx, view, core, candidate) } else { (SourceRead::NotOnePlace, 0) };
+            // The speaker is the caller's word; the label of EVERY record the candidate cites bounds it: the pinned
+            // source, the text row and each cited row (a document carries no label until the core's read of a
+            // row's trust, need G131).
+            let labels: Vec<Source> = [&candidate.source.key, &candidate.text_row]
+                .into_iter()
+                .chain(candidate.evidence.iter().map(|cited| &cited.text.key))
+                .filter_map(|key| core.memory().read_row(view, key).filter(|row| row.place.is_inside(&cx.place)).and_then(|row| row.read::<RecordBody>()).map(|body| body.source))
+                .collect();
+            let evidence = candidate_evidence(candidate.speaker, candidate.imported, &labels);
             planned.push(PlanCandidate { subject, predicate: candidate.predicate.clone(), value: candidate.value.clone(), place: candidate.place, source: candidate.source.key.clone(), evidence, read, age_ms });
         }
         let mut heads = Vec::new();
@@ -251,7 +258,8 @@ impl ConsolidateBody {
         // marker) that Memory's write of several derived items takes in ONE act, each landed or refused alone, with
         // one record and the round's row bound to its sources. The core names no such call today, and nothing else
         // stands in its place here: no item is written.
-        Err(Refusal::new(words::NOT_BUILT, format!("the round is planned ({} items for {} candidates) and not written: Memory's write of several derived items is not offered yet; nothing was changed", plan.items.len(), plan.outcomes.len())))
+        let refused: Vec<(usize, &RefusedWhy)> = plan.outcomes.iter().enumerate().filter_map(|(i, outcome)| if let Planned::Refused(why) = outcome { Some((i, why)) } else { None }).collect();
+        Err(Refusal::new(words::NOT_BUILT, format!("the round is planned ({} items for {} candidates; refused by name: {refused:?}) and not written: Memory's write of several derived items is not offered yet; nothing was changed", plan.items.len(), plan.outcomes.len())))
     }
 
     /// What reading a candidate's pinned source and text row through the caller's view gives, and the source's age.
@@ -262,15 +270,18 @@ impl ConsolidateBody {
         if source.version() != candidate.source.version {
             return (SourceRead::Moved, age_ms);
         }
-        // Every cited row stands at the version named; the first citation is the text row and its quote.
+        // Every cited row stands at the version named and at the candidate's one place; the first citation is the
+        // text row and its quote.
         for cited in &candidate.evidence {
             match shown(&cited.text.key) {
                 None => return (SourceRead::NotShown, age_ms),
                 Some(row) if row.version() != cited.text.version => return (SourceRead::Moved, age_ms),
+                Some(row) if row.place != candidate.place => return (SourceRead::NotOnePlace, age_ms),
                 Some(_) => {}
             }
         }
         let text = match shown(&candidate.text_row) {
+            Some(row) if row.place != candidate.place => return (SourceRead::NotOnePlace, age_ms),
             Some(row) if candidate.text_row.table == TABLE_RECORD => row.read::<RecordBody>().map(|body| body.text),
             Some(_) if candidate.text_row.table == TABLE_ENTITY => Id::from_stored(&candidate.text_row.key).and_then(|id| core.memory().read_document(view, EntityId(id))),
             _ => None,
@@ -626,11 +637,11 @@ fn memorys_frame(cx: &ActContext, key: &RowKey) -> Vec<u8> {
 }
 
 /// The trust a candidate's words carry as evidence: the class of its speaker (words of a tool, of the system or of an
-/// unknown speaker are a tool's output, the least trust), never above the label of the record it was read from when
-/// that is a record (what arrives is data: a caller who names a person as the speaker of a tool's output gains
-/// nothing). A source that is no record (a document) has no label to bound it until the core's read of a row's
-/// trust (need G131).
-pub fn candidate_evidence(speaker: Speaker, imported: bool, label: Option<Source>) -> Source {
+/// unknown speaker are a tool's output, the least trust), never above the label of ANY record it cites (what arrives
+/// is data: a caller who names a person as the speaker of a tool's output, or who points at a trusted record beside
+/// a tool's, gains nothing). A source that is no record (a document) has no label to bound it until the core's read
+/// of a row's trust (need G131).
+pub fn candidate_evidence(speaker: Speaker, imported: bool, labels: &[Source]) -> Source {
     let role = match speaker {
         Speaker::Person => TurnRole::User,
         Speaker::Agent => TurnRole::Assistant,
@@ -638,7 +649,7 @@ pub fn candidate_evidence(speaker: Speaker, imported: bool, label: Option<Source
         Speaker::System | Speaker::Tool | Speaker::Injected | Speaker::Unknown => TurnRole::Other,
     };
     let spoken = turn_trust_class(role, imported).unwrap_or(Source::ToolOutput);
-    label.map_or(spoken, |label| source_meet(spoken, label))
+    labels.iter().fold(spoken, |trust, label| source_meet(trust, *label))
 }
 
 /// The members of each marker over the live replacements of one claim: grouped by place first, one group for each
