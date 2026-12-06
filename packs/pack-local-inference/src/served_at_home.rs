@@ -2,8 +2,8 @@
 //! THE NO-PAYMENT LINE. A call served on this machine costs nothing and pays nobody: the answer carries the model's
 //! parts and its usage as the organ counted it, names no other model (`model_answered` is None: the request's model
 //! is the one that answered), and is whole (`partial` None unless a part failed). The declaration holds the rest,
-//! proved in the tests below: no verb of the pack declares money, no entry calls a port, no request row is of the
-//! class Pay, no effect is guarded.
+//! proved in the tests below: no verb of the pack declares money, the serve entry calls no port (the fetch calls
+//! the one read outside, a GET), no request row is of the class Pay, no effect is guarded.
 
 use crate::forms::slot::{Failure, Finish, Part, SlotAnswer, Terminal, Usage};
 
@@ -24,8 +24,12 @@ mod tests {
         assert!(!d.verbs.is_empty());
         for verb in &d.verbs {
             assert!(verb.money.is_none(), "{} declares money", verb.name);
-            assert!(verb.ports.is_empty(), "{} calls a port", verb.name);
+            // The serve and describe entries call no port at all; the fetch calls only the source's read.
+            let allowed: &[&str] = if verb.name == crate::jobs::FETCH { &["local.source.file"] } else { &[] };
+            assert!(verb.ports.iter().all(|call| allowed.contains(&call.operation.as_str())), "{} calls a port", verb.name);
         }
+        let reaches: Vec<_> = d.ports_offered.iter().flat_map(|port| port.operations.iter().map(|op| op.reach)).collect();
+        assert_eq!(reaches, vec![core_pack_api::Reach::ReadOutside]);
         assert!(d.effects.iter().all(|effect| !effect.guarded));
         assert!(d.requests.shapes.iter().all(|shape| shape.class != RequestClass::Pay && shape.method == "GET"));
     }

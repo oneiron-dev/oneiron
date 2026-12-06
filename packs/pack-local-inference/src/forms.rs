@@ -12,6 +12,9 @@ pub mod names {
     pub const WEIGHTS_NAMED: Name = Name::new("local.form.weights_named");
     pub const WEIGHTS_STATUS: Name = Name::new("local.form.weights_status");
     pub const CORE_FRAME: Name = Name::new("local.form.core_frame");
+    /// The core's request frame and the far side's answer, on the port `local.source`.
+    pub const REQUEST_FRAME: Name = Name::new("local.form.request_frame");
+    pub const FAR_ANSWER: Name = Name::new("local.form.far_answer");
 }
 
 /// A model's file as its pin names it: a plain relative path, its SHA-256 as 64 lowercase hex digits, its length.

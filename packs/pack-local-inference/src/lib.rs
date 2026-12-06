@@ -97,6 +97,15 @@ pub mod keys {
     pub const TRACE_CAPACITY: Name = Name::new("local.trace.capacity");
 }
 
+/// The port the pack offers for its one outside request, and its one operation (a read outside the vault).
+pub mod ports {
+    use super::Name;
+    /// The weights' source: the hub that serves a pinned file.
+    pub const SOURCE: Name = Name::new("local.source");
+    /// A GET of one pinned file, no body, no login.
+    pub const SOURCE_FILE: Name = Name::new("local.source.file");
+}
+
 /// The effects.
 pub mod effects {
     use super::Name;

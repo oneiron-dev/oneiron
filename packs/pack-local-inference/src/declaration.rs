@@ -2,7 +2,7 @@
 
 use crate::forms::names as form;
 use crate::leans_on::{FORM_NOTHING, FORM_SLOT_ANSWER, FORM_SLOT_DESCRIBED, FORM_SLOT_REQUEST, MODEL_SLOT, MODEL_SLOT_DESCRIBE, MODEL_SLOT_SERVE};
-use crate::{PACK, effects, jobs, keys, kinds, verbs, words};
+use crate::{PACK, effects, jobs, keys, kinds, ports, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
@@ -11,7 +11,7 @@ use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
-use core_pack_api::{BodyForm, ContentHash, Declaration, EffectDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version};
+use core_pack_api::{BodyForm, PortDecl, PortOperation, Reach, ContentHash, Declaration, EffectDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 1, 0);
@@ -39,6 +39,7 @@ pub fn declaration() -> Declaration {
     // Armed for one wanted pin, due at once; on the machine that wants; late: run once.
     d.jobs = vec![JobDecl::new(jobs::FETCH, When::PerArming).at_its_subject().under_power(jobs::FETCH).may_be_taken_again()];
     d.ports_filled = vec![MODEL_SLOT];
+    d.ports_offered = vec![PortDecl::new(ports::SOURCE, form::REQUEST_FRAME, form::FAR_ANSWER).with(PortOperation::new(ports::SOURCE_FILE, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER))];
     d.words.error_words = words::ALL.to_vec();
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::STATUS, verbs::WANT, verbs::DROP] }];
     d.grant_asked = GrantAsked { powers: [jobs::FETCH, verbs::SLOT_SERVE, verbs::SLOT_DESCRIBE].into_iter().collect() };
@@ -58,7 +59,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     vec![
         VerbDecl::read(verbs::STATUS, form::NOTHING, form::WEIGHTS_STATUS),
         VerbDecl::write(verbs::WANT, form::WANT_ASKED, form::WEIGHTS_NAMED, classes::REVERSIBLE_WORK, by(verbs::DROP), &fx),
-        VerbDecl::write(jobs::FETCH, form::CORE_FRAME, form::WEIGHTS_NAMED, classes::REVERSIBLE_WORK, by(verbs::DROP), &[effects::ROWS, effects::FILE_FETCHED]),
+        VerbDecl::write(jobs::FETCH, form::CORE_FRAME, form::WEIGHTS_NAMED, classes::REVERSIBLE_WORK, by(verbs::DROP), &[effects::ROWS, effects::FILE_FETCHED])
+            .calling(ports::SOURCE, ports::SOURCE_FILE),
         VerbDecl::write(verbs::DROP, form::WEIGHTS_NAMED, form::WEIGHTS_NAMED, classes::REVERSIBLE_WORK, by(verbs::WANT), &fx),
         VerbDecl::read(verbs::SLOT_DESCRIBE, FORM_NOTHING, FORM_SLOT_DESCRIBED).filling(MODEL_SLOT, MODEL_SLOT_DESCRIBE),
         serve,
