@@ -13,7 +13,7 @@ of its own: such a step is closed `NotCarried` and the run fails with `loop.prog
 run fills is marked `NEEDS[CARRY-SEAT]`.
 
 ## The three numbers (on the builders' machine)
-- The carried part's run (Sun 6 Dec, agent-loop-5): code +34 lines (`body/carry.rs` 32, two in `lib.rs`), comments
+- The carried part's run (Sun 6 Dec, agent-loop-5): code +35 lines (`body/carry.rs` 32, one in `body/mod.rs`, two in `lib.rs`), comments
   re-marked from G34 to CARRY-SEAT; tests +225 lines (`tests/agent_loop/carried.rs`, five doors through the base host). After the merge of the carried call
   `tools/test_change.py pack-agent-loop` 83 passed in 379.8 s (build 195.2 s, run 184.6 s) with the load average
   near 63 (other builders' builds); a warm build of the test binary after adding one test file 11.7 s.
