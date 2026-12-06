@@ -82,6 +82,12 @@ members (26). The departures kept, one line each (why it is better, what the old
   the round and FIX 7019 (serial width from the actual slices, the full read set pinned) is ported when children run;
   nothing today fans out on it.
 
+Pure modules that no verb reaches yet (line 39 of the second reading): `retry_close` (the close of a retried answer,
+G9), `preference` (an observed preference's bar and FIX 3079's pair rule; the open-marker read keeps FIX 3079's
+standing rule live), `selection` (a round's choice of candidates, G49), `strength::record_verified_sources` and
+`cohort::group_claims_into_cohorts` (likeness, G201), `demotion` (G130). Their tests prove the ported rules on values;
+none is counted as a sentence of the gate. `heads` is removed: its live rules stand in the plan.
+
 ## The old lines (old paths relative to the old repository at commit fc850abbb26)
 | New | Lines | Old it stands for | Old lines |
 |---|---|---|---|

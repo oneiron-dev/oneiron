@@ -14,7 +14,6 @@ mod declaration;
 pub mod demotion;
 pub mod evidence;
 pub mod forms;
-pub mod heads;
 pub mod lanes;
 pub mod paging;
 pub mod plan;

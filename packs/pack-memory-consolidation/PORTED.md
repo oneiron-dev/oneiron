@@ -80,7 +80,8 @@ after a one-line edit 0.33 s (median of 3), the workspace check after it 0.47 s,
   -> bool` (FIX 3079)
   | NOT KEPT: answers that are maps or lists (key order blind, every qualifier equal) wait for the value form; text only
   here. Which turn is the person's own (speaker against the agent's names) and which session is live: reads.
-- `heads` (103 lines) | `dreamer_consolidation/resources/prior.rs` (336; lines 151 to 260) and
+- `heads` (103 lines; REMOVED by the second mend run: its live rules, the one-head restatement and FIX 12043, stand
+  in `plan::plan_round`, below) | `dreamer_consolidation/resources/prior.rs` (336; lines 151 to 260) and
   `dreamer_consolidation/resources/restated.rs` (197; lines 1 to 101, FIX 12043) | `head_standing(bool, bool, bool,
   &Place, &Place) -> Option<Standing>`; `HeadIndex::new(&[(ClaimId, CandidateKeys)])`, `HeadIndex::matching(&self,
   &CandidateKeys) -> Vec<(ClaimId, bool)>`; `route_heads(&[CandidateKeys], &HeadIndex, Vec<ConflictSet>) ->

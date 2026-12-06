@@ -190,8 +190,15 @@ fn installed_and_used_with_no_step_by_hand() {
         evidence: vec![Cited { text: at.clone(), quote: ByteSpan { start: 4, end: 15 }, whitespace_folded: false }],
         witnesses: vec![at.clone()],
     };
-    let rows_before = vault.stored_rows().len();
-    vault.reopen();
+    // Every row of Memory's tables and of this pack's, with its version: the baseline the round must leave as it is
+    // (line 41 of the reading: a count of claims would not see a rewrite or an evidence write).
+    let memory_rows = |vault: &mut Vault| -> Vec<(RowKey, Id)> {
+        let rows = vault.stored_rows();
+        vault.reopen();
+        rows.into_iter().filter(|(key, _)| key.table.as_str().starts_with("memory.") || key.table.as_str().starts_with("consolidate.")).map(|(key, row)| (key, row.version())).collect()
+    };
+    let before = memory_rows(&mut vault);
+    assert!(before.iter().any(|(key, _)| key.table == TABLE_CLAIM) && before.iter().any(|(key, _)| key == &said), "the baseline holds the claim and the source");
     let apart = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: vec![candidate(home()), candidate(elsewhere())] }, home()));
     assert_eq!(apart.word, words::NOT_ONE_PLACE, "{apart:?}");
     // A candidate that cites more quotes than one round reads refuses the round, naming the ceiling.
@@ -202,9 +209,7 @@ fn installed_and_used_with_no_step_by_hand() {
     let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: vec![candidate(home())] }, home()));
     assert_eq!(refusal.word, words::NOT_BUILT, "{refusal:?}");
     assert!(refusal.why.contains("1 items for 1 candidates"), "the round was planned up to its items: {}", refusal.why);
-    let claims_after = vault.stored_rows().into_iter().filter(|(key, _)| key.table == TABLE_CLAIM).count();
-    vault.reopen();
-    assert_eq!(claims_after, 1, "no claim was written by the round: {rows_before} rows stood before it");
+    assert_eq!(memory_rows(&mut vault), before, "no row of Memory or of the pack was written, rewritten or deleted by the round");
 }
 
 /// Sentence 5, the parts that stand today: after a close, a reopen and a tick the upkeep has counted the claims and

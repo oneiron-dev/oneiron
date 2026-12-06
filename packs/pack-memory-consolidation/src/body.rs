@@ -698,7 +698,7 @@ impl ConsolidateBody {
 
 /// The frame of a call of one of Memory's verbs on the row at `key`, at the act's own place.
 fn memorys_frame(cx: &ActContext, key: &RowKey) -> Vec<u8> {
-    encode(&ActInput { place: Some(cx.place), args: encode(key), ..ActInput::default() })
+    ActInput { place: Some(cx.place), args: encode(key), ..ActInput::default() }.encode()
 }
 
 /// The trust a candidate's words carry as evidence: the class of its speaker (words of a tool, of the system or of an
