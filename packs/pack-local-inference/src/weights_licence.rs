@@ -110,7 +110,8 @@ pub fn card_licence(card: &[u8]) -> Option<String> {
     let (at, None) = ({ let mut keys = (0..front.len()).filter(|&at| may_be_the_license_key(front[at])); (keys.next()?, keys.next()) }) else { return None };
     let value = front[at].strip_prefix("license:")?.trim();
     let continued = front[at + 1..].iter().find(|line| !line.trim().is_empty()).is_some_and(|line| line.starts_with([' ', '\t']));
-    if !closed || continued || leaves_a_value_open(&front[..at]) {
+    let document_ended = front[..at].iter().any(|line| line.trim_end() == "..." || line.starts_with('%'));
+    if !closed || continued || document_ended || leaves_a_value_open(&front[..at]) {
         return None;
     }
     let id = one_quote_pair(value).unwrap_or(value).trim();
@@ -274,7 +275,8 @@ mod tests {
 
     /// The same fault in other forms: the line read must not take an id that a YAML reader reads otherwise. A second
     /// key a YAML reader reads as `license` (spaced, quoted, escaped, explicit, aliased), a value continued on the next
-    /// line, or a `license:` line inside a value an earlier line left open: the id is unclear, so the line is asked.
+    /// line, a `license:` line inside a value an earlier line left open, or one after a document end (`...`) or a
+    /// directive (`%`): the id is unclear, so the line is asked.
     #[test]
     fn a_licence_line_that_a_yaml_reader_reads_otherwise_names_none() {
         for card in [
@@ -292,6 +294,8 @@ mod tests {
             b"---\ntags: [a, \"]\nlicense: apache-2.0\n\"]\n---\n",
             b"---\ntags: [a,\nlicense: apache-2.0]\n---\n",
             b"---\nwidget:\n- text: {a: b,\nlicense: apache-2.0}\n---\n",
+            b"---\ntags: x\n...\nlicense: apache-2.0\n---\n",
+            b"---\n%TAG ! tag:example.com,2026:\nlicense: apache-2.0\n---\n",
         ] {
             assert_eq!(card_licence(card), None, "{}", String::from_utf8_lossy(card));
         }
