@@ -1,14 +1,14 @@
 # pack-memory-consolidation: notes of the first build and its first mend run (pack `consolidate`)
 
 ## The three numbers (on the builders' machine, shared with other builders)
-- Lines of Rust: 3,167 of code (`src/` without its test modules) and 2,212 of tests (1,232 in the test modules of
+- Lines of Rust: 3,173 of code (`src/` without its test modules) and 2,212 of tests (1,232 in the test modules of
   `src/`, 980 in `tests/memory_consolidation/main.rs`, one binary). The first mend run of Sun 6 Dec added 4 lines of
-  code (net) and 595 of tests; the second added 52 of code (net: `heads` went, 103 lines; `paging` came, 38) and 168
+  code (net) and 595 of tests; the second added 58 of code (net: `heads` went, 103 lines; `paging` came, 38) and 168
   of tests. The old lines this build stands for: the table below.
 - `cargo check -p pack-memory-consolidation` after a one-line edit: see "Seconds" at the end of this page.
-- `python3 -I tools/test_change.py pack-memory-consolidation` after a one-line edit: 12.2 to 15.3 s at a load of 7 to
-  19 (80 tests: 63 of the pure parts and the declaration, 17 doors through the base host; the doors' binary runs in
-  9 to 11 s, two at a time).
+- `python3 -I tools/test_change.py pack-memory-consolidation` after a one-line edit: 19.7 to 22.3 s at a load of 12
+  to 46 (87 tests: 67 of the pure parts and the declaration, 20 doors through the base host; the doors' binary runs
+  in 14 s, two at a time).
 
 ## The gate, sentence by sentence (the brief's section 6)
 What stands today: the reads (`consolidate.cohorts`, `consolidate.strength.page`, `consolidate.conflict.page`,
@@ -166,6 +166,8 @@ inside it), `RefusedWhy::NotOnePlace` is appended, `UpkeepRun` and `Health` gain
 answers `consolidate.not_built` past every fence until MC-3.
 
 ## Seconds
+The second mend run, Sun 6 Dec 10:15 at a load of 14 to 38: `cargo check -p pack-memory-consolidation` after a touch
+of `plan.rs`, `body.rs`, `paging.rs`: 4.6, 0.4, 0.4 s. `test_change.py`: build 5.8 to 8.0 s, run 13.9 to 14.2 s.
 The mend run, Sun 6 Dec 09:29 at a load of 7 to 13: `cargo check -p pack-memory-consolidation` after a touch of
 `src/lib.rs`, three times: 4.9, 0.5, 0.5 s. `test_change.py`: build 1.7 to 4.3 s, run 9 to 11 s.
 The first build, measured Sun 6 Dec on the builders' machine at a load average of 90 to 98 on 32 threads (other builders at work):
