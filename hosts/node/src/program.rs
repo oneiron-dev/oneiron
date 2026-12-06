@@ -1,8 +1,11 @@
 //! The command line of a host program: the base host's (`host-node`, which links no pack) and that of a host crate
 //! that links packs (`hosts/home`, the program `oneiron`). Its commands:
 //!
-//! - `<program> make <data> <keys> [--first-person <name>]`: makes the vault in the empty data folder (its Owner
-//!   holds the key on this machine) and prints `made vault <id> on machine <id>, commit N`. With `--joining`, it
+//! - `<program> make <data> <keys> [--first-person <name>] [--recovery-kit <file>]...`: makes the vault in the empty
+//!   data folder (its Owner holds the key on this machine) and prints `made vault <id> on machine <id>, commit N`.
+//!   The vault's recovery kit (the seed of the two keys of its first recovery root) is kept in no folder of the
+//!   vault: each `--recovery-kit` names a new file the Owner wants it in (another disk, a stick), and with none named
+//!   its text is printed once on the standard error. A vault that `run` or the turns command makes prints it too. With `--joining`, it
 //!   makes an empty copy that joins a vault by a pairing (`pair answer`, which names its machine), and prints `made a
 //!   copy to join a vault, commit N; ...`.
 //! - `<program> run <data> <keys> [--seats <path>] [--peer <machine>=<door>]...`: opens the vault and serves its
@@ -144,7 +147,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
-        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] < turn | key new <folder> [--person <id>] | install <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
+        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] < turn | key new <folder> [--person <id>] | install <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
         ExitCode::from(2)
     }
 
@@ -158,12 +161,16 @@ impl Program {
     }
 
     fn make(&self, data: &str, keys: &str, rest: &[&str]) -> ExitCode {
-        let (mut first_person, mut start) = (String::new(), Start::OwnersKey);
+        let (mut first_person, mut start, mut kits) = (String::new(), Start::OwnersKey, Vec::new());
         let mut words = rest.iter();
         while let Some(word) = words.next() {
             match (*word, words.clone().next()) {
                 ("--first-person", Some(name)) => {
                     first_person = (*name).to_string();
+                    words.next();
+                }
+                ("--recovery-kit", Some(at)) => {
+                    kits.push(*at);
                     words.next();
                 }
                 ("--joining", _) => start = Start::Joining,
@@ -176,7 +183,7 @@ impl Program {
             eprintln!("host.not_empty: the folder {data} already holds a vault; `{} run {data} {keys}` opens it", self.name);
             return ExitCode::from(1);
         }
-        let host = match open(Opening { first_person, start, ..self.opening(data, keys) }) {
+        let mut host = match open(Opening { first_person, start, recovery_kit: kits.iter().map(PathBuf::from).collect(), ..self.opening(data, keys) }) {
             Ok(host) => host,
             Err(code) => return code,
         };
@@ -188,6 +195,7 @@ impl Program {
         }
         let vault = host.gate().open_report().ok().and_then(|report| report.vault).map_or_else(|| "-".to_string(), |v| v.0.to_hex());
         println!("made vault {vault} on machine {}, commit {}", host.gate().machine().to_hex(), host.gate().seq());
+        hand_kit(&mut host, &kits);
         host.close();
         ExitCode::SUCCESS
     }
@@ -234,6 +242,7 @@ impl Program {
             Ok(host) => host,
             Err(code) => return code,
         };
+        hand_kit(&mut host, &[]);
         host.hear_at_door(path.given());
         for machine in peers {
             host.meet(machine);
@@ -286,8 +295,23 @@ impl Program {
             });
         }
         println!("closed at commit {} after {turns} turns", host.gate().seq());
+        hand_kit(&mut host, &[]);
         host.close();
         ExitCode::SUCCESS
+    }
+}
+
+/// Hands the Owner the recovery kit of a vault this command just made. The files he named hold it already
+/// (`written`); with none named its text is printed here, once, on the standard error (the standard output keeps
+/// the command's own line): this program keeps it in no file.
+fn hand_kit(host: &mut Host, written: &[&str]) {
+    let Some(kit) = host.take_recovery_kit() else { return };
+    for at in written {
+        eprintln!("recovery kit written to {at}");
+    }
+    if written.is_empty() {
+        eprintln!("recovery kit of this vault, printed once and kept in no file by this program (the way back in when this machine's keys are lost; `make <data> <keys> --recovery-kit <file>` writes it to a file instead):");
+        eprint!("{}", kit.as_str());
     }
 }
 

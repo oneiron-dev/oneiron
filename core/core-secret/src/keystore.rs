@@ -41,6 +41,10 @@ pub const PURPOSE_KNOWN_VALUE: Purpose = Purpose::new("secret.known_value");
 pub const PURPOSE_FILE_PIECE: Purpose = Purpose::new("secret.store_file_piece");
 /// The purpose of the keystore's sealed file.
 pub const PURPOSE_KEYSTORE_FILE: Purpose = Purpose::new("secret.keystore_file");
+/// The purpose of the seed of a recovery kit's authority key, made from the kit's seed.
+pub const PURPOSE_KIT_AUTHORITY_KEY: Purpose = Purpose::new("secret.kit_authority_key");
+/// The purpose of the seed of a recovery kit's second key, made from the kit's seed.
+pub const PURPOSE_KIT_SECOND_KEY: Purpose = Purpose::new("secret.kit_second_key");
 
 /// The version of the sealed format of the Store's files: the one envelope format.
 pub const FILE_SEAL_FORMAT: u8 = crate::envelope::ENVELOPE_FORMAT;
@@ -84,6 +88,9 @@ struct Disk {
 pub struct Keystore {
     /// Each signing key as its seed, with its public key.
     keys: BTreeMap<KeyHandle, (Secret32, PublicKey)>,
+    /// The signing keys of `keys` held for this process only (a recovery kit's two, [`Keystore::hold_kit`]): no save
+    /// writes them, so they are never in the keystore's file.
+    held_only: BTreeSet<KeyHandle>,
     /// The seed of this machine's one key to receive what is sealed for it (card T26).
     receiving: Option<Secret32>,
     file_keys: BTreeMap<Id, Secret32>,
@@ -130,6 +137,7 @@ impl Keystore {
     pub fn in_memory() -> Keystore {
         Keystore {
             keys: BTreeMap::new(),
+            held_only: BTreeSet::new(),
             receiving: None,
             file_keys: BTreeMap::new(),
             wrapping: BTreeMap::new(),
@@ -287,6 +295,29 @@ impl Keystore {
         let handle = self.make_signing_key();
         let _ = self.save();
         handle
+    }
+
+    /// Holds the two signing keys of the recovery kit whose seed is `seed` (card T24: the authority key and the kit's
+    /// second key, each made from the seed alone), in memory and NOT in the keystore's file: they sign like a kept
+    /// key, and no save writes them. The seed is the kit's: whoever holds the kit makes both keys again, on any
+    /// machine. Gives the handles of the authority key and of the second key.
+    pub fn hold_kit(&mut self, seed: &[u8; 32]) -> (KeyHandle, KeyHandle) {
+        let mut hold = |purpose: Purpose| {
+            let key = Secret32(*Id::of_secret(purpose, &[seed]).as_bytes());
+            let public = public_of(&key.0);
+            let handle = KeyHandle(public.id());
+            self.keys.insert(handle, (key, public));
+            self.held_only.insert(handle);
+            handle
+        };
+        (hold(PURPOSE_KIT_AUTHORITY_KEY), hold(PURPOSE_KIT_SECOND_KEY))
+    }
+
+    /// Lets go of every key [`Keystore::hold_kit`] holds: from here on only the kit signs with them.
+    pub fn let_kit_go(&mut self) {
+        for handle in std::mem::take(&mut self.held_only) {
+            self.keys.remove(&handle);
+        }
     }
 
     /// The public key of a kept key.
@@ -715,7 +746,7 @@ impl Keystore {
 
     fn encode(&self) -> Writer {
         let size = 1
-            + 4 + self.keys.len() * (33 + 32)
+            + 4 + (self.keys.len() - self.held_only.len()) * (33 + 32)
             + 4 + self.file_keys.len() * (33 + 32)
             + 4 + self.wrapping.len() * (33 + 32)
             + 1 + 32
@@ -725,8 +756,8 @@ impl Keystore {
             + part_keys::encoded_len(&self.part_keys);
         let mut w = Writer::with_capacity(size);
         w.u8(CONTENTS_VERSION);
-        w.count(self.keys.len());
-        for (h, (seed, _)) in &self.keys {
+        w.count(self.keys.len() - self.held_only.len());
+        for (h, (seed, _)) in self.keys.iter().filter(|(h, _)| !self.held_only.contains(h)) {
             w.id(&h.0);
             w.bytes32(&seed.0);
         }

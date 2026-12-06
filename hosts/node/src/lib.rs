@@ -30,7 +30,7 @@ use core_base::register::{Name, Refusal};
 use core_gate::Gate;
 use core_gate::core_body::part_b::effects::OUTSIDE_USE;
 use core_gate::effect::OutsidePort;
-use core_gate::open::{FreshSource, OpenArgs, Start, StoreAt};
+use core_gate::open::{FreshSource, OpenArgs, RecoveryRoot, Start, StoreAt};
 use core_gate::receive::ReceiveReport;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Ports, Times};
@@ -44,9 +44,11 @@ use core_rows::scope::{Moment, Place};
 use core_secret::Keystore;
 use outside::{HttpPort, Network, NoPath, OsRandom, SharedPath, SteadyStd, SystemClock};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 /// What a host is handed at open: where the vault is on this machine's disk, and every value through which the engine
 /// reaches outside itself.
@@ -83,6 +85,55 @@ pub struct Opening {
     pub line_raise_allowed: bool,
     /// The bounds of what one turn of the loop carries to the other machines of the vault.
     pub carriage: Carriage,
+    /// Where the Owner says the recovery kit goes when this open makes the vault (start A on an empty Store's
+    /// folder): each file named is made new, readable by its owner alone, and holds the kit's text
+    /// ([`RECOVERY_KIT_HEAD`]). The kit's seed gives the two keys of the vault's first recovery root, and this
+    /// program keeps it on no disk: not in the keystore's folder, not in the Store's. With no file named, the kit's
+    /// text is [`Host::take_recovery_kit`]'s alone, for the opener to hand to the Owner.
+    pub recovery_kit: Vec<PathBuf>,
+}
+
+/// The first line of a recovery kit's text. The second line is the kit's seed, 64 hex characters: the seed alone
+/// gives the authority key and the second key of the recovery root (`core_secret::Keystore::hold_kit`).
+pub const RECOVERY_KIT_HEAD: &str = "oneiron recovery kit 1";
+
+/// The host's word when a file the Owner named for the recovery kit was not written; nothing was made.
+pub const RECOVERY_KIT_NOT_WRITTEN: Name = Name::new("host.recovery_kit_not_written");
+
+/// The text of the kit whose seed is `seed`.
+fn kit_text(seed: &[u8; 32]) -> Zeroizing<String> {
+    let mut text = Zeroizing::new(String::with_capacity(RECOVERY_KIT_HEAD.len() + 66));
+    text.push_str(RECOVERY_KIT_HEAD);
+    text.push('\n');
+    core_base::hex::encode_into(seed, &mut text);
+    text.push('\n');
+    text
+}
+
+/// The kit files an open made: removed again when it ends without having made the vault with that kit.
+#[derive(Default)]
+struct KitFiles {
+    made: Vec<PathBuf>,
+    keep: bool,
+}
+
+impl Drop for KitFiles {
+    fn drop(&mut self) {
+        if !self.keep {
+            self.made.iter().for_each(|at| drop(std::fs::remove_file(at)));
+        }
+    }
+}
+
+/// Writes the kit's text to a new file at `at`, readable by its owner alone. A file that is there is left as it is.
+fn write_kit(at: &Path, text: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(at)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
 }
 
 /// The bounds of what one turn of [`Host::run`] carries between machines. Set at open ([`Opening::carriage`]); the
@@ -169,6 +220,7 @@ impl Opening {
             ports: Ports::default(),
             line_raise_allowed: false,
             carriage: Carriage::default(),
+            recovery_kit: Vec::new(),
         }
     }
 }
@@ -218,6 +270,8 @@ pub struct Host {
     /// it last tried at.
     keys_stated: bool,
     keys_tried_at: Option<u64>,
+    /// The text of the recovery kit of the vault this open made, until the opener takes it.
+    kit: Option<Zeroizing<String>>,
 }
 
 /// What the loop knows of its hand-overs to one machine.
@@ -243,8 +297,21 @@ pub struct Turn {
 impl Host {
     /// Opens the vault in the folders given; on an empty folder, makes it.
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
-        let Opening { data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network, mut ports, line_raise_allowed, carriage } = opening;
-        let keystore = Keystore::open(&keys)?;
+        let Opening { data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network, mut ports, line_raise_allowed, carriage, recovery_kit } = opening;
+        let mut keystore = Keystore::open(&keys)?;
+        // The first recovery root of a vault this open makes (start A) is a kit's. Its seed is drawn here; its two
+        // keys are held in memory for the rooting's proof of possession and are in no file of the keystore; its text
+        // is written where the Owner said before anything is made.
+        let kit = matches!(start, Start::OwnersKey).then(|| Zeroizing::new(random.draw(b"recovery kit")));
+        let (mut recovery_root, mut kit_key, mut files) = (RecoveryRoot::MadeHere, None, KitFiles::default());
+        if let Some(seed) = &kit {
+            let (root, second) = keystore.hold_kit(seed);
+            (recovery_root, kit_key) = (RecoveryRoot::Held { root, second }, keystore.public(&root));
+            for at in recovery_kit {
+                write_kit(&at, &kit_text(seed)).map_err(|e| Refusal::new(RECOVERY_KIT_NOT_WRITTEN, format!("the recovery kit was not written to {}: {e}; no vault was made", at.display())))?;
+                files.made.push(at);
+            }
+        }
         let core = core_gate::tables::core_decl()?;
         let place_from_input = core.verbs.iter().chain(compiled.iter().flat_map(|d| &d.verbs)).filter(|v| v.place == core_pack_api::PlaceFrom::Input).map(|v| v.name.clone()).collect();
         let forms = forms::Forms::of(&core, &compiled, &forms);
@@ -264,10 +331,22 @@ impl Host {
             .start(start)
             .first_person(first_person)
             .fresh(random)
+            .recovery_root(recovery_root)
             .line_raise_allowed(line_raise_allowed)
             .open()?;
+        // The kit is this vault's only when this open rooted the vault with it; over a vault that was there, the
+        // files just made hold a seed of nothing and go.
+        files.keep = kit_key.is_some() && gate.first_recovery_root() == kit_key;
+        let kit = kit.filter(|_| files.keep).map(|seed| kit_text(&seed));
         let (met, handed, owed, pieces, waiting) = Default::default();
-        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None, keys_stated: false, keys_tried_at: None })
+        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None, keys_stated: false, keys_tried_at: None, kit })
+    }
+
+    /// The text of the recovery kit of the vault this open made, once: the kit's seed is in no file this program
+    /// chose, so the opener hands this text to the Owner (or names files at open, [`Opening::recovery_kit`]).
+    /// `None` when this open made no vault with an Owner's key, and after the first take.
+    pub fn take_recovery_kit(&mut self) -> Option<Zeroizing<String>> {
+        self.kit.take()
     }
 
     /// The challenge a caller's key signs for the call `call`. The clock is read once, here, and the moment is kept

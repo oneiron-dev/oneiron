@@ -127,11 +127,13 @@ impl FreshSource for SecretFresh {
 /// Where the first recovery root's key comes from (start A, "the first way back in").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryRoot {
-    /// Made in the keystore handed in, beside the owner's key (TRIAL[gate-g6-10]).
+    /// Made in the keystore handed in, beside the owner's key (TRIAL[gate-g6-10]): a way back on the same disk as the
+    /// key it recovers. For a vault that lives in a test; a host that makes a vault in a folder hands in `Held`.
     MadeHere,
-    /// The two keys of a printed kit, which the keystore handed in already holds (put there before the open): the
-    /// authority key and the kit's second key (card T24). The proof of possession names the vault, so it must be
-    /// signed here, after the first act.
+    /// The two keys of a printed kit, which the keystore handed in holds for this open (`Keystore::hold_kit`: in
+    /// memory, never in its file; or keys it keeps, put there before the open): the authority key and the kit's
+    /// second key (card T24). The proof of possession names the vault, so it must be signed here, after the first
+    /// act. At the end of the open the keystore lets the kit's keys go (`Keystore::let_kit_go`).
     Held { root: KeyHandle, second: KeyHandle },
 }
 
@@ -551,6 +553,8 @@ impl Gate {
                 rooting::root(&mut gate, start, times, &extra)?;
             }
         }
+        // A kit's keys were held for the rooting's proof of possession alone: from here on only the kit signs with them.
+        gate.keystore.let_kit_go();
         Ok(gate)
     }
 

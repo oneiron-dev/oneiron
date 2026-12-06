@@ -277,6 +277,12 @@ impl Gate {
     pub fn first_person(&self) -> Option<core_people::PersonId> {
         self.folded.people.first_person()
     }
+
+    /// The authority key of the first person's recovery root, as People's part stands: the public key that names
+    /// the kit which is their way back in. `None` while they have none.
+    pub fn first_recovery_root(&self) -> Option<core_secret::PublicKey> {
+        self.folded.people.recovery_root_of(&self.folded.people.first_person()?)
+    }
 }
 
 /// The purpose of the boot number.

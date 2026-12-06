@@ -66,6 +66,40 @@ fn a_vault_is_made_closed_opened_again_and_answers_the_same() {
     assert_eq!(who_is_in(&mut again, "who after the open"), before, "the same answer after the close and the open");
 }
 
+/// The promise: the recovery kit of a vault made here is written where the Owner said, and its keys are not in the
+/// keystore's folder. After a close the keystore opened again holds no key of the vault's recovery root, and the
+/// kit's seed alone gives that key again. A later open makes no kit; a file that is there is not written over.
+#[test]
+fn the_recovery_kit_goes_where_the_owner_said_and_its_keys_are_not_in_the_keystore() {
+    let m = Machine::new();
+    let elsewhere = tempfile::tempdir().expect("another place");
+    let at = elsewhere.path().join("kit");
+    let mut host = Host::open(Opening { recovery_kit: vec![at.clone()], ..m.opening() }).unwrap_or_else(|r| panic!("the vault is made: {r}"));
+    let root = host.gate().first_recovery_root().expect("start A has a recovery root");
+    let text = std::fs::read_to_string(&at).expect("the kit is where the Owner said");
+    assert_eq!(host.take_recovery_kit().map(|kit| kit.to_string()), Some(text.clone()), "the host hands the same kit, once");
+    assert!(host.take_recovery_kit().is_none());
+    let mut lines = text.lines();
+    assert_eq!(lines.next(), Some(host_node::RECOVERY_KIT_HEAD));
+    let seed: [u8; 32] = core_base::hex::decode(lines.next().expect("the seed's line")).expect("64 hex characters");
+    host.close();
+    let mut keystore = Keystore::open(&m.keys()).expect("the keystore opens again");
+    assert!(!keystore.holds(&core_secret::KeyHandle(root.id())), "the recovery root's key is not in the keystore's folder");
+    assert_eq!(keystore.hold_kit(&seed).0, core_secret::KeyHandle(root.id()), "the kit's seed alone gives the recovery root's key");
+    drop(keystore);
+
+    let again = elsewhere.path().join("again");
+    let mut host = Host::open(Opening { recovery_kit: vec![again.clone()], ..m.opening() }).unwrap_or_else(|r| panic!("the vault opens: {r}"));
+    assert!(host.take_recovery_kit().is_none() && !again.exists(), "an open of a vault that is there makes no kit");
+    assert_eq!(host.gate().first_recovery_root(), Some(root));
+
+    let other = Machine::new();
+    let refusal = Host::open(Opening { recovery_kit: vec![at.clone()], ..other.opening() }).err().expect("a kit file that is there is not written over");
+    assert_eq!(refusal.word, host_node::RECOVERY_KIT_NOT_WRITTEN);
+    assert_eq!(std::fs::read_to_string(&at).expect("the first kit"), text);
+    assert!(std::fs::read_dir(other.data()).map_or(true, |mut entries| entries.next().is_none()), "no vault was made");
+}
+
 /// The promise: a tick with nothing due changes nothing.
 #[test]
 fn a_tick_with_nothing_due_changes_nothing() {

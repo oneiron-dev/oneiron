@@ -296,6 +296,8 @@ pub fn purposes() -> Vec<Purpose> {
         keystore::PURPOSE_KNOWN_VALUE,
         keystore::PURPOSE_FILE_PIECE,
         keystore::PURPOSE_KEYSTORE_FILE,
+        keystore::PURPOSE_KIT_AUTHORITY_KEY,
+        keystore::PURPOSE_KIT_SECOND_KEY,
         FileKeyName::PURPOSE,
         PURPOSE_COMMIT_WITNESS,
         PURPOSE_IMAGE_SEAL,
