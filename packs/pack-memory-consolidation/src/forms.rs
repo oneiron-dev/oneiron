@@ -402,8 +402,7 @@ pub struct Health {
     pub strength_rows: u32,
     /// What the upkeep's own job told in its last run, where the caller is shown its cursor: the writes Memory
     /// refused (the cursor stopped before the subject of the first), the word of the first, and the markers it
-    /// found due and does not write (Memory's write of a pack's claim kind from the pack's own job: need
-    /// CORE-WRITES-PACK-ROWS), counted since its first run.
+    /// found due and did not write: zero since the job opens its markers (the field stays so the form reads).
     #[serde(default)]
     pub upkeep_refused: u32,
     #[serde(default)]
@@ -428,7 +427,8 @@ pub struct UpkeepRun {
     /// The word of the first refusal.
     #[serde(default)]
     pub refused_word: Option<String>,
-    /// Markers found due that this run does not write (the job's own: need CORE-WRITES-PACK-ROWS).
+    /// Markers found due that this run did not write: zero since the job opens its markers (the field stays so the
+    /// form reads).
     #[serde(default)]
     pub markers_owed: u32,
 }
@@ -465,7 +465,8 @@ pub struct CursorRow {
     pub refused: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_word: Option<String>,
-    /// The markers the job found due and does not write, since its first run (need CORE-WRITES-PACK-ROWS).
+    /// The markers the job found due and did not write: zero since the job opens its markers (the field stays so a
+    /// stored cursor reads).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub markers_owed: u32,
 }
