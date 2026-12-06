@@ -22,10 +22,15 @@ use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDe
 pub const PACK: Name = Name::new("program");
 pub const VERSION: Version = Version::new(0, 1, 0);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+/// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
+pub const LAND_SCRIPT: &str = include_str!("land.sh");
 
 /// The kept runs, by work id; and which work a sent request belongs to, by the act it was sent under.
 pub const RUN_ROW: Name = Name::new("program.run_kept");
 pub const SENT_ROW: Name = Name::new("program.sent");
+/// The landings, by the row's work id; and which landing a sent request belongs to, by the act it was sent under.
+pub const LANDING_ROW: Name = Name::new("program.landing_kept");
+pub const LAND_SENT_ROW: Name = Name::new("program.land_sent");
 pub const EFFECT_ROWS: Name = Name::new("program.rows");
 
 /// The host's port a program is started through, and its one operation.
@@ -44,6 +49,12 @@ pub mod verbs {
     pub const READ: Name = Name::new("program.read");
     /// The entry only the core calls: what became of the run.
     pub const OUTCOME: Name = Name::new("program.outcome");
+    /// Write: the row holds its branch and head commit and reads handed-in.
+    pub const HAND_IN: Name = Name::new("program.hand_in");
+    /// Write: the Engine merges the handed-in branch, scans before any push, pushes, and keeps the commit on the row.
+    pub const LAND: Name = Name::new("program.land");
+    /// Read: the landing kept under a row's work id.
+    pub const LANDING: Name = Name::new("program.landing");
 }
 
 pub mod words {
@@ -53,14 +64,21 @@ pub mod words {
     /// The work id is already kept: a run is told once under its id.
     pub const WORK_KEPT: Name = Name::new("program.work_kept");
     pub const NO_SUCH_ENTRY: Name = Name::new("program.no_such_entry");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, WORK_KEPT, NO_SUCH_ENTRY];
+    /// Nothing is handed in under the work id: there is no branch to land.
+    pub const NOT_HANDED_IN: Name = Name::new("program.not_handed_in");
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, WORK_KEPT, NO_SUCH_ENTRY, NOT_HANDED_IN];
 }
 
 pub fn declaration() -> Declaration {
     use forms::names as form;
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(RUN_ROW, RUN_ROW, Shape::Table), KindDecl::new(SENT_ROW, SENT_ROW, Shape::Table)];
+    d.kinds = vec![
+        KindDecl::new(RUN_ROW, RUN_ROW, Shape::Table),
+        KindDecl::new(SENT_ROW, SENT_ROW, Shape::Table),
+        KindDecl::new(LANDING_ROW, LANDING_ROW, Shape::Table),
+        KindDecl::new(LAND_SENT_ROW, LAND_SENT_ROW, Shape::Table),
+    ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
     // The core closes that send not confirmed, and the run is kept as cut.
@@ -70,10 +88,14 @@ pub fn declaration() -> Declaration {
     let mut run = VerbDecl::write(verbs::RUN, form::RUN_ARGS, form::STARTED, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_RUN);
     run.on_outcome = Some(verbs::OUTCOME);
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::OUTCOME, form::OUTCOME, form::NOTHING, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]) };
-    d.verbs = vec![run, VerbDecl::read(verbs::READ, form::WORK, form::RUN_SEEN), outcome];
+    let hand_in = VerbDecl::write(verbs::HAND_IN, form::HAND_IN_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]);
+    // The landing is a program of the pack's own (land.sh) started through the same port.
+    let mut land = VerbDecl::write(verbs::LAND, form::LAND_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_RUN);
+    land.on_outcome = Some(verbs::OUTCOME);
+    d.verbs = vec![run, VerbDecl::read(verbs::READ, form::WORK, form::RUN_SEEN), outcome, hand_in, land, VerbDecl::read(verbs::LANDING, form::WORK, form::LANDING_SEEN)];
     d.grant_asked.powers.insert(verbs::OUTCOME);
     d.requests.shapes = vec![RequestShape { host: HOST.into(), method: METHOD.into(), path: PATH.into(), class: RequestClass::Send }];
-    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: vec![RolePreset { role: MEMBER, powers: vec![verbs::RUN, verbs::READ] }] };
+    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: vec![RolePreset { role: MEMBER, powers: vec![verbs::RUN, verbs::READ, verbs::HAND_IN, verbs::LAND, verbs::LANDING] }] };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

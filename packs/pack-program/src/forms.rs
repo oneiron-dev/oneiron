@@ -13,6 +13,9 @@ pub mod names {
     pub const NOTHING: Name = Name::new("program.form.nothing");
     pub const REQUEST: Name = Name::new("program.form.request");
     pub const ANSWER: Name = Name::new("program.form.answer");
+    pub const HAND_IN_ARGS: Name = Name::new("program.form.hand_in_args");
+    pub const LAND_ARGS: Name = Name::new("program.form.land_args");
+    pub const LANDING_SEEN: Name = Name::new("program.form.landing_seen");
 }
 
 /// `program.run`: the caller's plain work id, the worktree (a folder on the machine whose door is asked), the command
@@ -106,6 +109,64 @@ pub struct ProcessAnswer {
     pub err: Vec<String>,
 }
 
+/// `program.hand_in`: the row's plain work id, the folder of the repository on the machine whose door is asked, the
+/// branch and the head commit the builder hands in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandInArgs {
+    pub work: String,
+    pub repo: String,
+    pub branch: String,
+    pub head: String,
+}
+
+/// `program.land`: the handed-in row's work id, the target branch of the repository, the remote it is pushed to, and
+/// the file of this machine's own patterns for the scan (host names, account names, private paths; empty: none).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandArgs {
+    pub work: String,
+    pub target: String,
+    pub remote: String,
+    pub private: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LandState {
+    HandedIn,
+    Landing,
+    Landed,
+    /// The scan hit: nothing was pushed.
+    Stopped,
+    /// The branch could not merge (or moved, or adds nothing): back to its builder, no failed approach.
+    HandedBack,
+    Failed,
+    Cut,
+}
+
+/// The landing kept under the row's work id, and what `program.landing` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandingSeen {
+    pub work: String,
+    pub repo: String,
+    pub branch: String,
+    pub head: String,
+    pub handed_in_by: Id,
+    pub state: LandState,
+    /// `handed-in`, `landing`, `landed`, `stopped by the scan`, `handed back`, `failed` or `cut`.
+    pub reads: String,
+    pub target: Option<String>,
+    pub remote: Option<String>,
+    pub landed_by: Option<Id>,
+    pub machine: Option<Id>,
+    /// The commit on the target branch and on the remote.
+    pub commit: Option<String>,
+    /// The scan's line: what ran, before the push, and its hits.
+    pub scan: Option<String>,
+    /// What the scan hit (a file and what was found in it, never the text), or the files of the conflict.
+    pub hits: Vec<String>,
+    pub files: Vec<String>,
+    pub why: Option<String>,
+}
+
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<RunArgs>(names::RUN_ARGS);
     w.form::<Started>(names::STARTED);
@@ -115,4 +176,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<()>(names::NOTHING);
     w.bytes(names::REQUEST);
     w.bytes(names::ANSWER);
+    w.form::<HandInArgs>(names::HAND_IN_ARGS);
+    w.form::<LandArgs>(names::LAND_ARGS);
+    w.form::<LandingSeen>(names::LANDING_SEEN);
 }
