@@ -12,7 +12,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, pack_holder, powers};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{ClaimBody, EntityId, Source, Stake, TABLE_CLAIM, claim_of_key};
+use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityId, Source, Stake, TABLE_CLAIM, claim_of_key};
 use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use pack_memory_consolidation::forms::*;
@@ -696,6 +696,7 @@ fn under_the_policy_a_vault_ships_with_the_stewards_archive_is_refused_past_ever
     let replacement = SupersedeClaimInput { old, claim: StateClaimInput { value: "mate".into(), source: Source::ToolOutput, written_from: Vec::new(), origin: b"stated/replacement/0001".to_vec(), subject, ..new.clone() } };
     let proposed = vault.owner_frame(SUPERSEDE_CLAIM, ActInput { place: Some(home()), args: postcard::to_allocvec(&replacement).expect("plain data"), ..ActInput::default() }, home());
     vault.done_or_confirmed(proposed, &SUPERSEDE_CLAIM);
+    assert!(waits_on_a_proposed_replacement(&mut vault, generated), "a replacement waits as proposed; the claim stands");
     let (asks, end) = asks_then_end(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() });
     assert!(reversible(&asks) && end == Err(words::NOT_ARCHIVABLE), "one ask, then a replacement it is shown waits: refused as pending: {asks:?} {end:?}");
     assert_eq!(marks(&mut vault), before, "no archive mark is written");
@@ -725,10 +726,50 @@ fn a_replacement_proposed_while_the_archives_ask_is_open_refuses_the_archive_and
     let new = StateClaimInput { kind: Name::new("memory.claim"), subject, predicate: Name::new("fact.drinks"), value: "mate".into(), holds: Window::ALWAYS, source: Source::ToolOutput, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin: b"stated/replacement/0002".to_vec() };
     let proposed = vault.owner_frame(SUPERSEDE_CLAIM, ActInput { place: Some(home()), args: postcard::to_allocvec(&SupersedeClaimInput { old, claim: new }).expect("plain data"), ..ActInput::default() }, home());
     vault.done_or_confirmed(proposed, &SUPERSEDE_CLAIM);
+    assert!(waits_on_a_proposed_replacement(&mut vault, &generated), "a replacement waits as proposed; the claim stands");
     let ended = ended_after_confirms(&mut vault, &receipt);
     assert_eq!((ended.end, ended.word), (ReceiptEnd::Refused, Some(words::NOT_ARCHIVABLE)), "the body reads the replacement when it runs");
     let marks = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == KIND_ARCHIVE_MARK).count();
     vault.reopen();
     assert_eq!(marks, 0, "nothing was archived");
     assert!(page(&mut vault, false).iter().any(|row| row.claim == generated), "the claim is still shown");
+}
+
+/// The refusal is the pending fence's and no other: a replacement of the claim at `key` is stored as proposed, and the
+/// claim itself is still believed and approved (so every other fence of the archive stands as before).
+fn waits_on_a_proposed_replacement(vault: &mut Vault, key: &RowKey) -> bool {
+    let (_, old) = claim_of_key(key).expect("a claim's key");
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let claims: Vec<(RowKey, ClaimBody)> = rows.into_iter().filter(|(k, _)| k.table == TABLE_CLAIM).filter_map(|(k, row)| row.read::<ClaimBody>().map(|claim| (k, claim))).collect();
+    let proposed = claims.iter().any(|(_, claim)| claim.supersedes == Some(old) && claim.approval == ApprovalState::Proposed);
+    let standing = claims.iter().any(|(k, claim)| k == key && claim.belief == BeliefState::Believed && claim.approval == ApprovalState::Approved);
+    proposed && standing
+}
+
+/// Sentence 6 (line 6 of the reading), its second case: a claim at one project whose source stands at a SIBLING
+/// project. The Owner is given the strength row; a member of the first project only, who does not reach the sibling,
+/// is shown neither the claim (Memory gives a claim to the readers of its sources) nor its strength row, and counts
+/// none. The core stops this case at the claim; the pack's own check of every source stands behind it.
+#[test]
+fn a_member_who_does_not_reach_the_place_of_a_claims_source_is_given_neither_the_claim_nor_its_strength_row() {
+    let mut vault = vault();
+    let (garden, kitchen) = (vault.start_project("garden", world()), vault.start_project("kitchen", world()));
+    let ana = entity(&mut vault, "ana", home());
+    let new = PutRecordInput { kind: Name::new("memory.record"), text: "Ana ordered tea.".into(), fields: Default::default(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: b"inner".to_vec() };
+    let inner: RowKey = core_verb(&mut vault, PUT_RECORD, &new, kitchen);
+    let tea = claim(&mut vault, ana, "tea", Source::UserStated, &[inner], "tea", garden);
+    vault.tick_after(HOUR);
+    let owners: StrengthPage = vault.owner(verbs::STRENGTH_PAGE, &StrengthPageAsked { after: None, limit: 0, offered_to_archive: false }, garden);
+    assert_eq!(owners.rows.into_iter().map(|row| row.claim).collect::<Vec<_>>(), vec![tea.clone()], "the Owner is given the row");
+    let bea = vault.let_in("Bea", Some(garden));
+    let answer = vault.call_as(&bea.key, verbs::COHORTS, &CohortsAsked { subject: RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ana.0.to_stored().to_vec()) }, garden);
+    let found: CohortsFound = decode(&done(answer, &verbs::COHORTS).0);
+    assert!(found.cohorts.iter().all(|c| !c.claims.contains(&tea)), "she is not shown the claim: {found:?}");
+    let answer = vault.call_as(&bea.key, verbs::STRENGTH_PAGE, &StrengthPageAsked { after: None, limit: 0, offered_to_archive: false }, garden);
+    let hers: StrengthPage = decode(&done(answer, &verbs::STRENGTH_PAGE).0);
+    assert!(hers.rows.is_empty(), "{hers:?}");
+    let answer = vault.call_as(&bea.key, verbs::HEALTH, &(), garden);
+    let health: Health = decode(&done(answer, &verbs::HEALTH).0);
+    assert_eq!(health.strength_rows, 0, "{health:?}");
 }
