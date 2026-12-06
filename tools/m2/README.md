@@ -15,3 +15,7 @@ prints exactly one line `step N green: <what ran>` or `step N red: <the first an
 output goes to standard error or comes before it as `passed: ...` lines), and stops its hosts (step 7 alone reads the trial
 vault of the company that stands, and stops nothing). move_in.sh reads a missing file,
 no step line or more than one as red. Nothing under tools/m1 changes for M2.
+
+`bash tools/m2/trial.sh start|upgrade|status` (row m2-trial-vault): the trial vault of the company, standing on A and on B as
+user units and upgraded in place; step 7 reads it. Each verb prints one line `trial vault green: ...` or `trial vault red: ...`.
+The header of trial.sh says what lies in its folder; who makes a place or a room in it adds a line to `places` or `rooms` there.

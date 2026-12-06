@@ -1,0 +1,321 @@
+#!/usr/bin/env bash
+# trial.sh: THE TRIAL VAULT of ja-ocr, the first company that moves in (row m2-trial-vault; M2 step 7, its first half): one vault
+# that stands on two of our machines and is upgraded in place. It is NOT the house's vault: the owner makes that with his own
+# key, nothing of his goes into this one, and whether it is adopted or left behind is his word. Host A is the machine this runs
+# on; host B is reached by ssh at M1_HOST_B (the environment, else m1.env, as tools/m1 reads it).
+#   [M1_HOST_B=<ssh name>] [M1_COMMIT=<commit>] bash tools/m2/trial.sh start|upgrade|status
+# Each verb prints one line, "trial vault green: ..." or "trial vault red: <the first answer that was not the expected one>".
+#   start    makes the vault if it is not there: new and empty, its Owner's key made by `make` on A, B joined and synced as M1's
+#            two machines are (tools/m1/lib.sh), the Owner's own key on B enrolled. Its hosts are user units named
+#            oneiron-ja-ocr-trial on A and on B, and the path between the two doors (OpenSSH's forward) is the unit
+#            oneiron-ja-ocr-trial-path on A; all three are enabled, so they come back after a reboot. A second start changes
+#            nothing (a unit that is not running is started).
+#   upgrade  builds the program of the tree it is run from as M1's grader builds it (run it after merging rebuild), puts the
+#            copy in place on B and then on A, restarts one unit at a time (stopped through its door), writes the commit beside
+#            each copy, and is green only when both machines answer on the new program and hold every note and turn they held
+#            before. It writes the three unit files as this tree states them. Only this verb restarts the units.
+#   status   says what runs and stops nothing: green when A and B answer on the program of one commit, put there by an
+#            upgrade, and the marker note written before that upgrade is read on both.
+# The commit is M1_COMMIT (the starter's word, for a tree copied without its history: the commit of rebuild it is), else the
+# git tree this script is in; a tree with changes is "<commit>+changes", and status is red on it.
+# ON EACH MACHINE, the folder ~/.local/share/oneiron/ja-ocr-trial (mode 700; never in the repo, a log or a hand-in):
+#   bin/oneiron  the COPY of the program the unit runs (never a file of a worktree)
+#   bin/commit   four lines: the commit of that copy, its sha256, the time it was put (seconds), and the verb that put it
+#   data keys    the vault and its keys; the door is keys/door (ONEIRON_DOOR)
+#   A: made      the record of `start`: vault, machine_a, machine_b, owner, host_b
+#   A: places    one place (the JSON `--place` takes) a line; A: rooms, one "<room id> <place>" a line. Who makes a place or a
+#                room in the trial vault adds its line: upgrade reads the notes of each place and the turns of each room
+#                before and after, on both machines.
+#   A: marker    the marker note, four lines: its place, its id as notes.create answered it, a word of its text, the time
+#                (seconds). Who writes the marker note writes this file and adds the place to places.
+#   A: b.door    the forward of B's door; B: a.door, the forward of A's
+#   B: ann       the Owner's own key on B (the name tools/m1/lib.sh reads it by): `--as` it, the Owner speaks at B's door
+# Exit 0 green, 1 red, 2 usage.
+set -uo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+# shellcheck source=../m1/lib.sh
+. "$ROOT/tools/m1/lib.sh"
+case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,33p' "$0"; exit 2 ;; esac
+# No input of its own: each ssh to B would read the caller's standard input.
+exec < /dev/null
+m1_config
+UNIT=oneiron-ja-ocr-trial
+REL=.local/share/oneiron/ja-ocr-trial
+DA=$HOME/$REL
+DB=""; COMMIT=""; NEW=""; NEW_SHA=""; CHANGED=""
+T=$(mktemp -d /tmp/m2-trial.XXXXXX)
+trap 'rm -rf "$T"' EXIT
+M2_LIST='{"kind":null,"tag":null,"about":null,"count":null}'
+
+# the door's clients of tools/m1/lib.sh, at the trial vault's two doors (lib.sh reads the Owner's key on B as $TB/ann)
+oa() { ( cd "$T" && ONEIRON_DOOR=$DA/keys/door timeout "${M1_CALL_SECS:-60}" "$DA/bin/oneiron" "$@" ); }
+ob() { local q; q=$(printf '%q ' "$@"); on_b "cd $DB && ONEIRON_DOOR=$DB/keys/door timeout ${M1_CALL_SECS:-60} $DB/bin/oneiron $q"; }
+# on <a|b> <shell text>; sc <a|b> <systemctl --user words...>
+on() { if [ "$1" = a ]; then bash -c "$2"; else on_b "$2"; fi; }
+sc() { local side=$1; shift; on "$side" "systemctl --user $*"; }
+rec() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1; }
+
+# b_there: B is a second machine that answers ssh; DB is the trial vault's folder there
+b_there() {
+  [ -n "$M1_HOST_B" ] || { WHY="no second machine: M1_HOST_B is not set (nor in $M1_CONF_FILE)"; return 1; }
+  local home; home=$("${M1_SSH[@]}" "$M1_HOST_B" 'echo $HOME' 2> "$T/b.ssh.err") && [ -n "$home" ] || { WHY="ssh to M1_HOST_B failed: $(first "$T/b.ssh.err")"; return 1; }
+  DB=$home/$REL; TB=$DB
+}
+# stands: the trial vault was made from this machine: its record is read, and B is the machine it was made with
+stands() {
+  [ -f "$DA/made" ] || { WHY="no trial vault stands on this machine (no record \`made\` in its folder): \`start\` makes it"; return 1; }
+  A_VAULT=$(rec "$DA/made" vault); A_MACHINE=$(rec "$DA/made" machine_a); B_MACHINE=$(rec "$DA/made" machine_b); OWNER=$(rec "$DA/made" owner)
+  local host; host=$(rec "$DA/made" host_b)
+  [ -z "$M1_HOST_B" ] || [ "$M1_HOST_B" = "$host" ] || { WHY="the trial vault's second machine is $host, and M1_HOST_B names $M1_HOST_B"; return 1; }
+  M1_HOST_B=$host; b_there
+}
+
+# ---- the units
+unit_text() {  # unit_text <folder> <the other machine, or nothing> <its door in the folder>
+  local d=$1 peer=""
+  [ -z "$2" ] || peer=" --peer $2=$d/$3"
+  cat <<EOF
+[Unit]
+Description=The trial vault of ja-ocr: its host on this machine (tools/m2/trial.sh; restarted by its upgrade alone)
+
+[Service]
+ExecStart=$d/bin/oneiron run $d/data $d/keys$peer
+ExecStop=/bin/sh -c 'ONEIRON_DOOR=$d/keys/door $d/bin/oneiron stop; while kill -0 \$MAINPID 2>/dev/null; do sleep 0.2; done'
+TimeoutStopSec=60
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+}
+path_text() {
+  local ssh rm; ssh=$(command -v ssh); rm=$(command -v rm)
+  cat <<EOF
+[Unit]
+Description=The trial vault of ja-ocr: the path between its two doors, each forwarded to the other machine by OpenSSH (tools/m2/trial.sh)
+
+[Service]
+ExecStartPre=-$rm -f $DA/b.door
+ExecStartPre=-$ssh -o BatchMode=yes -o ConnectTimeout=10 $M1_HOST_B rm -f $DB/a.door
+ExecStart=$ssh -N -o BatchMode=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o StreamLocalBindUnlink=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L $DA/b.door:$DB/keys/door -R $DB/a.door:$DA/keys/door $M1_HOST_B
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+}
+# put_unit <a|b> <unit> <text>: the unit's file is that text, written and loaded when it was another
+put_unit() {
+  local side=$1 file=.config/systemd/user/$2.service f=$T/$1.$2.service
+  printf '%s\n' "$3" > "$f"
+  on "$side" "cat \$HOME/$file 2>/dev/null" | cmp -s - "$f" && return 0
+  on "$side" "mkdir -p \$HOME/.config/systemd/user && cat > \$HOME/$file && systemctl --user daemon-reload" < "$f" 2> "$T/unit.err" \
+    || { WHY="the unit file of $2 on ${side^^} was not written and loaded: $(first "$T/unit.err")"; return 1; }
+  CHANGED="$CHANGED the unit file of $2 on ${side^^} written;"
+}
+units() {  # the three unit files as this tree states them
+  put_unit a "$UNIT" "$(unit_text "$DA" "$B_MACHINE" b.door)" && put_unit b "$UNIT" "$(unit_text "$DB" "$A_MACHINE" a.door)" \
+    && put_unit a "$UNIT-path" "$(path_text)"
+}
+# up <a|b> <unit>: enabled and running; a unit that is both is left as it is
+up() {
+  [ "$(sc "$1" is-enabled "$2" 2>/dev/null)" = enabled ] && [ "$(sc "$1" is-active "$2" 2>/dev/null)" = active ] && return 0
+  sc "$1" enable --now "$2" > "$T/up" 2>&1 || { WHY="\`systemctl --user enable --now $2\` on ${1^^} failed: $(first "$T/up")"; return 1; }
+  CHANGED="$CHANGED $2 on ${1^^} enabled and started;"
+}
+# door <a|b>: that machine's door answers status within 30 s (the answer is in $T/<side>.status), for the vault when it is known
+door() {
+  local i
+  for i in $(seq 1 60); do
+    if [ "$1" = a ]; then oa status > "$T/a.status" 2> "$T/a.status.err"; else ob status > "$T/b.status" 2> "$T/b.status.err"; fi && break
+    [ "$i" -lt 60 ] || { WHY="the door on ${1^^} does not answer status in 30 s (unit $UNIT there: $(sc "$1" is-active "$UNIT" 2>&1)): $(first "$T/$1.status.err" "$T/$1.status")"; return 1; }
+    sleep 0.5
+  done
+  [ -z "$A_VAULT" ] || [ "$1" = b ] || grep -q "$A_VAULT" "$T/a.status" || { WHY="\`status\` on A does not show the vault ${A_VAULT:0:12}: $(first "$T/a.status")"; return 1; }
+}
+# runs <a|b>: the sha256 of the program the unit's main process runs
+runs() { on "$1" "p=\$(systemctl --user show -p MainPID --value $UNIT) && [ \"\$p\" -gt 0 ] && sha256sum /proc/\$p/exe | cut -c1-64" 2>/dev/null; }
+
+# ---- the program
+# commit_of_tree: COMMIT, the commit this tree is
+commit_of_tree() {
+  COMMIT=${M1_COMMIT:-}
+  if [ -z "$COMMIT" ] && COMMIT=$(git -C "$ROOT" rev-parse --short=10 HEAD 2>/dev/null); then
+    [ -z "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] || COMMIT="$COMMIT+changes"
+  fi
+  [ -n "$COMMIT" ] || { WHY="no commit is named for this tree: it has no history here, and M1_COMMIT is not set"; return 1; }
+}
+# build: NEW, the program of this tree built as M1's grader builds it (host-node, then the program of hosts/home)
+build() {
+  local pkg="" bin=""
+  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
+  [ -n "$pkg" ] || { WHY="this tree has no program of hosts/home to build"; return 1; }
+  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$T/build.log" 2>&1 \
+    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
+  NEW=$ROOT/target/debug/$bin
+  [ -x "$NEW" ] || { WHY="the build left no program target/debug/$bin"; return 1; }
+  NEW_SHA=$(sha256sum "$NEW" | cut -c1-64)
+}
+# put <a|b>: the new program becomes that machine's copy: written beside it, then moved over it (a running host keeps the file
+# it was started from until its restart)
+put() {
+  if [ "$1" = a ]; then mkdir -p "$DA/bin" && chmod 700 "$DA" && cp "$NEW" "$DA/bin/oneiron.new" 2> "$T/put.err"
+  else on_b "mkdir -p $DB/bin && chmod 700 $DB" 2> "$T/put.err" && scp -q -o BatchMode=yes "$NEW" "$M1_HOST_B:$DB/bin/oneiron.new" 2> "$T/put.err"; fi \
+    && on "$1" "cd \$HOME/$REL/bin && mv oneiron.new oneiron" 2> "$T/put.err" \
+    || { WHY="the program does not get to its place on ${1^^}: $(first "$T/put.err")"; return 1; }
+}
+# runs_new <a|b> <verb>: that machine's door answers and its unit's process runs the new program; the commit is written beside the copy
+runs_new() {
+  door "$1" || return 1
+  local sha; sha=$(runs "$1")
+  [ "$sha" = "$NEW_SHA" ] || { WHY="the unit on ${1^^} runs a program of sha256 ${sha:0:12}, not the new one (${NEW_SHA:0:12}, commit $COMMIT)"; return 1; }
+  printf '%s\n%s\n%s\n%s\n' "$COMMIT" "$NEW_SHA" "$(date +%s)" "$2" | on "$1" "cat > \$HOME/$REL/bin/commit" \
+    || { WHY="the commit was not written beside the copy on ${1^^}"; return 1; }
+}
+
+# ---- what a machine holds
+call_on() { local side=$1; shift; if [ "$side" = a ]; then oa call "$@"; else ob --as "$DB/ann" call "$@"; fi; }
+# holds <a|b> <out>: the id of every note of the places and of every turn of the rooms listed beside the vault, as that
+# machine's door gives them to the Owner now: one "note <id>" or "turn <id>" a line, sorted
+holds() {
+  local side=$1 out=$2 place room after
+  : > "$out.all"
+  while IFS= read -r place; do
+    [ -n "$place" ] || continue
+    call_on "$side" notes.list --place "$place" "$M2_LIST" < /dev/null > "$T/h" 2> "$T/h.err" \
+      && unwrap < "$T/h" | python3 -I -c 'import json, sys; [print("note", n["note"]) for n in json.load(sys.stdin)]' >> "$out.all" 2>> "$T/h.err" \
+      || { WHY="notes.list on ${side^^} does not give the notes of the place $place: $(first "$T/h.err" "$T/h")"; return 1; }
+  done < <(cat "$DA/places" 2>/dev/null)
+  while read -r room place; do
+    [ -n "$room" ] || continue
+    after=null
+    while [ -n "$after" ]; do
+      call_on "$side" talk.read.room --place "$place" "{\"room\":\"$room\",\"after\":$after,\"rows\":null}" < /dev/null > "$T/h" 2> "$T/h.err" \
+        && after=$(unwrap < "$T/h" | python3 -I -c '
+import json, sys
+page = json.load(sys.stdin)
+for t in page["turns"]: print("turn", t["turn"], file=sys.stderr)
+print(json.dumps(page["next_after"]) if page["next_after"] else "")' 2>> "$out.all") \
+        || { WHY="talk.read.room on ${side^^} does not give the turns of the room ${room:0:12}: $(first "$T/h.err" "$T/h")"; return 1; }
+    done
+  done < <(cat "$DA/rooms" 2>/dev/null)
+  sort -u "$out.all" > "$out"
+}
+count() { echo "$(grep -c '^note ' "$1") notes and $(grep -c '^turn ' "$1") turns"; }
+
+# ---- start
+make_vault() {
+  b_there && commit_of_tree && build && put b && put a || return 1
+  ask "\`oneiron make <data> <keys> --first-person ja-ocr-trial\` on A" "$T/a.make" oa make "$DA/data" "$DA/keys" --first-person ja-ocr-trial || return 1
+  A_VAULT=$(sed -n 's/^made vault \([^ ,]*\).*/\1/p' "$T/a.make" | head -1)
+  A_MACHINE=$(sed -n 's/.* on machine \([^ ,]*\).*/\1/p' "$T/a.make" | head -1)
+  [ -n "$A_VAULT" ] && [ -n "$A_MACHINE" ] || { WHY="make on A printed no 'made vault <id> on machine <id>': $(first "$T/a.make")"; return 1; }
+  put_unit a "$UNIT" "$(unit_text "$DA" "" "")" && up a "$UNIT" && runs_new a start || return 1
+  OWNER=$(jget "$T/a.status" owner first_person person) || { WHY="\`status\` on A names no Owner: $(first "$T/a.status")"; return 1; }
+  # B joins as M1's second machine does (tools/m1/lib.sh, _need_b), its host and the path as units from the first
+  ask "machine.show_link on A" "$T/a.offer" oa call machine.show_link "$(fill "$M1_SHOW_LINK" OWNER "$OWNER")" || return 1
+  ask "\`make <data> <keys> --joining\` on B" "$T/b.make" ob make "$DB/data" "$DB/keys" --joining || return 1
+  put_unit a "$UNIT-path" "$(path_text)" && up a "$UNIT-path" || return 1
+  put_unit b "$UNIT" "$(unit_text "$DB" "$A_MACHINE" a.door)" && up b "$UNIT" && runs_new b start || return 1
+  unwrap < "$T/a.offer" > "$T/a.offer.json" || cp "$T/a.offer" "$T/a.offer.json"
+  ob pair answer < "$T/a.offer.json" > "$T/b.answer" 2> "$T/b.answer.err" \
+    || { WHY="\`pair answer\` on B gave: $(first "$T/b.answer.err" "$T/b.answer")"; return 1; }
+  b_machine || return 1
+  ask "machine.redeem on A" "$T/a.redeem" oa call machine.redeem "$(unwrap < "$T/b.answer" || cat "$T/b.answer")" || return 1
+  grep -q "$B_MACHINE" "$T/a.redeem" || { WHY="machine.redeem on A did not answer B's machine ${B_MACHINE:0:12}: $(first "$T/a.redeem")"; return 1; }
+  # A's unit names B from now on: this one restart is the making's own
+  put_unit a "$UNIT" "$(unit_text "$DA" "$B_MACHINE" b.door)" || return 1
+  sc a restart "$UNIT" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT\` on A failed: $(first "$T/restart")"; return 1; }
+  door a || return 1
+  ask "machine.set_residence on A" "$T/a.res" oa call machine.set_residence "$(fill "$M1_RESIDENCE" MACHINE "$B_MACHINE")" || return 1
+  local i ok=no
+  for i in $(seq 1 60); do
+    ob status > "$T/b.status" 2> "$T/b.status.err" && grep -q "$A_VAULT" "$T/b.status" && grep -Eq '"?joined"?: *true' "$T/b.status" && { ok=yes; break; }
+    sleep 1
+  done
+  [ "$ok" = yes ] || { WHY="\`status\` on B does not show the vault ${A_VAULT:0:12} joined in 60 s: $(first "$T/b.status")"; return 1; }
+  # the Owner's own key on B, enrolled from A (his one confirm when the enrolment is held), as in M1
+  ask "\`key new <folder> --person <owner>\` on B" "$T/b.key" ob key new "$DB/ann" --person "$OWNER" || return 1
+  local enrol call=trial-owner-key-on-b
+  enrol=$(jget "$T/b.key" args_raw) || { WHY="\`key new --person\` on B printed no args_raw for people.enrol_key: $(first "$T/b.key")"; return 1; }
+  oa call people.enrol_key --call "$call" --args-raw "$enrol" > "$T/a.enrol" 2> "$T/a.enrol.err" \
+    || { WHY="people.enrol_key on A was refused: $(first "$T/a.enrol.err" "$T/a.enrol")"; return 1; }
+  case "$(jget "$T/a.enrol" answer)" in
+    done) ;;
+    held) owners_confirm "$call" "$enrol" >&2 || return 1 ;;
+    *) WHY="people.enrol_key on A answered neither done nor held: $(first "$T/a.enrol")"; return 1 ;;
+  esac
+  enrol_reaches_b >&2 || return 1
+  printf 'vault=%s\nmachine_a=%s\nmachine_b=%s\nowner=%s\nhost_b=%s\nmade_at=%s\n' "$A_VAULT" "$A_MACHINE" "$B_MACHINE" "$OWNER" "$M1_HOST_B" "$(date '+%F %T')" > "$DA/made"
+}
+start() {
+  if [ ! -f "$DA/made" ]; then
+    [ -z "$(ls -A "$DA/data" 2>/dev/null)" ] || { WHY="a half-made trial vault lies in its folder on A (data, and no record \`made\`): an earlier start ended red; move the folder away on both machines, then start"; return 1; }
+    make_vault || return 1
+    WHY="made now, new and empty: vault ${A_VAULT:0:12} on A (machine ${A_MACHINE:0:12}) and on B ($M1_HOST_B, machine ${B_MACHINE:0:12}, joined, the Owner's own key enrolled there); the units $UNIT on A and on B and $UNIT-path on A are enabled and run the copy of the program of commit $COMMIT"
+    return 0
+  fi
+  stands || return 1
+  up a "$UNIT-path" && up b "$UNIT" && up a "$UNIT" && door b && door a || return 1
+  WHY="it stands already, vault ${A_VAULT:0:12} on A and on B ($M1_HOST_B), both doors answer;${CHANGED:- nothing changed}"
+}
+
+# ---- upgrade
+upgrade() {
+  stands && commit_of_tree && build || return 1
+  door a && door b || return 1
+  local side ca cb n was lost path_was=$CHANGED
+  ca=$(jget "$T/a.status" commit); cb=$(jget "$T/b.status" commit)
+  holds a "$T/a.before" && holds b "$T/b.before" || return 1
+  put_unit a "$UNIT-path" "$(path_text)" || return 1
+  [ "$CHANGED" = "$path_was" ] || sc a restart "$UNIT-path" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT-path\` on A failed: $(first "$T/restart")"; return 1; }
+  put_unit b "$UNIT" "$(unit_text "$DB" "$A_MACHINE" a.door)" && put_unit a "$UNIT" "$(unit_text "$DA" "$B_MACHINE" b.door)" || return 1
+  for side in b a; do
+    put "$side" || return 1
+    sc "$side" restart "$UNIT" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT\` on ${side^^} failed: $(first "$T/restart")"; return 1; }
+    runs_new "$side" upgrade || return 1
+  done
+  holds a "$T/a.after" && holds b "$T/b.after" || return 1
+  for side in a b; do
+    lost=$(comm -23 "$T/$side.before" "$T/$side.after")
+    [ -z "$lost" ] || { WHY="after the upgrade ${side^^} no longer holds $(wc -l <<< "$lost") of what it held before; the first: $(head -1 <<< "$lost")"; return 1; }
+    n=$(jget "$T/$side.status" commit); [ "$side" = a ] && was=$ca || was=$cb
+    [ "$n" -ge "$was" ] 2>/dev/null || { WHY="after the upgrade ${side^^} is at commit $n, behind the commit $was it was at before"; return 1; }
+  done
+  WHY="upgraded to the program of commit $COMMIT (sha256 ${NEW_SHA:0:12}): the copy put and the unit restarted on B ($M1_HOST_B), then on A; both answer on it and hold what they held before, A $(count "$T/a.after") (commit $ca before, $(jget "$T/a.status" commit) now), B $(count "$T/b.after") (commit $cb before, $(jget "$T/b.status" commit) now)"
+}
+
+# ---- status
+status() {
+  stands || return 1
+  local side what="" word marked note
+  local -A unit commit sha put by run
+  for side in a b; do
+    unit[$side]=$(sc "$side" is-active "$UNIT" 2>&1)
+    { read -r "commit[$side]"; read -r "sha[$side]"; read -r "put[$side]"; read -r "by[$side]"; } < <(on "$side" "cat \$HOME/$REL/bin/commit" 2>/dev/null)
+    run[$side]=$(runs "$side")
+  done
+  what="units: $UNIT on A ${unit[a]}, on B ${unit[b]}, $UNIT-path on A $(sc a is-active "$UNIT-path" 2>&1); the vault's data: $(on a "du -sh \$HOME/$REL/data | cut -f1" 2>/dev/null) on A, $(on b "du -sh \$HOME/$REL/data | cut -f1" 2>/dev/null) on B"
+  for side in a b; do
+    M1_CALL_SECS=20; door "$side" || { WHY="$WHY [$what]"; return 1; }
+    [ -n "${run[$side]}" ] && [ "${run[$side]}" = "${sha[$side]:-}" ] \
+      || { WHY="the unit on ${side^^} runs a program of sha256 ${run[$side]:0:12}, and the record beside its copy names ${sha[$side]:0:12} (commit ${commit[$side]:-none}) [$what]"; return 1; }
+  done
+  grep -q "$A_VAULT" "$T/b.status" && grep -Eq '"?joined"?: *true' "$T/b.status" || { WHY="\`status\` on B does not show the vault ${A_VAULT:0:12} joined: $(first "$T/b.status") [$what]"; return 1; }
+  [ "${commit[a]}" = "${commit[b]}" ] && [ "${sha[a]}" = "${sha[b]}" ] \
+    || { WHY="A answers on the program of commit ${commit[a]} (sha256 ${sha[a]:0:12}) and B on that of commit ${commit[b]} (sha256 ${sha[b]:0:12}): not one program [$what]"; return 1; }
+  [[ "${commit[a]}" =~ ^[0-9a-f]{7,40}$ ]] || { WHY="the program in place is of no one commit: its record says ${commit[a]} [$what]"; return 1; }
+  [ "${by[a]}" = upgrade ] && [ "${by[b]}" = upgrade ] || { WHY="no upgrade has put the program in place yet (A's was put by ${by[a]}, B's by ${by[b]}) [$what]"; return 1; }
+  { read -r PLACE; read -r note; read -r word; read -r marked; } < <(cat "$DA/marker" 2>/dev/null)
+  [ -n "${marked:-}" ] || { WHY="no marker note is recorded beside the vault (the file marker) [$what]"; return 1; }
+  [ "$marked" -lt "${put[a]}" ] && [ "$marked" -lt "${put[b]}" ] || { WHY="the marker note was written at $(date -d "@$marked" '+%F %T'), after the last upgrade ($(date -d "@${put[b]}" '+%T') on B, $(date -d "@${put[a]}" '+%T') on A) [$what]"; return 1; }
+  found_on a "$word" "$note" 20 || { WHY="$WHY [$what]"; return 1; }
+  found_on b "$word" "$note" 60 || { WHY="$WHY [$what]"; return 1; }
+  WHY="A and B answer on the program of one commit of rebuild (${commit[a]}, sha256 ${sha[a]:0:12}), and the marker note written before the last upgrade is read on both (vault ${A_VAULT:0:12}; A at commit $(jget "$T/a.status" commit), B ($M1_HOST_B) at commit $(jget "$T/b.status" commit), joined; the marker note ${note:1:12} was written at $(date -d "@$marked" '+%F %T'), the upgrade put the program on B at $(date -d "@${put[b]}" '+%T') and on A at $(date -d "@${put[a]}" '+%T'); $what)"
+}
+
+WHY=""
+if "$VERB"; then echo "trial vault green: $WHY"; exit 0; else echo "trial vault red: ${WHY:-no answer}"; exit 1; fi
