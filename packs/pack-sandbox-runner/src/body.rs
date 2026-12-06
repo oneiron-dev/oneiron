@@ -13,7 +13,7 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, Ho
 /// What a guest of this core can run behind. No native fence for guests stands in the core before J5 (a host's
 /// fence name under `host.fence.` is refused), so no strong fence is here on any machine: foreign code under the
 /// default floor gets `sandbox.no_fence_here`.
-const FENCES_OF_THIS_CORE: FencesHere = FencesHere { kvm_device: false, microvm_installed: false, container: false };
+pub(crate) const FENCES_OF_THIS_CORE: FencesHere = FencesHere { kvm_device: false, microvm_installed: false, container: false };
 
 /// Whether the in-program fence is proved: its readiness probe (`interpreter_pin`) needs the engine to run and is not
 /// run in this build, so it is NOT proved (fails closed: the run is labelled, or refused under `refuse`).

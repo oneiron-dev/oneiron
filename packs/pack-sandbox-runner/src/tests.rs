@@ -24,6 +24,19 @@ fn the_declaration_is_true_its_words_are_the_packs_and_exactly_the_three_keys_of
     assert_eq!(d.keys.iter().map(|key| key.name.clone()).collect::<Vec<_>>(), keys::ALL.to_vec());
 }
 
+/// The fence's decision on this core: whatever the origin and the floor, `choose_fence` gives the in-program fence
+/// or refuses; a strong fence or no fence is never chosen (the body refuses them all the same).
+#[test]
+fn on_this_core_a_guest_gets_the_in_program_fence_or_none_at_all() {
+    use crate::fence_choice::{CodeOrigin, Fence, ForeignFenceFloor, choose_fence};
+    for origin in [CodeOrigin::Own, CodeOrigin::Foreign] {
+        for floor in ["microvm", "microvm_else_container", "in_program", "none", "not-a-fence"] {
+            let chosen = choose_fence(origin, ForeignFenceFloor::from_name(floor), crate::body::FENCES_OF_THIS_CORE);
+            assert!(matches!(chosen, Ok(Fence::InProgram) | Err(_)), "{origin:?} {floor}: {chosen:?}");
+        }
+    }
+}
+
 fn load(program: &GuestProgram, input: &[u8]) -> Result<Box<dyn InProgramGuest>, Name> {
     InProgram::default().load(&program.encode(), input, &mut PLENTY.clone())
 }
