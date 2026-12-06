@@ -265,6 +265,17 @@ impl Gate {
         as_its_caller_sees(self, answer, times)
     }
 
+    /// [`Gate::call`] for a call whose challenge the host handed out earlier, at `asked` ([`Gate::challenge_for`]).
+    /// The caller's proof is checked against that challenge. Everything after the proof is at `times`, the moment
+    /// of the dispatch: the judgement of the caller's power, the check again before the commit, the rows' stamps
+    /// and the receipt.
+    pub fn call_asked_at(&mut self, req: CallReq, asked: Times, times: Times) -> CallAnswer {
+        self.asked_at = Some((req.call, asked.authority));
+        let answer = self.call(req, times);
+        self.asked_at = None;
+        answer
+    }
+
     /// "Sign this first" (card T23): the frames the call `call` asked the caller's own device to sign, after it was
     /// answered `gate.sign_this_first`. The device signs each as it stands (`core_vault::SignedAct::sign`), the
     /// host hands them in ([`Gate::hand_signed_acts`]) and tells the same call again, with a proof for it as
@@ -743,7 +754,10 @@ fn flight_of(gate: &Gate, read: &ReadState, mut req: CallReq, origin: Origin, of
     }
     let work_entry = read.tables.work.get(&req.verb).is_some_and(|(owner, _)| owner == &row.owner);
     callers_admit_at(&row.entry.decl, &row.owner, &origin, heard::is_hearing(&read.tables, &origin), work_entry).map_err(unstored)?;
-    let challenge = gate.challenge_for(req.call, times);
+    // The proof of a host's call is over the challenge handed out for it, which may be older than the dispatch
+    // (`Gate::call_asked_at`); nothing but the proof reads that moment.
+    let asked = gate.asked_at.filter(|(call, _)| *call == req.call && matches!(origin, Origin::Host));
+    let challenge = gate.challenge_for(req.call, asked.map_or(times, |(_, at)| Times { authority: at, ..times }));
     let actor = match &origin {
         // The core's own job acts as this machine (tick-2); the core declares no job that is a
         // verb today, so this is reached by no job `tick` fires.

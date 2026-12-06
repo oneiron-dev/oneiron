@@ -919,6 +919,28 @@ fn a_core_verbs_draft_is_signed_with_the_acting_key_and_folded_in_the_acts_one_c
     assert_eq!(refused(gate.call(call, at(201))).0.word, crate::words::NO_KEY_HERE);
 }
 
+/// Finding F16 of the batch read of M1: a call whose challenge was handed out before its dispatch is proved against
+/// that challenge, and its receipt is of the dispatch.
+#[test]
+fn a_call_asked_before_its_dispatch_is_proved_at_its_challenge_and_dated_at_its_dispatch() {
+    let (mut gate, owner) = rooted_bench();
+    let (asked, now) = (at(200), at(209));
+    let g = Give {
+        holder: Holder::person(bob()),
+        role: None,
+        powers: [core_decls::grant::powers::WORK].into_iter().collect(),
+        reach: Reach::At(world()),
+        kind: GrantKind::Ordinary,
+        line_maxima: BTreeMap::new(),
+        widens: None,
+    };
+    let call = by_key(&gate, &owner, "asked before its dispatch", Name::new("grant.give"), args_frame(&g), asked);
+    assert_eq!(refused(gate.call(call.clone(), now)).0.word, core_people::words::BAD_PROOF, "the proof is of the challenge made at 200, not of one made at 209");
+    let (_, receipt) = done(gate.call_asked_at(call, asked, now));
+    assert_eq!(receipt.at, now.recording);
+    assert_eq!(gate.asked_at, None);
+}
+
 /// Old fix GA16: a rewritten input is taken only if it passes the judgement the original passed, under the caller's own power. Old fix GA12: a hook runs once, at its declared point.
 #[test]
 fn a_hook_before_the_verb_may_skip_it_or_rewrite_its_arguments_which_are_then_judged_again() {

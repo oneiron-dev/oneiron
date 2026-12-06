@@ -178,6 +178,9 @@ pub struct Gate {
     /// What the inner act that just ended read, on its way up to the body that called it (`call::run_nested`
     /// takes it at once). Memory of this open Gate only.
     pub(crate) read_inside: Option<call::InnerRead>,
+    /// The host's call now running whose challenge was handed out before its dispatch, and the moment that
+    /// challenge was made for ([`Gate::call_asked_at`]). Only the proof reads it. Memory of this open Gate only.
+    pub(crate) asked_at: Option<(types::CallId, core_rows::scope::Moment)>,
     /// The acts whose body was told, in this run, that an inner act of theirs is held: when such an act ends without
     /// waiting, its held inner acts end with it (`call::end_inner_acts_of`).
     pub(crate) told_held: std::collections::BTreeSet<types::CallId>,
@@ -231,6 +234,7 @@ impl Gate {
             signing_key: None,
             nested: 0,
             read_inside: None,
+            asked_at: None,
             staged_parts: Vec::new(),
             told_held: Default::default(),
             parked_seals_owed: true,

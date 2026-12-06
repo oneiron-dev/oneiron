@@ -395,8 +395,8 @@ impl Host {
         self.kit.take()
     }
 
-    /// The challenge a caller's key signs for the call `call`. The clock is read once, here, and the moment is kept
-    /// for that call: the proof and the call carry the same moment.
+    /// The challenge a caller's key signs for the call `call`. The moment it is made for is kept for that call: the
+    /// proof is checked against the challenge of that moment.
     // TRIAL[host-4]: the Gate keeps nothing between a host's two steps (the mark gate-g6-1 of `core-gate`), so the host keeps the moment of each challenge until its call comes in; brief 22 (the Gate's entries) moves this behind `call`.
     pub fn challenge(&mut self, call: CallId) -> Challenge {
         let times = self.clock.now();
@@ -404,11 +404,14 @@ impl Host {
         self.gate.challenge_for(call, times)
     }
 
-    /// Carries one call in and its answer out: at the moment its challenge was made for, or now when none was asked.
+    /// Carries one call in and its answer out. The clock is read here, at the dispatch: the Gate judges the call and
+    /// dates its rows and its receipt at this moment. The moment its challenge was made for (when one was asked)
+    /// names only the challenge its proof is checked against.
     pub fn call(&mut self, req: CallReq) -> CallAnswer {
-        let times = self.asked.remove(&req.call).unwrap_or_else(|| self.clock.now());
+        let times = self.clock.now();
+        let asked = self.asked.remove(&req.call).unwrap_or(times);
         let verb = req.verb.clone();
-        let answer = self.gate.call(req, times);
+        let answer = self.gate.call_asked_at(req, asked, times);
         self.meet_paired(&verb, &answer);
         answer
     }
