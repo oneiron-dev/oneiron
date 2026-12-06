@@ -178,6 +178,33 @@ pub fn sealed_row_opened_by_its_writer(reader: &ScopeValue, written_by: Id, aske
     asked.row.level >= level::SEALED && reader.reader == written_by && !readable(reader, [at_its_place]).is_empty()
 }
 
+/// THE judge of a held row (`ReaderRule::Holders`; the row only named holders read): true when `reader` is a named
+/// person holder of the row, or is the vault's Owner ([`owner_access`], the one door of his access to a held row:
+/// PERSONBAND-OWNER-READ); and in every case the reader rule ([`readable`])
+/// admits the reader at the row's place and moment and at every source of its words (the band is Memory's other
+/// test, which this judge is asked beside: it narrows, it never widens). For ONE reader's own value, never one met
+/// into one ([`met_into_one`] keeps the caller's name). It opens nothing to a power holder yet (a later run judges
+/// powers), nothing to a scope of no sight, nothing whose sources are unproved, and no row to a pack or a machine
+/// that acts for a holder.
+pub fn held_row_readable(reader: &ScopeValue, holders: &core_rows::memory::Holders, asked: &Asked<()>) -> bool {
+    let named = holders.names_person(reader.reader);
+    let the_owner = !named && owner_access(reader, &asked.row.place, asked.row.written);
+    let at_its_place = Asked { row: Shown { level: level::PUBLIC, ..asked.row }, sources: asked.sources.clone(), body: () };
+    (named || the_owner) && !readable(reader, [at_its_place]).is_empty()
+}
+
+/// THE Owner's access to a row (the owner's ruling PERSONBAND-OWNER-READ: the Owner of a vault opens, reads and may
+/// edit every row in it, a member's held row included): true when `reader` is the vault's Owner at the row's
+/// `place` and moment `written` (the one scope that reaches the sealed band there). Every write of the Owner's on
+/// a row Memory judges (`core_memory::write_target`, `erase_target`) passes HERE. The ruling's second half: each act
+/// of his that is given, or writes, a held row he does not hold leaves an access record in its own commit (the
+/// Gate's `commit::owner_access_records`, which asks this same judge), and the row's holders read the log
+/// (`memory.owner_access`). This judge is a value and records nothing itself. It can NOT admit a reader who is no
+/// Owner, nor the Owner of another place.
+pub fn owner_access(reader: &ScopeValue, place: &Place, written: Moment) -> bool {
+    reader.admits(place, written, level::SEALED)
+}
+
 /// [`readable`], with who an addressed source is for.
 pub(crate) fn readable_where<T>(reader: &ScopeValue, asked: impl IntoIterator<Item = Asked<T>>, is_for: &dyn Fn(&Addressed) -> bool) -> Vec<Readable<T>> {
     if reader.sights.is_empty() {
@@ -223,6 +250,8 @@ pub fn plain_row_readable(rule: ReaderRule, reader: &ScopeValue, asked: &PlainRo
             Sources::Proved(named) if !named.is_empty() => by_the_reader_rule(),
             _ => at_band(level::SEALED),
         },
+        // A plain row carries no holders row (the rule fits no plain table yet): no one reads it by this rule.
+        ReaderRule::Holders => false,
     }
 }
 

@@ -5,6 +5,8 @@
 //! families.
 
 use super::*;
+
+mod switch_review;
 use crate::envelope::{Sealing, seal_for, seal_for_machine};
 use crate::inventory::{CapsuleContext, Protects};
 use crate::rule::{Level, Line};
@@ -119,7 +121,7 @@ fn policy_read(part: &SettingPart) -> PolicyRead {
         SlotStanding::Unreadable => PolicyStanding::Unreadable,
     };
     let value = if let SlotRead::Value(value) = read { value } else { Value::Absent };
-    PolicyRead { value, standing, restored_copy: false }
+    PolicyRead { value, standing, restored_copy: false, heads: Vec::new() }
 }
 
 /// Acts of the Owner's, each of which saw the one before and counted.
@@ -272,8 +274,8 @@ fn a_seal_to_a_public_key_is_written_under_the_policy_read_for_it_and_stamps_its
 fn a_seal_waits_and_seals_nothing_unless_the_policy_is_settled_or_never_changed() {
     let to = Keystore::in_memory().receiving_key().unwrap();
     let default = Policy::default_of_the_build().to_value();
-    let at = |standing| PolicyRead { value: default.clone(), standing, restored_copy: false };
-    let with = |value: Value| PolicyRead { value, standing: PolicyStanding::Settled, restored_copy: false };
+    let at = |standing| PolicyRead { value: default.clone(), standing, restored_copy: false, heads: Vec::new() };
+    let with = |value: Value| PolicyRead { value, standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() };
     let later_grammar = || {
         let mut map = default.as_map().unwrap().clone();
         map.insert("grammar".to_string(), Value::Int(2));
@@ -608,13 +610,29 @@ fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_be
 /// X25519 alone among them. Such a hand-made capsule is refused at this crate's reader whatever its roster (X25519
 /// alone, today's two parts, the two with a third part), so no permission is ever inferred from its header: the
 /// roster, exchange and epoch a capsule is opened under come from the policy read alone.
+///
+/// Since the list form opens (the switch's pieces 2 and 3 in the core): the reader refuses the pair in the list form
+/// (the policy names the pair as `0x0101` alone), and admits any other well-formed list; such a capsule is then
+/// refused at the open by the policy's read of its point, BEFORE a key record is asked or a key is touched. So
+/// still no permission is inferred from a header.
 #[test]
 fn a_hand_made_list_capsule_over_any_roster_is_refused_at_the_reader() {
+    struct NeverAsked;
+    impl crate::KeyRecordsToOpen for NeverAsked {
+        fn record_named(&self, _recipient: Id, _reference: [u8; 16]) -> crate::NamedRecord<'_> {
+            panic!("a key record was asked before the policy read the capsule's point")
+        }
+    }
+    let keystore = Keystore::in_memory();
+    let context = crate::OpenContext { by_role: CapsuleClass::BetweenYourMachines, declared: None, key_records: &NeverAsked, slot: (id("this machine"), "test.receives_sealed") };
     for roster in [&[X25519][..], A, F] {
         let part = hand_made_list_part(roster);
         let parsed = leaf_crypto::Envelope::parse(&part).expect("the leaf reads the list form");
         assert_eq!(parsed.header().wrap_params.exchange(), Some(SuiteId(0x0110)), "{roster:?}");
-        assert!(crate::Envelope::from_bytes(framed(&part)).is_none(), "{roster:?}: no envelope is made of it");
+        match crate::Envelope::from_bytes(framed(&part)) {
+            None => assert_eq!(roster, A, "only the pair is refused at the reader"),
+            Some(read) => assert_eq!(keystore.open_sealed_to_key_records(&PolicyRead::never_changed(), &context, T, b"thing", &read).unwrap_err().word, words::CAPSULE_POINT_NOT_READ, "{roster:?}"),
+        }
     }
 }
 
@@ -877,7 +895,7 @@ fn a_capsule_whose_payload_cipher_the_policy_no_longer_reads_does_not_open() {
     let sealed = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     let under = |read: Vec<SuiteId>| {
         let policy = Policy { payload_cipher: PayloadCipher { written: SuiteId::AES256GCM_V1, read }, ..next(&Policy::default_of_the_build()) };
-        PolicyRead { value: policy.to_value(), standing: PolicyStanding::Settled, restored_copy: false }
+        PolicyRead { value: policy.to_value(), standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() }
     };
     let both = under(vec![SuiteId::XCHACHA20POLY1305_V1, SuiteId::AES256GCM_V1]);
     assert_eq!(ks.open_sealed_for_this_machine(&both, T, b"thing", &sealed).unwrap(), b"plain", "its cipher is still read");

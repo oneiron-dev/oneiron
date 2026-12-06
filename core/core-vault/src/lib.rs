@@ -40,7 +40,7 @@ pub mod start;
 pub use life::INVARIANTS;
 pub use log::{Appended, Arrival, HeldAside, HeldReason, Verdict, append, append_many};
 pub use order::{Ancestry, Order, fold_order, refold_from};
-pub use part::{ACT_KINDS, Handed, RootKey, RootedBy, VaultPart, VaultRule, end_spares_root, fold_act, fold_frame};
+pub use part::{ACT_KINDS, Handed, RootKey, RootedBy, VaultPart, VaultRule, end_spares_root, fold_act, fold_frame, fold_pins_offered, keys_offered, offered_pins, take_pins_at_binding, take_pins_beside, vouch_for_offer};
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -68,8 +68,9 @@ pub fn signer_pinned_message(vault: VaultId, keys: &SignerKeys) -> Vec<u8> {
     postcard::to_allocvec(&(vault, keys.classical, &keys.hash_based, &keys.lattice)).expect("the keys pinned encode")
 }
 
-/// The payload of the root's act that pins its post-quantum keys in a vault rooted before format 2: the keys made
-/// from the kept seed of `key` and their proof. The act itself is then signed in format 1 ([`SignedAct::sign`]).
+/// The payload of the act that pins a key's post-quantum keys: the root's in a vault rooted before format 2, or a
+/// key's offer before the act that binds it ([`part::fold_pins_offered`]): the keys made from the kept seed of `key`
+/// and their proof. The act itself is then signed in format 1 ([`SignedAct::sign`]).
 /// `None` when the key is not kept here.
 pub fn signer_pinned(keystore: &Keystore, key: &KeyHandle, vault: VaultId) -> Option<part::SignerPinned> {
     let keys = keystore.signer_keys(key)?;
@@ -284,8 +285,8 @@ impl SignedAct {
         }
         let vault = self.body.vault?;
         if self.body.kind == part::KIND_SIGNER_PINNED {
-            let pinned: part::SignerPinned = self.read()?;
-            pins_proved(vault, self.body.signer, &pinned).then_some((self.body.signer, pinned.pins))
+            let (key, pinned) = part::offered_pins(self)?;
+            pins_proved(vault, key, &pinned).then_some((key, pinned.pins))
         } else if self.body.kind == part::KIND_ROOT_HANDED_ON {
             let handed: part::PinnedRootHandedOn = self.read()?;
             pins_proved(vault, handed.handed.to, &handed.pinned).then_some((handed.handed.to, handed.pinned.pins))
@@ -372,6 +373,11 @@ pub mod words {
     pub const DELETED: Name = Name::new("vault.deleted");
     pub const NO_ROOT_WAY: Name = Name::new("vault.no_root_way");
     pub const SIGNER_ALREADY_PINNED: Name = Name::new("vault.signer_already_pinned");
+    /// A key that is not the root pins its keys only BEFORE the act that binds it, which builds on the pin: never after.
+    pub const PIN_NOT_AT_ENROLMENT: Name = Name::new("vault.pin_not_at_enrolment");
+    /// The Gate's door: an Owner's key is bound while line 2 of the signature policy stands only once the device that
+    /// keeps it offered its pins (a key from a build before pins is told to pin first).
+    pub const PIN_FIRST: Name = Name::new("vault.pin_first");
     /// A root whose keys are pinned hands over only by its dual signature, naming the incoming root's proved pins.
     pub const ROOT_HAND_OVER_UNPROVEN: Name = Name::new("vault.root_hand_over_unproven");
     /// A proof was asked for an act whose kind ends no standing (card T2).
@@ -387,7 +393,7 @@ pub fn words() -> Vec<Name> {
         KEY_NOT_HERE, PAYLOAD_UNREADABLE, NOT_VAULT_KIND, NOT_THE_ROOT, NOT_ON_ROOT_CHAIN, NOT_THE_ANCHOR,
         APPOINTMENT_NOT_HERE, JOIN_MALFORMED, CHECKPOINT_NOT_PINNED, CHECKPOINT_CONTENT, CHECKPOINT_QUORUM,
         NO_END_ASKED, WAIT_NOT_OVER, ROOT_STAYS, END_UNREADABLE, DELETED, NO_ROOT_WAY, NOT_AN_END, SIGNER_ALREADY_PINNED,
-        ROOT_HAND_OVER_UNPROVEN,
+        ROOT_HAND_OVER_UNPROVEN, PIN_NOT_AT_ENROLMENT, PIN_FIRST,
     ]
 }
 

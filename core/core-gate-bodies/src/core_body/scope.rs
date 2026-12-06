@@ -9,16 +9,17 @@
 //! kind (human or agent) is People's answer, handed to Scope as a value. An agent never adds itself.
 // OPEN[S1-Q1]: under A how talk behaves is the talk pack's and it calls these verbs; under B they stay as they are.
 
-use super::{answer, args, inside_act_place, person_of, words};
+use super::{answer, args, inside_act_place, person_of, read_answer, words};
 use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::powers;
-use core_pack_api::{ActContext, PlaceFrom, Undo, VerbDecl};
+use core_pack_api::{ActContext, PlaceFrom, READ_ROSTER, ScopeRoster, ScopeRosterMember, ScopeRosterQuery, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
 use core_grant::HolderPerson;
 use core_scope::contact::{ContactScope, Giver};
-use core_scope::log::History;
+/// The history an add shows the newcomer, named in `RoomAdd` and `ThreadAdd`: re-exported so a caller can fill them.
+pub use core_scope::log::History;
 use core_scope::roles::RoomRoles;
 use core_scope::room::{Changed, RoomRoster, RoomState};
 use core_scope::thread::{PrivateThread, ThreadState};
@@ -61,6 +62,8 @@ const F_ROSTER: Name = Name::new("scope.roster");
 const F_THREAD_SEEN: Name = Name::new("scope.thread_seen");
 const F_CONTACT_SIGHTS: Name = Name::new("scope.contact_sights");
 const F_CONTACT_SCOPE: Name = Name::new("scope.contact_scope");
+const F_ROSTER_QUERY: Name = Name::new("scope.roster_query");
+const F_ROSTER_SEEN: Name = Name::new("scope.roster_seen");
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
@@ -74,6 +77,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: remove_from_thread_decl(), run: remove_from_thread },
         CoreVerb { decl: leave_thread_decl(), run: leave_thread },
         CoreVerb { decl: give_contact_scope_decl(), run: give_contact_scope },
+        CoreVerb { decl: read_roster_decl(), run: read_roster },
     ]
 }
 
@@ -152,6 +156,11 @@ fn give_contact_scope_decl() -> VerbDecl {
             &[EFFECT_CONTACT_SCOPE, guarded::WORLD_WIDENING],
         )
     }
+}
+
+/// The read of a roster (need Roster), under the power to read at the act's place; who may read it is Scope's.
+fn read_roster_decl() -> VerbDecl {
+    VerbDecl { power: powers::READ, ..VerbDecl::read(READ_ROSTER, F_ROSTER_QUERY, F_ROSTER_SEEN) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -325,11 +334,22 @@ fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
     Ok(Actor { who: person.0, kind })
 }
 
-/// Whether the proved mover is an Owner of the vault (Grant's answer): the implicit owner of every room.
+/// Whether the proved mover stands as an Owner of the vault, the implicit owner of every room, judged as the fold of
+/// Scope's signed acts judges it (`core-gate-read`, `fold_scope` with `owner_grade_at`): an Owner by Grant's answer AND
+/// proved at owner grade by the key that signs the act (`CoreFacts::signer`: this machine's key when it speaks for the
+/// mover, else the key on the mover's own device; People's `whom_signer_proves`: an owner key or the first Owner's
+/// sign-in, never a device key or a limited key). With no root nothing is signed and no fold judges the move: Grant's
+/// answer stands alone. A line written on a standing the fold rebuilds otherwise (Outside against Roster) would count
+/// for nothing; an Owner whom no key here signs for stands as anyone else, and the Gate refuses the act's drafts.
 fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
-    match cx.actor.as_person() {
-        Some(p) if core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people) => VaultStanding::Owner,
-        _ => VaultStanding::Other,
+    let (grant, people) = (&facts.folded.grant, &facts.folded.people);
+    let Some(person) = cx.actor.as_person().filter(|p| core_grant::is_owner(*p, grant, people)) else { return VaultStanding::Other };
+    let proves_owner_grade = |key: &core_secret::PublicKey| {
+        core_people::whom_signer_proves(people, &facts.folded.rooting(), &core_people::SignerSeen::key_now(*key)).is_some_and(|s| s.person == person && s.owner_grade())
+    };
+    match !facts.folded.rooted || facts.signer.as_ref().is_some_and(proves_owner_grade) {
+        true => VaultStanding::Owner,
+        false => VaultStanding::Other,
     }
 }
 
@@ -353,11 +373,6 @@ fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
     };
     let admin = table.ok().and_then(|t| t.powers_of(&core_decls::grant::roles::ADMIN)).is_some_and(|powers| powers.iter().any(given_now));
     if admin { VaultStanding::Admin } else { VaultStanding::Other }
-}
-
-/// The standing a move of a thread's people is judged by: asked of Grant only for a mover who is not in the thread.
-fn thread_standing(cx: &ActContext, facts: &CoreFacts<'_>, roster: &PrivateThread, mover: &Actor) -> VaultStanding {
-    if roster.state_of(&mover.who) == ThreadState::In { VaultStanding::Other } else { vault_standing(cx, facts) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -440,7 +455,9 @@ fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
-    let standing = thread_standing(cx, facts, &roster, &mover);
+    // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
+    // on another standing (Outside against Roster) would count for nothing.
+    let standing = vault_standing(cx, facts);
     let changed = match let_back_in(facts, a.who) {
         true => roster.add_let_back_in(&mover, standing, a.who, a.history, cx.at)?,
         false => roster.add_by(&mover, standing, a.who, a.history, cx.at)?,
@@ -452,7 +469,9 @@ fn remove_from_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
     let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
-    let standing = thread_standing(cx, facts, &roster, &mover);
+    // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
+    // on another standing (Outside against Roster) would count for nothing.
+    let standing = vault_standing(cx, facts);
     let changed = roster.remove_by(&mover, standing, a.who, cx.at)?;
     write_thread(facts, &row, &changed, &mover, standing)
 }
@@ -475,6 +494,52 @@ fn give_contact_scope(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
     let found = view.get(&key);
     let batch = put_row(found.as_ref(), key, &TABLE_CONTACT, cx.place, given.to_bytes());
     Ok(answer(&given, batch))
+}
+
+/// The people of a room or a private thread as the proved actor may see them (`core_pack_api::roster`): Scope's
+/// `read_by` judges the reader on the roster's fold. One answer, `None`, for a roster that is not there, one outside
+/// the act's place, one the reader may not read and an actor who is no person in the vault now. A thread's id reads
+/// the thread's own row, never its room's. It can NOT reach a roster line, a mover, a basis or any other row.
+/// The same reads of the store on every path: the room's row and the thread's row are both asked for, whatever the id.
+/// What still differs in work is the decode and the fold of a row that was found, which grow with that roster's log:
+/// a caller who times its reads can tell that a roster stands at an id it already holds (a fingerprint of the room's
+/// making or the thread's start), never who is in it, how many, or since when.
+fn read_roster(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let query: ScopeRosterQuery = args(&read_roster_decl(), cx, input)?;
+    Ok(read_answer(&roster_seen(cx, view, facts, &query)))
+}
+
+fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &ScopeRosterQuery) -> Option<ScopeRoster> {
+    let reader = person_of(cx, facts).ok()?.0 .0;
+    let (private_thread, place, seen) = match (view.get(&room_key(query.of)), view.get(&thread_key(query.of))) {
+        (Some(row), _) => {
+            let room = RoomRoster::from_bytes(&row.body).ok()?;
+            (false, *room.place(), room.read_by(&reader, owner_standing(cx, facts), &query.within))
+        }
+        (None, Some(row)) => {
+            let thread = PrivateThread::of_thread(&query.of, &row.body).ok()?;
+            (true, *thread.place(), thread.read_by(&reader, &query.within))
+        }
+        (None, None) => return None,
+    };
+    inside_act_place(cx, &place).ok()?;
+    let people = &facts.folded.people;
+    let members = seen?
+        .into_iter()
+        .map(|m| {
+            // A person People put out of the vault is in no room now, whatever the roster's own log still says.
+            let person = core_people::PersonId(m.who);
+            let in_vault = people.is_in(&person);
+            ScopeRosterMember {
+                who: m.who,
+                agent: people.kind(&person) == Some(core_people::PersonKind::Agent),
+                in_now: m.in_now && in_vault,
+                role: m.role.filter(|_| in_vault),
+                stretches: m.stretches,
+            }
+        })
+        .collect();
+    Some(ScopeRoster { of: query.of, private_thread, members })
 }
 
 #[cfg(test)]

@@ -61,6 +61,11 @@ pub mod kinds {
     /// first); every verb that changes a row a request is made from puts it again. Every other fill is bound to
     /// its offer's row.
     pub const FILL: Name = Name::new("model.fill");
+    /// The heals of one model's replies at one place: how many replies a caller's loop healed, the repairs they took
+    /// and the moment of the last. One row a model and place, keyed by the model's id and the place; written by
+    /// `model.heal.report` alone and removed with its model's row. It holds counts and a moment, never a word of a
+    /// reply.
+    pub const HEAL: Name = Name::new("model.heal");
 }
 
 /// Its verbs. The power a caller needs is the verb's own name.
@@ -112,6 +117,13 @@ pub mod verbs {
     pub const COOLDOWN_CLEAR: Name = Name::new("model.cooldown.clear");
     /// The job that asks each filler what it serves on this machine; also a verb.
     pub const HERE_REPORT: Name = Name::new("model.here.report");
+    /// A caller's loop says that it healed one reply of a model (a wrapping fence stripped, a made-up block thrown
+    /// away): input [`crate::forms::HealReport`], output [`crate::forms::HealCount`] (the count after it). The one
+    /// writer of `model.heal`.
+    pub const HEAL_REPORT: Name = Name::new("model.heal.report");
+    /// Read: the heal count of one model at the caller's place. Input [`crate::forms::Named`] (the model's id),
+    /// output [`crate::forms::HealCount`].
+    pub const HEAL_COUNT: Name = Name::new("model.heal.count");
 
     /// The eight kinds of call and the three unkept twins, each with the kind it asks a filler for.
     pub const CALLS: [(Name, crate::forms::CallKind); 11] = {
@@ -207,6 +219,8 @@ pub mod words {
     /// A rung of a walk met an offer that is marked as an outside agent, or its offer was marked while it waited
     /// and what became of its fill is known (its answer is not taken): the walk passes it over.
     pub const OFFER_OUTSIDE_AGENT: Name = Name::new("model.offer_outside_agent");
+    /// A heal report names no repair: a reply that took none was not healed.
+    pub const NO_REPAIR: Name = Name::new("model.no_repair");
 
     /// The closed list of failure classes, as words: `model.failure.<class>`.
     pub mod failure {
@@ -231,7 +245,7 @@ pub mod words {
 /// The names of the effects its writes have.
 pub mod effects {
     use core_pack_api::base::register::Name;
-    /// Rows of the catalogue and of the cooldowns.
+    /// Rows of the catalogue, of the cooldowns and of the heal counts.
     pub const ROWS: Name = Name::new("model.rows");
     /// The binding of one walk, kept by the Gate with the walk's act: no row of the pack.
     pub const WALK_BOUND: Name = Name::new("model.walk_bound");

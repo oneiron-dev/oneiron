@@ -148,6 +148,10 @@ pub(crate) fn mark(call: &Call<'_>, args: MarkArgs) -> Result<Answer, Refusal> {
     let mut ledger = rows.ledger();
     let marked = ledger.mark(args.from, args.through, args.note, args.kind, args.step, rows.prefix_end()).map_err(refused)?;
     let sources = span_sources(&args.turns, marked.from, marked.through)?;
+    // The mark's note is written from its span: a SEALED turn there refuses it `fold.span_sealed` before the put.
+    if ledger.marks.last().is_some_and(|mark| mark.note.is_some()) {
+        super::band_of_rows(call, &sources)?;
+    }
     let mark = ledger.marks.last().cloned().expect("the mark just made");
     let batch = put_row(call, call.cx.place, new_key(kinds::PENDING, args.run, call.cx.act), &kinds::PENDING, &PendingRow { run: args.run, mark, sources: sources.clone() }, &sources)?;
     answer(&Marked { fold: marked.fold, from: marked.from, through: marked.through }, batch)

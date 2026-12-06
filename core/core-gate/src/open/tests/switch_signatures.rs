@@ -14,7 +14,8 @@ use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotRead, SlotWrite}
 /// signed in format 1 alone after that line counts for nothing, and the line stays.
 #[test]
 fn an_act_on_the_policy_is_signed_format_2_judged_by_the_roots_pins_and_its_receipt_is_signed() {
-    let mut gate = open(Start::OwnersKey);
+    // A build that ALLOWS the raise of the line: the default build keeps it closed (`policy_line_raise_not_built`).
+    let mut gate = opened(Gate::open_request(OpenRequest::from(args(StoreAt::InMemory, Keystore::in_memory(), Start::OwnersKey)).line_raise_allowed(true)));
     let place = core_vault::log::log_place();
     let slot = SlotId { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault };
     let in_force = |gate: &Gate| gate.folded.setting.read(&slot, &gate.tables.keys, &SlotRead::NoRow).map(|(read, _)| read);
@@ -46,6 +47,35 @@ fn an_act_on_the_policy_is_signed_format_2_judged_by_the_roots_pins_and_its_rece
     assert_eq!(classical[0].signature.format(), core_secret::SIGNATURE_FORMAT);
     let _ = commit_signed(&mut gate, b"an act on the policy signed classically alone", classical, Batch::new(), at(1_200));
     assert_eq!(in_force(&gate), Some(SlotRead::Value(second.to_value())), "below the line of revision 2: it counts for nothing");
+}
+
+/// THE GATE ON THE RAISE through the Gate's entry, under the DEFAULT build: the Owner (the pinned root) asks format 2
+/// of the next act and the door refuses before anything is signed, in the gate's own word; a format-2 act on the policy
+/// at line 1 is still signed by the pinned root and counts, and the line in force stays 1.
+#[test]
+fn under_the_default_build_the_owners_call_asking_line_2_is_refused_at_the_door() {
+    let mut gate = open(Start::OwnersKey);
+    let place = core_vault::log::log_place();
+    let slot = SlotId { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault };
+    let ask = |gate: &mut Gate, what: &[u8], value: &Policy, t: u64| {
+        let call = CallId::of(&[what]);
+        let presented = gate.present_signing_key(call, at(t)).expect("the Owner's key is this machine's");
+        let args = crate::core_body::part_a::setting::SlotValue { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault, value: value.to_value() };
+        let input = core_pack_api::ActInput { args: postcard::to_allocvec(&args).expect("encodes"), ..Default::default() }.encode();
+        gate.call(CallReq { call, verb: crate::core_body::part_a::setting::SET, input, presented, for_whom: None, place }, at(t))
+    };
+    let second = Policy { signed_as: 2, ..next_revision(&Policy::default_of_the_build()) };
+    match ask(&mut gate, b"the Owner asks format 2 under the default build", &second, 1_100) {
+        CallAnswer::Refused { refusal, .. } => assert_eq!(refusal.word, core_secret::words::POLICY_LINE_RAISE_NOT_BUILT),
+        other => panic!("refused at the door: {other:?}"),
+    }
+    assert!(!core_vault::log::acts(&gate.store.snapshot()).iter().any(|act| act.body.kind == core_setting::ACT_SET), "nothing is signed");
+    let at_line_1 = next_revision(&Policy::default_of_the_build());
+    assert!(matches!(ask(&mut gate, b"the Owner states the policy at line 1", &at_line_1, 1_200), CallAnswer::Done { .. }));
+    let read = gate.folded.setting.read(&slot, &gate.tables.keys, &SlotRead::NoRow).map(|(read, _)| read);
+    assert_eq!(read, Some(SlotRead::Value(at_line_1.to_value())));
+    let act = core_vault::log::acts(&gate.store.snapshot()).into_iter().find(|act| act.body.kind == core_setting::ACT_SET).expect("the act on the policy");
+    assert_eq!(act.signature.format(), core_secret::SIGNATURE_FORMAT_DUAL, "the pinned root signs format 2 at line 1");
 }
 
 /// The door beside `walk::the_roots_hand_over_is_signed_under_the_roots_rule` (the Gate's tests through its

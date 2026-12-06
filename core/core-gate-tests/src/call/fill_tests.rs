@@ -232,7 +232,9 @@ impl CompiledBody for BoardBody {
         let operation = if name == &SEND || name == &SWEEP_WRITE || name == &SHOW_ENCODE { ENCODE } else if name == &SEND_POST || name == &SWEEP_POST || name == &SHOW_POST { POST } else if name == &SEND_FETCH { FETCH } else { DESCRIBE };
         let describes = operation == DESCRIBE;
         let to = PortCall::new(PLATFORM, operation);
-        // The filler's name is the caller's to read: here from its input, in a pack from a row or a Setting of its own.
+        // The filler's name is the caller's to read: here from its input, in a pack from a row or a Setting of its own
+        // (asked "as pressed": from the board's own note "pressed filler <pack>", so the input stays the same).
+        let filler = if filler == "as pressed" { view.scan(&NOTE, b"pressed filler ").into_iter().next().map(|(key, _)| String::from_utf8_lossy(&key[b"pressed filler ".len()..]).to_string()).unwrap_or_default() } else { filler };
         let to = if filler.is_empty() { to } else { to.filled_by(Name::parse(&filler).map_err(|_| Refusal::new(Name::new("board.bad_input"), "no pack name"))?) };
         match core.call_port(&to, text.as_bytes(), None) {
             PortAnswer::Answered(answer) if text.starts_with("then refuse") => Err(Refusal::new(Name::new("board.refused_after_the_answer"), format!("the caller's own act ends refused after its filler answered: {}", String::from_utf8_lossy(&answer)))),
@@ -1041,22 +1043,31 @@ fn g1_a_repeat_after_a_row_the_inner_act_read_is_gone_does_not_give_the_old_answ
 }
 
 /// The second reading of need G1, a medium finding: a fill has a stable slot, bound to the first filler and request
-/// that landed in it. An outer act whose body refuses AFTER its filler answered is called again, and this time
-/// its body names the other filler (in a pack: a row or a Setting of its own changed between the two tries). The
-/// same logical fill is not done a second time by another pack: the changed binding is refused with a word, and
-/// the first filler, named again, is found done.
+/// that landed in it. An outer act whose body refuses AFTER its filler answered is called again WITH THE SAME
+/// REQUEST, and this time its body names the other filler (a note of its own changed between the two tries; a
+/// retry with another request is another act, whose fills are its own). The same logical fill is not done a second
+/// time by another pack: the changed binding is refused with a word, and the first filler, named again, is found done.
 #[test]
 fn g1_a_fill_whose_filler_changed_on_a_retry_of_the_outer_act_is_refused_and_not_done_twice() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let mut gate = installed(&dir, &["alpha", "beta"]);
-    let first = refused(ask(&mut gate, "a retried act", &SEND, "alpha", "then refuse", 2_000));
+    let name_the_filler = |gate: &mut Gate, from: &str, to: &str, ms: u64| {
+        if !from.is_empty() {
+            done(ask(gate, &format!("forget {from} {ms}"), &FORGET, "", &format!("pressed filler {from}"), ms));
+        }
+        done(ask(gate, &format!("press {to} {ms}"), &PRESS, "", &format!("filler {to}"), ms + 1));
+    };
+    name_the_filler(&mut gate, "", "alpha", 1_900);
+    let first = refused(ask(&mut gate, "a retried act", &SEND, "as pressed", "then refuse", 2_000));
     assert_eq!((first.word.clone(), marks(&gate, "alpha"), marks(&gate, "beta")), (Name::new("board.refused_after_the_answer"), 1, 0), "the fill landed and the outer act ended refused");
 
-    let changed = refused(ask(&mut gate, "a retried act", &SEND, "beta", "then refuse", 2_100));
+    name_the_filler(&mut gate, "alpha", "beta", 2_050);
+    let changed = refused(ask(&mut gate, "a retried act", &SEND, "as pressed", "then refuse", 2_100));
     assert_eq!(changed.word, super::words::FILL_CHANGED, "{changed}");
     assert_eq!((marks(&gate, "alpha"), marks(&gate, "beta")), (1, 0), "the other filler did not do the same fill a second time");
 
-    let again = refused(ask(&mut gate, "a retried act", &SEND, "alpha", "then refuse", 2_200));
+    name_the_filler(&mut gate, "beta", "alpha", 2_150);
+    let again = refused(ask(&mut gate, "a retried act", &SEND, "as pressed", "then refuse", 2_200));
     assert_eq!((again.word, again.why, marks(&gate, "alpha")), (first.word, first.why, 1), "the first filler, named again, is found done with its first answer");
 }
 

@@ -91,7 +91,7 @@ fn owner_reads(vault: &mut Vault, key: &Name) -> ValueInForce {
 }
 
 /// The sentence 6.1, its install half (the roster and the first firing wait for G30, G22 and `dispatch.wake`): the
-/// pack installs with no body; its three kinds and its thirteen files are in the catalogue at the pin in force, each
+/// pack installs with no body; its three kinds and its fourteen files are in the catalogue at the pin in force, each
 /// file pinned by the hash and length of its bytes; every key is in force at its default with the NORMAL mark, the
 /// model's switch at its first position; the install writes no row of the pack's kinds, arms nothing, adds nobody to
 /// the vault's people and gives the pack no Grant; no name of the pack is a verb; the ticks after it run no act of a
@@ -120,7 +120,7 @@ fn the_pack_installs_with_no_body_its_kinds_keys_and_files_are_in_force_pinned_b
         let file = core_pack::file_in_force(&PACK, Some(&found), path).expect("the file is in force at the pin");
         assert_eq!((file.pin.hash, file.file.hash, file.file.len), (pin.hash, ContentHash::of(bytes), bytes.len() as u64), "{path} is pinned by its bytes");
     }
-    assert_eq!(pinned.files.len(), 13, "thirteen files, no more");
+    assert_eq!(pinned.files.len(), 14, "fourteen files, no more");
 
     for key in &declaration().keys {
         let in_force = owner_reads(&mut vault, &key.name);
@@ -154,7 +154,7 @@ fn the_pack_installs_with_no_body_its_kinds_keys_and_files_are_in_force_pinned_b
 /// keys declared does not open; the build refuses a bodyless pack's job (`pack.nothing_runs_it`). The day G22 lands
 /// this test turns, and the jobs are declared.
 #[test]
-fn todays_build_refuses_the_ten_jobs_of_a_bodyless_pack_need_g22() {
+fn todays_build_refuses_the_dreamers_jobs_for_the_agent_the_pack_does_not_bring_need_g30() {
     let mut with_the_jobs = declaration();
     let (ready, their_keys) = jobs_when_a_job_names_its_verb();
     assert_eq!(ready.len(), 10);
@@ -163,10 +163,51 @@ fn todays_build_refuses_the_ten_jobs_of_a_bodyless_pack_need_g22() {
     let machine = Machine::new();
     let opening = proofs_host::Opening { compiled: vec![with_the_jobs], ..machine.opening() };
     let refusal = match proofs_host::Host::open(opening) {
-        Ok(_) => panic!("a bodyless pack with its jobs declared opens: G22 has landed, declare the jobs"),
+        Ok(_) => panic!("the Dreamer's jobs open with no agent brought: G30 has landed, bring the agent and declare the jobs"),
         Err(refusal) => refusal,
     };
-    assert_eq!(refusal.word, core_pack::words::NOTHING_RUNS_IT, "{refusal}");
+    assert_eq!(refusal.word, core_pack::words::JOB_CALL, "{refusal}");
+    assert!(refusal.to_string().contains("dreamer.dreamer"), "refused for the Dreamer, whom the pack does not bring: {refusal}");
+}
+
+/// The landed form's stored value of `dreamer.model` is carried over: the positions keep their names, so the value
+/// 0.1.0 and 0.2.0 stored (`dreamer.model.second`) selects, in a fresh vault of 0.3.0, the second row as the table
+/// now gives it, with the one extraction prompt.
+#[test]
+fn a_stored_value_of_the_switch_of_the_landed_form_selects_the_same_position_in_a_fresh_vault_of_the_new_version() {
+    assert_eq!(pack_dreamer::VERSION, core_pack_api::Version::new(0, 3, 0));
+    let mut vault = vault();
+    let landed_form = Value::Name(Name::new("dreamer.model.second"));
+    let set = vault.set_signed(None, model_switch::KEY, landed_form);
+    vault.done_or_confirmed(set, &SET);
+    let row = model::row_in_force(&owner_reads(&mut vault, &model_switch::KEY).value);
+    assert_eq!((row.position.clone(), row.schema_held, row.schema_held_through, row.requests_in_flight), (model_switch::SECOND, true, "answer_schema", Some(1)));
+    assert_eq!(row.extraction_prompt, files::EXTRACTION_PROMPT, "the second position asks with the one prompt");
+    let (_, catalogue) = catalogue_row(&mut vault);
+    assert_eq!(catalogue.pin_in_force(), Some(declaration().pin()), "the fresh vault runs the new version's declaration");
+}
+
+/// CODEH-N4, NOT PASSED: no step of the Gate accepts an upgrade yet. This marker pins today's answers to 0.3.0 over
+/// the landed 0.2.0: the install is refused `pack.already_installed`; `pack.upgrade` is done (a candidate stands
+/// beside the pin), but after the ticks the pin in force is still 0.2.0's, and the switch's stored value stands.
+/// When the pin moves, this fails: prove the carry-over across the upgrade (the switch selects the new row).
+#[test]
+fn the_install_over_the_landed_version_is_not_passed_codeh_n4() {
+    let mut landed = declaration();
+    landed.version = core_pack_api::Version::new(0, 2, 0);
+    let mut vault = Vault::open(Build::default().with_declaration(landed.clone()));
+    vault.install(&landed);
+    let installed_again = vault.call(None, core_pack::verbs::INSTALL, ActInput { args: declaration().encode(), ..ActInput::default() }, log_place());
+    assert_eq!(refused(installed_again).word, core_pack::words::ALREADY_INSTALLED, "another version goes by pack.upgrade");
+    let set = vault.set_signed(None, model_switch::KEY, Value::Name(model_switch::SECOND));
+    vault.done_or_confirmed(set, &SET);
+    let upgraded = vault.call(None, core_pack::verbs::UPGRADE, ActInput { args: declaration().encode(), ..ActInput::default() }, log_place());
+    done(upgraded, &core_pack::verbs::UPGRADE);
+    vault.ticks(6);
+    let pin = catalogue_row(&mut vault).1.pin_in_force();
+    assert_eq!(pin, Some(landed.pin()), "CODEH-N4: the pin stays on 0.2.0 after the upgrade and the ticks");
+    assert_ne!(pin, Some(declaration().pin()));
+    assert_eq!(owner_reads(&mut vault, &model_switch::KEY).value, Value::Name(model_switch::SECOND), "the stored value of the switch stands");
 }
 
 /// NOT a part of the sentence 6.3 (that sentence needs a wake: G22, G30 and `dispatch.wake`). One of the four every

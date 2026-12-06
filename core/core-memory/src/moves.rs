@@ -133,8 +133,8 @@ fn remove_row(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey, mark: &Mark) -
     b.and(take_out(view, ix, key))
 }
 
-/// The bytes of one row, its lineage and its archive mark as deletes, and (in the batch's upkeep)
-/// every index entry; no mark.
+/// The bytes of one row, its lineage, its holders row, the Owner's access records of it and its archive mark as
+/// deletes, and (in the batch's upkeep) every index entry; no mark.
 pub(crate) fn take_out(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey) -> Batch {
     let mut b = Batch::new();
     if view.get(key).is_some() {
@@ -143,6 +143,11 @@ pub(crate) fn take_out(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey) -> Ba
     if view.get(&lineage_key(key)).is_some() {
         b = b.delete(lineage_key(key));
     }
+    if view.get(&crate::holders::holders_key(key)).is_some() {
+        b = b.delete(crate::holders::holders_key(key));
+    }
+    // The Owner's access records of a held row go with it, as its holders row does (PERSONBAND-OWNER-READ).
+    b = b.and(crate::holders::owner_access_taken_out(view, key));
     if is_archived(view, key) {
         b = b.delete(archive_key(key));
     }
@@ -209,7 +214,7 @@ pub(crate) fn put_record_read(view: &dyn View, kind: &KindDecl, cx: &WriteContex
     let state = birth(&lineage)?;
     let body = RecordBody { text: new.text, fields: new.fields, writer: cx.writer, source: new.source, level: new.level };
     let mut batch = Batch::new().expect(key.clone(), Expected::Absent).put(crate::stored::draft(key.clone(), kind.name.clone(), new.place, &body));
-    batch = with_lineage(batch, &key, new.place, &lineage);
+    batch = crate::holders::with_holders_at_birth(with_lineage(batch, &key, new.place, &lineage), kind, cx.writer.id, &key, new.place);
     let mut ix = Upkeep::new(view);
     if state == PS::Shown {
         index_into(&mut ix, kind, &written_doc(&key, new.place, cx.at, body.level, Some(body.text.clone()), &lineage));
@@ -282,7 +287,7 @@ pub(crate) fn put_entity_read(
     let mut batch = Batch::new();
     let indexed = match view.get(&key) {
         None => {
-            batch = batch.expect(key.clone(), Expected::Absent);
+            batch = crate::holders::with_holders_at_birth(batch.expect(key.clone(), Expected::Absent), kind, cx.writer.id, &key, place);
             birth(&lineage)? == PS::Shown
         }
         Some(old) => {

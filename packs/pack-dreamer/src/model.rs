@@ -5,22 +5,31 @@
 //! A pack with no body runs no code, so the table travels with the declaration as a pinned file ([`FILE`], rendered
 //! by [`table_text`]); a run reads the key, then the line of that position.
 //!
-//! WHERE EACH NUMBER CAME FROM (the crate's notes repeat this with the open question):
-//! - first position: the model, the effort, the thought budget kept, the context of the tested server and the one
-//!   more try on a stop for length are the proposal page of the screen that confirmed the model (4 Dec 2026); the
-//!   room for the answer is the old code's; the sampler is the thinking-mode line of the model's own card; the held
-//!   schema is the owner's word (5 Dec 2026).
-//! - second position: the old repository. The model and the context: `deploy/house-model/models.toml` (the role
-//!   `dreamer_current`); the effort and the thought budget: `crates/oneiron/src/dreamer_consolidation/roles.rs`; the
-//!   room for the answer and the sampler: `crates/oneiron/src/dreamer_consolidation/executor/extraction.rs`; no held
-//!   schema: the first rung's `response_format = "none"` in `models.toml`.
+//! WHERE EACH NUMBER CAME FROM (the crate's notes repeat this with the limits of the measure):
+//! - both positions' effort, thought budget, sampler and held schema: the measuring job's first version on its
+//!   development set of 70 short chats (6 Dec 2026), not its holdout. First position: the model card's thinking
+//!   line, the schema held through `response_format` `json_schema`. Second position: the old repository's
+//!   `extraction_request_params` (`crates/oneiron/src/dreamer_consolidation/executor/extraction.rs`), the schema held
+//!   through the own-server field `answer_schema`, on by default (`dreamer_consolidation/setting_keys.rs`).
+//! - first position's context and one more try on a length stop: the proposal page of the screen that confirmed the
+//!   model (4 Dec 2026); the room for the answer is the old code's.
+//! - second position's context: `deploy/house-model/models.toml` (the role `dreamer_current`); its ONE request in
+//!   flight: its server died of out-of-memory at four in flight on a 24 GB card (the measuring job).
+//! - no abliterated build is in the switch: every one measured lost to the stock model.
+//! - both positions' extraction prompt: the measuring job's prompt v3 (0.877 at the first position, 0.903 at the
+//!   second, on the same development set; the crate's notes give the limits), ONE file named by both rows.
 
+use crate::files::EXTRACTION_PROMPT;
 use crate::model_switch::{FIRST, POSITIONS, SECOND};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 
 /// The path of the rendered table among the pack's files.
 pub const FILE: &str = "model/positions.md";
+
+/// The SHA-256 of the extraction prompt as the measuring job measured it ([`crate::files::EXTRACTION_PROMPT`], 12,497
+/// bytes): the digest of a public file, so the pack ships no other prompt than the measured one without a red test.
+pub const EXTRACTION_PROMPT_SHA256: &str = "a8ac743fed64e3035e6de342683bfe10ce9698dc09e4f918e8e0b5356ca53a4a";
 
 /// A sampler, each fraction in thousandths (a value has no fraction).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,8 +39,7 @@ pub struct Sampler {
     pub top_k: u32,
     pub min_p: u32,
     pub presence_penalty: u32,
-    /// None: the source names none, and none is sent.
-    pub frequency_penalty: Option<u32>,
+    pub frequency_penalty: u32,
     pub repetition_penalty: u32,
 }
 
@@ -53,7 +61,13 @@ pub struct ModelRow {
     pub tries_again_on_a_length_stop: u32,
     /// Whether a call's reply is held to the schema of its question.
     pub schema_held: bool,
+    /// The field of the request that holds the schema.
+    pub schema_held_through: &'static str,
+    /// The most requests in flight to the model's server; None: the measure names no limit.
+    pub requests_in_flight: Option<u32>,
     pub sampler: Sampler,
+    /// The pack's file every extraction question of a wake is asked with: the same one file for every position.
+    pub extraction_prompt: &'static str,
 }
 
 /// The one table: one row for each position of the switch, in the order of the positions.
@@ -67,18 +81,24 @@ pub static TABLE: [ModelRow; 2] = [
         context_tokens: 36_864,
         tries_again_on_a_length_stop: 1,
         schema_held: true,
-        sampler: Sampler { temperature: 1_000, top_p: 950, top_k: 20, min_p: 0, presence_penalty: 0, frequency_penalty: None, repetition_penalty: 1_000 },
+        schema_held_through: "response_format json_schema",
+        requests_in_flight: None,
+        sampler: Sampler { temperature: 1_000, top_p: 950, top_k: 20, min_p: 0, presence_penalty: 0, frequency_penalty: 0, repetition_penalty: 1_000 },
+        extraction_prompt: EXTRACTION_PROMPT,
     },
     ModelRow {
         position: SECOND,
-        model: "qwen3.8-27b",
+        model: "Qwen3.8-27B",
         effort: "medium",
         thought_budget_tokens: 4_096,
         answer_tokens: 8_192,
         context_tokens: 32_768,
         tries_again_on_a_length_stop: 0,
-        schema_held: false,
-        sampler: Sampler { temperature: 700, top_p: 800, top_k: 20, min_p: 0, presence_penalty: 1_500, frequency_penalty: Some(0), repetition_penalty: 1_000 },
+        schema_held: true,
+        schema_held_through: "answer_schema",
+        requests_in_flight: Some(1),
+        sampler: Sampler { temperature: 700, top_p: 800, top_k: 20, min_p: 0, presence_penalty: 1_500, frequency_penalty: 0, repetition_penalty: 1_000 },
+        extraction_prompt: EXTRACTION_PROMPT,
     },
 ];
 
@@ -102,15 +122,16 @@ pub fn row_in_force(value: &Value) -> &'static ModelRow {
 /// [`ModelRow`], fractions in thousandths.
 pub fn table_text() -> String {
     let mut text = String::from(
-        "# The Dreamer's model, by the position of the key `dreamer.model`\n\nposition | model | effort | thought budget (tokens) | answer (tokens) | context (tokens) | tries again on a length stop | schema held | temperature | top_p | top_k | min_p | presence penalty | frequency penalty | repetition penalty (fractions in thousandths)\n",
+        "# The Dreamer's model, by the position of the key `dreamer.model`\n\nposition | model | effort | thought budget (tokens) | answer (tokens) | context (tokens) | tries again on a length stop | schema | requests in flight | temperature | top_p | top_k | min_p | presence penalty | frequency penalty | repetition penalty (fractions in thousandths) | extraction prompt\n",
     );
     for position in &POSITIONS {
         let Some(r) = row(position) else { continue };
         let s = r.sampler;
-        let frequency = s.frequency_penalty.map_or("not sent".to_string(), |f| f.to_string());
+        let schema = if r.schema_held { format!("schema held ({})", r.schema_held_through) } else { "no schema".to_string() };
+        let in_flight = r.requests_in_flight.map_or("no limit measured".to_string(), |n| n.to_string());
         text.push_str(&format!(
-            "{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}\n",
-            r.position, r.model, r.effort, r.thought_budget_tokens, r.answer_tokens, r.context_tokens, r.tries_again_on_a_length_stop, r.schema_held, s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty, frequency, s.repetition_penalty,
+            "{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}\n",
+            r.position, r.model, r.effort, r.thought_budget_tokens, r.answer_tokens, r.context_tokens, r.tries_again_on_a_length_stop, schema, in_flight, s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty, s.frequency_penalty, s.repetition_penalty, r.extraction_prompt,
         ));
     }
     text

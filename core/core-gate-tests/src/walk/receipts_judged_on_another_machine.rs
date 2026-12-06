@@ -60,21 +60,34 @@ fn a_receipt_that_travels_is_judged_on_the_other_machine_by_the_signers_trusted_
 
     // The door of the lines (the second readings of the switch's join 2, MED receipt.rs:62; of join 3, MED
     // receipt.rs:160): the lines that travel are signed with the head place by place, so a reader that holds one line
-    // fewer at a place it holds is told the lines are not proved, and one that holds no line of a place is told that
-    // place is not here, never that the receipt is proved.
-    let at_places = |id: &crate::types::ReceiptId| {
+    // fewer at a place it holds is told the lines are not proved, and one that holds neither a line nor the opening of a
+    // place is told that place is not here, never that the receipt is proved.
+    let at_places = |table: core_base::register::Name, id: &crate::types::ReceiptId| {
         let mut by_place: std::collections::BTreeMap<core_rows::scope::Place, Vec<Vec<u8>>> = Default::default();
-        for (key, row) in core_rows::store::View::scan(&view, &crate::kinds::TABLE_RECEIPT_LINE, &id.0.to_stored()) {
+        for (key, row) in core_rows::store::View::scan(&view, &table, &id.0.to_stored()) {
             by_place.entry(row.place).or_default().push(key);
         }
         by_place
     };
-    let (crowded, place) = receipts.iter().find_map(|receipt| at_places(&receipt.id).into_values().find(|keys| keys.len() >= 2).map(|keys| (receipt, keys))).expect("a receipt of B's with two lines that travel at one place");
+    let lines_at = |id: &crate::types::ReceiptId| at_places(crate::kinds::TABLE_RECEIPT_LINE, id);
+    let (crowded, (at, place)) = receipts.iter().find_map(|receipt| lines_at(&receipt.id).into_iter().find(|(_, keys)| keys.len() >= 2).map(|keys| (receipt, keys))).expect("a receipt of B's with two lines that travel at one place");
     let dropped = place[0].clone();
     let altered = |keys: Vec<Vec<u8>>, instead| WithRowsAltered { view: &view, table: crate::kinds::TABLE_RECEIPT_LINE, keys, instead };
     assert_eq!(receipt_verdict(&view, &a.folded, crowded), ReceiptJudged::By(dual), "every line here");
     assert_eq!(receipt_verdict(&altered(vec![dropped.clone()], None), &a.folded, crowded), ReceiptJudged::LinesNotProved(dual), "a line dropped on the way");
-    assert_eq!(receipt_verdict(&altered(place, None), &a.folded, crowded), ReceiptJudged::PlacesNotHere(dual), "a place whose lines are not here");
+    // A place this copy holds is told from a place it is never sent (the second readings of the switch's join 4, MED
+    // receipt.rs:124,168): the place's opening stands at that place, so a held place whose every line was dropped, or
+    // whose one line was, reads LinesNotProved; a place whose lines and opening are both not here is a place not sent.
+    assert_eq!(receipt_verdict(&altered(place.clone(), None), &a.folded, crowded), ReceiptJudged::LinesNotProved(dual), "a held place whose every line was dropped");
+    let proved: Vec<_> = every_receipt(&view).into_iter().filter(|receipt| receipt_verdict(&view, &a.folded, receipt) == ReceiptJudged::By(dual)).collect();
+    let (lonely, alone) = proved.iter().find_map(|receipt| lines_at(&receipt.id).into_values().find(|keys| keys.len() == 1).map(|keys| (receipt, keys))).expect("a proved receipt with one line that travels at a place");
+    assert_eq!(receipt_verdict(&altered(alone, None), &a.folded, lonely), ReceiptJudged::LinesNotProved(dual), "a line that stood alone at its place, dropped on the way");
+    let opening = at_places(crate::commit::TABLE_RECEIPT_PLACE_OPENING, &crowded.id).remove(&at).expect("the place's opening stands at the place");
+    assert_eq!(opening.len(), 1, "one opening at each place");
+    let without_lines = altered(place, None);
+    let not_sent = WithRowsAltered { view: &without_lines, table: crate::commit::TABLE_RECEIPT_PLACE_OPENING, keys: opening.clone(), instead: None };
+    assert_eq!(receipt_verdict(&not_sent, &a.folded, crowded), ReceiptJudged::PlacesNotHere(dual), "a place this copy is never sent");
+    assert_eq!(receipt_verdict(&WithRowsAltered { view: &view, table: crate::commit::TABLE_RECEIPT_PLACE_OPENING, keys: opening, instead: None }, &a.folded, crowded), ReceiptJudged::LinesNotProved(dual), "lines whose place's opening was dropped");
     // The lines' kind and read class are signed too (the second readings of the switch's join 3, MED receipt.rs:72):
     // a line whose read class was changed on the way, which would narrow what a reader is shown, is not proved.
     let row = core_rows::store::View::get(&view, &core_rows::store::RowKey::new(crate::kinds::TABLE_RECEIPT_LINE, dropped.clone())).expect("the line");

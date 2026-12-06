@@ -19,18 +19,20 @@ use core_secret::inventory::{KIND_CAPSULE_REGISTRATION, TABLE_CAPSULE_REGISTRATI
 use core_secret::policy::KEY_CRYPTO_POLICY;
 use core_secret::{PolicyRead, PolicyStanding, Registration};
 use core_setting::{KeyTable, ReadAt};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// THE ONE READ of the encryption policy: Setting's value in force of `vault.crypto_policy` at the vault with the
 /// standing of its slot, and whether this copy has joined a live machine (`joined`; a restored copy that has not
 /// is never sealed under: the live vault's policy stands). A table that declares no such key, or rows that do not
 /// read, give the strict end: an absent value on a slot that cannot be read, under which no public key is sealed
-/// to and no capsule opens. It reads one key and can NOT change it.
+/// to and no capsule opens. It reads one key and can NOT change it. A seal or an open reads it through
+/// [`crate::types::ReadState::crypto_policy`], which hands the value of every head under a Conflict and holds seals on
+/// a copy joined on the Owner's word: this function alone gives neither.
 pub fn policy_read(view: &dyn View, keys: &KeyTable, joined: bool) -> PolicyRead {
     let restored_copy = !joined;
     match core_setting::value_in_force(view, keys, &KEY_CRYPTO_POLICY, &ReadAt::vault()) {
-        Ok(in_force) => PolicyRead { value: in_force.value, standing: standing(in_force.standing), restored_copy },
-        Err(_) => PolicyRead { value: Value::Absent, standing: PolicyStanding::Unreadable, restored_copy },
+        Ok(in_force) => PolicyRead { value: in_force.value, standing: standing(in_force.standing), restored_copy, heads: Vec::new() },
+        Err(_) => PolicyRead { value: Value::Absent, standing: PolicyStanding::Unreadable, restored_copy, heads: Vec::new() },
     }
 }
 
@@ -47,10 +49,51 @@ fn standing(of_the_slot: SlotStanding) -> PolicyStanding {
 }
 
 impl crate::types::ReadState {
-    /// [`policy_read`] on this read state: its snapshot, its table of keys, and whether its copy has joined.
+    /// [`policy_read`] on this read state: its snapshot, its table of keys, and whether its copy has joined. In a vault
+    /// whose log holds a join on the Owner's word that no other machine is left (on every machine, not only the copy
+    /// that landed), the policy the backup held reads Unreadable FOR SEALING ([`stated_again_after_the_join`]) until
+    /// the Owner states it again by an act of his own written after the join (`fold::policy_restated_by_an_owner`);
+    /// what it covers still opens.
+    ///
+    /// Under a Conflict it hands the value of every head of the slot as well ([`PolicyRead::heads`], Setting's counted
+    /// values of the heads through refused acts): a point opens only where every head covers it.
     pub fn crypto_policy(&self) -> PolicyRead {
-        policy_read(&self.snapshot, &self.tables.keys, self.copy.joined)
+        let mut read = policy_read(&self.snapshot, &self.tables.keys, self.copy.joined);
+        if read.standing == PolicyStanding::Conflict {
+            let slot = core_setting::SlotId { key: KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
+            let heads = self.folded.setting.heads(&slot);
+            read.heads = self.folded.setting.values_replaced(&slot, &self.tables.keys, &heads, &BTreeSet::new()).unwrap_or_else(|| vec![Value::Absent]);
+        }
+        // Every join on the Owner's word the fold holds (Replica's part: alike on every machine that folded the
+        // join act), with this copy's own row: a machine that came into the
+        // vault after the join holds as the landed copy does.
+        let joins = self.folded.copies.joined_on_owners_word.values().copied().chain(core_replica::copies::joined_on_owners_word(&self.snapshot));
+        let restated = |join: core_vault::ActId| {
+            stated_again_after_the_join(&self.folded.setting, &self.tables.keys, &self.folded.values.ancestry, &join, &read.value)
+                && crate::fold::policy_restated_by_an_owner(&self.folded, &self.snapshot, &join)
+        };
+        if joins.into_iter().any(|join| !restated(join)) {
+            read.standing = PolicyStanding::Unreadable;
+        }
+        read
     }
+}
+
+/// The switch's design, part 15, R7 (the switch review's second HIGH): a backup landed and joined on the Owner's word
+/// `replica.no_other_machine_left` (`join`) brings its log, its old acts on the policy among them; sealed under, that
+/// old policy would put back in force what the lost machines' later acts counted as nothing. True only when the value
+/// in force (`in_force`) states a revision above every value that stood at the join (the counted values among the
+/// join act's own ancestors; revision 1 where none): an act written after the join stated it again, one revision up,
+/// under the policy's own eight conditions. What it can NOT reach: a row, a key, or any write.
+pub(crate) fn stated_again_after_the_join(setting: &core_setting::SettingPart, keys: &KeyTable, ancestry: &core_vault::Ancestry, join: &core_vault::ActId, in_force: &Value) -> bool {
+    use core_secret::policy::revision_of;
+    let slot = core_setting::SlotId { key: KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
+    let before_the_join: BTreeSet<Id> = ancestry.ancestors(join).into_iter().map(|act| act.0).collect();
+    let at_the_join = setting.values_replaced(&slot, keys, &[], &before_the_join).unwrap_or_else(|| vec![Value::Absent]);
+    // A value no grammar's fields read stands for no revision: the read of it is Unreadable anyway, and no value may
+    // hold every later revision back for good.
+    let stood = at_the_join.iter().filter_map(revision_of).max().unwrap_or(1);
+    revision_of(in_force).is_some_and(|revision| revision > stood)
 }
 
 /// THE ONE ANSWER to "does this act write the crypto policy": an act of a kind of Setting's whose writes (a set or a
@@ -62,44 +105,89 @@ pub fn writes_the_policy(kind: &Name, payload: &[u8]) -> bool {
         && core_setting::SettingActPayload::decode(payload).is_some_and(|payload| payload.writes.iter().any(|write| write.key == KEY_CRYPTO_POLICY))
 }
 
-/// The values of `vault.crypto_policy` that an act on it REPLACES: the latest acts on the policy's slot among the act's
-/// own `ancestors` (an act cannot pretend it did not see one it was written after), each value read from the act that
-/// wrote it in the log. A function of the act's ancestry alone, so every machine judges the act alike in every order
-/// of arrival, and never by the value in force when this machine happens to fold it (the second readings of the
-/// switch's join 2, the HIGH). The walk starts at the slot's heads and goes back through the acts each one names as
-/// seen, only through acts that are not ancestors: the latest ancestor is the first one met on every path. A head
-/// whose value does not read (a clear, bytes no value reads from, an act the log does not hand) is handed as the
-/// absent value, the key's strictest end. What it can NOT reach: a row other than the log's acts, or any write.
-pub(crate) fn policy_heads_replaced(view: &dyn View, setting: &core_setting::SettingPart, ancestry: &core_vault::Ancestry, ancestors: &BTreeSet<Id>) -> Vec<Value> {
-    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotWrite, Written};
-    let slot = SlotId { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault };
-    let write_of = |id: &Id| -> Option<SlotWrite> {
-        let act = core_vault::log::act(view, &core_vault::ActId(*id))?;
-        SettingActPayload::decode(&act.body.payload)?.writes.into_iter().find(|w| w.key == slot.key && w.place == slot.place)
+/// The values of `vault.crypto_policy` that an act on it REPLACES: Setting's one answer
+/// ([`core_setting::SettingPart::values_replaced`]) for the act's write on the policy, the very values Setting's judge
+/// hands the policy's check, through refused acts. A function of the acts held and the act's own `ancestors`, so every
+/// machine judges the act alike in every order of arrival, and never by the value in force when this machine happens
+/// to fold it. A table that declares no policy key hands the absent value, the key's strictest end. What it can NOT
+/// reach: a row, the log, or any write.
+pub(crate) fn policy_values_replaced(setting: &core_setting::SettingPart, keys: &KeyTable, payload: &[u8], ancestors: &BTreeSet<Id>) -> Vec<Value> {
+    let writes = core_setting::SettingActPayload::decode(payload).map(|p| p.writes).unwrap_or_default();
+    let on_the_policy = writes.into_iter().filter(|w| w.key == KEY_CRYPTO_POLICY);
+    on_the_policy
+        .flat_map(|w| setting.values_replaced(&core_setting::SlotId { key: w.key, place: w.place }, keys, &w.seen, ancestors).unwrap_or_else(|| vec![Value::Absent]))
+        .collect()
+}
+
+/// The values an act writes on `vault.crypto_policy` (Setting's one read of a payload,
+/// [`core_setting::SettingActPayload::values_written`]).
+pub(crate) fn policy_values_written(kind: &Name, payload: &[u8]) -> Vec<Value> {
+    core_setting::SettingActPayload::values_written(kind, payload, &KEY_CRYPTO_POLICY)
+}
+
+/// The highest signature line the policy's values among an act's own ancestors ask (format 1 when none asks one): what
+/// S1 of the pin line reads for an act that binds an owner key or gives the Owner's Grant, the same on every machine.
+pub(crate) fn line_among(setting: &core_setting::SettingPart, keys: &KeyTable, ancestry: &core_vault::Ancestry, act: &core_vault::ActId) -> u8 {
+    let slot = core_setting::SlotId { key: KEY_CRYPTO_POLICY, place: core_setting::SettingPlace::Vault };
+    let ancestors: BTreeSet<Id> = ancestry.ancestors(act).into_iter().map(|a| a.0).collect();
+    let values = setting.values_replaced(&slot, keys, &[], &ancestors).unwrap_or_default();
+    values.iter().filter_map(core_secret::policy::line_asked).max().unwrap_or(core_secret::SIGNATURE_FORMAT)
+}
+
+/// Line 2 is ENTERED only where every key that signs as an Owner holds hash-based pins (the switch review, its first
+/// HIGH): a key with none signs no act at that line, so a raise by another would leave its Owner with no say over
+/// the policy for good. An act whose `written` values ask a line of format 2 or above, higher than every value it
+/// REPLACED asks (`before`; revision 1 where it replaced none), is refused while one of `owner_keys` holds no pins
+/// (`pinned`, judged by the caller among the act's own ancestors), and while there is NO such key (the sequences
+/// reading's HIGH: a hosted vault's root, which is no Owner's key, raising before the Owner's first key is bound and
+/// pinned would leave that key below the line for good). A key pins itself at its enrolment (Vault's
+/// `fold_pins_offered`, taken at its binding). An act that keeps or lowers the line is not judged here. What it can NOT reach: a row, a key's
+/// secret part, or any write.
+pub(crate) fn owners_pinned_for_a_raise(written: &[Value], before: &[Value], owner_keys: &[core_secret::PublicKey], pinned: impl Fn(&core_secret::PublicKey) -> bool) -> Result<(), core_base::register::Refusal> {
+    use core_secret::policy::line_asked;
+    let asked = written.iter().filter_map(line_asked).max();
+    let replaced = before.iter().filter_map(line_asked).max().unwrap_or(core_secret::SIGNATURE_FORMAT);
+    let Some(asked) = asked.filter(|asked| *asked >= core_secret::SIGNATURE_FORMAT_DUAL && *asked > replaced) else {
+        return Ok(());
     };
-    let (mut todo, mut walked, mut latest) = (setting.heads(&slot), BTreeSet::new(), BTreeMap::new());
-    while let Some(id) = todo.pop() {
-        if !walked.insert(id) {
-            continue;
+    if owner_keys.is_empty() {
+        let why = format!("the act raises the signature line to format {asked} while no key signs as an Owner: the Owner's first key is bound and pinned first");
+        return Err(core_base::register::Refusal::new(core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED, why));
+    }
+    match owner_keys.iter().find(|key| !pinned(key)) {
+        None => Ok(()),
+        Some(key) => Err(core_base::register::Refusal::new(
+            core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED,
+            format!("the act raises the signature line to format {asked} while the Owner's key {} holds no hash-based pins: it could sign no act on the policy after it", key.id()),
+        )),
+    }
+}
+
+/// THE CLOSE NAMES WHAT IT DROPS (the switch review's close MED): an act whose `written` values of the policy CLOSE
+/// a window (`closes` stated) is refused while a live registration stands at a point that leaves, [`not_under_read`]
+/// under the value written, unless the value's own `drops` (grammar 2, the Owner's screen's list, so the SIGNED
+/// record names it) holds each of them; a registration that does not read is named by its capsule's id, the key of
+/// its row. A value with no `drops` (grammar 1, an old record) names none: its close stands only where it drops
+/// nothing live. An act that closes nothing is not judged here. What it can NOT reach: a capsule's bytes, a key, or
+/// any write.
+pub fn close_names_its_drops(view: &dyn View, written: &[Value]) -> Result<(), core_base::register::Refusal> {
+    let catalogue = core_secret::rule::catalogue_facts();
+    let closing = written.iter().filter_map(|value| core_secret::policy::Policy::read(value, &catalogue).ok().filter(|policy| policy.closes.is_some()).map(|policy| (value, policy.drops)));
+    for (value, named) in closing {
+        let after = PolicyRead { value: value.clone(), standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() };
+        let left = not_under_read(view, &after);
+        let unnamed_live = left.live.iter().map(|registration| registration.capsule).find(|capsule| !named.contains(capsule));
+        let unnamed_unreadable = left.unreadable.iter().find(|row| !named.iter().any(|capsule| registration_key(*capsule) == **row)).map(|row| row.key.clone());
+        if let Some(capsule) = unnamed_live {
+            let why = format!("the close drops the live capsule {capsule:?}, which the value's drops do not name: the close names every capsule it drops");
+            return Err(core_base::register::Refusal::new(core_secret::words::POLICY_CLOSE_DROPS_UNNAMED, why));
         }
-        let write = write_of(&id);
-        if ancestors.contains(&id) {
-            let value = match write.map(|w| w.value) {
-                Some(Written::Set(bytes)) => postcard::from_bytes::<Value>(&bytes).unwrap_or(Value::Absent),
-                _ => Value::Absent,
-            };
-            latest.insert(id, value);
-            continue;
-        }
-        match write {
-            Some(w) => todo.extend(w.seen.into_iter().filter(|s| setting.holds(s))),
-            // An act of the slot the log does not hand: what it saw cannot be walked, so the strictest end stands in.
-            None => drop(latest.insert(id, Value::Absent)),
+        if let Some(row) = unnamed_unreadable {
+            let why = format!("the close drops a registration that does not read (row {row:?}), which the value's drops do not name by its capsule's id");
+            return Err(core_base::register::Refusal::new(core_secret::words::POLICY_CLOSE_DROPS_UNNAMED, why));
         }
     }
-    let met: Vec<Id> = latest.keys().copied().collect();
-    latest.retain(|id, _| !met.iter().any(|later| later != id && ancestry.is_ancestor(&core_vault::ActId(*id), &core_vault::ActId(*later))));
-    latest.into_values().collect()
+    Ok(())
 }
 
 /// The key of the row that holds the registration of the capsule `capsule` (the digest of the capsule's bytes).

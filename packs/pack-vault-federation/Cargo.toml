@@ -1,0 +1,24 @@
+[package]
+name = "pack-vault-federation"
+description = "Federation between vaults: an Owner prepares and shows an offer, an invite and a person link; a pact itself is Grant's."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# A pack names `core-pack-api` and nothing else of the core.
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+core-checkin = { workspace = true }
+core-pack = { workspace = true }
+core-gate = { workspace = true }
+core-vault = { workspace = true }
+proofs-host = { workspace = true }
+proptest = { workspace = true }

@@ -197,10 +197,11 @@ fn under_the_default_policy_the_writers_paid_call_is_asked_once_heard_once_and_i
     let ask_rows: Vec<_> = keys_in(&mut vault, &kinds::RUN_STATE).into_iter().chain(keys_in(&mut vault, &kinds::PENDING)).collect();
     assert_eq!(ask_rows.len(), 2, "one ask in flight (its flight row), and its note's own row");
     let named = named_by_the_open_ask(&mut vault);
-    let mut expected: Vec<_> = turns[..3].iter().chain(&ask_rows).map(|key| (key.clone(), None, true)).collect();
+    // The note's row shapes no request (the lead's rule A): the ask does not name it.
+    let mut expected: Vec<_> = turns[..3].iter().chain(&keys_in(&mut vault, &kinds::RUN_STATE)).map(|key| (key.clone(), None, true)).collect();
     expected.push((fill_turn_at(&home()), Some(Name::new("model")), false));
     expected.sort();
-    assert_eq!(named, expected, "the ask shows the span's turns, the ask's row and its note's row at the versions shown, and the hub's fill turn");
+    assert_eq!(named, expected, "the ask shows the span's turns and the ask's row at the versions shown, and the hub's fill turn");
     vault.answer_the_one_open_ask();
     let (_, refusals) = vault.ticks_and_refusals(8);
     assert_eq!(heard.lock().unwrap().len(), 2, "the Owner's own call, and ONE paid request under the yes: {refusals:?}");
@@ -209,28 +210,24 @@ fn under_the_default_policy_the_writers_paid_call_is_asked_once_heard_once_and_i
 }
 
 /// The ask's NOTE row erased between the ask and the yes (an erase of a turn in the hot tail it was asked on takes
-/// it; no turn of the span changes): the held call, which names that row, ends with it, so the Owner's ask closes
-/// with no yes to give; no request leaves, no epoch lands, the work's next try answers the ask (no flight row stays)
-/// and no ask opens again. (Without the
-/// row in `binds` the core's rule on the rows a body read ended the call too; the name is what the ask shows.)
+/// it; no turn of the span changes). The note shapes no request (the lead's rule A of 6 Dec 2026), so the held call
+/// does not name its row and is not ended by its erase: after the yes the one request holds no word of the note, the
+/// span lands, and no stored row holds the note.
 #[test]
-fn a_held_writers_call_whose_asks_row_is_erased_before_the_yes_sends_no_request_and_lands_nothing() {
+fn a_held_writers_call_whose_asks_note_is_erased_before_the_yes_goes_on_and_its_request_holds_no_note() {
     let (mut vault, heard) = vault_with_a_writer_that_asks(Replies::Summary);
     let turns = log(&mut vault, &TEXTS, home());
     let _: CompactAsked = vault.owner(verbs::COMPACT, &CompactArgs { run: run(), turns: turns.clone(), note: Some(NOTE.into()) }, home());
     let _ = vault.ticks_and_refusals(4);
     yes_to_the_land_act(&mut vault);
-    let ask_rows = keys_in(&mut vault, &kinds::PENDING);
-    assert!(named_by_the_open_ask(&mut vault).iter().any(|(key, _, _)| key == &ask_rows[0]), "the held call names the note's row");
+    let note_rows = keys_in(&mut vault, &kinds::PENDING);
+    assert!(!named_by_the_open_ask(&mut vault).iter().any(|(key, _, _)| key == &note_rows[0]), "the held call names no note's row");
     vault.erase_confirmed(&turns[4], home());
-    let _ = vault.ticks_and_refusals(6);
-    through_back_offs(&mut vault);
-    assert_eq!(crate::set_up::asks_and_notes_left(&mut vault), 0, "the erase took the note's row and the work's try the ask's: no ask stays in flight");
-    assert!(vault.open_asks().is_empty(), "the held call ended with its named row: no yes is left to give: {:?}", vault.open_asks());
-    let _ = vault.ticks_and_refusals(8);
-    assert!(heard.lock().unwrap().is_empty(), "no request left with the ask's row erased since the ask: {:?}", heard.lock().unwrap());
-    assert_eq!(epochs(&mut vault), 0, "no epoch");
-    assert!(vault.open_asks().is_empty(), "no ask opened again: {:?}", vault.open_asks());
+    vault.answer_the_one_open_ask();
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    assert!(heard.lock().unwrap().iter().all(|request| !request.contains(NOTE)), "no request holds the note: {:?}", heard.lock().unwrap());
+    assert_eq!(epochs(&mut vault), 1, "the span landed: {refusals:?}");
+    assert!(crate::set_up::holding(&mut vault, NOTE.as_bytes()).is_empty(), "no stored row holds the note");
 }
 
 /// Another model call at the run's place between the ask and the yes, where the fill turn already stands (a walk

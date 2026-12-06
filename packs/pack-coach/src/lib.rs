@@ -5,8 +5,9 @@
 //!
 //! The pack has no body: no verb, no hook, and today no job. It brings the kind of the Coach's notes, the cadence of
 //! each of its eight jobs and the numbers its recipes read, the Coach's definition and a recipe for each kind of wake,
-//! pinned by hash. The eight jobs, their switches and the agent wait for the core (needs G22, COACH-JOB-SWITCH and
-//! G30): their declarations are ready in [`declaration::jobs_waiting_for_g22`] and
+//! pinned by hash. The eight jobs, their switches and the agent wait for the core (needs G30, DREAM-WAKE-CAUSE and DREAM-JOB-WAKE-FORM; J4
+//! landed G22, COACH-JOB-SWITCH and COACH-LAPSE-CADENCE): their declarations are ready in
+//! [`declaration::jobs_waiting_for_g30`] and
 //! [`declaration::agent_waiting_for_g30`], and the declaration does not call either yet.
 //!
 //! A host adds it with [`declaration`] alone: a pack with no body brings no code.
@@ -139,6 +140,9 @@ pub mod core_verbs {
     pub const MEMORY_READ_ROW: Name = Name::new("memory.read_row");
     pub const MEMORY_PUT_ENTITY: Name = Name::new("memory.put_entity");
     pub const MEMORY_EDIT_DOCUMENT: Name = Name::new("memory.edit_document");
+    /// Under `memory.write` too, and refused by the core to every holder that is not a person
+    /// (`schedule.not_armable`): no recipe and no line of the definition offers it to the Coach.
+    pub const SCHEDULE_ARM: Name = Name::new("schedule.arm");
 }
 
 /// The Setting keys. Every key sits at the vault and is NORMAL, but [`keys::LINE_WHEN_EMPTY`], which is RISKY.
@@ -153,9 +157,9 @@ pub mod keys {
     pub const JUDGMENTS_EVERY: Name = Name::new("coach.judgments.every");
     pub const SEATS_EVERY: Name = Name::new("coach.seats.every");
     pub const TUNE_EVERY: Name = Name::new("coach.tune.every");
-    /// Each job's switch, on by default: one job off leaves the others. DECLARED WITH G22 (`// NEED[G22]`,
-    /// `// NEED[COACH-JOB-SWITCH]`): a bodyless pack cannot read a switch, so none is declared until a job is armed
-    /// only while its switch is on (`declaration::jobs_waiting_for_g22`).
+    /// Each job's switch, on by default: one job off leaves the others. DECLARED WITH THE JOBS: the core arms a job
+    /// only while its switch is on (COACH-JOB-SWITCH, landed with J4), and a switch no job names is a key no code
+    /// reads (`declaration::jobs_waiting_for_g30`).
     pub const ISSUES_ON: Name = Name::new("coach.issues.on");
     pub const AUDITS_ON: Name = Name::new("coach.audits.on");
     pub const IMPROVE_ON: Name = Name::new("coach.improve.on");

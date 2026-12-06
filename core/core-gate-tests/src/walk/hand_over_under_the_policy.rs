@@ -20,21 +20,21 @@ const FRODO: AlgorithmId = AlgorithmId(0x0303);
 /// The class "between your machines" in a policy's `classes`.
 const BETWEEN: usize = 1;
 
-fn owner_states(a: &mut Gate, name: &str, policy: &Policy, t: u64) {
+pub(super) fn owner_states(a: &mut Gate, name: &str, policy: &Policy, t: u64) {
     let me = owner(a);
     let set = SlotValue { key: KEY_CRYPTO_POLICY, place: SettingPlace::Vault, value: policy.to_value() };
     done(call(a, me, name, "setting.set", &set, vault_place(), at(t)));
 }
 
 /// The compare of card T26 through the Gate's entries: the home's point, the copy's signature, the home's.
-fn compared(a: &Gate, b: &Gate, m: MachineId, t: u64) -> HandOverOnCompareArgs {
+pub(super) fn compared(a: &Gate, b: &Gate, m: MachineId, t: u64) -> HandOverOnCompareArgs {
     let point = a.home_point(at(t));
     let by_copy = b.compare_with_home(&point).unwrap_or_else(|r| panic!("the copy lacks no row of the home's point: {r}"));
     let compare = a.countersign_compare(&point, &by_copy).unwrap_or_else(|r| panic!("the home signs the compare too: {r}"));
     HandOverOnCompareArgs { to: m, compare }
 }
 
-fn hand_over(a: &mut Gate, name: &str, args: &HandOverOnCompareArgs, t: u64) -> CallAnswer {
+pub(super) fn hand_over(a: &mut Gate, name: &str, args: &HandOverOnCompareArgs, t: u64) -> CallAnswer {
     let me = owner(a);
     call(a, me, name, "replica.hand_over_home", args, vault_place(), at(t))
 }

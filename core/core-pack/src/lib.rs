@@ -54,6 +54,8 @@ mod agent_widening_tests;
 mod absent_power_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod layout_fit_tests;
 
 // The pack's declaration and the body's contract live in `core-pack-api` (the only crate of the core a pack names).
 pub use core_pack_api::{body, declaration};
@@ -152,6 +154,9 @@ pub mod words {
     /// A kind declares a reader rule that does not fit its shape (`KindDecl::reader_rule_fits`): only a plain
     /// table declares one, and the rule "the subject and the Owner" fits no kind yet.
     pub const READER_RULE_UNFIT: Name = Name::new("pack.reader_rule_unfit");
+    /// Need G48: a kind declares a document layout that does not fit its shape (`KindDecl::document_layout_fits`):
+    /// only an entity whose document is text declares one.
+    pub const DOCUMENT_LAYOUT_UNFIT: Name = Name::new("pack.document_layout_unfit");
     /// A Setting key that takes a value at a row (`KeyDecl::rows_of`) is not declared `sync: install`, or is the
     /// core's own: a value at a row is kept on the machine it was set on and is never signed (need G80).
     pub const KEY_AT_ROW_UNFIT: Name = Name::new("pack.key_at_row_unfit");
@@ -178,6 +183,9 @@ pub mod words {
     pub const AGENT_NOT_TAPPED: Name = Name::new("pack.agent_not_tapped");
     /// The pack tap: the agent was admitted already; one act that named it admits it once.
     pub const AGENT_ADMITTED_ALREADY: Name = Name::new("pack.agent_admitted_already");
+    /// Need G22: a job's declared call, switch or source is not one the pack may name: a verb only the core calls, a
+    /// file, key or agent the pack does not declare itself, a risky key, or a key of a type a call cannot take.
+    pub const JOB_CALL: Name = Name::new("pack.job_call");
 
     /// The runtime's own words. The contract's are `core_pack_api::words::ALL`; [`crate::words`] gives both.
     pub const ALL: &[Name] = &[
@@ -186,7 +194,7 @@ pub mod words {
         UPGRADE_WAITS, ROWS_REMAIN, ROW_UNREADABLE, NOT_PROVED, OUTCOME_ENTRY, NO_SUCH_OPERATION, ORGAN_RECIPE,
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
-        BLOCKING_HOOK_ASKS_NO_POWER,
+        BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT,
     ];
 }
 
