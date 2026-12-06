@@ -13,7 +13,7 @@ use core_rows::conversation::{
     TurnId, conversation_key, message_key, session_key,
 };
 use core_rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
-use core_rows::scope::{Moment, level};
+use core_rows::scope::{Moment, Place, level};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -334,4 +334,57 @@ fn g50_an_erased_conversation_takes_its_session_turns_and_messages() {
     for table in core_rows::conversation::KEPT_TABLES {
         assert!(snapshot.scan(&table, &[]).is_empty(), "the erase left a row of {table}");
     }
+}
+
+/// A private thread's turn is read by its roster and the Owner, by no one else (the high of the second reading of
+/// c-keeper-1): the keeper writes a turn at the thread's place; a person who holds the read power over the whole vault
+/// and is not in the thread is given nothing, through a pack's body (the act's view) and through Memory's own read
+/// verb; the Owner reads it by both. A turn at home, no roster's place, is given to that holder by place and band.
+#[test]
+fn g50_a_private_threads_turn_is_given_to_no_holder_of_vault_wide_read_outside_it() {
+    use core_base::fingerprint::{Id, Purpose};
+    use core_rows::scope::Axis;
+    let f = Folders::new();
+    let mut gate = vault(&f, &[BYSTANDER, TALKER]);
+    let me = owner(&gate);
+    let room_place = Place { relationship: Axis::One(Id::of(Purpose::new("test.keeper"), &[b"a room"])), ..home() };
+    let thread_place = Place { relationship: Axis::One(Id::of(Purpose::new("test.keeper"), &[b"a private word"])), ..home() };
+    let room: Id = done_as(call(&mut gate, me, "make a room", "scope.make_room", &(), room_place, at(3_500)));
+    let _thread: Id = done_as(call(&mut gate, me, "start a thread", "scope.start_thread", &room, thread_place, at(3_510)));
+    done(call(&mut gate, me, "the turn in the thread", "talker.begin", &said("t1", None, "the private word"), thread_place, at(4_000)));
+    done(call(&mut gate, me, "the turn at home", "talker.say", &said("t2", None, "a word at home"), home(), at(4_010)));
+
+    use crate::core_body::part_b::people::{InviteArgs, Invited};
+    let invite = InviteArgs { kind: core_people::PersonKind::Human, label: "Reader".into(), lasts: 86_400_000, by_link: true, asks_account: false };
+    let handed: crate::call::HandedValue = postcard::from_bytes(&done(call(&mut gate, me, "invite", "people.invite", &invite, vault_place(), at(4_100))).0).expect("the handed value");
+    let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret is 32 bytes");
+    let invited: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
+    let mut device = core_secret::Keystore::in_memory();
+    let key = device.generate();
+    done(crate::call::invitee::accept_on_own_proof(&mut gate, &device, &key, invited.invitation, secret, "the reader accepts", vault_place(), at(4_110)).expect("the accept is prepared"));
+    let give = core_grant::fold::Give {
+        holder: core_decls::grant::Holder::person(invited.person),
+        role: None,
+        powers: [powers::READ, powers::WORK, Name::new("bystander.read"), Name::new("memory.read_row")].into_iter().collect(),
+        reach: core_grant::Reach::Vault,
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    done(call(&mut gate, me, "read over the whole vault", "grant.give", &give, vault_place(), at(4_120)));
+
+    let by_body = |gate: &mut crate::Gate, who: Option<(&core_secret::Keystore, &core_secret::KeyHandle)>, name: &str, place: Place, ms: u64| -> Option<String> {
+        let a = said(name, None, "");
+        match who {
+            None => done_as(call(gate, me, &format!("read {name} at {ms}"), "bystander.read", &a, place, at(ms))),
+            Some((keys, key)) => done_as(call_signed(gate, keys, key, &format!("read {name} at {ms}"), "bystander.read", &a, place, at(ms))),
+        }
+    };
+    assert_eq!(by_body(&mut gate, None, "t1", thread_place, 4_200).as_deref(), Some("the private word"), "the Owner reads the thread's turn");
+    assert_eq!(by_body(&mut gate, Some((&device, &key)), "t1", thread_place, 4_210), None, "a holder of vault-wide read outside the thread is given nothing");
+    assert_eq!(by_body(&mut gate, Some((&device, &key)), "t2", home(), 4_220).as_deref(), Some("a word at home"), "a turn at no roster's place is given by place and band");
+    let by_memory: Option<crate::core_body::part_a::memory::SeenRow> = done_as(call_signed(&mut gate, &device, &key, "memory's read", "memory.read_row", &turn_key("t1"), thread_place, at(4_230)));
+    assert!(by_memory.is_none(), "Memory's own read verb gives the holder nothing either");
+    let by_memory: Option<crate::core_body::part_a::memory::SeenRow> = done_as(call(&mut gate, me, "the owner's memory read", "memory.read_row", &turn_key("t1"), thread_place, at(4_240)));
+    assert!(by_memory.is_some(), "the Owner reads it by Memory's verb");
 }
