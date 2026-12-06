@@ -64,7 +64,7 @@ impl InProgramFence for InProgram {
         if input.len() as u64 > self.memory_bytes {
             return Err(words::MEMORY_BUDGET_SPENT);
         }
-        Ok(Box::new(Guest { ops: program.ops, input: input.to_vec(), next: 0, stack: Vec::new(), held: 0, memory_bytes: self.memory_bytes, state: State::Running }))
+        Ok(Box::new(Guest { ops: program.ops, input: input.to_vec(), next: 0, stack: Vec::new(), held: input.len() as u64, memory_bytes: self.memory_bytes, state: State::Running }))
     }
 }
 
@@ -81,7 +81,7 @@ struct Guest {
     /// The next op to run.
     next: usize,
     stack: Vec<Vec<u8>>,
-    /// The bytes on the stack.
+    /// The guest's data: its input, held once, and the bytes on its stack (its code is bounded by the program's bound).
     held: u64,
     memory_bytes: u64,
     state: State,

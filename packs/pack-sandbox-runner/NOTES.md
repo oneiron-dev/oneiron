@@ -39,7 +39,7 @@ format is the pack's own and small; a caller that needs JavaScript waits for tha
 | Branch | Where | Test |
 |---|---|---|
 | Own code gets the in-program fence, labelled unproved | `body::fence_for` | `the_pack_is_installed_and_used_with_no_step_by_hand` |
-| Foreign code with no strong fence under the default floor: refused `sandbox.no_fence_here`, naming the key | `body::fence_for` | `sentence_4_foreign_code_..._when_the_owner_lowers_the_key` |
+| Foreign code with no strong fence under the default floor: refused `sandbox.no_fence_here`, naming the key | `body::fence_for` | `sentence_4_the_packs_judgement_refuses_foreign_code_with_no_strong_fence_and_admits_the_in_program_fence_only_when_the_owner_lowers_the_key` |
 | A floor of `microvm`, `microvm_else_container` or a value that does not read: refused | `fence_choice::ForeignFenceFloor::from_name`, `body::fence_for` | `sentence_4_...` (the loop of three) |
 | The Owner's `in_program`: runs in-program with `sandbox.foreign_code_reaches_the_engine` | `body::fence_for` | `sentence_4_...` |
 | The Owner's `none`: still the in-program fence, never no fence | `fence_choice::choose_fence` | `sentence_4_...` |

@@ -109,7 +109,7 @@ fn sentence_3_after_a_close_a_reopen_and_a_tick_no_guest_lives_and_the_next_call
 /// given the in-program fence; with `sandbox.foreign.fence` set to `in_program` by the Owner it is, with the taint
 /// label, relayed network, and no payment key lent on an unproved fence.
 #[test]
-fn sentence_4_foreign_code_with_no_strong_fence_is_refused_and_runs_inside_the_program_only_when_the_owner_lowers_the_key() {
+fn sentence_4_the_packs_judgement_refuses_foreign_code_with_no_strong_fence_and_admits_the_in_program_fence_only_when_the_owner_lowers_the_key() {
     let mut vault = vault();
     assert_eq!(fences(&mut vault, Origin::Foreign).for_origin, FenceFor::Refused { word: words::NO_FENCE_HERE, key: keys::FOREIGN_FENCE });
     for strong in ["microvm", "microvm_else_container", "not-a-fence"] {

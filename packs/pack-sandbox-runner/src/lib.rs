@@ -137,18 +137,3 @@ pub mod words {
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_633263_1: u32 = 1;
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_633263_2: u32 = 2;
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_633263_3: u32 = 3;
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_633263_4: u32 = 4;
-
-#[allow(dead_code)]
-const CRATE_SECONDS_EDIT_633263_5: u32 = 5;
