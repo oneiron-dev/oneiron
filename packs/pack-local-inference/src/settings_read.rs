@@ -143,7 +143,7 @@ mod tests {
                 || park_settings(&changed) != park_settings(&defaults)
                 || planner_settings(&changed) != planner_settings(&defaults)
                 || machine_settings(&changed) != machine_settings(&defaults);
-            // `local.update` is read by the season's change hook (a pin opts out), not by the organ's numbers.
+            // `local.update` is stored and read by no code of the pack: no change hook of the season is declared.
             assert!(moved || key.name == keys::UPDATE, "{} is read by no reader", key.name);
         }
     }

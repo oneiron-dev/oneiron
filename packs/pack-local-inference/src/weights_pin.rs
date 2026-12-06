@@ -38,6 +38,11 @@ pub enum PinRefusal {
     ListedTwice { path: String },
     NoLicenceId,
     LicenceFileNotPinned,
+    /// A row of this pin's key stands with another pin: a want never writes a pin it was not asked.
+    NotTheStandingPin,
+    /// Another pin of the same model stands on this machine: one pin a model, so a call for the model is served by
+    /// the revision it was admitted for (drop the other first).
+    ModelPinnedOtherwise,
 }
 
 /// Every check of the pin, in the old order.
@@ -117,10 +122,22 @@ pub fn sha256_bytes(text: &str) -> Option<[u8; 32]> {
 
 /// The one outside request: the path of a GET of one file of a pin, with no body and no login. `None` for a pin that
 /// does not check (whatever row it came from) and for a path the pin does not name: nothing but a pinned file of a
-/// checked pin is ever asked for.
+/// checked pin, or its model card ([`card_path`]), is ever asked for.
+/// NEEDS[LOCAL-FETCH-REDIRECT]: the hub answers this GET with a redirect to its file host, which the host does not
+/// follow; NEEDS[G67]: a weights file is longer than the host's largest answer. Neither is the pack's to write.
 pub fn fetch_path(pin: &ModelPin, path: &str) -> Option<String> {
+    pin.files.iter().any(|file| file.path == path).then(|| resolve_path(pin, path))?
+}
+
+/// The GET of the pin's model card at its commit (`weights_licence::CARD_FILE`), pinned or not: the want classes the
+/// licence the card declares there before a row is put. `None` for a pin that does not check.
+pub fn card_path(pin: &ModelPin) -> Option<String> {
+    resolve_path(pin, crate::weights_licence::CARD_FILE)
+}
+
+fn resolve_path(pin: &ModelPin, path: &str) -> Option<String> {
     check_pin(pin).ok()?;
-    pin.files.iter().any(|file| file.path == path).then(|| format!("/{}/resolve/{}/{}", pin.source.repo, pin.source.revision, path))
+    Some(format!("/{}/resolve/{}/{}", pin.source.repo, pin.source.revision, path))
 }
 
 #[cfg(test)]

@@ -2,7 +2,12 @@
 // 186-231 the admission) @ fc850abbb26
 //! THE LICENCE LINE. Which licence asks the person's yes before a want is taken. The class of a licence comes from
 //! the table alone, compared without ASCII case after trimming; an id not in it is `Unknown` (so is the card's
-//! catch-all `other`). A pin cannot call its own licence permissive: it names the id, never the class.
+//! catch-all `other`). The id classed is the one the hub's model card declares AT THE PINNED COMMIT (`license:` in
+//! its front matter, the card fetched by the declared GET `weights_pin::card_path`), never the id the caller put in
+//! the pin: a pin cannot call its own licence anything. A card that names no licence is `Unknown`: asked, never taken
+//! as permissive. The old build read no card at run time: its catalogue (`model_artifacts/catalog.rs`, lines 11-13)
+//! pinned the licence file, "or its model card where the card is the only place the licence is declared", and its
+//! manifests named "the id its model card declares" (`licence.rs` line 8); this reads that same declaration.
 //!
 //! Ruling (b) of the brief changes the old outcome, not the table: a licence is a third party's term, so nothing is
 //! REFUSED for it. Where the old code refused (non-commercial and unknown without the owner's key; conditional
@@ -81,16 +86,40 @@ pub fn classify(id: &str) -> LicenceClass {
     LICENCE_CLASSES.iter().find(|(known, _)| known.eq_ignore_ascii_case(id)).map_or(LicenceClass::Unknown, |(_, class)| *class)
 }
 
-/// The one plain line shown to the person: the model, the licence, its class and the reason in words.
-pub fn licence_line(model: &str, licence: &Licence) -> String {
-    let class = classify(&licence.id);
+/// The model card's file at the root of a repository of the hub.
+pub const CARD_FILE: &str = "README.md";
+/// The longest card read: a card longer is read as naming no licence (asked).
+pub const CARD_BYTES_AT_MOST: usize = 1 << 20;
+
+/// The licence id a model card declares: the top-level `license:` of the YAML front matter that opens the card (a
+/// line `---`, the keys, a line `---`), its quotes taken off. `None` when the card opens with no front matter, names
+/// no `license:` at the top level, names it as a list or empty, or is longer than [`CARD_BYTES_AT_MOST`].
+pub fn card_licence(card: &[u8]) -> Option<String> {
+    if card.len() > CARD_BYTES_AT_MOST {
+        return None;
+    }
+    let text = std::str::from_utf8(card).ok()?;
+    let mut lines = text.lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+    let value = lines.take_while(|line| line.trim_end() != "---").find_map(|line| line.strip_prefix("license:"))?;
+    let id = value.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    (!id.is_empty() && !id.starts_with('[') && !id.chars().any(char::is_control)).then(|| id.to_string())
+}
+
+/// The one plain line shown to the person: the model, the card's licence (or that it names none), its class, the
+/// pinned licence file and the reason in words.
+pub fn licence_line(model: &str, card_id: Option<&str>, licence: &Licence) -> String {
+    let class = classify(card_id.unwrap_or(""));
     let reason = match class {
         LicenceClass::Permissive => "it allows use for money and sharing with its notices",
         LicenceClass::Conditional => "its terms ask a decision of yours; read them in the pinned file",
         LicenceClass::NonCommercial => "its terms allow no use for money",
         LicenceClass::Unknown => "this build does not know its terms; read them in the pinned file",
     };
-    format!("{model}: licence {} ({}), file {}: {reason}", licence.id.trim(), class.as_str(), licence.file)
+    let named = card_id.map_or_else(|| "none named on the card".to_string(), |id| id.trim().to_string());
+    format!("{model}: licence {named} ({}), file {}: {reason}", class.as_str(), licence.file)
 }
 
 /// What a want is answered for its licence.
@@ -102,9 +131,10 @@ pub enum LicenceAnswer {
     ShowFirst { line: String },
 }
 
-/// The admission of a want's licence (old `admit_terms`), under ruling (b): never a refusal.
-pub fn admit_want(model: &str, licence: &Licence, noncommercial_without_yes: bool, yes: bool) -> LicenceAnswer {
-    let class = classify(&licence.id);
+/// The admission of a want's licence (old `admit_terms`), under ruling (b): never a refusal. `card_id` is what the
+/// card at the pinned commit declares ([`card_licence`]); the pin's own id is not read.
+pub fn admit_want(model: &str, card_id: Option<&str>, licence: &Licence, noncommercial_without_yes: bool, yes: bool) -> LicenceAnswer {
+    let class = classify(card_id.unwrap_or(""));
     let needs_yes = match class {
         LicenceClass::Permissive => false,
         LicenceClass::Conditional => true,
@@ -113,7 +143,7 @@ pub fn admit_want(model: &str, licence: &Licence, noncommercial_without_yes: boo
     match (needs_yes, yes) {
         (false, _) => LicenceAnswer::Taken { class, yes_given: false },
         (true, true) => LicenceAnswer::Taken { class, yes_given: true },
-        (true, false) => LicenceAnswer::ShowFirst { line: licence_line(model, licence) },
+        (true, false) => LicenceAnswer::ShowFirst { line: licence_line(model, card_id, licence) },
     }
 }
 
@@ -138,37 +168,54 @@ mod tests {
 
     #[test]
     fn a_permissive_licence_is_taken_with_no_yes() {
-        assert_eq!(admit_want("m", &licence("apache-2.0"), false, false), LicenceAnswer::Taken { class: LicenceClass::Permissive, yes_given: false });
+        assert_eq!(admit_want("m", Some("apache-2.0"), &licence("apache-2.0"), false, false), LicenceAnswer::Taken { class: LicenceClass::Permissive, yes_given: false });
     }
 
     #[test]
     fn a_conditional_licence_is_shown_and_taken_on_the_yes_whatever_the_setting() {
         for setting in [false, true] {
-            assert!(matches!(admit_want("m", &licence("gemma"), setting, false), LicenceAnswer::ShowFirst { .. }));
-            assert_eq!(admit_want("m", &licence("gemma"), setting, true), LicenceAnswer::Taken { class: LicenceClass::Conditional, yes_given: true });
+            assert!(matches!(admit_want("m", Some("gemma"), &licence("gemma"), setting, false), LicenceAnswer::ShowFirst { .. }));
+            assert_eq!(admit_want("m", Some("gemma"), &licence("gemma"), setting, true), LicenceAnswer::Taken { class: LicenceClass::Conditional, yes_given: true });
         }
     }
 
     #[test]
     fn the_setting_takes_a_noncommercial_or_unknown_licence_without_the_yes() {
         for id in ["cc-by-nc-4.0", "other"] {
-            assert!(matches!(admit_want("m", &licence(id), false, false), LicenceAnswer::ShowFirst { .. }));
-            assert!(matches!(admit_want("m", &licence(id), true, false), LicenceAnswer::Taken { yes_given: false, .. }));
+            assert!(matches!(admit_want("m", Some(id), &licence(id), false, false), LicenceAnswer::ShowFirst { .. }));
+            assert!(matches!(admit_want("m", Some(id), &licence(id), true, false), LicenceAnswer::Taken { yes_given: false, .. }));
         }
+    }
+
+    #[test]
+    fn the_card_declares_its_licence_in_its_front_matter_only() {
+        assert_eq!(card_licence(b"---\nlicense: apache-2.0\ntags:\n- x\n---\n# body\n").as_deref(), Some("apache-2.0"));
+        assert_eq!(card_licence(b"---\r\nlanguage: en\r\nlicense: \"cc-by-nc-4.0\"\r\n---\r\n").as_deref(), Some("cc-by-nc-4.0"));
+        for none in [&b"# no front matter\nlicense: mit\n"[..], b"---\ntags: []\n---\nlicense: mit\n", b"---\n  license: mit\n---\n", b"---\nlicense:\n- mit\n---\n", b"---\nlicense: [mit]\n---\n", b"---\nlicense: \n---\n", b"\xff---\n"] {
+            assert_eq!(card_licence(none), None, "{}", String::from_utf8_lossy(none));
+        }
+        let long = [b"---\nlicense: mit\n---\n".to_vec(), vec![b' '; CARD_BYTES_AT_MOST]].concat();
+        assert_eq!(card_licence(&long), None);
+    }
+
+    #[test]
+    fn a_card_that_names_no_licence_is_asked_never_taken_as_permissive() {
+        assert!(matches!(admit_want("m", None, &licence("mit"), false, false), LicenceAnswer::ShowFirst { line } if line.contains("none named on the card")));
+        assert_eq!(admit_want("m", None, &licence("mit"), false, true), LicenceAnswer::Taken { class: LicenceClass::Unknown, yes_given: true });
     }
 
     proptest! {
         /// Ruling (b): no licence, class or Setting ends in a refusal: a want with the yes is always taken.
         #[test]
         fn a_want_with_the_yes_is_always_taken(id in "\\PC{0,40}", setting: bool) {
-            let taken = matches!(admit_want("m", &licence(&id), setting, true), LicenceAnswer::Taken { .. });
+            let taken = matches!(admit_want("m", Some(&id), &licence(&id), setting, true), LicenceAnswer::Taken { .. });
             prop_assert!(taken);
         }
 
         /// The line names the model, the id and the class, and it is one line.
         #[test]
         fn the_line_is_one_line_naming_the_licence(id in "[a-z0-9.+-]{1,30}") {
-            let line = licence_line("org-model", &licence(&id));
+            let line = licence_line("org-model", Some(&id), &licence(&id));
             prop_assert!(!line.contains('\n'));
             prop_assert!(line.contains("org-model") && line.contains(&id) && line.contains(classify(&id).as_str()));
         }

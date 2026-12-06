@@ -134,10 +134,8 @@ pub mod words {
     pub const LICENCE_SHOWN: Name = Name::new("local.licence_shown");
     /// A pin that does not read: a path, a hash, a revision or a count out of form (the refusal names which).
     pub const PIN_REFUSED: Name = Name::new("local.pin_refused");
-    /// A row asked for by its key is not there for this caller.
-    pub const NO_SUCH_WEIGHTS: Name = Name::new("local.no_such_weights");
     /// Every word, for the declaration.
-    pub const ALL: [Name; 6] = [NOT_READY, NO_MEMORY, HASH_MISMATCH, LICENCE_SHOWN, PIN_REFUSED, NO_SUCH_WEIGHTS];
+    pub const ALL: [Name; 5] = [NOT_READY, NO_MEMORY, HASH_MISMATCH, LICENCE_SHOWN, PIN_REFUSED];
 }
 
 /// Names of other packs this pack leans on: copied from their published names, never from their crate.

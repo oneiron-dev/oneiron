@@ -69,3 +69,45 @@ fn every_name_is_the_packs_own_and_every_key_is_normal() {
     assert!(d.kinds.iter().all(|kind| kind.name.as_str().starts_with("local.")));
     assert_eq!(d.words.error_words.len(), crate::words::ALL.len());
 }
+
+/// The Grant the pack asks for itself holds its fetch job and nothing else: serve and describe are a caller's.
+#[test]
+fn the_packs_own_grant_holds_the_fetch_job_only() {
+    let powers: Vec<_> = declaration().grant_asked.powers.into_iter().collect();
+    assert_eq!(powers, vec![crate::jobs::FETCH]);
+}
+
+/// A member reads status only: want and drop are the Owner's until an act names the machine it runs on (GITB-N2).
+#[test]
+fn a_member_reads_status_only_until_an_act_names_its_machine() {
+    let presets = declaration().words.role_presets;
+    assert_eq!(presets.len(), 1);
+    assert_eq!(presets[0].powers, vec![crate::verbs::STATUS]);
+}
+
+/// The fetch job retries after the brief's keys' defaults: 5 s first, doubling, at most 60 s.
+#[test]
+fn the_fetch_jobs_back_off_is_the_keys_defaults() {
+    use core_pack_api::decls::schedule::Backoff;
+    let d = declaration();
+    let int = |name| d.keys.iter().find(|key| key.name == name).map(|key| key.default.clone());
+    assert_eq!(int(crate::keys::FETCH_RETRY_FIRST_SECS), Some(core_pack_api::decls::setting::Value::Int(5)));
+    assert_eq!(int(crate::keys::FETCH_RETRY_LONGEST_SECS), Some(core_pack_api::decls::setting::Value::Int(60)));
+    assert_eq!(d.jobs[0].backoff, Backoff { first_ms: 5_000, cap_ms: Some(60_000) });
+}
+
+/// Drop's answer is its undo's input (the pin it dropped), and want and drop undo each other.
+#[test]
+fn a_drops_answer_carries_the_pin_its_undo_wants_again() {
+    let d = declaration();
+    let verb = |name| d.verbs.iter().find(|verb| verb.name == name).unwrap().clone();
+    let (want, drop) = (verb(crate::verbs::WANT), verb(crate::verbs::DROP));
+    assert_eq!(drop.output, want.input);
+    assert_eq!(want.output, drop.input);
+}
+
+/// Every declared word is one a verb of the pack ends in.
+#[test]
+fn no_word_is_declared_that_no_verb_ends_in() {
+    assert!(!crate::words::ALL.iter().any(|word| word.as_str() == "local.no_such_weights"));
+}

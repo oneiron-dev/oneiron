@@ -37,13 +37,16 @@ pub fn model_here(model: &str, state: &WeightsState, process: OrganProcess, kind
     ModelHere { model: model.to_string(), ready, kinds }
 }
 
-/// Describe's answer: one line per model, in model order (two pins of one model, two revisions, make one line: ready
-/// when either is, with the kinds of both), and the Gate keeps no answer of `serve` (it is declared so).
+/// Describe's answer: one line per model, in model order, and the Gate keeps no answer of `serve` (it is declared
+/// so). A call names a model, not a revision, so a model is described ready only when ONE pin of it stands here: two
+/// pins of one model (which a want refuses: `PinRefusal::ModelPinnedOtherwise`) make one line that is never ready,
+/// and no call is served by a revision it was not admitted for.
 pub fn described(lines: Vec<ModelHere>) -> SlotDescribed {
     let mut by_model: std::collections::BTreeMap<String, ModelHere> = std::collections::BTreeMap::new();
     for line in lines {
-        let merged = by_model.entry(line.model.clone()).or_insert_with(|| ModelHere { model: line.model.clone(), ready: false, kinds: Vec::new() });
-        merged.ready |= line.ready;
+        let first = !by_model.contains_key(&line.model);
+        let merged = by_model.entry(line.model.clone()).or_insert_with(|| ModelHere { model: line.model.clone(), ready: true, kinds: Vec::new() });
+        merged.ready = first && line.ready;
         merged.kinds.extend(line.kinds);
         merged.kinds.sort();
         merged.kinds.dedup();
@@ -60,6 +63,16 @@ pub fn answer_is_this_process(process: OrganProcess, answered_in: u64) -> bool {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn two_pins_of_one_model_are_never_described_ready() {
+        let lines = described(vec![
+            model_here("m", &WeightsState::Wanted, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Embed]),
+            model_here("m", &WeightsState::Present, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Embed]),
+        ]);
+        assert_eq!(lines.models.len(), 1);
+        assert!(!lines.models[0].ready, "a call is never served by a revision it was not admitted for");
+    }
 
     fn route(host: Option<&str>) -> Route {
         Route { provider: "this-machine".into(), codec: CODEC_LOCAL.into(), host: host.map(str::to_string), base_path: String::new(), login: None }
@@ -88,7 +101,7 @@ mod tests {
             model_here("m", &WeightsState::Wanted, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Embed]),
             model_here("m", &present, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Rerank]),
         ]);
-        assert_eq!(two_pins.models, vec![ModelHere { model: "m".into(), ready: true, kinds: vec![CallKind::Embed, CallKind::Rerank] }]);
+        assert_eq!(two_pins.models, vec![ModelHere { model: "m".into(), ready: false, kinds: vec![CallKind::Embed, CallKind::Rerank] }]);
     }
 
     proptest! {

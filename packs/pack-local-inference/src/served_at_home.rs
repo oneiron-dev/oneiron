@@ -24,8 +24,9 @@ mod tests {
         assert!(!d.verbs.is_empty());
         for verb in &d.verbs {
             assert!(verb.money.is_none(), "{} declares money", verb.name);
-            // The serve and describe entries call no port at all; the fetch calls only the source's read.
-            let allowed: &[&str] = if verb.name == crate::jobs::FETCH { &["local.source.file"] } else { &[] };
+            // The serve and describe entries call no port at all; the fetch (a pinned file) and the want (the model
+            // card) call only the source's read.
+            let allowed: &[&str] = if [crate::jobs::FETCH, crate::verbs::WANT].contains(&verb.name) { &["local.source.file"] } else { &[] };
             assert!(verb.ports.iter().all(|call| allowed.contains(&call.operation.as_str())), "{} calls a port", verb.name);
         }
         let reaches: Vec<_> = d.ports_offered.iter().flat_map(|port| port.operations.iter().map(|op| op.reach)).collect();

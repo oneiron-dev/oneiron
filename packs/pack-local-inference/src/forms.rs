@@ -74,8 +74,9 @@ pub struct WeightsRow {
     /// The licence line was shown to the person who wanted it.
     pub licence_shown: bool,
     pub state: WeightsState,
-    /// The files whose hash was checked, by path: a fetch cut by a close starts again from the first byte of the first
-    /// file not in this list (and checks every hash again before `Present`).
+    /// The files whose hash this row's last run of the fetch checked, by path, in the pin's order. A run cut by a close
+    /// is not resumed from this list: the next run starts through `fetch_begins`, which clears it, and checks every
+    /// file again from its first byte before `Present`.
     pub checked: Vec<String>,
 }
 
