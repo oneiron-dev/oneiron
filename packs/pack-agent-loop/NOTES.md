@@ -34,7 +34,7 @@ run fills is marked `NEEDS[CARRY-SEAT]`.
 ## The gate, sentence by sentence (the brief, part 6)
 | # | Result | Test or need |
 |---|--------|--------------|
-| 1 | PART | Through a bridge of the tests, as the core allows it (ONE FORWARD A STEP): `a_program_of_two_calls_runs_as_two_steps_and_lands_two_acts_of_the_member_carried_by_the_bridge` (the loop's `carry::carried_step`; the caller a member). NOT PASSED on the seat: CARRY-SEAT (a seat reaches no carry session; `todays_limit_the_loops_step_in_a_seats_fill_reaches_no_carry_session_and_lands_nothing_carry_seat` pins it). The step row under the pack's own Grant is written (sentence 4's and 6's doors write it) |
+| 1 | PART | Through a bridge of the tests, as the core allows it (ONE FORWARD A STEP): `two_independent_steps_each_forward_one_call_and_land_two_acts_of_the_member_carried_by_the_bridge` (two independent steps: nothing splits one program or journals between them; the loop's `carry::carried_step`; the caller a member). NOT PASSED on the seat: CARRY-SEAT (a seat reaches no carry session; `todays_limit_the_loops_step_in_a_seats_fill_reaches_no_carry_session_and_lands_nothing_carry_seat` pins it). The step row under the pack's own Grant is written (sentence 4's and 6's doors write it) |
 | 2 | NOT PASSED | G60 (a call's stable id across tries) and CARRY-SEAT. The pure rule is built: `replay::{call_id, replayed}` (properties `a_calls_id_is_the_same_on_every_try_...`, `the_first_changed_call_cuts_the_step_...`) |
 | 3 | NOT PASSED | G40 (a parked try woken with the held act's answer), CARRY-SEAT, and the carried call's run 2 (a held forward) |
 | 4 | PART | `a_reply_inside_one_fence_with_a_made_up_console_block_keeps_its_program_and_the_block_is_in_no_row` proves the heal and that the block is in no row; `a_healed_reply_is_counted_once_against_its_model` and `a_healed_reply_the_write_time_scan_refuses_is_not_counted` prove the heal reported to model-routing 0.2.0 (`model.heal.report`). NOT PASSED: the program runs (CARRY-SEAT) |
@@ -217,14 +217,15 @@ The pure modules are in PORTED.md.
   steps, each its own act. A later core row (a forward whose answer is withheld sets no carried answer) may allow
   several withheld writes a step: marked NEEDS[CARRY-WITHHELD-WRITES] in `body/carry.rs`, nothing built for it.
 - BUILT (this run): `body::carry::{CarriedCall, carried_step}`, the step's forward, written so it works the moment a
-  try holds a session: a call of a verb of this pack's own is refused `loop.carry_own_pack` before any forward; the
+  try holds a session: a call of a verb of this pack's own gives the work up with `loop.carry_own_pack` and an empty
+  answer before any forward (a work not taken again ends, it does not stand failed for a person); the
   one call is forwarded with no narrowing of its own and no caller named; whatever the forward answers (Done, a
   refusal read by nothing but its end, held, not at hand) the step ends `NextMove::Done` with nothing. The forward's
   id is the Gate's, so `replay::call_id` is not used by it (G60). Proved through the base host with a bridge pack of
-  the tests (its entry a member calls; its run runs the step): two calls as two steps land two acts of the member
+  the tests (its entry a member calls; its run runs the step): two independent steps land two acts of the member
   with the bridge on the carriage; a call the member's Grant lacks is refused `grant.missing_power` as the member's
-  own; the Owner's send is refused `gate.carry_would_hold`; a call of `loop.steps` is refused by the loop's word and
-  no forward is made; the step run in a seat's fill inside the bridge's live run reaches no session and lands nothing
+  own; the Owner's send is refused `gate.carry_would_hold`; a call of `loop.steps` gives its work up with the loop's
+  word (Run's row of the work: cancelled, the word its try's cause), nothing waits, and no forward is made; the step run in a seat's fill inside the bridge's live run reaches no session and lands nothing
   (the `todays_limit_` door of CARRY-SEAT). The seat's entry does not call it yet: it has no program's calls until
   the runner is joined (G23) and no session until CARRY-SEAT.
 - THE PLAN WHEN THEY LAND (the chief's lines of 11:20, (a) to (d)): the closed part with the reply is committed first,

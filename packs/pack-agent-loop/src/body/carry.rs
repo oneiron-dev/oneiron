@@ -20,12 +20,13 @@ pub struct CarriedCall {
     pub args: Vec<u8>,
 }
 
-/// The step. A verb of this pack's own is refused before any forward (`loop.carry_own_pack`): an answer handed to
-/// it would land where this pack's own acts read under its Grant. Otherwise the one call is forwarded and the step
-/// ends with nothing, whatever the forward answered.
+/// The step. A verb of this pack's own is never forwarded (an answer handed to it would land where this pack's own
+/// acts read under its Grant): the step gives its work up with `loop.carry_own_pack` and an empty answer, before any
+/// forward, so a work not taken again ends instead of standing failed for a person. Otherwise the one call is
+/// forwarded and the step ends with nothing, whatever the forward answered.
 pub fn carried_step(core: &dyn CoreCalls, call: &CarriedCall) -> Result<Answer, Refusal> {
     if call.verb.is_under(&PACK) {
-        return Err(Refusal::new(words::CARRY_OWN_PACK, format!("{} is a verb of this pack's own: a step forwards only another pack's verb", call.verb)));
+        return Ok(Answer { next: NextMove::GiveUp { word: words::CARRY_OWN_PACK }, ..Answer::default() });
     }
     let _ended = core.forward(&call.verb, &ActInput { args: call.args.clone(), ..ActInput::default() }.encode(), &Narrowing::default());
     Ok(Answer { next: NextMove::Done, ..Answer::default() })

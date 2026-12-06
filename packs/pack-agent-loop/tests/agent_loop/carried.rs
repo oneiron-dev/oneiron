@@ -162,11 +162,12 @@ fn written(vault: &mut Vault, args: &[u8]) -> bool {
     vault.stored_rows().iter().any(|(key, _)| key.table == of("target", "file") && key.key == args)
 }
 
-/// Sentence 1 as the core allows it (ONE FORWARD A STEP): a program of two calls runs as two steps, and ends with
-/// two receipts that name the caller as actor and the bridge on the carriage (the seat pack, once CARRY-SEAT lands); neither the bridge nor this pack holds
-/// the target's power.
+/// Sentence 1 as far as the core allows it (ONE FORWARD A STEP): TWO INDEPENDENT STEPS, two calls of the bridge's
+/// entry and two works, each forwarding one call, end with two receipts that name the caller as actor and the bridge
+/// on the carriage. Nothing here splits one program into steps or journals between them: that is the seat's run
+/// (CARRY-SEAT, G23). Neither the bridge nor this pack holds the target's power.
 #[test]
-fn a_program_of_two_calls_runs_as_two_steps_and_lands_two_acts_of_the_member_carried_by_the_bridge() {
+fn two_independent_steps_each_forward_one_call_and_land_two_acts_of_the_member_carried_by_the_bridge() {
     let (mut vault, member) = vault();
     start(&mut vault, Some(&member), b"step-1", call(of("target", "write"), b"one"));
     start(&mut vault, Some(&member), b"step-2", call(of("target", "write"), b"two"));
@@ -201,13 +202,21 @@ fn the_owners_send_through_the_bridge_is_refused_carry_would_hold() {
     assert!(!written(&mut vault, b"sent"));
 }
 
-/// A step whose call names a verb of the loop's own is refused with the loop's word before any forward.
+/// A step whose call names a verb of the loop's own forwards nothing and GIVES UP its work with the loop's word: a
+/// refused try of a work not taken again would stand failed and wait for a person; this one ends, and nothing waits.
+/// The word is the door: with the check gone the forward is refused unstored and the try ends with no word.
 #[test]
-fn a_step_whose_call_names_a_verb_of_the_loop_is_refused_before_any_forward() {
+fn a_step_whose_call_names_a_verb_of_the_loop_gives_up_its_work_with_the_loops_word_and_nothing_waits() {
     let (mut vault, member) = vault();
     let refused = start(&mut vault, Some(&member), b"step-1", call(pack_agent_loop::verbs::STEPS, b"steps"));
-    assert!(refused.iter().any(|refusal| refusal.word == words::CARRY_OWN_PACK), "{refused:?}");
-    assert!(receipts_of(&mut vault, &pack_agent_loop::verbs::STEPS).is_empty(), "no forward was made");
+    assert!(refused.is_empty(), "the try gives up, it is not refused: {refused:?}");
+    // Run's row of the work (its stored form carries names): the try ended with the word, and the work is over as a
+    // cancelled one is (a refused try would leave it `Failed`, which a person can ask again).
+    let holds = |body: &[u8], text: &str| body.windows(text.len()).any(|window| window == text.as_bytes());
+    let work: Vec<Vec<u8>> = vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str() == "run.work" && holds(&row.body, "bridge.step")).map(|(_, row)| row.body).collect();
+    assert!(work.len() == 1 && holds(&work[0], words::CARRY_OWN_PACK.as_str()) && holds(&work[0], "Cancelled"), "the work gave up with the loop's word");
+    let waiting = vault.stored_rows().into_iter().filter(|(key, _)| ["run.pack_work", "gate.held", "run.wait"].contains(&key.table.as_str())).count();
+    assert_eq!(waiting, 0, "nothing waits");
 }
 
 /// TODAY'S LIMIT (need CARRY-SEAT): the loop's step run in a seat's place, a fill called inside a bridge's live run
