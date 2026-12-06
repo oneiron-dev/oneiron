@@ -21,6 +21,9 @@ no step line or more than one as red. Nothing under tools/m1 changes for M2.
 user units and upgraded in place; step 7 reads it. Each verb prints one line `trial vault green: ...` or `trial vault red: ...`.
 The header of trial.sh says what lies in its folder; who makes a place or a room in it adds a line to `places` or `rooms` there.
 
+`bash tools/m2/pass_deadline.sh` (row gate-wait-deadline): a Dreamer pass told with a deadline of 900 s is not given up at the
+600 s of `gate.awaited_send_wait_ms`; a pass told with none is. Two vaults of its own on this machine, about eleven minutes.
+
 `bash tools/m2/attach.sh <company>` (row m2-company-turn): the kit. It attaches a company to the trial vault (its lead with a key
 of its own, its place, its room) and prints the MCP config and the two hook lines, kept in `attach-<company>.txt` beside the
 vault, then the Owner's two commands for the room's asks, kept apart in `attach-<company>.owner.txt`. A company is handed only

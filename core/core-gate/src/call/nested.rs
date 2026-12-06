@@ -1073,7 +1073,7 @@ impl GateCalls<'_> {
                         return Err(refusal.clone());
                     }
                 }
-                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up), never_sent_again: never_sent_again(&gate, &self.pack, call) || operation.is_some_and(|o| o.is_awaited_send()) });
+                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up), never_sent_again: never_sent_again(&gate, &self.pack, call) || operation.is_some_and(|o| o.is_awaited_send()), until: call.until });
                 // MW-1: an awaited send is journalled the same way; the body is told to wait on it, and the commit
                 // that keeps its act waiting journals it (`waiting::keep`).
                 if operation.is_some_and(|o| o.is_awaited_send()) {

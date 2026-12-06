@@ -236,7 +236,7 @@ impl WireBody {
     /// failure `not_sent`, with the Gate's word, which hands on), but for `gate.send_not_confirmed`, an end nobody can
     /// tell after the first byte (`cut_after_send`).
     fn send(&self, request: &SlotRequest, host: &str, built: WireRequest, core: &dyn CoreCalls) -> Result<FarAnswer, Result<Answer, Refusal>> {
-        match self.call_out(&request.route, host, ports::OP_SEND, built, core) {
+        match self.call_out(&request.route, host, ports::OP_SEND, built, request.deadline, core) {
             PortAnswer::Refused(refusal) if crate::awaits_answer(self.wire) => {
                 let class = if refusal.word.as_str() == SEND_NOT_CONFIRMED { FailureClass::CutAfterSend } else { FailureClass::NotSent };
                 Err(Ok(answered(&failed(class, refusal.word.as_str()))))
@@ -248,14 +248,16 @@ impl WireBody {
     /// One request through the operation `op` of the wire's own port, to `host`, signed in with the route's login
     /// named by its handle only (the broker places the value).
     fn request_out(&self, route: &Route, host: &str, op: &str, built: WireRequest, core: &dyn CoreCalls) -> Result<FarAnswer, Result<Answer, Refusal>> {
-        self.far_answer(self.call_out(route, host, op, built, core))
+        self.far_answer(self.call_out(route, host, op, built, None, core))
     }
 
     /// The port's answer to one request, as `request_out` hands it on.
-    fn call_out(&self, route: &Route, host: &str, op: &str, built: WireRequest, core: &dyn CoreCalls) -> PortAnswer {
+    fn call_out(&self, route: &Route, host: &str, op: &str, built: WireRequest, until: Option<core_pack_api::rows::scope::Moment>, core: &dyn CoreCalls) -> PortAnswer {
         let login = route.login.map(|handle| LoginUse { login: handle.login, account: handle.account, destination: Destination { host: host.to_string(), subdomains: false } });
         let frame = RequestFrame { host: host.to_string(), method: built.method, path: built.path, query: built.query, headers: built.headers, body: built.body, login, look_up: None };
-        core.call_port(&PortCall::new(self.wire.provider_port(), operation(self.wire, op)), &frame.encode(), None)
+        // Need MW-16: the call's one deadline is stated on the request, so the Gate waits for the answer to it.
+        let call = PortCall::new(self.wire.provider_port(), operation(self.wire, op));
+        core.call_port(&until.map_or(call.clone(), |deadline| call.until(deadline)), &frame.encode(), None)
     }
 
     /// The far side's answer of a port's answer, or the act's answer when the request is not answered inside the act.
@@ -280,7 +282,7 @@ impl WireBody {
             Err(answer) => return Ok(answered(&answer)),
         };
         // The one deadline of the call: an attempt whose deadline has passed at the act's moment is not started.
-        // The wait of a request in flight is the broker's, and the request frame carries no deadline (need MW-16).
+        // The wait of a request in flight is the Gate's, which is told the deadline with the send (need MW-16).
         if request.deadline.is_some_and(|deadline| cx.at >= deadline) {
             return Ok(answered(&failed(FailureClass::Timeout, "deadline")));
         }
@@ -421,7 +423,7 @@ impl WireBody {
         let (vendor, host) = self.cloner_route(&make.route)?;
         let built = speech_hosted::clone_request(vendor, &make.name, &make.language, &speech_hosted::act_marker(&make.act), &make.clips)
             .map_err(|failure| self.refusal(words::NOT_CARRIED, format!("the make: {}", failure.detail)))?;
-        let far = match self.call_out(&make.route, &host, ports::OP_SEND, Self::under_base(&make.route, built), core) {
+        let far = match self.call_out(&make.route, &host, ports::OP_SEND, Self::under_base(&make.route, built), None, core) {
             PortAnswer::Journalled(key) => return self.sent(cx, key, make.act, answered(&CloneMade { provider_voice_id: None, state: TargetState::Making })),
             answer => match self.far_answer(answer) {
                 Ok(far) => far,
@@ -475,7 +477,7 @@ impl WireBody {
     fn clone_delete(&self, cx: &ActContext, delete: CloneDelete, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (vendor, host) = self.cloner_route(&delete.route)?;
         let built = speech_hosted::delete_request(vendor, &delete.provider_voice_id).map_err(|failure| self.refusal(words::NOT_CARRIED, failure.detail))?;
-        let far = match self.call_out(&delete.route, &host, ports::OP_DELETE, Self::under_base(&delete.route, built), core) {
+        let far = match self.call_out(&delete.route, &host, ports::OP_DELETE, Self::under_base(&delete.route, built), None, core) {
             PortAnswer::Journalled(key) => return self.sent(cx, key, delete.act, answered(&CloneDeleted { deleted: false })),
             answer => match self.far_answer(answer) {
                 Ok(far) => far,

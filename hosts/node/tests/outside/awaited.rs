@@ -25,6 +25,9 @@ const WIRE: Name = Name::new("awaitcase.wire");
 const WIRE_SEND: Name = Name::new("awaitcase.wire.send");
 /// The verb that asks the far side once and waits for its answer.
 const ASK: Name = Name::new("awaitcase.ask");
+/// The same ask, told with a deadline of its own: fifteen minutes on the test's clock (need MW-16).
+const ASK_UNTIL: Name = Name::new("awaitcase.ask_until");
+const UNTIL_MS: u64 = 902_000;
 /// The verb that writes the row the request is made from.
 const NOTE: Name = Name::new("awaitcase.note");
 const PATH: &str = "/v1/chat/completions";
@@ -39,7 +42,7 @@ fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: KEEP, guarded: false }];
     d.ports_offered = vec![PortDecl::new(WIRE, FORM, FORM).with(PortOperation::new(WIRE_SEND, Reach::EffectOutside, FORM, FORM).awaited())];
     let write = |name: Name| VerbDecl::write(name, FORM, FORM, REVERSIBLE_WORK, Undo::OneWay, &[KEEP]);
-    d.verbs = vec![write(ASK).calling(WIRE, WIRE_SEND), write(NOTE)];
+    d.verbs = vec![write(ASK).calling(WIRE, WIRE_SEND), write(ASK_UNTIL).calling(WIRE, WIRE_SEND), write(NOTE)];
     d.requests.shapes = vec![RequestShape { host: MAIL.into(), method: "POST".into(), path: PATH.into(), class: RequestClass::Send }];
     d
 }
@@ -60,11 +63,13 @@ impl CompiledBody for Body {
         let put = |what: &str, value: &Vec<u8>| Batch::new().put(Draft::of(mark_key(what), MARK, cx.place, value));
         match name.as_str() {
             "awaitcase.note" => Ok(BodyAnswer { batch: put("source", &b" from the source".to_vec()), ..BodyAnswer::default() }),
-            "awaitcase.ask" => {
+            "awaitcase.ask" | "awaitcase.ask_until" => {
                 let mut body = REQUEST_WORD.to_vec();
                 body.extend(view.get(&mark_key("source")).and_then(|row| row.read::<Vec<u8>>()).unwrap_or_default());
                 let request = RequestFrame { host: MAIL.into(), method: "POST".into(), path: PATH.into(), body, ..RequestFrame::default() };
-                match core.call_port(&PortCall::new(WIRE, WIRE_SEND), &request.encode(), None) {
+                let send = PortCall::new(WIRE, WIRE_SEND);
+                let send = if *name == ASK_UNTIL { send.until(core_rows::scope::Moment(UNTIL_MS)) } else { send };
+                match core.call_port(&send, &request.encode(), None) {
                     PortAnswer::Held(held) => Ok(BodyAnswer::waiting_on(held)),
                     PortAnswer::Answered(answer) => {
                         let far = FarAnswer::read(&answer).ok_or_else(|| Refusal::new(Name::new("awaitcase.no_answer"), "the answer is not in the contract's form"))?;
@@ -284,6 +289,35 @@ fn t6_a_request_past_its_deadline_is_not_started_and_one_in_flight_is_given_up_a
     assert!(started.elapsed() < Duration::from_secs(5), "given up at the wait: {:?}", started.elapsed());
     assert_eq!(service.seen().len(), 1, "the request left once");
     assert_eq!(ended_with(&receipts, asked).map(|(_, word)| word), Some(Some(SEND_NOT_CONFIRMED)), "{receipts:?}");
+    host.close();
+}
+
+/// Need MW-16: a send told with a deadline later than the Setting's wait is not given up at that wait: it starts
+/// past it, inside its own deadline, and its act is handed the answer. Past its own deadline it is not started.
+#[test]
+fn t6_a_request_told_with_a_later_deadline_is_waited_for_to_that_deadline() {
+    let wait = core_gate::tables::AWAITED_SEND_WAIT_DEFAULT_MS as u64;
+    let ask_until = |m: &Machine, host: &mut Host| {
+        m.at(2_000);
+        let CallAnswer::Held { receipt, .. } = call(host, "ask until", ASK_UNTIL) else { panic!("the asker waits on its send") };
+        receipt.call
+    };
+    let (m, service) = (Machine::new(), Service::start(routes()));
+    let mut host = opened(&m, &service, ANSWERED);
+    install(&m, &mut host);
+    let asked = ask_until(&m, &mut host);
+    let (receipts, _) = ticks(&m, &mut host, &[2_000 + wait, 2_100 + wait, 2_200 + wait]);
+    assert_eq!(service.seen().len(), 1, "the request left past the Setting's wait, inside its stated deadline");
+    assert_eq!(ended_with(&receipts, asked), Some((ReceiptEnd::Applied, None)), "{receipts:?}");
+    host.close();
+
+    let (m, service) = (Machine::new(), Service::start(routes()));
+    let mut host = opened(&m, &service, ANSWERED);
+    install(&m, &mut host);
+    let asked = ask_until(&m, &mut host);
+    let (receipts, _) = ticks(&m, &mut host, &[UNTIL_MS, UNTIL_MS + 100, UNTIL_MS + 200]);
+    assert!(service.seen().is_empty(), "nothing is started past the stated deadline");
+    assert_eq!(ended_with(&receipts, asked).map(|(_, word)| word), Some(Some(SEND_PAST_DEADLINE)), "{receipts:?}");
     host.close();
 }
 

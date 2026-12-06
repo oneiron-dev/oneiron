@@ -260,13 +260,16 @@ pub struct PortCall {
     /// The place the fill is judged at ([`PortCall::at`]); none: the place of the calling act.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<core_rows::scope::Place>,
+    /// The caller's stated deadline of an awaited send ([`PortCall::until`], need MW-16); none: none is stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<core_rows::scope::Moment>,
 }
 
 impl PortCall {
     /// The operation of the port, with no filler named: a line of a declaration, or a call of an operation that
     /// leaves the vault.
     pub fn new(port: Name, operation: Name) -> PortCall {
-        PortCall { port, operation, filler: None, at: None }
+        PortCall { port, operation, filler: None, at: None, until: None }
     }
     /// The same call of an operation INSIDE the vault, judged AT `place` (the packs' needs TASK-FILL-PLACE and
     /// C-9): the filler's entry gets it as `cx.place` and may write its rows there. Only a pack's OWN act may name
@@ -279,6 +282,12 @@ impl PortCall {
     /// `gate.outside_the_place`), or place an operation that leaves the vault.
     pub fn at(self, place: core_rows::scope::Place) -> PortCall {
         PortCall { at: Some(place), ..self }
+    }
+    /// The same call of an awaited send, with the deadline its caller stated (need MW-16): the Gate waits for the
+    /// far side's answer to that moment when the wait of `gate.awaited_send_wait_ms` would end sooner. It can NOT
+    /// end a wait sooner than that Setting does, and it says nothing on a call that is not an awaited send.
+    pub fn until(self, deadline: core_rows::scope::Moment) -> PortCall {
+        PortCall { until: Some(deadline), ..self }
     }
     /// The same operation, filled by this pack for this call.
     pub fn filled_by(self, pack: Name) -> PortCall {

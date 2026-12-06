@@ -242,6 +242,10 @@ pub struct IntentRow {
     /// a send through: a row here only stops one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read: Vec<(RowKey, Id)>,
+    /// The deadline the caller stated for an awaited send (`PortCall::until`, need MW-16), frozen at the bind: the
+    /// send is waited for to it when the wait of `gate.awaited_send_wait_ms` ends sooner. `None`: none was stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<Moment>,
 }
 
 impl IntentRow {

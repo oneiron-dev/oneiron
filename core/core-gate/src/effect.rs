@@ -85,12 +85,14 @@ pub struct OutsideRequest {
     pub look_up: Option<bool>,
     /// The operation is declared never sent a second time (`Declaration::never_sent_again`, need BROWSER-N6).
     pub never_sent_again: bool,
+    /// The deadline the caller stated for an awaited send (`PortCall::until`, need MW-16).
+    pub until: Option<core_rows::scope::Moment>,
 }
 
 impl OutsideRequest {
     /// A request of no declared operation, bound to no envelope.
     pub fn new(port: Name, request: Vec<u8>) -> OutsideRequest {
-        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None, look_up: None, never_sent_again: false }
+        OutsideRequest { port, request, operation: None, safe_to_repeat: None, bound: None, look_up: None, never_sent_again: false, until: None }
     }
 }
 
@@ -392,6 +394,7 @@ pub(crate) fn journal_with(
             sent_by: sent_by.clone(),
             never_sent_again: request.never_sent_again,
             read: facts.read.clone(),
+            until: request.until,
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.

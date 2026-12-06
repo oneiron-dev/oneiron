@@ -462,10 +462,13 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     }
     // MW-1: an awaited send has one wait, from the commit that journalled it (`gate.awaited_send_wait_ms`): none
     // starts at or past its end, and the port is handed the time left to give a request in flight up at it.
+    // Need MW-16: a send whose caller stated a later deadline (`PortCall::until`) is waited for to that deadline,
+    // so the Setting's wait does not give up a pass that is still inside the deadline it was told with.
     let awaited = awaited_since(&view, &row.key);
     let mut within_ms = None;
     if let Some(since) = awaited {
         let end = since.saturating_add(crate::tables::awaited_send_wait_ms(&view, &gate.tables.keys));
+        let end = row.until.map_or(end, |until| end.max(until.0));
         let now = times.authority.0.max(times.recording.0);
         if now >= end && !left {
             let refusal = Refusal::new(words::SEND_PAST_DEADLINE, "the awaited send's wait ran out before it left; nothing is sent");
