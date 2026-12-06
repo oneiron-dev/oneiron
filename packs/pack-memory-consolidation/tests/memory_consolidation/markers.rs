@@ -153,6 +153,31 @@ fn a_third_live_replacement_at_the_place_of_an_open_marker_joins_it_and_opens_no
     assert_eq!(markers_of(&mut vault, ana), vec![all], "the open marker holds all three members");
 }
 
+/// Line 4 of the third reading, through the SCHEDULED JOB: the marker the Owner's upkeep opened over two live
+/// replacements is joined by the job when a third is accepted (the job, writing as an agent, replaces the marker of
+/// the pack's own kind): one open marker over all three, none beside it, nothing refused.
+#[test]
+fn the_scheduled_job_joins_a_third_live_replacement_to_the_marker_the_owners_upkeep_opened() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(fixture::declaration(), fixture::Body(fixture::declaration())));
+    vault.install(&declaration());
+    vault.install(&fixture::declaration());
+    let ana = entity(&mut vault, "ana", home());
+    let first: Id = vault.owner(fixture::STATE, &ana.0, home());
+    let [one, two, three]: [Id; 3] = ["mate", "water", "juice"].map(|value| vault.owner(fixture::REPLACE, &(ana.0, first, value.to_string()), home()));
+    let _: () = vault.owner(fixture::ACCEPT, &(ana.0, one), home());
+    let _: () = vault.owner(fixture::ACCEPT, &(ana.0, two), home());
+    let run: UpkeepRun = vault.owner(verbs::UPKEEP, &(), home());
+    assert_eq!(run.markers_opened, 1, "{run:?}");
+    let _: () = vault.owner(fixture::ACCEPT, &(ana.0, three), home());
+    let report = vault.tick_after(HOUR);
+    assert!(!firings(&report.receipts).is_empty() && firings(&report.receipts).iter().all(|r| r.end == ReceiptEnd::Applied), "{:?}", report.refused);
+    let health: Health = vault.owner(verbs::HEALTH, &(), home());
+    assert_eq!((health.upkeep_refused, health.open_markers), (0, 1), "{health:?}");
+    let mut all = vec![member(ana, one), member(ana, two), member(ana, three)];
+    all.sort();
+    assert_eq!(markers_of(&mut vault, ana), vec![all], "the job joined the third member to the open marker");
+}
+
 /// Line 2 of the third reading (HIGH): a run that reads a full run's claims, the last of them still proposed (Memory
 /// names no proposed claim as a source, so the cursor cannot be written from it), keeps its place: the next run
 /// reaches the claims after it and the pass ends; it never reads the same window for ever.
