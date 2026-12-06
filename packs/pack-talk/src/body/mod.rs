@@ -10,7 +10,7 @@ use crate::{board_section, declaration, keys, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
-use kept::Ask;
+use kept::{Ask, ReadAsk};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -23,9 +23,9 @@ pub struct TalkBody {
 pub(crate) struct Call<'a> {
     pub body: &'a TalkBody,
     pub cx: &'a ActContext,
-    pub view: &'a dyn View,
-    /// The core's calls: the scoped roster read and the keeper's writes go through it (`kept::keep`).
-    #[allow(dead_code)]
+    /// The act's view, watched: it records the strictest band of every row it gives (`Served`).
+    pub view: &'a Served<'a>,
+    /// The core's calls: the scoped roster read goes through it (`kept::keep`).
     pub core: &'a dyn CoreCalls,
 }
 
@@ -44,6 +44,12 @@ impl TalkBody {
         crate::declaration::ceiling_in_force(&self.decl.keys, cx.settings.get(key), key).ok_or_else(|| no_entry(key))
     }
 
+    /// The rows a page is served at: the ask, cut to the Setting `key`'s value; a zero ask is refused.
+    fn page_rows(&self, cx: &ActContext, asked: Option<u32>, key: &Name) -> Result<usize, Refusal> {
+        let most = self.most(cx, key)?;
+        crate::room_pages::served_page_rows(asked.map(u64::from), most, i64::try_from(most).unwrap_or(i64::MAX)).map_err(|refused| refuse(words::PAGE_REFUSED, refused.reason().into()))
+    }
+
     /// The two ceilings of one post.
     pub(crate) fn ceilings(&self, cx: &ActContext) -> Result<Ceilings, Refusal> {
         Ok(Ceilings { addressed_max: self.most(cx, &keys::TURN_ADDRESSED_MAX)?, parts_max: self.most(cx, &keys::TURN_PARTS_MAX)? })
@@ -60,6 +66,62 @@ impl TalkBody {
 impl Default for TalkBody {
     fn default() -> Self {
         TalkBody::new()
+    }
+}
+
+/// The act's view, and the strictest band of every row it gave the body: a kept row at the band its keeper
+/// stamped, any other row at the core's unstamped floor (a plain table's row carries no band). A turn this act
+/// writes is stamped no lower (`kept::keep`), as the core's commit asks of it.
+pub(crate) struct Served<'a> {
+    view: &'a dyn View,
+    strictest: std::cell::Cell<Option<u8>>,
+}
+
+impl Served<'_> {
+    fn served(&self, key: &core_pack_api::rows::store::RowKey, row: &core_pack_api::rows::store::Row) {
+        self.raise(core_pack_api::rows::conversation::stamped_level(&key.table, &row.body).unwrap_or(core_pack_api::rows::scope::level::UNSTAMPED));
+    }
+    /// An inner call's read (the roster's): the core counts it at the unstamped floor, so the stamp counts it too.
+    pub(crate) fn inner_read(&self) {
+        self.raise(core_pack_api::rows::scope::level::UNSTAMPED);
+    }
+    fn raise(&self, band: u8) {
+        self.strictest.set(Some(self.strictest.get().map_or(band, |held| held.max(band))));
+    }
+    /// The strictest band of every row given so far; `None`: none was given.
+    pub(crate) fn strictest(&self) -> Option<u8> {
+        self.strictest.get()
+    }
+}
+
+impl View for Served<'_> {
+    fn get(&self, key: &core_pack_api::rows::store::RowKey) -> Option<core_pack_api::rows::store::Row> {
+        let row = self.view.get(key)?;
+        self.served(key, &row);
+        Some(row)
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+        let rows = self.view.scan(table, prefix);
+        for (key, row) in &rows {
+            self.served(&core_pack_api::rows::store::RowKey::new(table.clone(), key.clone()), row);
+        }
+        rows
+    }
+    fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+        let rows = self.view.scan_range(table, from, to, limit);
+        for (key, row) in &rows {
+            self.served(&core_pack_api::rows::store::RowKey::new(table.clone(), key.clone()), row);
+        }
+        rows
+    }
+    fn seq(&self) -> u64 {
+        self.view.seq()
+    }
+    fn callers_value(&self, key: &core_pack_api::rows::store::RowKey) -> Option<core_pack_api::rows::scope::ScopeValue> {
+        self.view.callers_value(key)
+    }
+    fn kind_of(&self, kind: &Name) -> Option<core_pack_api::rows::store::ReaderRule> {
+        self.view.kind_of(kind)
     }
 }
 
@@ -83,7 +145,8 @@ impl CompiledBody for TalkBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let call = Call { body: self, cx, view, core };
+        let served = Served { view, strictest: std::cell::Cell::new(None) };
+        let call = Call { body: self, cx, view: &served, core };
         let is = |verb: &Name| name == verb;
         if is(&verbs::TURN_POST) {
             let args: PostArgs = self.args(name, cx, input)?;
@@ -105,22 +168,28 @@ impl CompiledBody for TalkBody {
         } else if is(&verbs::SESSION_CLOSE) {
             kept::keep(&call, Ask::SessionClose(self.args::<SessionCloseArgs>(name, cx, input)?))
         } else if is(&verbs::ROOM_LINK_ORIGIN) {
-            kept::keep(&call, Ask::LinkOrigin(self.args::<LinkOriginArgs>(name, cx, input)?))
+            // NOT DONE in the keeper's run: a room's origin needs a row of its own. The input is read; nothing is written.
+            self.args::<LinkOriginArgs>(name, cx, input)?;
+            Err(refuse(words::NOT_BUILT, format!("{name} writes nothing in this build: its row is not built")))
         } else if is(&verbs::READ_ROOM) {
             let args: ReadRoomArgs = self.args(name, cx, input)?;
-            let most = self.most(cx, &keys::READ_ROOM_PAGE_MAX)?;
-            crate::room_pages::served_page_rows(args.rows.map(u64::from), most, i64::try_from(most).unwrap_or(i64::MAX)).map_err(|refused| refuse(words::PAGE_REFUSED, refused.reason().into()))?;
-            kept::keep(&call, Ask::Read(args.room))
+            let rows = self.page_rows(cx, args.rows, &keys::READ_ROOM_PAGE_MAX)?;
+            kept::keep(&call, Ask::Read(ReadAsk::Room(args), rows))
         } else if is(&verbs::READ_THREAD) {
-            kept::keep(&call, Ask::Read(self.args::<ReadThreadArgs>(name, cx, input)?.room))
+            let args: ReadThreadArgs = self.args(name, cx, input)?;
+            let rows = self.page_rows(cx, args.rows, &keys::READ_ROOM_PAGE_MAX)?;
+            kept::keep(&call, Ask::Read(ReadAsk::Thread(args), rows))
         } else if is(&verbs::READ_REPLIES) {
-            kept::keep(&call, Ask::Read(self.args::<ReadRepliesArgs>(name, cx, input)?.room))
+            let args: ReadRepliesArgs = self.args(name, cx, input)?;
+            let rows = self.page_rows(cx, args.rows, &keys::REPLY_STRIPS_PAGE_MAX)?;
+            kept::keep(&call, Ask::Read(ReadAsk::Replies(args), rows))
         } else if is(&verbs::READ_TURN) {
-            kept::keep(&call, Ask::Read(self.args::<ReadTurnArgs>(name, cx, input)?.room))
+            kept::keep(&call, Ask::Read(ReadAsk::Turn(self.args::<ReadTurnArgs>(name, cx, input)?), 1))
         } else if is(&verbs::READ_SPAN) {
-            kept::keep(&call, Ask::Read(self.args::<ReadSpanArgs>(name, cx, input)?.room))
+            kept::keep(&call, Ask::Read(ReadAsk::Span(self.args::<ReadSpanArgs>(name, cx, input)?), 1))
         } else if is(&verbs::READ_TURN_MODELS) {
-            kept::keep(&call, Ask::Read(self.args::<ReadTurnModelsArgs>(name, cx, input)?.room))
+            let rows = self.most(cx, &keys::READ_TURN_MODELS_MAX)?;
+            kept::keep(&call, Ask::Read(ReadAsk::TurnModels(self.args::<ReadTurnModelsArgs>(name, cx, input)?), rows))
         } else if is(&verbs::BOARD_SECTION) {
             // The reader's room, its recent turns as references. The request is read as the board's form; the rows
             // are turns, which no pack can read before the keeper.

@@ -1,33 +1,58 @@
 //! The ONE place where a verb's plan meets the rows of a conversation. Every verb does first what needs no stored
 //! turn (it decodes its form, runs the checks of the input alone, reads the pack's own rows) and hands its ask here.
+//! The rows are the core's four kinds (need G50, landed): this pack fills `memory.conversation_keeper`, and each
+//! row is born once in the batch of the act that writes it.
 
-use super::{Call, refuse};
-use crate::forms::{AskAgainArgs, HeadMoveArgs, LinkOriginArgs, PostArgs, SessionCloseArgs};
-use crate::turn_plan::{self, Ceilings, PlanRefused, PostAsk};
-use crate::words;
+use super::{Call, done, refuse};
+use crate::forms::{SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnModel, TurnModels, TurnRead, TurnSeen};
+use crate::kept_forms::{conversation_of, conversation_prefix, conversation_row_key, message_body, message_of, message_row_key, own_id, stamped_level, turn_body, turn_of, turn_row_key};
+use crate::turn_plan::{self, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, TailRead};
+use crate::{keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Draft, RowKey};
-use core_pack_api::{ActContext, Answer};
+use core_pack_api::rows::conversation::{ConversationBody, SessionBody, SessionId, TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN, Within, session_key};
+use core_pack_api::rows::scope::{Moment, Place, Window};
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_pack_api::{ActContext, ActInput, Answer, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery};
+use std::collections::{BTreeMap, BTreeSet};
 
-/// What a verb asks of the kept rows. The fields are read by the keeper's run (`keep`).
-#[allow(dead_code)]
+/// What a verb asks of the kept rows.
 pub(crate) enum Ask {
     /// A turn to write, or further messages of one. `stream`: the post hands over a stream's saved text.
-    Post { ask: Box<PostAsk>, stream: Option<StreamRows> },
+    Post { ask: Box<PostAsk>, stream: Option<StreamRows>, stated: Option<u8> },
     AskAgain(AskAgainArgs),
     HeadMove(HeadMoveArgs),
     SessionClose(SessionCloseArgs),
-    LinkOrigin(LinkOriginArgs),
-    /// One of the six reads, of this room.
-    Read(Id),
+    /// One of the six reads, with the rows of a page it is served at (the Setting's value, already judged).
+    Read(ReadAsk, usize),
+}
+
+/// The six reads.
+pub(crate) enum ReadAsk {
+    Room(ReadRoomArgs),
+    Thread(ReadThreadArgs),
+    Replies(ReadRepliesArgs),
+    Turn(ReadTurnArgs),
+    Span(ReadSpanArgs),
+    TurnModels(ReadTurnModelsArgs),
+}
+
+impl ReadAsk {
+    fn room(&self) -> Id {
+        match self {
+            ReadAsk::Room(a) => a.room,
+            ReadAsk::Thread(a) => a.room,
+            ReadAsk::Replies(a) => a.room,
+            ReadAsk::Turn(a) => a.room,
+            ReadAsk::Span(a) => a.room,
+            ReadAsk::TurnModels(a) => a.room,
+        }
+    }
 }
 
 /// What the batch of a post that hands over a stream's saved text does with the stream's own rows, in the SAME
 /// commit as the turn's rows. An end drops them all and disarms the deadline; a flush drops the saved parts, puts
 /// the stream's row and its one kept part again, and arms the deadline again.
-#[allow(dead_code)]
 pub(crate) struct StreamRows {
     /// The stream row's own place: the turn is written there, never at a caller's wider place.
     pub place: Place,
@@ -39,25 +64,16 @@ pub(crate) struct StreamRows {
     /// deleted, nothing posted) or `Waits` (the idle firing: the same deadline armed again). `None` for a finish
     /// and a flush, which the plan refuses.
     pub writer_left: Option<Answer>,
+    /// The output of a flush (the append's `StreamSeen`); `None`: an end, whose output is `StreamEnded`.
+    pub flushed: Option<Vec<u8>>,
 }
 
 impl Ask {
     /// The ask of `talk.turn.post`: the writer is the proved actor, the moment the act's.
-    pub(crate) fn post(cx: &ActContext, args: &PostArgs, ceilings: Ceilings) -> Result<Ask, Refusal> {
+    pub(crate) fn post(cx: &ActContext, args: &crate::forms::PostArgs, ceilings: turn_plan::Ceilings) -> Result<Ask, Refusal> {
         turn_plan::check_ask(&args.placing, &args.parts, false, ceilings).map_err(refused)?;
         let ask = PostAsk { writer: cx.actor.id, at: cx.at, act: cx.act, placing: args.placing.clone(), parts: args.parts.clone(), end: args.end, asks_again: None, may_be_empty: false, from_stream: None };
-        Ok(Ask::Post { ask: Box::new(ask), stream: None })
-    }
-
-    fn what(&self) -> &'static str {
-        match self {
-            Ask::Post { .. } => "the turn and its messages are planned and not written",
-            Ask::AskAgain(_) => "the request turn is not written",
-            Ask::HeadMove(_) => "the head is not moved",
-            Ask::SessionClose(_) => "the session is not closed",
-            Ask::LinkOrigin(_) => "the origin is not linked",
-            Ask::Read(_) => "no turn can be read",
-        }
+        Ok(Ask::Post { ask: Box::new(ask), stream: None, stated: args.level })
     }
 }
 
@@ -66,31 +82,387 @@ pub(crate) fn refused(refusal: PlanRefused) -> Refusal {
     refuse(refusal.word(), refusal.reason())
 }
 
+fn form_refused(what: &str, e: impl std::fmt::Display) -> Refusal {
+    refuse(words::INPUT_UNREADABLE, format!("{what} does not encode as its form: {e}"))
+}
+
+/// The purpose of the closed session an unseen turn stands in, in a plan.
+const PURPOSE_UNSEEN: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("talk.unseen");
+
+/// What one act read of a room's conversation: what stands for a plan (with `Standing::unseen`: the turns a shown
+/// turn or the head names that this act is not shown, ids alone that no read gives and no input may name) and the
+/// texts its view gave.
+struct Read {
+    standing: Standing,
+    /// Each message the view gave, with its text.
+    messages: BTreeMap<Id, (Message, String)>,
+}
+
+/// Reads the room's conversation through the act's view: the view gives only the turns this reader is shown (the
+/// core's one read rule: a room's or private thread's roster now, and the Owner), so nothing here widens a read.
+/// `roster`: read the room's roster through the core's scoped read (for the people a post addresses, and for the
+/// writer of a stream's saved text).
+fn read_room(call: &Call<'_>, room: Id, roster: bool) -> Result<Read, Refusal> {
+    let prefix = conversation_prefix(room);
+    let mut by_turn: BTreeMap<Id, Vec<(u32, Id, End)>> = BTreeMap::new();
+    let mut messages = BTreeMap::new();
+    for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
+        let (Some(id), Some((message, text, _))) = (own_id(&key), message_of(&row)) else { continue };
+        by_turn.entry(message.turn).or_default().push((message.order, id, message.end.unwrap_or(End::Incomplete)));
+        messages.insert(id, (message, text));
+    }
+    let mut standing = Standing::default();
+    for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
+        let (Some(id), Some((turn, _own_text, _))) = (own_id(&key), turn_of(&row)) else { continue };
+        let mut held = by_turn.remove(&id).unwrap_or_default();
+        held.sort_by_key(|(order, id, _)| (*order, *id));
+        let end = held.last().map_or(turn.end, |(_, _, end)| *end);
+        // A turn written at a place narrower than the act's sits in a private thread: its words are quoted only there.
+        let private_thread = turn.thread.filter(|_| row.place != call.cx.place);
+        for (_, message, _) in &held {
+            let scalars = messages.get(message).map_or(0, |(_, text): &(Message, String)| text.chars().count());
+            standing.quotable.insert(*message, Quotable { turn: id, scalars: u32::try_from(scalars).unwrap_or(u32::MAX), private_thread });
+        }
+        let tail = call.view.get(&turn_plan::tail_key(room, id)).and_then(|row| Some(TailRead { last_order: postcard::from_bytes(&row.body).ok()?, version: row.version() }));
+        standing.turns.push(StandingTurn { id, row: turn, live: true, messages: held.into_iter().map(|(_, id, ..)| id).collect(), end, tail });
+    }
+    for session in standing.turns.iter().map(|t| t.row.session).collect::<BTreeSet<Id>>() {
+        if call.view.get(&turn_plan::closed_key(room, session)).is_some() {
+            standing.closed_sessions.insert(session);
+        }
+    }
+    if let Some(row) = call.view.get(&turn_plan::head_key(room)) {
+        standing.head = postcard::from_bytes(&row.body).ok();
+        standing.head_version = Some(row.version());
+    }
+    // An id a shown turn or the head names, whose turn this act is not shown: a trunk turn of an unseen session in
+    // the shape alone. No input names it (the plan refuses it as it refuses an id that never was); a post with no
+    // head goes on from it when it is this machine's head, and the commit checks that it stands.
+    let named = standing.turns.iter().flat_map(|t| [t.row.follows, t.row.thread]).chain([standing.head]).flatten().collect::<BTreeSet<Id>>();
+    let unseen: BTreeSet<Id> = named.into_iter().filter(|id| !standing.turns.iter().any(|t| t.id == *id)).collect();
+    for id in &unseen {
+        let session = Id::of(PURPOSE_UNSEEN, &[id.to_stored().as_slice()]);
+        standing.closed_sessions.insert(session);
+        let row = Turn { room, session, author: *id, at: Moment(0), follows: None, thread: None, answers: None, addressed_to: Vec::new(), once_for: None, regenerates: None, asks_again: None, started_session: None, end: End::Complete };
+        standing.turns.push(StandingTurn { id: *id, row, live: true, messages: Vec::new(), end: End::Complete, tail: None });
+    }
+    if roster {
+        standing.roster = roster_now(call, room)?;
+    }
+    standing.unseen = unseen;
+    Ok(Read { standing, messages })
+}
+
+/// The people in the room now, through the core's scoped roster read at the act's place. A roster out of sight
+/// reads as an empty one: nobody addressed by id stands on it, and a stream's writer is not of the room.
+// NAMES-GAP[people]: a person's handles are People's; the roster gives none, so a typed handle names nobody yet.
+fn roster_now(call: &Call<'_>, room: Id) -> Result<Vec<RosterMember>, Refusal> {
+    let args = postcard::to_allocvec(&ScopeRosterQuery { of: room, within: Window::ALWAYS }).expect("plain data");
+    // The core's read takes the act's own place: its frame names none. The core counts what it read in the act's
+    // band (the keeper's third run, BAND), so a turn this act writes is stamped no lower.
+    call.view.inner_read();
+    let seen: Option<ScopeRoster> = match call.core.call_verb(&READ_ROSTER, &ActInput { args, ..ActInput::default() }.encode()) {
+        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| refuse(words::INPUT_UNREADABLE, "the roster's answer does not decode".into()))?,
+        InnerCall::Refused(refusal) => return Err(refusal),
+        _ => None,
+    };
+    Ok(seen.map(|roster| roster.members.into_iter().filter(|m| m.in_now).map(|m| RosterMember { person: m.who, handles: Vec::new() }).collect()).unwrap_or_default())
+}
+
+fn limits(call: &Call<'_>) -> Result<Limits, Refusal> {
+    let cx = call.cx;
+    Ok(Limits {
+        split_at: usize::try_from(call.body.int(cx, &keys::MESSAGE_SPLIT_AT)?).unwrap_or(usize::MAX),
+        // The key holds SECONDS; a moment is in milliseconds.
+        session_idle_after_ms: u64::try_from(call.body.int(cx, &keys::SESSION_IDLE_AFTER)?).unwrap_or(0).saturating_mul(1_000),
+        ceilings: call.body.ceilings(cx)?,
+    })
+}
+
 /// The rows of a conversation, read and written.
-// NEED[G50] NEED[ROSTER]: the keeper's run fills this ONE function and changes no verb. For a write it reads what
-// stands (`turn_plan::Standing`: the room's turns and this machine's `talk.head` through the view, the roster
-// through the scoped roster read), calls the plan (`turn_plan::plan_post`; for a stream's text,
-// `turn_plan::plan_hand_over`, and answers `StreamRows::writer_left` when it says so; for `Ask::AskAgain`,
-// `turn_plan::ask_again` first; for `Ask::HeadMove`, `turn_plan::plan_head_move`), and answers the batch: the
-// core's rows through the keeper, `talk.head` and `talk.line` (declared then), the expectations of
-// `PostPlan::expects_no_answer` and of `PostPlan::expects_rows` (each one through `ExpectedRow::in_the_store`: the
-// stream's row, this machine's head row and a turn's tail row, each at the VERSION this act read, or absent), the
-// tail row of `PostPlan::tail` put at `turn_plan::tail_key` (`talk.turn.tail`, declared then: derived, the last
-// order as a number), and for a stream (`StreamRows`) its rows dropped and put, its deadline disarmed or armed
-// again, the turn written at the stream row's own place; then the receipt's word (a flush ends in
-// `talk.arriving`). When a stream's writer is no longer on the roster, a finish and a flush are refused
-// (`talk.not_in_room`; nothing of the stream is dropped), a cancel deletes the stream's rows and posts nothing, and
-// the idle firing arms the same deadline again, so the text is posted at the first firing after the writer is of
-// the room again; it goes with the writer's erase. For a read it cuts a page with `room_pages`, `quote_strips`
-// and `conversation_shape`. A stream that
-// `regenerates` is checked here at its end; the old code also checked it at its opening (old FIX 3152), which
-// `talk.stream.begin` owes once turns can be read.
-// NEED[MADE-WITH]: `talk.read.turn_models` names the model of each TURN, so it needs the turn (G50). The core now
-// writes the model on the receipt of the act (`Receipt::made_with`), and a row names its act (`Stamp::basis`), but
-// the contract hands a body no read of a receipt (need TALK-N4). The keeper's run answers, for each turn of the
-// page, what that read says of the act that wrote the turn's first message; until then `model: None`. It reads no
-// row of another pack for it.
-// CHOICE[S1-Q1]: A, this pack is the one writer of the four kinds; until the core admits it, nothing is written.
-pub(crate) fn keep(_call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
-    Err(refuse(words::KEEPER_MISSING, format!("the core does not yet admit this pack as the writer of a conversation's rows: {}", ask.what())))
+// NEED[MADE-WITH]: `talk.read.turn_models` names the model of each TURN. The core writes the model on the receipt
+// of the act (`Receipt::made_with`), and a row names its act (`Stamp::basis`), but the contract hands a body no
+// read of a receipt (need TALK-N4): until then `model: None`. It reads no row of another pack for it.
+pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
+    match ask {
+        Ask::Post { ask, stream, stated } => {
+            let read = read_room(call, ask.placing.room, !ask.placing.addressed.is_empty() || ask.from_stream.is_some())?;
+            write_post(call, &read, &ask, stream, stated)
+        }
+        Ask::AskAgain(args) => {
+            let read = read_room(call, args.room, true)?;
+            let cx = call.cx;
+            let ask = turn_plan::ask_again(&read.standing, cx.actor.id, cx.at, cx.act, args.room, args.ask).map_err(refused)?;
+            write_post(call, &read, &ask, None, None)
+        }
+        Ask::HeadMove(args) => {
+            let read = read_room(call, args.room, false)?;
+            let plan = turn_plan::plan_head_move(&read.standing, args.from, args.to).map_err(|(word, why)| refuse(word, why.into()))?;
+            let mut batch = Batch::new().expect(turn_plan::head_key(args.room), plan.head_version_read.map_or(Expected::Absent, Expected::Version));
+            batch = batch.put(head_row(call.cx.place, args.room, plan.head)?);
+            for (parent, child) in &plan.main_children {
+                batch = batch.put(line_row(call.cx.place, args.room, *parent, *child)?);
+            }
+            Ok(done(&HeadMoved { head: plan.head }, batch).ending_in(receipts::HEAD_MOVED))
+        }
+        Ask::SessionClose(args) => {
+            // The room's open session (`turn_plan::open_session`) ends: one row under its key, born once. The next turn
+            // opens a new session; nothing brings the closed one back.
+            let read = read_room(call, args.room, false)?;
+            let session = turn_plan::open_session(&read.standing, call.cx.at, limits(call)?.session_idle_after_ms);
+            let batch = match session {
+                Some(session) => {
+                    let key = turn_plan::closed_key(args.room, session);
+                    Batch::new().expect(key.clone(), Expected::Absent).put(Draft::new(key, kinds::SESSION_CLOSED, call.cx.place, Vec::from(*b"closed")))
+                }
+                None => Batch::new(),
+            };
+            Ok(done(&SessionClosed { session }, batch))
+        }
+        Ask::Read(read_ask, rows) => {
+            // `talk.thread.fresh_for` holds seconds: how long a quiet thread shows as live.
+            let fresh_for_ms = match read_ask {
+                ReadAsk::Thread(_) => u64::try_from(call.body.int(call.cx, &keys::THREAD_FRESH_FOR)?).unwrap_or(0).saturating_mul(1_000),
+                _ => 0,
+            };
+            answer_read(&read_room(call, read_ask.room(), false)?, read_ask, rows, Freshness { now: call.cx.at, fresh_for_ms })
+        }
+    }
+}
+
+/// The pack's own rows a post or a head move writes: this machine's head, and a parent's main child.
+fn head_row(place: Place, room: Id, head: Id) -> Result<Draft, Refusal> {
+    Ok(Draft::new(turn_plan::head_key(room), kinds::HEAD, place, postcard::to_allocvec(&head).map_err(|e| form_refused("the head", e))?))
+}
+fn line_row(place: Place, room: Id, parent: Id, child: Id) -> Result<Draft, Refusal> {
+    Ok(Draft::new(turn_plan::line_key(room, parent), kinds::LINE, place, postcard::to_allocvec(&child).map_err(|e| form_refused("the line", e))?))
+}
+
+/// The write of one planned post: the conversation's, the session's, the turn's and each message's rows, each born
+/// once (expected absent), stamped at the band `stamped_level` gives; and this pack's head, line and tail rows.
+fn write_post(call: &Call<'_>, read: &Read, ask: &PostAsk, stream: Option<StreamRows>, stated: Option<u8>) -> Result<Answer, Refusal> {
+    let cx = call.cx;
+    let plan = match turn_plan::plan_hand_over(&read.standing, ask, limits(call)?) {
+        Ok(HandedOver::Posted(plan)) => plan,
+        // A drop says so in the answer's word; the idle firing's wait arms the deadline again.
+        Ok(over @ (HandedOver::Dropped | HandedOver::Waits)) => {
+            let answer = stream.and_then(|s| s.writer_left).ok_or_else(|| refused(PlanRefused::WriterLeftRoom(ask.writer)))?;
+            return Ok(if over == HandedOver::Dropped { answer.ending_in(receipts::DROPPED) } else { answer });
+        }
+        Err(refusal) => return Err(refused(refusal)),
+    };
+    let room = ask.placing.room;
+    // A thread's words are written at the place the act was judged at (the thread's, for a private thread); a
+    // stream's at its row's own place. Never at a place the input names.
+    let place = stream.as_ref().map_or(cx.place, |s| s.place);
+    // This pack's rows first: the once-for guard is read there. Then the band: no lower than the strictest band of
+    // every row this act was served (the core's commit refuses a kept row below it).
+    let mut batch = pack_rows(call, read, &plan, room, place, Batch::new())?;
+    let conversation_stands = call.view.get(&conversation_row_key(room)).is_some();
+    let band = stamped_level(stated, call.view.strictest());
+    let born = |batch: Batch, draft: Draft| batch.expect(draft.key.clone(), Expected::Absent).put(draft);
+    let conversation = conversation_of(room);
+    if !conversation_stands && read.standing.turns.is_empty() {
+        // The room's roster reads the conversation and every row under it (keeper-4's `within`).
+        let body = ConversationBody { person: ask.writer, at: ask.at, level: band, within: Some(Within::Room(room)), kept: Vec::new() };
+        batch = born(batch, Draft::in_form(conversation_row_key(room), TABLE_CONVERSATION, place, &body).map_err(|e| form_refused("the conversation", e))?);
+    }
+    if plan.session_opens {
+        let body = SessionBody { conversation, at: ask.at, anchor: None, seated: None, level: band, kept: Vec::new() };
+        batch = born(batch, Draft::in_form(session_key(conversation, SessionId(plan.session)), TABLE_SESSION, place, &body).map_err(|e| form_refused("the session", e))?);
+    }
+    if let Some(turn) = &plan.new_turn {
+        let body = turn_body(turn, String::new(), band).map_err(|e| form_refused("the turn", e))?;
+        batch = born(batch, Draft::in_form(turn_row_key(room, plan.turn), TABLE_TURN, place, &body).map_err(|e| form_refused("the turn", e))?);
+    }
+    for message in &plan.messages {
+        let body = message_body(room, &message.row, message.text.clone(), band).map_err(|e| form_refused("a message", e))?;
+        batch = born(batch, Draft::in_form(message_row_key(room, plan.turn, message.id), TABLE_MESSAGE, place, &body).map_err(|e| form_refused("a message", e))?);
+    }
+    // The head after the act is named only when this act is shown its turn (or it is the turn just written).
+    let head = plan.head.filter(|head| *head == plan.turn || !read.standing.unseen.contains(head));
+    let posted = Posted { turn: plan.turn, messages: plan.messages.iter().map(|m| m.id).collect(), session: plan.session, head, head_moved: plan.head_moved, end: ask.end };
+    let Some(stream) = stream else {
+        return Ok(done(&posted, batch).ending_in(plan.word));
+    };
+    let batch = stream.dropping.iter().cloned().fold(batch, Batch::delete);
+    let batch = stream.putting.into_iter().fold(batch, Batch::put);
+    let mut answer = match stream.flushed {
+        Some(output) => Answer { output, batch, ..Answer::default() }.ending_in(receipts::ARRIVING),
+        None => done(&StreamEnded { posted: Some(posted) }, batch).ending_in(plan.word),
+    };
+    if let Some(key) = stream.disarming {
+        answer = answer.disarming(verbs::STREAM_END_IDLE, key);
+    }
+    if let Some((key, at)) = stream.arming {
+        answer = answer.arming(verbs::STREAM_END_IDLE, key, at);
+    }
+    Ok(answer)
+}
+
+/// This pack's rows of a post: the rows the plan expects as it read them, the head it moves, the line it marks, the
+/// tail of a turn it goes on with, and the once-for guard of TALK-I5.
+fn pack_rows(call: &Call<'_>, read: &Read, plan: &PostPlan, room: Id, place: Place, mut batch: Batch) -> Result<Batch, Refusal> {
+    for expected in &plan.expects_rows {
+        let (key, is) = expected.in_the_store(room);
+        batch = batch.expect(key, is);
+    }
+    if plan.head_moved {
+        batch = batch.put(head_row(place, room, plan.head.unwrap_or(plan.turn))?);
+    }
+    if let Some((parent, child)) = plan.main_child {
+        batch = batch.put(line_row(place, room, parent, child)?);
+    }
+    if let Some(tail) = plan.tail {
+        batch = batch.put(Draft::new(turn_plan::tail_key(room, tail.turn), kinds::TURN_TAIL, place, postcard::to_allocvec(&tail.last_order).map_err(|e| form_refused("the tail", e))?));
+    }
+    // TALK-I5: the guard hangs on the ANSWER (a row under its key: it goes with the answer's erase), and one lock for
+    // each once-for key under the ANSWERED turn names it. While a lock's answer stands, a second answer is refused:
+    // naming the first when this act is shown it, naming no id when not. A lock whose answer was erased is passed
+    // over, never written again: the post takes the next generation, and of two posts that read the same generation
+    // absent the Store lets one land.
+    let shown = |id: &Id| read.standing.turns.iter().any(|t| t.id == *id && !read.standing.unseen.contains(id));
+    for once in &plan.expects_no_answer {
+        let mut generation = 0u32;
+        let key = loop {
+            let key = turn_plan::once_key(room, *once, generation);
+            let Some(row) = call.view.get(&key) else { break key };
+            match postcard::from_bytes::<Id>(&row.body) {
+                Ok(first) if call.view.get(&turn_plan::answer_guard_key(room, first)).is_some() => {
+                    return Err(refused(if shown(&first) { PlanRefused::AlreadyAnswered { first } } else { PlanRefused::AnsweredOutOfSight }));
+                }
+                _ => generation = generation.saturating_add(1),
+            }
+        };
+        batch = batch.expect(key.clone(), Expected::Absent).put(Draft::new(key, kinds::TURN_ONCE, place, postcard::to_allocvec(&plan.turn).map_err(|e| form_refused("the once-for lock", e))?));
+    }
+    if !plan.expects_no_answer.is_empty() {
+        let key = turn_plan::answer_guard_key(room, plan.turn);
+        batch = batch.expect(key.clone(), Expected::Absent).put(Draft::new(key, kinds::TURN_ONCE, place, Vec::from(*b"answers")));
+    }
+    Ok(batch)
+}
+
+/// A turn as a read serves it: its row and its messages in order, each with its text as the view gave it. ONE rule
+/// for every link field: an id of a turn or a message this act is not shown (it stands unseen, was erased, or never
+/// was) is cleared before the row is served, so no served row names it.
+fn seen(read: &Read, turn: &StandingTurn) -> TurnSeen {
+    let turn_shown = |id: &Id| read.standing.turns.iter().any(|t| t.id == *id) && !read.standing.unseen.contains(id);
+    let message_shown = |id: &Id| read.messages.contains_key(id);
+    let session_shown = |id: &Id| read.standing.turns.iter().any(|t| t.row.session == *id && !read.standing.unseen.contains(&t.id));
+    let mut row = turn.row.clone();
+    row.follows = row.follows.filter(turn_shown);
+    row.thread = row.thread.filter(turn_shown);
+    row.regenerates = row.regenerates.filter(turn_shown);
+    row.once_for = row.once_for.filter(|once| turn_shown(&once.turn));
+    row.asks_again = row.asks_again.filter(|ask| turn_shown(&ask.turn));
+    row.answers = row.answers.filter(message_shown);
+    row.started_session = row.started_session.filter(session_shown);
+    let message = |id: &Id, (row, text): &(Message, String)| {
+        let mut row = row.clone();
+        row.parent = row.parent.filter(message_shown);
+        row.answers = row.answers.filter(message_shown);
+        row.quote = row.quote.filter(|quote| message_shown(&quote.message));
+        MessageSeen { message: *id, row, text: Some(text.clone()) }
+    };
+    TurnSeen { turn: turn.id, row, messages: turn.messages.iter().filter_map(|id| read.messages.get(id).map(|held| message(id, held))).collect(), end: turn.end }
+}
+
+/// The strip of one quote, under the READER's own view: the quoted words while the quoted message is shown (a message
+/// is born once, so it never reads stale); `Withheld`, with no word, when it is not shown, erased or out of sight
+/// alike, so the strip tells its reader nothing of which, and names no id of it.
+fn strip(read: &Read, by_message: Id, quote: crate::forms::QuoteArgs) -> QuoteStrip {
+    match read.messages.get(&quote.message) {
+        Some((_, text)) => {
+            let words = text.chars().skip(quote.start as usize).take(quote.end.saturating_sub(quote.start) as usize).collect();
+            QuoteStrip { by_message, quote: Some(quote), state: StripState::Fresh, text: Some(words) }
+        }
+        None => QuoteStrip { by_message, quote: None, state: StripState::Withheld, text: None },
+    }
+}
+
+fn page_refused(refused: crate::room_pages::PageRefused) -> Refusal {
+    refuse(words::PAGE_REFUSED, refused.reason().into())
+}
+
+/// When a thread shows as live: the act's moment, and `talk.thread.fresh_for` in milliseconds.
+#[derive(Clone, Copy)]
+struct Freshness {
+    now: Moment,
+    fresh_for_ms: u64,
+}
+
+/// The six reads, cut from what the act's view gave.
+fn answer_read(read: &Read, ask: ReadAsk, rows: usize, fresh: Freshness) -> Result<Answer, Refusal> {
+    let mut by_time: Vec<&StandingTurn> = read.standing.turns.iter().filter(|t| !read.standing.unseen.contains(&t.id)).collect();
+    by_time.sort_by_key(|t| (t.row.at, t.id));
+    // A read's subject this act is not shown names nothing: its replies, its thread and a span from it answer as for
+    // an id that never was, so no read tells a link that `seen` clears.
+    let shown = |id: Id| by_time.iter().any(|t| t.id == id);
+    let page = |list: &[&StandingTurn], after: Option<Id>| -> Result<(Vec<TurnSeen>, Option<Id>), Refusal> {
+        let cut = crate::room_pages::cut_page_after(list, |t| t.id, after, rows).map_err(page_refused)?;
+        Ok((list[cut.start..cut.end].iter().map(|t| seen(read, t)).collect(), cut.next_after))
+    };
+    let answer = match ask {
+        ReadAsk::Room(args) => {
+            let after = args.after.map(|a| a.turn);
+            let (turns, next) = page(&by_time, after)?;
+            let next_after = next.and_then(|id| by_time.iter().find(|t| t.id == id)).map(|t| RoomAfter { at: t.row.at, turn: t.id });
+            // The head's id only when its turn is shown to this act: a reader not shown it posts and moves the head
+            // with none (the plan takes this machine's head), and learns no id and no turn's standing.
+            let head = read.standing.head_shown();
+            done(&RoomPage { turns, next_after, head }, Batch::new())
+        }
+        ReadAsk::Thread(args) => {
+            let list: Vec<&StandingTurn> = by_time.iter().copied().filter(|t| shown(args.thread) && t.row.thread == Some(args.thread)).collect();
+            let (turns, next_after) = page(&list, args.after)?;
+            let live = list.last().is_some_and(|t| fresh.now.0.saturating_sub(t.row.at.0) <= fresh.fresh_for_ms);
+            done(&ThreadPage { turns, next_after, count: list.len() as u64, last_at: list.last().map(|t| t.row.at), live }, Batch::new())
+        }
+        ReadAsk::Replies(args) => {
+            let list: Vec<&StandingTurn> = by_time.iter().copied().filter(|t| shown(args.turn) && t.row.follows == Some(args.turn)).collect();
+            let (replies, next_after) = page(&list, args.after)?;
+            // From the rows as stored: a served row's quote of a message not shown is cleared, its strip says Withheld.
+            let strips = replies.iter().flat_map(|reply| reply.messages.iter()).filter_map(|message| read.messages.get(&message.message).and_then(|(row, _)| row.quote).map(|quote| strip(read, message.message, quote))).collect();
+            done(&RepliesPage { replies, strips, next_after }, Batch::new())
+        }
+        ReadAsk::Turn(args) => done(&TurnRead { turn: by_time.iter().find(|t| t.id == args.turn).map(|t| seen(read, t)) }, Batch::new()),
+        ReadAsk::Span(args) => {
+            if !shown(args.after) || !shown(args.through) {
+                return Err(refuse(words::SHAPE_REFUSED, crate::conversation_shape::ShapeRefused::NotInConversation.reason().into()));
+            }
+            done(&SpanRead { turns: span(read, &args)?.iter().map(|t| seen(read, t)).collect() }, Batch::new())
+        }
+        ReadAsk::TurnModels(args) => {
+            let list: Vec<&StandingTurn> = by_time.iter().copied().filter(|t| args.thread.is_none_or(shown) && t.row.thread == args.thread).collect();
+            let cut = crate::room_pages::cut_page_after(&list, |t| t.id, args.after, rows).map_err(page_refused)?;
+            done(&TurnModels { turns: list[cut.start..cut.end].iter().map(|t| TurnModel { turn: t.id, model: None }).collect(), next_after: cut.next_after }, Batch::new())
+        }
+    };
+    Ok(answer)
+}
+
+/// `talk.read.span`: the turns after `after` through `through`. On the trunk it is the MAIN LINE (each turn the
+/// one the next follows: the window of a model call and a fold read the log through it); in a thread it is the
+/// exact reply chain, under every rule of `conversation_shape::branch_span` (a span that leaves a worker
+/// sub-session is refused `SpanExitsWorker`).
+fn span<'a>(read: &'a Read, args: &ReadSpanArgs) -> Result<Vec<&'a StandingTurn>, Refusal> {
+    let shape = crate::conversation_shape::ConversationShape::new(read.standing.turns.iter().map(|t| crate::conversation_shape::ShapeRecord { id: t.id, parent: t.row.follows, thread: t.row.thread.is_some(), live: true, placement: Some(crate::conversation_shape::SessionPlacement::Ordinary { session: t.row.session }), at: t.row.at.0 }))
+        .map_err(|r| refuse(words::SHAPE_REFUSED, r.reason().into()))?;
+    let path = shape.chain_to_root(args.through).map_err(|r| refuse(words::SHAPE_REFUSED, r.reason().into()))?;
+    let on_trunk = |id: &Id| read.standing.turns.iter().any(|t| t.id == *id && t.row.thread.is_none());
+    let ids = if on_trunk(&args.through) && on_trunk(&args.after) {
+        if args.include_forks {
+            return Err(refuse(words::SHAPE_REFUSED, crate::conversation_shape::ShapeRefused::SpanHasForks.reason().into()));
+        }
+        let from = path.iter().position(|id| *id == args.after).ok_or_else(|| refuse(words::SHAPE_REFUSED, crate::conversation_shape::ShapeRefused::SpanAnchorNotAncestor.reason().into()))?;
+        let line = path[from + 1..].to_vec();
+        if args.session.is_some_and(|s| line.iter().any(|id| read.standing.turns.iter().any(|t| t.id == *id && t.row.session != s))) {
+            return Err(refuse(words::SHAPE_REFUSED, crate::conversation_shape::ShapeRefused::SpanOtherSession.reason().into()));
+        }
+        line
+    } else {
+        shape.branch_span(args.after, args.through, args.session, args.include_forks).map_err(|r| refuse(words::SHAPE_REFUSED, r.reason().into()))?
+    };
+    Ok(ids.iter().filter(|id| !read.standing.unseen.contains(id)).filter_map(|id| read.standing.turns.iter().find(|t| t.id == *id)).collect())
 }

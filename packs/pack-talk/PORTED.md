@@ -1,5 +1,8 @@
 # pack-talk: the pure rules ported ahead of the first build
 
+DELETED in the keeper round's mend run 1 (Sun 6 Dec 2026): `quote_anchor`, `quote_strips` and `turn_preview` were reached
+by no verb (the live quote strip is in `body/kept.rs`); their lines below are history, not code of the pack.
+
 These modules were ported before the pack's first build: rules that take values and give values, called by the
 spine (`NOTES.md` says what the first build added around them and what waits for the core). Old paths are relative
 to the old repository at `fc850abbb26`; old lines are the stretches each module stands for. Every refusal keeps the

@@ -1,4 +1,161 @@
-# pack-talk: notes of the first build and of its mend runs (a build ahead of the core's keeper)
+# pack-talk: notes of the first build, its mend runs and the keeper's run
+
+## The keeper round's mend run 3 (Sun 6 Dec 2026; the reading of mend run 2; it wins where runs 1 and 2 differ)
+- THE LINE IS THE ACT'S OWN VIEW (`turn_plan::plan_head_move`): a head move writes a `talk.line` row only under a
+  parent the act is shown. A move from none onto a shown turn no longer puts one under an ancestor it is not shown,
+  so the move lands alike whether that ancestor stands unseen or was erased, and writes nothing under a turn its
+  mover cannot read; the row there stays as a wider view left it
+  (`a_head_move_from_none_writes_no_line_row_under_a_turn_the_mover_is_not_shown_and_lands_alike_for_a_hidden_and_an_erased_one`).
+  The move from none stays the way off a hidden or erased head.
+- A CANCEL KEEPS WHAT ITS WRITER CAN STILL POST (`turn_plan::plan_hand_over`): a head the writer is not shown
+  (`PlanRefused::HeadHidden`, the same `talk.link_refused` and text as before) is mended by a head move, so a cancel
+  is refused there and the text KEPT, as a finish is; after the move the finish posts it
+  (`a_streams_cancel_on_a_head_its_writer_is_not_shown_keeps_the_text_and_after_a_head_move_the_finish_posts_it`).
+  A cancel drops the text only where no act could post it: its writer left the room, a link names a turn gone from
+  the act's view (erased or hidden alike: the plan cannot and must not tell which), the turn it goes on with is
+  complete (no act makes it incomplete again), or its quote is refused. Such a drop's answer ends in the receipt
+  word `talk.dropped` (new). Keeping the text there would leave it saved with no act to post or drop it.
+- The twin: a stream that quotes a message gone from view met `talk.quote_refused` at both ends and was stuck; its
+  cancel now drops it with `talk.dropped`
+  (`a_streams_cancel_drops_a_text_whose_quoted_message_is_gone_and_its_answer_ends_in_talk_dropped`).
+- A second twin: a stream begun with no head, in a room whose head is shown, met "a nonempty conversation requires
+  a Parent" at both ends for ever. A stream's begin reads no turn, so with no head it now goes on from this
+  machine's head at the hand-over, shown or not (the strict line above still refuses a hidden head there)
+  (`a_stream_begun_with_no_head_in_a_room_with_a_shown_head_is_posted_on_that_head_at_its_finish`).
+- KEPT, the lead's ruling: an act shown no trunk turn still posts on this machine's head, and that post still writes
+  the line row under it. That row is what stops a turn following an erased head at the commit; it is not filtered.
+- THE WINDOW is not built in this run (the lead's line 3). Its cost and what it needs first stand under mend run 2.
+- Still stuck, for the lead: a stream whose `once_for` turn was answered since the begin meets
+  `talk.already_answered` at both ends until that answer is erased.
+
+## The keeper round's mend run 2 (Sun 6 Dec 2026; the second reading of mend run 1; it wins where run 1 differs)
+- ONE RULE FOR EVERY LINK FIELD OF A SERVED ROW (`body/kept.rs` `seen`): a turn's `follows`, `thread`,
+  `regenerates`, `once_for`, `asks_again`, `answers` and `started_session`, and a message's `parent`, `answers` and
+  `quote`, are cleared when this act is not shown what they name (unseen, erased or never there alike). A withheld
+  quote strip names no id (`QuoteStrip.quote` is `None`). A member not shown the head posts, reads the room, and
+  learns neither its id nor that it stood
+  (`a_member_not_shown_the_head_posts_and_reads_no_id_of_a_turn_they_are_not_shown_in_any_link_of_a_row`).
+- THE STRICT LINE (the lead's ruling, talk-6's LEAD line 3 and this run's line 2): a trunk post with no head, or a
+  stream's text whose named head is not shown, while this machine's head is a turn the act is not shown, is refused
+  BEFORE the commit with `talk.link_refused` and one text that names the way off (`talk.head.move` from none, or
+  from the head the writer's read names, onto a turn they are shown), alike for a head that stands unseen and one
+  that was erased, so the commit never tells which
+  (`a_post_not_shown_the_head_while_shown_a_trunk_turn_is_refused_before_the_commit_alike_for_a_hidden_and_an_erased_head`).
+  ONE CASE IS KEPT, so no room is shut for good: an act shown NO live turn of the trunk (a room just after a member
+  joined from now on: a post's view holds only what every member reads, so it holds no older turn, and no move has
+  a target it is shown) goes on from this machine's head. Without it no post would land again after such a join
+  (sentence 5's door posts there). In that case alone the commit still tells a stood head from an erased one
+  (`memory.wrong_shape`): a line for the lead.
+- A post's `answers` names a message this act is shown, or meets the same `talk.link_refused` (it was stored and
+  served unchecked; the twin of the line above, in `a_turn_this_act_is_not_shown_is_refused_...`).
+- `talk.session.idle_after` holds SECONDS: the body multiplies it to milliseconds where it builds `turn_plan::Limits`
+  (it compared 1,200 ms, so 1.2 s of quiet opened a session); the stream's idle was already multiplied
+  (`stream_text::idle_at`) (`two_posts_two_seconds_apart_sit_in_one_session_and_a_post_after_the_quiet_of_...`).
+- THE ROOM'S END (the chief's ruling, card ROOM-AFTER-ITS-CONVERSATIONS-ERASE, A): after its conversation's erase a
+  room takes no turn again. The refusal is still the core's `memory.row_erased`, naming no turn: the contract gives a
+  body no read that tells a key an erase shut from a key never written, and a marker row of the pack's own would
+  outlive the erase where the room's own erase cannot reach it (the contract names no room kind to go with). The need
+  is TALK-N9 (`CORE-CHANGE-REQUESTS.md`). Nothing here presumes a generation is refused.
+- THE WINDOW is still not built (cost below, under mend run 1). A post's plan reads the open session's last turn, the
+  quotable messages and every once-for answer from the whole scan; a window along the head's line changes which
+  session a post joins and which quotes pass, so it needs those three ported to reads of their own first.
+
+## The keeper round's mend run 1 (Sun 6 Dec 2026; the second reading of the keeper's run)
+- The head's id is answered only when its turn is shown to the act (`Standing::head_shown`). A writer not shown it
+  posts with no head: the plan takes this machine's head (`plan_post`), so no id is told and nobody is stuck; a
+  head move from none is the way off a head whose turn is erased or unseen
+  (`a_member_reads_the_heads_id_only_when_its_turn_is_shown_and_with_none_posts_on_the_line_and_moves_the_head_off_an_erased_one`).
+  A post is shown to the room, so its view holds what every member may read: after a member joins from now on, the
+  older head is not shown to ANY post, and a writer who names it is refused with the text that says to post with no
+  head (until the head moves to a turn the new member reads).
+- A turn this act is not shown (unseen, erased or unknown: the pack cannot tell the first two apart, and tells
+  nobody) is refused before the commit with ONE word, `talk.link_refused`, and one text per input: a post's head,
+  a once-for turn, a thread's anchor, ask_again's turn, a head move's target
+  (`a_turn_this_act_is_not_shown_is_refused_before_the_commit_with_one_word_for_unseen_erased_and_unknown_alike`).
+  ask_again's `talk.not_in_room` and a move's `talk.shape_refused` for a turn not there became that word. A
+  stream's begin reads no turn, so its named head is judged at the hand-over: when this act is not shown it, the
+  saved text goes on from this machine's head, the same for all three
+  (`a_streams_text_whose_named_head_is_not_shown_goes_on_from_this_machines_head_and_tells_nothing_of_that_id`).
+  A post's answer names the head only when its turn is shown or just written
+  (`a_posts_answer_names_no_head_whose_turn_the_writer_is_not_shown`).
+- TALK-I5: the guard hangs on the ANSWER (`turn_plan::answer_guard_key`, under the answer's key: it goes with the
+  answer's erase); a lock under the ANSWERED turn, one per generation (`turn_plan::once_key`), names the answer and
+  keeps one of two racing answers (both expect the same generation absent). While a lock's answer stands, a second
+  answer is refused: `talk.already_answered` naming the first when it is shown, `talk.link_refused` naming no id
+  when not. A lock whose answer was erased is never written again (it may stand at another act's place): the next
+  answer takes the next generation
+  (`while_a_once_for_answer_this_act_is_not_shown_stands_a_second_is_refused_naming_no_id_and_after_its_erase_one_lands`;
+  since talk-9 the answer is hidden by the window of a member who left and came back, as a private thread's post is
+  refused today, TALK-N10).
+- A continue takes the order after the tail's last when a tail stands (old `conversation_dag/writes/messages.rs:250`
+  checked every message of the turn), never the count of messages this act was shown
+  (`a_continue_takes_the_order_after_the_tails_last_though_a_message_in_the_tail_is_not_shown_to_this_act`, a plan
+  test: no door of the base host serves a reader a turn with one of its messages withheld by band).
+- `talk.head` is keyed under the conversation's kept key and goes with its erase. A new first turn is NOT born
+  after it: the core keeps an erased key shut (`memory.row_erased`, the core's page 18), and a room's conversation
+  id is made from the room's, so a room whose conversation was erased takes no turn again
+  (`after_the_conversations_erase_no_head_stands_and_a_post_meets_the_cores_shut_key`). A line for the lead.
+- ONE port of the quote rules: `quote_strips`, `quote_anchor` and `turn_preview` (576 lines, 13 unit tests) were
+  reached by no verb and are gone; the live strip in `body/kept.rs` is the one (a message is born once, so a strip
+  is fresh or withheld).
+- THE WINDOW, measured again with the place-bound read (talk-9): a private thread's turn is served to no act at the
+  room's place, so a RESTRICTED turn in a thread no longer reaches a later trunk post's stamp; by the page's rule,
+  as no thread turn can be written today (TALK-N10) to measure it. The trunk's cost is as measured before: a trunk post's act
+  is served every trunk turn and message, so ONE RESTRICTED turn on the trunk still stamps every later trunk post
+  RESTRICTED, and the scan stays linear per act.
+- THE WINDOW, NOT BUILT (the reading's MED line on `kept.rs:110`): every post and read scans every turn and
+  message of the room's conversation, texts included. Cost: linear in the conversation's rows per act, quadratic
+  over its life; and every row the scan is served raises the stamp (`body::Served`), so ONE restricted turn anywhere
+  in a room stamps every later post RESTRICTED. A window (the head's line back to the session's start, as old
+  `workspace_roster/rooms/history.rs:588` read at most a window from an index) would bound both: only the window's
+  rows raise the stamp. It needs a read by turn id along `follows` and a message read per turn (both are gets and
+  prefix scans the view has), and every input that names a turn outside the window refused as not shown, or read
+  by one more get: a run of its own.
+- The board's section is NOT mended: its request names no room, and a room cannot be read from the act's place
+  (Scope's place ids are not room ids); a fill from the place would scan every turn of the vault. Not declaring the
+  fill drops the real board's door and changes a name the context board leans on: the lead's.
+
+## The keeper's run (Sun 6 Dec 2026; need G50 landed at 139, the roster read at c-roster-2)
+- The pack FILLS `memory.conversation_keeper` and writes the core's four kinds in `body/kept.rs` `keep`, the ONE
+  place every verb that ends in a turn reaches: `talk.turn.post`, `talk.turn.ask_again`, a stream's finish, cancel,
+  flush and idle firing, `talk.head.move`, and the six reads. Each row is born once (`Expected::Absent`) in the act's
+  one batch: the conversation with a room's first turn, a session with its first turn, the turn, each message.
+- A room has ONE conversation, its id made from the room's (`kept_forms::conversation_of`). A turn's own `text` is
+  empty: its words are its messages, from order 0, as the plan always split them. The brief's fields the core does
+  not read travel in `kept` (`kept_forms::TurnKept`, `MessageKept`), the pack's own stored form with names.
+- The band: every turn and message is stamped at `kept_forms::stamped_level`: the author's stated band
+  (`PostArgs::level`; one of the four, any other value UNSTAMPED, none PRIVATE), never below the strictest band of
+  every row the act's view gave the body (`body::Served`, a watched view: a kept row at its stamped band, any other
+  row at the unstamped floor). That covers what the turn quotes and what the act read (c-keeper-3 (a)). The roster
+  read is an INNER call the core counts in the band too (the keeper's third run, BAND), at the unstamped floor, so the
+  stamp counts it there (`body::Served::inner_read`): a room's first turn that addresses a member, or a stream's
+  finish, lands at SENSITIVE however it was stated
+  (`a_rooms_first_turn_lands_at_its_stated_band_and_at_the_unstamped_floor_when_its_act_read_the_roster`).
+- The pack's own kinds, declared with the code that writes them: `talk.head` (one machine; the room's head),
+  `talk.line` (one machine; a parent's main child, under the parent turn's kept key), `talk.turn.tail` (the last
+  order of a turn that was gone on with) and `talk.turn.once` (TALK-I5's lock under the ANSWERED turn's key and
+  the guard under the answer's: the mend run above). The last three go with the turn's erase (`goes_with
+  memory.turn`, key under the turn's whole key); `talk.head` goes with the conversation's.
+- Who reads: the core's one read rule. The pack widens nothing: every read is cut from what the act's view gave.
+  A turn this act is not shown but that a shown turn or the head names stands in the plan as an UNSEEN id (no text,
+  no author a writer matches, a closed session) in the shape alone: no input may name it, no read gives it, and a
+  post with no head goes on from it when it is this machine's head (the commit checks that it stands).
+- The head is named only to a reader shown its turn (the mend run above).
+- `talk.read.span` reads the MAIN LINE on the trunk (each turn the one the next follows; no sibling enters it) and,
+  in a thread, the exact reply chain under every rule of `conversation_shape::branch_span` (probe P9 stands:
+  `SpanExitsWorker`; nothing merges a sub-session back yet).
+- Probe P1 turned: a post plans its write whole and writes it in one batch
+  (`in_a_room_scopes_verb_made_a_member_posts_two_turns_on_one_head_reads_both_in_time_order_and_the_head_moved_once`).
+- Old-form rows: none. No row of the four kinds was ever written by an earlier version (they refused
+  `talk.keeper_missing`), so nothing is read in an old form. The version rises to 0.2.0 (minor: kinds gain a writer,
+  four kinds are declared, the post's input gains a last field). The install over the landed 0.1.0: NOT PASSED,
+  CODEH-N4 (no door of the base host installs one version over another here).
+- The word `talk.keeper_missing` is gone. `talk.session.close` writes a row of its own, `talk.session.closed`, under
+  the session's kept key (a session row is born once; it goes with the session's erase), and the next turn opens a
+  new session (`a_closed_session_takes_no_more_turns_and_the_next_turn_opens_a_new_session`).
+  `talk.room.link_origin` refuses `talk.not_built` (an origin needs a row of its own: the next run).
+- c-keeper-3 landed (143). THE PACK STANDS READY-WITH-A-HIGH-NEED (HOLD: c-keeper-4): no pack fills the keeper port on
+  the shared branch before c-keeper-4 lands.
 
 ## The third mend run (after the third reading)
 A reader read the second mend; this run mended its five lines and the lead's rulings on them. What changed:
@@ -174,22 +331,30 @@ Twins of the reading's lines that this run found and left, each for the keeper's
   mend run: 73 tests, 56 in the crate and 17 through the base host; the check 0.6 s, the tests 4.1 s.
   `tools/crate_seconds.sh` was not run: it checks the whole workspace, on a machine seven builders share.
 - Files opened outside the crate: about 75 (see the hand-in).
+- The keeper's run (talk-5): code +663 / -104 lines, tests +446 / -37; the check after a one-line edit 0.70 s and
+  0.52 s; `tools/test_change.py pack-talk` 25.8 s warm (90 tests: 57 in the crate, 33 through the base host in ONE
+  binary, 19.9 s of it: about 0.6 s a door, one vault and one room each). About 30 files opened outside the crate.
 
 ## The gate, sentence by sentence (brief, section 6)
-Every sentence that ends in a turn waits for the keeper. What is listed as "held on values" is a property of the pure
-plan, not a door: it does not pass the sentence.
+Every door below runs in a room that Scope's verb made (`tests/talk/keeper.rs`), through the base host and the real
+Gate, with no Grant or hold by hand.
 
 | # | sentence | state | test, or the need |
 |---|---|---|---|
-| 1 | a member posts and reads back; two posts on one head both show, in time order, the head moved once | NOT PASSED | G50. Held on values: `two_posts_on_the_same_head_both_stand_in_time_order_and_the_head_moves_once` |
-| 2 | `once_for`: a second answer is refused with `talk.already_answered`, naming the first; scope all too | NOT PASSED | G50. Held on values: `once_for_refuses_a_second_answer_and_names_the_first` |
-| 3 | a stream, three parts, a stop; after the reopen and a tick the turn is written, incomplete; `continues` adds messages | NOT PASSED | G50 (the turn's write), ROSTER (the writer is still of the room when the text is posted). Held on values: `every_byte_of_a_stream_lands_once_in_order_in_the_one_turn_its_row_names_from_the_begin_on`, `a_streams_saved_text_is_posted_only_while_its_writer_is_of_the_room_on_every_path_that_hands_it_over`, `of_two_posts_that_go_on_with_one_turn_from_one_reading_the_stores_rule_lets_one_land`. Through the base host today: `after_a_close_and_a_reopen_the_three_saved_parts_stand_and_the_streams_deadline_still_fires`. Held on values: `a_post_that_continues_an_incomplete_turn_adds_messages_to_that_turn_and_writes_no_turn` |
-| 4 | a turn that `regenerates` leaves the old one readable; `talk.read.replies` gives both | NOT PASSED | G50. Held on values: `a_turn_that_regenerates_another_is_a_new_turn_and_the_old_one_stays` |
-| 5 | a member who joined later does not read the older quoted message; a reader off the roster reads no turn | NOT PASSED | G50, ROSTER (the reader's side, and typed handles). Held on values (the people addressed only): `the_plan_judges_no_writer_and_the_people_addressed_are_resolved_under_the_roster` |
-| 6 | erasing a turn erases its messages, its rows in `talk.line` and its place in the strips | NOT PASSED | G50 |
-| 7 | a turn with a planted secret meets the scan before it is stored; a stream's saved text is in no change that travels | NOT PASSED | G50 for a turn's text. The second clause PASSES: `the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at_the_same_place_travels`. The scan meets a stream's part today: `a_part_whose_text_holds_a_planted_secret_meets_the_cores_scan_before_it_is_stored` |
-| 8 | a stream's saved text exists on one machine until the turn is written; the job writes it at the latest `talk.stream.idle_after` after the last part | NOT PASSED | G50 (the job's write), ROSTER (the job posts for no writer who left the room; the text then stays saved and the same deadline is armed again). The first clause as in 7. No stream holds more than one message's bound: `a_stream_flushed_along_the_way_posts_every_byte_once_in_order_as_the_pieces_of_its_whole_text` (values), `an_append_that_brings_the_saved_text_past_the_split_plans_a_flush_and_until_the_keeper_changes_nothing` (the door, today's refusal). The deadline itself: `an_open_streams_one_deadline_is_armed_at_the_begin_moved_by_each_append_and_fires_idle_after_the_last_part` |
-| 9 | `talk.turn.ask_again` takes no hold and makes no paid call; no verb touches a Grant, a key or a roster | NOT PASSED | G50. Held on the declaration (no verb names money, a port, a loss or a guarded effect, and none is a Grant's, a key's or a roster's): `no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_is_refused_keeper_missing_before_any_row`. Through the Gate the act is refused before any row, which proves no "no hold"; the keeper's run proves it after a request turn that is written, in a vault with an open line. Held on values: `ask_again_plans_a_turn_with_no_text_that_addresses_the_author_and_names_the_old_turn` |
+| 1 | a member posts and reads back; two posts on one head both show, in time order, the head moved once | PASSED | `in_a_room_scopes_verb_made_a_member_posts_two_turns_on_one_head_reads_both_in_time_order_and_the_head_moved_once` |
+| 2 | `once_for`: a second answer is refused `talk.already_answered`, naming the first; scope all too | PASSED | `a_second_answer_with_once_for_is_refused_already_answered_naming_the_first_by_author_and_for_all` |
+| 3 | a stream, three parts, a stop; after the reopen and a tick the turn is written, incomplete; `continues` adds messages | PART | by the writer's finish after the reopen: `after_a_close_and_a_reopen_a_streams_finish_writes_its_turn_drops_its_rows_and_a_post_continues_the_turn`. By the tick (the deadline): NOT PASSED, TALK-N5 (`todays_limit_the_deadlines_firing_reads_no_roster_in_the_packs_own_act_so_the_text_waits_saved`) |
+| 4 | a turn that `regenerates` leaves the old one readable; `talk.read.replies` gives both | PASSED | `a_turn_that_regenerates_another_leaves_the_old_one_readable_and_the_replies_of_their_parent_give_both` |
+| 5 | a member who joined later does not read the older quoted message; a reader off the roster reads no turn | PASSED, stricter | `a_member_who_joined_later_reads_a_new_turn_and_not_the_older_one_and_no_post_quotes_to_them_what_they_cannot_read` (the core narrows a post's view to what every member may read, so the quote itself is refused `talk.quote_refused`), `a_person_with_read_across_the_world_who_is_not_on_the_rooms_roster_reads_no_turn_of_it` |
+| 6 | erasing a turn erases its messages, its rows in `talk.line` and its place in the strips | PASSED | `erasing_a_turn_takes_its_messages_and_the_packs_rows_under_it_and_its_words_stay_nowhere` (its message, its `talk.line` row, its words in no stored row; no reply or strip of the erased turn is read, and the reply that quoted it is served with no quote and no follows naming it; a strip of a message not shown is `Withheld` with no id) |
+| 7 | a turn with a planted secret meets the scan before it is stored; a stream's saved text is in no change that travels | PASSED | `a_turn_whose_text_holds_a_planted_secret_meets_the_cores_scan_and_nothing_of_the_post_is_stored`, `the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at_the_same_place_travels` (the planted value is built at run time from parts) |
+| 8 | a stream's saved text exists on one machine until the turn is written; the job writes it at the latest `talk.stream.idle_after` after the last part | PART | the first clause as in 7; the deadline fires once at idle_after (`an_open_streams_one_deadline_is_armed_at_the_begin_moved_by_each_append_and_fires_idle_after_the_last_part`); the job's WRITE: NOT PASSED, TALK-N5 |
+| 9 | `talk.turn.ask_again` takes no hold and makes no paid call; no verb touches a Grant, a key or a roster | PASSED | `a_request_turn_of_ask_again_is_written_with_no_text_takes_no_hold_and_starts_no_work`, `no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_about_no_turn_leaves_no_row` |
+
+Beside the gate (the person's window and the keeper's lines): `a_turn_whose_act_read_the_sensitive_or_restricted_turn_it_quotes_is_stamped_at_that_band_though_its_author_stated_public` (line B),
+`talk_read_span_reads_the_main_line_after_a_turn_through_a_later_one_and_no_sibling_enters_it` (line E),
+`a_member_who_left_reads_every_turn_written_while_they_were_in_and_none_written_after` (c-keeper-3 (c), turned from its pin by talk-9),
+`after_the_heads_turn_is_erased_a_member_moves_the_head_from_what_they_read_and_a_later_member_posts_first` (no caller left stuck).
 
 The four every pack owes, for the rows this build writes (a stream's):
 1. Installed and used with no step by hand: `installed_with_no_step_by_hand_a_stream_is_begun_and_each_part_is_saved_in_order_before_it_is_shown`.
@@ -268,7 +433,14 @@ Rules of the old stream code, case by case:
   One ceiling in code, named in its refusal: `SHAPE_RECORDS_MAX`, the records one conversation's shape is built from.
 
 ## What stays after an erase, and why
-- Of the pack's rows: nothing. `talk.stream` and `talk.stream.part` are keyed under their writer's id and go with
+- A turn's erase (the core's, by key prefix) takes its messages; `talk.line`, `talk.turn.tail` and `talk.turn.once`
+  rows under its key (its lines, its tail, the guard on it as an answer, the locks on it as the answered turn) go
+  with it. What stays: `talk.head` (one row per room, one machine) may name an erased turn's id, no word of it; no
+  reader is told that id, and a member moves the head off it from none. A reply that follows an erased turn keeps
+  its `follows` id. A once-for lock under ANOTHER turn may name an erased answer's id (passed over by the next
+  answer, which takes the next generation). The conversation's erase takes `talk.head`.
+- The conversation's and a session's row hold ids, moments and a band, no word.
+- Of the pack's stream rows: nothing. `talk.stream` and `talk.stream.part` are keyed under their writer's id and go with
   an erase of that person; they are dropped when the stream ends. They stay on one machine.
 - A stream's row holds the typed handles of the people its turn addresses (`TurnPlacing::addressed`) until the
   stream ends. It goes with its WRITER's erase, not with an erase of a person so addressed.
@@ -278,33 +450,52 @@ Rules of the old stream code, case by case:
   no word of text. A refusal's text names rules and ids.
 
 ## What is NOT done, each with its reason
-- Every write and read of a turn, a message, a session and a conversation; `talk.head.move`, `talk.session.close`,
-  `talk.room.link_origin`; the kinds `talk.head` and `talk.line`; the two indexes of `once_for`: need G50. The verbs
-  are declared and refuse with `talk.keeper_missing` after their own checks.
+- The keeper's run (talk-5) did NOT build: `talk.room.link_origin` (a row of its own; `talk.not_built`); `talk.session.seat` and a session's `seated` route (person's window line C: a session row is
+  born once, so a seat opens a new seated session the plan must pick; its ask needs an honest class, TALK-N7, and
+  the core's counts, C2); a sub-session's way back
+  as a trunk reply plus a claim (line D; the core's page 50 says not to write a claim from a private thread's turns
+  yet); the board's section rows; the model of a turn (TALK-N4).
+- Every turn after a room's first is stamped at least SENSITIVE (pinned: `todays_limit_every_turn_after_a_rooms_first_is_stamped_at_least_sensitive_because_its_act_read_the_head_row`): the act read `talk.head`, a plain row the core
+  serves at the unstamped floor (TALK-N6).
+- A stream's idle text is never posted by the deadline: the pack's own act reads no roster (TALK-N5; the core's row
+  c-ownrun-1, G82).
+- A post in a private thread off a turn written at the room's place is refused before the commit, talk.link_refused
+  (pinned: `todays_limit_a_post_in_a_private_thread_off_a_turn_at_the_rooms_place_is_refused_before_the_commit`).
+  Its act, at the thread's place, is served no turn of the room's place (the keeper's third run, THE PLAN'S READ), so
+  the plan reads no anchor: the head and the thread it names are "no turn this act is shown". What the plan reads
+  there: the anchor (checked to be a trunk turn of this room shown to the writer) and, for the first post, whether
+  the conversation stands. It can do without the second (a thread implies its conversation) but not without the
+  first for a thread's first post: no row of the thread names the anchor yet, and only that read tells a trunk turn
+  from an id the writer was not shown before the commit. A read by key meets the place floor
+  (gate.kept_row_outside_its_reading). Need TALK-N10. So no private thread's turn can be written today.
 - Typed handles resolved through the Gate, `talk.not_in_room` through the Gate: need ROSTER.
 - The two hooks: not declared. Each ends in a turn's write (G50); the notice also needs the frame of an off-record
   session (G126).
 - Shared pins: no home in this build (the lead's ruling); none is declared.
-- `talk.stream.default` stays NORMAL (the lead's ruling: nothing is stored before the scan, and the readers are
-  the room's roster). No code of this pack reads it yet: a caller chooses by the verb it calls.
-- Five keys are declared and read by no code until the keeper: `talk.session.idle_after` (the plan takes it as
-  `turn_plan::Limits`), `talk.thread.fresh_for`, `talk.reply_strips.page_max`, `talk.read.turn_models_max`,
-  `talk.stream.default`. They are declared now because other packs build against the names. Six are read today:
-  `talk.stream.idle_after`, `talk.message.split_at` (an append reads it to plan a flush) and the four ceilings.
+- `talk.stream.default` is NOT offered (talk-7, the second reading of talk-6, LOW declaration.rs:135): no verb takes
+  a choice of whole or parts (a caller asks for parts by calling `talk.stream.begin`), so the key would decide
+  nothing. `talk.thread.fresh_for` is read where the brief uses it: `talk.read.thread` answers `live` (the thread's
+  last turn is no older than the key's seconds). Every key this pack declares is read by its body:
+  `talk.session.idle_after` (seconds, multiplied to milliseconds where the body builds `turn_plan::Limits`),
+  `talk.stream.idle_after`, `talk.message.split_at`, `talk.thread.fresh_for`, `talk.reply_strips.page_max`,
+  `talk.read.turn_models_max` and the four ceilings.
+- The board's section (`talk.board_section`) stays declared and answers no rows until the context board says what
+  it asks (the lead's ruling of Sun 6 Dec 11:46): its request names no room, and a fill from the act's place would
+  scan every turn of the vault.
 - Receipt words: `talk.arriving` is the one word an act ends in today. `talk.posted`, `talk.incomplete`,
   `talk.continued`, `talk.regenerated` and `talk.asked_again` are chosen by the plan and written by the keeper's
-  run; `talk.complete` (a stream finished) and `talk.head_moved` are ended in by no code yet. All eight are declared
-  because other packs read receipts by these names.
-- The board's section holds no row: its rows are turns (G50).
+  run; `talk.head_moved` ends a head move; `talk.dropped` (mend run 3) ends a cancel that dropped a text no act
+  could post; `talk.complete` (a stream finished) is ended in by no code yet. All nine are declared because other
+  packs read receipts by these names.
+- The board's section holds no row: not built (the mend run above says why).
 - One act that stays open while parts pass (G42): not built in the core.
 - An idle end refused for another reason than its writer's leaving is not tried again: that deadline fires once,
   and the stream's rows stay until its writer ends it (a twin named under the third mend run).
 - `PACK.md` (text for models): not written; the brief lists no file.
 - `CHOICE` marks carried: `CHOICE[S1-Q1]` A, `CHOICE[TALK-Q1]` A, `CHOICE[TALK-split]`, `CHOICE[TALK-session-age]`.
 
-- The reads' pages: the rules are ported (`room_pages`, `quote_strips`, `conversation_shape`, `turn_preview`); the
-  code that turns stored turns into a page is NOT STARTED. Which ported rule binds which of the six reads is read
-  from `workspace_roster/rooms/history/pages.rs` with turns to read; it is the keeper's run's.
+- The reads' pages: `room_pages` and `conversation_shape` cut the six reads in `body/kept.rs`; the quote's strip is
+  the live one there (`quote_strips`, `quote_anchor` and `turn_preview` are gone: the mend run above).
 - `talk.read.turn_models` answers no model's name (`// NEED[MADE-WITH]`). It names the model of a TURN, so it
   waits for the turn (G50). The core writes the model on the receipt of the act that wrote a row, and the row
   names that act (its stamp's basis), but the contract hands a body no read of a receipt: TALK-N4. The keeper's
@@ -348,13 +539,25 @@ Rules of the old stream code, case by case:
 - The four ceilings: `talk.turn.addressed_max`, `talk.turn.parts_max`, `talk.stream.parts_max`,
   `talk.read.room_page_max`; `talk.too_many` names the key. A post that `regenerates` names the old turn's parent
   as its `head` (in a thread: the old turn) or is refused `talk.link_refused`.
-- `talk.turn.post`: `PostArgs { placing: TurnPlacing, parts: Vec<PartArgs>, end: End }` to `Posted { turn,
+- `talk.turn.post`: `PostArgs { placing: TurnPlacing, parts: Vec<PartArgs>, end: End, level: Option<u8> }` to `Posted { turn,
   messages, session, head, head_moved, end }`. `TurnPlacing { room, thread, head, answers, addressed, once_for,
   continues, regenerates, started_session }`; every form is in `src/forms.rs`, postcard, fields in that order.
-- The kind others hear: `talk.turn` (form `Turn`), and `talk.message` (form `Message`); no row of them exists
-  before the keeper.
+- The kinds others hear: the core's `memory.turn` (`TurnBody`; this pack's fields in `kept`, read both with
+  `kept_forms::turn_of`) and `memory.message` (`MessageBody`, `kept_forms::message_of`). A room's conversation:
+  `kept_forms::conversation_of(room)`. A turn's own text is empty; its words are its messages.
 - The stream: `talk.stream.begin` (`StreamBeginArgs { placing, quote }` to `StreamSeen`), `talk.stream.append`
   (`StreamAppendArgs { stream, text }` to `StreamSeen`), `talk.stream.finish` and `talk.stream.cancel`
   (`StreamEndArgs { stream }` to `StreamEnded { posted: Option<Posted> }`).
 - The refusal `talk.already_answered` names the first answer: its hex id is the text after the last space.
-- The word every verb that ends in a turn refuses with today: `talk.keeper_missing`.
+- `talk.session.close`: `SessionCloseArgs { room }` to `SessionClosed { session: Option<Id> }` (the open session it
+  ended). `talk.room.link_origin` refuses `talk.not_built`; `talk.keeper_missing` is gone.
+- `talk.read.span` on the trunk reads the main line.
+
+## The run to page 52 (talk-9, after the keeper's third run landed in 143)
+- The plan's read is the core's place-bound scan of the four kinds, with nothing beside it. The pin of talk-5 that a
+  thread member's room page holds the thread's turn (so a trunk post of theirs would be refused, TALK-N8) is turned:
+  `a_member_of_a_private_thread_posts_on_the_trunk_and_reads_it_at_the_rooms_place_and_the_threads_place_is_served_no_trunk_turn`.
+- A post in a private thread is refused today (above, TALK-N10, pinned).
+- A member who left reads what was written while they were in, nothing after: the pin is turned.
+- The band floor counts the roster read (an inner call): mended, as above. talk-5's band doors stand.
+- The window: measured again, as above. No window is built.

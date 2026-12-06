@@ -15,7 +15,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{Answer, armed_about};
 use serde::{Deserialize, Serialize};
 
@@ -156,16 +156,15 @@ pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, 
 /// posted in this act as the next messages of the stream's ONE turn (incomplete), every saved part is dropped in
 /// that batch, and what is left (one piece, never empty) is saved again as the stream's one part. The stream goes
 /// on and its deadline moves.
-// NEED[G50]: the write of a flush is the keeper's. Until then an append past the split is refused
-// `talk.keeper_missing` and changes nothing: the parts saved before it stay as they were.
 fn flush(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, (posting, keeping): (&str, &str), mut dropping: Vec<RowKey>) -> Result<Answer, Refusal> {
     let cx = call.cx;
     let ask = row.hand_over(stored.version(), cx.at, cx.act, posting.to_string(), HandOver::Flush);
     let row = row.after_a_flush(keeping.len(), idle_at(cx.at, call.body.int(cx, &keys::STREAM_IDLE_AFTER)?));
     let kept_part = Draft::in_form(part_key(&key, 0), kinds::STREAM_PART, stored.place, &PartRow { text: keeping.to_string() }).map_err(|_| unreadable("the part's row"))?;
     dropping.retain(|dropped| *dropped != part_key(&key, 0));
-    let stream = kept::StreamRows { place: stored.place, dropping, putting: vec![put(&key, stored.place, &row)?, kept_part], disarming: None, arming: Some((key, row.idle_at)), writer_left: None };
-    kept::keep(call, Ask::Post { ask: Box::new(ask), stream: Some(stream) })
+    let flushed = Some(postcard::to_allocvec(&seen(&row)).expect("plain data"));
+    let stream = kept::StreamRows { place: stored.place, dropping, putting: vec![put(&key, stored.place, &row)?, kept_part], disarming: None, arming: Some((key, row.idle_at)), writer_left: None, flushed };
+    kept::keep(call, Ask::Post { ask: Box::new(ask), stream: Some(stream), stated: None })
 }
 
 /// The saved parts of a stream, in order, as one text, and the keys of their rows.
@@ -223,8 +222,8 @@ fn end_stream(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, by: Han
     };
     dropping.push(key.clone());
     let ask = row.hand_over(version, call.cx.at, call.cx.act, text, by);
-    let stream = kept::StreamRows { place: stored.place, dropping, putting: Vec::new(), disarming: Some(key), arming: None, writer_left };
-    kept::keep(call, Ask::Post { ask: Box::new(ask), stream: Some(stream) })
+    let stream = kept::StreamRows { place: stored.place, dropping, putting: Vec::new(), disarming: Some(key), arming: None, writer_left, flushed: None };
+    kept::keep(call, Ask::Post { ask: Box::new(ask), stream: Some(stream), stated: None })
 }
 
 /// A stream ended with no turn: every row of it is deleted in a batch that expects the stream's row as this act

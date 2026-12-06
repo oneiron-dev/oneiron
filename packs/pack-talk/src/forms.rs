@@ -115,6 +115,10 @@ pub struct PostArgs {
     pub placing: TurnPlacing,
     pub parts: Vec<PartArgs>,
     pub end: End,
+    /// The band the author states for the turn (`core_pack_api::rows::scope::level`; `None`: the place's
+    /// default, PRIVATE). It is a floor the author sets, never a ceiling: the turn is stamped no lower than the
+    /// strictest band of what the act was served (`kept_forms::stamped_level`).
+    pub level: Option<u8>,
 }
 
 /// What a write that makes or goes on with a turn answers: ids and states, never words.
@@ -331,6 +335,8 @@ pub struct ThreadPage {
     /// The turns in the thread, and when the last was written.
     pub count: u64,
     pub last_at: Option<Moment>,
+    /// The thread's last turn is no older than `talk.thread.fresh_for`: the thread shows as live.
+    pub live: bool,
 }
 
 /// `talk.read.replies`: the turns that answer `turn` (also those that make it again), and the strips of what they
@@ -360,7 +366,8 @@ pub enum StripState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuoteStrip {
     pub by_message: Id,
-    pub quote: QuoteArgs,
+    /// What it quotes; `None` when the strip is `Withheld`: the quoted message's id is not shown to the reader.
+    pub quote: Option<QuoteArgs>,
     pub state: StripState,
     pub text: Option<String>,
 }

@@ -6,29 +6,28 @@
 //! `forms.rs`, the verbs in `body/`. The pure rules sit in modules of their own: the ported ones (`PORTED.md`) and
 //! `turn_plan` (what a post writes), `stream_text` (a turn that arrives in parts).
 //!
-//! THIS BUILD waits for the core's keeper (need G50: this pack as the one admitted writer of the core's kinds
-//! conversation, session, turn and message) and for the scoped read of a room's roster (need ROSTER). Every verb
-//! that ends in a row of those kinds plans its write whole and then refuses at ONE place, `body::keep`, with
-//! `talk.keeper_missing`. The pack declares none of the four kinds.
+//! The pack is the KEEPER of a conversation (need G50, landed): it fills the core's port
+//! `memory.conversation_keeper`, and every verb that ends in a turn writes the core's kinds `memory.conversation`,
+//! `memory.session`, `memory.turn` and `memory.message` at ONE place, `body::keep`, each row born once. A room has
+//! one conversation (`kept_forms::conversation_of`). The pack declares its own kinds `talk.head`, `talk.line`,
+//! `talk.turn.tail` and `talk.turn.once` beside them, and none of the four.
 
 mod body;
 pub mod board_section;
 pub mod conversation_shape;
 mod declaration;
 pub mod forms;
-pub mod quote_anchor;
-pub mod quote_strips;
+pub mod kept_forms;
 pub mod room_pages;
 pub mod stream_text;
 pub mod turn_messages;
 pub mod turn_plan;
-pub mod turn_preview;
 
 #[cfg(test)]
 mod tests;
 
 pub use body::TalkBody;
-pub use declaration::{STREAM_PARTS, STREAM_WHOLE, VERSION, declaration};
+pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
 
@@ -38,14 +37,15 @@ pub const PACK: Name = Name::new("talk");
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    // CHOICE[S1-Q1]: A, this pack is the one writer of the core's four kinds. The four names below are what a
-    // hearer lists in `hears`; the kinds are the core's to declare (need G50) and this pack declares none of them.
-    pub const CONVERSATION: Name = Name::new("talk.conversation");
-    pub const SESSION: Name = Name::new("talk.session");
-    /// The kind other packs hear: one row per turn, written once (`forms::Turn`).
-    pub const TURN: Name = Name::new("talk.turn");
-    /// One ordered part of a turn, written once (`forms::Message`).
-    pub const MESSAGE: Name = Name::new("talk.message");
+    // CHOICE[S1-Q1]: A, this pack is the one writer of the core's four kinds. A hearer lists these in `hears`; the
+    // core declares them (need G50) and this pack declares none of them.
+    pub const CONVERSATION: Name = core_pack_api::rows::conversation::TABLE_CONVERSATION;
+    pub const SESSION: Name = core_pack_api::rows::conversation::TABLE_SESSION;
+    /// The kind other packs hear: one row per turn, written once (`core_pack_api::rows::conversation::TurnBody`,
+    /// this pack's fields in its `kept`: `kept_forms::TurnKept`).
+    pub const TURN: Name = core_pack_api::rows::conversation::TABLE_TURN;
+    /// One ordered part of a turn, written once (`MessageBody`; `kept_forms::MessageKept`).
+    pub const MESSAGE: Name = core_pack_api::rows::conversation::TABLE_MESSAGE;
     /// For one conversation, the branch this machine reads as the main line. It stays on one machine.
     pub const HEAD: Name = Name::new("talk.head");
     /// Derived, made again from the turns: the main child of a parent, and a thread's count and last time.
@@ -53,6 +53,12 @@ pub mod kinds {
     /// Derived, one row for each turn that was gone on with: the order of its last message as a number, no word of
     /// content. Keyed under the turn, it goes with the turn's erase. Declared with the code that writes it (G50).
     pub const TURN_TAIL: Name = Name::new("talk.turn.tail");
+    /// One row for each once-for key of an answered turn (TALK-I5): the id of its one answer, no word of content.
+    /// Keyed under the answered turn, it goes with that turn's erase.
+    pub const TURN_ONCE: Name = Name::new("talk.turn.once");
+    /// The end of a session by `talk.session.close` (a session row is born once): no word, keyed under the session's
+    /// kept key, so it goes with the session's erase.
+    pub const SESSION_CLOSED: Name = Name::new("talk.session.closed");
     /// A turn that arrives in parts, on the machine that takes it: ids, counts and moments, and its saved text as
     /// large bytes that go with the row.
     pub const STREAM: Name = Name::new("talk.stream");
@@ -113,8 +119,6 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// Seconds of quiet after which the next turn opens a new session. Refuses nothing.
     pub const SESSION_IDLE_AFTER: Name = Name::new("talk.session.idle_after");
-    /// `whole` or `parts`: how a turn arrives when the caller does not say.
-    pub const STREAM_DEFAULT: Name = Name::new("talk.stream.default");
     /// Seconds after the last part at which an idle stream is ended as incomplete, its text kept.
     pub const STREAM_IDLE_AFTER: Name = Name::new("talk.stream.idle_after");
     /// Bytes of text after which a turn's text goes on in its next message. Refuses nothing.
@@ -152,7 +156,9 @@ pub mod receipts {
     pub const REGENERATED: Name = Name::new("talk.regenerated");
     pub const ASKED_AGAIN: Name = Name::new("talk.asked_again");
     pub const HEAD_MOVED: Name = Name::new("talk.head_moved");
-    pub const ALL: &[Name] = &[POSTED, ARRIVING, COMPLETE, INCOMPLETE, CONTINUED, REGENERATED, ASKED_AGAIN, HEAD_MOVED];
+    /// A cancel posted nothing and dropped a stream's saved text that no act could post (`HandedOver::Dropped`).
+    pub const DROPPED: Name = Name::new("talk.dropped");
+    pub const ALL: &[Name] = &[POSTED, ARRIVING, COMPLETE, INCOMPLETE, CONTINUED, REGENERATED, ASKED_AGAIN, HEAD_MOVED, DROPPED];
 }
 
 /// The words a refusal of this pack can end in.
@@ -187,9 +193,9 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("talk.input_unreadable");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("talk.no_such_entry");
-    /// The core does not yet admit this pack as the writer of the kinds conversation, session, turn and message
-    /// (need G50): the act was planned whole and nothing was written.
-    pub const KEEPER_MISSING: Name = Name::new("talk.keeper_missing");
+    /// The verb's write is not built in this build (`talk.session.close`, `talk.room.link_origin`): nothing was
+    /// written. It names the verb.
+    pub const NOT_BUILT: Name = Name::new("talk.not_built");
     pub const ALL: &[Name] = &[
         STALE_HEAD,
         ALREADY_ANSWERED,
@@ -203,7 +209,7 @@ pub mod words {
         TOO_MANY,
         INPUT_UNREADABLE,
         NO_SUCH_ENTRY,
-        KEEPER_MISSING,
+        NOT_BUILT,
     ];
 }
 

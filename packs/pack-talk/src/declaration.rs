@@ -11,7 +11,9 @@ use core_pack_api::rows::store::{KindDecl, Shape, Travel};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+// 0.2.0 (the keeper's run): the core's four kinds gain this pack as their writer; talk.head, talk.line,
+// talk.turn.tail and talk.turn.once are declared; talk.turn.post's input gains `level`.
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;
@@ -25,10 +27,6 @@ pub const TURN_ADDRESSED_MAX: i64 = 4_096;
 pub const TURN_PARTS_MAX: i64 = 4_096;
 pub const STREAM_PARTS_MAX: i64 = 1_048_576;
 pub const READ_ROOM_PAGE_MAX: i64 = 256;
-/// The two values of `talk.stream.default`.
-pub const STREAM_WHOLE: Name = Name::new("whole");
-/// The other value: a caller may also ask for parts on one call, by calling `talk.stream.begin`.
-pub const STREAM_PARTS: Name = Name::new("parts");
 
 /// The pack's declaration.
 pub fn declaration() -> Declaration {
@@ -41,7 +39,8 @@ pub fn declaration() -> Declaration {
     // One deadline for each open stream, armed at the begin and again at each append; it fires once, as the pack's
     // own act, on the machine that holds the stream's row (the row stays on one machine).
     d.jobs = vec![JobDecl::new(verbs::STREAM_END_IDLE, When::PerArming).at_its_subject().under_power(verbs::STREAM_END_IDLE)];
-    d.ports_filled = vec![board_section::PORT];
+    // Need G50 (landed): this pack is the ONE keeper of the core's four kinds of a conversation.
+    d.ports_filled = vec![board_section::PORT, core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER];
     d.grant_asked.powers = [verbs::STREAM_END_IDLE, verbs::BOARD_SECTION, core_pack_api::decls::grant::powers::READ].into_iter().collect();
     d.words.receipt_words = receipts::ALL.to_vec();
     d.words.error_words = words::ALL.to_vec();
@@ -55,14 +54,22 @@ pub fn declaration() -> Declaration {
 
 fn declared_kinds() -> Vec<KindDecl> {
     let one_machine = |why: &str| Travel::StaysOnOneMachine { reason: why.into() };
-    // NEED[G50]: `talk.head` (one machine's own choice of the main line, CHOICE[TALK-Q1] A) and `talk.line` (derived,
-    // made again from the turns) are declared with the code that writes them, in the keeper's run: both are written
-    // only in the commit of a turn or of a head move, and a kind no code writes is not declared.
+    // `talk.head` is one machine's own choice of the main line (CHOICE[TALK-Q1] A); `talk.line` is derived from it,
+    // made again by a head move. Both are written only in the commit of a turn or of a head move. `talk.turn.tail`
+    // and `talk.turn.once` hold ids and a count, no word of content, keyed under a turn's kept key: they go with
+    // that turn's erase.
     // A stream's row and its saved parts are keyed under the person whose turn arrives and go with an erase of that
     // person; they are dropped in the commit that writes the turn.
     let person = [Name::new("people.person")];
+    let turn = [core_pack_api::rows::conversation::TABLE_TURN];
     let stream = |kind: Name| KindDecl { travel: one_machine("a turn that arrives is held, one copy, by the machine that takes it"), ..KindDecl::new(kind.clone(), kind, Shape::Table) }.goes_with(&person);
-    vec![stream(kinds::STREAM), stream(kinds::STREAM_PART)]
+    let mine = |kind: Name| KindDecl { travel: one_machine("the branch one machine reads as the main line is that machine's own"), ..KindDecl::new(kind.clone(), kind, Shape::Table) };
+    let under_turn = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).goes_with(&turn);
+    let session = [core_pack_api::rows::conversation::TABLE_SESSION];
+    // The head is keyed under the conversation's kept key: it goes with the conversation's erase, as a line goes
+    // with its turn's.
+    let conversation = [core_pack_api::rows::conversation::TABLE_CONVERSATION];
+    vec![stream(kinds::STREAM), stream(kinds::STREAM_PART), mine(kinds::HEAD).goes_with(&conversation), KindDecl { travel: one_machine("made again from this machine's head"), ..under_turn(kinds::LINE) }, under_turn(kinds::TURN_TAIL), under_turn(kinds::TURN_ONCE), KindDecl::new(kinds::SESSION_CLOSED, kinds::SESSION_CLOSED, Shape::Table).goes_with(&session)]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -119,9 +126,8 @@ fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
     vec![
         int(keys::SESSION_IDLE_AFTER, SESSION_IDLE_AFTER_S).at(&[PlaceKind::Vault, PlaceKind::Project]),
-        // NORMAL (the lead's ruling): with `parts` a part is shown to the room's live readers before the scan, but
-        // nothing is stored before the scan and the readers are the room's roster.
-        KeyDecl::new(keys::STREAM_DEFAULT, Value::Name(STREAM_WHOLE), Value::Name(STREAM_WHOLE), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        // No `talk.stream.default`: no verb takes a choice of whole or parts (a caller asks for parts by calling
+        // `talk.stream.begin`), so a key would decide nothing (the second reading of talk-6, LOW declaration.rs:135).
         int(keys::STREAM_IDLE_AFTER, STREAM_IDLE_AFTER_S).at(&[PlaceKind::Vault, PlaceKind::Person]),
         int(keys::MESSAGE_SPLIT_AT, MESSAGE_SPLIT_AT_BYTES).at(&[PlaceKind::Vault]),
         int(keys::THREAD_FRESH_FOR, THREAD_FRESH_FOR_S).at(&[PlaceKind::Vault, PlaceKind::Project]),

@@ -73,18 +73,20 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_value() {
     let d = declaration();
     let declared: Vec<_> = d.kinds.iter().map(|kind| kind.name.clone()).collect();
-    assert_eq!(declared, [kinds::STREAM, kinds::STREAM_PART], "a kind is declared with the code that writes it");
+    assert_eq!(declared, [kinds::STREAM, kinds::STREAM_PART, kinds::HEAD, kinds::LINE, kinds::TURN_TAIL, kinds::TURN_ONCE, kinds::SESSION_CLOSED], "a kind is declared with the code that writes it");
+    assert!(declared.iter().all(|kind| !core_pack_api::rows::conversation::KEPT_TABLES.contains(kind)), "none of the core's four");
+    assert!(d.ports_filled.contains(&core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER), "it fills the keeper's port");
     assert!(d.hears.is_empty() && d.hooks.is_empty() && d.ports_offered.is_empty());
     assert!(d.keys.iter().all(|key| key.set_by != core_pack_api::decls::setting::SetBy::Risky), "every key is NORMAL");
     let int = |name| d.keys.iter().find(|key| key.name == name).map(|key| key.default.clone());
-    use core_pack_api::decls::setting::Value::{Int, Name};
+    use core_pack_api::decls::setting::Value::Int;
     assert_eq!(
         [keys::SESSION_IDLE_AFTER, keys::STREAM_IDLE_AFTER, keys::MESSAGE_SPLIT_AT, keys::THREAD_FRESH_FOR, keys::REPLY_STRIPS_PAGE_MAX, keys::READ_TURN_MODELS_MAX].map(int),
         [1200, 30, 1_048_576, 604_800, 256, 256].map(|n| Some(Int(n)))
     );
     // The four ceilings are keys at today's numbers (the old constants in code), and a smaller value is stricter.
     assert_eq!([keys::TURN_ADDRESSED_MAX, keys::TURN_PARTS_MAX, keys::STREAM_PARTS_MAX, keys::READ_ROOM_PAGE_MAX].map(int), [4_096, 4_096, 1_048_576, 256].map(|n| Some(Int(n))));
-    assert_eq!((int(keys::STREAM_DEFAULT), d.keys.len()), (Some(Name(crate::STREAM_WHOLE)), 11));
+    assert_eq!(d.keys.len(), 10, "no key that no code reads");
     // The people of the room see what a post, an origin link and EVERY verb that can hand a stream's text to the
     // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
     let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();
@@ -94,7 +96,6 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
     // at its subject (the stream's row, at the room's place), and the reads are cut by Scope at the caller's place.
     let at_the_room: Vec<_> = d.verbs.iter().filter(|verb| verb.place == core_pack_api::PlaceFrom::Input).map(|verb| verb.name.clone()).collect();
     assert_eq!(at_the_room, d.verbs.iter().filter(|verb| verb.is_write() && verb.name != verbs::STREAM_END_IDLE).map(|verb| verb.name.clone()).collect::<Vec<_>>());
-    assert_ne!(crate::STREAM_WHOLE, crate::STREAM_PARTS);
     // The one job is the deadline of one stream; only `talk.head.move` names an undo, itself.
     assert!(d.jobs.len() == 1 && d.jobs[0].name == verbs::STREAM_END_IDLE);
     for verb in d.verbs.iter().filter(|verb| verb.is_write()) {
@@ -118,7 +119,7 @@ proptest! {
         // The expectation is the head ROW at the version read: the root's post found no head row, the next one the row the root's post wrote.
         prop_assert_eq!(&root.expects_rows, &vec![ExpectedRow::Head { room: id(100), version: None }]);
         prop_assert_eq!((&one.expects_rows, &two.expects_rows), (&vec![ExpectedRow::Head { room: id(100), version: Some(root.turn) }], &Vec::new()));
-        prop_assert_eq!(one.expects_rows[0].in_the_store(), (crate::turn_plan::head_key(id(100)), Expected::Version(root.turn)));
+        prop_assert_eq!(one.expects_rows[0].in_the_store(id(100)), (crate::turn_plan::head_key(id(100)), Expected::Version(root.turn)));
         prop_assert_eq!((standing.head, one.main_child, two.main_child), (Some(one.turn), Some((root.turn, one.turn)), None));
         prop_assert_eq!(two.new_turn.as_ref().and_then(|turn| turn.follows), Some(root.turn), "a second child of the same parent: no text is copied");
         let mut by_time: Vec<_> = standing.turns.iter().map(|turn| RoomCursor { at: turn.row.at.0, turn: turn.id }).collect();
@@ -224,6 +225,20 @@ fn a_post_that_continues_an_incomplete_turn_adds_messages_to_that_turn_and_write
     assert_eq!(plan_post(&standing, &go_on(1, 2), LIMITS).map_err(|refused| refused.word()), Err(words::LINK_REFUSED), "a complete turn takes no further message");
 }
 
+// The next order of a continue is the tail's last order + 1 when a tail stands, never the count of the messages this
+// act was shown (old conversation_dag/writes/messages.rs:250 checked every message of the turn): a message at a
+// band this act cannot read sits in the tail, and the next message takes a fresh order.
+#[test]
+fn a_continue_takes_the_order_after_the_tails_last_though_a_message_in_the_tail_is_not_shown_to_this_act() {
+    let mut standing = room();
+    let first = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(1, 0, 1, placing(None), "shown") });
+    let turn = standing.turns.iter_mut().find(|turn| turn.id == first.turn).expect("the turn stands");
+    turn.tail = Some(TailRead { last_order: 1, version: id(55) });
+    let go_on = ask(1, 1, 9, TurnPlacing { continues: Some(first.turn), ..placing(Some(first.turn)) }, "more");
+    let plan = plan_post(&standing, &go_on, LIMITS).expect("the post goes on");
+    assert_eq!((plan.messages[0].row.order, plan.tail.map(|tail| tail.last_order)), (2, Some(2)), "a fresh order after the unseen message at order 1");
+}
+
 // The same rows give the same state: an id is made from the act, never from a count of what one machine holds.
 // Two machines that both go on with one incomplete turn make two messages with two ids; neither replaces the other.
 #[test]
@@ -270,7 +285,7 @@ fn an_int_key_whose_value_does_not_read_falls_back_to_its_declared_default_and_n
         }
         assert_eq!([7, 0].map(|set| crate::declaration::int_in_force(&d.keys, Some(&Value::Int(set)), &key)), [Some(7), Some(0)], "a number that was set is read as it is, 0 too");
     }
-    assert_eq!(crate::declaration::int_in_force(&d.keys, None, &keys::STREAM_DEFAULT), None, "a key that is no Int has no number");
+    assert_eq!(crate::declaration::int_in_force(&d.keys, None, &core_pack_api::base::register::Name::new("talk.no_such_key")), None, "a key not declared has no number");
 }
 
 // A ceiling is `SmallerIsStricter`: a stored 0 and a stored negative number read as 1, never as the default (the
@@ -287,7 +302,7 @@ fn a_ceiling_set_to_zero_or_below_reads_as_one_and_never_as_its_loosest_value() 
         assert_eq!([1, 7].map(|set| read(Some(Value::Int(set)))), [Some(1), Some(7)], "{key}");
         assert!(read(None) == read(Some(Value::Bool(true))) && read(None).is_some_and(|default| default >= 256), "{key}");
     }
-    assert_eq!(crate::declaration::ceiling_in_force(&d.keys, Some(&Value::Int(3)), &keys::STREAM_DEFAULT), None, "a key that is no Int has no count");
+    assert_eq!(crate::declaration::ceiling_in_force(&d.keys, Some(&Value::Int(3)), &core_pack_api::base::register::Name::new("talk.no_such_key")), None, "a key not declared has no count");
 }
 
 proptest! {
@@ -308,7 +323,7 @@ proptest! {
         prop_assert_eq!((finish.turn, idle.turn), (named, named), "both ends name the stream's one turn, never a turn of their own act");
         let by_hand = plan_post(&standing, &ask(1, 200, 9, placing(Some(first.turn)), "typed"), LIMITS).expect("a post by hand");
         prop_assert_eq!(&by_hand.expects_rows, &vec![ExpectedRow::Head { room: id(100), version: Some(first.turn) }], "a post that ends no stream expects only the head it moves");
-        prop_assert_eq!(ExpectedRow::Stream(read).in_the_store(), (crate::stream_text::stream_key(id(1), id(500)), Expected::Version(id(version))));
+        prop_assert_eq!(ExpectedRow::Stream(read).in_the_store(id(100)), (crate::stream_text::stream_key(id(1), id(500)), Expected::Version(id(version))));
 
     }
 
@@ -384,13 +399,13 @@ struct Stored(BTreeMap<RowKey, Id>);
 
 impl Stored {
     fn lands(&mut self, plan: &PostPlan) -> bool {
-        let holds = plan.expects_rows.iter().map(ExpectedRow::in_the_store).all(|(key, expected)| match expected {
+        let holds = plan.expects_rows.iter().map(|row| row.in_the_store(id(100))).all(|(key, expected)| match expected {
             Expected::Absent => !self.0.contains_key(&key),
             Expected::Present => self.0.contains_key(&key),
             Expected::Version(version) => self.0.get(&key) == Some(&version),
         });
         if let (true, Some(tail)) = (holds, plan.tail) {
-            self.0.insert(crate::turn_plan::tail_key(tail.turn), plan.messages.last().map_or(plan.turn, |message| message.id));
+            self.0.insert(crate::turn_plan::tail_key(id(100), tail.turn), plan.messages.last().map_or(plan.turn, |message| message.id));
         }
         holds
     }
@@ -441,7 +456,7 @@ fn the_head_moves_only_from_the_head_the_writer_read_to_a_trunk_turn_and_the_sam
     assert_eq!(standing.head, Some(main.turn));
     assert_eq!(plan_head_move(&standing, Some(root.turn), fork.turn).map_err(|(word, _)| word), Err(words::STALE_HEAD));
     assert_eq!(plan_head_move(&standing, Some(main.turn), reply.turn).map_err(|(word, _)| word), Err(words::SHAPE_REFUSED), "the head never enters a thread");
-    assert_eq!(plan_head_move(&standing, Some(main.turn), id(77)).map_err(|(word, _)| word), Err(words::SHAPE_REFUSED));
+    assert_eq!(plan_head_move(&standing, Some(main.turn), id(77)).map_err(|(word, _)| word), Err(words::LINK_REFUSED), "one word for a turn this act is not shown");
     let moved = plan_head_move(&standing, Some(main.turn), fork.turn).expect("the head the writer read stands");
     assert_eq!((moved.head, moved.main_children.clone()), (fork.turn, vec![(root.turn, fork.turn)]), "the fork becomes the main child of its parent");
     assert_eq!((moved.head_version_read, standing.head_version), (Some(main.turn), Some(main.turn)), "the move expects the head ROW at the version it read: two moves from one reading do not both land");
@@ -486,4 +501,25 @@ fn a_quote_names_text_the_writer_reads_on_its_own_branch_and_a_private_threads_m
     standing.quotable.get_mut(&message).expect("the message stands").private_thread = Some(said.turn);
     assert_eq!(word(&standing, &quoting(QuoteArgs { message, start: 0, end: 5 }, None)), Err(words::QUOTE_REFUSED));
     assert_eq!(word(&standing, &quoting(QuoteArgs { message, start: 0, end: 5 }, Some(said.turn))), Ok(()));
+}
+
+// A stream's text whose thread anchor or answered message this act is no longer shown is never stuck for good: a
+// cancel drops the text (rows deleted, nothing posted), and an answered message not shown is left off the turn (a
+// stream's begin reads no message, as it reads no head). A post by hand that names one is refused.
+#[test]
+fn a_streams_cancel_drops_a_text_whose_links_are_not_shown_and_its_finish_leaves_off_an_answered_message_not_shown() {
+    let mut standing = room();
+    let anchor = posted(&mut standing, &ask(1, 0, 1, placing(None), "the trunk turn"));
+    let stream = |by: HandOver, placing: TurnPlacing| PostAsk { from_stream: Some(StreamRead { writer: id(1), stream: id(500), version: id(7), turn: crate::stream_text::turn_of_stream(id(500)), by }), end: End::Incomplete, ..ask(1, 1, 9, placing, "the saved text") };
+    let in_thread = TurnPlacing { thread: Some(anchor.turn), ..placing(Some(anchor.turn)) };
+    standing.unseen.insert(anchor.turn);
+    assert_eq!(plan_hand_over(&standing, &stream(HandOver::Cancel, in_thread.clone()), LIMITS), Ok(HandedOver::Dropped), "a cancel is never stuck");
+    assert!(matches!(plan_hand_over(&standing, &stream(HandOver::Finish, in_thread), LIMITS), Err(PlanRefused::Link(_))), "a finish is refused and the text stays saved");
+    standing.unseen.clear();
+    let answering = TurnPlacing { answers: Some(id(900)), ..placing(Some(anchor.turn)) };
+    match plan_hand_over(&standing, &stream(HandOver::Finish, answering.clone()), LIMITS) {
+        Ok(HandedOver::Posted(plan)) => assert!(plan.new_turn.as_ref().is_some_and(|turn| turn.answers.is_none()) && plan.messages.iter().all(|message| message.row.answers.is_none()), "{plan:?}"),
+        other => panic!("the finish posts with no answered message: {other:?}"),
+    }
+    assert!(matches!(plan_post(&standing, &ask(1, 2, 9, answering, "by hand"), LIMITS), Err(PlanRefused::Link(_))));
 }

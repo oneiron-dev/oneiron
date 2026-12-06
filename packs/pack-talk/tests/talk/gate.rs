@@ -4,7 +4,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey};
-use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, End, HeadMoveArgs, PartArgs, PostArgs, ReadRoomArgs, SessionCloseArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, TurnPlacing};
+use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, End, HeadMoveArgs, PartArgs, PostArgs, ReadRoomArgs, SessionCloseArgs, SessionClosed, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, TurnPlacing};
 use core_pack_api::decls::setting::Value;
 use pack_talk::{body, declaration, keys, kinds, receipts, verbs, words};
 use proofs_host::{Build, Vault, decode, done, holds, refused};
@@ -72,14 +72,15 @@ fn in_table<'a>(rows: &'a [(RowKey, Row)], table: &core_pack_api::base::register
 }
 
 /// A tick half a second BEFORE the deadline, which may refuse nothing (so nothing fired early), then ticks a second
-/// apart: how often the stream's deadline fired and met the missing keeper.
+/// apart: how often the stream's deadline fired. At a place with no room's roster the firing finds its writer of no
+/// room and arms the same deadline again (`turn_plan::plan_hand_over`), so it refuses nothing.
 fn idle_ends_at(vault: &mut Vault, deadline: Moment) -> usize {
     let wait = deadline.0 - 500 - vault.now();
     let early = vault.tick_after(wait);
     assert!(early.receipts.iter().all(|receipt| receipt.verb != verbs::STREAM_END_IDLE), "nothing fires before the deadline");
-    let (_, refusals) = vault.ticks_and_refusals(6);
-    assert!(refusals.iter().all(|refusal| refusal.word == words::KEEPER_MISSING), "{refusals:?}");
-    refusals.len()
+    let (receipts, refusals) = vault.ticks_and_refusals(6);
+    assert!(refusals.is_empty(), "{refusals:?}");
+    receipts.iter().filter(|receipt| receipt.verb == verbs::STREAM_END_IDLE && receipt.actor.kind == HolderKind::Pack).count()
 }
 
 // The first of the four every pack owes, for the rows this build writes.
@@ -262,17 +263,17 @@ fn the_saved_text_of_a_stream_stays_on_the_machine_that_takes_it_while_a_note_at
     assert!(there.iter().all(|(key, row)| !key.table.as_str().starts_with("talk.stream") || row.body.is_empty()), "no row of the stream is on the second machine");
 }
 
-// Nothing is refused for size: an append that brings a stream's saved text past `talk.message.split_at` plans a
-// flush (the text so far becomes messages of the stream's turn). The flush's write is the keeper's (need G50), so
-// today such an append is refused `talk.keeper_missing` and changes nothing; the stream goes on below the split.
+// An append that brings a stream's saved text past `talk.message.split_at` flushes: the text so far is posted to
+// the room. At a place that is no room of Scope's there is no roster, so the writer is of no room: the append is
+// refused `talk.not_in_room` and changes nothing; the stream goes on below the split. (The flush in a room: keeper.rs.)
 #[test]
-fn an_append_that_brings_the_saved_text_past_the_split_plans_a_flush_and_until_the_keeper_changes_nothing() {
+fn an_append_past_the_split_at_a_place_with_no_rooms_roster_is_refused_not_in_room_and_changes_nothing() {
     let mut vault = vault();
     done(vault.set(None, keys::MESSAGE_SPLIT_AT, Value::Int(48)), &core_pack_api::base::register::Name::new("setting.set"));
     let stream = begun(&mut vault, None);
     let saved = appended(&mut vault, None, stream.stream, "thirty bytes of a slow answer, ");
     assert_eq!((saved.parts, saved.bytes), (1, 31));
-    assert_eq!(refused(append(&mut vault, None, stream.stream, "and thirty more that pass it.", home())).word, words::KEEPER_MISSING);
+    assert_eq!(refused(append(&mut vault, None, stream.stream, "and thirty more that pass it.", home())).word, words::NOT_IN_ROOM);
     let rows = rows_of_the_pack(&mut vault);
     assert_eq!((in_table(&rows, &kinds::STREAM).len(), in_table(&rows, &kinds::STREAM_PART).len()), (1, 1), "the refused append saved no part and dropped none");
     let on: StreamSeen = appended(&mut vault, None, stream.stream, "it goes on.");
@@ -327,16 +328,22 @@ fn the_gate_judges_an_append_and_both_ends_at_the_room_their_frame_names_and_bin
     let saved: StreamSeen = decode(&done(vault.call(None, verbs::STREAM_APPEND, ActInput { audience: audience.clone(), ..at_the_room(&part, home()) }, home()), &verbs::STREAM_APPEND).0);
     assert_eq!((saved.parts, saved.bytes), (1, 6), "the writer's append is done with the room's audience bound and a member named");
     assert_eq!(refused(vault.call(None, verbs::STREAM_APPEND, frame(&part), home())).word.as_str(), "pack.input_frame", "an append names the room's place in its frame");
+    let ends = StreamEndArgs { stream: seen.stream };
     for verb in [verbs::STREAM_FINISH, verbs::STREAM_CANCEL] {
-        let ends = StreamEndArgs { stream: seen.stream };
         assert_eq!(refused(vault.call(None, verb.clone(), frame(&ends), home())).word.as_str(), "pack.input_frame", "an end names the room's place in its frame");
-        let answer = vault.call(None, verb, ActInput { audience: audience.clone(), ..at_the_room(&ends, home()) }, home());
-        assert_eq!(refused(answer).word, words::KEEPER_MISSING, "the end finds the stream and plans its post; the write is the keeper's");
     }
-    let read = ActInput { audience, ..frame(&ReadRoomArgs { room: placing().room, after: None, rows: None }) };
-    assert_eq!(refused(vault.call(None, verbs::READ_ROOM, read, home())).word.as_str(), "pack.input_frame", "a read shows only to its caller");
+    // At a place with no room's roster the writer is of no room: a finish is refused and the text stays saved; a
+    // cancel drops the stream and posts nothing.
+    let finish = vault.call(None, verbs::STREAM_FINISH, ActInput { audience: audience.clone(), ..at_the_room(&ends, home()) }, home());
+    assert_eq!(refused(finish).word, words::NOT_IN_ROOM, "the finish finds the stream and plans its post");
     let rows = rows_of_the_pack(&mut vault);
     assert_eq!((in_table(&rows, &kinds::STREAM).len(), in_table(&rows, &kinds::STREAM_PART).len()), (1, 1), "the stream and its one part stand");
+    let cancel = vault.call(None, verbs::STREAM_CANCEL, ActInput { audience: audience.clone(), ..at_the_room(&ends, home()) }, home());
+    let (output, receipt) = done(cancel, &verbs::STREAM_CANCEL);
+    assert_eq!((decode::<StreamEnded>(&output), receipt.word), (StreamEnded { posted: None }, Some(receipts::DROPPED)), "the answer's word says the text was dropped");
+    let read = ActInput { audience, ..frame(&ReadRoomArgs { room: placing().room, after: None, rows: None }) };
+    assert_eq!(refused(vault.call(None, verbs::READ_ROOM, read, home())).word.as_str(), "pack.input_frame", "a read shows only to its caller");
+    assert!(rows_of_the_pack(&mut vault).is_empty(), "the cancel dropped every row of the stream");
 }
 
 // `talk.session.close` and `talk.head.move` are judged at the ROOM's place their frame names, as a post is: a
@@ -350,20 +357,25 @@ fn a_rooms_session_is_closed_and_its_head_moved_only_by_an_act_judged_at_the_roo
     let moved = HeadMoveArgs { room: placing().room, from: None, to: Id::of(TEST, &[b"a turn"]) };
     let calls: [(core_pack_api::base::register::Name, Vec<u8>); 2] = [(verbs::SESSION_CLOSE, postcard::to_allocvec(&close).expect("plain data")), (verbs::HEAD_MOVE, postcard::to_allocvec(&moved).expect("plain data"))];
     for (verb, args) in calls {
+        // In the body: a close of a room with no session closes none (done, `session: None`); a move to a turn that
+        // is not there is refused with the one word for a turn this act is not shown.
+        let in_the_body = |answer: CallAnswer| match answer {
+            CallAnswer::Done { output, .. } => verb == verbs::SESSION_CLOSE && decode::<SessionClosed>(&output).session.is_none(),
+            other => refused(other).word == words::LINK_REFUSED,
+        };
         let at = |place: Option<Place>| ActInput { place, args: args.clone(), ..ActInput::default() };
         assert_eq!(refused(vault.call(None, verb.clone(), at(None), home())).word.as_str(), "pack.input_frame", "{verb}: the frame names the room's place");
-        assert_eq!(refused(vault.call(None, verb.clone(), at(Some(home())), home())).word, words::KEEPER_MISSING, "{verb}: judged at the room, it reaches the body");
+        assert!(in_the_body(vault.call(None, verb.clone(), at(Some(home())), home())), "{verb}: judged at the room, it reaches the body");
         let from_next_door = refused(vault.call(Some(neighbour.key), verb.clone(), at(Some(home())), elsewhere()));
         assert!(!from_next_door.word.as_str().starts_with("talk."), "{verb}: a person with the power elsewhere is stopped by the Gate at the room's place: {from_next_door:?}");
-        assert_eq!(refused(vault.call(Some(neighbour.key), verb.clone(), at(Some(elsewhere())), elsewhere())).word, words::KEEPER_MISSING, "{verb}: at their own place they reach the body, which reads only what that place holds");
+        assert!(in_the_body(vault.call(Some(neighbour.key), verb.clone(), at(Some(elsewhere())), elsewhere())), "{verb}: at their own place they reach the body, which reads only what that place holds");
     }
 }
 
-// Sentence 9 is NOT PASSED (need G50). What holds today is its declaration half: no verb names money, a port, a
-// loss or a guarded effect. Through the Gate the request turn is refused before any row, so this door proves only
-// that refusal; "no hold" is proved by the keeper's run, in a vault that has an open line.
+// Sentence 9, its declaration half: no verb names money, a port, a loss or a guarded effect; a request turn about a
+// turn that is not there is refused and leaves no row. The request turn that IS written takes no hold: keeper.rs.
 #[test]
-fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_is_refused_keeper_missing_before_any_row() {
+fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_about_no_turn_leaves_no_row() {
     let d = declaration();
     assert!(d.verbs.iter().all(|verb| verb.money.is_none() && !verb.can_make_money_leave()), "no verb can make money leave");
     assert!(d.verbs.iter().all(|verb| verb.losses.is_empty()), "no verb declares a loss: none hands a kept value over, and a pasted secret meets the scan at the put");
@@ -378,29 +390,25 @@ fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_is_ref
     vault.reopen();
     let ask = AskAgainArgs { room: placing().room, ask: AskAgain { turn: Id::of(TEST, &[b"an old turn"]), how: AskHow::MakeAgain } };
     let answer = vault.call(None, verbs::TURN_ASK_AGAIN, at_the_room(&ask, home()), home());
-    assert_eq!(refused(answer).word, words::KEEPER_MISSING);
+    assert_eq!(refused(answer).word, words::LINK_REFUSED);
     let after = vault.stored_rows();
     vault.reopen();
-    // The refused act left no row. This is no proof of "no hold": the body refused before it ran, and no line is
-    // open in this vault. The keeper's run counts these tables after a request turn that IS written.
+    // The refused act left no row in these tables.
     let owed = |rows: &[(RowKey, Row)]| ["line.hold", "gate.held", "run.journal", "run.pack_work"].map(|table| rows.iter().filter(|(key, _)| key.table.as_str() == table).count());
     assert_eq!(owed(&before), owed(&after), "a refused act leaves no row in these tables");
     assert!(vault.ticks(3).iter().all(|receipt| receipt.actor.kind != HolderKind::Pack), "and no work of the pack's follows the refusal");
 }
 
-// What every caller meets until the keeper lands: the checks of the input run, then one word, and nothing is written.
+// A post runs the checks of its input before it reads a row, and a refused post writes nothing.
 #[test]
-fn until_the_core_admits_the_keeper_a_post_and_a_read_run_their_own_checks_then_refuse_with_one_word_and_write_nothing() {
+fn a_post_runs_the_checks_of_its_input_first_and_a_refused_post_writes_nothing() {
     let mut vault = vault();
     let part = |text: &str| PartArgs { text: text.to_string(), quote: None };
-    let post = |placing: TurnPlacing, parts: Vec<PartArgs>| PostArgs { placing, parts, end: End::Complete };
+    let post = |placing: TurnPlacing, parts: Vec<PartArgs>| PostArgs { placing, parts, end: End::Complete, level: None };
     let mut call = |args: &PostArgs| refused(vault.call(None, verbs::TURN_POST, at_the_room(args, home()), home())).word;
     let two_links = TurnPlacing { continues: Some(Id::of(TEST, &[b"a"])), regenerates: Some(Id::of(TEST, &[b"b"])), ..placing() };
-    assert_eq!(call(&post(two_links, vec![part("words")])), words::LINK_REFUSED);
+    assert_eq!(call(&post(two_links, vec![part("words of a refused post")])), words::LINK_REFUSED);
     assert_eq!(call(&post(placing(), Vec::new())), words::NOTHING_TO_POST);
-    assert_eq!(call(&post(placing(), vec![part("a turn that waits for its keeper")])), words::KEEPER_MISSING);
-    let read = vault.call(None, verbs::READ_ROOM, frame(&ReadRoomArgs { room: placing().room, after: None, rows: None }), home());
-    assert_eq!(refused(read).word, words::KEEPER_MISSING);
     assert!(rows_of_the_pack(&mut vault).is_empty(), "no row of the pack was written");
-    assert!(vault.tables_holding(b"a turn that waits for its keeper").iter().all(|table| !table.starts_with("talk.")), "and the refused words sit in no row of the pack");
+    assert!(vault.tables_holding(b"words of a refused post").iter().all(|table| !table.starts_with("talk.") && !table.starts_with("memory.")), "and the refused words sit in no row of the pack or of a conversation");
 }
