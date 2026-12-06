@@ -86,6 +86,10 @@ S4_ROOM=""; S4_TURN=""
 # force is read back and printed in the step's line, with the seconds from the pass told to its answer.
 M1_WRAP_KEY=dreamer.wake.wrap_after_ms
 M1_WRAP_SET='{"key":"dreamer.wake.wrap_after_ms","place":"Vault","value":{"Int":@MS@}}'
+# The Gate gives up an awaited send after gate.awaited_send_wait_ms (600000 by default), so a pass whose stated deadline is
+# longer would be ended there before it: with such a deadline the Owner states the same wait for the send.
+M1_SEND_WAIT_KEY=gate.awaited_send_wait_ms
+M1_SEND_WAIT_SET='{"key":"gate.awaited_send_wait_ms","place":"Vault","value":{"Int":@MS@}}'
 step5() {
   need_a || return 1
   [ -n "$M1_MODEL_SERVER" ] && [ -n "$M1_MODEL_ID" ] \
@@ -100,6 +104,11 @@ step5() {
     ask "setting.set of $M1_WRAP_KEY to $wrap on A" "$T/mw" oa call setting.set "$(fill "$M1_WRAP_SET" MS "$wrap")" || return 1
     [ "$(jget "$T/mw" answer)" = done ] || { WHY="setting.set of $M1_WRAP_KEY to $wrap on A, the Owner's own act at his own door, did not answer done: $(first "$T/mw")"; return 1; }
     stated="set by M1_DREAMER_WRAP_AFTER_MS"
+    if [ "$wrap" -gt 600000 ]; then
+      ask "setting.set of $M1_SEND_WAIT_KEY to $wrap on A" "$T/mg" oa call setting.set "$(fill "$M1_SEND_WAIT_SET" MS "$wrap")" || return 1
+      [ "$(jget "$T/mg" answer)" = done ] || { WHY="setting.set of $M1_SEND_WAIT_KEY to $wrap on A, the Owner's own act at his own door, did not answer done: $(first "$T/mg")"; return 1; }
+      stated="$stated, and $M1_SEND_WAIT_KEY with it"
+    fi
   fi
   ask "setting.read of $M1_WRAP_KEY on A" "$T/mwr" oa call setting.read "\"$M1_WRAP_KEY\"" || return 1
   local wrap_ms; wrap_ms=$(jget "$T/mwr" value | tr -dc '0-9')
