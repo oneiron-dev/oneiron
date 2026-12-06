@@ -23,6 +23,7 @@ pub mod guest_path;
 pub mod interpreter_pin;
 pub mod microvm_launch;
 pub mod overlay_entries;
+pub mod proposal_receiver;
 pub mod proposed_change;
 pub mod step_output;
 

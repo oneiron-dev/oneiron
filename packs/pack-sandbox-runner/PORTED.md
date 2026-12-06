@@ -10,19 +10,21 @@ Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
 
 ## One line per module
 
-- `guest_frame` | `AR/firecracker/protocol.rs` 1-700 (706) | `guest_frame_length([u8; 4]) -> Result<usize, &str>`,
+- `guest_frame` (the codec) and `proposal_receiver` (the receiver) | `AR/firecracker/protocol.rs` 1-700 (706) |
+  `guest_frame_length([u8; 4]) -> Result<usize, &str>`,
   `decode_guest_frame(&[u8]) -> Result<GuestFrame, &str>`, `encode_host_frame(&HostFrame) -> Result<Vec<u8>, &str>`,
   `check_guest_start(component: &[u8], hello: &GuestFrame) -> Result<(), &str>`,
   `component_frames(&[u8]) -> impl Iterator<Item = HostFrame>`, `ProposalReceiver::new(base_files, tree: impl
-  WorkspaceTree)`, `ProposalReceiver::receive(GuestFrame) -> Result<ReceiverStep, &str>` (steps: `OpenSpool`,
-  `AppendToSpool`, `CloseSpool`, `Receipt`, `CredentialRead`, `Output`, `NoAnswer`, `Finished(GuestExit)`) |
+  WorkspaceTree + Clone)`, `ProposalReceiver::receive(GuestFrame) -> Result<ReceiverStep, &str>` (steps: `OpenSpool`,
+  `AppendToSpool`, `CloseSpool`, `DropSpool`, `Receipt`, `CredentialRead`, `Output`, `NoAnswer`,
+  `Finished(GuestExit)`), `ProposalReceiver::spool_closed() -> Result<ReceiverStep, &str>` (the write is kept only
+  after the caller's spool closed, as the old code finished the spool first; a step error or a nonzero finish rolls
+  the tree back to the snapshot). KEPT since the first mend: the credential handle and operation checks of old
+  `sandbox_credential.rs` (trimmed, not blank, no control character); the step is the read-only call |
   NOT KEPT: the deadline on each read and write and the cancel checks (the caller holds the stream, its deadline and
   its cancel); the 1 MiB bound on a program's source (the brief's section 9 does not carry it; the 8 MiB frame
-  still bounds it); the check of a credential handle and the read-only call it built (Secret's broker, G123, the
-  DROP row's invariant); the shape of the tree (the guest contract's `WorkspaceShape`, which the brief says to read
-  and not bring: the caller passes it in as `WorkspaceTree`, called at the old places in the old order); at a
-  file's end the old code finished the spool before the shape check, here the shape check comes first (both refuse;
-  only which reason wins differs); the lowering of each written file to an edit after `finish` (needs the spooled
+  still bounds it); the broker call the old code built from the read (Secret's broker, G123); the shape of the tree (the guest contract's `WorkspaceShape`, which the brief says to read
+  and not bring: the caller passes it in as `WorkspaceTree`, called at the old places in the old order); the lowering of each written file to an edit after `finish` (needs the spooled
   bodies: the spine calls `edit_lowering` per write, drops a write that lowers to no edit, and the run's "overlay
   dirty" is then `!changes.is_empty()`, not a field). A delete's "is in the base" is a set lookup (the old code
   scanned the base for each frame: quadratic).
@@ -75,8 +77,8 @@ Old paths are relative to the old repository at commit fc850abbb26. `AR/` is
   a figure, so it is the receipt's, not a meter of this crate). A file's frames are found by an index (the old code
   scanned the files for each frame). NEW ceiling: 64 MiB held for one step.
 - `interpreter_pin` | `AR/quickjs.rs` 1-60 (60) | `check_interpreter_bytes(&[u8]) -> Result<(), &str>`,
-  `check_readiness_probe(done, observation: &str, output_files: usize) -> Result<(), String>` (a failure names what
-  the probe saw, FIX 7262), the probe's constants |
+  `check_readiness_probe(done, observation: &str, output_files: usize) -> Result<(), &str>` (a failure names which
+  check failed in a fixed word, FIX 7262; the guest's own text is never in it), the probe's constants |
   NOT KEPT: the SHA-256 pin (hashing is the core's one place, a1: the caller compares the core's fingerprint with the
   pin); running the probe (it needs the engine); the probe's script still names the old host's imports
   (`vault.search`, `sandbox.fs.read_file`, ...): the spine names the port's imports there, with `code-mode`.

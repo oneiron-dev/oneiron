@@ -3,7 +3,7 @@
 //! ends once the exchange with its guest is over. Starting the container, the watcher that holds it until its input
 //! closes (FIX 8013) and the threads around the exchange are the host's (`PORTED.md`, left for the spine).
 
-use crate::guest_frame::GuestExit;
+use crate::proposal_receiver::GuestExit;
 use crate::microvm_launch::GuestBudget;
 
 /// The identity the guest runs under inside the container: never root.
