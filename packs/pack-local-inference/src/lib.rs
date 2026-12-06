@@ -34,6 +34,7 @@ pub mod checkpoint_files;
 pub mod launch_identity;
 pub mod runtime_probe;
 pub mod llama_launch_identity;
+pub mod evidence_tie;
 
 #[cfg(test)]
 mod tests;
