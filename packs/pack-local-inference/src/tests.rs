@@ -106,8 +106,14 @@ fn a_drops_answer_carries_the_pin_its_undo_wants_again() {
     assert_eq!(want.output, drop.input);
 }
 
-/// Every declared word is one a verb of the pack ends in.
+/// `local.no_such_weights`, which no verb ended in, is not declared; the words a call is answered with are declared.
 #[test]
-fn no_word_is_declared_that_no_verb_ends_in() {
-    assert!(!crate::words::ALL.iter().any(|word| word.as_str() == "local.no_such_weights"));
+fn the_word_no_verb_ended_in_is_not_declared_and_the_unserved_words_are() {
+    use crate::slot_failure::{Unserved, unserved_answer};
+    let declared = declaration().words.error_words;
+    assert!(!declared.iter().any(|word| word.as_str() == "local.no_such_weights"));
+    for why in [Unserved::NotReady, Unserved::NoMemory, Unserved::HashMismatch] {
+        let crate::forms::slot::SlotAnswer::Failed(failure) = unserved_answer(why) else { panic!() };
+        assert!(declared.iter().any(|word| word.as_str() == failure.detail), "{}", failure.detail);
+    }
 }

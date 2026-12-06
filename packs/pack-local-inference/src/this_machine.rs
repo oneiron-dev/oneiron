@@ -72,6 +72,11 @@ mod tests {
         ]);
         assert_eq!(lines.models.len(), 1);
         assert!(!lines.models[0].ready, "a call is never served by a revision it was not admitted for");
+        let ready_first = described(vec![
+            model_here("m", &WeightsState::Present, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Embed]),
+            model_here("m", &WeightsState::Present, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Embed]),
+        ]);
+        assert!(!ready_first.models[0].ready, "two ready pins of one model are not one model ready");
     }
 
     fn route(host: Option<&str>) -> Route {
