@@ -47,6 +47,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: pack_verb(&pv::INSTALL), run: install },
         CoreVerb { decl: pack_verb(&pv::REPLACE), run: replace },
         CoreVerb { decl: pack_verb(&pv::UPGRADE), run: upgrade },
+        CoreVerb { decl: pack_verb(&pv::ACCEPT_UPGRADE), run: accept_upgrade },
         CoreVerb { decl: pack_verb(&pv::LIFT_HOLD), run: lift_hold },
         CoreVerb { decl: pack_verb(&pv::SWITCH_OFF), run: switch_off },
         CoreVerb { decl: pack_verb(&pv::SWITCH_ON), run: switch_on },
@@ -133,13 +134,13 @@ fn give_grant(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
     crate::core_body::part_b::grant::grant_act(cx, view, facts, core_grant::act_kinds::GIVE, payload, &a.reach)
 }
 
-/// The declaration Pack gives one of its seven install verbs.
+/// The declaration Pack gives one of its eight install verbs.
 fn pack_verb(name: &Name) -> VerbDecl {
     core_pack::declaration_part()
         .verbs
         .into_iter()
         .find(|v| &v.name == name)
-        .expect("Pack's part of the core's declaration declares its seven install verbs")
+        .expect("Pack's part of the core's declaration declares its eight install verbs")
 }
 
 fn list_catalogue_decl() -> VerbDecl {
@@ -493,8 +494,9 @@ fn moved(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
 /// The commit that accepts an upgrade (Pack's `accept_upgrade`: its test passed and, where it widens,
 /// its ask is settled): the new pin in force and, in the same commit, the first due row of every job
 /// the new declaration adds (card T17). The pack's Grant is not widened here: what the new version
-/// wants more went by its ask.
-// TRIAL[join-T17-upgrade]: no verb and no step of the Gate accepts an upgrade yet (`core_pack::accept_upgrade` has no caller); the step that settles the upgrade's ask calls this and commits the batch.
+/// wants more went by its ask. Its caller is the verb `pack.accept_upgrade` ([`accept_upgrade`]); the Gate builds
+/// its tables again after this commit, before any other act, so every dispatch, receipt word, kind and key after it
+/// reads the new declaration (need CODEH-N4). A refusal writes nothing: the old pin stays whole in force.
 pub fn upgrade_accepted(view: &dyn View, facts: &CoreFacts<'_>, pack: &Name, ask_settled: bool, place: core_rows::scope::Place) -> Result<Batch, Refusal> {
     let batch = core_pack::accept_upgrade_given(view, pack, ask_settled, hold_code(view, facts)?, place)?;
     match comes_into_force(view, pack, &batch)? {
@@ -517,7 +519,8 @@ fn catalogue_move(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], f
 /// `pack.give_grant` declares (Grant's rows, a widening of what another may do), so the Gate's
 /// judgement judges it as a give. The Gate asks it through [`crate::core_body::reaches`].
 pub(crate) fn reaches(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<std::collections::BTreeSet<Name>, Refusal> {
-    Ok(match moved(verb, cx, view, input, facts)?.gives {
+    let gives = if *verb == pv::ACCEPT_UPGRADE { accepted(cx, view, input, facts)?.gives } else { moved(verb, cx, view, input, facts)?.gives };
+    Ok(match gives {
         true => give_grant_decl().effects.into_iter().collect(),
         false => Default::default(),
     })
@@ -525,7 +528,7 @@ pub(crate) fn reaches(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8
 
 /// The verbs whose move can give the pack its own Grant: the ones that can bring a pack into force, and a replace,
 /// whose candidate's give is signed in the replace's own commit in a rooted vault.
-pub(crate) const BRING_INTO_FORCE: [Name; 4] = [pv::INSTALL, pv::REPLACE, pv::LIFT_HOLD, RECORD_VERDICT];
+pub(crate) const BRING_INTO_FORCE: [Name; 5] = [pv::INSTALL, pv::REPLACE, pv::LIFT_HOLD, RECORD_VERDICT, pv::ACCEPT_UPGRADE];
 
 fn install(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     catalogue_move(&pv::INSTALL, cx, view, input, facts)
@@ -543,6 +546,40 @@ fn replace(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
 
 fn upgrade(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     catalogue_move(&pv::UPGRADE, cx, view, input, facts)
+}
+
+/// `pack.accept_upgrade` (need CODEH-N4): the Owner takes a pack's changed declaration in ONE act. The input is the
+/// new declaration (the one this program links, as `pack.install` takes one). By the Owner's own hand alone: no other
+/// key, and no pack's body, moves a pin or widens a pack's Grant. In this one commit the pin moves to the new
+/// declaration, the Grant that came with the old pin counts under the new hash, and the Owner gives the pack what the
+/// new declaration asks beyond what it holds (recorded against the new hash). The test run of new code stays owed
+/// and its verdict is recorded on the active row, as after `pack.lift_hold`. A refusal writes nothing.
+fn accept_upgrade(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+    let m = accepted(cx, view, input, facts)?;
+    let seen = CatalogueAnswer { give_asked: m.give_asked, waits: m.waits, ..CatalogueAnswer::of(m.row, m.widening) };
+    Ok(CoreAnswer { acts: m.acts, ..answer(&seen, m.batch) })
+}
+
+/// The move of [`accept_upgrade`], for its body and for what it reaches.
+fn accepted(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<Moved, Refusal> {
+    let decl = declaration(&pv::ACCEPT_UPGRADE, cx, input)?;
+    let owners_own = core_grant::HolderPerson::as_person(&cx.actor).is_some_and(|p| core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people));
+    if !owners_own || facts.called_by.is_some() {
+        return Err(Refusal::new(core_pack::words::UPGRADE_WAITS, format!("the changed declaration of the pack {} waits for the Owner: only the Owner's own pack.accept_upgrade takes it", decl.name)));
+    }
+    let waits = check_install(view, facts, &decl)?;
+    let (widening, batch) = core_pack::accept_declared(view, &decl, cx.place)?;
+    let mut batch = batch.and(first_due_rows(view, facts, &decl)?);
+    let carried = CarriedGive { installer: cx.actor, powers: decl.grant_asked.powers.clone(), by_own_hand: true };
+    let (given, beyond) = give_in_force(cx, view, facts, &decl, Some(&carried), false)?;
+    let gives = !(given.batch.is_empty() && given.acts.is_empty());
+    let given_by_rows = !given.batch.is_empty();
+    batch = batch.and(given.batch);
+    if given_by_rows {
+        batch = core_pack::grant_came_with(batch, &decl.name, decl.content_hash(), core_grant::GrantId::of(&[&cx.act.to_stored()]).0);
+    }
+    let row = row_after(&batch, &decl.name);
+    Ok(Moved { pack: decl.name.clone(), row, widening: Some(widening), batch, acts: given.acts, give_asked: beyond, gives, waits, warnings: Vec::new() })
 }
 
 fn lift_hold(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {

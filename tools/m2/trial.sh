@@ -13,7 +13,10 @@
 #   upgrade  builds the program of the tree it is run from as M1's grader builds it (run it after merging rebuild), puts the
 #            copy in place on B and then on A, restarts one unit at a time (stopped through its door), writes the commit beside
 #            each copy, and is green only when both machines answer on the new program and hold every note and turn they held
-#            before. It writes the three unit files as this tree states them. Only this verb restarts the units.
+#            before. It writes the three unit files as this tree states them. Only this verb restarts the units. Then, for each
+#            linked pack whose declaration differs from the one in force (`status`, packs_changed), it runs the Owner's one act
+#            that takes it (`accept-upgrade <pack>` at A's door, as the vault's Owner) and prints one line per pack, "trial
+#            vault accepted: <pack> <in force> -> <linked>; added: <what the new declaration asks beyond the old>".
 #   status   says what runs and stops nothing: green when A and B answer on the program of one commit, put there by an
 #            upgrade, and the marker note written before that upgrade is read on both.
 # ONE AT A TIME (row m2-trial-upgrade-lock): start and upgrade hold one lock on A for their whole run, the file ja-ocr-trial.lock
@@ -42,7 +45,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
-case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,39p' "$0"; exit 2 ;; esac
+case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,42p' "$0"; exit 2 ;; esac
 # No input of its own: each ssh to B would read the caller's standard input.
 exec < /dev/null
 m1_config
@@ -284,6 +287,31 @@ start() {
   WHY="it stands already, vault ${A_VAULT:0:12} on A and on B ($M1_HOST_B), both doors answer;${CHANGED:- nothing changed}"
 }
 
+# accept_changed: the Owner's `accept-upgrade <pack>` on A for each pack that status names as changed, one line printed per pack
+accept_changed() {
+  local pack line
+  ask "\`status\` on A after the upgrade" "$T/a.changed" oa status || return 1
+  while IFS=$'\t' read -r pack line; do
+    [ -n "$pack" ] || continue
+    ask "\`accept-upgrade $pack\` at A's door, the Owner's act" "$T/a.accept.$pack" oa accept-upgrade "$pack" || return 1
+    [ "$(jget "$T/a.accept.$pack" answer)" = done ] || { WHY="\`accept-upgrade $pack\` at A's door did not answer done: $(first "$T/a.accept.$pack")"; return 1; }
+    echo "trial vault accepted: $line"
+    ACCEPTED="${ACCEPTED:+$ACCEPTED, }$pack"
+  done < <(python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+for c in d.get("packs_changed") or []:
+    asks = c.get("asks") or {}
+    added = "; ".join(k + " " + ", ".join(v if isinstance(v, str) else json.dumps(v) for v in vs) for k, vs in sorted(asks.items()) if vs)
+    print(c["pack"] + "\t" + c["pack"] + " " + c["in_force"] + " -> " + c["linked"] + "; added: " + (added or "nothing"))' "$T/a.changed" 2>/dev/null)
+  [ -z "$ACCEPTED" ] && return 0
+  sleep "${M1_TURN_SECS:-2}"   # as an install, the act comes into force at the host's next turn
+  ask "\`status\` on A after the Owner's acts" "$T/a.changed" oa status || return 1
+  [ "$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1])).get("packs_changed") or []))' "$T/a.changed" 2>/dev/null)" = 0 ] \
+    || { WHY="after the Owner's accept-upgrade of $ACCEPTED, status on A still names a pack as changed: $(first "$T/a.changed")"; return 1; }
+}
+ACCEPTED=""
+
 # ---- upgrade
 upgrade() {
   stands && commit_of_tree && build || return 1
@@ -306,7 +334,8 @@ upgrade() {
     n=$(jget "$T/$side.status" commit); [ "$side" = a ] && was=$ca || was=$cb
     [ "$n" -ge "$was" ] 2>/dev/null || { WHY="after the upgrade ${side^^} is at commit $n, behind the commit $was it was at before"; return 1; }
   done
-  WHY="upgraded to the program of commit $COMMIT (sha256 ${NEW_SHA:0:12}): the copy put and the unit restarted on B ($M1_HOST_B), then on A; both answer on it and hold what they held before, A $(count "$T/a.after") (commit $ca before, $(jget "$T/a.status" commit) now), B $(count "$T/b.after") (commit $cb before, $(jget "$T/b.status" commit) now)"
+  accept_changed || return 1
+  WHY="upgraded to the program of commit $COMMIT (sha256 ${NEW_SHA:0:12}): the copy put and the unit restarted on B ($M1_HOST_B), then on A; both answer on it and hold what they held before, A $(count "$T/a.after") (commit $ca before, $(jget "$T/a.status" commit) now), B $(count "$T/b.after") (commit $cb before, $(jget "$T/b.status" commit) now); the Owner's accept-upgrade taken for: ${ACCEPTED:-no pack, none changed}"
 }
 
 # ---- status

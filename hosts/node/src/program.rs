@@ -29,6 +29,9 @@
 //!   the vault behind the door (`args_raw`, for `call people.enrol_key --args-raw`).
 //! - `<program> install <pack>`: the Owner's `pack.install` at the door, with the declaration of the linked pack of
 //!   that name (the door's `linked`); the install comes into force at the host's next turn.
+//! - `<program> [--as <folder>] accept-upgrade <pack>`: the Owner's `pack.accept_upgrade` at the door, with the
+//!   declaration of the linked pack of that name: his ONE act that takes a linked pack's changed declaration (`status`
+//!   lists such packs as `packs_changed`, each with what the linked declaration asks beyond the one in force).
 //! - `<program> seal <machine> <row's key as JSON>`: the row sealed at the door to the receiving key that machine of
 //!   the vault states, under the crypto policy in force; the capsule is printed as JSON (`sealed`, in hex).
 //! - `<program> open`: what `seal` printed on another machine, read from the standard input, opened at this machine's
@@ -128,6 +131,8 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
         ["key", "new", folder] => key_new(folder, None),
         ["key", "new", folder, "--person", person] => key_new(folder, Some(person)),
         ["install", pack] => program.install(pack),
+        ["accept-upgrade", pack] => program.accept_upgrade(None, pack),
+        ["--as", folder, "accept-upgrade", pack] => program.accept_upgrade(Some(folder), pack),
         ["seal", machine, row] => match serde_json::from_str::<Value>(row) {
             Ok(row) => through_door("seal_row", json!({"machine": machine, "row": row})),
             Err(e) => bad(&format!("the row's key is no JSON: {e}")),
@@ -147,7 +152,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
-        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] < turn | key new <folder> [--person <id>] | install <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
+        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
         ExitCode::from(2)
     }
 
@@ -280,6 +285,26 @@ impl Program {
         };
         let params = json!({"verb": core_pack::verbs::INSTALL.as_str(), "args_raw": declaration});
         through_door("call", params)
+    }
+
+    /// `pack.accept_upgrade` of the linked pack `pack`, through the door: the Owner's ONE act that takes the declaration
+    /// this program links in place of the one in force in the vault. Its arguments are the linked declaration's
+    /// canonical bytes, as the door's `linked` gives them. With `--as`, the call is proved by the key in that folder.
+    fn accept_upgrade(&self, as_folder: Option<&str>, pack: &str) -> ExitCode {
+        let Some(at) = door::found_door() else { return no_door() };
+        let linked = match door::ask(&at, "linked", &json!({})) {
+            Ok(answer) => answer,
+            Err(e) => {
+                eprintln!("host.door: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        let packs = linked.pointer("/result/packs").and_then(Value::as_array).cloned().unwrap_or_default();
+        let Some(declaration) = packs.iter().find(|p| p["name"] == pack).and_then(|p| p["declaration_raw"].as_str()) else {
+            eprintln!("host.not_linked: this host links no pack {pack}");
+            return ExitCode::from(1);
+        };
+        call(as_folder, core_pack::verbs::ACCEPT_UPGRADE.as_str(), &["--args-raw", declaration])
     }
 
     fn turns_of(&self, data: &str, keys: &str, turns: u32) -> ExitCode {

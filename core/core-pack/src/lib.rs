@@ -68,7 +68,7 @@ pub use body::{
 pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, hooks_that_waited_ask_the_power, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
 pub use catalogue::{
     ACT_INSTALL, BodyHere, CarriedGive, CatalogueRow, Here, InstallAct, KIND_CATALOGUE, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet,
-    KIND_VERSION_HASH, TABLE_CATALOGUE, TABLE_VERSION_HASH, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_upgrade, accept_upgrade_given, agent_tapped_in, carry_give, check_proof, drop_upgrade,
+    KIND_VERSION_HASH, TABLE_CATALOGUE, TABLE_VERSION_HASH, UpgradeCandidate, Verdict, WORK_REBUILD_VERB_TABLE, WORK_TEST_RUN, Widening, accept_declared, accept_upgrade, accept_upgrade_given, agent_tapped_in, carry_give, check_proof, drop_upgrade,
     drop_upgrade_given, first_commit, forget, grant_came_with, grant_counts, here, install, install_given, kept_kinds, lift_hold, live_held, live_held_for, meet, pick, pins_owed_a_test_run, read_body,
     read_catalogue, read_row, record_verdict, remove, remove_given, replace, replace_given, row_key, row_written, rows_remain, signed_give_came_with, switch_off,
     switch_on, upgrade, upgrade_given, widening,
@@ -250,6 +250,9 @@ pub mod verbs {
     pub const SWITCH_OFF: Name = Name::new("pack.switch_off");
     pub const SWITCH_ON: Name = Name::new("pack.switch_on");
     pub const REMOVE: Name = Name::new("pack.remove");
+    /// The Owner takes a pack's changed declaration in ONE act (PK-6, need CODEH-N4): the input is the new declaration,
+    /// as `pack.install` takes one; the pin moves to it and the Grant that came with the old pin counts under it.
+    pub const ACCEPT_UPGRADE: Name = Name::new("pack.accept_upgrade");
 }
 
 /// Pack's Setting: whether code an install or an upgrade brings waits as a candidate until its own tests pass. A
@@ -280,6 +283,7 @@ pub fn declaration_part() -> Declaration {
         w(INSTALL, &form_decl, Undo::ByVerb { verb: REMOVE }),
         w(REPLACE, &form_decl, Undo::Unstated),
         w(UPGRADE, &form_decl, Undo::Unstated),
+        w(ACCEPT_UPGRADE, &form_decl, Undo::Unstated),
         w(LIFT_HOLD, &form_name, Undo::Unstated),
         w(SWITCH_OFF, &form_name, Undo::ByVerb { verb: SWITCH_ON }),
         w(SWITCH_ON, &form_name, Undo::ByVerb { verb: SWITCH_OFF }),

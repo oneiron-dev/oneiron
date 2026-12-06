@@ -249,6 +249,13 @@ impl Host {
             "first_person": self.gate.first_person().map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
             "joined": report.as_ref().is_some_and(|r| r.joined),
             "rooted": report.as_ref().is_some_and(|r| r.rooted),
+            "packs_changed": self.gate.changed_packs().iter().map(|c| json!({
+                "pack": c.pack.as_str(),
+                "in_force": c.in_force.to_string(),
+                "linked": c.linked.to_string(),
+                "asks": serde_json::to_value(&c.asks).unwrap_or(Value::Null),
+                "act": core_pack::verbs::ACCEPT_UPGRADE.as_str(),
+            })).collect::<Vec<Value>>(),
         })
     }
 

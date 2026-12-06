@@ -261,6 +261,21 @@ impl Gate {
         core_vault::end::serves(core_vault::end::read_end(&self.store.snapshot())?.as_ref())
     }
 
+    /// The compiled packs of this build whose declaration is not the one in force in this vault (row
+    /// pack-accept-upgrade): each with the version in force, the version this build links, and what the linked
+    /// declaration asks beyond the one in force. The Gate takes none of them by itself: a Grant is the Owner's act, and
+    /// his `pack.accept_upgrade` of the linked declaration takes one.
+    pub fn changed_packs(&self) -> Vec<ChangedPack> {
+        let (rows, _) = core_pack::read_catalogue(&self.store.snapshot());
+        let changed = rows.into_iter().filter_map(|row| {
+            let pin = row.pin_in_force().filter(|_| matches!(row.state, core_pack::PackState::Active | core_pack::PackState::Off))?;
+            let linked = self.compiled.iter().find(|d| &d.name == row.name()).filter(|d| d.pin() != pin)?;
+            let asks = core_pack::widening(&row.declaration(&pin.hash).ok()?, linked);
+            Some(ChangedPack { pack: linked.name.clone(), in_force: pin.version, linked: linked.version, asks })
+        });
+        changed.collect()
+    }
+
     /// The store's commit number now.
     pub fn seq(&self) -> u64 {
         use core_rows::store::View;
@@ -293,3 +308,13 @@ pub const PURPOSE_BOOT: core_base::fingerprint::Purpose = core_base::fingerprint
 mod walk;
 
 
+
+/// One compiled pack whose declaration in this build is not the one in force in the vault ([`Gate::changed_packs`]).
+#[derive(Clone, Debug)]
+pub struct ChangedPack {
+    pub pack: core_base::register::Name,
+    pub in_force: core_pack_api::Version,
+    pub linked: core_pack_api::Version,
+    /// What the linked declaration asks beyond the one in force.
+    pub asks: core_pack::Widening,
+}

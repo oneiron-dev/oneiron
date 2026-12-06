@@ -929,6 +929,38 @@ pub fn accept_upgrade_given(view: &dyn View, pack: &Name, ask_settled: bool, hol
     Ok(write(Some(&found), &mut row, place, true))
 }
 
+/// The changed declaration of a pack in force is taken in ONE commit (the Owner's `pack.accept_upgrade`): the upgrade
+/// and its acceptance together. `new` must be newer than the version in force. The pin moves to it; a candidate
+/// beside the pin is dropped; the Grant that came with the old pin counts under the new one (PK-6); the test run of
+/// new code is owed and its verdict is recorded on the active row, as after a lifted hold. The answer says what the
+/// new declaration asks beyond the old.
+pub fn accept_declared(view: &dyn View, new: &Declaration, place: Place) -> Result<(Widening, Batch), Refusal> {
+    validate(new)?;
+    let (found, mut row) = need_row(view, &new.name)?;
+    let old = row.declaration(&row.choice.pin.hash)?;
+    if new.version <= old.version {
+        return Err(Refusal::new(
+            words::VERSION_NOT_NEWER,
+            format!("the pack {} {} is not newer than the version in force, {}", new.name, new.version, old.version),
+        ));
+    }
+    PACK_LIFE.go(row.state, M::AcceptUpgrade, S::Active)?;
+    one_hash_per_version(view, Some(&row), new, row.upgrade.as_ref().map(|u| &u.pin))?;
+    let wider = widening(&old, new);
+    if let Some(up) = row.upgrade.clone() {
+        let live = live_held(view, &row)?;
+        row.upgrade = None;
+        release_upgrade_bytes(&mut row, &up, &live);
+    }
+    row.held.insert(new.content_hash(), new.encode());
+    let was = row.choice.pin.hash;
+    row.gives.remove(&was);
+    row.came_with.values_mut().filter(|h| **h == was).for_each(|h| *h = new.content_hash());
+    row.choice = row.choice.then(new.pin());
+    row.verdict = None;
+    Ok((wider, owing_test_run(write(Some(&found), &mut row, place, true), new)))
+}
+
 /// The candidate beside the pin is dropped; the pin stays. Liveness is read in `view`.
 pub fn drop_upgrade(view: &dyn View, pack: &Name, place: Place) -> Result<Batch, Refusal> {
     drop_upgrade_judged(view, pack, |row| live_held(view, row), place)

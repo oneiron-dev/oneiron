@@ -1548,7 +1548,16 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
         // TRIAL[gate-g6-6]: DESIGN.md 4.3 item 12 passes a verb whose body is not here to a machine that has it; passing on is not built, so it is reported as not available here.
         VerbBody::NotHere => Err(Refusal::new(
             crate::words::NOT_AVAILABLE_HERE,
-            format!("the body of {verb} is not on this machine; passing the act to a machine that has it is not built"),
+            // A pack this build links under another declaration than the one in force: the refusal names the pack and
+            // the Owner's one act that takes the linked declaration (row pack-accept-upgrade).
+            match gate.compiled.iter().find(|d| d.name == f.row.owner) {
+                Some(linked) => format!(
+                    "the pack {pack} is in force in this vault under another declaration than the one this program links ({pack} {version}), so {verb} does not run here: the Owner's pack.accept_upgrade of {pack} takes the linked declaration",
+                    pack = linked.name,
+                    version = linked.version
+                ),
+                None => format!("the body of {verb} is not on this machine; passing the act to a machine that has it is not built"),
+            },
         )),
         VerbBody::Core(body) => {
             if let Some(route) = hands::route_of(verb, read.folded.rooted) {
