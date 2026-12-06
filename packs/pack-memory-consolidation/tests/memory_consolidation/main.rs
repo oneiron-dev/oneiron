@@ -3,7 +3,7 @@
 //! named for the part of its sentence of the gate that it proves (the brief's section 6); the parts that wait for
 //! the core are in `NOTES.md`.
 
-use core_gate::core_body::part_a::memory::{PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput, REDACT, Redaction, STATE_CLAIM, StateClaimInput};
+use core_gate::core_body::part_a::memory::{PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput, REDACT, Redaction, STATE_CLAIM, SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput};
 use core_gate::types::CallId;
 use core_gate::{CallAnswer, Receipt, ReceiptEnd};
 use core_memory::contact::KIND_CONTACT;
@@ -12,7 +12,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, pack_holder, powers};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{ClaimBody, EntityId, Source, Stake, TABLE_CLAIM};
+use core_pack_api::rows::memory::{ClaimBody, EntityId, Source, Stake, TABLE_CLAIM, claim_of_key};
 use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use pack_memory_consolidation::forms::*;
@@ -72,14 +72,11 @@ fn claim(vault: &mut Vault, subject: EntityId, value: &str, source: Source, from
     claim_by(vault, None, subject, value, source, from, origin, place)
 }
 
-/// An agent of the vault, let in by the Owner as a member at `home()`, to whom the Owner gives by name the powers of
-/// the archive pass: this pack's archive and restore, Memory's archive and Memory's write (it states its own claims).
+/// An agent of the vault under the policy a vault ships with (line 8 of the reading): let in by the Owner as a
+/// member at `home()` and given this pack's STEWARD role there by the Owner's own verb: no power by name, no row of
+/// Check-in by hand. Each act of the agent's asks once (reversible work), and the Owner confirms it.
 fn dreamer(vault: &mut Vault) -> LetIn {
-    // The Owner's own row at the vault, by the core's verb: reversible work asks nobody (an agent's start is "ask").
-    vault.never_ask_for_reversible_work();
-    let agent = vault.let_in_agent("Dreamer", Some(home()));
-    vault.give(Holder::person(agent.person.0), None, &[verbs::ARCHIVE, verbs::RESTORE, powers::ARCHIVE, powers::WORK], core_grant::Reach::Vault);
-    agent
+    steward_agent(vault)
 }
 
 /// How a held call ends once the Owner has confirmed every ask it opens: its own, then the ask of the act of
@@ -637,4 +634,101 @@ fn a_candidate_whose_text_row_or_place_is_not_the_rounds_one_place_is_refused_by
     // A candidate naming the project, a place narrower than the call's: refused by name the same way.
     let narrower = round(&mut vault, vec![candidate(&said, &said_at, "tea", home()), candidate(&inner, &inner_at, "mate", project)]);
     assert!(narrower.why.contains("1 items for 2 candidates") && narrower.why.contains("NotOnePlace"), "{}", narrower.why);
+}
+
+/// An agent of the vault under the policy a vault ships with: let in as a member at `home()`, given the pack's
+/// STEWARD role there by the Owner's own verb (a role, no power by name, no row of Check-in by hand).
+fn steward_agent(vault: &mut Vault) -> LetIn {
+    let agent = vault.let_in_agent("Dreamer", Some(home()));
+    vault.give(Holder::person(agent.person.0), Some(core_pack_api::decls::grant::roles::STEWARD), &[], core_grant::Reach::At(home()));
+    agent
+}
+
+/// The asks an act of the agent's opens, by verb, before the Owner answers any; then how it ends.
+fn asks_then_end<T: Serialize>(vault: &mut Vault, agent: &LetIn, verb: Name, args: &T) -> (Vec<String>, Result<ReceiptEnd, Name>) {
+    // Memory's verbs read their place from the frame; this pack's read it from the call.
+    let answer = if verb.as_str().starts_with("memory.") {
+        let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() };
+        vault.call(Some(agent.key.clone()), verb.clone(), frame, home())
+    } else {
+        vault.call_as(&agent.key, verb.clone(), args, home())
+    };
+    match answer {
+        CallAnswer::Done { .. } => (Vec::new(), Ok(ReceiptEnd::Applied)),
+        CallAnswer::Refused { refusal, .. } => (Vec::new(), Err(refusal.word)),
+        CallAnswer::Held { receipt, .. } => {
+            let asks: Vec<String> = vault.open_asks().into_iter().map(|ask| format!("{ask:?}")).collect();
+            let ended = ended_after_confirms(vault, &receipt);
+            (asks, if ended.end == ReceiptEnd::Applied { Ok(ReceiptEnd::Applied) } else { Err(ended.word.expect("a refusal's word")) })
+        }
+    }
+}
+
+/// Sentence 8 (line 8 of the reading) under the policy a vault ships with: the agent, the pack's steward at home,
+/// states its generated claim with ONE ask of reversible work, which the Owner confirms; the page offers it; the
+/// pack's archive (one ask, confirmed) past every fence ends refused by the word for "not built" (MC-3) and writes no archive mark; with
+/// a replacement of it proposed that the agent IS shown, the archive ends refused as pending; Memory's own archive
+/// asks once and writes the mark.
+#[test]
+fn under_the_policy_a_vault_ships_with_the_stewards_archive_is_refused_past_every_fence_until_mc3_and_as_pending_with_a_replacement_it_is_shown() {
+    use core_pack_api::rows::memory::KIND_ARCHIVE_MARK;
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
+    let agent = steward_agent(&mut vault);
+    let reversible = |asks: &[String]| asks.len() == 1 && asks[0].contains("checkin.class.reversible_work");
+    let new = StateClaimInput { kind: Name::new("memory.claim"), subject: ana, predicate: Name::new("fact.drinks"), value: "tea".into(), holds: Window::ALWAYS, source: Source::Generated, stake: Stake::Ordinary, level: level::PRIVATE, written_from: vec![said], origin: b"stated/by-the-agent/0001".to_vec() };
+    let (asks, end) = asks_then_end(&mut vault, &agent, STATE_CLAIM, &new);
+    assert!(reversible(&asks) && end == Ok(ReceiptEnd::Applied), "one ask of reversible work, then applied: {asks:?} {end:?}");
+    vault.tick_after(HOUR);
+    vault.tick_after(31 * DAY);
+    let offered: Vec<RowKey> = page(&mut vault, true).into_iter().map(|row| row.claim).collect();
+    let [generated] = offered.as_slice() else { panic!("the agent's one generated claim is offered: {offered:?}") };
+    let marks = |vault: &mut Vault| vault.stored_rows().into_iter().filter(|(_, row)| row.kind == KIND_ARCHIVE_MARK).count();
+    let before = marks(&mut vault);
+    vault.reopen();
+    let (asks, end) = asks_then_end(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() });
+    assert!(reversible(&asks) && end == Err(words::NOT_BUILT), "one ask, then past every fence: waits for MC-3: {asks:?} {end:?}");
+    assert_eq!(marks(&mut vault), before, "no archive mark is written");
+    vault.reopen();
+    // The Owner proposes a replacement of it, labelled a tool's output: held as proposed, and the agent is shown it.
+    let (subject, old) = claim_of_key(generated).expect("a claim's key");
+    let replacement = SupersedeClaimInput { old, claim: StateClaimInput { value: "mate".into(), source: Source::ToolOutput, written_from: Vec::new(), origin: b"stated/replacement/0001".to_vec(), subject, ..new.clone() } };
+    let proposed = vault.owner_frame(SUPERSEDE_CLAIM, ActInput { place: Some(home()), args: postcard::to_allocvec(&replacement).expect("plain data"), ..ActInput::default() }, home());
+    vault.done_or_confirmed(proposed, &SUPERSEDE_CLAIM);
+    let (asks, end) = asks_then_end(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() });
+    assert!(reversible(&asks) && end == Err(words::NOT_ARCHIVABLE), "one ask, then a replacement it is shown waits: refused as pending: {asks:?} {end:?}");
+    assert_eq!(marks(&mut vault), before, "no archive mark is written");
+    vault.reopen();
+    let (asks, end) = asks_then_end(&mut vault, &agent, powers::ARCHIVE, generated);
+    assert!(reversible(&asks) && end == Ok(ReceiptEnd::Applied), "Memory's own archive asks once: {asks:?} {end:?}");
+    assert_eq!(marks(&mut vault), before + 1, "Memory's archive writes its mark");
+    vault.reopen();
+}
+
+/// Line 2 of the reading, what holds today: the agent's archive is held for its one ask; while the ask is open the
+/// Owner proposes a replacement of the claim; when the Owner confirms, the body runs and reads it, and the archive
+/// ends refused as pending. No nested archive is ever started, so none can be held and applied after a replacement
+/// arrives. With MC-3, Memory's own archive refuses in the same move as well.
+#[test]
+fn a_replacement_proposed_while_the_archives_ask_is_open_refuses_the_archive_and_no_nested_archive_is_started_until_mc3() {
+    use core_pack_api::rows::memory::KIND_ARCHIVE_MARK;
+    let mut vault = vault();
+    let ana = entity(&mut vault, "ana", home());
+    let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
+    let agent = steward_agent(&mut vault);
+    let generated = generated_claim(&mut vault, &agent, ana, "tea", &[said]);
+    vault.tick_after(HOUR);
+    vault.tick_after(31 * DAY);
+    let CallAnswer::Held { receipt, .. } = vault.call_as(&agent.key, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }, home()) else { panic!("the agent's archive is held for its ask") };
+    let (subject, old) = claim_of_key(&generated).expect("a claim's key");
+    let new = StateClaimInput { kind: Name::new("memory.claim"), subject, predicate: Name::new("fact.drinks"), value: "mate".into(), holds: Window::ALWAYS, source: Source::ToolOutput, stake: Stake::Ordinary, level: level::PRIVATE, written_from: Vec::new(), origin: b"stated/replacement/0002".to_vec() };
+    let proposed = vault.owner_frame(SUPERSEDE_CLAIM, ActInput { place: Some(home()), args: postcard::to_allocvec(&SupersedeClaimInput { old, claim: new }).expect("plain data"), ..ActInput::default() }, home());
+    vault.done_or_confirmed(proposed, &SUPERSEDE_CLAIM);
+    let ended = ended_after_confirms(&mut vault, &receipt);
+    assert_eq!((ended.end, ended.word), (ReceiptEnd::Refused, Some(words::NOT_ARCHIVABLE)), "the body reads the replacement when it runs");
+    let marks = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == KIND_ARCHIVE_MARK).count();
+    vault.reopen();
+    assert_eq!(marks, 0, "nothing was archived");
+    assert!(page(&mut vault, false).iter().any(|row| row.claim == generated), "the claim is still shown");
 }
