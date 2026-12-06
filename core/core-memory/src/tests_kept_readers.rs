@@ -144,3 +144,67 @@ fn g50_a_record_written_from_a_private_threads_turn_is_read_by_its_roster_standi
     assert!(!given(&not_arrived, &admin) && !given(&not_arrived, &in_thread), "neither the turn nor its roster here: nothing until it can be judged");
     assert!(given(&not_arrived, &owner), "the Owner alone reads it there");
 }
+
+/// The landing of run 3, its mend: the judge of a row's sources ends on every graph its lineage rows can draw, and
+/// answers as the thread's roster says. Three shapes, all at a private thread's place: a turn whose lineage names
+/// itself, two turns whose lineages name each other, and a chain of 64 records (each written from
+/// the one before, the first from a turn). The judge reads a row's sources ONE level deep: a lineage carries its
+/// sources' own marks flat (`lineage_for`), so no read walks from a source to its sources, and the end of the chain
+/// still names the turn. A holder of vault-wide read outside the thread is given none of them, through Memory's
+/// read and through the index's own judge (`roster_admits_row`), also after the turn is gone; the thread's member
+/// and the Owner are given each.
+#[test]
+fn g50_the_source_judge_ends_on_a_row_naming_itself_two_rows_naming_each_other_and_a_chain_of_sixty_four_records() {
+    use core_rows::memory::{RecordBody, RecordId, Source, Writer, WriterClass, record_key};
+    let (store, mut handle) = Store::open_in_memory();
+    let ana = human("ana");
+    let mut room = RoomRoster::make_at(place("room"), RoomRoles::shipped(), &ana, Moment(1)).expect("a room").roster;
+    room = room.add(&ana, id("eve"), History::Full, None, Moment(2)).expect("in the room").roster;
+    let thread = PrivateThread::start_in(&room, place("thread"), &ana, VaultStanding::Other, Moment(3)).expect("a thread").roster;
+    let rows = |b: Batch, table, kind: &core_base::register::Name, p: Place, body: Vec<u8>, key: Id| b.put(Draft::new(RowKey::by_id(table, key), kind.clone(), p, body));
+    let batch = rows(Batch::new(), TABLE_ROOM, &KIND_ROOM_ROSTER, place("room"), room.to_bytes(), id("the room"));
+    apply(&mut handle, 4, rows(batch, TABLE_THREAD, &KIND_THREAD_AUDIENCE, place("thread"), thread.to_bytes(), id("the thread")));
+    let name_sources = |handle: &mut WriteHandle, at: u64, row: &RowKey, sources: &[RowKey]| {
+        let lineage = crate::lineage::lineage_for(&store.snapshot(), sources).expect("the sources stand");
+        apply(handle, at, Batch::new().put(crate::lineage::lineage_draft(row, place("thread"), &lineage)));
+    };
+
+    let itself = say(&mut handle, 5, place("thread"), "a turn written from itself");
+    name_sources(&mut handle, 6, &itself, std::slice::from_ref(&itself));
+    let first = say(&mut handle, 7, place("thread"), "the first of two");
+    let second = say(&mut handle, 8, place("thread"), "the second of two");
+    name_sources(&mut handle, 9, &first, std::slice::from_ref(&second));
+    name_sources(&mut handle, 10, &second, std::slice::from_ref(&first));
+    let start = say(&mut handle, 11, place("thread"), "the start of a chain");
+    let mut chain = vec![start.clone()];
+    for n in 0..64u64 {
+        let key = record_key(RecordId::of(&[n.to_le_bytes().as_slice()]));
+        let body = RecordBody { text: format!("link {n}"), fields: Default::default(), writer: Writer { id: id("ana"), class: WriterClass::Human }, source: Source::UserStated, level: level::PRIVATE };
+        let lineage = crate::lineage::lineage_for(&store.snapshot(), &chain[chain.len() - 1..]).expect("the link before stands");
+        apply(&mut handle, 12 + n, Batch::new().put(Draft::of(key.clone(), crate::shapes::KIND_RECORD, place("thread"), &body)).put(crate::lineage::lineage_draft(&key, place("thread"), &lineage)));
+        chain.push(key);
+    }
+    let end = chain.last().expect("a chain").clone();
+
+    let owner = reader_scope(id("owner"), Moment(100), Proved::Owner { worlds: &[world()] });
+    let admin = reader_scope(id("eve"), Moment(100), Proved::Sights(&[Sight { place: Place::whole_world(world()), window: Window::ALWAYS, floor: level::RESTRICTED }]));
+    let in_thread = member("ana", &room, &thread);
+    let judged = |view: &dyn core_rows::store::View, scope: &ScopeValue, key: &RowKey| {
+        let one = read_row_by_one_reader(view, scope, key).is_some();
+        assert_eq!(one, read_row(view, scope, key).is_some(), "every read path answers alike");
+        assert!(!one || crate::kept_readers::roster_admits_row(view, scope, key), "where the read gives the row, the index's judge admits it");
+        one
+    };
+    let standing = store.snapshot();
+    for key in [&itself, &first, &second, &end] {
+        assert!(judged(&standing, &in_thread, key) && judged(&standing, &owner, key), "the thread's member and the Owner are given {key:?}");
+        assert!(!judged(&standing, &admin, key), "a holder of vault-wide read outside the thread is given nothing of {key:?}");
+        assert!(!crate::kept_readers::roster_admits_row(&standing, &admin, key), "nor does the index's judge admit {key:?}");
+    }
+    assert!(crate::lineage::lineage_of(&standing, &end).is_some_and(|l| l.sources.contains_key(&start)), "the end of the chain still names the turn it began from");
+
+    apply(&mut handle, 200, Batch::new().delete(start.clone()).delete(itself.clone()));
+    let gone = store.snapshot();
+    assert!(!judged(&gone, &admin, &end) && !crate::kept_readers::roster_admits_row(&gone, &admin, &end), "the turn gone: the end of the chain is judged by its mark, and the outsider is given nothing");
+    assert!(judged(&gone, &in_thread, &end) && judged(&gone, &owner, &end), "the turn gone: its member and the Owner still read the end of the chain");
+}
