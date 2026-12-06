@@ -988,22 +988,32 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
 }
 
 /// Need G50, two keepers through two machines: of the installed packs in force (`pending`) that fill the keeper port
-/// `port`, every one but the FIRST, the filler whose catalogue row stands with the earliest stamp (its moment, a tie by
-/// the machine's id, then by name): the same answer on every machine that holds the same catalogue, whatever order its
-/// rows arrived in, never the name order. Each later filler is left out of the tables whole at the open and at the
-/// rebuild after a catalogue merge (Replica's `Then::RebuildTables`): its verbs write nothing, and the four kinds it
-/// kept while apart stay readable as written (they are the core's kinds). The port moves only by an act of the
-/// Owner's that takes the first filler out of force (`pack.remove`); a switch off keeps the port where it is.
-// TRIAL[cw-c-keeper-3]: the catalogue row keeps no moment of its own coming into force (core-pack, NEED in LEAD.md), so its stamp as it stands stands in for it; a later write of the first filler's row (a verdict, a switch) moves its stamp.
+/// `port`, every one but the FIRST, the filler that came into force first ([`came_into_force`]; a tie by the machine's
+/// id, then by name): the same answer on every machine that holds the same rows, whatever order they arrived in, never
+/// the name order. Each later filler is left out of the tables whole at the open and at the rebuild after a catalogue
+/// merge (Replica's `Then::RebuildTables`), with `pack.keeper_port_filled_twice` in the open report: its verbs write
+/// nothing, and the four kinds it kept while apart stay readable as written (they are the core's kinds). The port
+/// moves only by an act of the Owner's that takes the first filler out of force (`pack.remove`); a switch off, a
+/// verdict or an upgrade of the first keeps the port where it is.
 fn later_fillers(catalogue: &dyn View, pending: &[Declaration], port: &Name) -> Vec<Name> {
-    let stamps: BTreeMap<Name, (core_rows::scope::Moment, core_base::fingerprint::Id)> = catalogue
-        .scan(&core_pack::TABLE_CATALOGUE, b"")
-        .into_iter()
-        .filter_map(|(_, row)| core_pack::catalogue::read_body(&row.body).map(|c| (c.name().clone(), (row.stamp.when, row.stamp.machine))))
-        .collect();
-    let mut fillers: Vec<_> = pending.iter().filter(|d| d.ports_filled.contains(port)).map(|d| (stamps.get(&d.name).copied().is_none(), stamps.get(&d.name).copied(), d.name.clone())).collect();
+    let mut fillers: Vec<_> = pending.iter().filter(|d| d.ports_filled.contains(port)).map(|d| (came_into_force(catalogue, &d.name), d.name.clone())).collect();
     fillers.sort();
-    fillers.into_iter().skip(1).map(|(_, _, name)| name).collect()
+    fillers.into_iter().skip(1).map(|(_, name)| name).collect()
+}
+
+/// When the pack `name` first came into force, as every machine reads it: the earliest stamp of its rows of
+/// `pack.version_hash` (CF-13: a version's row is written once, in the write of its catalogue row where that version
+/// first stands in force, and travels with its stamp), else, where none is here yet, its catalogue row's stamp as it
+/// stands; a pack with neither sorts last.
+// TRIAL[cw-c-keeper-3]: a version row that has not arrived yet leaves the catalogue row's stamp to stand in, and that stamp moves with every write of the row; a moment of its own on the catalogue row is a need of core-pack (LEAD.md).
+fn came_into_force(catalogue: &dyn View, name: &Name) -> (bool, Option<(core_rows::scope::Moment, core_base::fingerprint::Id)>) {
+    let stamp = |row: core_rows::store::Row| (row.stamp.when, row.stamp.machine);
+    let versions = catalogue.scan(&core_pack::TABLE_VERSION_HASH, format!("{name}@").as_bytes()).into_iter().map(|(_, row)| stamp(row)).min();
+    let catalogue_row = || {
+        catalogue.scan(&core_pack::TABLE_CATALOGUE, b"").into_iter().find(|(_, row)| core_pack::catalogue::read_body(&row.body).is_some_and(|c| c.name() == name)).map(|(_, row)| stamp(row))
+    };
+    let first = versions.or_else(catalogue_row);
+    (first.is_none(), first)
 }
 
 // ---------------------------------------------------------------------------------------------

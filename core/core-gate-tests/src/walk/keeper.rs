@@ -628,31 +628,43 @@ fn g50_a_turn_of_a_threads_words_written_outside_the_thread_is_refused() {
 }
 
 /// The high of both readings of c-keeper-2: two keepers through two machines. Machine A installs `zeta`, machine B,
-/// apart, installs `alpha` (a vault of its own here: the two catalogue rows are what the merge brings together). In
-/// both arrival orders the open gives the port to the filler whose catalogue row came into force FIRST by its stamp,
-/// never by name (`alpha` sorts first), and leaves the later one out whole with the line the Owner is shown.
+/// apart, installs `alpha` (a vault of its own here: the catalogue and version rows are what the merge brings
+/// together). In both arrival orders the open gives the port to the filler that came into force FIRST by the stamp of
+/// its version row, never by name (`alpha` sorts first) and never by a later write of its catalogue row (a switch off
+/// and on), and leaves the later one out whole with the line the Owner is shown.
 #[test]
 fn g50_two_keepers_installed_apart_leave_the_port_with_the_first_by_stamp_in_both_orders() {
     use core_rows::store::{Change, Row};
-    let installed = |pack: &str, ms: u64| -> (RowKey, Row) {
+    // A machine's rows of one pack's install: its catalogue row and the row of each version that came into force. The
+    // first filler is switched off and on again after the later one's install: its catalogue row's stamp is then the
+    // later of the two, and the port still stays with it.
+    let installed = |pack: &str, ms: u64, switched_later: bool| -> Vec<(RowKey, Row)> {
         let f = Folders::new();
         let mut gate = vault(&f, &[BYSTANDER]);
         let me = owner(&gate);
-        let mut filler = declaration(Name::parse(pack).expect("a pack name"));
+        let name = Name::parse(pack).expect("a pack name");
+        let mut filler = declaration(name.clone());
         filler.ports_filled = vec![PORT_CONVERSATION_KEEPER];
         done(call_raw(&mut gate, me, &format!("install {pack}"), "pack.install", filler.encode(), vault_place(), at(ms)));
+        if switched_later {
+            done(call(&mut gate, me, "off", "pack.switch_off", &name, vault_place(), at(12_000)));
+            done(call(&mut gate, me, "on", "pack.switch_on", &name, vault_place(), at(12_100)));
+        }
         let snapshot = gate.store.snapshot();
-        let row = snapshot.scan(&core_pack::TABLE_CATALOGUE, b"").into_iter().find(|(_, row)| core_pack::catalogue::read_body(&row.body).is_some_and(|c| c.name().as_str() == pack));
-        row.map(|(key, row)| (RowKey::new(core_pack::TABLE_CATALOGUE, key), row)).expect("its catalogue row")
+        let ours = |table: &Name| snapshot.scan(table, b"").into_iter().map(|(key, row)| (RowKey::new(table.clone(), key), row)).collect::<Vec<_>>().into_iter();
+        let catalogue = ours(&core_pack::TABLE_CATALOGUE).filter(|(_, row)| core_pack::catalogue::read_body(&row.body).is_some_and(|c| c.name().as_str() == pack));
+        let versions = ours(&core_pack::TABLE_VERSION_HASH).filter(|(key, _)| key.key.starts_with(format!("{pack}@").as_bytes()));
+        let rows: Vec<_> = catalogue.chain(versions).collect();
+        assert!(rows.len() >= 2 && (!switched_later || rows[0].1.stamp.when.0 >= 12_000), "{pack}: its catalogue row and its version row, the catalogue row written again: {rows:?}");
+        rows
     };
     for (first, later) in [("zeta", "alpha"), ("alpha", "zeta")] {
-        let rows = [installed(first, 4_000), installed(later, 9_000)];
+        let rows = [installed(first, 4_000, true), installed(later, 9_000, false)];
         for order in [[0, 1], [1, 0]] {
             let (store, mut handle) = core_store::Store::open_in_memory();
-            for at in order {
-                let (key, row) = &rows[at];
+            for (key, row) in order.into_iter().flat_map(|at| rows[at].iter()) {
                 let batch = Batch::new().put(Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone()));
-                handle.apply(Change::from_batch(batch, &row.stamp)).expect("the catalogue row lands");
+                handle.apply(Change::from_batch(batch, &row.stamp)).expect("the row lands");
             }
             let opened = crate::tables::open_tables_from(&crate::tables::core_decl().expect("the core's declaration"), &[declaration(BYSTANDER)], &store.snapshot()).expect("the tables open");
             let keeper = opened.tables.keeper_of(&PORT_CONVERSATION_KEEPER).map(|pin| pin.name.to_string());
