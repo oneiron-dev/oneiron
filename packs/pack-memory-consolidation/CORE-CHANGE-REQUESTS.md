@@ -1,0 +1,10 @@
+# Needs of the core filed by `pack-memory-consolidation`
+
+The needs the brief lists by id (G49, G130, G9, G131, G6, G2, G201, G99, G156, G82) are not filed again here; `NOTES.md`
+says which sentence each blocks.
+
+MC-1 | a verb a person or a test can call that accepts a held claim (Memory's `accept_claim`, today reachable only from a pack's body through the memory door; no verb of the core and no landed pack calls it) | two live replacements of one claim arise only that way on one machine | 6.5, the marker where one claim has two live replacements (its rule is a unit test; the upkeep's write of the marker is proved by no door)
+MC-2 | a read that says whether a predicate is single-valued, from the declaration of the pack that names the predicate (the old engine read `single_valued_predicates` from the install policy's manifests, `gate/resolution/accessors.rs` line 58) | a round replaces a single-valued head only by that rule | 6.1, its second clause, once G49 stands (the round plans with no predicate single-valued until then)
+MC-3 | Memory's archive of a claim, refused by Memory itself while a replacement of that claim is proposed or held or a conflict names it, judged on every row and not on the caller's view, in the same move as the archive (e.g. `memory.archive` with that fence, or `MemoryCalls::archive_claim_if_nothing_waits(view, cx, key) -> Result<Batch, Refusal>`) | a body sees only its caller's view; the old fence asked the store | 6.8, first half
+MC-4 | Memory's restore of an archived claim of the core's kind, for a caller its own archive would allow, as a move the body joins to its own batch (`MemoryCalls::restore` reaches the pack's own kinds only) | a restore and its quiet mark in one commit | 6.8, first half (the restore's mark)
+WITHDRAWN (mend run 3) CORE-WRITES-PACK-ROWS | (the lead's list) Memory's write of a claim of the pack's own kind (`consolidate.conflict.open`, labelled Inferred) from the pack's own job: the Gate proves the job's writer as outside the vault's people and Memory takes Inferred from Human and Agent only | the job's marker over two live replacements | 6.5, the marker
