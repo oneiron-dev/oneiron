@@ -13,7 +13,8 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, Sh
 /// The version of this pack's declaration.
 // 0.2.0 (the keeper's run): the core's four kinds gain this pack as their writer; talk.head, talk.line,
 // talk.turn.tail and talk.turn.once are declared; talk.turn.post's input gains `level`.
-pub const VERSION: Version = Version::new(0, 2, 0);
+// 0.3.0: the read talk.read.asks, a person's open asks.
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;
@@ -118,6 +119,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         read(verbs::READ_TURN, form::READ_TURN_ARGS, form::TURN_READ),
         read(verbs::READ_SPAN, form::READ_SPAN_ARGS, form::SPAN_READ),
         read(verbs::READ_TURN_MODELS, form::READ_TURN_MODELS_ARGS, form::TURN_MODELS),
+        // Read at the frame's place across every room the reader is shown there: the view gives only those turns.
+        read(verbs::READ_ASKS, form::NOTHING, form::OPEN_ASKS),
         VerbDecl::read(verbs::BOARD_SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).filling(board_section::PORT, board_section::FILL),
     ]
 }

@@ -4,7 +4,7 @@
 //! row is born once in the batch of the act that writes it.
 
 use super::{Call, done, refuse};
-use crate::forms::{SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnModel, TurnModels, TurnRead, TurnSeen};
+use crate::forms::{OpenAsk, OpenAsks, SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnModel, TurnModels, TurnRead, TurnSeen};
 use crate::kept_forms::{conversation_of, conversation_prefix, conversation_row_key, message_body, message_of, message_row_key, own_id, stamped_level, turn_body, turn_of, turn_row_key};
 use crate::turn_plan::{self, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, TailRead};
 use crate::{keys, kinds, receipts, verbs, words};
@@ -465,4 +465,42 @@ fn span<'a>(read: &'a Read, args: &ReadSpanArgs) -> Result<Vec<&'a StandingTurn>
         shape.branch_span(args.after, args.through, args.session, args.include_forks).map_err(|r| refuse(words::SHAPE_REFUSED, r.reason().into()))?
     };
     Ok(ids.iter().filter(|id| !read.standing.unseen.contains(id)).filter_map(|id| read.standing.turns.iter().find(|t| t.id == *id)).collect())
+}
+
+/// `talk.read.asks`: the reader's open asks in every room its view gives at the act's place. An ask is a turn that
+/// addresses the reader; it is open while no turn (or message) the reader is shown answers one of its messages.
+/// An answer sits in the ask's own room (a post's `answers` names a message of its room), so the messages are read
+/// only for the rooms that hold an ask.
+pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
+    let me = call.cx.actor.id;
+    let mut asks: Vec<(Id, Turn)> = Vec::new();
+    let mut answered: BTreeSet<Id> = BTreeSet::new();
+    for (key, row) in call.view.scan(&TABLE_TURN, &[]) {
+        let (Some(id), Some((turn, _, _))) = (own_id(&key), turn_of(&row)) else { continue };
+        answered.extend(turn.answers);
+        if turn.addressed_to.contains(&me) {
+            asks.push((id, turn));
+        }
+    }
+    let mut messages: BTreeMap<Id, Vec<(u32, Id, String)>> = BTreeMap::new();
+    for room in asks.iter().map(|(_, turn)| turn.room).collect::<BTreeSet<Id>>() {
+        for (key, row) in call.view.scan(&TABLE_MESSAGE, &conversation_prefix(room)) {
+            let (Some(id), Some((message, text, _))) = (own_id(&key), message_of(&row)) else { continue };
+            answered.extend(message.answers);
+            messages.entry(message.turn).or_default().push((message.order, id, text));
+        }
+    }
+    let mut open: Vec<OpenAsk> = asks
+        .into_iter()
+        .filter_map(|(id, turn)| {
+            let mut held = messages.remove(&id).unwrap_or_default();
+            held.sort_by_key(|(order, id, _)| (*order, *id));
+            if held.iter().any(|(_, message, _)| answered.contains(message)) {
+                return None;
+            }
+            Some(OpenAsk { turn: id, room: turn.room, thread: turn.thread, asker: turn.author, at: turn.at, messages: held.iter().map(|(_, id, _)| *id).collect(), text: held.into_iter().map(|(_, _, text)| text).collect() })
+        })
+        .collect();
+    open.sort_by_key(|ask| (ask.at, ask.turn));
+    Ok(done(&OpenAsks { asks: open }, Batch::new()))
 }

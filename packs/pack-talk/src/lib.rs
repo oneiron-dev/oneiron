@@ -106,6 +106,9 @@ pub mod verbs {
     pub const READ_SPAN: Name = Name::new("talk.read.span");
     /// Read: which model answered each turn, in the order shown; no route, login, credential or seat.
     pub const READ_TURN_MODELS: Name = Name::new("talk.read.turn_models");
+    /// Read: the caller's open asks, in every room it is shown: each turn addressed to it that no turn answers yet,
+    /// in full (its text, its room, its thread, its asker), oldest first. No arguments.
+    pub const READ_ASKS: Name = Name::new("talk.read.asks");
     /// The entry that fills the context board's port `board.section`: the reader's room, its recent turns as
     /// references. Only the core calls it.
     pub const BOARD_SECTION: Name = Name::new("talk.board_section");

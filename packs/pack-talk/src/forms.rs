@@ -37,6 +37,8 @@ pub mod names {
     pub const SPAN_READ: Name = Name::new("talk.form.span_read");
     pub const READ_TURN_MODELS_ARGS: Name = Name::new("talk.form.read_turn_models_args");
     pub const TURN_MODELS: Name = Name::new("talk.form.turn_models");
+    pub const NOTHING: Name = Name::new("talk.form.nothing");
+    pub const OPEN_ASKS: Name = Name::new("talk.form.open_asks");
     pub const SECTION_REQUEST: Name = Name::new("board.form.section_request");
     pub const SECTION_ANSWER: Name = Name::new("board.form.section_answer");
 }
@@ -427,6 +429,28 @@ pub struct TurnModels {
     pub next_after: Option<Id>,
 }
 
+/// One open ask of `talk.read.asks`: a turn addressed to the reader that no turn answers yet, in full.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenAsk {
+    pub turn: Id,
+    pub room: Id,
+    /// The trunk turn whose thread it sits in; `None`: on the trunk (its answer goes in its own thread).
+    pub thread: Option<Id>,
+    /// Who asked: the turn's author.
+    pub asker: Id,
+    pub at: Moment,
+    /// Its messages in order: an answer names one of them in `answers`.
+    pub messages: Vec<Id>,
+    /// Its text, its messages' texts as the reader's view gives them, in order.
+    pub text: String,
+}
+
+/// `talk.read.asks` (no arguments): the reader's open asks, oldest first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenAsks {
+    pub asks: Vec<OpenAsk>,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): an input is the `args` inside the core's frame, an output the answer's bytes. The idle
 /// end's input is the core's frame of the armed row: its `args` are that row's key.
@@ -459,6 +483,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<SpanRead>(names::SPAN_READ);
     w.form::<ReadTurnModelsArgs>(names::READ_TURN_MODELS_ARGS);
     w.form::<TurnModels>(names::TURN_MODELS);
+    w.form::<()>(names::NOTHING);
+    w.form::<OpenAsks>(names::OPEN_ASKS);
     w.form::<SectionRequest>(names::SECTION_REQUEST);
     w.form::<SectionAnswer>(names::SECTION_ANSWER);
 }

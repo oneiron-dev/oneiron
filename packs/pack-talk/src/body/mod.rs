@@ -190,6 +190,9 @@ impl CompiledBody for TalkBody {
         } else if is(&verbs::READ_TURN_MODELS) {
             let rows = self.most(cx, &keys::READ_TURN_MODELS_MAX)?;
             kept::keep(&call, Ask::Read(ReadAsk::TurnModels(self.args::<ReadTurnModelsArgs>(name, cx, input)?), rows))
+        } else if is(&verbs::READ_ASKS) {
+            self.args::<()>(name, cx, input)?;
+            kept::open_asks(&call)
         } else if is(&verbs::BOARD_SECTION) {
             // The reader's room, its recent turns as references. The request is read as the board's form; the rows
             // are turns, which no pack can read before the keeper.

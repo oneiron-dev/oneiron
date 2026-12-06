@@ -1,5 +1,13 @@
 # pack-talk: notes of the first build, its mend runs and the keeper's run
 
+## A person's open asks (Mon 7 Dec 2026, row m2-ask: M2 step 3, q19 default a)
+- `talk.read.asks` (input `talk.form.nothing`, `()`, at the door `null`; output `talk.form.open_asks`, `OpenAsks { asks:
+  Vec<OpenAsk { turn, room, thread, asker, at, messages, text }> }`): every turn the reader's view gives at the frame's place
+  that addresses the reader, and that no turn or message the reader is shown answers (`answers` names one of its messages),
+  oldest first. An answer is a post in the ask's room (in its thread: `thread` and `head` the ask's turn) with `answers` its
+  first message. The messages are read only for the rooms that hold an ask. No page and no cap: a person's open asks are few.
+- The core's `checkin` asks are the Gate's (a held act, answered by a proof on an effect); this is the room's own ask, a turn.
+
 ## The keeper round's mend run 3 (Sun 6 Dec 2026; the reading of mend run 2; it wins where runs 1 and 2 differ)
 - THE LINE IS THE ACT'S OWN VIEW (`turn_plan::plan_head_move`): a head move writes a `talk.line` row only under a
   parent the act is shown. A move from none onto a shown turn no longer puts one under an ancestor it is not shown,

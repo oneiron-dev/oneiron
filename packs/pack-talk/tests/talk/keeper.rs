@@ -820,3 +820,29 @@ fn a_stream_begun_with_no_head_in_a_room_with_a_shown_head_is_posted_on_that_hea
     let stored = room.rows_of(&TABLE_TURN).into_iter().find(|(key, _)| *key == turn_row_key(room.room, posted.turn)).expect("the turn is stored");
     assert_eq!(stored.1.read_in_form::<TurnBody>().expect("its form").follows.map(|t| t.0), Some(a.turn), "it follows the head");
 }
+
+// `talk.read.asks`: a turn addressed to a person is listed as that person's open ask, in full (its text, its room,
+// its asker), and to nobody else; once a turn answers one of its messages it is no longer listed. The asker reads the
+// answer in the ask's thread.
+#[test]
+fn an_ask_addressed_to_a_member_is_listed_in_full_as_its_open_ask_until_an_answer_names_its_message() {
+    use pack_talk::forms::{Addressed, OpenAsks};
+    let mut room = a_room();
+    let lead = room.person("lead", Some(History::Full));
+    let owner = room.person("owner", Some(History::Full));
+    let asks = |room: &mut Room, who: &LetIn| -> OpenAsks { room.read(Some(who), verbs::READ_ASKS, &()) };
+    let first = room.posted(Some(&lead), room.placing(None), "the lead's first words");
+    let addressed = TurnPlacing { addressed: vec![Addressed::Person(owner.person.0)], ..room.placing(Some(first.turn)) };
+    let ask = room.posted(Some(&lead), addressed, "which pages first");
+    let open = asks(&mut room, &owner);
+    assert_eq!(open.asks.len(), 1, "{open:?}");
+    let listed = &open.asks[0];
+    assert_eq!((listed.turn, listed.room, listed.asker, listed.thread, listed.text.as_str(), listed.messages.clone()), (ask.turn, room.room, lead.person.0, None, "which pages first", ask.messages.clone()));
+    assert!(asks(&mut room, &lead).asks.is_empty(), "the ask is not addressed to the lead");
+    let reply = TurnPlacing { thread: Some(ask.turn), head: Some(ask.turn), answers: Some(ask.messages[0]), ..room.placing(None) };
+    let answer = room.posted(Some(&owner), reply, "the receipts first");
+    assert!(asks(&mut room, &owner).asks.is_empty(), "the answered ask is no longer open");
+    let thread: ThreadPage = room.read(Some(&lead), verbs::READ_THREAD, &ReadThreadArgs { room: room.room, thread: ask.turn, after: None, rows: None });
+    assert_eq!(thread.turns.iter().map(|t| t.turn).collect::<Vec<_>>(), [answer.turn]);
+    assert_eq!(thread.turns[0].messages[0].text.as_deref(), Some("the receipts first"));
+}
