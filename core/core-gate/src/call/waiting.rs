@@ -195,6 +195,23 @@ impl Awaited {
     }
 }
 
+/// MW-1 run 2, for the commit that records the outcome of the intent `key`: when an act waits on it as its awaited
+/// send, the same commit owes that act's next run. A send the far side took hands its answer over once (as an
+/// answer that is not kept is, [`WaitingAct::handed`]), with the rows the request was made from; any other end
+/// writes its word on the row, and the same call of the next run is refused with it. True when an act waits on it.
+pub(crate) fn send_decided(view: &dyn View, key: &crate::effect::IntentKey, outcome: &crate::effect::IntentOutcome, read: &[(RowKey, Id)], batch: Batch) -> (Batch, bool) {
+    let inner = key.awaited();
+    if view.get(&waiting_key(&inner)).is_none() {
+        return (batch, false);
+    }
+    let (dropped, handed) = match outcome {
+        crate::effect::IntentOutcome::Sent { answer } => (None, Some(Handed { answer: answer.clone(), read: read.to_vec(), sources: None, read_bytes: false })),
+        crate::effect::IntentOutcome::Failed { word, .. } => (Some(word.clone()), None),
+        crate::effect::IntentOutcome::NotConfirmed => (Some(crate::effect::words::SEND_NOT_CONFIRMED), None),
+    };
+    (inner_decided(view, &inner, dropped.as_ref(), handed, batch), true)
+}
+
 /// The id a PARKED act's row is kept under in `gate.waiting`: of its call, and apart from the held id of that call
 /// ([`judge::held_of`]), under which an act that waits ON this act is found.
 pub fn parked_of(call: CallId) -> HeldId {

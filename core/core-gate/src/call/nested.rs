@@ -1059,12 +1059,25 @@ impl GateCalls<'_> {
                 crate::effect::RequestFrame::read(request).map_or(Ok(()), |frame| crate::effect::declared(&gate.tables, &self.header.act.verb, &frame))?;
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;
-                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up), never_sent_again: never_sent_again(&gate, &self.pack, call) });
-                // MW-1: an awaited send is journalled the same way; the body is told to wait on it, and the commit
-                // that keeps its act waiting journals it (`waiting::keep`).
-                // TRIAL[mw1-run2]: the act run again after the answer is recorded is not built: the same call would be journalled again.
+                // MW-1 run 2: the act run again after its awaited send's outcome was recorded. The same call answers
+                // with the far side's answer handed over (`waiting::send_decided`), or is refused with the word the
+                // send ended with; nothing is journalled or sent again.
+                // TRIAL[mw1-one-awaited]: one awaited send per run of a body: a second awaited call after the answer takes the same number, and is handed the same answer.
                 if operation.is_some_and(|o| o.is_awaited_send()) {
                     let key = crate::effect::IntentKey { call: self.outer, number: u16::try_from(number).map_err(|_| Refusal::new(crate::effect::words::TOO_MANY_REQUESTS, "one act makes at most 65,535 outside requests"))? };
+                    let held = HeldId(key.awaited().0);
+                    if let Some((_, handed)) = self.handed.as_ref().filter(|(waited, _)| *waited == held) {
+                        return Ok(PortAnswer::Answered(handed.answer.clone()));
+                    }
+                    if let Some((_, refusal)) = self.dropped.as_ref().filter(|(waited, _)| *waited == held) {
+                        return Err(refusal.clone());
+                    }
+                }
+                outside.push(OutsideRequest { port: call.port.clone(), request: request.to_vec(), operation: Some(call.operation.clone()), safe_to_repeat: operation.map(|o| o.safe_to_repeat), bound: bound.cloned(), look_up: operation.map(|o| o.look_up), never_sent_again: never_sent_again(&gate, &self.pack, call) || operation.is_some_and(|o| o.is_awaited_send()) });
+                // MW-1: an awaited send is journalled the same way; the body is told to wait on it, and the commit
+                // that keeps its act waiting journals it (`waiting::keep`).
+                if operation.is_some_and(|o| o.is_awaited_send()) {
+                    let key = crate::effect::IntentKey { call: self.outer, number: number as u16 };
                     return Ok(PortAnswer::Held(core_pack_api::HeldAct(key.awaited().0)));
                 }
                 return Ok(PortAnswer::Journalled(RequestKey { act: self.outer.0, number }));

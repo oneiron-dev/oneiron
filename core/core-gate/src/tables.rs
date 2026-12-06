@@ -117,6 +117,9 @@ pub mod keys {
     /// The bound is per act: an inner act has a sum of its own, and the outer body's bytes wait while the inner one
     /// runs, so a chain of acts inside acts may hold this many bytes once per act of the chain.
     pub const LARGE_BYTES_ACT_MAX: Name = Name::new("gate.large_bytes_act_max_bytes");
+    /// MW-1: how long an awaited send may wait, from the commit that journals it, before it leaves and while it
+    /// is in flight: no send starts at or past it, and the port gives a request in flight up at it.
+    pub const AWAITED_SEND_WAIT_MS: Name = Name::new("gate.awaited_send_wait_ms");
 }
 
 /// The jobs the Gate declares for notions that sit below Schedule and cannot name `JobDecl`
@@ -297,6 +300,19 @@ pub(crate) fn value_at_vault(view: &dyn View, keys: &KeyTable, key: &Name) -> Op
 /// "Keep what was sent": a normal Setting, off by default. It refuses no work and stands before no loss: off, the
 /// Gate keeps of a send only what proves it; on, it keeps the request and the answer until the row the send was
 /// bound to is erased.
+/// The wait of an awaited send by default: ten minutes, as long as a model on a small machine may take.
+pub const AWAITED_SEND_WAIT_DEFAULT_MS: i64 = 600_000;
+
+/// MW-1: the one key of an awaited send, its wait (`keys::AWAITED_SEND_WAIT_MS`), the smaller the stricter.
+pub(crate) fn awaited_send_wait_key() -> KeyDecl {
+    KeyDecl::new(keys::AWAITED_SEND_WAIT_MS, Value::Int(AWAITED_SEND_WAIT_DEFAULT_MS), Value::Int(1), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault])
+}
+
+/// The wait of an awaited send in force at the vault, in ms.
+pub(crate) fn awaited_send_wait_ms(view: &dyn View, keys: &KeyTable) -> u64 {
+    value_at_vault(view, keys, &keys::AWAITED_SEND_WAIT_MS).and_then(|v| v.as_int()).and_then(|ms| u64::try_from(ms).ok()).unwrap_or(AWAITED_SEND_WAIT_DEFAULT_MS as u64)
+}
+
 pub(crate) fn keep_what_was_sent_key() -> KeyDecl {
     KeyDecl::new(keys::KEEP_WHAT_WAS_SENT, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Vault])
 }
@@ -491,7 +507,7 @@ fn gate_part() -> NotionPart {
     let mut p = empty("gate");
     p.part.kinds = crate::kinds::kinds();
     // The undo-send window (`Undo::ByVerbWithin` names it): Setting declares the key, the Gate owns its name.
-    p.part.keys = vec![core_setting::undo_send_window_key(), keep_what_was_sent_key()];
+    p.part.keys = vec![core_setting::undo_send_window_key(), keep_what_was_sent_key(), awaited_send_wait_key()];
     p.part.keys.extend(large_bytes_keys());
     // Need N4: the two effects a pack's verb lists to say that a model answers it, or that it compiles a kit.
     p.part.effects = vec![effect(effects::GATE), effect(core_pack_api::body::EFFECT_A_MODEL_ANSWERS), effect(core_pack_api::body::EFFECT_COMPILES_A_KIT)];

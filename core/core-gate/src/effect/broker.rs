@@ -48,11 +48,13 @@ pub(super) struct Leaving<'a> {
     pub is_look_up: bool,
     /// The pack whose act called the core's verb that made the request ([`IntentRow::called_by`]): its rows sort it.
     pub called_by: Option<&'a Name>,
+    /// MW-1: the time an awaited send has left, worked out by the Gate at the send; the port gives the request up at it.
+    pub within_ms: Option<u64>,
 }
 
 impl<'a> Leaving<'a> {
     pub fn of(row: &'a IntentRow) -> Leaving<'a> {
-        Leaving { verb: &row.verb, hold: row.hold, carried: row.carried.as_ref(), request: &row.request, sent_under: row.key.sent_under(), number: row.key.number, may_repeat: row.idempotent_outside, is_look_up: false, called_by: row.called_by.as_ref() }
+        Leaving { verb: &row.verb, hold: row.hold, carried: row.carried.as_ref(), request: &row.request, sent_under: row.key.sent_under(), number: row.key.number, may_repeat: row.idempotent_outside, is_look_up: false, called_by: row.called_by.as_ref(), within_ms: None }
     }
 }
 
@@ -337,6 +339,7 @@ fn wire_of(leaving: &Leaving, frame: Option<RequestFrame>, placed: Option<&Place
             }),
             payload: f.body,
             is_look_up: leaving.is_look_up,
+            within_ms: leaving.within_ms,
         },
         None => WireRequest {
             act,
@@ -349,6 +352,7 @@ fn wire_of(leaving: &Leaving, frame: Option<RequestFrame>, placed: Option<&Place
             header: None,
             payload: leaving.request.to_vec(),
             is_look_up: false,
+            within_ms: leaving.within_ms,
         },
     }
 }

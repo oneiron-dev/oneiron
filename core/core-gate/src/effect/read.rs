@@ -39,7 +39,7 @@ pub fn read_outside(gate: &mut Gate, header: &ActHeader, carried: Option<&Carrie
         let taken = |n: &u16| before.iter().any(|read| read.key.number == *n);
         left.key.number = (number..=u16::MAX).chain(0..number).find(|n| !taken(n)).ok_or_else(|| Refusal::new(words::SEND_NOT_CONFIRMED, "every number of a read in this act is taken: the marked read cannot be recorded, so it does not leave"))?;
     }
-    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number: left.key.number, may_repeat: Some(!marked), is_look_up: false, called_by: None };
+    let leaving = Leaving { verb: &header.verb, hold: None, carried, request, sent_under: left.sent_under(), number: left.key.number, may_repeat: Some(!marked), is_look_up: false, called_by: None, within_ms: None };
     broker::preflight(gate, &view, &leaving)?;
     // Recorded before it leaves. An act that is run again (after a stale refusal) finds its record and reads again:
     // a read is safe to repeat, and one record says that it left.

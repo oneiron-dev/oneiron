@@ -389,6 +389,10 @@ pub struct WireRequest {
     /// True: this is the look-up's own request, shaped by the pack that sent; a port performs it as one request
     /// and gives the far side's answer back unread (`OutsidePort::look_up`).
     pub is_look_up: bool,
+    /// MW-1: the time an awaited send has left, worked out by the Gate at the send: the port gives the request up
+    /// at it, in place of its own deadline. `None`: the port's own deadline.
+    #[serde(default)]
+    pub within_ms: Option<u64>,
 }
 
 impl WireRequest {

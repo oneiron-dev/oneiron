@@ -83,7 +83,7 @@ pub(crate) use measurement::drop_kept_of_rows_read;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
 pub use waiting::{WaitingAct, parked_of, read_waiting, waiting_key};
 pub use sign::signature_use_of; // the use a caller's own device signs a frame for ("sign this first")
-pub(crate) use waiting::wake_parked;
+pub(crate) use waiting::{send_decided, wake_parked};
 
 use crate::commit::{self, KeptCall};
 use core_pack_api::{AnswerNotAtHand, AskedToRead};

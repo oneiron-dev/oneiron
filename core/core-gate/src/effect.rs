@@ -189,6 +189,8 @@ pub mod words {
     pub const TRY_NOT_SENDABLE: Name = Name::new("gate.send_try_not_sendable");
     /// A login that renews itself got no new value from its issuer: the request did not go on.
     pub const RENEWAL_FAILED: Name = Name::new("gate.renewal_failed");
+    /// MW-1: an awaited send whose wait ran out (`gate.awaited_send_wait_ms`) before it left: nothing is sent.
+    pub const SEND_PAST_DEADLINE: Name = Name::new("gate.send_past_deadline");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -196,6 +198,7 @@ pub mod words {
             SEND_NOT_THERE,
             SEND_OUTCOME_UNKNOWN,
             SEND_NOT_CONFIRMED,
+            SEND_PAST_DEADLINE,
             NO_REQUESTS,
             TOO_MANY_REQUESTS,
             NO_SUCH_INTENT,

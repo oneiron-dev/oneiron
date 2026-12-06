@@ -450,9 +450,22 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
         let refusal = Refusal::new(words::ENVELOPE_CHANGED, "a row the request was made from was erased or redacted since it was served; nothing is sent");
         return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
     }
+    // MW-1: an awaited send has one wait, from the commit that journalled it (`gate.awaited_send_wait_ms`): none
+    // starts at or past its end, and the port is handed the time left to give a request in flight up at it.
+    let awaited = awaited_since(&view, &row.key);
+    let mut within_ms = None;
+    if let Some(since) = awaited {
+        let end = since.saturating_add(crate::tables::awaited_send_wait_ms(&view, &gate.tables.keys));
+        let now = times.authority.0.max(times.recording.0);
+        if now >= end {
+            let refusal = Refusal::new(words::SEND_PAST_DEADLINE, "the awaited send's wait ran out before it left; nothing is sent");
+            return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
+        }
+        within_ms = Some(end - now);
+    }
     *sent_now = true;
     report.sends += 1;
-    let sent = broker::send(gate, &view, &broker::Leaving::of(&row), port.as_ref());
+    let sent = broker::send(gate, &view, &broker::Leaving { within_ms, ..broker::Leaving::of(&row) }, port.as_ref());
     // A login the issuer ended at this send's renewal is ended in custody now, before anything else is tried.
     if let Err(refusal) = super::renewal::settle(gate, times) {
         report.refused.push(refusal);
@@ -464,7 +477,9 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     row.used = sent.used.or(row.used);
     // An answer Secret withheld: the effect is recorded by the far side's status alone, and the refusal is told.
     report.refused.extend(sent.withheld);
-    match far_sides_word(sent.outcome) {
+    // MW-1: the far side's whole answer, of any status, is the outcome of an awaited send: its asker reads it.
+    let outcome = if awaited.is_some() && matches!(&sent.outcome, SendOutcome::Sent { answer } if core_pack_api::FarAnswer::read(answer).is_some()) { sent.outcome } else { far_sides_word(sent.outcome) };
+    match outcome {
         SendOutcome::Sent { answer } => {
             GATE_LIFE.go(S::IntentWritten, M::Send, S::Sent)?;
             GATE_LIFE.go(S::Sent, M::RecordOutcome, S::Closed)?;
@@ -486,6 +501,12 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
             look_up(gate, row, at, port, times, report)
         }
     }
+}
+
+/// MW-1: when an act is kept waiting on the intent `key` as its awaited send, the moment the commit that journalled
+/// it landed (the waiting row's stamp), in ms.
+fn awaited_since(view: &dyn View, key: &IntentKey) -> Option<u64> {
+    view.get(&crate::call::waiting_key(&key.awaited())).map(|row| row.stamp.when.0)
 }
 
 // CHOICE[far-answer-status]: for an effect, the far side's status says whether it took the request; the port only carries the answer.
@@ -784,6 +805,10 @@ pub(super) fn record(
             Err(refusal) => report.refused.push(refusal),
         }
     }
+    // MW-1 run 2: an act kept waiting on this, its awaited send, is owed its next run in this same commit, and is
+    // handed the far side's answer (or the word the send ended with) there, before the intent drops its content.
+    let (handed_over, awaited) = crate::call::send_decided(&view, &row.key, &outcome, &row.read, Batch::new());
+    batch = batch.and(handed_over);
     row.outcome = Some(outcome);
     if !mark_open && !super::keeps_what_was_sent(gate) {
         row = row.without_content();
@@ -820,7 +845,8 @@ pub(super) fn record(
                 Err(refusal) => report.refused.push(refusal),
             }
         }
-        if let Some(kept) = commit::find_call(&view, &row.key.call)
+        // An act that waits on its awaited send keeps its call held: its next run ends it, with its own answer.
+        if let Some(kept) = commit::find_call(&view, &row.key.call).filter(|_| !awaited)
             && matches!(kept.end, ReceiptEnd::IntentWritten | ReceiptEnd::Held)
         {
             // An INNER act (a verb a body called, the entry of a port's filler) keeps its body's own output: the body

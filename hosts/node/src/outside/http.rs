@@ -315,7 +315,7 @@ impl HttpPort {
         let headers: Vec<(&str, &[u8])> = [(ACT_HEADER, act_id.as_bytes())].into_iter().chain(own).chain(placed(wire)).collect();
         let head = head_of(&wire.method, &wire.destination, &wire.path, &wire.query, &headers, wire.payload.len())
             .ok_or_else(|| Lost::BeforeAnyByte("the request's method, path, destination or a header is not one line of HTTP".to_string()))?;
-        self.perform(&wire.destination, reached, &wire.method, &head, &wire.payload)
+        self.perform(&wire.destination, reached, &wire.method, &head, &wire.payload, wire.within_ms)
     }
 
     /// The look-up of `wire`: `GET <look-up path><act's id>` at the request's own destination, with the login
@@ -324,7 +324,7 @@ impl HttpPort {
         let asked = self.reached(&wire.destination).ok().and_then(|reached| Some((reached, reached.look_up.as_ref()?)));
         let Some((reached, path)) = asked else { return LookUp::CannotTell };
         let Some(head) = head_of("GET", &wire.destination, &format!("{path}{}", act.to_hex()), &[], &placed(wire).collect::<Vec<_>>(), 0) else { return LookUp::CannotTell };
-        match self.perform(&wire.destination, reached, "GET", &head, &[]) {
+        match self.perform(&wire.destination, reached, "GET", &head, &[], wire.within_ms) {
             Ok(answer) if answer.status == 200 => LookUp::Sent { answer: answer.encode() },
             Ok(answer) if answer.status == 404 => LookUp::NotThere,
             _ => LookUp::CannotTell,
@@ -332,9 +332,10 @@ impl HttpPort {
     }
 
     /// One request and its whole answer, inside the deadline: in the clear, or inside a TLS session of its own
-    /// when the destination's row says so.
-    fn perform(&self, destination: &str, reached: &Reached, method: &str, head: &[u8], payload: &[u8]) -> Result<FarAnswer, Lost> {
-        let until = Instant::now() + self.network.deadline;
+    /// when the destination's row says so. `within_ms`, the time the Gate says an awaited send has left (MW-1),
+    /// stands in place of the network's one deadline.
+    fn perform(&self, destination: &str, reached: &Reached, method: &str, head: &[u8], payload: &[u8], within_ms: Option<u64>) -> Result<FarAnswer, Lost> {
+        let until = Instant::now() + within_ms.map_or(self.network.deadline, Duration::from_millis);
         let before = |why: String| Lost::BeforeAnyByte(why);
         // A session that cannot be made connects nowhere.
         let session = if reached.over_tls { Some(self.session(destination).map_err(before)?) } else { None };
@@ -771,7 +772,7 @@ mod tests {
     fn wire(own: &[(&str, &str)], placed: Option<&str>, payload: &[u8]) -> Vec<u8> {
         let headers = own.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
         let header = placed.map(|name| (name.to_string(), b"Bearer stand-in-access-0001".to_vec()));
-        let wire = WireRequest { act: act(), number: 0, destination: MAIL.into(), method: "POST".into(), path: "/send".into(), query: Vec::new(), headers, header, payload: payload.to_vec(), is_look_up: false };
+        let wire = WireRequest { act: act(), number: 0, destination: MAIL.into(), method: "POST".into(), path: "/send".into(), query: Vec::new(), headers, header, payload: payload.to_vec(), is_look_up: false, within_ms: None };
         postcard::to_allocvec(&wire).expect("a wire request encodes: plain data")
     }
 
