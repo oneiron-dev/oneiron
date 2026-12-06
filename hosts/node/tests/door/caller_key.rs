@@ -4,7 +4,7 @@
 
 use super::{Folders, PROGRAM, json, stop, text};
 use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, classes, mode_row_id};
-use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput, SearchQuery};
+use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput, READ_ROW, SearchQuery, SeenRow};
 use core_gate::core_body::part_a::setting::{SET, SlotValue};
 use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs, ModeChange, OPEN_ASKS, OpenAskSeen, WRITE_MODE_ROW};
 use core_gate::core_body::part_b::grant::GIVE;
@@ -195,4 +195,86 @@ fn a_call_the_gate_asks_the_device_to_sign_is_signed_and_told_again() {
     assert!(again.status.success() && !text(&again.stderr).contains("signed"), "{} {}", text(&again.stdout), text(&again.stderr));
     assert_eq!(json(&again)["receipt"], answer["receipt"], "the same call's same answer");
     stop(&f, host);
+}
+
+/// The start hook prints each open ask with its identifier, and the identifier is no secret: the Gate's judgement of
+/// the caller protects an ask. A second person with a key of their own (a human, then an agent; each a member at the
+/// vault) who holds the identifier and the effect of an ask of the Owner's is not shown it (by `checkin.open_asks`,
+/// by the start hook, by the row's key) and does not answer it; the ask stays open for the Owner, whose own start
+/// hook prints it with its identifier and its effect, and whose answer settles it.
+#[test]
+fn an_ask_is_kept_from_a_second_person_by_the_gates_judgement_not_by_a_secret_identifier() {
+    let place = host_node::door::new_world_place();
+    let hook = |command: &mut Command| proofs_host::output_of(command.args(["hook", "start"]).env_remove("ONEIRON_AS").env_remove("ONEIRON_PLACE").env_remove("ONEIRON_ROOM"));
+    // Each in a vault of their own: the Owner is then the one person an agent's held act can ask.
+    for (kind, label) in [(PersonKind::Human, "mia"), (PersonKind::Agent, "scout")] {
+        let f = Folders::new();
+        f.make();
+        let host = f.run_with_seats();
+        let folder = f.dir.path().join(label);
+        let agent = matches!(kind, PersonKind::Agent);
+        let second = let_in_with_own_key(&f, kind, label, &folder);
+        done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(second), Some(roles::MEMBER), Default::default(), Reach::Vault, GrantKind::Ordinary)));
+        let folder = folder.to_str().expect("a path");
+
+        // An ask of the Owner's: one more key of that person, whose enrolment is held for the Owner's own confirm.
+        let person = serde_json::to_value(second).expect("an id");
+        let more = f.dir.path().join(format!("{label}-more"));
+        let made = seat(&f, &["key", "new", more.to_str().expect("a path"), "--person", person.as_str().expect("an id in text")]);
+        assert!(made.status.success(), "key new: {}", text(&made.stderr));
+        let enrol = ask(&f.door(), "call", &j!({"verb": ENROL_KEY.as_str(), "args_raw": json(&made)["args_raw"]})).expect("the door answers");
+        assert_eq!(enrol["result"]["answer"], "held", "the enrolment of a key is held for the Owner's confirm: {enrol}");
+        let asks: Vec<OpenAskSeen> = done(&owner(&f, OPEN_ASKS, &()));
+        let [seen] = asks.as_slice() else { panic!("the Owner has one open ask: {asks:?}") };
+        let (id, effect) = (serde_json::to_value(seen.ask).expect("an id"), serde_json::to_value(seen.effect).expect("an id"));
+        let (id, effect) = (id.as_str().expect("an id in text"), effect.as_str().expect("an id in text"));
+
+        // The Owner's start hook prints the ask with its identifier and the effect `checkin.answer` takes.
+        let owners = hook(Command::new(PROGRAM).env("ONEIRON_DOOR", f.door()));
+        let printed = text(&owners.stdout);
+        assert!(owners.status.success() && printed.contains(&format!("- open ask {id} (")) && printed.contains(effect), "{label}: the Owner's hook: {printed} {}", text(&owners.stderr));
+
+        // The second person is not shown it: not among their open asks, not by their start hook, not by the row's key.
+        let listed = seat(&f, &["--as", folder, "call", OPEN_ASKS.as_str(), "null"]);
+        assert!(listed.status.success(), "{label}: their open asks: {} {}", text(&listed.stdout), text(&listed.stderr));
+        let theirs: Vec<OpenAskSeen> = done(&j!({"result": json(&listed)}));
+        assert!(theirs.iter().all(|a| a.ask != seen.ask), "{label} is shown an ask that is not addressed to them: {theirs:?}");
+        let hooked = hook(Command::new(PROGRAM).args(["--as", folder]).env("ONEIRON_DOOR", f.seats()));
+        assert!(hooked.status.success() && !text(&hooked.stdout).contains(id), "{label}: their hook: {} {}", text(&hooked.stdout), text(&hooked.stderr));
+        let row = seat(&f, &["--as", folder, "call", READ_ROW.as_str(), "--args-raw", &hex(&core_checkin::ask::ask_key(seen.ask)), "--place", &place]);
+        assert!(row.status.success(), "{label}: the row by its key: {} {}", text(&row.stdout), text(&row.stderr));
+        let row: Option<SeenRow> = done(&j!({"result": json(&row)}));
+        assert!(row.is_none(), "{label} reads the ask's row by its key: {row:?}");
+
+        // With the identifier and the effect in hand, their answer is refused. An agent's act first waits for a
+        // person's yes (it is held, with an ask of its own): the Owner says yes to it, the host's loop runs it, and
+        // the same call told again says its refusal.
+        let confirm = AnswerArgs { ask: seen.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: seen.effect };
+        let call = format!("the answer of {label}");
+        let answer = || seat(&f, &["--as", folder, "call", ANSWER.as_str(), "--args-raw", &hex(&confirm), "--call", &call]);
+        let mut answered = answer();
+        if agent {
+            assert_eq!(json(&answered)["answer"], "held", "{label}: an agent's act waits for a person's yes: {}", text(&answered.stdout));
+            let open: Vec<OpenAskSeen> = done(&owner(&f, OPEN_ASKS, &()));
+            let [its] = open.iter().filter(|a| a.ask != seen.ask).collect::<Vec<_>>()[..] else { panic!("{label}: one ask of the held act: {open:?}") };
+            let yes = AnswerArgs { ask: its.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: its.effect };
+            let _: () = done(&owner(&f, ANSWER, &yes));
+            let start = Instant::now();
+            while answered.status.success() && json(&answered)["answer"] == "held" {
+                assert!(start.elapsed() < Duration::from_secs(20), "{label}: the held act ends within 20 s of the Owner's yes: {}", text(&answered.stdout));
+                std::thread::sleep(Duration::from_millis(50));
+                answered = answer();
+            }
+        }
+        assert_eq!(answered.status.code(), Some(1), "{label}: their answer is refused: {} {}", text(&answered.stdout), text(&answered.stderr));
+        assert!(json(&answered)["data"]["word"].is_string(), "{label}: refused in the Gate's word: {}", text(&answered.stdout));
+        let still: Vec<OpenAskSeen> = done(&owner(&f, OPEN_ASKS, &()));
+        assert!(still.iter().any(|a| a.ask == seen.ask), "{label}: the ask stays open for the Owner: {still:?}");
+
+        // The Owner's answer settles it, and his hook prints it no more.
+        let _: () = done(&owner(&f, ANSWER, &confirm));
+        let after = hook(Command::new(PROGRAM).env("ONEIRON_DOOR", f.door()));
+        assert!(after.status.success() && !text(&after.stdout).contains(id), "{label}: the Owner's hook after his answer: {}", text(&after.stdout));
+        stop(&f, host);
+    }
 }

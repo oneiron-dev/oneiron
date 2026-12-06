@@ -6,7 +6,8 @@
 //! - `[--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>]`: the turn's words,
 //!   from `--query` or the standard input (plain text, or a hook's JSON with `prompt`), are looked up: the notes
 //!   `notes.find` gives for them, and the kept turns of the room whose text holds them, the best `count` (3) of each,
-//!   each with where it is from; then the person's open asks (`checkin.open_asks`). The lines are printed. With a
+//!   each with where it is from; then the person's open asks (`checkin.open_asks`), each with its identifier and
+//!   its effect, which `checkin.answer` takes. No word is left out for its length. The lines are printed. With a
 //!   room, the start also opens the turn there: one message of an incomplete turn of the person (`talk.turn.post`)
 //!   that names what was recalled and what was asked, so the vault holds that the turn began with its recall.
 //! - `[--as <folder>] hook end [--place <json>] [--room <id>]`: the turn from the standard input (plain text, or
@@ -43,6 +44,7 @@ const ROOM_PAGES: usize = 64;
 const WORDS: usize = 16;
 
 const SMALL_WORDS: &[&str] = &[
+    "a", "i", "am", "an", "as", "at", "be", "by", "do", "go", "he", "if", "in", "is", "it", "me", "my", "no", "of", "on", "or", "so", "to", "up", "us", "we",
     "the", "and", "for", "are", "but", "not", "you", "all", "any", "can", "had", "her", "was", "one", "our", "out", "has", "his", "how", "its",
     "may", "new", "now", "old", "see", "two", "way", "who", "did", "get", "let", "say", "she", "too", "use", "that", "this", "with", "from",
     "what", "when", "where", "which", "will", "would", "there", "their", "them", "then", "than", "they", "have", "been", "were", "into", "your",
@@ -125,15 +127,31 @@ fn words_of_input(text: &str) -> String {
     }
 }
 
-/// The distinct words worth looking up, in their order, lowercased.
-fn words_of(text: &str) -> Vec<String> {
+/// The distinct words of a text, in their order, lowercased. No word is left out for its length: two characters are
+/// a word in Japanese.
+fn all_words(text: &str) -> Vec<String> {
     let mut seen = Vec::new();
     for word in text.split(|c: char| !c.is_alphanumeric()).map(str::to_lowercase) {
-        if word.chars().count() >= 3 && !SMALL_WORDS.contains(&word.as_str()) && !seen.contains(&word) {
+        if !word.is_empty() && !seen.contains(&word) {
             seen.push(word);
         }
     }
     seen
+}
+
+/// The words of the turn that are looked up: those that are no small word of English; when the turn has no other
+/// word, all of its words, so that every turn that is not empty is looked up.
+fn words_of(text: &str) -> Vec<String> {
+    let all = all_words(text);
+    let carrying: Vec<String> = all.iter().filter(|w| !SMALL_WORDS.contains(&w.as_str())).cloned().collect();
+    if carrying.is_empty() { all } else { carrying }
+}
+
+/// How many of `words` the text holds: a word as one of the text's words, and a word that is not ASCII (Japanese is
+/// written without spaces) anywhere in the text.
+fn held_of(words: &[String], text: &str) -> usize {
+    let (lower, held) = (text.to_lowercase(), all_words(text));
+    words.iter().filter(|w| if w.is_ascii() { held.contains(w) } else { lower.contains(w.as_str()) }).count()
 }
 
 fn one_line(text: &str, most: usize) -> String {
@@ -250,8 +268,7 @@ impl Hook {
                                 let text: Vec<String> =
                                     t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).filter(|m| !m.starts_with(OPENED)).map(str::to_string).collect();
                                 let text = text.join(" ");
-                                let held = words_of(&text);
-                                let n = words.iter().filter(|w| held.contains(w)).count();
+                                let n = held_of(&words, &text);
                                 (n > 0).then(|| (n, t["row"]["at"].clone(), t, text))
                             })
                             .collect();
@@ -268,7 +285,14 @@ impl Hook {
         match self.call("checkin.open_asks", "null") {
             Ok(asks) => {
                 for ask in asks["output"].as_array().into_iter().flatten() {
-                    lines.push(format!("- open ask {} ({}), asked by {}, {}", text_of(&ask["id"]), text_of(&ask["class"]), text_of(&ask["asker"]), one_line(&text_of(&ask["state"]), 200)));
+                    lines.push(format!(
+                        "- open ask {} ({}), asked by {}, on rung {}; checkin.answer takes it with the effect {}",
+                        text_of(&ask["ask"]),
+                        text_of(&ask["class"]),
+                        text_of(&ask["asker"]),
+                        text_of(&ask["rung"]),
+                        text_of(&ask["effect"])
+                    ));
                 }
             }
             Err(e) => eprintln!("oneiron hook: the open asks are not read: {e}"),
@@ -409,6 +433,17 @@ mod tests {
         assert_eq!(words_of_input("{\"prompt\":\"walnut grafting\",\"session_id\":\"s\"}"), "walnut grafting");
         assert_eq!(words_of_input("{\"hook_event_name\":\"SessionStart\"}"), "");
         assert_eq!(words_of_input("walnut grafting"), "walnut grafting");
+    }
+
+    #[test]
+    fn no_word_is_left_out_for_its_length_and_no_turn_for_its_small_words() {
+        assert_eq!(words_of("漢字 の 印刷"), vec!["漢字", "の", "印刷"]);
+        assert_eq!(words_of("the CI of it"), vec!["ci"]);
+        assert_eq!(words_of("who is it?"), vec!["who", "is", "it"]);
+        assert_eq!(words_of(" ?! "), Vec::<String>::new());
+        let words = vec!["漢字".to_string(), "walnut".to_string()];
+        assert_eq!(held_of(&words, "漢字の印刷はwalnutsの後"), 1);
+        assert_eq!(held_of(&words, "The Walnut, 漢字"), 2);
     }
 
     #[test]
