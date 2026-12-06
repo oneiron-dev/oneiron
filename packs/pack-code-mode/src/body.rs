@@ -173,7 +173,7 @@ impl CodeModeBody {
             Some(RunState::AwaitingReview) => {
                 return Err(Refusal::new(
                     words::REVIEW_NEEDED,
-                    format!("a program opened while {} was on waits on a reviewer's yes stored on this run (none can be given yet: G171); codemode.cancel ends it", keys::OUTSIDE_CODE_REVIEW),
+                    format!("a program parked for review while {} was on, at its opening or a resume, waits on a reviewer's yes stored on this run (none can be given yet: G171); codemode.cancel ends it", keys::OUTSIDE_CODE_REVIEW),
                 ));
             }
             _ => {}

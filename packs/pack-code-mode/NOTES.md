@@ -1,4 +1,15 @@
-# pack-code-mode: notes of the first build (core wave, run 1) and its mend runs (runs 2, 3 and 4)
+# pack-code-mode: notes of the first build (core wave, run 1) and its mend runs (runs 2 to 5)
+
+- MEND RUN 5, A SHORT ONE BEFORE THE FIRST LANDING (a reading of run 4: two MED lines).
+  - A RESUME READS THE REVIEW KEY AS AN OPENING DOES: while `codemode.outside_code.review` is on, a resume parks the
+    run for review (`AwaitingReview`) and starts no guest, also a run opened with the key off; the key is read at the
+    call's place AND at the run's own place (`core.setting_at`; the key may be set at a project, and a resume called
+    at the wider place no longer runs a run whose project turned the key on). A read the core refuses reads as on.
+    Doors: `tests/code_mode/mend_four.rs`. A parked run's end row replaces its earlier failure; its journal stays.
+  - TODAY'S LIMIT, PINNED: a replay matches the verb and the call's number only (an entry keeps no args), so the same
+    verb with other args answers from the journal, not `codemode.diverged`. Harmless while the pack's Grant is empty;
+    the pin `todays_limit_replay_matches_verb_and_number_only_so_other_args_answer_from_the_journal` must turn red
+    the day a Grant is carried (c-carried-1b), and the run after it mends the match.
 
 - MEND RUN 4, THE LAST (a reading of run 3: 2 HIGH, 3 MED, 2 LOW; the lead's five rulings). The pack stands READY with
   what is open said below.
