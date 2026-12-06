@@ -168,6 +168,19 @@ fn an_agent_whose_key_the_owner_enrolled_writes_as_the_agent_from_the_seats_side
     stop(&f, host);
 }
 
+/// A seat's key signs in any number of holders at once (its hooks, its MCP server, a read): the folder's lock guards
+/// the making of the key, not the life of one that signs with it. A second making over it is still refused.
+#[test]
+fn a_key_of_ones_own_is_open_in_several_holders_at_once() {
+    use host_node::door::OwnKey;
+    let f = Folders::new();
+    let folder = f.dir.path().join("seat");
+    let made = OwnKey::make(&folder).expect("the key is made");
+    let (one, two) = (OwnKey::open(&folder).expect("a first holder beside the maker"), OwnKey::open(&folder).expect("a second holder beside the first"));
+    assert!(made.public() == one.public() && one.public() == two.public(), "each holds the one key");
+    assert!(OwnKey::make(&folder).is_err_and(|e| e.starts_with("host.key_here")), "nothing is made over a key");
+}
+
 /// 3b: a person's own change of a Setting is an act her own key must sign: the Gate answers the first telling
 /// `gate.sign_this_first`, the program signs the act it was asked, hands it in and tells the same call again, and
 /// the change lands as hers.

@@ -628,14 +628,17 @@ impl OwnKey {
         let public = keystore.public(&handle).ok_or("host.key_folder: the keystore keeps no key it made")?;
         let named = serde_json::to_string(&public).map_err(|e| e.to_string())?;
         std::fs::write(folder.join(OWN_KEY_FILE), named + "\n").map_err(|e| format!("host.key_folder: {}: {e}", folder.display()))?;
-        Ok(OwnKey { keystore, handle, public })
+        // The folder's lock is held for this write and no longer: the key is read back as every later use reads it.
+        drop(keystore);
+        OwnKey::open(folder)
     }
 
-    /// Opens the key `make` made in `folder`.
+    /// Opens the key `make` made in `folder`, to sign with it. The folder is read and nothing of it is held
+    /// (`Keystore::read`): the hooks, the MCP server and every call of one seat sign with its key at the same time.
     pub fn open(folder: &Path) -> Result<OwnKey, String> {
         let named = std::fs::read_to_string(folder.join(OWN_KEY_FILE)).map_err(|e| format!("host.no_key: {} names no key ({e}); `key new` makes one", folder.display()))?;
         let public: PublicKey = serde_json::from_str(named.trim()).map_err(|e| format!("host.no_key: {OWN_KEY_FILE} does not read: {e}"))?;
-        let keystore = Keystore::open(folder).map_err(|r| r.to_string())?;
+        let keystore = Keystore::read(folder).map_err(|r| r.to_string())?;
         let handle = KeyHandle(public.id());
         if keystore.public(&handle) != Some(public) {
             return Err(format!("host.no_key: the keystore in {} does not keep the key it names", folder.display()));

@@ -9,7 +9,8 @@
 //!
 //! On disk it is a folder on this machine, outside the Store: `machine.key` (32 random bytes, mode
 //! 0600) and `keystore.sealed` (the contents in the one envelope format, sealed under the machine
-//! key), replaced whole and atomically on every change, and `keystore.lock`, held while open.
+//! key), replaced whole and atomically on every change, and `keystore.lock`, held by the folder's one
+//! writer while it has the keystore open ([`Keystore::open`]); a reader takes no lock ([`Keystore::read`]).
 //! A real machine keeps the machine key in the operating system's keystore (NOTES.md).
 //!
 //! Second pass: the witness of a commit ([`witness`], store-15), the file key found by a name kept
@@ -192,6 +193,8 @@ impl Keystore {
 
     /// Opens the keystore in `folder`, or makes a new one there. The folder must lie outside the
     /// Store and outside every backup; Secret cannot check that, the host chooses the folder.
+    /// The opener is the folder's writer and holds `keystore.lock` for as long as it is open: one
+    /// writer at a time. [`Keystore::read`] takes no lock.
     pub fn open(folder: &Path) -> Result<Keystore, Refusal> {
         fs::create_dir_all(folder).map_err(|e| io_refusal("make its folder", e))?;
         #[cfg(unix)]
@@ -212,14 +215,9 @@ impl Keystore {
             }
             Err(fs::TryLockError::Error(e)) => return Err(io_refusal("lock its folder", e)),
         }
-        let sealed_path = folder.join(SEALED_FILE);
-        let sealed_exists = sealed_path.exists();
-        let machine_key = match fs::read(folder.join(MACHINE_KEY_FILE)) {
-            Ok(mut bytes) => {
-                let key: Option<[u8; 32]> = bytes.as_slice().try_into().ok();
-                wipe_vec(&mut bytes);
-                Secret32(key.ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the machine key file is not 32 bytes"))?)
-            }
+        let sealed_exists = folder.join(SEALED_FILE).exists();
+        let machine_key = match read_machine_key(folder) {
+            Ok(key) => key?,
             Err(e) if e.kind() == ErrorKind::NotFound && !sealed_exists => make_machine_key(folder)?,
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 return Err(Refusal::new(
@@ -231,22 +229,7 @@ impl Keystore {
         };
         let mut ks = Keystore::in_memory();
         if sealed_exists {
-            let sealed = fs::read(&sealed_path).map_err(|e| io_refusal("read its file", e))?;
-            let mut plain = open_with(&machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &sealed)
-                .ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file does not open under the machine key"))?;
-            // The part keys end the contents and are read last, strictly; a tail this build does not read has its own word.
-            let read = match ks.decode(&plain) {
-                None => Err(Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file is not of a known form")),
-                Some(mut tail) => match part_keys::decode(&mut tail) {
-                    Some(keys) => {
-                        ks.part_keys = keys;
-                        Ok(())
-                    }
-                    None => Err(Refusal::new(words::KEYSTORE_PART_KEYS_NOT_READ, "the keystore file opens, and the part keys at its end are not as this build writes them (an algorithm outside its catalogue, a half of another length, entries out of their order or past their count): another build wrote them, or they are damaged; the file is left as it is, and opens under the build that wrote it")),
-                },
-            };
-            wipe_vec(&mut plain);
-            read?;
+            ks.read_sealed(folder, &machine_key)?;
         }
         ks.disk = Some(Disk { folder: folder.to_path_buf(), machine_key, _lock: lock });
         if !sealed_exists {
@@ -254,6 +237,39 @@ impl Keystore {
             ks.save()?;
         }
         Ok(ks)
+    }
+
+    /// Reads the keystore in `folder` as it stands, to sign and open with its keys, and holds nothing of the
+    /// folder: no lock is taken, so any number of processes read one folder at the same time, beside each other
+    /// and beside the writer that holds it open (the sealed file is replaced whole by a rename: a read sees it
+    /// old or new). `keystore.lock` guards the folder's writer ([`Keystore::open`]), not its readers. What is
+    /// read lives in memory ([`Keystore::is_on_disk`] is false): no change of it reaches the folder. A key of
+    /// one's own, made once and then only signed with (a seat's), is read so by each of its processes.
+    pub fn read(folder: &Path) -> Result<Keystore, Refusal> {
+        let machine_key = read_machine_key(folder).map_err(|e| io_refusal("read the machine key", e))??;
+        let mut ks = Keystore::in_memory();
+        ks.read_sealed(folder, &machine_key)?;
+        Ok(ks)
+    }
+
+    /// The contents of the sealed file in `folder`, opened under `machine_key`, into this empty keystore.
+    fn read_sealed(&mut self, folder: &Path, machine_key: &Secret32) -> Result<(), Refusal> {
+        let sealed = fs::read(folder.join(SEALED_FILE)).map_err(|e| io_refusal("read its file", e))?;
+        let mut plain = open_with(&machine_key.0, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &sealed)
+            .ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file does not open under the machine key"))?;
+        // The part keys end the contents and are read last, strictly; a tail this build does not read has its own word.
+        let read = match self.decode(&plain) {
+            None => Err(Refusal::new(words::KEYSTORE_DAMAGED, "the keystore file is not of a known form")),
+            Some(mut tail) => match part_keys::decode(&mut tail) {
+                Some(keys) => {
+                    self.part_keys = keys;
+                    Ok(())
+                }
+                None => Err(Refusal::new(words::KEYSTORE_PART_KEYS_NOT_READ, "the keystore file opens, and the part keys at its end are not as this build writes them (an algorithm outside its catalogue, a half of another length, entries out of their order or past their count): another build wrote them, or they are damaged; the file is left as it is, and opens under the build that wrote it")),
+            },
+        };
+        wipe_vec(&mut plain);
+        read
     }
 
     /// True when the keystore lives in a folder.
@@ -916,6 +932,14 @@ fn private_file(path: &Path, create_new: bool) -> std::io::Result<File> {
         o.mode(0o600);
     }
     o.open(path)
+}
+
+/// The machine key in `folder`: the file's error when it does not read, a refusal when it is not 32 bytes.
+fn read_machine_key(folder: &Path) -> std::io::Result<Result<Secret32, Refusal>> {
+    let mut bytes = fs::read(folder.join(MACHINE_KEY_FILE))?;
+    let key: Option<[u8; 32]> = bytes.as_slice().try_into().ok();
+    wipe_vec(&mut bytes);
+    Ok(key.map(Secret32).ok_or_else(|| Refusal::new(words::KEYSTORE_DAMAGED, "the machine key file is not 32 bytes")))
 }
 
 fn make_machine_key(folder: &Path) -> Result<Secret32, Refusal> {

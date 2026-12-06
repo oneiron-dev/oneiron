@@ -22,7 +22,9 @@ The second pass (wave w6, same day) is the last part of this file, "Second pass"
   same format, bound to the piece's number (`FILE_SEAL_FORMAT` is the envelope's version byte). The fixed surface is unchanged.
 - **The keystore** (`src/keystore.rs`). `Keystore::in_memory()` as before. `Keystore::open(folder)` makes or opens a folder on this
   machine with `machine.key` (32 random bytes, mode 0600), `keystore.sealed` (all contents, sealed under the machine key, replaced
-  whole by write-and-rename on every change) and `keystore.lock` (held with `File::try_lock`, so one process opens it at a time).
+  whole by write-and-rename on every change) and `keystore.lock` (held with `File::try_lock` by the folder's writer, so one process
+  opens it to write at a time). `Keystore::read(folder)` reads the two files as they stand into memory and takes no lock: any number
+  of processes sign with one folder's keys at once, beside its writer (a seat's own key: its hooks, its MCP server, a read).
   It keeps the signing keys, one file key per store (`file_key(store)`: get or make), one wrapping key per version of every kept
   value, and the index of known values with its own index key. **A real machine would keep the machine key in the operating
   system's keystore** (macOS Keychain, the Secret Service or a TPM on Linux, DPAPI on Windows). A plain file beside the sealed file

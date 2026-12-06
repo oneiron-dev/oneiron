@@ -178,6 +178,31 @@ fn a_keystore_is_opened_by_one_process_and_not_without_its_machine_key() {
     assert_eq!(Keystore::open(dir.path()).unwrap_err().word, words::KEYSTORE_DAMAGED, "another machine key");
 }
 
+/// The lock guards the folder's writer, not its readers: any number read and sign at once, beside the writer.
+#[test]
+fn a_keystore_is_read_by_any_number_at_once_beside_its_one_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(Keystore::read(dir.path()).unwrap_err().word, words::KEYSTORE_IO, "an empty folder holds nothing to read");
+    assert!(!dir.path().join("machine.key").exists(), "a read makes nothing");
+    let mut writer = Keystore::open(dir.path()).unwrap();
+    let h = writer.generate();
+    let public = writer.public(&h).unwrap();
+    let (mut one, two) = (Keystore::read(dir.path()).unwrap(), Keystore::read(dir.path()).unwrap());
+    for reader in [&one, &two] {
+        assert!(!reader.is_on_disk());
+        assert!(verify(&public, A, b"m", &reader.sign(&h, A, b"m").unwrap()));
+    }
+    assert_eq!(Keystore::open(dir.path()).unwrap_err().word, words::KEYSTORE_LOCKED, "still one writer");
+    let only_in_memory = one.generate();
+    drop(writer);
+    assert!(Keystore::read(dir.path()).unwrap().public(&only_in_memory).is_none(), "a reader's change does not reach the folder");
+    let again = Keystore::open(dir.path()).expect("readers keep no writer out");
+    assert_eq!(again.public(&h), Some(public));
+    drop(again);
+    std::fs::write(dir.path().join("machine.key"), [7u8; 32]).unwrap();
+    assert_eq!(Keystore::read(dir.path()).unwrap_err().word, words::KEYSTORE_DAMAGED, "another machine key");
+}
+
 // ---- the invariants -----------------------------------------------------------------------
 
 #[test]

@@ -28,6 +28,14 @@ its own keyed door (row m2-seat-door): the seats' side of the door (`run --seats
 key or not carried. `seat.sh` opens it in a step's own vault; the trial vault's units open it beside the vault's folder. `bash tools/m2/rehearse.sh` runs the whole kit with a company
 named rehearsal in a throwaway vault and prints `rehearsal green: ...` or `rehearsal red: ...`; it counts for nothing in step 7.
 
+`bash tools/m2/seat_key_at_once.sh` (row hole-seat-key): a seat's key serves its hooks, its MCP server and a read at the same
+time. Alone, in its own vault on one machine: the seat's MCP server is kept open, and beside it, with the same key folder, run
+`hook start`, a read through the keyed door, `hook end`, four reads started at the same moment and a second MCP server; it
+prints `seat key at once: green` or `seat key at once: red: <the first call that was refused or did not load>`. The piece: a
+key of one's own is read to sign and nothing of its folder is held (`OwnKey::open`, hosts/node/src/door.rs, on
+`Keystore::read`, core/core-secret/src/keystore.rs); `keystore.lock` guards the folder's writer (`key new`, a host's own
+keystore), not a process that signs.
+
 `bash tools/m2/model_beside.sh` (row m2-model-beside): the door answers while a model call is open. Alone, in its own vault on A
 and on B, with a model server of its own that holds its answer 30 seconds (`held_model.py`); it prints `model beside green: ...`
 or `model beside red: ...`. The piece that runs an effect beside the host's loop is `hosts/node/src/outside/beside.rs`: a port
