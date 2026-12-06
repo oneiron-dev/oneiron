@@ -273,6 +273,23 @@ mod tests {
         assert_eq!(stored.len(), 1 + 1 + "notes.read".len() + 1 + 1 + 1, "number, verb, two moments, the marker: nothing else");
     }
 
+    /// TODAY'S LIMIT (the reading of code-mode-4 on `strict_replay_answer`): a replay matches the verb and the
+    /// number only. An entry keeps no args (ruling 4 of the third mend) and the cursor is handed none, so the same
+    /// verb called again with other args answers from the journal and is not `codemode.diverged`. Harmless while the
+    /// pack's Grant is empty; once a Grant is carried (c-carried-1b) the same verb with other args may be a
+    /// different write. THIS TEST MUST TURN RED the day a Grant is carried: the run after c-carried-1b mends the
+    /// match and turns this pin into the door that the changed args stop with `codemode.diverged`.
+    #[test]
+    fn todays_limit_replay_matches_verb_and_number_only_so_other_args_answer_from_the_journal() {
+        // The first making called `notes.write` with the args `first-args`; the entry keeps the verb and the number.
+        let entries = vec![entry(0, "notes.write", CallAnswer::Inline(b"wrote first-args".to_vec()))];
+        // The re-run calls `notes.write` with the args `other-args`: the replay is handed the verb alone.
+        let mut cursor = JournalCursor::new(&entries);
+        assert_eq!(cursor.replay_next("notes.write"), Ok(&CallAnswer::Inline(b"wrote first-args".to_vec())), "answered from the journal");
+        assert!(cursor.is_complete(), "the call with other args consumed the entry: no divergence, no live call");
+        assert_eq!(strict_replay_answer(&entries[0], 0, "notes.write"), Ok(&entries[0].answer), "the strict match reads verb and number only");
+    }
+
     #[test]
     fn an_entry_at_another_number_is_a_drift() {
         let entries = journal();
