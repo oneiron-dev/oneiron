@@ -64,7 +64,6 @@ fn job_cursor_key() -> RowKey {
     RowKey::by_id(kinds::TABLE_CURSOR, Id::of(CURSOR_KEY, &[b"the upkeep's job"]))
 }
 
-/// The claim a cursor row is written from: the one whose key it holds to go on after, if any.
 /// The index among the claims a run read (in key order, so one subject's claims stand together) of the first claim
 /// about `subject`: where a run stops before a subject it could not finish, a refused strength write and a refused
 /// read of the subject's claims alike. `None` when no claim of it was read.
@@ -72,6 +71,7 @@ pub fn stop_before_subject<'a>(read: impl IntoIterator<Item = &'a RowKey>, subje
     read.into_iter().position(|key| claim_of_key(key).is_some_and(|(of, _)| of == subject))
 }
 
+/// The claim a cursor row is written from: the one whose key it holds to go on after, if any.
 pub fn cursor_written_from(cursor: &CursorRow) -> Option<RowKey> {
     cursor.after.as_ref().map(|after| RowKey::new(TABLE_CLAIM, after.clone()))
 }

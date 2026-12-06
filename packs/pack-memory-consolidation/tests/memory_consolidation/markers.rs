@@ -169,6 +169,10 @@ fn a_full_run_whose_last_claim_is_still_proposed_keeps_its_place_and_the_next_ru
             break;
         }
     }
+    assert!(
+        runs.iter().any(|c| c.after.is_some() && c.refused >= 1 && c.refused_word.as_deref() == Some("memory.source_not_approved")),
+        "a run that stopped on the proposed claim kept its place and counted the refusal: {runs:?}"
+    );
     let last = runs.last().expect("a run");
     assert_eq!((last.pass_began, last.after.clone()), (None, None), "the pass ended: {runs:?}");
     assert!(last.claims < pack_memory_consolidation::body::CLAIMS_PER_RUN_AT_MOST as u32, "the last run read the later claims, not the same full window: {runs:?}");
