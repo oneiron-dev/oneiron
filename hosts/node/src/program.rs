@@ -355,6 +355,30 @@ fn machine_of(text: &str) -> Option<MachineId> {
 }
 
 fn key_new(folder: &str, person: Option<&str>) -> ExitCode {
+    // Everything that can fail on an argument or at the door is found first: the folder's key is made only once the
+    // command can finish, so a corrected command run again finds the folder still new.
+    let enrol = match person {
+        None => None,
+        Some(person) => {
+            let Ok(person) = serde_json::from_value::<core_people::PersonId>(json!(person)) else { return bad(&format!("the person is no id: {person}")) };
+            let Some(at) = door::found_door() else {
+                eprintln!("host.no_door: the vault's id is read at the door; set {DOOR_VAR} to it");
+                return ExitCode::from(2);
+            };
+            let vault = match door::ask(&at, "status", &json!({})) {
+                Ok(answer) => answer.pointer("/result/vault").cloned().unwrap_or(Value::Null),
+                Err(e) => {
+                    eprintln!("host.door: {e}");
+                    return ExitCode::from(4);
+                }
+            };
+            let vault = match serde_json::from_value::<Option<core_vault::VaultId>>(vault) {
+                Ok(vault) => vault,
+                Err(e) => return bad(&format!("the door's vault does not read: {e}")),
+            };
+            Some((vault, person))
+        }
+    };
     let key = match OwnKey::make(std::path::Path::new(folder)) {
         Ok(key) => key,
         Err(e) => {
@@ -363,23 +387,7 @@ fn key_new(folder: &str, person: Option<&str>) -> ExitCode {
         }
     };
     let mut made = json!({"key": key.public(), "folder": folder});
-    if let Some(person) = person {
-        let Ok(person) = serde_json::from_value::<core_people::PersonId>(json!(person)) else { return bad(&format!("the person is no id: {person}")) };
-        let Some(at) = door::found_door() else {
-            eprintln!("host.no_door: the vault's id is read at the door; set {DOOR_VAR} to it");
-            return ExitCode::from(2);
-        };
-        let vault = match door::ask(&at, "status", &json!({})) {
-            Ok(answer) => answer.pointer("/result/vault").cloned().unwrap_or(Value::Null),
-            Err(e) => {
-                eprintln!("host.door: {e}");
-                return ExitCode::from(4);
-            }
-        };
-        let vault = match serde_json::from_value::<Option<core_vault::VaultId>>(vault) {
-            Ok(vault) => vault,
-            Err(e) => return bad(&format!("the door's vault does not read: {e}")),
-        };
+    if let Some((vault, person)) = enrol {
         let args = key.enrol_args(vault, person);
         made["enrol_key"] = serde_json::to_value(&args).unwrap_or(Value::Null);
         made["args_raw"] = json!(core_base::hex::encode(&postcard::to_allocvec(&args).expect("plain data")));
