@@ -7,7 +7,10 @@
 # A scratch copy of tools/m2 and tools/m1 (lane.sh sources attach.sh, which sources ../m1/lib.sh) gets one more comment line
 # at the end of lane.sh's header; lane.sh run with no verb must exit 2 and print its header from line 2 through that line,
 # the added line last. And no file under tools/m2 holds a counted usage line: a sed range of two line numbers, or a head or
-# tail with a count, that reads the script itself ("$0" or BASH_SOURCE). Runs no program and starts no vault.
+# tail with a count, that reads the script itself ("$0" or BASH_SOURCE), but for the booked copies named in BOOKED below:
+# a batch read's booked check is copied into the tree byte for byte and never edited, so its count never drifts and no
+# merge meets it there (q62); a row that copies another booked file with a counted usage line names it in BOOKED.
+# Runs no program and starts no vault.
 # One line: "usage_header: green (...)" or "usage_header: red (<what failed>)". Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -16,6 +19,8 @@ exec < /dev/null
 T=$(mktemp -d /tmp/m2-usage-header.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 WHY=""
+# the booked copies under tools/m2 that hold a counted usage line as booked (file name, its finding)
+BOOKED="team2_restore_held_handin.sh"  # TEAM2-04
 
 usage_header() {
   mkdir -p "$T/tools" && cp -R "$HERE" "$T/tools/m2" && cp -R "$HERE/../m1" "$T/tools/m1" \
@@ -36,11 +41,14 @@ usage_header() {
   local counted
   counted=$(grep -rnIE -e "sed +-n +['\"]?[0-9]+,[0-9]+p['\"]? +\"?\\\$(0|\{0\}|\{BASH_SOURCE)" \
                        -e "(head|tail) +(-n *)?[-+]?[0-9]+ +\"?\\\$(0|\{0\}|\{BASH_SOURCE)" "$HERE" | sed "s|^$HERE/|tools/m2/|")
+  local booked
+  booked=$(awk -F: -v names=" $BOOKED " 'index(names, " " substr($1, 10) " ")' <<< "$counted" | cut -d: -f1 | sort -u | grep -c .)
+  counted=$(awk -F: -v names=" $BOOKED " '!index(names, " " substr($1, 10) " ")' <<< "$counted")
   [ -z "$counted" ] \
     || { WHY="$(grep -c . <<< "$counted") counted usage lines under tools/m2, the first: $(head -3 <<< "$counted" | cut -c1-160 | tr '\n' ' ')"; return 1; }
   local scripts
   scripts=$(grep -rlIE "^#!.*(bash|sh)" "$HERE" | grep -c .)
-  WHY="the copy of lane.sh with one more header line (line $((end + 1))) prints its header lines 2 to $((end + 1)), the added line last, and exits 2; none of the $scripts shell scripts under tools/m2 holds a counted usage line"
+  WHY="the copy of lane.sh with one more header line (line $((end + 1))) prints its header lines 2 to $((end + 1)), the added line last, and exits 2; none of the $scripts shell scripts under tools/m2 holds a counted usage line, but the $booked booked copies named in BOOKED"
 }
 
 if usage_header; then echo "usage_header: green ($WHY)"; exit 0; else echo "usage_header: red (${WHY:-no answer})"; exit 1; fi
