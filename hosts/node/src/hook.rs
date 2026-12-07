@@ -3,16 +3,21 @@
 //! `Stop`); a company's loop runs the same two commands around each turn. Both speak at the door as the person whose
 //! key `--as <folder>` names (else as the door's own holder), and neither asks a model.
 //!
-//! - `[--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>]`: the turn's words,
-//!   from `--query` or the standard input (plain text, or a hook's JSON with `prompt`), are looked up: the notes
-//!   `notes.find` gives for them, and the kept turns of the room whose text holds them, the best `count` (3) of each,
-//!   each with where it is from; then the person's open asks (`checkin.open_asks`), each with its identifier and
-//!   its effect, which `checkin.answer` takes. No word is left out for its length. The lines are printed. With a
-//!   room, the start also opens the turn there: one message of an incomplete turn of the person (`talk.turn.post`)
-//!   that names what was recalled and what was asked, so the vault holds that the turn began with its recall.
+//! - `[--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>]`: first, at a place,
+//!   the person's own newest note of kind `plan` (the notes pack's kind; `notes.list` gives the newest first by the
+//!   time its row was stamped), as it reads now: its id, its kind, its version (the pin `memory.read_document_at`
+//!   takes) and its text, whatever the words find. Then the turn's words, from `--query` or the standard input
+//!   (plain text, or a hook's JSON with `prompt`), are looked up: the notes `notes.find` gives for them, the best
+//!   `2 * count` (count 3) with the plan's line, each with its id and kind. A kept turn of the start's own room is
+//!   no recall line while the notes hold any of the words: the harness has the room's turns and the person pages
+//!   them; only when no note holds them are the best `count` of the room's newest turns that do recalled. Then the
+//!   person's open asks (`checkin.open_asks`), each with its identifier and its effect, which `checkin.answer`
+//!   takes. No word is left out for its length. The lines are printed. With a room, the start also opens the turn
+//!   there: one message of an incomplete turn of the person (`talk.turn.post`) that names what was recalled and
+//!   what was asked, so the vault holds that the turn began with its recall.
 //!   A start is three requests at the door, however much the vault holds: the key's proofs for its calls, the
-//!   recall (the door's `calls`: the search, the room, the asks), and the post. Only a room of more turns than
-//!   one page of `talk.read.room` adds one call for each further page.
+//!   recall (the door's `calls`: the search, the plans, one page of the room, the asks), and the plan's text read
+//!   with the post that opens the turn (`calls` again).
 //! - `[--as <folder>] hook end [--place <json>] [--room <id>]`: the turn from the standard input (plain text, or
 //!   Claude Code's `Stop` JSON, whose `transcript_path` gives what was asked and what was said) is kept as a turn of
 //!   the person in the room (`talk.turn.post`): it goes on with the turn the person's last start opened and
@@ -44,6 +49,12 @@ pub const WROTE: &str = "wrote: ";
 
 /// How many of the turn's words are looked up.
 const WORDS: usize = 16;
+/// The kind of note that holds a person's plan: the notes pack's own kind, as a company registers it.
+pub const PLAN_KIND: &str = "plan";
+/// How many of the place's newest plans a start reads to find the person's own: one bounded read.
+const PLANS: usize = 16;
+/// How many of the room's newest turns a start reads: one page, never the whole room.
+const ROOM_TURNS: usize = 64;
 
 const SMALL_WORDS: &[&str] = &[
     "a", "i", "am", "an", "as", "at", "be", "by", "do", "go", "he", "if", "in", "is", "it", "me", "my", "no", "of", "on", "or", "so", "to", "up", "us", "we",
@@ -191,6 +202,37 @@ fn read_room_args(room: &str, after: &Value) -> String {
     format!("{{\"room\":{},\"after\":{after},\"rows\":null}}", json!(room))
 }
 
+/// The room's newest `rows` turns, newest first: one page, whatever the room holds (every page names the head).
+fn newest_room_args(room: &str, rows: usize) -> String {
+    format!("{{\"room\":{},\"after\":null,\"rows\":{rows},\"order\":\"NewestFirst\"}}", json!(room))
+}
+
+/// The arguments of `talk.turn.post`: a turn after `head`, or further messages of the person's own open turn.
+fn post_args(room: &str, head: &Value, continues: &Value, text: &str, end: &str) -> String {
+    format!(
+        "{{\"placing\":{{\"room\":{},\"thread\":null,\"head\":{head},\"answers\":null,\"addressed\":[],\"once_for\":null,\"continues\":{continues},\"regenerates\":null,\"started_session\":null}},\"parts\":[{{\"text\":{},\"quote\":null}}],\"end\":{}}}",
+        json!(room),
+        json!(text),
+        json!(end)
+    )
+}
+
+const POST: &str = "talk.turn.post";
+
+/// A post's answer: done, or what it said instead.
+fn posted_done(posted: Result<Value, String>) -> Result<Value, String> {
+    match posted {
+        Ok(posted) if posted["answer"] == "done" => Ok(posted),
+        Ok(posted) => Err(format!("{POST} answered {}, not done", one_line(&posted.to_string(), 300))),
+        Err(e) => Err(e),
+    }
+}
+
+/// The line of a note found or listed: its id, its title, its kind and its writer.
+fn note_line(note: &Value) -> String {
+    format!("- note {}: \"{}\" (a note of kind {}, written by {})", text_of(&note["note"]), one_line(&text_of(&note["title"]), 200), text_of(&note["kind"]), text_of(&note["writer"]))
+}
+
 impl Hook {
     /// The params of one call; with `told`, under its name and with its proof.
     fn params(&self, verb: &str, args: &str, told: Option<&Told>) -> String {
@@ -259,24 +301,8 @@ impl Hook {
     }
 
     /// One post in the room: a turn after `head`, or further messages of the person's own open turn `continues`.
-    /// With `told`, the post is one request at the door, under that name and proof.
-    fn post(&self, room: &str, head: &Value, continues: &Value, text: &str, end: &str, told: Option<&Told>) -> Result<Value, String> {
-        const POST: &str = "talk.turn.post";
-        let args = format!(
-            "{{\"placing\":{{\"room\":{},\"thread\":null,\"head\":{head},\"answers\":null,\"addressed\":[],\"once_for\":null,\"continues\":{continues},\"regenerates\":null,\"started_session\":null}},\"parts\":[{{\"text\":{},\"quote\":null}}],\"end\":{}}}",
-            json!(room),
-            json!(text),
-            json!(end)
-        );
-        let posted = match told {
-            None => self.call(POST, &args),
-            Some(told) => door::ask_raw(&self.door, "call", &self.params(POST, &args, Some(told))).map_err(|e| format!("{POST}: {e}")).and_then(|answer| self.answered(POST, &args, told, answer)),
-        };
-        match posted {
-            Ok(posted) if posted["answer"] == "done" => Ok(posted),
-            Ok(posted) => Err(format!("talk.turn.post answered {}, not done", one_line(&posted.to_string(), 300))),
-            Err(e) => Err(e),
-        }
+    fn post(&self, room: &str, head: &Value, continues: &Value, text: &str, end: &str) -> Result<Value, String> {
+        posted_done(self.call(POST, &post_args(room, head, continues, text, end)))
     }
 
     fn start(&self, asked: &str, count: usize) -> ExitCode {
@@ -286,18 +312,23 @@ impl Hook {
         }
         // The recall is ONE request at the door, whatever the vault holds: the notes' own search for all of the turn's
         // words (the vault's word index ranks them: a note that holds more of the words, or rarer ones, comes first),
-        // the room's turns, and the person's open asks. Before it, one request gives the key's proofs for these calls
-        // and for the post that opens the turn; that post is the third and last.
+        // the place's newest plans (the person's own newest is the recall's first line), one page of the room's
+        // newest turns, and the person's open asks. Before it, one request gives the key's proofs for these calls, for
+        // the read of the plan's text and for the post that opens the turn; those two are the third and last.
+        let slots = 2 * count;
         let room = self.room.as_deref().filter(|_| !words.is_empty());
         let mut calls: Vec<(&str, String)> = Vec::new();
         if !words.is_empty() {
-            calls.push(("notes.find", format!("{{\"words\":{},\"kind\":null,\"count\":{count}}}", json!(words.join(" ")))));
+            calls.push(("notes.find", format!("{{\"words\":{},\"kind\":null,\"count\":{}}}", json!(words.join(" ")), slots + 1)));
+        }
+        if self.place.is_some() {
+            calls.push(("notes.list", format!("{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{PLANS}}}", json!(PLAN_KIND))));
         }
         if let Some(room) = room {
-            calls.push(("talk.read.room", read_room_args(room, &Value::Null)));
+            calls.push(("talk.read.room", newest_room_args(room, ROOM_TURNS)));
         }
         calls.push(("checkin.open_asks", "null".into()));
-        let told = match self.told(calls.len() + usize::from(room.is_some())) {
+        let told = match self.told(calls.len() + 2) {
             Ok(told) => told,
             Err(e) => return said(&e),
         };
@@ -308,39 +339,65 @@ impl Hook {
         };
         let mut answered: BTreeMap<&str, Result<Value, String>> =
             calls.iter().zip(&told).zip(answers).map(|(((verb, args), told), answer)| (*verb, self.answered(verb, args, told, answer))).collect();
-        let mut lines = Vec::new();
-        let mut recalled = Vec::new();
+        let (read_told, post_told) = (&told[calls.len()], &told[calls.len() + 1]);
         let mut person = Value::Null;
-        let mut head = None;
+        // The person's own newest plan: the newest note of kind plan the person wrote, as `notes.list` gives them.
+        let plan = match answered.remove("notes.list") {
+            None => None,
+            Some(Err(e)) => {
+                eprintln!("oneiron hook: the plans are not read: {e}");
+                None
+            }
+            Some(Ok(listed)) => {
+                person = listed.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
+                listed["output"].as_array().into_iter().flatten().find(|n| !person.is_null() && n["writer"] == person && n["kind"] == PLAN_KIND).cloned()
+            }
+        };
+        let plan_id = plan.as_ref().map(|p| p["note"].clone());
+        // The notes the words find, the plan's line apart: they take every slot of the recall but the plan's.
+        let mut found_any = false;
+        let mut lines = Vec::new();
+        let mut recalled: Vec<String> = plan_id.iter().map(|id| format!("note {}", text_of(id))).collect();
         match answered.remove("notes.find") {
             None => {}
             Some(Err(e)) => return said(&e),
             Some(Ok(found)) => {
-                person = found.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
-                for hit in found["output"].as_array().into_iter().flatten().take(count) {
-                    let (id, note) = (text_of(&hit["note"]["note"]), &hit["note"]);
-                    recalled.push(format!("note {id}"));
-                    lines.push(format!("- note {id}: \"{}\" (a note of kind {}, written by {})", one_line(&text_of(&note["title"]), 200), text_of(&note["kind"]), text_of(&note["writer"])));
+                if person.is_null() {
+                    person = found.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
+                }
+                let hits: Vec<&Value> = found["output"].as_array().into_iter().flatten().map(|hit| &hit["note"]).collect();
+                found_any = !hits.is_empty();
+                for note in hits.into_iter().filter(|n| Some(&n["note"]) != plan_id.as_ref()).take(slots - usize::from(plan.is_some())) {
+                    recalled.push(format!("note {}", text_of(&note["note"])));
+                    lines.push(note_line(note));
                 }
             }
         }
-        // The kept turns of the room: those whose text holds the most of the turn's words, the newest first.
-        if let (Some(room), Some(first)) = (room, answered.remove("talk.read.room")) {
-            match first.and_then(|first| self.room_turns(room, Some(first))) {
+        // The room's newest page: its head, for the post; its kept turns are recalled only when no note holds any of
+        // the words (the person has the room's turns in its harness and pages them): then those whose text holds the
+        // most of the words, the newest first.
+        let mut head = None;
+        if let (Some(room), Some(page)) = (room, answered.remove("talk.read.room")) {
+            match page {
                 Err(e) => eprintln!("oneiron hook: the room's turns are not read: {e}"),
-                Ok((turns, at_head, _)) => {
-                    head = Some(at_head);
-                    let mut kept: Vec<(usize, Value, Value, String)> = turns
-                        .into_iter()
-                        .filter(|t| t["end"] != "Incomplete")
-                        .filter_map(|t| {
-                            let text: Vec<String> =
-                                t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).filter(|m| !m.starts_with(OPENED)).map(str::to_string).collect();
-                            let text = text.join(" ");
-                            let n = held_of(&words, &text);
-                            (n > 0).then(|| (n, t["row"]["at"].clone(), t, text))
-                        })
-                        .collect();
+                Ok(page) => {
+                    let page = page.get("output").cloned().unwrap_or(Value::Null);
+                    head = Some(page["head"].clone());
+                    let mut kept: Vec<(usize, Value, Value, String)> = match found_any {
+                        true => Vec::new(),
+                        false => page["turns"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|t| t["end"] != "Incomplete")
+                            .filter_map(|t| {
+                                let text: Vec<&str> = t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).filter(|m| !m.starts_with(OPENED)).collect();
+                                let text = text.join(" ");
+                                let n = held_of(&words, &text);
+                                (n > 0).then(|| (n, t["row"]["at"].clone(), t.clone(), text))
+                            })
+                            .collect(),
+                    };
                     kept.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.as_u64().cmp(&a.1.as_u64())));
                     for (_, at, t, text) in kept.into_iter().take(count) {
                         recalled.push(format!("turn {}", text_of(&t["turn"])));
@@ -365,6 +422,41 @@ impl Hook {
             }
             Err(e) => eprintln!("oneiron hook: the open asks are not read: {e}"),
         }
+        let total = lines.len() + usize::from(plan.is_some());
+        // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
+        // room (what was recalled for it, by id, and what was asked).
+        let read_args = plan_id.as_ref().map(|id| format!("{{\"document\":{{\"entity\":{id},\"fork\":null}},\"at\":null}}"));
+        let post = match (room, head) {
+            (Some(room), Some(head)) => {
+                let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
+                Some(post_args(room, &head, &Value::Null, &format!("{OPENED}: {total} lines{of}\n{ASKED}{}", one_line(asked, 2000)), "Incomplete"))
+            }
+            _ => None,
+        };
+        let last: Vec<(&str, &String, &Told)> = read_args.iter().map(|a| ("memory.read_document_at", a, read_told)).chain(post.iter().map(|a| (POST, a, post_told))).collect();
+        let mut last_answers: BTreeMap<&str, Result<Value, String>> = BTreeMap::new();
+        if !last.is_empty() {
+            let params: Vec<String> = last.iter().map(|(verb, args, told)| self.params(verb, args, Some(told))).collect();
+            match door::ask_calls(&self.door, &params) {
+                Ok(answers) => last_answers = last.iter().zip(answers).map(|((verb, args, told), answer)| (*verb, self.answered(verb, args, told, answer))).collect(),
+                Err(e) => last_answers = last.iter().map(|(verb, ..)| (*verb, Err(format!("{verb}: {e}")))).collect(),
+            }
+        }
+        if let Some(plan) = &plan {
+            let now = match last_answers.remove("memory.read_document_at") {
+                Some(Ok(read)) => {
+                    let read = read.get("output").cloned().unwrap_or(Value::Null);
+                    format!(", at its version {}): {}", text_of(&read["pin"]), one_line(&text_of(&read["text"]), 1200))
+                }
+                Some(Err(e)) => {
+                    eprintln!("oneiron hook: the plan's text is not read: {e}");
+                    ")".into()
+                }
+                None => ")".into(),
+            };
+            let line = note_line(plan);
+            lines.insert(0, format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line)));
+        }
         if !lines.is_empty() {
             let who = if person.is_null() { String::new() } else { format!(" for {}", text_of(&person)) };
             println!("the vault recalls{who} ({} lines):", lines.len());
@@ -372,13 +464,8 @@ impl Hook {
                 println!("{line}");
             }
         }
-        // The turn is opened in the room: what was recalled for it (ids, no text) and what was asked.
-        if let (Some(room), Some(head)) = (room, head) {
-            let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
-            let text = format!("{OPENED}: {} lines{of}\n{ASKED}{}", lines.len(), one_line(asked, 2000));
-            if let Err(e) = self.post(room, &head, &Value::Null, &text, "Incomplete", told.last()) {
-                eprintln!("oneiron hook: the turn is not opened in the room: {e}");
-            }
+        if let Some(Err(e)) = last_answers.remove(POST).map(posted_done) {
+            eprintln!("oneiron hook: the turn is not opened in the room: {e}");
         }
         ExitCode::SUCCESS
     }
@@ -420,12 +507,12 @@ impl Hook {
         let mut posted = Err(String::new());
         if let Some(open) = open {
             let going_on = handed.going_on(open["messages"][0]["text"].as_str().unwrap_or(""));
-            posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"])), "Complete", None);
+            posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"])), "Complete");
             if let Err(e) = &posted {
                 eprintln!("oneiron hook: the open turn is not gone on with, the turn is kept as one of its own: {e}");
             }
         }
-        match posted.or_else(|_| self.post(room, &head, &Value::Null, &text, "Complete", None)) {
+        match posted.or_else(|_| self.post(room, &head, &Value::Null, &text, "Complete")) {
             Ok(posted) => {
                 println!("kept turn {} in room {room}", text_of(&posted["output"]["turn"]));
                 ExitCode::SUCCESS

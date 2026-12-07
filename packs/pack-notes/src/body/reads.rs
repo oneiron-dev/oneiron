@@ -153,8 +153,9 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
     let mut seen: Vec<NoteSeen> = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter()
         .filter_map(|seen| act.note_from(&seen.key, seen.row))
-        .filter(|note| act.for_this_reader(note, args.kind.as_deref()))
+        // The kind first: it is the note's own field, and the reader's cut reads the kind's defaults.
         .filter(|note| args.kind.as_deref().is_none_or(|kind| note.kind() == kind))
+        .filter(|note| act.for_this_reader(note, args.kind.as_deref()))
         .filter(|note| args.tag.as_ref().is_none_or(|tag| note.tags().contains(tag)))
         .filter(|note| args.about.is_none_or(|about| note.about().contains(&about)))
         .map(|note| note.seen(act.status(note.id)))

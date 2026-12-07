@@ -126,6 +126,20 @@ value a read gave, `{"at", "turn"}`, unchanged, or a turn's id as text; in the b
 beside `next_after` (whose meaning, "more follows", the hook's paging keeps). The MCP tool's description carries what each
 field of its form says of itself (hosts/mcp `fields_said`).
 
+`bash tools/m2/recall_plan.sh` (row hole-recall-plan): the start hook's recall brings the seat's live plan and no raw turn
+of its own room. Alone, in its own vault on A (the seats' side of the door; the packs notes and talk), with a seat made as
+ja-ocr's lead is (the role member, in a room, its own key) and the kinds plan and result registered: the seat writes a
+plan and edits it once, writes four result notes and keeps three turns in its room that say the results' words, with the
+hook lines as attach.sh prints them; then `hook start` for a fourth turn, with words of the results and none of the plan,
+must print the plan's line first (its id, its kind, the edited version's pin and text), the result notes, and no turn of
+the room. It prints `recall_plan: green (...)` or `recall_plan: red (...)`. The piece is `start` in hosts/node/src/hook.rs:
+at a place, the recall request also carries `notes.list` of the kind plan (the place's 16 newest; the person's own newest
+is the first line), and the third request reads that plan at no version (`memory.read_document_at`, its text and pin) in
+one `calls` with the post that opens the turn, so a start stays three requests. The notes take every slot (`2 * count`);
+the room is read as one page of its 64 newest turns (its head for the post), and a kept turn of it is a line only when
+`notes.find` finds no note for the words (M2 step 4 checks that case; q41 asks whether it stays). `notes.list` filters by
+kind before it reads each note's kind defaults; it still reads every note row of the vault once per call (a list costs the
+vault's notes, as a find of a writer-only note does).
 `bash tools/m2/lane.sh start|upgrade|status|attach|rows|import` (row m2-first-row): the lane's own vault, units oneiron-lane on A and on B, made and upgraded as trial.sh makes the trial vault (`M2_VAULT=lane`); `attach <builder>` attaches a builder with the packs tasks and program in force, `rows` prints the open rows of the lane's sqlite table and `import` opens them in the vault with the lane's page and direction as notes, again and again; `M1_HOST_B=<host> bash tools/m2/first_row.sh` reads that a row was taken, run, handed in and landed from inside, on A and on B (tools/m2/BUILDER.md: the commands, in order).
 
 `bash tools/m2/room_headers.sh` (row hole-room-headers): a room's read gives headers alone when asked, and where to read
