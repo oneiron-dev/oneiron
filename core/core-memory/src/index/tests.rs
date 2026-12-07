@@ -548,6 +548,20 @@ fn bm25_ranks_the_row_with_more_of_the_query_first_and_the_tables_narrow() {
 }
 
 #[test]
+fn a_tie_of_scores_gives_the_newest_row_first_then_by_row_key() {
+    // Row hook-start-flat-with-notes: a caller that ranks ties newest first (`notes.find`) stops at its cut.
+    let (store, mut w) = Store::open_in_memory();
+    let (r1, r2, r3) = (key(&NOTE, "r1"), key(&NOTE, "r2"), key(&NOTE, "r3"));
+    for (r, at) in [(&r1, 100), (&r2, 300), (&r3, 300)] {
+        index(&store, &mut w, &doc(r, room("a"), at, 0, "river mill", &[]));
+    }
+    let query = Query { words: Some("river".to_string()), vector: None, vector_space: None, tables: vec![NOTE], limit: 10 };
+    let hits = search(&store.snapshot(), &sees_all(), &query);
+    assert!(hits.iter().all(|h| h.score == hits[0].score), "one score for the three");
+    assert_eq!(hits.into_iter().map(|h| h.row).collect::<Vec<_>>(), [r2, r3, r1], "the newest first, then by row key");
+}
+
+#[test]
 fn the_word_rule_lowercases_and_cuts_at_what_is_not_a_letter_or_a_digit() {
     // The condition changed with the word rule's version 2 (the analyzer of `leaf-analyzer`, which brief 08 names as
     // Memory's analyzer): a word with an apostrophe inside stays one term, as in the old engine's index.

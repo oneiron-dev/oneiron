@@ -241,7 +241,7 @@ impl ActMemory<'_> {
     /// a count against the whole view tells; one row withheld answers false, never a shorter document.
     fn document_given(&self, entity: EntityId) -> bool {
         let rows_of = entity.0.to_stored();
-        self.shown(&core_memory::entity_key(entity)) && self.0.whole().scan(&TABLE_DOCUMENT, &rows_of).len() == self.0.scan(&TABLE_DOCUMENT, &rows_of).len()
+        self.0.document_given_once(entity, || self.shown(&core_memory::entity_key(entity)) && self.0.whole().scan(&TABLE_DOCUMENT, &rows_of).len() == self.0.scan(&TABLE_DOCUMENT, &rows_of).len())
     }
 
     /// Need G37: [`Self::document_given`] for a write, with the one word; and every source the write names is a row

@@ -322,7 +322,11 @@ fn found_by_search(act: &Act, args: &FindArgs, limit: usize) -> (Vec<NoteFound>,
 
 /// The found notes of a find cut at `count`, `held` among them: the hits are read best first, and the read stops at
 /// the first hit that scores below the `count`-th best note kept so far (it and every hit after it would be cut).
-/// `None` for a count of 0.
+/// Row hook-start-flat-with-notes: the search gives hits of one score the newest first, the order this find ranks
+/// them in, so the read also stops once `count` notes of the search are kept: a hit after them, of the same score
+/// or lower, ranks after `count` notes and is cut. A find reads the hits that make its cut, not every hit that ties
+/// with the last of them (a word that stands in many notes of one length gave as many ties as notes). `None` for a
+/// count of 0.
 fn found_first(act: &Act, args: &FindArgs, count: usize, held: &[NoteFound]) -> Option<Vec<NoteFound>> {
     if count == 0 {
         return None;
@@ -332,6 +336,7 @@ fn found_first(act: &Act, args: &FindArgs, count: usize, held: &[NoteFound]) -> 
     // The scores of the notes kept, best first.
     let mut scores: Vec<f32> = held.iter().map(|found| found.score).collect();
     scores.sort_by(|a, b| b.total_cmp(a));
+    let mut searched = 0usize;
     act.memory().search_each(act.view, &query, &mut |hit| {
         if scores.get(count - 1).is_some_and(|kth| *kth > hit.hit.score) {
             return false;
@@ -340,8 +345,9 @@ fn found_first(act: &Act, args: &FindArgs, count: usize, held: &[NoteFound]) -> 
             let at = scores.partition_point(|s| s.total_cmp(&note.score).is_gt());
             scores.insert(at, note.score);
             found.push(note);
+            searched += 1;
         }
-        true
+        searched < count
     });
     Some(found)
 }

@@ -15,7 +15,7 @@ use crate::lineage::SourceMark;
 use leaf_analyzer::analyzer::{AnalyzerChannel, AnalyzerContext, MultilingualAnalyzer};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_rows::scope::Place;
+use core_rows::scope::{Moment, Place};
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -282,6 +282,7 @@ pub(super) fn score(
     tables: &BTreeSet<Name>,
     text: &str,
     scores: &mut BTreeMap<RowKey, f64>,
+    written: &mut BTreeMap<RowKey, Moment>,
 ) {
     let terms = channel_terms(text).0;
     if terms.is_empty() {
@@ -319,6 +320,7 @@ pub(super) fn score(
                 })
                 .sum();
             if weighed > 0.0 {
+                written.insert(p.of.row.clone(), p.of.written);
                 *scores.entry(p.of.row).or_default() += idf * (BM25_K1 + 1.0) * weighed / (BM25_K1 + weighed);
             }
         }

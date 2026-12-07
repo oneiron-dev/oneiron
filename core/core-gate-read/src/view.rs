@@ -162,6 +162,25 @@ pub struct NarrowedView {
     packs: Vec<bool>,
     /// `Some` while a sum is computed that this view will keep ([`View::kept`]): the held rows read for it so far.
     summing: RefCell<Option<Vec<ServedRow>>>,
+    /// Row hook-start-flat-with-notes: for each row an index entry of this act named, what its judgement asks of the
+    /// row as it stands, whoever reads ([`IndexRowNow`]): read once per row and act, not once per entry and reader. It
+    /// goes when the act sees its own inner commit (`base` changes).
+    index_rows_now: RefCell<BTreeMap<RowKey, IndexRowNow>>,
+    /// What [`NarrowedView::shown_and_proof`] last answered, until a row is served anew or the act sees its own inner
+    /// commit: the call door asks it more than once of one act (`shown`, `sources`), each a read of every row served.
+    shown_kept: RefCell<Option<(Vec<Shown>, bool)>>,
+    /// For each entity whose document this act asked of Memory's door, whether the view gives it whole
+    /// (`memory_door::ActMemory::document_given`): a find reads a note's version and its newest edit, each asking it.
+    documents_given: RefCell<BTreeMap<EntityId, bool>>,
+}
+
+/// What the judgement of an index entry asks of the row it names as that row stands now, the same for every reader:
+/// whether its lineage reads and no holders term holds it (`reads_now`), and whether it is a kept row or one written
+/// from one (`names_kept`: only then is the reader's roster asked, `core_memory::kept_readers::roster_admits_row`).
+#[derive(Clone, Copy)]
+struct IndexRowNow {
+    reads_now: bool,
+    names_kept: bool,
 }
 
 /// A sum a view keeps beside the store (`core_store::Snapshot::keep`), under a name that says who reads: the
@@ -327,6 +346,9 @@ impl NarrowedView {
             judges_writes,
             packs: Vec::new(),
             summing: RefCell::new(None),
+            index_rows_now: RefCell::new(BTreeMap::new()),
+            shown_kept: RefCell::new(None),
+            documents_given: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -446,6 +468,9 @@ impl NarrowedView {
     pub fn see_own_inner_commit(&self, now: Snapshot) {
         let before = std::mem::replace(&mut *self.base.borrow_mut(), now.shown());
         self.earlier.borrow_mut().push(before);
+        self.index_rows_now.borrow_mut().clear();
+        self.shown_kept.borrow_mut().take();
+        self.documents_given.borrow_mut().clear();
     }
 
     /// Whose body this view was made for.
@@ -488,6 +513,15 @@ impl NarrowedView {
     }
 
     fn shown_and_proof(&self) -> (Vec<Shown>, bool) {
+        if let Some(kept) = self.shown_kept.borrow().as_ref() {
+            return kept.clone();
+        }
+        let judged = self.shown_and_proof_read();
+        *self.shown_kept.borrow_mut() = Some(judged.clone());
+        judged
+    }
+
+    fn shown_and_proof_read(&self) -> (Vec<Shown>, bool) {
         let mut out: BTreeMap<(Id, Place, Moment), Shown> = BTreeMap::new();
         let mut proved = true;
         let (base, earlier) = (self.base.borrow(), self.earlier.borrow());
@@ -496,9 +530,17 @@ impl NarrowedView {
             // A served row is judged in the store it was served from: the newest store, the view as it reads now first,
             // that holds the row at the version served (a row the act's own inner act changed or deleted since is
             // judged as it was served); a version no store holds is judged where the row stands, as before.
-            let stores = || std::iter::once(&*base).chain(earlier.iter().rev());
-            let at = stores().find(|snapshot| snapshot.get(&s.key).is_some_and(|row| row.version() == s.version)).or_else(|| stores().find(|snapshot| snapshot.get(&s.key).is_some())).unwrap_or(&*base);
-            let row = at.get(&s.key);
+            // Each store is read once: the first that holds the version served, else the first that holds the row.
+            let (mut exact, mut any) = (None, None);
+            for snapshot in std::iter::once(&*base).chain(earlier.iter().rev()) {
+                let Some(row) = snapshot.get(&s.key) else { continue };
+                if row.version() == s.version {
+                    exact = Some((snapshot, row));
+                    break;
+                }
+                any.get_or_insert((snapshot, row));
+            }
+            let (at, row) = exact.or(any).map_or((&*base, None), |(at, row)| (at, Some(row)));
             proved &= row.is_some();
             let level = row.map_or(level::SEALED, |row| level_of(at, &s.key, &row));
             let id = shown_id(&s.key);
@@ -548,11 +590,13 @@ impl NarrowedView {
         match first.get(key) {
             None => {
                 first.insert(key.clone(), served);
+                self.shown_kept.borrow_mut().take();
             }
             Some(was) if was.version != served.version => {
                 let mut again = self.served_again.borrow_mut();
                 if !again.iter().any(|s| s.key == served.key && s.version == served.version) {
                     again.push(served);
+                    self.shown_kept.borrow_mut().take();
                 }
             }
             Some(_) => {}
@@ -763,12 +807,50 @@ impl NarrowedView {
             // one to such a row, and so no entry of it is given either (the rule of Memory's scoped search).
             // A held row (`ReaderRule::Holders`; a list stands, or its kind declares it) has no entry in a shared index:
             // none is given, whoever wrote one (an entry made before its kind turned `Holders` included).
-            let base = self.base.borrow();
-            let lineage_reads_now = !matches!(core_memory::lineage_held(&*base, &of.row), core_memory::Held::Unreadable) && !core_memory::is_held(&*base, &of.row);
+            // What the row as it stands says is the same for every reader: read once per row and act.
+            let now = self.index_row_now(&of.row);
+            if !now.reads_now {
+                return false;
+            }
             let value = reader.value_over(&worlds);
-            return lineage_reads_now && of.admitted(&value) && core_memory::kept_readers::roster_admits_row(&*base, &value, &of.row);
+            return of.admitted(&value) && (!now.names_kept || core_memory::kept_readers::roster_admits_row(&*self.base.borrow(), &value, &of.row));
         }
         false
+    }
+
+    /// `given` for the document of `entity`, asked once per act (again after an inner commit, and while a sum this
+    /// view will keep is computed, so the tables it reads are noted).
+    pub(crate) fn document_given_once(&self, entity: EntityId, given: impl FnOnce() -> bool) -> bool {
+        let summing = self.summing.borrow().is_some();
+        if !summing {
+            if let Some(given) = self.documents_given.borrow().get(&entity) {
+                return *given;
+            }
+        }
+        let now = given();
+        self.documents_given.borrow_mut().insert(entity, now);
+        now
+    }
+
+    /// [`IndexRowNow`] of the row at `row` on the base snapshot, kept for the act. While a sum this view will keep is
+    /// computed it is read again, so the tables the sum was read from are noted whole ([`View::kept`]).
+    fn index_row_now(&self, row: &RowKey) -> IndexRowNow {
+        let summing = self.summing.borrow().is_some();
+        if !summing {
+            if let Some(now) = self.index_rows_now.borrow().get(row) {
+                return *now;
+            }
+        }
+        let now = {
+            let base = self.base.borrow();
+            let lineage = core_memory::lineage_held(&*base, row);
+            IndexRowNow {
+                reads_now: !matches!(lineage, core_memory::Held::Unreadable) && !core_memory::is_held(&*base, row),
+                names_kept: core_memory::kept_readers::names_kept(row, &lineage),
+            }
+        };
+        self.index_rows_now.borrow_mut().insert(row.clone(), now);
+        now
     }
 
     fn worlds_of_row(&self, reader: &Reader, key: &RowKey, row: &Row) -> BTreeSet<Id> {

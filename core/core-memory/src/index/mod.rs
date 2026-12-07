@@ -234,7 +234,10 @@ pub fn remove_entries(view: &dyn View, row: &RowKey) -> Batch {
 ///
 /// The score of a row is its BM25 score for the query's words over the corpus the reader may see,
 /// plus the cosine similarity of its vector to the query's vector when that is above zero. A row
-/// with neither is not a hit. Hits are ordered by score, then by row key; a `limit` of 0 gives none.
+/// with neither is not a hit. Hits are ordered by score, then the newest first (the moment the row's word entries
+/// carry; a row found by its vector alone counts as the oldest), then by row key; a `limit` of 0 gives none (row
+/// hook-start-flat-with-notes: a caller that ranks ties newest first, as `notes.find` does, reads the hits that make
+/// its cut and not every hit that ties with the last of them).
 // CHOICE[C71]: the core narrows before any cut, count or score; a pack ranks only what it is handed.
 // OPEN[S1-Q2]: under B this search and its narrowing leave the core; reranking, expansion and folding are a pack's under A.
 pub fn search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<Hit> {
@@ -256,8 +259,9 @@ fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hi
     }
     let tables: BTreeSet<Name> = query.tables.iter().cloned().collect();
     let mut scores: BTreeMap<RowKey, f64> = BTreeMap::new();
+    let mut written: BTreeMap<RowKey, Moment> = BTreeMap::new();
     if let Some(text) = &query.words {
-        words::score(view, narrowing, &tables, text, &mut scores);
+        words::score(view, narrowing, &tables, text, &mut scores, &mut written);
     }
     if let Some(wanted) = &query.vector {
         vector::score(view, narrowing, &tables, wanted, query.vector_space.unwrap_or_else(unnamed_space), query.limit, &mut scores);
@@ -267,7 +271,8 @@ fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hi
         .filter(|(_, score)| *score > 0.0 && score.is_finite())
         .map(|(row, score)| Hit { row, score: score as f32 })
         .collect();
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.row.cmp(&b.row)));
+    let when = |hit: &Hit| written.get(&hit.row).copied();
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| when(b).cmp(&when(a))).then_with(|| a.row.cmp(&b.row)));
     hits.truncate(query.limit);
     hits
 }
