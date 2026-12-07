@@ -15,7 +15,8 @@ DIRECTION.md are called with tcall; notes.create of a plan or a result with call
 3. Take it: `tcall tasks.take '{"task":"<task>"}'` (a second taker is refused with "taken by <who> at <when>").
 4. Read the piece and the page: `tcall tasks.get '{"task":"<task>"}'` (brief.objective is the piece, brief.done_means the
    done command and its expected output); `tcall notes.list '{"kind":null,"tag":null,"about":null,"count":null}'` and
-   `call notes.brief.view` of the notes titled PAGE.md and DIRECTION.md (the newest title wins).
+   `tcall notes.brief.view` of the notes titled PAGE.md and DIRECTION.md (the newest title wins; they stand at the table's
+   place, and a note is read at its own place).
 5. Write the plan: `call notes.create` with kind plan. Blocked: post an ask to the Owner in the room (talk.turn.post,
    addressed to the Owner, as attach-<builder>.txt shows) and go on with your default.
 6. Work in your worktree on A (a git worktree of the lane's repository there, on branch row/<id>); commit.
