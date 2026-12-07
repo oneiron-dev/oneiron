@@ -193,7 +193,11 @@ sys.exit(0 if ok else 1)' "$T/a.room" "$turn" "$BUILDER" 2>/dev/null \
   # B: the same starts print the same lines
   starts b first "how is the walnut grafting cut" 90 || return 1
   starts b second "the quince hedge terrace" 90 || return 1
+  # B's hook start opens the person's turn in the room after the turns A wrote: it prints no refusal (row talk-head-on-b)
+  cat "$T/b.first.err" "$T/b.second.err" 2>/dev/null | grep -E 'the turn is not opened in the room|talk\.[a-z_]+' > "$T/b.refused" \
+    && { WHY="hook start on B as the person printed a refusal: $(first "$T/b.refused")"; return 1; }
   passed "on B the same two starts printed the same lines"
+  passed "on B each start opened its turn in the room with no refusal"
   # both hosts stopped and started
   stop_a; stop_b
   start_a --peer "$B_MACHINE=$(peer_door_of_b)" || return 1

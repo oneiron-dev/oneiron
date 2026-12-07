@@ -140,6 +140,42 @@ impl Standing {
     }
 }
 
+/// Where a row this machine holds was written: the machine its act was applied on, and when (its stamp).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WrittenOn {
+    pub machine: Id,
+    pub when: Moment,
+}
+
+/// This machine's head as the room's turns stand on it now, from its head row (`head`: the turn the row names and
+/// where the row was written, this machine) and where each shown turn's row was written. The head row is this
+/// machine's own and never travels (CHOICE[TALK-Q1] A); the turns do. So:
+/// - a machine that holds turns of the room but no head row of its own (it never posted or moved the head there)
+///   takes the newest shown turn of the trunk that moves a head, as the old engine adopted a received conversation's
+///   newest turn once (crates/oneiron/src/conversation_dag/migration.rs @ main): its member's post names that Parent;
+/// - a head row stands: a turn of the trunk written on ANOTHER machine after this machine set its head, that follows
+///   the head, carries the head on (the newest such at each step), so a post here follows what the other machine
+///   wrote on this line. A turn of this machine's own, and one written before its head was set (a head moved back on
+///   purpose), never moves it.
+///
+/// A turn that moves a head is live, on the trunk, and neither a request turn nor a retry. `turns` are the turns
+/// this act is shown, nothing else: an outsider shown no turn reads no head it did not read before.
+pub fn head_on_this_machine(turns: &[StandingTurn], head: Option<(Id, WrittenOn)>, written: &BTreeMap<Id, WrittenOn>) -> Option<Id> {
+    let moves = |turn: &&StandingTurn| turn.live && turn.row.thread.is_none() && turn.row.asks_again.is_none() && turn.row.regenerates.is_none();
+    let Some((mut head, set)) = head else {
+        return turns.iter().filter(moves).max_by_key(|turn| (turn.row.at, turn.id)).map(|turn| turn.id);
+    };
+    let from_elsewhere = |turn: &&StandingTurn| written.get(&turn.id).is_some_and(|on| on.machine != set.machine && on.when >= set.when);
+    let mut passed = BTreeSet::from([head]);
+    while let Some(next) = turns.iter().filter(moves).filter(|turn| turn.row.follows == Some(head)).filter(from_elsewhere).max_by_key(|turn| (turn.row.at, turn.id)) {
+        if !passed.insert(next.id) {
+            break;
+        }
+        head = next.id;
+    }
+    Some(head)
+}
+
 /// The values of the keys a plan reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {

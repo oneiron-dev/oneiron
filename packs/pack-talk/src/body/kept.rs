@@ -6,7 +6,7 @@
 use super::{Call, done, refuse};
 use crate::forms::{OpenAsk, OpenAsks, SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, RoomFrom, RoomOrder, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnHeader, TurnModel, TurnModels, TurnRead, TurnSeen};
 use crate::kept_forms::{conversation_of, conversation_prefix, conversation_row_key, message_body, message_of, message_row_key, own_id, stamped_level, turn_body, turn_of, turn_row_key};
-use crate::turn_plan::{self, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, TailRead};
+use crate::turn_plan::{self, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, TailRead, WrittenOn};
 use crate::{keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -112,8 +112,10 @@ fn read_room(call: &Call<'_>, room: Id, roster: bool) -> Result<Read, Refusal> {
         messages.insert(id, (message, text));
     }
     let mut standing = Standing::default();
+    let mut written = BTreeMap::new();
     for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
         let (Some(id), Some((turn, _own_text, _))) = (own_id(&key), turn_of(&row)) else { continue };
+        written.insert(id, WrittenOn { machine: row.stamp.machine, when: row.stamp.when });
         let mut held = by_turn.remove(&id).unwrap_or_default();
         held.sort_by_key(|(order, id, _)| (*order, *id));
         let end = held.last().map_or(turn.end, |(_, _, end)| *end);
@@ -131,9 +133,19 @@ fn read_room(call: &Call<'_>, room: Id, roster: bool) -> Result<Read, Refusal> {
             standing.closed_sessions.insert(session);
         }
     }
+    let mut head_row = None;
     if let Some(row) = call.view.get(&turn_plan::head_key(room)) {
         standing.head = postcard::from_bytes(&row.body).ok();
         standing.head_version = Some(row.version());
+        head_row = Some(row);
+    }
+    // This machine's head as the turns stand on it now: a machine that holds the room's turns from another machine
+    // and no head row of its own reads the newest of them, and turns another machine wrote on this machine's line
+    // carry its head on. Read from the shown turns alone, before any unseen id joins them. An unreadable head row is
+    // read as it was.
+    if head_row.is_none() || standing.head.is_some() {
+        let set = head_row.as_ref().zip(standing.head).map(|(row, head)| (head, WrittenOn { machine: row.stamp.machine, when: row.stamp.when }));
+        standing.head = turn_plan::head_on_this_machine(&standing.turns, set, &written);
     }
     // An id a shown turn or the head names, whose turn this act is not shown: a trunk turn of an unseen session in
     // the shape alone. No input names it (the plan refuses it as it refuses an id that never was); a post with no

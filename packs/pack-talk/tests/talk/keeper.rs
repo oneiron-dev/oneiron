@@ -882,3 +882,63 @@ fn a_request_to_make_again_or_go_on_is_an_open_ask_of_the_replys_author_until_th
     assert_eq!(more.turn, half.turn, "the same turn, gone on with");
     assert!(asks(&mut room, Some(&member_a)).asks.is_empty(), "the reply gone on with closes the request");
 }
+
+/// A page of the room as `who` reads it on `vault` (either machine of the room's vault).
+fn page_on(vault: &mut Vault, who: &LetIn, (room, place): (Id, Place)) -> RoomPage {
+    let args = ReadRoomArgs { room, after: None, rows: None, order: None, limit: None };
+    let frame = ActInput { args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() };
+    decode(&done(vault.call(Some(who.key.clone()), verbs::READ_ROOM, frame, place), &verbs::READ_ROOM).0)
+}
+
+/// A post by `who` on `vault` after `head`, as the hook posts after the head its read named.
+fn posted_on(vault: &mut Vault, who: &LetIn, (room, place): (Id, Place), head: Option<Id>, text: &str) -> Posted {
+    let placing = TurnPlacing { room, thread: None, head, answers: None, addressed: Vec::new(), once_for: None, continues: None, regenerates: None, started_session: None };
+    let args = PostArgs { placing, parts: vec![PartArgs { text: text.into(), quote: None }], end: End::Complete, level: None };
+    decode(&done(vault.call(Some(who.key.clone()), verbs::TURN_POST, ActInput { place: Some(place), args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() }, place), &verbs::TURN_POST).0)
+}
+
+/// The turn a stored turn row follows, on `vault`.
+fn follows_on(vault: &mut Vault, (room, _): (Id, Place), turn: Id) -> Option<Id> {
+    let rows = vault.stored_rows();
+    vault.reopen();
+    let key = turn_row_key(room, turn);
+    let row = rows.into_iter().find(|(k, _)| *k == key).map(|(_, row)| row).expect("the turn's row stands");
+    row.read_in_form::<TurnBody>().expect("its form").follows.map(|t| t.0)
+}
+
+// Row talk-head-on-b (q45): a member of the room is shown the room's head on every machine that holds the room's
+// rows. The head row is each machine's own and does not travel: a machine with the room's turns and no head row of
+// its own reads the newest turn of the trunk as its head, so its member's post names its Parent (no "nonempty
+// conversation requires a Parent"); a turn the other machine wrote on this machine's line carries this machine's head
+// on, so the first machine's next post follows it. An outsider still reads no turn and no head there (q46).
+#[test]
+fn a_member_on_a_second_machine_reads_the_head_the_first_machine_wrote_posts_after_it_and_the_first_machine_then_posts_after_that_turn() {
+    let mut room = a_room();
+    let member = room.person("member", Some(History::Full));
+    let outsider = room.person("outsider", None);
+    let kept = room.posted(Some(&member), room.placing(None), "a kept turn on the first machine");
+    let open = room.posted(Some(&member), room.placing(Some(kept.turn)), "an open turn on the first machine");
+    let at = (room.room, room.place);
+    let mut second = room.vault.pair_a_second_machine();
+    room.vault.give_a_full_copy(&mut second);
+    second.reopen();
+    room.vault.machine.later(1_000);
+    let there = page_on(&mut second, &member, at);
+    assert_eq!(there.turns.iter().map(|t| t.turn).collect::<Vec<_>>(), [kept.turn, open.turn], "the second machine holds the room's turns");
+    assert_eq!(there.head, Some(open.turn), "the member is shown the head the first machine wrote, on the second machine");
+    let from_b = posted_on(&mut second, &member, at, there.head, "a turn on the second machine");
+    assert!(from_b.head_moved && from_b.head == Some(from_b.turn), "the post names its Parent and moves the second machine's head: {from_b:?}");
+    assert_eq!(follows_on(&mut second, at, from_b.turn), Some(open.turn), "it follows the first machine's head");
+    let outside = page_on(&mut second, &outsider, at);
+    assert!(outside.turns.is_empty() && outside.head.is_none(), "an outsider reads no turn and no head on the second machine: {outside:?}");
+    room.vault.exchange_with(&mut second);
+    room.vault.machine.later(1_000);
+    let here = page_on(&mut room.vault, &member, at);
+    assert_eq!(here.turns.iter().map(|t| t.turn).collect::<Vec<_>>(), [kept.turn, open.turn, from_b.turn], "the first machine reads the turns in that order");
+    assert_eq!(here.head, Some(from_b.turn), "the second machine's turn on the first machine's line carries its head on");
+    let from_a = posted_on(&mut room.vault, &member, at, here.head, "a turn on the first machine after the second's");
+    assert!(from_a.head_moved, "it moves the first machine's head: {from_a:?}");
+    assert_eq!(follows_on(&mut room.vault, at, from_a.turn), Some(from_b.turn), "a turn on the first machine follows the second machine's");
+    let outside = page_on(&mut room.vault, &outsider, at);
+    assert!(outside.turns.is_empty() && outside.head.is_none(), "an outsider reads no turn and no head on the first machine: {outside:?}");
+}
