@@ -109,3 +109,4 @@ TEAM3-09 bash tools/m2/sessions_recall_no_match.sh
 # the fourth team read (TEAM4-01 to TEAM4-07), each line added by the row that lands its finding
 TEAM4-01 bash tools/m2/team4_cross_disconnect_replace.sh
 TEAM4-04 bash tools/m2/team3x_import_repairs_branch_rename.sh
+TEAM4-05 bash tools/m2/team4_disconnect_after_poll.sh

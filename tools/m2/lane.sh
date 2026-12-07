@@ -905,6 +905,9 @@ lane_export() {
   local to=${1:-$(lane_export_to)} file sum back host dir linked
   EXPORTED=""; EXPORT_KEPT=""; EXPORT_BOTH=""
   [ -n "$to" ] || { WHY="no destination is set (M2_TABLE_EXPORT, or the record table-export beside the vault)"; return 1; }
+  # every duty of a published landing that stands for this folder is paid first (row finish-and-export-every-published-
+  # landing): its own close and copy, before this copy is read
+  [[ "$to" =~ ^[^/]+: ]] || lane_land_owed_all "$to/.owed"
   file="table-$(date -u +%Y%m%dT%H%M%S.%NZ).json"
   lane_read_table "$T/export.json" || return 1
   sum=$(sha256sum < "$T/export.json" | cut -c1-64)
@@ -977,13 +980,15 @@ seat_inputs() {
 }
 
 lane_land() {
-  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" repo i
+  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" repo i owed commit
   if [ -n "$SEAT_ONLY" ]; then :; else attached "$name" && table_place || return 1; fi
   # THE CLOSE IS LEFT BEFORE THE CALL (TEAM3-06): the work's run names its worktree, and the close is left in that
   # repository and held before program.land is asked; a caller that ends the moment the door accepts leaves it standing.
   # The landing runs in the hand-in's repository: when the accepted reply names another one, the close moves there
   LAND_LEFT=""; lane_land_hold_off
   lead_a call program.read --place "$TABLE" "\"$work\"" > "$T/land.before" 2> /dev/null && lane_land_leave "$name" "$work" "$(jget "$T/land.before" worktree 2> /dev/null)"
+  # the next landing in that repository pays first every duty of a published landing that stands there (TEAM4-05)
+  [ -z "$LAND_LEFT" ] || lane_land_owed_all "$(dirname "$(lane_land_owed_of "$LAND_LEFT")")"
   ask "program.land of $work as $name on A" "$T/land" lead_a call program.land --place "$TABLE" \
     "$(python3 -I -c 'import json, sys; print(json.dumps(dict(zip(("work", "target", "remote", "private"), sys.argv[1:]))))' "$work" "$target" "$remote" "$private")" \
     || { lane_land_unleave; return 1; }
@@ -997,12 +1002,28 @@ lane_land() {
   done
   # this caller waits no longer: its hold ends (a landing still landing runs the close it left); a landing that ended
   # and did not run that close (it did not land, or never started) has it taken away
-  lane_land_hold_off
+  # this caller waits no longer; a landing still landing runs the close it left (the hold ends); one that landed left
+  # its duty to this caller, which pays it in its own shell, holding its wait until that is done (TEAM4-05)
+  [ "$reads" = landed ] || lane_land_hold_off
   [ -z "$LAND_LEFT" ] || [ -z "$reads" ] || [ "$reads" = landing ] || rm -f "$LAND_LEFT" "$LAND_LEFT.caller"
   [ "$reads" = landed ] || { WHY="the landing of $work reads ${reads:-nothing}: $(first "$T/landing.err" "$T/landing")"; return 1; }
-  lane_land_close "$name" "$work" "$(jget "$T/landing" commit)" "$(jget "$T/landing" branch)" "$(jget "$T/landing" scan)" \
-    "$(jget "$T/landing" attempt 2> /dev/null)" "$(jget "$T/landing" head 2> /dev/null)" "$(jget "$T/landing" repo 2> /dev/null)" \
-    "$(jget "$T/landing" handed_in_by 2> /dev/null)"
+  # THE DUTY OF THE PUBLISHED LANDING (TEAM4-05): paid already (its record gives the line; nothing is closed or copied
+  # twice), or standing: paid now, here; no duty written (no repository at hand, no flock): the close, as before
+  commit=$(jget "$T/landing" commit 2> /dev/null); owed=""
+  [ -z "$LAND_LEFT" ] || owed=$(lane_land_owed_of "$LAND_LEFT")
+  if [ -n "$owed" ] && lane_land_record "$owed" "$commit"; then i=$LAND_RC
+  elif [ -n "$owed" ] && [ -f "$owed" ]; then
+    lane_land_finish "$owed" "$name" "$work" "$commit" "$(jget "$T/landing" branch)" "$(jget "$T/landing" scan)" \
+      "$(jget "$T/landing" attempt 2> /dev/null)" "$(jget "$T/landing" head 2> /dev/null)" "$(jget "$T/landing" repo 2> /dev/null)" \
+      "$(jget "$T/landing" handed_in_by 2> /dev/null)"; i=$?
+    [ ! -f "$owed" ] || WHY="$WHY; THE DUTY STANDS: $owed, open: ${CLOSE_OPEN:-?} (finished by whoever comes next)"
+  else
+    lane_land_close "$name" "$work" "$commit" "$(jget "$T/landing" branch)" "$(jget "$T/landing" scan)" \
+      "$(jget "$T/landing" attempt 2> /dev/null)" "$(jget "$T/landing" head 2> /dev/null)" "$(jget "$T/landing" repo 2> /dev/null)" \
+      "$(jget "$T/landing" handed_in_by 2> /dev/null)"; i=$?
+  fi
+  lane_land_hold_off
+  return "$i"
 }
 
 # lane_land_published <work> <commit> <branch> <try> <head> <repo> <by>: THE HAND-IN THE ROW HOLDS NOW IS THE ONE PUBLISHED
@@ -1014,7 +1035,7 @@ lane_land() {
 # stands, WHY names it; 2: the read was refused, WHY says so.
 lane_land_published() {
   local work=$1 commit=$2 branch=$3 try=$4 head=$5 repo=$6 by=$7 now
-  lane_read_landing "$work" "$T/land.now" || return 2
+  lane_read_landing "$work" "$T/land.now" || { CLOSE_OPEN=read; return 2; }
   [ -s "$T/land.now" ] || return 0
   now=$(python3 -I - "$T/land.now" "$commit" "$branch" "$try" "$head" <<'PY'
 import json, sys
@@ -1028,7 +1049,7 @@ print(x.get("reads") or "", x.get("head") or "-", x.get("branch") or "-", x.get(
 print(x.get("repo") or "")
 print(x.get("handed_in_by") or "")
 PY
-) || { WHY="the landing of $work read again could not be compared: $(first "$T/land.now")"; return 2; }
+) || { WHY="the landing of $work read again could not be compared: $(first "$T/land.now")"; CLOSE_OPEN=read; return 2; }
   local verdict now_line now_repo now_by
   verdict=$(sed -n 1p <<< "$now"); now_line=$(sed -n 2p <<< "$now"); now_repo=$(sed -n 3p <<< "$now"); now_by=$(sed -n 4p <<< "$now")
   if [ "$verdict" = same ] && [ -n "$repo" ] && [ -n "$now_repo" ] && ! lane_same_repo "$repo" "$now_repo"; then verdict=other; fi
@@ -1055,6 +1076,10 @@ lane_same_repo() {
 lane_land_close() {
   local name=$1 work=$2 commit=$3 branch=$4 scan=$5 try=${6:-} head=${7:-} repo=${8:-} by=${9:-} line undone="" state holder seen
   line="$work landed at $commit from $branch ($scan)"
+  # CLOSE_OPEN (row finish-and-export-every-published-landing): what of this close is still to do when it ends, a
+  # refused read or finish, or a copy not written; empty: the close is settled, even when red because the row is no
+  # longer this landing's to finish (another try, another hand-in, another holder): it is never asked twice
+  CLOSE_OPEN=""
   # the landing stands from here on: a refusal of the row's read or of its finish is said, and the table is exported
   # all the same (TEAM-15); the answer is then red, the row not done. GREEN ONLY WITH THE ROW CLOSED (TEAM-16): finished
   # here by its holder, or read Done already; a row in any other state (open, held by another, failed, ...) is said by
@@ -1084,18 +1109,20 @@ lane_land_close() {
         case "$(jget "$T/land.finish" answer 2> /dev/null)" in
           done) line="$line; its row is done" ;;
           held) WHY="the finish of $work is PENDING, not done (the Gate held it: $(first "$T/land.finish")): the row stays taken until that is answered" ;;
-          *) WHY="the finish of $work answered no done: $(first "$T/land.finish" "$T/land.finish.err")" ;;
+          *) WHY="the finish of $work answered no done: $(first "$T/land.finish" "$T/land.finish.err")"; CLOSE_OPEN=finish ;;
         esac
+      else CLOSE_OPEN=finish
       fi
     elif [ "$state" = Done ]; then
       line="$line; its row was done already"
     else
       WHY="the row $work reads ${state:-no state}${holder:+ held by $holder}, not taken by $name ($LEAD): nothing finished it"
     fi
+  else CLOSE_OPEN=read
   fi
   [ -z "$WHY" ] || { undone=$WHY; line="$line; ITS ROW IS NOT DONE: $undone"; }
   if lane_export; then WHY="$line; the table exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}${SEAT_NAMED:-}"
-  else WHY="$line; THE TABLE'S EXPORT FAILED: $WHY (the landing stands)${SEAT_NAMED:-}"; undone=${undone:-export}; fi
+  else WHY="$line; THE TABLE'S EXPORT FAILED: $WHY (the landing stands)${SEAT_NAMED:-}"; undone=${undone:-export}; CLOSE_OPEN="${CLOSE_OPEN:+$CLOSE_OPEN, }copy"; fi
   # A LANDING WHOSE EXPORT FAILED IS NEVER GREEN (TEAM2-14): the only copy outside the vault was not written; the landing
   # stands and `lane.sh export` writes it again
   [ -z "$undone" ] || return 1
@@ -1110,9 +1137,10 @@ lane_land_close() {
 # its run's worktree is in, else, late, the hand-in's repository the accepted reply names) that the landing runs once it landed
 # and before it reads landed: the kit (this file, sourced anew), this shell's variables (of its exported environment
 # only M1_*, M2_*, ONEIRON_*, P and TABLE), then lane_land_after. THE CALLER HOLDS IT while it waits: a lock (flock) on
-# <that file>.caller, taken before the file is written and let go when its wait ends. A landing whose caller still holds
-# it leaves the close to that caller, as before; a landing whose caller is gone (or gave up waiting) closes the row and
-# exports the table itself, so whoever reads it landed reads the row closed and the copy outside.
+# <that file>.caller, taken before the file is written and let go when its wait ends. The landing closes the row and
+# exports the table itself, whether its caller still holds it or is gone (TEAM4-05: a caller that held it and was lost
+# after the landed reply had closed nothing; THE DUTY OF A PUBLISHED LANDING, below), so whoever reads it landed reads
+# the row closed and the copy outside; the caller then reads what that close said and copies nothing again.
 # LAND_LEFT: the file left, or none (no repository at hand, no flock: the caller closes alone, as before); LAND_HOLD:
 # the caller's descriptor of the lock.
 LAND_LEFT=""; LAND_HOLD=""
@@ -1124,8 +1152,23 @@ lane_land_leave() {
   LAND_LEFT=$(lane_land_left_for "$folder" "$work") || { LAND_LEFT=""; return 0; }
   ( umask 077; mkdir -p "${LAND_LEFT%/*}" && : >> "$LAND_LEFT.caller" ) 2> /dev/null && exec {LAND_HOLD}>> "$LAND_LEFT.caller" \
     && flock -n "$LAND_HOLD" && ( umask 077; lane_land_step "$name" "$work" > "$LAND_LEFT.part" && mv -f "$LAND_LEFT.part" "$LAND_LEFT" ) 2> /dev/null \
-    || { rm -f "$LAND_LEFT.part" 2> /dev/null; lane_land_hold_off; LAND_LEFT=""; }
+    || { rm -f "$LAND_LEFT.part" 2> /dev/null; lane_land_hold_off; LAND_LEFT=""; return 0; }
+  lane_land_waiter "$LAND_LEFT" &
   return 0
+}
+# lane_land_waiter <the after file>: THE CALLER'S WAITER (TEAM4-05), in the background beside the caller, its output
+# nowhere: it waits until the caller lets go of its lock (it paid the duty and ended its wait, or it was lost), then
+# pays the duty of that landing when it still stands (its own program, its own values). It holds no lock of the caller.
+lane_land_waiter() {
+  local left=$1 owed fd
+  exec < /dev/null > /dev/null 2>&1
+  [ -z "$LAND_HOLD" ] || exec {LAND_HOLD}>&-
+  LAND_HOLD=""; trap - EXIT
+  owed=$(lane_land_owed_of "$left")
+  exec {fd}< "$left.caller" || exit 0
+  flock "$fd"; exec {fd}>&-
+  [ -f "$owed" ] && LAND_IN_DUTY=1 bash "$owed"
+  exit 0
 }
 lane_land_hold_off() { [ -z "$LAND_HOLD" ] || exec {LAND_HOLD}>&-; LAND_HOLD=""; }
 # lane_land_left_for <folder> <work>: the file the landing of <work> runs as its close, in the git folder of the
@@ -1151,16 +1194,127 @@ lane_land_step() {
   done
   printf 'lane_land_after %q %q\n' "$1" "$2"
 }
-# lane_land_after <builder> <work>: in the landing, once it landed (LAND_COMMIT, LAND_BRANCH, LAND_SCAN): nothing while the
-# caller holds its wait; else lane_land_close, in a scratch of its own. A landing a seat asked for runs confined
-# (hosts/node/src/outside/process.rs): it reaches the seats' side of the door and no Owner's door, so every call of this
-# close is the builder's own, with its key, at the table's place (SEAT_ONLY).
-lane_land_after() {
+# THE DUTY OF A PUBLISHED LANDING (row finish-and-export-every-published-landing; TEAM4-05): once the target moved, the
+# row's close and the table's copy outside are owed, and the debt stays until it is paid, whoever's caller is gone.
+# HELD: a bash program in the repository's git folder, oneiron-land/owed/<the work id in hex>, written by the landing's
+# own step (lane_land_after) BEFORE anything of the close runs; its first lines name the published hand-in (commit,
+# branch, head, try, repository, holder), the rest is the close left by the caller with those values. When the table's
+# export goes to a folder of this machine, a link to it stands there too (<that folder>/.owed/<hex>).
+# FINISHED BY: the caller that still waits, in its own shell, once it reads landed; the landing itself, at once, when
+# no caller holds its wait; the caller's WAITER when the caller is lost after the landed reply (TEAM4-05): lane_land_leave
+# starts it beside the caller, it waits on the caller's lock and pays a duty that still stands once that lock is let go.
+# A close that did not settle (a refused read or finish, a copy not written) leaves the duty standing for whoever comes
+# next, first: the next landing in that repository, the next export to that folder, the next import (lane.sh import),
+# the same landing sent again after a restart. Each takes the duty's lock and finishes it only while it stands: a
+# settled duty becomes <that file>.done (its commit, its answer, its line) and is never done twice; a caller that reads
+# landed after it was paid takes its line from there and copies nothing again.
+# SEEN UNFINISHED: a file oneiron-land/owed/<hex> without .done in the repository's git folder (and its link in the
+# export folder's .owed); its header says which hand-in and what is still open (open: ...).
+# lane_land_owed_of <the after file>: the duty file beside it
+lane_land_owed_of() { printf '%s/owed/%s' "${1%/after/*}" "${1##*/}"; }
+# lane_land_owe <builder> <work> <the after file>: in the landing, the duty written whole from the close the caller left
+# and the landing's values; the path of the duty, linked from the export folder when that is a folder of this machine
+lane_land_owe() {
+  local name=$1 work=$2 left=$3 owed dest v
+  [ -f "$left" ] || return 1
+  owed=$(lane_land_owed_of "$left")
+  ( umask 077; mkdir -p "${owed%/*}" ) 2> /dev/null || return 1
+  # the same landing sent again after a restart: a duty it settled already is not written, nor paid, twice
+  if lane_land_record "$owed" "${LAND_COMMIT:-}"; then printf '%s' "$owed"; return 0; fi
+  rm -f "$owed.done"
+  {
+    printf '# OWED: the close and the copy of the landing of %s as %s (row finish-and-export-every-published-landing)\n' "$work" "$name"
+    printf '# published: commit %s, branch %s, head %s, try %s, repository %s, holder %s\n' "${LAND_COMMIT:-}" "${LAND_BRANCH:-}" "${LAND_HEAD:-}" "${LAND_ATTEMPT:--}" "$PWD" "${LEAD:-}"
+    sed '$d' "$left"
+    for v in LAND_COMMIT LAND_BRANCH LAND_SCAN LAND_ATTEMPT LAND_HEAD; do printf '%s=%q\n' "$v" "${!v:-}"; done
+    printf 'LAND_REPO=%q\n' "$PWD"
+    printf 'lane_land_owed %q %q\n' "$name" "$work"
+  } > "$owed.part" 2> /dev/null && mv -f "$owed.part" "$owed" || { rm -f "$owed.part"; return 1; }
+  dest=$(lane_export_to)
+  if [ -n "$dest" ] && ! [[ "$dest" =~ ^[^/]+: ]]; then
+    ( umask 077; mkdir -p "$dest/.owed" && ln -sfn "$owed" "$dest/.owed/${owed##*/}" ) 2> /dev/null || :
+  fi
+  printf '%s' "$owed"
+}
+# lane_land_finish <owed> <builder> <work> <commit> <branch> <scan> [<try>] [<head>] [<repo>] [<by>]: the duty paid,
+# in this shell, under its lock, while it stands: the close (lane_land_close, with those values); settled, <owed>.done
+# takes its commit, answer and line and the duty and its link go; open, the duty stays and its header says what is
+# open. Its answer is the close's (WHY); a duty settled already gives the answer and line it settled with
+lane_land_finish() {
+  local owed=$1 name=$2 work=$3 commit=$4 fd rc dest
+  shift 3
+  exec {fd}>> "$owed.lock" && flock -w 120 "$fd" || { WHY="the duty $owed was not locked"; return 1; }
+  if [ ! -f "$owed" ]; then
+    exec {fd}>&-
+    lane_land_record "$owed" "$commit" && return "$LAND_RC"
+    WHY="the duty $owed stands no more and left no record"; return 1
+  fi
+  WHY=""; lane_land_close "$name" "$work" "$@"; rc=$?
+  if [ -z "$CLOSE_OPEN" ]; then
+    { printf 'commit %s rc %s\n' "$commit" "$rc"; printf '%s\n' "$WHY"; } > "$owed.done.part" && mv -f "$owed.done.part" "$owed.done" && rm -f "$owed"
+    dest=$(lane_export_to); [ -z "$dest" ] || [[ "$dest" =~ ^[^/]+: ]] || rm -f "$dest/.owed/${owed##*/}"
+  else
+    sed -i -e '/^# open: /d' -e "2a # open: $CLOSE_OPEN (finished by whoever comes next)" "$owed" 2> /dev/null || :
+  fi
+  exec {fd}>&-
+  return "$rc"
+}
+# lane_land_record <owed> <commit>: the duty of the landing at <commit> was settled: WHY its line, LAND_RC its answer
+lane_land_record() {
+  local first
+  [ -f "$1.done" ] && first=$(head -1 "$1.done") || return 1
+  [ -n "$2" ] && [ "$first" = "commit $2 rc ${first##* rc }" ] || return 1
+  LAND_RC=${first##* rc }; WHY=$(sed -n '2,$p' "$1.done")
+}
+# lane_land_owed <builder> <work>: the duty's own entry (the last line of its file), run by whoever finishes it
+lane_land_owed() {
   local rc
+  T=$(mktemp -d) || return 1
+  SEAT_ONLY=1; [ -n "${SEAT_WHO:-}" ] || SEAT_WHO="$LEAD=$1"; LAND_IN_DUTY=1
+  lane_land_finish "$0" "$1" "$2" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN" "${LAND_ATTEMPT:-}" "${LAND_HEAD:-}" "${LAND_REPO:-$PWD}"; rc=$?
+  echo "$WHY"
+  rm -rf "$T"
+  return "$rc"
+}
+# lane_land_pay <owed>: the duty run as a program of its own (its own values); WHY its line, the answer its own
+lane_land_pay() {
+  local out rc
+  out=$(LAND_IN_DUTY=1 bash "$1" < /dev/null 2> /dev/null); rc=$?
+  WHY=$(printf '%s\n' "$out" | tail -1)
+  return "$rc"
+}
+# lane_land_owed_all <folder>: every duty that stands in <folder> (a repository's oneiron-land/owed, or the export
+# folder's .owed with links) paid first; a link whose duty is gone goes. Never inside a duty being paid. OWED_PAID:
+# how many were paid, OWED_LEFT: how many stand still
+lane_land_owed_all() {
+  local f owed
+  OWED_PAID=0; OWED_LEFT=0
+  [ -z "${LAND_IN_DUTY:-}" ] && [ -d "$1" ] || return 0
+  for f in "$1"/*; do
+    case "$f" in *.done|*.lock|*.part|*/\*) continue ;; esac
+    owed=$(readlink -f "$f" 2> /dev/null) || owed=""
+    if [ -z "$owed" ] || [ ! -f "$owed" ]; then [ ! -L "$f" ] || rm -f "$f"; continue; fi
+    if ( lane_land_pay "$owed" ); then OWED_PAID=$((OWED_PAID + 1)); fi
+    [ -f "$owed" ] && OWED_LEFT=$((OWED_LEFT + 1))
+    [ -f "$owed" ] || [ ! -L "$f" ] || rm -f "$f"
+  done
+  return 0
+}
+
+# lane_land_after <builder> <work>: in the landing, once it landed (LAND_COMMIT, LAND_BRANCH, LAND_SCAN): the duty
+# written FIRST (lane_land_owe; TEAM4-05), then, only when the caller holds its wait no more, paid at once
+# (lane_land_finish); a caller that still waits pays it itself, and its waiter does when it is lost first. With no
+# duty written, as before: lane_land_close when the caller is gone. In a scratch of its own. A landing a seat asked for
+# runs confined (hosts/node/src/outside/process.rs): it reaches the seats' side of the door and no Owner's door, so
+# every call of this close is the builder's own, with its key, at the table's place (SEAT_ONLY).
+lane_land_after() {
+  local rc owed
+  owed=$(lane_land_owe "$1" "$2" "$0") || owed=""
   flock -n "$LAND_LEFT.caller" true 2> /dev/null || return 0
   T=$(mktemp -d) || return 1
-  SEAT_ONLY=1; [ -n "${SEAT_WHO:-}" ] || SEAT_WHO="$LEAD=$1"
-  WHY=""; lane_land_close "$1" "$2" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN" "${LAND_ATTEMPT:-}" "${LAND_HEAD:-}" "$PWD"; rc=$?
+  SEAT_ONLY=1; [ -n "${SEAT_WHO:-}" ] || SEAT_WHO="$LEAD=$1"; LAND_IN_DUTY=1
+  if [ -n "$owed" ]; then lane_land_finish "$owed" "$1" "$2" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN" "${LAND_ATTEMPT:-}" "${LAND_HEAD:-}" "$PWD"; rc=$?
+  else WHY=""; lane_land_close "$1" "$2" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN" "${LAND_ATTEMPT:-}" "${LAND_HEAD:-}" "$PWD"; rc=$?; fi
   rm -rf "$T"
   return "$rc"
 }
@@ -1213,7 +1367,9 @@ lane_attach() {
 
 case "$VERB" in
   attach) [ $# -eq 1 ] || usage; lane_attach "$1" ;;
-  import) [ $# -ge 2 ] || usage; trial_vault && attached "$1" && table_place && lane_import "$@" ;;
+  import) [ $# -ge 2 ] || usage
+    # the duties of published landings that stand for the export folder are paid first (TEAM4-05); the import runs alone
+    trial_vault && attached "$1" && table_place && { to=$(lane_export_to); [ -z "$to" ] || [[ "$to" =~ ^[^/]+: ]] || lane_land_owed_all "$to/.owed"; } && lane_import "$@" ;;
   views) { [ $# -ge 1 ] && [ $# -le 2 ]; } || usage
     . "$HERE/table_views.sh"
     if [ -n "${ONEIRON_AS:-}" ] && [ -n "${ONEIRON_DOOR:-}" ]; then
