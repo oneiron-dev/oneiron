@@ -28,8 +28,10 @@
 //!   of the person whose end was not kept (its transcript could not be read), since the person's last Complete turn
 //!   in that page, comes first: one line that names it, says it is not Complete and why.
 //!   A start is three requests at the door, however much the vault holds: the key's proofs for its calls, the
-//!   recall (the door's `calls`: the search, the plans, one page of the room, the asks), and the plan's text read
-//!   with the post that opens the turn (`calls` again).
+//!   recall (the door's `calls`: the search, the plans, one page of the room as headers, the asks), and the plan's
+//!   text read with the post that opens the turn (`calls` again). Only when the page holds a turn the start may show
+//!   (one the words may find, or the person's own whose end was not kept) are two more: the proofs for those turns
+//!   and their reads whole; a turn it cannot show is never read past its header.
 //! - `[--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>]`: the turn from the standard input (plain text, or
 //!   Claude Code's `Stop` JSON, whose `transcript_path` gives what was asked and what was said) is kept as a turn of
 //!   the person in the room (`talk.turn.post`): it goes on with the open turn its OWN session's last start opened
@@ -117,7 +119,9 @@ const PLAN_SHOWN: usize = 1200;
 pub const NEWEST_KINDS: [&str; 2] = ["decision", "result"];
 /// Two found notes whose scores differ by less than this share of the higher are of near rank: the newer comes first.
 const NEAR_RANK: f64 = 0.25;
-/// How many of the room's newest turns a start reads: one page, never the whole room.
+/// How many of the room's newest turns a start reads: one page, never the whole room. It reads them as headers
+/// (row t2-17-start-transfers-what-it-shows): each message's first line and its length, no body; it reads whole only
+/// the turns it may show.
 const ROOM_TURNS: usize = 64;
 
 const SMALL_WORDS: &[&str] = &[
@@ -458,6 +462,38 @@ fn newest_room_args(room: &str, after: &Value, rows: Option<usize>) -> String {
     format!("{{\"room\":{},\"after\":{after},\"rows\":{},\"order\":\"NewestFirst\"}}", json!(room), json!(rows))
 }
 
+/// A page of the room's `rows` newest turns as headers (`limit` 0: each message's first line, at most 60 characters
+/// of it, and its whole length; no body): what a start reads of the room in its one request (row
+/// t2-17-start-transfers-what-it-shows). Every page names the head.
+fn newest_headers_args(room: &str, rows: usize) -> String {
+    format!("{{\"room\":{},\"after\":null,\"rows\":{rows},\"order\":\"NewestFirst\",\"limit\":0}}", json!(room))
+}
+
+/// A room's page read as headers in the shape of a page read whole: its `turn_headers` as its `turns`, each with
+/// `turn`, `row.author` (the header's `seat`), `row.at`, `end` and its messages, each message's text its first line.
+/// A page that gives its turns whole (a door that gives no headers) stands as it came.
+fn headed(mut page: Value) -> Value {
+    if let Some(headers) = page.get("turn_headers").and_then(Value::as_array) {
+        let turns: Vec<Value> =
+            headers.iter().map(|h| json!({"turn": h["turn"], "row": {"author": h["seat"], "at": h["at"]}, "end": h["end"], "messages": h["messages"]})).collect();
+        page["turns"] = Value::Array(turns);
+    }
+    page
+}
+
+/// Whether a turn's header shows the hooks kept it whatever its body holds: its first message opened it at a start.
+/// An end's turn of its own (`asked: ` first) is told only by its body, so its header is no answer.
+fn headed_kept_by_hooks(header: &Value) -> bool {
+    header["messages"][0]["text"].as_str().is_some_and(|m| m.starts_with(OPENED))
+}
+
+/// The arguments of `talk.read.turn`: the turn `turn` of the room, whole.
+fn turn_args(room: &str, turn: &Value) -> String {
+    format!("{{\"room\":{},\"turn\":{turn}}}", json!(room))
+}
+
+const READ_TURN: &str = "talk.read.turn";
+
 /// The arguments of `talk.turn.post`: a turn after `head`, or further messages of the person's own open turn.
 fn post_args(room: &str, head: &Value, continues: &Value, text: &str, end: &str) -> String {
     format!(
@@ -642,6 +678,28 @@ impl Hook {
         }
     }
 
+    /// The turns of `room` that `turns` name (their ids), each whole as `talk.read.turn` gives it, in their order: ONE
+    /// request at the door for all of them, after the one that gives the key's proofs for them (row
+    /// t2-17-start-transfers-what-it-shows: a start reads whole only the turns it may show). A turn the reader is not
+    /// shown is left out; none named, no request.
+    fn whole_turns(&self, room: &str, turns: &[Value]) -> Result<Vec<Value>, String> {
+        if turns.is_empty() {
+            return Ok(Vec::new());
+        }
+        let args: Vec<String> = turns.iter().map(|turn| turn_args(room, turn)).collect();
+        let told = self.told(args.len())?;
+        let params: Vec<String> = args.iter().zip(&told).map(|(args, told)| self.params(READ_TURN, args, Some(told))).collect();
+        let answers = door::ask_calls(&self.door, &params).map_err(|e| format!("{READ_TURN}: {e}"))?;
+        let mut whole = Vec::new();
+        for ((args, told), answer) in args.iter().zip(&told).zip(answers) {
+            let read = self.answered(READ_TURN, args, told, answer)?;
+            if let Some(turn) = read.pointer("/output/turn").filter(|t| !t.is_null()) {
+                whole.push(turn.clone());
+            }
+        }
+        Ok(whole)
+    }
+
     /// One post in the room: a turn after `head`, or further messages of the person's own open turn `continues`.
     fn post(&self, room: &str, head: &Value, continues: &Value, text: &str, end: &str) -> Result<Value, String> {
         posted_done(self.call(POST, &post_args(room, head, continues, text, end)))
@@ -677,7 +735,7 @@ impl Hook {
         // The recall is ONE request at the door, whatever the vault holds: the notes' own search for all of the turn's
         // words (the vault's word index ranks them: a note that holds more of the words, or rarer ones, comes first),
         // the place's newest plans (the person's own newest is the recall's first line), one page of the room's
-        // newest turns, and the person's open asks. Before it, one request gives the key's proofs for these calls, for
+        // newest turns as headers, and the person's open asks. Before it, one request gives the key's proofs for these calls, for
         // the read of the plan's text and for the post that opens the turn; those two are the third and last.
         let slots = 2 * count;
         // The room is read and the turn opened in it whenever the start has words OR names its session: a harness's
@@ -697,7 +755,7 @@ impl Hook {
             }
         }
         if let Some(room) = room {
-            calls.push(("talk.read.room", "talk.read.room", newest_room_args(room, &Value::Null, Some(ROOM_TURNS))));
+            calls.push(("talk.read.room", "talk.read.room", newest_headers_args(room, ROOM_TURNS)));
         }
         calls.push(("checkin.open_asks", "checkin.open_asks", "null".into()));
         let told = match self.told(calls.len() + 2) {
@@ -725,7 +783,7 @@ impl Hook {
         let room_read = room.and_then(|_| answered.remove("talk.read.room"));
         // The person the room's page was answered to (a start whose notes are not read still knows its own turns).
         let room_actor = room_read.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.pointer("/receipt/actor/id").cloned()).unwrap_or(Value::Null);
-        let room_page: Option<Result<Value, String>> = room_read.map(|page| page.map(|p| p.get("output").cloned().unwrap_or(Value::Null)));
+        let room_page: Option<Result<Value, String>> = room_read.map(|page| page.map(|p| headed(p.get("output").cloned().unwrap_or(Value::Null))));
         // The person's own notes of a kind, newest first, as `notes.list` gives the place's newest of it.
         let mut own_of = |kind: &str, person: &mut Value| -> Vec<Value> {
             match answered.remove(kind) {
@@ -793,11 +851,36 @@ impl Hook {
                 Ok(page) => {
                     let me = if person.is_null() { room_actor.clone() } else { person.clone() };
                     head = Some(page["head"].clone());
+                    // The page's turns are headers (row t2-17-start-transfers-what-it-shows): a turn is read whole only
+                    // when the start may show it, so a page of long turns it shows none of costs their headers alone.
+                    let headers = page["turns"].as_array().cloned().unwrap_or_default();
                     // The person's turns whose end an end could not keep (the transcript was not read), since its last
                     // Complete turn: the start tells the person so, first, whatever the words.
-                    let mine = || page["turns"].as_array().into_iter().flatten().filter(|t| !me.is_null() && t["row"]["author"] == me);
+                    let mine = || headers.iter().filter(|t| !me.is_null() && t["row"]["author"] == me);
                     let last_complete = mine().filter(|t| t["end"] == "Complete").filter_map(|t| t["row"]["at"].as_u64()).max();
-                    for t in mine().filter(|t| t["end"] == "Incomplete" && last_complete.is_none_or(|c| t["row"]["at"].as_u64().is_some_and(|at| at > c))) {
+                    let not_kept: Vec<&Value> =
+                        mine().filter(|t| t["end"] == "Incomplete" && last_complete.is_none_or(|c| t["row"]["at"].as_u64().is_some_and(|at| at > c))).filter(|t| unkept(t).is_some()).collect();
+                    // The turns whose text the words may hold: not Incomplete and, when a note holds any of the words,
+                    // none whose header shows the hooks kept it. No words, no turn is read.
+                    let terms = terms_of(&words.join(" "));
+                    let may_show: Vec<&Value> = headers
+                        .iter()
+                        .filter(|_| !terms.is_empty())
+                        .filter(|t| t["end"] != "Incomplete")
+                        .filter(|t| !found_any || !headed_kept_by_hooks(t))
+                        .collect();
+                    let ids: Vec<Value> = not_kept.iter().chain(&may_show).map(|t| t["turn"].clone()).collect();
+                    let whole = match self.whole_turns(room, &ids) {
+                        Ok(whole) => whole,
+                        Err(e) => {
+                            unread.push(Unread::of("the room's turns", &e));
+                            Vec::new()
+                        }
+                    };
+                    let whole_of = |t: &Value| whole.iter().find(|w| w["turn"] == t["turn"]);
+                    // Its why from the turn read whole; when that read failed, from the header (its first line, cut).
+                    for t in not_kept {
+                        let t = whole_of(t).unwrap_or(t);
                         if let Some(why) = unkept(t) {
                             recalled.push(format!("turn {}", text_of(&t["turn"])));
                             unkept_lines.push(format!(
@@ -808,11 +891,9 @@ impl Hook {
                             ));
                         }
                     }
-                    let terms = terms_of(&words.join(" "));
-                    let mut kept: Vec<(usize, Value, Value, String)> = page["turns"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
+                    let mut kept: Vec<(usize, Value, Value, String)> = may_show
+                        .iter()
+                        .filter_map(|t| whole_of(t))
                         .filter(|t| t["end"] != "Incomplete")
                         .filter(|t| !found_any || !kept_by_hooks(t))
                         .filter_map(|t| {
@@ -1236,6 +1317,35 @@ mod tests {
             "partial: not read: the room's turns (talk.read.room refused: gate.not_available_here), your open asks (checkin.open_asks: the door gave no answer); every other part the vault gave is below"
         );
         assert!(line.starts_with(PARTIAL) && !line.contains('\n'));
+    }
+
+    /// Row t2-17-start-transfers-what-it-shows: a start reads the room as headers. A header page reads as a page of
+    /// turns: the person's openings, a turn an end could not keep and a turn a start opened are told by the header
+    /// alone; an end's turn of its own (`asked: ` first) is not, so it is read whole before it is shown or left out.
+    #[test]
+    fn a_page_of_headers_tells_what_a_start_may_show_without_the_bodies() {
+        let header = |turn: &str, seat: &str, at: u64, end: &str, first: &str| {
+            json!({"room": "r", "turn": turn, "at": at, "seat": seat, "end": end, "follows": null, "messages": [{"order": 0, "bytes": 70000, "shown": first.len(), "text": first}]})
+        };
+        let page = headed(json!({"head": "t3", "more": false, "turns": [], "turn_headers": [
+            header("t3", "me", 30, "Complete", "turn started with the vault's recall: 0 lines"),
+            header("t2", "me", 20, "Incomplete", "the end of this turn is not kept: the transcript /x could"),
+            header("t1", "me", 10, "Complete", "asked: where the walnuts go"),
+        ]}));
+        let turns = page["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 3);
+        assert_eq!(openings_of(&page, &json!("me")), vec![30]);
+        assert!(unkept(&turns[1]).is_some() && unkept(&turns[0]).is_none());
+        assert!(headed_kept_by_hooks(&turns[0]) && !headed_kept_by_hooks(&turns[2]));
+        assert_eq!(turns[1]["row"]["author"], "me");
+        assert_eq!(turns_args_of(&page), vec!["t3", "t2", "t1"]);
+        let whole = json!({"turns": [{"turn": "t1"}]});
+        assert_eq!(headed(whole.clone()), whole, "a page that gives its turns whole stands as it came");
+        assert_eq!(turn_args("r", &json!("t1")), "{\"room\":\"r\",\"turn\":\"t1\"}");
+    }
+
+    fn turns_args_of(page: &Value) -> Vec<&str> {
+        page["turns"].as_array().unwrap().iter().filter_map(|t| t["turn"].as_str()).collect()
     }
 
     #[test]
