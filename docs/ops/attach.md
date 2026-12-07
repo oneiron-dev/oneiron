@@ -112,8 +112,11 @@ and the same for `decision` and `result`. The lead, through MCP:
 - revises the plan in place, whole, with `memory_edit_document` `{"entity": <the plan's id>, "replace": <the whole new
   text>, "at": <the pin it was read at>, "source": "Observed", "written_from": []}`: the document then reads exactly the
   new text (where another edit came after that pin, it stays, merged by the document's rule). The splice stays as it was:
-  `{"entity", "offset", "remove": <characters taken out>, "insert", "source", "written_from"}`, made on the text as it
-  stands. The note's text is one document of the core, which keeps every version. A PIN is one id, a string:
+  `{"entity", "offset", "remove": <characters taken out>, "insert", "source", "written_from"}`, made on the text the
+  caller last read of that document with `memory_read_document_at` (or at the pin `at`, when it names one; as it stands
+  when it read none). Where the plan moved since that reading, the splice takes out only the characters it saw and its
+  text goes where its range began: what another session wrote after the reading stays. To splice again on the text
+  your own edit made, read it first (or name the pin your edit answered as `at`). The note's text is one document of the core, which keeps every version. A PIN is one id, a string:
   `notes_create` answers `"pin"`, the pin of the text it wrote, and `memory_edit_document` answers the `"pin"` of the text
   as it stands with the edit, with `"chars"` and `"bytes"`, the length of that whole text: equal to the new text's own,
   the edit wrote what was meant, with no read back.

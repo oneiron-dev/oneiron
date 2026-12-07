@@ -691,9 +691,13 @@ fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFa
 
 /// Need G37, the String door's limit: Memory's `read_document_at` through the reader's scope, with what the text
 /// leaves out named (`None`: the one answer of `MemoryCalls::read_at`).
-fn read_document_at(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn read_document_at(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: DocumentAt = args(&read_document_at_decl(), cx, input)?;
     let read = core_memory::read_document_at(view, &cx.scope, a.document, a.at.as_ref());
+    // The version read is the base of the caller's next splice that names no pin (row hole-plan-pin-base).
+    if let Some(read) = &read {
+        super::memory_edit::read_seen(cx, facts, a.document, &read.version);
+    }
     Ok(read_answer(&read.map(|read| {
         let (chars, bytes) = lengths(&read.text);
         DocumentSeen { text: read.text, pin: read.version.pin(), version: read.version, waiting: read.waiting, skipped: read.skipped, chars, bytes }

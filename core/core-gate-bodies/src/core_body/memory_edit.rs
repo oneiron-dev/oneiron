@@ -9,6 +9,13 @@
 //! A splice given `at` is made on the text at that pin the same way. A pin that is no version of this document as the
 //! caller is given it is made on the text as it stands: nothing is refused that an edit of the old door takes.
 //!
+//! THE READ IS THE BASE (row hole-plan-pin-base; M2-13 of the batch read of M2: a replacement computed from an older
+//! reading changed the wrong text). A splice with no `at` is made on the text its caller last read of that document
+//! (`memory.read_document_at`, on this machine, since the host started), or on the text as it stands when it read
+//! none. A splice made on a pin the head has moved past is carried to the head by the identity of its characters:
+//! it takes out the characters it saw in its range and no other, and its text goes just before the first character
+//! after its range that still stands, so what was written after the reading stays where it was written.
+//!
 //! The bytes keep the old form whole: the fields of [`super::memory::EditDocumentInput`] in their order, then one
 //! more, the replace and the pin (`None` for a splice as it always was). Bytes of the old form alone (a pack's call)
 //! read as that splice. The JSON leaves out what a form does not take; `tools/list` shows every field, and
@@ -24,7 +31,9 @@ use core_rows::memory::{EntityBody, EntityId, Source};
 use core_rows::store::{Batch, RowKey, View};
 use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
+use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Mutex;
 
 /// What one call of `memory.edit_document` asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,14 +236,88 @@ impl<'de> Deserialize<'de> for DocumentEditForm {
     }
 }
 
+/// The version of a document each caller last read on this machine: (machine, actor, entity) to the version.
+type ReadBases = BTreeMap<(core_base::Id, core_decls::grant::Holder, EntityId), Version>;
+static READ_BASES: Mutex<ReadBases> = Mutex::new(BTreeMap::new());
+
+/// A read of `document` at `version` by the caller of `cx`: the base its next splice with no `at` is made on. A read of
+/// a fork is not one of the head's.
+pub(crate) fn read_seen(cx: &ActContext, facts: &CoreFacts<'_>, document: DocumentId, version: &Version) {
+    if document.fork.is_some() {
+        return;
+    }
+    if let Ok(mut bases) = READ_BASES.lock() {
+        bases.insert((facts.machine, cx.actor, document.entity), version.clone());
+    }
+}
+
+/// The version the caller of `cx` last read of `entity`'s document on this machine, if it read one.
+fn read_base(cx: &ActContext, facts: &CoreFacts<'_>, entity: EntityId) -> Option<Version> {
+    READ_BASES.lock().ok()?.get(&(facts.machine, cx.actor, entity)).cloned()
+}
+
+/// A splice of `offset`, `remove` and `insert` made on the read `base`, as changes at the read `now` of the head: the
+/// characters of the range that still stand are taken out (each run of them one change), and the text goes just
+/// before the first character from the range's start on that still stands (after the last one before it that stands
+/// when none does). `None` when nothing of the base stands to place it by.
+fn carried(base: &core_rows::document::DocumentRead, now: &core_rows::document::DocumentRead, offset: usize, remove: usize, insert: &str) -> Option<Vec<TextChange>> {
+    let start = offset.min(base.places.len());
+    let end = start.saturating_add(remove).min(base.places.len());
+    let cut: std::collections::BTreeSet<_> = base.places[start..end].iter().copied().collect();
+    let at_now: BTreeMap<_, usize> = now.places.iter().enumerate().map(|(i, place)| (*place, i)).collect();
+    let place = match base.places[start..].iter().find_map(|p| at_now.get(p)) {
+        Some(i) => *i,
+        None if start == 0 => if base.places.is_empty() { now.places.len() } else { return None },
+        None => base.places[..start].iter().rev().find_map(|p| at_now.get(p)).map(|i| i + 1)?,
+    };
+    // The runs of the cut that stand in the head, in order.
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (i, p) in now.places.iter().enumerate() {
+        if !cut.contains(p) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if run.1 == i => run.1 = i + 1,
+            _ => runs.push((i, i + 1)),
+        }
+    }
+    let mut changes: Vec<TextChange> = Vec::new();
+    let mut put = false;
+    for (from, to) in runs {
+        let text = if !put && from == place { put = true; insert.to_string() } else { String::new() };
+        changes.push(TextChange { from: now.cursor(from), to: now.cursor(to), insert: text });
+    }
+    if !put {
+        changes.push(TextChange { from: now.cursor(place), to: now.cursor(place), insert: insert.to_string() });
+        changes.sort_by_key(|c| now.offset(&c.from).unwrap_or(0));
+    }
+    Some(changes)
+}
+
 /// The batch of the edit `a` on the entity of `row`, judged as the old door judges it (the caller's row inside the
 /// act's place and shown, every source shown) before this is called.
-pub(crate) fn edit_written(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, entity: &EntityBody, a: DocumentEditForm) -> Result<Batch, Refusal> {
+pub(crate) fn edit_written(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, entity: &EntityBody, mut a: DocumentEditForm) -> Result<Batch, Refusal> {
     let kind = kind_decl(facts, &entity.kind)?;
     let wcx = write_context(cx, facts)?;
     let head = DocumentId::head(a.entity);
+    // A splice that names no pin is made on the text its caller last read (row hole-plan-pin-base).
+    if a.at.is_none() && matches!(a.change, EditChange::Splice { .. }) {
+        a.at = read_base(cx, facts, a.entity);
+    }
     // The text at the pin, as the caller is given it.
     if let Some(read) = a.at.as_ref().and_then(|at| core_memory::read_document_at(view, &cx.scope, head, Some(at))) {
+        // A splice on a pin the head moved past: carried to the head by its characters (row hole-plan-pin-base).
+        if let EditChange::Splice { offset, remove, insert } = &a.change
+            && let Some(now) = core_memory::read_document_at(view, &cx.scope, head, None)
+            && now.version != read.version
+            && let Some(changes) = carried(&read, &now, *offset, *remove, insert)
+        {
+            match core_memory::edit_text(view, kind, &wcx, head, &now.version, changes, a.source, &a.written_from) {
+                Ok((_, batch)) => return Ok(batch),
+                Err(refused) if refused.word == core_memory::words::NOT_SHOWN => {}
+                Err(refused) => return Err(refused),
+            }
+        }
         let (from, to, insert) = match &a.change {
             EditChange::Splice { offset, remove, insert } => (read.cursor(*offset), read.cursor(offset.saturating_add(*remove)), insert.clone()),
             EditChange::Replace { text } => (read.cursor(0), read.cursor(read.places.len()), text.clone()),
