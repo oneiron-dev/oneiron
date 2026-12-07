@@ -745,7 +745,7 @@ pub(crate) fn kept_fill_now(gate: &Gate, req: CallReq, origin: Origin, of_first:
     let read = gate.read_state(times);
     let call = req.call;
     let flight = flight_of(gate, &read, req, origin, of_first, times).map_err(|_| AnswerNotAtHand::Withheld)?;
-    let kept = commit::find_call(&read.snapshot, &call).filter(|kept| kept.end != ReceiptEnd::Held).ok_or(AnswerNotAtHand::Withheld)?;
+    let kept = commit::find_call(&read.snapshot, &call).filter(|kept| !matches!(kept.end, ReceiptEnd::Held | ReceiptEnd::Refused | ReceiptEnd::Dropped)).ok_or(AnswerNotAtHand::Withheld)?;
     let (answer, sources) = kept_answer_now(gate, &read, &kept, &flight)?;
     let served = read_measurement(&read.snapshot, &call).map(|m| m.served).unwrap_or_default();
     Ok((answer, InnerRead { served, sources, read_bytes: false, floor: None }))
@@ -907,6 +907,13 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
     }
     match kept.end {
         ReceiptEnd::Held => CallAnswer::Held { held: judge::held_of(kept.call), receipt }.into(),
+        // TEAM-27: a held act that was refused after its ask was answered keeps that refusal on its key; the same
+        // request told again is told how it ended, by the word of its refusal's receipt, and asks nobody again.
+        ReceiptEnd::Refused | ReceiptEnd::Dropped => {
+            let word = receipt.word.clone().unwrap_or(words::KEPT_RECEIPT_MISSING);
+            let refusal = Refusal::new(word, "this call's act was held, its ask was answered, and it then ended refused; the same request told again is told that end (call it under a new id to ask again)");
+            CallAnswer::Refused { refusal, receipt: Some(receipt) }.into()
+        }
         // CHOICE[C74]: a verb whose answer is not kept gives an empty output on a repeat; so does a
         // kept answer the caller may not read today. A body that called the act is told which of the two it is.
         _ => match kept_answer_now(gate, read, kept, f) {
@@ -1307,7 +1314,7 @@ fn go_on(gate: &mut Gate, f: Flight, times: Times, asked: &mut Vec<AskedToRead>)
     let told = gate.told_held.remove(&call) && !told_again_by_the_core;
     let ended_refused = match &answer {
         CallAnswer::Held { .. } | CallAnswer::Done { .. } => false,
-        // A resumed act that the vault refuses stays held (`refuse`): it has not ended.
+        // A resumed act that is still held after a refusal ("sign this first", `refuse`) has not ended.
         CallAnswer::Refused { .. } => read_held(&gate.store.snapshot(), &judge::held_of(call)).is_none(),
     };
     if ended_refused && (told || waited) {
@@ -2130,7 +2137,7 @@ fn kept_seed(view: &dyn View, call: &CallId) -> Option<[u8; 32]> {
 }
 
 /// A refusal after the proof leaves a refusal's receipt (GA-1): a commit of the receipt alone (and
-/// of the hold given back). It is not kept as the act's answer. A resumed act stays held.
+/// of the hold given back). It is not kept as the act's answer, but for a resumed act's end ([`end_awaited_inner`]).
 fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal, stage: Stage, times: Times) -> CallAnswer {
     // "Sign this first" is no end of the act: nothing is written, so the same call's id lands it when it is told
     // again with the device's signature. An act that held something by then (a wait, a hold of a line) ends here
@@ -2174,18 +2181,24 @@ fn refuse(gate: &mut Gate, f: &Flight, judged: Option<&Judged>, refusal: Refusal
     CallAnswer::Refused { refusal, receipt }
 }
 
-/// A resumed act stays held when the vault refuses it (a judgement or a write), except the inner act an outer act
-/// waits on: that pair would wait for ever. A resumed act its own BODY refuses after the yes ends too (TRUST-N8): the
-/// yes ran it on the frame it was asked about, and a frame its pack refused is kept nowhere. Its refusal's commit is
-/// its end: the held row leaves with its frame, its ask is closed, the key of its call ends, and the outer act's next
-/// run is owed with the refusal's word, which the outer body's same call is then refused with (`waiting::inner_decided`).
+/// A resumed act that is refused after the yes ends with that refusal: the yes was spent on it (its settled marker
+/// is cleared by the refusal's commit), so nothing would ever run it again, and its caller, told "held" for ever,
+/// could not learn its end (TEAM-27: an Owner's request to enrol a fresh key for a person whose last key was
+/// ended, held on the keys guard, answered, and refused `people.no_voucher` by the vault). So: the inner act an
+/// outer act waits on (that pair would wait for ever), an act its own BODY refuses (TRUST-N8: the yes ran it on
+/// the frame it was asked about, and a frame its pack refused is kept nowhere), and an act the vault refuses (a
+/// judgement or a write) all end here. "Sign this first" from the vault leaves it held as before (the device's
+/// /// signature may still come), and a stale write is not refused here (`stale`). Its refusal's commit is its end:
+/// the held row leaves with its frame, its ask is closed, the key of its call keeps the refusal for the same
+/// request told again (`call_key::rows`), and the outer act's next run is owed with the refusal's word, which the
+/// outer body's same call is then refused with (`waiting::inner_decided`).
 fn end_awaited_inner(gate: &Gate, f: &Flight, word: &Name, stage: Stage, batch: Batch, times: Times) -> (Batch, bool) {
     let Some((held, version)) = &f.resumed else { return (batch, false) };
     let read = gate.read_state(times);
     // TRUST-N7 4b (a row held before 4a): a resumed act whose own pack can no longer read its frame ends here too,
     // and the frame leaves with its held row.
     let unreadable = matches!(&f.row.body, VerbBody::Pack(body) if !body.reads_input(&held.verb, &f.input));
-    if read_waiting(&read.snapshot, &held.id).is_none() && !unreadable && stage != Stage::Body {
+    if *word == crate::words::SIGN_THIS_FIRST && read_waiting(&read.snapshot, &held.id).is_none() && !unreadable && stage != Stage::Body {
         return (batch, false);
     }
     let key = held_key(&held.id);

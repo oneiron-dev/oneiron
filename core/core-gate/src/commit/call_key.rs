@@ -4,7 +4,8 @@
 //!
 //! For `call.rs`: [`find_call`] before anything is judged; then [`same_request`]. The same id and
 //! request after "applied" gives `answer` and writes nothing; the same id with another request is
-//! refused (`gate.call_id_reused`); a refusal is not kept, so the same request may run again.
+//! refused (`gate.call_id_reused`); a refusal is not kept, so the same request may run again, except the
+//! refusal that ends a held act after its ask was answered (TEAM-27), which a repeat is told.
 
 use crate::kinds::{KIND_CALL, TABLE_CALL};
 use crate::types::{ActHeader, CallId, CallReq, ReceiptEnd, ReceiptId};
@@ -90,6 +91,17 @@ pub(super) fn rows(
     };
     let closing = matches!(end, ReceiptEnd::Refused | ReceiptEnd::Dropped);
     if closing {
+        // TEAM-27: a HELD act of the same request that ends refused was resumed after its ask was answered (only
+        // that end closes a held key with its request): the refusal is kept on its key, with no answer, so that the
+        // same request told again is told that end instead of "held" for ever or a second ask of the same act.
+        if end == ReceiptEnd::Refused
+            && let (Some(row), Some(k)) = (&old, &kept)
+            && k.request == request
+            && k.end == ReceiptEnd::Held
+        {
+            let body = KeptCall { call: header.call, request, end, receipt, answer: None, seq };
+            return Ok(Batch::new().expect(key.clone(), Expected::Version(row.version())).put(Draft::of(key, KIND_CALL, header.place, &body)));
+        }
         // A refusal is not kept as the act's answer. An open stage of the same request ends with
         // it, so that the same request may run again; any other row stays as it is.
         return Ok(match (old, kept) {
