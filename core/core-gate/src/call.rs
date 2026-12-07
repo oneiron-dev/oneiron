@@ -1573,13 +1573,23 @@ fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Resul
         VerbBody::NotHere => Err(Refusal::new(
             crate::words::NOT_AVAILABLE_HERE,
             // A pack this build links under another declaration than the one in force: the refusal names the pack and
-            // the Owner's one act that takes the linked declaration (row pack-accept-upgrade).
+            // the Owner's one act that takes the linked declaration (row pack-accept-upgrade). When the vault holds a newer
+            // declaration than this program links (a build before opens it again), the same act takes the linked one
+            // back, and a program that links the version in force or a newer one serves the vault as it stands (row
+            // pack-refusal-true).
             match gate.compiled.iter().find(|d| d.name == f.row.owner) {
-                Some(linked) => format!(
-                    "the pack {pack} is in force in this vault under another declaration than the one this program links ({pack} {version}), so {verb} does not run here: the Owner's pack.accept_upgrade of {pack} takes the linked declaration",
-                    pack = linked.name,
-                    version = linked.version
-                ),
+                Some(linked) => match gate.changed_packs().into_iter().find(|c| c.pack == linked.name).map(|c| c.in_force).filter(|v| *v > linked.version) {
+                    Some(in_force) => format!(
+                        "the pack {pack} is in force in this vault at {in_force}, newer than the declaration this program links ({pack} {version}), so {verb} does not run here: the Owner's pack.accept_upgrade of {pack} takes the linked declaration back, or a program that links {pack} {in_force} or newer serves the vault as it stands",
+                        pack = linked.name,
+                        version = linked.version
+                    ),
+                    None => format!(
+                        "the pack {pack} is in force in this vault under another declaration than the one this program links ({pack} {version}), so {verb} does not run here: the Owner's pack.accept_upgrade of {pack} takes the linked declaration",
+                        pack = linked.name,
+                        version = linked.version
+                    ),
+                },
                 None => format!("the body of {verb} is not on this machine; passing the act to a machine that has it is not built"),
             },
         )),

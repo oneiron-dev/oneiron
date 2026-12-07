@@ -514,6 +514,35 @@ fn pk_6_an_upgrade_that_asks_for_more_changes_nothing_until_the_ask_is_answered(
     apply(&mut w, accept_upgrade(&store.snapshot(), &n("mail"), false, place()).unwrap());
 }
 
+/// Row pack-refusal-true (M2-32): a build before opens a vault that holds a newer declaration; the act its refusal
+/// names, the Owner's one acceptance of the linked declaration, runs there and takes the older one back. The newer
+/// declaration keeps its bytes, and the newer build takes its own again with the same act.
+#[test]
+fn the_owners_one_act_takes_an_older_linked_declaration_back() {
+    let (store, mut w) = store_with_core();
+    let m1 = mail(Version::new(1, 0, 0));
+    apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
+    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: true }, place()).unwrap());
+    let mut m2 = mail(Version::new(1, 1, 0));
+    m2.grant_asked.powers.insert(n("mail.message.send"));
+    let (wider, b) = accept_declared(&store.snapshot(), &m2, place()).unwrap();
+    assert_eq!(wider.powers, [n("mail.message.send")].into_iter().collect());
+    apply(&mut w, b);
+    refused_with(accept_declared(&store.snapshot(), &m2, place()), words::VERSION_NOT_NEWER);
+
+    let (wider, b) = accept_declared(&store.snapshot(), &m1, place()).expect("the older linked declaration is taken back");
+    assert!(wider.is_empty(), "the older declaration asks nothing beyond the newer");
+    apply(&mut w, b);
+    let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
+    assert_eq!(row.pin_in_force(), Some(m1.pin()));
+    assert!(row.held.contains_key(&m2.content_hash()), "the newer declaration keeps its bytes");
+    assert!(row.choice.saw.contains(&m2.pin()));
+
+    apply(&mut w, accept_declared(&store.snapshot(), &m2, place()).expect("the newer build takes its own again").1);
+    let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
+    assert_eq!(row.pin_in_force(), Some(m2.pin()));
+}
+
 #[test]
 fn the_comparison_of_two_declarations_names_each_new_power() {
     let old = mail(Version::new(1, 0, 0));
