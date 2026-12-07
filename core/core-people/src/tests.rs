@@ -710,3 +710,5 @@ fn the_check_refuses_a_change_that_leaves_no_way_to_own() {
     assert_eq!(word(check_commit(&v.part, &v.rooting, &[v.first])), words::NO_WAY_TO_OWN);
     assert_eq!(word(check_commit(&v.part, &v.rooting, &[])), words::NO_OWNER_IN);
 }
+
+mod team_rotation;
