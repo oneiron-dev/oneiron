@@ -168,12 +168,14 @@ session() {
   attached "seat-$n" || return 1
   local sess="team-$S-$(basename "$T")"
   local markers; markers=$(texts "$S") || { WHY="the texts of $S were not made"; return 1; }
-  # hook start, with the session's id and its long task. seat-8h starts once seat-8's start has returned (q53: two
-  # starts of one person at the same moment in an empty room: the second is refused talk.shape_refused); the two turns
-  # still overlap: start 8, start 8h, then each ends
-  if [ -n "$helper" ]; then
-    for i in $(seq 1 1200); do [ -e "$T/bar/opened.$n" ] && break; grep -q '^red' "$T/res.$n" 2>/dev/null && { WHY="seat-$n ended red before its start"; return 1; }; sleep 0.5; done
-    [ -e "$T/bar/opened.$n" ] || { WHY="seat-$n's start did not return in 600 s"; return 1; }
+  # hook start, with the session's id and its long task. seat-8 and seat-8h, two sessions under one key, start at the
+  # same moment in seat-8's empty room (q53, mended by hook-start-race): each waits at a barrier of the two, polled
+  # every 10 ms, and both start when both stand there; the two turns overlap: start 8 and 8h together, then each ends
+  local sib=""; case "$S" in 8) sib=8h ;; 8h) sib=8 ;; esac
+  if [ -n "$sib" ]; then
+    touch "$T/bar/at_start.$S"
+    for i in $(seq 1 60000); do [ -e "$T/bar/at_start.$sib" ] && break; grep -q '^red' "$T/res.$sib" 2>/dev/null && { WHY="seat-$sib ended red before its start"; return 1; }; sleep 0.01; done
+    [ -e "$T/bar/at_start.$sib" ] || { WHY="seat-$sib did not come to its start in 600 s"; return 1; }
   fi
   lead_a hook start --session "$sess" --place "$COMPANY" --room "$ROOM" < "$T/s.$S.task" > "$L.start" 2> "$L.start.err"
   [ ! -s "$L.start.err" ] || { WHY="hook start of $S said: $(first "$L.start.err")"; return 1; }
@@ -287,7 +289,7 @@ check() {
     # shellcheck disable=SC1090
     . "$M2_TEAM_MORE" && team_more || { WHY="${WHY:-team_more of $M2_TEAM_MORE said red}"; return 1; }
   fi
-  WHY="$SEATS builder keys attached (a place and a room each) to the vault ${A_VAULT:0:12}; a table of $ROWS imported; at once $NSESS sessions ($SEATS keys, seat-8 two sessions under one key, the second started once the first's start returned): each seat took a different row (held by it alone, the next seat's take refused 'taken by'), wrote a plan, one named write sent twice (one note) and a result, no note lost or doubled; ran its head through the Engine (passed), handed in and landed through its keyed door with that receipt (each at its first call: landings into one repository take turns); each session kept a turn of $TURN_BYTES bytes and read it back whole on B ($M1_HOST_B), naming its three notes once each, seat-8's two sessions each their own; the remote's main carries the $SEATS seats' files"
+  WHY="$SEATS builder keys attached (a place and a room each) to the vault ${A_VAULT:0:12}; a table of $ROWS imported; at once $NSESS sessions ($SEATS keys, seat-8 two sessions under one key started at the same moment): each seat took a different row (held by it alone, the next seat's take refused 'taken by'), wrote a plan, one named write sent twice (one note) and a result, no note lost or doubled; ran its head through the Engine (passed), handed in and landed through its keyed door with that receipt (each at its first call: landings into one repository take turns); each session kept a turn of $TURN_BYTES bytes and read it back whole on B ($M1_HOST_B), naming its three notes once each, seat-8's two sessions each their own; the remote's main carries the $SEATS seats' files"
 }
 
 if check; then echo "team_seats: green ($WHY)"; exit 0; else echo "team_seats: red: ${WHY:-no answer}"; exit 1; fi
