@@ -10,15 +10,17 @@
 # as their seats; after the last landing the table reads ten rows, eight landed, each with its commit.
 #   [M1_PROGRAM=<oneiron>] [M1_HOST_B=<ssh name>] bash tools/m2/team_at_once.sh [--keep]
 # One line: "team_at_once: green (...)" or "team_at_once: red: <the first answer not expected>"; the "passed: ..." lines
-# come before it. Exit 0 green, 1 red, 2 usage.
+# come before it, each printed as its stage passes. Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 case "${1:-}" in ""|--keep) ;; *) sed -n '2,14p' "$0"; exit 2 ;; esac
 OUT=$(mktemp /tmp/m2-team-at-once.XXXXXX)
 trap 'rm -f "$OUT"' EXIT
-M2_TEAM_MORE="$HERE/team_at_once_more.sh" bash "$HERE/team_seats.sh" "$@" < /dev/null > "$OUT" 2>&1
-code=$?
-grep '^passed: ' "$OUT"
+# each stage's "passed: ..." line is printed as the stage passes (a cut run shows where it stood); the last line at the end
+M2_TEAM_MORE="$HERE/team_at_once_more.sh" bash "$HERE/team_seats.sh" "$@" < /dev/null > "$OUT" 2>&1 &
+pid=$!
+tail -n +1 -s 1 --pid="$pid" -f "$OUT" 2> /dev/null | grep --line-buffered '^passed: '
+wait "$pid"; code=$?
 last=$(grep -E '^team_seats: (green|red)' "$OUT" | tail -1)
 more=$(sed -n 's/^team_at_once_more: //p' "$OUT" | tail -1)
 if [ "$code" = 0 ] && [[ "$last" == "team_seats: green ("* ]] && [ -n "$more" ]; then

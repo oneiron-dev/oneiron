@@ -14,12 +14,12 @@ answer that was not the expected one}. Exit 0 or 1.
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 
-
-class Red(Exception):
-    pass
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mcp_client import Red, whole  # noqa: E402  the joining reader: a long reply's parts joined before the parse
 
 
 class Session:
@@ -60,7 +60,7 @@ class Session:
         r = self.call(tool, args, place)
         if r.get("isError"):
             raise Red(f"tools/call {tool} came back as an error: {r['content'][0]['text'][:300]}")
-        s = r.get("structuredContent") or json.loads(r["content"][0]["text"])
+        s = whole(self, r, f"tools/call {tool}")
         actor = (s.get("receipt") or {}).get("actor") or {}
         if person and actor.get("id") != person:
             raise Red(f"tools/call {tool} was answered as {json.dumps(actor)}, not the person {person}")

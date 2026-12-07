@@ -11,6 +11,7 @@ that was not the expected one}. Exit 0 or 1.
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -22,6 +23,40 @@ NEEDED = ["notes_create", "notes_brief_view", "notes_find", "talk_turn_post", "t
 
 class Red(Exception):
     pass
+
+
+# A long reply comes in parts (row hole-reply-budget): each part's text starts with the line "[reply_more: <bytes> bytes
+# left, cursor <cursor>]" and carries no structuredContent; the tool reply_more reads on by the cursor, "none" on the last
+PART = re.compile(r"^\[reply_more: (\d+) bytes left, cursor ([^\s:\]]+)")
+
+
+def whole(s, r, what):
+    """THE JOINING READER: a tool reply as a harness reads it, as one object: its structuredContent, else its text
+    parsed; a reply in parts is followed by reply_more and its parts joined before the parse. `s` is the Session."""
+    if r.get("structuredContent") is not None:
+        return r["structuredContent"]
+    text = r["content"][0]["text"]
+    m = PART.match(text)
+    if not m:
+        return json.loads(text)
+    bodies = []
+    while True:
+        line, nl, body = text.partition("\n")
+        m = PART.match(line)
+        if not nl or not m:
+            raise Red(f"{what}: part {len(bodies) + 1} of the reply does not start with the line naming the bytes left: {line[:200]!r}")
+        bodies.append(body)
+        if m.group(2) == "none":
+            return json.loads("".join(bodies))
+        if len(bodies) > 10000:
+            raise Red(f"{what}: more than 10,000 parts: the cursor does not read on")
+        a = s.send("tools/call", {"name": "reply_more", "arguments": {"cursor": m.group(2)}})
+        if "error" in a:
+            raise Red(f"{what}: reply_more was answered with a protocol error: {json.dumps(a['error'])[:300]}")
+        r = a["result"]
+        if r.get("isError"):
+            raise Red(f"{what}: reply_more came back as an error after {len(bodies)} parts: {r['content'][0]['text'][:300]}")
+        text = r["content"][0]["text"]
 
 
 class Session:
@@ -62,7 +97,7 @@ class Session:
         r = self.call(tool, args, place)
         if r.get("isError"):
             raise Red(f"tools/call {tool} came back as an error: {r['content'][0]['text'][:300]}")
-        s = r.get("structuredContent") or json.loads(r["content"][0]["text"])
+        s = whole(self, r, f"tools/call {tool}")
         actor = (s.get("receipt") or {}).get("actor") or {}
         if person and actor.get("id") != person:
             raise Red(f"tools/call {tool} was answered as {json.dumps(actor)}, not the person {person}")

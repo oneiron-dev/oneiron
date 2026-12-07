@@ -14,7 +14,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mcp_client  # noqa: E402
-from mcp_client import Red, Session, opened  # noqa: E402
+from mcp_client import Red, Session, opened, whole  # noqa: E402
 
 mcp_client.NEEDED = ["notes_create", "notes_list"]
 
@@ -40,7 +40,7 @@ def named(s, args, call, person, what):
     r = a["result"]
     if r.get("isError"):
         raise Red(f"{what} came back as an error: {r['content'][0]['text'][:300]}")
-    st = r.get("structuredContent") or json.loads(r["content"][0]["text"])
+    st = whole(s, r, what)
     actor = (st.get("receipt") or {}).get("actor") or {}
     if st.get("answer") != "done" or actor.get("id") != person:
         raise Red(f"{what} did not answer done as the seat {person[:12]}: {json.dumps(st)[:300]}")

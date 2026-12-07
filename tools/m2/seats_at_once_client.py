@@ -21,7 +21,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mcp_client import Red, Session, opened  # noqa: E402
+from mcp_client import Red, Session, opened, whole  # noqa: E402
 import mcp_client  # noqa: E402
 
 mcp_client.NEEDED = ["tasks_take", "notes_create", "memory_edit_document", "talk_read_room"]
@@ -77,7 +77,7 @@ def main():
                 for row in rows:
                     a = s.call("tasks_take", {"task": row}, place)
                     if not a.get("isError"):
-                        out = a.get("structuredContent") or json.loads(a["content"][0]["text"])
+                        out = whole(s, a, f"{at}: tasks_take of the row {row[:12]}")
                         actor = ((out.get("receipt") or {}).get("actor") or {}).get("id")
                         if out.get("answer") != "done" or actor != me or (out.get("output") or {}).get("state") != "Taken":
                             raise Red(f"{at}: tasks_take of the row {row[:12]} answered neither a refusal nor done and Taken as the seat: {json.dumps(out)[:300]}")
