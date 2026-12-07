@@ -413,7 +413,8 @@ PY
   claimers_wait() { local KA=$FA/lead-$1; lead_a call tasks.wait --place "$at" "$2"; }
   # A ROW ALREADY MOVED IS REPAIRED BY A LATER IMPORT (row t3-04-import-repairs-moved-row; TEAM3-04): a row moved here
   # before is kept as it is, unless the list now says more of it: taken here and landed or closed since, it is finished
-  # now; taken here and handed in since on a branch at a head that the door does not hold, its claimer hands it in now.
+  # now; taken here and handed in since on a branch at a head (from a repository) that the door does not hold, the three
+  # of them as the list names them, its claimer hands it in now.
   # What its brief carries (the attempts before, the branch of a hand-in with no head) is revised by the second pass.
   # claimer_holds_hand_in <task> <claimer>: the claimer's seat holds the task (Taken or Blocked) and the landing read into
   # $T/handed was handed in under the try that stands (row vault-takes-second-hand-in: a head the door holds from a try
@@ -438,11 +439,14 @@ PY
       again=""
       if [ "$move" = done ]; then again=1
       elif [ "$move" = take ]; then
-        again=$(python3 -I -c 'import json, sys; r = next(x for x in json.load(open(sys.argv[1])) if x["id"] == sys.argv[2]); print(r.get("head") or "" if (r.get("state") or "").replace("-", "_") == "handed_in" and r.get("branch") else "")' "$rows" "$id")
+        # THE WHOLE HAND-IN IS COMPARED (row import-compares-the-whole-hand-in; TEAM4-04): the hand-in the list names (its
+        # branch, repository and head) against the one the door holds, and its try and holder (claimer_holds_hand_in); a
+        # branch renamed at the same head, or another repository, is handed in again, an equal hand-in is left alone
+        again=$(python3 -I -c 'import json, sys; r = next(x for x in json.load(open(sys.argv[1])) if x["id"] == sys.argv[2]); print(json.dumps([r.get("branch") or "", r.get("repo") or "", r["head"]]) if (r.get("state") or "").replace("-", "_") == "handed_in" and r.get("branch") and r.get("head") else "")' "$rows" "$id")
         if [ -n "$again" ]; then
           task=$(sed -n "s/^row $id \([^ ]*\) .*/\1/p" "$rec" | tail -1)
           if oa call program.landing --place "$at" "\"$task\"" > "$T/handed" 2> /dev/null \
-              && [ "$(unwrap < "$T/handed" | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("head") or "")' 2> /dev/null)" = "$again" ] \
+              && unwrap < "$T/handed" | python3 -I -c 'import json, sys; l = json.load(sys.stdin); sys.exit(0 if [l.get("branch") or "", l.get("repo") or "", l.get("head") or ""] == json.loads(sys.argv[1]) else 1)' "$again" 2> /dev/null \
               && claimer_holds_hand_in "$task" "$claimer"; then
             again=""
           fi
