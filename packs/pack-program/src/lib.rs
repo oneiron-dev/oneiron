@@ -13,6 +13,9 @@
 //! [`verbs::HAND_IN`] checks the claim (TEAM-21): a work id that names a task of `tasks` is handed in by the person who
 //! holds that task's open try (its `tasks.take`), or by the Owner's own act; anyone else is refused
 //! [`words::NOT_THE_HOLDER`]. A work id that names no task is plain work and is handed in as before.
+//! [`verbs::RESTORE_LANDING`] (TEAM2-05): at a restore of the lane's table, a row that landed and was not finished yet
+//! keeps its landing: the branch and the landed commit its copy carried are kept under the row's work id here and read
+//! `landed`; nothing is merged or pushed. No role's preset holds it: the Owner's act (the restore is his).
 
 mod body;
 pub mod forms;
@@ -27,7 +30,7 @@ use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const PACK: Name = Name::new("program");
-pub const VERSION: Version = Version::new(0, 1, 1);
+pub const VERSION: Version = Version::new(0, 1, 2);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
@@ -66,6 +69,9 @@ pub mod verbs {
     pub const LAND: Name = Name::new("program.land");
     /// Read: the landing kept under a row's work id.
     pub const LANDING: Name = Name::new("program.landing");
+    /// Write: at a restore of the table, a landing the row's copy carried (its branch and landed commit) is kept
+    /// under the row's work id and reads landed; nothing is merged or pushed (TEAM2-05).
+    pub const RESTORE_LANDING: Name = Name::new("program.restore_landing");
 }
 
 /// What the hand-in reads of `tasks` (TEAM-21), inside the caller's act, and the words that say the work id names no
@@ -123,6 +129,7 @@ pub fn declaration() -> Declaration {
     // The landing is a program of the pack's own (land.sh) started through the same port.
     let mut land = VerbDecl::write(verbs::LAND, form::LAND_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_RUN);
     land.on_outcome = Some(verbs::OUTCOME);
+    let restore_landing = VerbDecl::write(verbs::RESTORE_LANDING, form::RESTORE_LANDING_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]);
     d.verbs = vec![
         run,
         VerbDecl::read(verbs::READ, form::WORK, form::RUN_SEEN),
@@ -131,6 +138,7 @@ pub fn declaration() -> Declaration {
         hand_in,
         land,
         VerbDecl::read(verbs::LANDING, form::WORK, form::LANDING_SEEN),
+        restore_landing,
     ];
     d.grant_asked.powers.insert(verbs::OUTCOME);
     // The hand-in reads the claim of the task its work id names (TEAM-21): every holder on the way of that inner read

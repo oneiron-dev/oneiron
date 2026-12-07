@@ -405,6 +405,26 @@ PY
     fi
     printf 'moved %s %s\n' "$id" "${state:-moved}" >> "$rec"; moved=$((moved + 1))
   done < "$T/ids"
+  # A RESTORE KEEPS A LANDING (TEAM2-05): a claimed row whose copy carries a landing (its branch and landed commit: a
+  # row landed and not finished yet, as a refused finish leaves it, TEAM-15) has that landing kept under its task, as
+  # the Owner (program.restore_landing): program.landing reads it landed and the export names it again. Each
+  # is kept once (the record says "landing <id>")
+  local landings=0 lid lbranch lcommit ltask
+  python3 -I -c '
+import json, sys
+for r in json.load(open(sys.argv[1])):
+    if (r.get("kind") or "build") == "build" and (r.get("state") or "").replace("-", "_") == "claimed" and r.get("branch") and r.get("landed_commit"):
+        print(r["id"], r["branch"], r["landed_commit"])' "$rows" > "$T/landings" 2> "$T/landings.err" \
+    || { WHY="the landings of $rows are not read: $(first "$T/landings.err")"; return 1; }
+  while read -r lid lbranch lcommit; do
+    grep -q "^landing $lid " "$rec" && continue
+    ltask=$(sed -n "s/^row $lid \([^ ]*\) .*/\1/p" "$rec" | tail -1)
+    [ -n "$ltask" ] || continue
+    ask "program.restore_landing of the row $lid at $lcommit from $lbranch on A" "$T/relanding" oa call program.restore_landing --place "$at" \
+      "$(python3 -I -c 'import json, sys; print(json.dumps(dict(zip(("work", "branch", "commit"), sys.argv[1:]))))' "$ltask" "$lbranch" "$lcommit")" || return 1
+    made "the Owner's program.restore_landing of the row $lid" "$T/relanding" || { [ "$?" = 2 ] && continue; return 1; }
+    printf 'landing %s %s %s\n' "$lid" "$lcommit" "$lbranch" >> "$rec"; landings=$((landings + 1))
+  done < "$T/landings"
   # second pass: each row's order and wiring, where the record does not hold them as they are now
   while read -r order id; do
     task=$(sed -n "s/^row $id \([^ ]*\) .*/\1/p" "$rec" | tail -1)
@@ -452,7 +472,7 @@ print(json.dumps({"kind": "observation", "title": sys.argv[1], "text": open(sys.
     printf 'note %s %s\n' "$title" "$(unwrap < "$T/nc" > "$T/nc.json" && jget "$T/nc.json" note)" >> "$rec"
     notes=$((notes + 1))
   done
-  WHY="at the table's place (world $(jget <(echo "$at") world | cut -c1-12)) of the vault ${A_VAULT:0:12}: $opened row(s) opened now, $found found standing by their row id, $kept opened before, $moved done or taken now, $wired ordered or wired now, $blocked reported blocked again now; every row of the list stands inside; $notes note(s) written now ($(grep -c '^note ' "$rec" || :) recorded)"
+  WHY="at the table's place (world $(jget <(echo "$at") world | cut -c1-12)) of the vault ${A_VAULT:0:12}: $opened row(s) opened now, $found found standing by their row id, $kept opened before, $moved done or taken now, $wired ordered or wired now, $blocked reported blocked again now; every row of the list stands inside;$([ "$landings" = 0 ] || echo " $landings landing(s) of rows not finished kept now;") $notes note(s) written now ($(grep -c '^note ' "$rec" || :) recorded)"
   # a move whose answer is held is not made: the import is not whole until it is (run it again once it is answered)
   [ -z "$pending" ] || { WHY="$WHY; NOT MADE YET, its answer held (pending): $pending; nothing of it is recorded as moved: run the import again once it is answered"; return 1; }
   return 0

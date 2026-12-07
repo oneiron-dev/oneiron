@@ -28,6 +28,9 @@ The Engine runs a builder's program in its worktree and keeps the run.
   text), and nothing is pushed; a branch that cannot merge reads `handed back` with the files of the conflict, which is
   no failed approach. Nothing checks a commit message and no confirm is asked. The git objects stay in the repository.
 - `program.landing` (the verb that reads a landing): the row under a work id, on either machine.
+- `program.restore_landing` (a restore of the lane's table keeps a landing): the row's work id in the restored table,
+  and the branch and landed commit its copy carried for a row that landed and was not finished yet. The row reads
+  `landed` at that commit from that branch; nothing is merged or pushed. No role's preset holds it: the Owner's act.
 - `program.outcome`: only the core calls it, with what became of the run or the landing.
 
 The output is held against the expected output by its last lines: the expected lines must be the last lines the program

@@ -17,6 +17,7 @@ pub mod names {
     pub const LAND_ARGS: Name = Name::new("program.form.land_args");
     pub const LANDING_SEEN: Name = Name::new("program.form.landing_seen");
     pub const RUNS_SEEN: Name = Name::new("program.form.runs_seen");
+    pub const RESTORE_LANDING_ARGS: Name = Name::new("program.form.restore_landing_args");
 }
 
 /// `program.run`: the caller's plain work id, the worktree (a folder on the machine whose door is asked), the command
@@ -195,6 +196,15 @@ pub struct LandArgs {
     pub private: String,
 }
 
+/// `program.restore_landing` (TEAM2-05): the row's work id in the restored table, and the branch and the landed commit
+/// its copy carried.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreLandingArgs {
+    pub work: String,
+    pub branch: String,
+    pub commit: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LandState {
     HandedIn,
@@ -280,4 +290,5 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<LandArgs>(names::LAND_ARGS);
     w.form::<LandingSeen>(names::LANDING_SEEN);
     w.form::<Vec<RunSeen>>(names::RUNS_SEEN);
+    w.form::<RestoreLandingArgs>(names::RESTORE_LANDING_ARGS);
 }

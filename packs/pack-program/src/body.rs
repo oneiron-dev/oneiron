@@ -1,6 +1,6 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
-use crate::forms::{Differs, HandInArgs, LandArgs, LandState, LandingBefore, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
+use crate::forms::{Differs, HandInArgs, LandArgs, LandState, LandingBefore, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
 use crate::{HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SENT_ROW, tasks, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::Row;
@@ -311,6 +311,55 @@ impl ProgramBody {
         Ok(Answer { batch, output: out(&landing), ..Answer::default() })
     }
 
+    /// TEAM2-05, A RESTORE KEEPS A LANDING: the row's copy carried a landing (its branch and landed commit) of a row not
+    /// finished yet; it is kept under the row's work id here and reads `landed`, landed by the caller's act (the
+    /// restore). Nothing is merged or pushed. A landing that stands landed at that commit from that branch is answered
+    /// as it stands and nothing is written.
+    fn restore_landing(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+        let asked: RestoreLandingArgs = args(input)?;
+        if asked.work.trim().is_empty() || asked.commit.trim().is_empty() {
+            return Err(Refusal::new(words::INPUT_UNREADABLE, "a restored landing names its work id and its landed commit"));
+        }
+        if let Some(kept) = view.get(&landing_key(&asked.work)) {
+            if let Some(mut landing) = landing_of_row(&kept).filter(|landing| Self::restored_already(landing, &asked)) {
+                landing.machine = landing.machine.or(Some(kept.stamp.machine));
+                landing.reads = reads_of(landing.state).to_string();
+                return Ok(Answer { output: out(&landing), ..Answer::default() });
+            }
+        }
+        let landing = Self::restored(asked, cx.actor.id);
+        let batch = Batch::new().put(Draft::of(landing_key(&landing.work), LANDING_ROW, cx.place, &landing));
+        Ok(Answer { batch, output: out(&landing), ..Answer::default() })
+    }
+
+    /// The landing a restore keeps: landed at the copy's commit from its branch, by `by`.
+    fn restored(asked: RestoreLandingArgs, by: Id) -> LandingSeen {
+        LandingSeen {
+            work: asked.work,
+            repo: String::new(),
+            branch: asked.branch,
+            head: String::new(),
+            handed_in_by: by,
+            state: LandState::Landed,
+            reads: reads_of(LandState::Landed).to_string(),
+            target: None,
+            remote: None,
+            landed_by: Some(by),
+            machine: None,
+            commit: Some(asked.commit.trim().to_string()),
+            scan: None,
+            hits: Vec::new(),
+            files: Vec::new(),
+            why: Some("kept from the table's copy at its restore: the row landed before it; nothing was merged or pushed here".to_string()),
+            receipt: None,
+        }
+    }
+
+    /// The kept landing stands landed at the commit, from the branch, that a restore asks to keep.
+    fn restored_already(landing: &LandingSeen, asked: &RestoreLandingArgs) -> bool {
+        landing.state == LandState::Landed && landing.commit.as_deref() == Some(asked.commit.trim()) && landing.branch == asked.branch
+    }
+
     /// The kept landing already stands landed, with its commit, onto the target and the remote asked now.
     fn landed_already(landing: &LandingSeen, asked: &LandArgs) -> bool {
         landing.state == LandState::Landed
@@ -504,6 +553,7 @@ impl CompiledBody for ProgramBody {
             _ if name == &verbs::HAND_IN => self.hand_in(cx, input, core),
             _ if name == &verbs::LAND => self.land(cx, view, input, core),
             _ if name == &verbs::LANDING => self.landing(view, input),
+            _ if name == &verbs::RESTORE_LANDING => self.restore_landing(cx, view, input),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, "not a verb of program")),
         }
     }
@@ -555,6 +605,22 @@ mod tests {
         let mut handed_in = landed.clone();
         handed_in.state = LandState::HandedIn;
         assert!(!ProgramBody::landed_already(&handed_in, &asked("main", "origin")), "a new hand-in lands anew");
+    }
+
+    /// TEAM2-05: a landing kept at a restore reads landed at the copy's commit from its branch; asked again it stands.
+    #[test]
+    fn a_restored_landing_reads_landed_at_the_copys_commit_and_branch() {
+        use crate::forms::RestoreLandingArgs;
+        let by = Id::of(Purpose::new("test.person"), &[b"owner"]);
+        let asked = RestoreLandingArgs { work: "row-a".into(), branch: "row/a".into(), commit: "0123abcd".into() };
+        let kept = ProgramBody::restored(asked.clone(), by);
+        assert_eq!((kept.state, kept.reads.as_str(), kept.commit.as_deref(), kept.branch.as_str(), kept.landed_by), (LandState::Landed, "landed", Some("0123abcd"), "row/a", Some(by)));
+        assert!(ProgramBody::restored_already(&kept, &asked), "the same restore again keeps what stands");
+        let other = RestoreLandingArgs { commit: "4567ef01".into(), ..asked.clone() };
+        assert!(!ProgramBody::restored_already(&kept, &other), "another commit is kept anew");
+        let mut handed_in = kept.clone();
+        handed_in.state = LandState::HandedIn;
+        assert!(!ProgramBody::restored_already(&handed_in, &asked), "a row handed in is not a landing that stands");
     }
 
     #[test]
