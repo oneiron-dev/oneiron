@@ -32,7 +32,9 @@ DIRECTION.md are called with tcall; notes.create of a plan or a result with call
    handed back (the files of the conflict named: merge, again). Landed, THE TABLE IS EXPORTED whole outside the vault (row
    lane-table-export: table-<time>.json at the setting M2_TABLE_EXPORT, else the record table-export beside the vault;
    table.json links the newest, every one before stands under its time). A failed export is said on the landing's line
-   ("THE TABLE'S EXPORT FAILED: ...") and the landing stands: `lane.sh export` writes it again.
+   ("THE TABLE'S EXPORT FAILED: ...") and the landing stands: `lane.sh export` writes it again. Green only with the row
+   closed: a row you do not hold (not taken, or held by another) or a refused finish is said on the line ("ITS ROW IS NOT
+   DONE: ...") and the answer is red; the landing stands, and the row is closed by its holder or the Owner.
 10. Close the row: `call notes.create` with kind result (naming the commit).
 11. Keep the turn: `printf 'asked: %s\ndone and said: %s\n' "$TASK" "$RESULT" | $P hook end` (it names the notes written).
 `M1_HOST_B=<B> bash tools/m2/first_row.sh` reads all of it back on A and on B.

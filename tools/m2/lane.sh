@@ -40,9 +40,10 @@
 #                                             waited for; landed, its row's task is done ("landed at <commit> from
 #                                             <branch>") and the table is exported as `export` does. A failed export is
 #                                             said by name on the landing's line ("THE TABLE'S EXPORT FAILED: ...") and
-#                                             does not undo the landing. Once landed, the table is exported in every case:
-#                                             a refused read or finish of the row is said ("ITS ROW IS NOT DONE: ...")
-#                                             and the answer is red, after the export.
+#                                             does not undo the landing. Once landed, the table is exported in every case;
+#                                             green only with the row closed: a refused read or finish, or a row neither
+#                                             finished there nor Done already, is said ("ITS ROW IS NOT DONE: ...") and
+#                                             the answer is red, after the export.
 # Each verb's last line is "lane <verb> green: ..." or "lane <verb> red: ..."; exit 0, 1, 2.
 # Sourced (tools/m2/lane_attach.sh, tools/m2/table_import.sh, tools/m2/table_export.sh), it defines lane_builder,
 # table_place, lane_import, lane_read_table, lane_export and lane_land and does nothing else.
@@ -386,9 +387,10 @@ ln -sfn "$2" ".table.json.next"; mv -T ".table.json.next" table.json; sha256sum 
 # landing (M2_LAND_SECS, 900 s); landed: the row's task, held by the builder, is finished with "landed at <commit> from
 # <branch>"; then the table is exported (lane_export), whatever the row's read and finish answered: a landing stands, so
 # its export is never skipped (TEAM-15). A failed export is said by name on the landing's line and does not undo the
-# landing. Green when it landed and its row's read and finish were not refused; red after the export when one was.
+# landing. Green when it landed and its row is closed: finished here by its holder (taken or blocked), or Done already;
+# red after the export when the row's read or finish was refused or the row is in any other state (TEAM-16).
 lane_land() {
-  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" i commit branch scan line undone=""
+  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" i commit branch scan line undone="" state holder
   attached "$name" && table_place || return 1
   ask "program.land of $work as $name on A" "$T/land" lead_a call program.land --place "$TABLE" \
     "$(python3 -I -c 'import json, sys; print(json.dumps(dict(zip(("work", "target", "remote", "private"), sys.argv[1:]))))' "$work" "$target" "$remote" "$private")" || return 1
@@ -400,13 +402,20 @@ lane_land() {
   commit=$(jget "$T/landing" commit); branch=$(jget "$T/landing" branch); scan=$(jget "$T/landing" scan)
   line="$work landed at $commit from $branch ($scan)"
   # the landing stands from here on: a refusal of the row's read or of its finish is said, and the table is exported
-  # all the same (TEAM-15); the answer is then red, the row not done
+  # all the same (TEAM-15); the answer is then red, the row not done. GREEN ONLY WITH THE ROW CLOSED (TEAM-16): finished
+  # here by its holder, or read Done already; a row in any other state (open, held by another, failed, ...) is said by
+  # its state and the answer is red
   WHY=""
   if ask "tasks.get of $work at the table's place" "$T/land.task" oa call tasks.get --place "$TABLE" "{\"task\":\"$work\"}"; then
-    if [ "$(jget "$T/land.task" state)" = Taken ] && [ "$(jget "$T/land.task" holder)" = "$LEAD" ]; then
+    state=$(jget "$T/land.task" state 2> /dev/null); holder=$(jget "$T/land.task" holder 2> /dev/null)
+    if { [ "$state" = Taken ] || [ "$state" = Blocked ]; } && [ "$holder" = "$LEAD" ]; then
       ask "tasks.finish of $work as $name" "$T/land.finish" lead_a call tasks.finish --place "$TABLE" \
         "$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "attempt": None, "result": sys.argv[2], "behind": None, "judged": None}))' "$work" "landed at $commit from $branch")" \
         && line="$line; its row is done"
+    elif [ "$state" = Done ]; then
+      line="$line; its row was done already"
+    else
+      WHY="the row $work reads ${state:-no state}${holder:+ held by $holder}, not taken by $name ($LEAD): nothing finished it"
     fi
   fi
   [ -z "$WHY" ] || { undone=$WHY; line="$line; ITS ROW IS NOT DONE: $undone"; }
@@ -419,7 +428,7 @@ lane_land() {
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 export M2_VAULT=lane M2_VAULT_SAYS="The Engine lane's own vault"
 HERE=$M2_LANE_HERE
-usage() { sed -n '2,45p' "$0"; exit 2; }
+usage() { sed -n '2,47p' "$0"; exit 2; }
 VERB=${1:-}; [ $# -gt 0 ] && shift
 case "$VERB" in
   start|upgrade|status)
