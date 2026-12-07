@@ -2,27 +2,31 @@
 The lane's vault runs as the units oneiron-lane on the build host (A) and on the second machine (B): `tools/m2/lane.sh`.
 The Owner attaches each builder once (`lane.sh attach <builder>`) and hands it ONLY its key folder and the seats' path;
 its harness is wired from `attach-<builder>.txt` beside the vault (the MCP server and the two hook lines, as ja-ocr's lead).
-Every command below runs with those two alone: `P=<the program>; export ONEIRON_DOOR=<seats> ONEIRON_AS=<key folder>
-ONEIRON_PLACE=<the lane's place> ONEIRON_ROOM=<the lane's room>`, and `call` is `$P --as $ONEIRON_AS call <verb> --place
-$ONEIRON_PLACE '<json>'` (over MCP the same verbs are the tools tasks_list, tasks_take, ...).
+Each builder has A PLACE OF ITS OWN and its room there (one room a place, q43): its notes, its turns and its asks are
+there. The lane's rows stay at the table's place (the last line of attach-<builder>.txt), where every builder is a member
+too. Every command below runs with those two alone: `P=<the program>; export ONEIRON_DOOR=<seats> ONEIRON_AS=<key folder>
+ONEIRON_PLACE=<its own place> ONEIRON_ROOM=<its room> TABLE=<the table's place>`; `call` is `$P --as $ONEIRON_AS call
+<verb> --place $ONEIRON_PLACE '<json>'` and `tcall` the same with `--place "$TABLE"` (over MCP the same verbs are the
+tools tasks_list, tasks_take, ..., each with the argument place). tasks.*, program.* and the notes PAGE.md and
+DIRECTION.md are called with tcall; notes.create of a plan or a result with call.
 1. Open the turn: `$P hook start --query "<what you take on>" > recall.txt` (the recall; the turn opens in the room).
-2. Next: `call tasks.list '{"asked":null,"origin":null,"role":null,"live_only":true,"count":0,"after":null,"ready_only":true}'`;
+2. Next: `tcall tasks.list '{"asked":null,"origin":null,"role":null,"live_only":true,"count":0,"after":null,"ready_only":true}'`;
    take the smallest open row whose open_to_take is true.
-3. Take it: `call tasks.take '{"task":"<task>"}'` (a second taker is refused with "taken by <who> at <when>").
-4. Read the piece and the page: `call tasks.get '{"task":"<task>"}'` (brief.objective is the piece, brief.done_means the
-   done command and its expected output); `call notes.list '{"kind":null,"tag":null,"about":null,"count":null}'` and
+3. Take it: `tcall tasks.take '{"task":"<task>"}'` (a second taker is refused with "taken by <who> at <when>").
+4. Read the piece and the page: `tcall tasks.get '{"task":"<task>"}'` (brief.objective is the piece, brief.done_means the
+   done command and its expected output); `tcall notes.list '{"kind":null,"tag":null,"about":null,"count":null}'` and
    `call notes.brief.view` of the notes titled PAGE.md and DIRECTION.md (the newest title wins).
 5. Write the plan: `call notes.create` with kind plan. Blocked: post an ask to the Owner in the room (talk.turn.post,
    addressed to the Owner, as attach-<builder>.txt shows) and go on with your default.
 6. Work in your worktree on A (a git worktree of the lane's repository there, on branch row/<id>); commit.
-7. Run the done command through the Engine: `call program.run '{"work":"<task>","worktree":"<worktree>","command":"<done>",
-   "expect":"<expected>","env":[["CARGO_BUILD_JOBS","4"],["RUST_TEST_THREADS","4"]]}'`, then `call program.read '"<task>"'`
+7. Run the done command through the Engine: `tcall program.run '{"work":"<task>","worktree":"<worktree>","command":"<done>",
+   "expect":"<expected>","env":[["CARGO_BUILD_JOBS","4"],["RUST_TEST_THREADS","4"]]}'`, then `tcall program.read '"<task>"'`
    until state is Ended: reads "done command passed", or the line that differs.
-8. Hand in: `call program.hand_in '{"work":"<task>","repo":"<repository>","branch":"row/<id>","head":"<commit>"}'`.
-9. Land: `call program.land '{"work":"<task>","target":"<the lane's branch>","remote":"<the lane's inside remote>",
-   "private":"<this machine's own patterns>"}'`, then `call program.landing '"<task>"'` until it is no longer landing:
+8. Hand in: `tcall program.hand_in '{"work":"<task>","repo":"<repository>","branch":"row/<id>","head":"<commit>"}'`.
+9. Land: `tcall program.land '{"work":"<task>","target":"<the lane's branch>","remote":"<the lane's inside remote>",
+   "private":"<this machine's own patterns>"}'`, then `tcall program.landing '"<task>"'` until it is no longer landing:
    landed with its commit; stopped by the scan (the file named); handed back (the files of the conflict named: merge, again).
-10. Close the row: `call notes.create` with kind result (naming the commit); `call tasks.finish '{"task":"<task>",
+10. Close the row: `call notes.create` with kind result (naming the commit); `tcall tasks.finish '{"task":"<task>",
     "attempt":null,"result":"landed <commit>","behind":null,"judged":null}'`.
 11. Keep the turn: `printf 'asked: %s\ndone and said: %s\n' "$TASK" "$RESULT" | $P hook end` (it names the notes written).
 `M1_HOST_B=<B> bash tools/m2/first_row.sh` reads all of it back on A and on B.

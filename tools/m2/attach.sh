@@ -166,6 +166,11 @@ attach() {
   ask "people.accept of the agent's invitation on A" "$T/acc" oa call people.accept "$(fill "$M2_ACCEPT" INVITATION "$inv")" || return 1
   ask "grant.give_role of member at the company's place to the lead on A" "$T/role" oa call grant.give_role "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$COMPANY")" || return 1
   [ "$(jget "$T/role" answer)" = done ] || { WHY="grant.give_role of member at the company's place to the lead on A did not answer done: $(first "$T/role")"; return 1; }
+  # M2_ALSO_AT (tools/m2/lane.sh): a second place where the lead is a member too, the lane's table's place
+  if [ -n "${M2_ALSO_AT:-}" ] && [ "$M2_ALSO_AT" != "$COMPANY" ]; then
+    ask "grant.give_role of member at the table's place to the lead on A" "$T/role.t" oa call grant.give_role "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$M2_ALSO_AT")" || return 1
+    [ "$(jget "$T/role.t" answer)" = done ] || { WHY="grant.give_role of member at the table's place to the lead on A did not answer done: $(first "$T/role.t")"; return 1; }
+  fi
   for m in "$A_MACHINE" "$B_MACHINE"; do
     ask "machine.name_agent of the lead for machine ${m:0:12} on A" "$T/named.$m" oa call machine.name_agent "$(fill "$M2_NAME_AGENT" PERSON "$LEAD" MACHINE "$m")" || return 1
     [ "$(jget "$T/named.$m" answer)" = done ] || { WHY="machine.name_agent of the lead for machine ${m:0:12} on A did not answer done: $(first "$T/named.$m")"; return 1; }
@@ -190,7 +195,8 @@ attach() {
   else cp -a "$KA" "$KB"; fi
   speaks a 30 && speaks b 60 || return 1
   printf '%s\n' "$COMPANY" >> "$FA/places"; printf '%s %s\n' "$ROOM" "$COMPANY" >> "$FA/rooms"
-  printf 'company=%s\nperson=%s\nplace=%s\nroom=%s\nmade_at=%s\n' "$name" "$LEAD" "$COMPANY" "$ROOM" "$(date '+%F %T')" > "$FA/lead-$name.made"
+  printf 'company=%s\nperson=%s\nplace=%s\nroom=%s\nmade_at=%s\n%s' "$name" "$LEAD" "$COMPANY" "$ROOM" "$(date '+%F %T')" "${M2_ALSO_AT:+table=$M2_ALSO_AT
+}" > "$FA/lead-$name.made"
 }
 
 # kit <company> [owner]: the lines an attached lead's harness is wired with, which name the seats' side of the door and
