@@ -8,7 +8,8 @@
 //!   time its row was stamped), as it reads now: its id, its kind, its version (the pin `memory.read_document_at`
 //!   takes) and its text, whatever the words find. Next, where the person stands: its own newest note of kind
 //!   `decision` and its own newest of kind `result` (each from `notes.list` of that kind, the newest first, the same
-//!   bounded read as the plan's), whatever the words. Then the turn's words, from `--query` or the standard input
+//!   bounded read as the plan's), and with each every other of its kind the person wrote in the same turn of the
+//!   start's room (since the start that opened that turn), whatever the words. Then the turn's words, from `--query` or the standard input
 //!   (plain text, or a hook's JSON with `prompt`), are looked up: the notes `notes.find` gives for them take the slots
 //!   left of `2 * count` (count 3), each with its id and kind, no note twice; of two found notes of near rank (scores
 //!   within a quarter of the higher) the newer comes first. A kept turn of the start's own room is
@@ -321,6 +322,29 @@ fn near_rank_newer_first(hits: &[Value]) -> Vec<&Value> {
     out
 }
 
+/// When the person's turns in a room page began: the time of each turn it opened with a start (newest first or not).
+fn openings_of(page: &Value, person: &Value) -> Vec<u64> {
+    page["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["row"]["author"] == *person && t["messages"][0]["text"].as_str().is_some_and(|m| m.starts_with(OPENED)))
+        .filter_map(|t| t["row"]["at"].as_u64())
+        .collect()
+}
+
+/// Of the person's own notes of a kind (newest first), those that say where it stands now: the newest, and every
+/// other written in the same turn, since the newest start that opened a turn before it. With no such start, the
+/// newest alone.
+fn same_turn(own: &[Value], openings: &[u64]) -> Vec<Value> {
+    let written = |n: &Value| n["written"].as_u64().unwrap_or(0);
+    let Some(newest) = own.first() else { return Vec::new() };
+    match openings.iter().copied().filter(|at| *at <= written(newest)).max() {
+        None => vec![newest.clone()],
+        Some(since) => own.iter().take_while(|n| written(n) >= since).cloned().collect(),
+    }
+}
+
 /// The line of a note found or listed: its id, its title, its kind and its writer.
 fn note_line(note: &Value) -> String {
     format!("- note {}: \"{}\" (a note of kind {}, written by {})", text_of(&note["note"]), one_line(&text_of(&note["title"]), 200), text_of(&note["kind"]), text_of(&note["writer"]))
@@ -439,25 +463,36 @@ impl Hook {
             calls.iter().zip(&told).zip(answers).map(|(((label, verb, args), told), answer)| (*label, self.answered(verb, args, told, answer))).collect();
         let (read_told, post_told) = (&told[calls.len()], &told[calls.len() + 1]);
         let mut person = Value::Null;
-        // The person's own newest note of a kind, as `notes.list` gives the place's newest of it (newest first).
-        let mut newest_of = |kind: &str, person: &mut Value| -> Option<Value> {
+        // The room's newest page, read in the same request: its head (for the post) and the person's turns in it.
+        let room_page: Option<Result<Value, String>> = room.and_then(|_| answered.remove("talk.read.room")).map(|page| page.map(|p| p.get("output").cloned().unwrap_or(Value::Null)));
+        // The person's own notes of a kind, newest first, as `notes.list` gives the place's newest of it.
+        let mut own_of = |kind: &str, person: &mut Value| -> Vec<Value> {
             match answered.remove(kind) {
-                None => None,
+                None => Vec::new(),
                 Some(Err(e)) => {
                     eprintln!("oneiron hook: the notes of kind {kind} are not read: {e}");
-                    None
+                    Vec::new()
                 }
                 Some(Ok(listed)) => {
                     if person.is_null() {
                         *person = listed.pointer("/receipt/actor/id").cloned().unwrap_or(Value::Null);
                     }
-                    listed["output"].as_array().into_iter().flatten().find(|n| !person.is_null() && n["writer"] == *person && n["kind"] == kind).cloned()
+                    listed["output"].as_array().into_iter().flatten().filter(|n| !person.is_null() && n["writer"] == *person && n["kind"] == kind).cloned().collect()
                 }
             }
         };
-        let plan = newest_of(PLAN_KIND, &mut person);
-        // After the plan, where the person stands: its own newest decision and newest result, whatever the words.
-        let standing: Vec<(&str, Value)> = NEWEST_KINDS.iter().filter_map(|kind| newest_of(*kind, &mut person).map(|note| (*kind, note))).collect();
+        let plan = own_of(PLAN_KIND, &mut person).into_iter().next();
+        // After the plan, where the person stands, whatever the words: of each kind its own newest note, and with it
+        // every other note of the kind it wrote in the same turn of its room (since the start that opened that turn).
+        let mut standing: Vec<(&str, Value)> = Vec::new();
+        for kind in NEWEST_KINDS {
+            let own = own_of(kind, &mut person);
+            if person.is_null() {
+                continue;
+            }
+            let openings = room_page.as_ref().and_then(|p| p.as_ref().ok()).map(|p| openings_of(p, &person)).unwrap_or_default();
+            standing.extend(same_turn(&own, &openings).into_iter().map(|note| (kind, note)));
+        }
         let plan_id = plan.as_ref().map(|p| p["note"].clone());
         let mut shown: Vec<Value> = plan_id.iter().cloned().collect();
         let mut lines = Vec::new();
@@ -490,11 +525,10 @@ impl Hook {
         // the words (the person has the room's turns in its harness and pages them): then those whose text holds the
         // most of the words, the newest first.
         let mut head = None;
-        if let (Some(room), Some(page)) = (room, answered.remove("talk.read.room")) {
+        if let (Some(room), Some(page)) = (room, room_page) {
             match page {
                 Err(e) => eprintln!("oneiron hook: the room's turns are not read: {e}"),
                 Ok(page) => {
-                    let page = page.get("output").cloned().unwrap_or(Value::Null);
                     head = Some(page["head"].clone());
                     let mut kept: Vec<(usize, Value, Value, String)> = match found_any {
                         true => Vec::new(),
@@ -784,6 +818,24 @@ mod tests {
         let words = vec!["漢字".to_string(), "walnut".to_string()];
         assert_eq!(held_of(&words, "漢字の印刷はwalnutsの後"), 1);
         assert_eq!(held_of(&words, "The Walnut, 漢字"), 2);
+    }
+
+    #[test]
+    fn where_a_person_stands_is_every_note_of_the_kind_its_newest_turn_wrote() {
+        let note = |id: &str, written: u64| json!({"note": id, "written": written});
+        let own = [note("r4", 400), note("r3", 390), note("r2", 200), note("r1", 100)];
+        let ids = |v: Vec<Value>| v.into_iter().map(|n| n["note"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(same_turn(&own, &[])), ["r4"]);
+        assert_eq!(ids(same_turn(&own, &[150, 380, 500])), ["r4", "r3"]);
+        assert_eq!(ids(same_turn(&own, &[150])), ["r4", "r3", "r2"]);
+        assert!(same_turn(&[], &[150]).is_empty());
+        let me = json!("p1");
+        let page = json!({"turns": [
+            {"row": {"author": "p1", "at": 380}, "messages": [{"text": format!("{OPENED}: 3 lines")}]},
+            {"row": {"author": "p2", "at": 390}, "messages": [{"text": format!("{OPENED}: 1 lines")}]},
+            {"row": {"author": "p1", "at": 395}, "messages": [{"text": "a turn of its own"}]}
+        ]});
+        assert_eq!(openings_of(&page, &me), [380]);
     }
 
     #[test]
