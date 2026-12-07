@@ -436,10 +436,11 @@ impl Server {
         request.push('}');
         Ok(match self.ask(&request) {
             Ok(answer) => {
-                // In a harness session, the note the call wrote is noted as that session's, the path `call` takes.
+                // In a harness session, the note the call wrote is noted as that session's, the path `call` takes; a
+                // server started from the kit's config (no session) notes it under its harness's open turn.
                 if let Some(folder) = &self.folder {
                     let written = arguments.args.as_deref().map(|args| args_text(args.get()));
-                    host_node::hook::note_session_write(folder, &verb, written.as_deref(), &answer);
+                    host_node::hook::note_server_write(folder, &verb, written.as_deref(), &answer);
                 }
                 tool_result(answer)
             }

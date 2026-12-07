@@ -107,6 +107,10 @@ pub const WROTE: &str = "wrote: ";
 /// The folder, in a key folder, where `call` notes which notes each harness session of the key wrote: one file a
 /// session (its name in hex), one note a line.
 pub const SESSIONS: &str = "sessions";
+/// The folder, in a key folder, where a start that names its harness's session marks that session's turn open, one
+/// file a session (its name in hex), and its end takes the mark away (row t06-kit-names-session): an MCP server started
+/// from the kit's config names no session and notes its write under the open turn its harness started.
+pub const OPEN_TURNS: &str = "sessions-open";
 /// The verb whose answer names the note it wrote (`output.note`).
 const NOTE_WRITE: &str = "notes.create";
 /// The verb a start reads the tasks given to the person with, at the table.
@@ -204,12 +208,21 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                     (words_of_input(&input), session_of_input(&input))
                 }
             };
-            hook.start(&words, count, session_named(session.or(given).or_else(env_session)).as_deref())
+            let session = session_named(session.or(given).or_else(env_session));
+            // The turn of a named session is marked open in the key folder, for the kit's MCP server (no session).
+            if let (Some(folder), Some(session)) = (&hook.folder, &session) {
+                mark_open(folder, session);
+            }
+            hook.start(&words, count, session.as_deref())
         }
         "end" => {
             let handed = Handed::of(&stdin());
             let session = session_named(session.or_else(|| handed.session.clone()).or_else(env_session));
-            hook.end(&handed, session.as_deref())
+            let ended = hook.end(&handed, session.as_deref());
+            if let (Some(folder), Some(session)) = (&hook.folder, &session) {
+                mark_closed(folder, session);
+            }
+            ended
         }
         _ => usage(),
     }
@@ -234,6 +247,77 @@ fn session_file(folder: &std::path::Path, session: &str) -> PathBuf {
 pub fn note_session_write(folder: &std::path::Path, verb: &str, args: Option<&str>, answer: &Value) {
     let Some(session) = session_named(std::env::var(SESSION_VAR).ok()) else { return };
     note_write_of(folder, &session, verb, args, answer);
+}
+
+/// The MCP server's note of a write (row t06-kit-names-session): under `ONEIRON_SESSION` when its launcher gave one,
+/// else under the session whose turn is open in the key folder and whose start shares the server's nearest process
+/// ([`open_session`]): a harness starts its server from the kit's config, which names no session, and runs its hooks,
+/// which do; the harness's own process is the nearest that the server and that session's start share.
+pub fn note_server_write(folder: &std::path::Path, verb: &str, args: Option<&str>, answer: &Value) {
+    let Some(session) = session_named(std::env::var(SESSION_VAR).ok()).or_else(|| open_session(folder)) else { return };
+    note_write_of(folder, &session, verb, args, answer);
+}
+
+/// The file of a key folder that marks a session's turn as open.
+fn open_file(folder: &std::path::Path, session: &str) -> PathBuf {
+    folder.join(OPEN_TURNS).join(core_base::hex::encode(session.as_bytes()))
+}
+
+/// A start of `session` marks its turn open in the key folder: the session, the moment (nanoseconds since the epoch)
+/// and the start's processes ([`lineage`]). Nothing is said when it cannot be marked.
+fn mark_open(folder: &std::path::Path, session: &str) {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let _ = std::fs::create_dir_all(folder.join(OPEN_TURNS));
+    let file = open_file(folder, session);
+    let staged = file.with_extension(format!("{}.part", std::process::id()));
+    if std::fs::write(&staged, format!("{session}\n{at}\n{}\n", lineage().join("\n"))).is_ok() && std::fs::rename(&staged, &file).is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+}
+
+/// An end of `session` takes its turn's mark away.
+fn mark_closed(folder: &std::path::Path, session: &str) {
+    let _ = std::fs::remove_file(open_file(folder, session));
+}
+
+/// The session a write with no session of its own is noted under: of the turns marked open in the key folder, the one
+/// whose start shares the nearest of this process's ancestors (the harness that started both), and of those that share
+/// the same, the newest; none when no turn is open.
+fn open_session(folder: &std::path::Path) -> Option<String> {
+    let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
+    let mine = lineage();
+    let mut best: Option<(usize, u128, String)> = None;
+    for file in files.flatten() {
+        if file.path().extension().is_some() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(file.path()) else { continue };
+        let mut lines = text.lines();
+        let (Some(session), Some(at)) = (lines.next(), lines.next().and_then(|a| a.trim().parse::<u128>().ok())) else { continue };
+        let theirs: BTreeSet<&str> = lines.map(str::trim).filter(|l| !l.is_empty()).collect();
+        let near = mine.iter().position(|p| theirs.contains(p.as_str())).unwrap_or(usize::MAX);
+        if best.as_ref().is_none_or(|(n, a, _)| near < *n || (near == *n && at > *a)) {
+            best = Some((near, at, session.to_string()));
+        }
+    }
+    best.and_then(|(_, _, session)| session_named(Some(session)))
+}
+
+/// This process and its ancestors up to the first, nearest first, each `<pid>/<its start time>` (Linux's /proc; none
+/// elsewhere): a pid is given again once its process ended, with its start time it names one process.
+fn lineage() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pid = std::process::id();
+    while pid > 1 && out.len() < 64 {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { break };
+        let Some(after) = stat.rfind(')').map(|i| &stat[i + 1..]) else { break };
+        let fields: Vec<&str> = after.split_whitespace().collect();
+        let (Some(parent), Some(started)) = (fields.get(1), fields.get(19)) else { break };
+        out.push(format!("{pid}/{started}"));
+        let Ok(parent) = parent.parse() else { break };
+        pid = parent;
+    }
+    out
 }
 
 /// The note a done call wrote or revised in place, if any ([`session_written`]), noted under `session` in `folder`.
@@ -1578,5 +1662,35 @@ mod tests {
         let none = bookable(Some(folder), None);
         assert!(none.books("n-unnoted") && !none.books("n-alpha"));
         assert!(bookable(None, Some("alpha")).books("n-anything"));
+    }
+
+    /// Row t06-kit-names-session: a write with no session of its own goes to the open turn whose start shares the
+    /// writer's nearest process, of those that share the same the newest; an end takes its turn's mark away.
+    #[test]
+    fn a_server_with_no_session_writes_under_the_open_turn_of_its_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        assert_eq!(open_session(folder), None, "no turn is open");
+        mark_open(folder, "alpha");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        mark_open(folder, "beta");
+        assert_eq!(open_session(folder).as_deref(), Some("beta"), "of two that share the same process, the newest");
+        mark_closed(folder, "beta");
+        assert_eq!(open_session(folder).as_deref(), Some("alpha"));
+        mark_closed(folder, "alpha");
+        assert_eq!(open_session(folder), None);
+        // A start that shares a nearer process than a newer one: the harness of the writer is the nearer.
+        let mine = lineage();
+        if mine.len() >= 3 {
+            std::fs::create_dir_all(folder.join(OPEN_TURNS)).unwrap();
+            std::fs::write(open_file(folder, "near"), format!("near\n1\n999999999/1\n{}\n", mine[1])).unwrap();
+            std::fs::write(open_file(folder, "far"), format!("far\n2\n{}\n", mine[mine.len() - 1])).unwrap();
+            assert_eq!(open_session(folder).as_deref(), Some("near"));
+        }
+        let answer = json!({"result": {"answer": "done", "output": {"note": "n-kit"}}});
+        note_server_write(folder, NOTE_WRITE, None, &answer);
+        if std::env::var(SESSION_VAR).is_err() && mine.len() >= 3 {
+            assert!(bookable(Some(folder), Some("near")).books("n-kit") && !bookable(Some(folder), Some("far")).books("n-kit"));
+        }
     }
 }

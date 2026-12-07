@@ -54,7 +54,9 @@ TEAM-12 bash tools/m2/team_restore.sh
 TEAM-13 bash tools/m2/team_restore.sh
 TEAM-19 python3 -IB tools/review/test_team_export_order.py
 TEAM-15 python3 -IB tools/review/test_team_landing.py AfterLanding.test_the_table_is_exported_after_a_landing_even_when_the_finish_is_refused
-TEAM-06 bash tools/m2/team_hook_writes.sh
+TEAM-06.1 bash tools/m2/team_hook_writes.sh
+TEAM-06.2 bash tools/m2/seat_note_own_session_mcp_copies.sh
+TEAM-06.3 bash tools/m2/sessions_mcp_kit.sh
 TEAM-07 python3 -IB tools/review/test_team_kit_day.py Team.test_a_session_start_without_prompt_opens_a_turn
 TEAM-21 python3 -IB tools/review/test_team_handoff_scope.py
 TEAM-22 python3 -IB tools/review/test_team_export_unreadable.py
