@@ -1,7 +1,7 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
 use crate::forms::{Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore, LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptBefore, ReceiptFenced, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
-use crate::{AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
+use crate::{AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_LAND, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::Row;
@@ -396,7 +396,7 @@ impl ProgramBody {
         ];
         let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners, fenced: false, admit: String::new() };
         let frame = RequestFrame { host: HOST.into(), method: METHOD.into(), path: PATH.into(), body: serde_json::to_vec(&request).expect("plain data"), ..RequestFrame::default() };
-        core.call_port(&PortCall::new(PORT, PORT_RUN), &frame.encode(), None).journalled()?;
+        core.call_port(&PortCall::new(PORT, PORT_LAND), &frame.encode(), None).journalled()?;
         landing.state = LandState::Landing;
         landing.reads = reads_of(LandState::Landing).to_string();
         landing.target = Some(asked.target);
@@ -580,13 +580,25 @@ impl ProgramBody {
         match outcome {
             OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer).and_then(|far| serde_json::from_slice::<ProcessAnswer>(&far.body).ok()) {
                 Some(ended) => landing_told(landing, &ended),
-                None => landing.state = LandState::Cut,
+                None => {
+                    landing.state = LandState::Cut;
+                    landing.why = Some("cut: the landing program's answer could not be read; land it again (what it published stands and is found)".to_string());
+                }
             },
             OutsideOutcome::Failed { word } if word.as_str() == "gate.send_failed" => {
                 landing.state = LandState::Failed;
                 landing.why = Some(format!("the landing program was not started in {}: {}", landing.repo, word.as_str()));
             }
-            OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => landing.state = LandState::Cut,
+            // A CUT SAYS WHY (row m3-landing-survives-restart): its host stopped while it ran and it was not finished
+            // after the start; the next landing finds what it published and keeps its place in the turn
+            OutsideOutcome::Failed { word } => {
+                landing.state = LandState::Cut;
+                landing.why = Some(format!("cut: the landing ended without its answer ({}), as when its host stops while it runs; land it again (what it published stands and is found)", word.as_str()));
+            }
+            OutsideOutcome::NotConfirmed => {
+                landing.state = LandState::Cut;
+                landing.why = Some("cut: its host stopped while the landing ran and its end was not confirmed; land it again (what it published stands and is found)".to_string());
+            }
         }
         landing.reads = reads_of(landing.state).to_string();
     }

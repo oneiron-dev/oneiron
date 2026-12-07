@@ -46,6 +46,15 @@
 # LAND_COMMIT (the landed commit) and LAND_SCAN (the scan's line said below) beside the inputs; its output is its own
 # (nothing of it is said here) and its exit does not change the landing, which stands pushed. Every end of the landing
 # takes the file away (and the lock <file>.caller beside it, its caller's: tools/m2/lane.sh), run or not.
+# THE CUT AND THE START (row m3-landing-survives-restart): a landing whose host stops is ended with the host's whole
+# group (TERM; in its confinement it may die by KILL with no word). Its number stays in the turn, the step its caller
+# left stays, and so does what it was pushing. The host sends the same landing again at its start (the operation is
+# safe to repeat): this program then takes back the number its cut self held, and its worktree goes (no half merge
+# stays); a landing behind a number whose lock is free while its file still names a work waits LAND_RESUME_SECS (10 s
+# by default, from when it found it so) for it to be taken back, then goes on as before. A commit it was pushing is
+# looked for on the remote first: when the remote's target holds it, nothing is merged or pushed again, and the
+# landing goes on after its publish (the target moved, the after, the grade, the caller's step) and says landed with
+# that commit. A push the remote does not hold is made anew, once.
 # In (the environment): LAND_WORK, LAND_BRANCH, LAND_HEAD, LAND_TARGET, LAND_REMOTE, and LAND_PRIVATE: a file of this
 # machine's own patterns (host names, account names, private paths; one extended regular expression a line), never
 # in a repository; empty: none. LAND_CHECK, the done command (one line for `sh -c`), LAND_EXPECT, its expected
@@ -62,11 +71,20 @@
 #   LAND handed-back <why> | <the files of the conflict, a tab between two>
 #   LAND failed <why>
 set -u
-wt=""; mine=""; after=""
+wt=""; mine=""; after=""; pub=""; cut=""
 cleanup() { [ -n "$wt" ] && { git worktree remove --force "$wt" > /dev/null 2>&1; rm -rf "$wt"; git worktree prune > /dev/null 2>&1; }; wt=""; }
-release() { cleanup; [ -n "$mine" ] && rm -f "$mine"; mine=""; [ -n "$after" ] && rm -f "$after" "$after.caller"; after=""; }
+release() {
+  cleanup
+  if [ -n "$cut" ]; then
+    # THE CUT: the number stays in the turn for the same landing sent again; the caller's step and what was being
+    # pushed stay with it
+    mine=""; return
+  fi
+  [ -n "$mine" ] && rm -f "$mine"; mine=""; [ -n "$after" ] && rm -f "$after" "$after.caller"; after=""
+  [ -n "$pub" ] && rm -f "$pub"; pub=""
+}
 trap release EXIT
-trap 'exit 143' TERM INT HUP
+trap 'cut=1; exit 143' TERM INT HUP
 say() { printf 'LAND %s\n' "$*"; exit 0; }
 g() { git -C "$wt" -c commit.gpgsign=false "$@"; }
 git rev-parse --git-dir > /dev/null 2>&1 || say "failed $PWD is no git repository"
@@ -76,35 +94,87 @@ head=$(git rev-parse -q --verify "$LAND_HEAD^{commit}") || say "handed-back the 
 command -v flock > /dev/null 2>&1 || say "failed this machine has no flock (util-linux): the landing takes no turn without it"
 
 # THE TURN: a number drawn under a short lock, its own file locked before that lock is let go, then each earlier
-# number's file waited for. A file whose lock is free is a landing that ended (or was killed): its worktree goes.
+# number's file waited for. A file whose lock is free is a landing that ended (or was killed): its worktree goes. One
+# its host's stop cut is sent again and takes its number back: it keeps its place (THE CUT AND THE START, at the top).
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd) || say "failed the git folder of $PWD is not found"
 q="$common/oneiron-land/$(printf '%s' "$LAND_TARGET" | od -An -tx1 | tr -d ' \n')"
 after="$(cd "$common" && pwd -P)/oneiron-land/after/$(printf '%s' "$LAND_WORK" | od -An -tx1 | tr -d ' \n')"
+pub="$q/published-$(printf '%s' "$LAND_WORK" | od -An -tx1 | tr -d ' \n')"
 mkdir -p "$q" || say "failed no folder for the turn in $q"
-secs=${LAND_TURN_SECS:-900}; until=$(( $(date +%s) + secs ))
-exec 8>> "$q/draw"
-flock -w "$secs" 8 || say "failed no number was drawn for the turn in $secs s"
-n=$(( $(cat "$q/next" 2> /dev/null || echo 0) + 1 )); echo "$n" > "$q/next"
-mine="$q/$n"; exec 9> "$mine"; flock -n 9 || say "failed the turn's number $n was held by another landing"
-printf 'work %s\n' "$LAND_WORK" >&9
-flock -u 8; exec 8>&-
-for f in $(ls "$q" | grep -E '^[0-9]+$' | sort -n); do
-  [ "$f" -lt "$n" ] || break
-  left=$(( until - $(date +%s) )); [ "$left" -gt 0 ] || left=0
-  if ! flock -s -w "$left" "$q/$f" true 2> /dev/null; then
-    who=$(sed -n 's/^work //p' "$q/$f" 2> /dev/null | head -1)
-    say "failed no turn in $secs s: the landing ${who:-of number $f} held the turn on $LAND_TARGET; nothing was merged or pushed"
+secs=${LAND_TURN_SECS:-900}; until=$(( $(date +%s) + secs )); resume=${LAND_RESUME_SECS:-10}
+remote=$LAND_REMOTE; [ -d "$remote" ] && remote=$(cd "$remote" && pwd)
+resumed=""
+take_turn() {
+  exec 8>> "$q/draw"
+  flock -w "$secs" 8 || say "failed no number was drawn for the turn in $secs s"
+  n=""
+  for f in $(ls "$q" | grep -E '^[0-9]+$' | sort -n); do
+    grep -qxF "work $LAND_WORK" "$q/$f" 2> /dev/null || continue
+    exec 9>> "$q/$f"; if flock -n 9; then n=$f; break; fi; exec 9>&-
+  done
+  if [ -n "$n" ]; then
+    # its own number, held by this landing before its host stopped: taken back, and the worktree it merged in goes
+    mine="$q/$n"; old=$(sed -n 's/^worktree //p' "$mine" | head -1)
+    [ -n "$old" ] && { git worktree remove --force "$old" > /dev/null 2>&1; rm -rf "$old"; git worktree prune > /dev/null 2>&1; }
+    : > "$mine"; resumed="; sent again after its host's stop, it took back its place $n in the turn"
+  else
+    n=$(( $(cat "$q/next" 2> /dev/null || echo 0) + 1 )); echo "$n" > "$q/next"
+    mine="$q/$n"; exec 9> "$mine"; flock -n 9 || say "failed the turn's number $n was held by another landing"
   fi
-  old=$(sed -n 's/^worktree //p' "$q/$f" 2> /dev/null | head -1)
-  [ -n "$old" ] && { git worktree remove --force "$old" > /dev/null 2>&1; rm -rf "$old"; }
-  rm -f "$q/$f"
-done
-git worktree prune > /dev/null 2>&1
+  printf 'work %s\n' "$LAND_WORK" >&9
+  flock -u 8; exec 8>&-
+  for f in $(ls "$q" | grep -E '^[0-9]+$' | sort -n); do
+    [ "$f" -lt "$n" ] || break
+    seen=""
+    while :; do
+      left=$(( until - $(date +%s) )); [ "$left" -gt 0 ] || left=0
+      [ -f "$q/$f" ] || break
+      if ! flock -s -w "$left" "$q/$f" true 2> /dev/null; then
+        who=$(sed -n 's/^work //p' "$q/$f" 2> /dev/null | head -1)
+        say "failed no turn in $secs s: the landing ${who:-of number $f} held the turn on $LAND_TARGET; nothing was merged or pushed"
+      fi
+      # free, and still naming its work: killed, or cut by its host's stop and to be sent again (THE CUT AND THE START)
+      grep -q '^work ' "$q/$f" 2> /dev/null || break
+      [ -n "$seen" ] || seen=$(date +%s)
+      [ $(( $(date +%s) - seen )) -lt "$resume" ] && [ "$(date +%s)" -lt "$until" ] || break
+      sleep 0.2
+    done
+    old=$(sed -n 's/^worktree //p' "$q/$f" 2> /dev/null | head -1)
+    [ -n "$old" ] && { git worktree remove --force "$old" > /dev/null 2>&1; rm -rf "$old"; }
+    rm -f "$q/$f"
+  done
+  git worktree prune > /dev/null 2>&1
+}
+# on_remote <commit>: the remote's target holds the commit (read into a ref of this landing's own, then let go)
+on_remote() {
+  ref="refs/oneiron-land/seen/$(printf '%s' "$LAND_WORK" | od -An -tx1 | tr -d ' \n')"
+  git fetch -q "$remote" "+refs/heads/$LAND_TARGET:$ref" > /dev/null 2>&1 || return 1
+  git merge-base --is-ancestor "$1" "$ref" > /dev/null 2>&1; rc=$?
+  git update-ref -d "$ref" > /dev/null 2>&1; return $rc
+}
+# WHAT A CUT LANDING PUSHED: its commit, head and scan line, written before each push; the remote's target holds it:
+# published, and nothing is merged or pushed again
+tip=""; pre=""
+if [ -f "$pub" ]; then
+  ptip=$(sed -n 's/^tip //p' "$pub" | head -1); phead=$(sed -n 's/^head //p' "$pub" | head -1)
+  if [ -n "$ptip" ] && [ "$phead" = "$head" ] && on_remote "$ptip"; then
+    tip=$ptip; pre=$(sed -n 's/^scan //p' "$pub" | head -1); [ -n "$pre" ] || pre="ran before the push"
+    resumed="; sent again after its host's stop, it found $(git rev-parse --short "$tip") published on $LAND_TARGET: nothing was merged or pushed again"
+    # a number its cut self still held goes, with its worktree: nobody waits for it
+    for f in $(ls "$q" | grep -E '^[0-9]+$'); do
+      grep -qxF "work $LAND_WORK" "$q/$f" 2> /dev/null || continue
+      old=$(sed -n 's/^worktree //p' "$q/$f" | head -1)
+      [ -n "$old" ] && { git worktree remove --force "$old" > /dev/null 2>&1; rm -rf "$old"; git worktree prune > /dev/null 2>&1; }
+      flock -n "$q/$f" rm -f "$q/$f"
+    done
+  else rm -f "$pub"; fi
+fi
+[ -n "$tip" ] || take_turn
 
 # THE TARGET AS IT STANDS NOW: the remote's, fetched into a worktree of the landing's own; the repository's own target
 # when it is ahead of the remote (its commits go with the push) or the remote has none
 local_at=$(git rev-parse -q --verify "refs/heads/$LAND_TARGET^{commit}")
-remote=$LAND_REMOTE; [ -d "$remote" ] && remote=$(cd "$remote" && pwd)
+[ -n "$tip" ] || {
 wt=$(mktemp -d "${TMPDIR:-/tmp}/oneiron-land.XXXXXX") && rmdir "$wt" && git worktree add -q --detach "$wt" "$at" > /dev/null 2>&1 || { wt=""; say "failed no worktree for the merge"; }
 printf 'worktree %s\n' "$wt" >&9
 fetched() { g fetch -q "$remote" "refs/heads/$LAND_TARGET" > /dev/null 2>&1 && g rev-parse -q --verify "FETCH_HEAD^{commit}"; }
@@ -115,6 +185,7 @@ over() {  # over <fetched>: the base a merge is made on
 }
 base=$(over "$(fetched)")
 [ -n "$base" ] || say "failed the target branch $LAND_TARGET is not in the repository nor on $LAND_REMOTE"
+}
 
 ident=""; git config user.email > /dev/null 2>&1 || ident="-c user.name=oneiron-landing -c user.email=landing@oneiron.invalid"
 keys='BEGIN [A-Z ]*PRIVATE KEY|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|xox[bap]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{20,}\.'
@@ -277,13 +348,16 @@ EOF
 # THE PUSH. Refused while the remote moved from outside: fetched, merged, scanned, tested, built, guarded and pushed
 # again, at most 3 times.
 tries=0
-while :; do
+while [ -z "$pre" ]; do
   merge_and_scan
   owner_scan
   merged_check
   build_and_guard
   tries=$((tries + 1))
-  git push -q "$LAND_REMOTE" "$tip:refs/heads/$LAND_TARGET" > /dev/null 2>&1 && break
+  # what is pushed is kept first: a landing cut from here on finds it at its start (THE CUT AND THE START)
+  pushing="ran before the push: the done command, passed on the merged tree${fenced:-}; $oscan; $built; $guarded; $line, 0 hits"
+  printf 'tip %s\nhead %s\nscan %s\n' "$tip" "$head" "$pushing" > "$pub"
+  git push -q "$LAND_REMOTE" "$tip:refs/heads/$LAND_TARGET" > /dev/null 2>&1 && { pre=$pushing; break; }
   now=$(fetched)
   if [ "$tries" -gt 3 ] || [ -z "$now" ] || [ "$now" = "$base" ]; then
     say "failed the push of $tip to $LAND_REMOTE was refused; the scan had 0 hits; tries: $tries"
@@ -301,8 +375,8 @@ if [ -z "$local_now" ] || git merge-base --is-ancestor "$local_now" "$tip" 2> /d
   if [ -n "$out" ]; then git -C "$out" merge -q --ff-only "$tip" > /dev/null 2>&1 || git update-ref "refs/heads/$LAND_TARGET" "$tip" "$local_now"
   else git update-ref "refs/heads/$LAND_TARGET" "$tip" ${local_now:+"$local_now"}; fi || say "failed $LAND_TARGET moved during the landing; the remote holds $tip"
 else moved="; the repository's own $LAND_TARGET holds commits the remote does not and was left at $(git rev-parse --short "$local_now")"; fi
-[ "$tries" -eq 1 ] || moved="$moved; pushed at try $tries (the remote moved from outside)"
-scan="ran before the push: the done command, passed on the merged tree${fenced:-}; $oscan; $built; $guarded; $line, 0 hits$moved"
+[ "$tries" -le 1 ] || moved="$moved; pushed at try $tries (the remote moved from outside)"
+scan="$pre$moved$resumed"
 # THE STEPS AFTER THE PUBLISH: the turn is let go (the next landing merges onto what is published), then the after and
 # the grade, each with the published commit; neither changes what was published
 [ -n "$mine" ] && rm -f "$mine"; mine=""; exec 9>&-

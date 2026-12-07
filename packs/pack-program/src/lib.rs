@@ -5,7 +5,8 @@
 //! the host reads the worktree's commit, starts `sh -c <command>` there at its next turn, as its own user process
 //! beside its loop (the door answers while the program runs), and its answer (the commit, exit code, milliseconds,
 //! last lines) reaches [`verbs::OUTCOME`], which only the core calls. A run whose host stopped while the program ran is
-//! told "not confirmed" (the operation is never sent again) and is kept as `Cut`.
+//! told "not confirmed" (the operation is never sent again) and is kept as `Cut`. A LANDING in flight when its host
+//! stopped is sent again at the start (its own operation [`PORT_LAND`], safe to repeat; row m3-landing-survives-restart).
 //! [`verbs::READ`] reads the newest run under a work id and says how it reads; [`verbs::RECEIPTS`] reads every run. A
 //! run PASSED only when it ended with exit 0 AND printed the expected lines last.
 //! [`verbs::LAND`] takes only a passed run of exactly the handed-in head, from a tree with no change beside that
@@ -61,7 +62,9 @@ pub const PACK: Name = Name::new("program");
 /// 0.1.5: the second reading (M3 piece 7): the verbs `program.second_reading` and `program.reading`, the rows
 /// `program.reading_kept` and `program.finding`, the Setting `program.reading.route`, the hand-in's route, three words and
 /// a Grant of model-routing's four calls.
-pub const VERSION: Version = Version::new(0, 1, 9);
+/// 0.1.10: a landing cut by its host's stop is sent again at the start (row m3-landing-survives-restart): the
+/// operation `program.process.land`, declared safe to repeat; the landing program finds what it published before.
+pub const VERSION: Version = Version::new(0, 1, 10);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
@@ -80,9 +83,14 @@ pub const EFFECT_ROWS: Name = Name::new("program.rows");
 pub const READING_ROW: Name = Name::new("program.reading_kept");
 pub const FINDING_ROW: Name = Name::new("program.finding");
 
-/// The host's port a program is started through, and its one operation.
+/// The host's port a program is started through, and its two operations: a run, and a landing.
 pub const PORT: Name = Name::new("program.process");
 pub const PORT_RUN: Name = Name::new("program.process.run");
+/// THE LANDING SURVIVES A RESTART (row m3-landing-survives-restart): the landing program's own operation, declared
+/// safe to repeat. A landing in flight when its host stopped is sent again at the start, under the same act: land.sh
+/// keeps its place in the turn, publishes nothing twice (what it pushed before is found on the remote and stands) and
+/// the outcome lands on the hand-in it was sent for.
+pub const PORT_LAND: Name = Name::new("program.process.land");
 /// The request's marker host (no host of the network: the port is the machine's own), method and path.
 pub const HOST: &str = "@this-machine";
 pub const METHOD: &str = "POST";
@@ -221,14 +229,16 @@ pub fn declaration() -> Declaration {
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
     // The core closes that send not confirmed, and the run is kept as cut.
     let run_op = PortOperation::new(PORT_RUN, Reach::EffectOutside, form::REQUEST, form::ANSWER);
-    d.ports_offered = vec![PortDecl::new(PORT, form::REQUEST, form::ANSWER).with(run_op)];
+    // The landing is sent again after a stop (row m3-landing-survives-restart): land.sh does no more the second time.
+    let land_op = PortOperation { safe_to_repeat: true, ..PortOperation::new(PORT_LAND, Reach::EffectOutside, form::REQUEST, form::ANSWER) };
+    d.ports_offered = vec![PortDecl::new(PORT, form::REQUEST, form::ANSWER).with(run_op).with(land_op)];
     d.never_sent_again = vec![(PORT, PORT_RUN)];
     let mut run = VerbDecl::write(verbs::RUN, form::RUN_ARGS, form::STARTED, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_RUN);
     run.on_outcome = Some(verbs::OUTCOME);
     let outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::OUTCOME, form::OUTCOME, form::NOTHING, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]) };
     let hand_in = VerbDecl::write(verbs::HAND_IN, form::HAND_IN_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]);
     // The landing is a program of the pack's own (land.sh) started through the same port.
-    let mut land = VerbDecl::write(verbs::LAND, form::LAND_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_RUN);
+    let mut land = VerbDecl::write(verbs::LAND, form::LAND_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_LAND);
     land.on_outcome = Some(verbs::OUTCOME);
     let restore_landing = VerbDecl::write(verbs::RESTORE_LANDING, form::RESTORE_LANDING_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]);
     d.verbs = vec![
