@@ -22,7 +22,9 @@
 //!   and its effect, which `checkin.answer` takes. No word is left out for its length. The lines are printed. With a
 //!   room, the start also opens the turn there: one message of an incomplete turn of the person (`talk.turn.post`)
 //!   that names what was recalled, the harness's session (a line `session: <id>`, when the harness gives one) and
-//!   what was asked, so the vault holds that the turn began with its recall and which session it belongs to.
+//!   what was asked, so the vault holds that the turn began with its recall and which session it belongs to. A turn
+//!   of the person whose end was not kept (its transcript could not be read), since the person's last Complete turn
+//!   in that page, comes first: one line that names it, says it is not Complete and why.
 //!   A start is three requests at the door, however much the vault holds: the key's proofs for its calls, the
 //!   recall (the door's `calls`: the search, the plans, one page of the room, the asks), and the plan's text read
 //!   with the post that opens the turn (`calls` again).
@@ -37,7 +39,11 @@
 //!   by a session that never ended stays open. The end reads the room newest first, a page at a time, until a page
 //!   holds that open turn: one read when the open turn is on the newest page, however long the room is. What
 //!   was asked stands in a turn once: an end that goes on with a turn whose start wrote the same asks carries only
-//!   what was done and said.
+//!   what was done and said. A transcript that could not be read (the transcript Claude Code names, with no
+//!   `last_assistant_message`; or an adapter's `unread`, the reason it could not read its harness's) is no empty
+//!   answer: the turn is kept NOT Complete, with a line `the end of this turn is not kept: <why>` in place of what was
+//!   said, the end says so on the standard error (`hook.transcript_unread`), no later end goes on with that turn, and
+//!   the person's next start names it.
 //!
 //! THE SESSION of a start or an end: `--session <id>`, else the session id of the hook's JSON (Claude Code's
 //! `session_id`, Antigravity's `conversationId`), else `ONEIRON_SESSION`. A harness that gives none (a company's loop
@@ -530,7 +536,10 @@ impl Hook {
         let (read_told, post_told) = (&told[calls.len()], &told[calls.len() + 1]);
         let mut person = Value::Null;
         // The room's newest page, read in the same request: its head (for the post) and the person's turns in it.
-        let room_page: Option<Result<Value, String>> = room.and_then(|_| answered.remove("talk.read.room")).map(|page| page.map(|p| p.get("output").cloned().unwrap_or(Value::Null)));
+        let room_read = room.and_then(|_| answered.remove("talk.read.room"));
+        // The person the room's page was answered to (a start whose notes are not read still knows its own turns).
+        let room_actor = room_read.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.pointer("/receipt/actor/id").cloned()).unwrap_or(Value::Null);
+        let room_page: Option<Result<Value, String>> = room_read.map(|page| page.map(|p| p.get("output").cloned().unwrap_or(Value::Null)));
         // The person's own notes of a kind, newest first, as `notes.list` gives the place's newest of it.
         let mut own_of = |kind: &str, person: &mut Value| -> Vec<Value> {
             match answered.remove(kind) {
@@ -591,11 +600,28 @@ impl Hook {
         // as the note search cuts them), the newest first. A turn the hooks kept only when no note holds any of the
         // words (the person has those in its harness and pages them); the room's talk whatever the notes hold.
         let mut head = None;
+        let mut unkept_lines = Vec::new();
         if let (Some(room), Some(page)) = (room, room_page) {
             match page {
                 Err(e) => eprintln!("oneiron hook: the room's turns are not read: {e}"),
                 Ok(page) => {
+                    let me = if person.is_null() { room_actor.clone() } else { person.clone() };
                     head = Some(page["head"].clone());
+                    // The person's turns whose end an end could not keep (the transcript was not read), since its last
+                    // Complete turn: the start tells the person so, first, whatever the words.
+                    let mine = || page["turns"].as_array().into_iter().flatten().filter(|t| !me.is_null() && t["row"]["author"] == me);
+                    let last_complete = mine().filter(|t| t["end"] == "Complete").filter_map(|t| t["row"]["at"].as_u64()).max();
+                    for t in mine().filter(|t| t["end"] == "Incomplete" && last_complete.is_none_or(|c| t["row"]["at"].as_u64().is_some_and(|at| at > c))) {
+                        if let Some(why) = unkept(t) {
+                            recalled.push(format!("turn {}", text_of(&t["turn"])));
+                            unkept_lines.push(format!(
+                                "- your turn {} in room {room} (at {}) is NOT Complete: its end is not kept ({}); what you did and said in it is not in the vault",
+                                text_of(&t["turn"]),
+                                text_of(&t["row"]["at"]),
+                                one_line(&why, 400)
+                            ));
+                        }
+                    }
                     let terms = terms_of(&words.join(" "));
                     let mut kept: Vec<(usize, Value, Value, String)> = page["turns"]
                         .as_array()
@@ -634,7 +660,7 @@ impl Hook {
             }
             Err(e) => eprintln!("oneiron hook: the open asks are not read: {e}"),
         }
-        let total = lines.len() + usize::from(plan.is_some());
+        let total = lines.len() + unkept_lines.len() + usize::from(plan.is_some());
         // The third request: the plan's text as it reads now, with its pin, and the post that opens the turn in the
         // room (what was recalled for it, by id, and what was asked).
         let read_args = plan_id.as_ref().map(|id| format!("{{\"document\":{{\"entity\":{id},\"fork\":null}},\"at\":null}}"));
@@ -673,6 +699,7 @@ impl Hook {
             let line = note_line(plan);
             lines.insert(0, format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line)));
         }
+        lines.splice(0..0, unkept_lines);
         if !lines.is_empty() {
             let who = if person.is_null() { String::new() } else { format!(" for {}", text_of(&person)) };
             println!("the vault recalls{who} ({} lines):", lines.len());
@@ -732,19 +759,25 @@ impl Hook {
         // The turn the last start of the end's OWN session opened, when it is still open: the end goes on with it and
         // completes it. A session is its harness's id; with none, what was asked, of a turn opened with no session.
         // The open turn's whole text: a long start is kept in several messages, each the next piece of it.
-        let whole_of = |t: &Value| -> String { t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).collect() };
+        // A turn whose end an end could not keep (its transcript was not read) is no open turn: it stays as it is.
+        let whole_of = |t: &Value| -> String { whole_text(t) };
         let asked = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty());
-        let own_open = |t: &Value, person: &Value| t["end"] == "Incomplete" && t["row"]["author"] == *person && own_turn(session, asked.as_deref(), &whole_of(t));
+        let own_open = |t: &Value, person: &Value| {
+            t["end"] == "Incomplete" && t["row"]["author"] == *person && unkept(t).is_none() && own_turn(session, asked.as_deref(), &whole_of(t))
+        };
         // The room is read from its newest turn back to that open turn, not from its first: the start opened it as
         // the room's newest, so the end reads the pages posted since, not the room's history.
         let (turns, head, person) = match self.room_turns(room, own_open) {
             Ok(read) => read,
             Err(e) => return said(&e),
         };
+        let open_of = |t: &Value| -> Option<String> {
+            (t["end"] == "Incomplete" && t["row"]["author"] == person && unkept(t).is_none()).then(|| whole_of(t))
+        };
         let open = turns.iter().find(|t| own_open(t, &person));
         // An open turn of another session is left as it is; the end says so by its own session's name. With no open
         // turn at all the end is a turn of its own, as ever, and says nothing.
-        let left_open = turns.iter().any(|t| t["end"] == "Incomplete" && t["row"]["author"] == person && whole_of(t).starts_with(OPENED));
+        let left_open = turns.iter().any(|t| open_of(t).is_some_and(|whole| whole.starts_with(OPENED)));
         if open.is_none() && left_open {
             let whose = match (session, &asked) {
                 (Some(mine), _) => format!("the session {mine}"),
@@ -753,10 +786,12 @@ impl Hook {
             };
             eprintln!("oneiron hook: {whose} has no open turn of its own in room {room}: it closes none, and the turn is kept as one of its own");
         }
+        // A turn whose transcript could not be read is kept, but not Complete: its end is not known.
+        let end = if handed.unread.is_some() { "Incomplete" } else { "Complete" };
         let mut posted = Err(String::new());
         if let Some(open) = open {
             let going_on = handed.going_on(&whole_of(open));
-            posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"])), "Complete");
+            posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"])), end);
             if let Err(e) = &posted {
                 eprintln!("oneiron hook: the open turn is not gone on with, the turn is kept as one of its own: {e}");
             }
@@ -764,11 +799,16 @@ impl Hook {
         // A turn of its own goes after the head; when another's turn landed since it was read, after the head then.
         let mut told = String::new();
         let posted = posted.or_else(|_| {
-            let (posted, tries) = self.post_after_head(room, self.call_raw(POST, &post_args(room, &head, &Value::Null, &text, "Complete")), |head| post_args(room, head, &Value::Null, &text, "Complete"));
+            let (posted, tries) = self.post_after_head(room, self.call_raw(POST, &post_args(room, &head, &Value::Null, &text, end)), |head| post_args(room, head, &Value::Null, &text, end));
             told = format!(" (told {tries} times)");
             posted
         });
         match posted {
+            Ok(posted) if handed.unread.is_some() => said(&format!(
+                "{TRANSCRIPT_UNREAD}: turn {} in room {room} is kept NOT Complete, its end is not known: {}; the person's next start tells it so",
+                text_of(&posted["output"]["turn"]),
+                handed.unread.as_deref().unwrap_or_default()
+            )),
             Ok(posted) => {
                 println!("kept turn {} in room {room}", text_of(&posted["output"]["turn"]));
                 ExitCode::SUCCESS
@@ -785,6 +825,22 @@ pub const NOT_KEPT_WHOLE: &str = "hook.turn_not_kept_whole";
 /// The first words of what an end keeps of what was asked, and of what was done and said.
 const ASKED: &str = "asked: ";
 const DONE: &str = "done and said: ";
+/// The first words of the line an end keeps in place of what was done and said when the harness's transcript could
+/// not be read: the turn stays not Complete, and the next start of the person tells it so.
+pub const UNREAD: &str = "the end of this turn is not kept: ";
+/// The word an end says when the harness's transcript could not be read: it keeps the turn, not Complete.
+pub const TRANSCRIPT_UNREAD: &str = "hook.transcript_unread";
+
+/// A turn's whole text: its messages' texts, in order (a long text is kept in several messages, each the next piece).
+fn whole_text(t: &Value) -> String {
+    t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).collect()
+}
+
+/// Why a turn's end is not kept, when an end kept it so: the first line of a message of the turn that begins with
+/// UNREAD (an end that could not read its transcript posts its text so; a start's message begins with OPENED).
+fn unkept(t: &Value) -> Option<String> {
+    t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).find_map(|text| text.strip_prefix(UNREAD)).map(|why| why.lines().next().unwrap_or_default().to_string())
+}
 
 /// What an end is handed: what was asked and what was said, when the input names them; else the turn as it is.
 struct Handed {
@@ -793,6 +849,9 @@ struct Handed {
     plain: String,
     /// The harness's session, when its JSON names one.
     session: Option<String>,
+    /// Why the harness's transcript could not be read, when it could not (and no field gave what was said): the
+    /// end of the turn is not known, so the turn is kept as not Complete, with this reason.
+    unread: Option<String>,
 }
 
 impl Handed {
@@ -805,30 +864,52 @@ impl Handed {
         let Ok(Value::Object(o)) = serde_json::from_str::<Value>(input.trim()) else {
             let parts = plain.strip_prefix(ASKED.trim_end()).and_then(|rest| rest.split_once(&format!("\n{}", DONE.trim_end())));
             return match parts {
-                Some((asked, said)) => Handed { asked: Some(asked.trim().to_string()), said: Some(said.trim().to_string()), plain, session: None },
-                None => Handed { asked: None, said: None, plain, session: None },
+                Some((asked, said)) => Handed { asked: Some(asked.trim().to_string()), said: Some(said.trim().to_string()), plain, session: None, unread: None },
+                None => Handed { asked: None, said: None, plain, session: None, unread: None },
             };
         };
         let session = session_of(&o);
         let field = |keys: &[&str]| keys.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).map(str::to_string);
         let (mut asked, mut said) = (field(&["asked", "prompt"]), field(&["said", "response", "last_assistant_message"]));
-        if let Some(path) = field(&["transcript_path"])
-            && let Ok(log) = std::fs::read_to_string(&path)
-        {
-            let (a, s) = last_exchange(&log);
-            asked = asked.or(a);
-            if s.is_some() {
-                said = s;
+        // An adapter that could not read its harness's transcript says why (`unread`); so does a transcript named here
+        // that cannot be read when no field gives what was said. Either way the end of the turn is not known.
+        let mut unread = field(&["unread"]).map(|why| one_line(&why, 600)).filter(|why| !why.is_empty());
+        if let Some(path) = field(&["transcript_path"]) {
+            match std::fs::read_to_string(&path) {
+                Ok(log) => {
+                    let (a, s) = last_exchange(&log);
+                    asked = asked.or(a);
+                    if s.is_some() {
+                        said = s;
+                    }
+                }
+                Err(e) if said.is_none() => unread = unread.or_else(|| Some(format!("the transcript {path} could not be read: {e}"))),
+                Err(_) => {}
             }
         }
-        Handed { asked, said, plain, session }
+        if unread.is_some() {
+            said = None;
+        }
+        Handed { asked, said, plain, session, unread }
     }
 
     /// The turn's text, as a turn of its own keeps it.
+    /// When the transcript could not be read, the line that says the turn's end is not kept and why comes FIRST (a
+    /// message of the turn that begins with it is how a later hook knows the turn), then what was asked.
     fn whole(&self) -> String {
-        match (&self.asked, &self.said) {
-            (None, None) => self.plain.clone(),
-            (asked, said) => format!("{ASKED}{}\n{DONE}{}", asked.as_deref().unwrap_or_default(), said.as_deref().unwrap_or_default()),
+        match (&self.asked, &self.said, &self.unread) {
+            (_, _, Some(_)) => format!("{}{}", self.tail(), self.asked.as_deref().map(|a| format!("\n{ASKED}{a}")).unwrap_or_default()),
+            (None, None, None) => self.plain.clone(),
+            (asked, ..) => format!("{ASKED}{}\n{}", asked.as_deref().unwrap_or_default(), self.tail()),
+        }
+    }
+
+    /// What the end says of the turn besides what was asked: what was done and said, or, when the transcript could not
+    /// be read, the line that says the turn's end is not kept and why.
+    fn tail(&self) -> String {
+        match &self.unread {
+            Some(why) => format!("{UNREAD}{why}"),
+            None => format!("{DONE}{}", self.said.as_deref().unwrap_or_default()),
         }
     }
 
@@ -837,7 +918,7 @@ impl Handed {
     /// are compared whole, never cut: an ask longer than the start kept is carried whole by the end.
     fn going_on(&self, opened: &str) -> String {
         match &self.asked {
-            Some(asked) if flat(opened).contains(&format!("{ASKED}{}", flat(asked))) => format!("{DONE}{}", self.said.as_deref().unwrap_or_default()),
+            Some(asked) if flat(opened).contains(&format!("{ASKED}{}", flat(asked))) => self.tail(),
             _ => self.whole(),
         }
     }
@@ -999,6 +1080,33 @@ mod tests {
         let other = Handed::of("{\"asked\":\"read page 4\",\"said\":\"done\"}");
         assert_eq!(other.going_on(&opened), "asked: read page 4\ndone and said: done");
         assert_eq!(Handed::of("the walnuts go north").going_on(&opened), "the walnuts go north");
+    }
+
+    #[test]
+    fn a_transcript_that_could_not_be_read_is_no_empty_answer() {
+        // The adapter's reason: the end keeps what was asked and the reason, never an empty "done and said".
+        let agy = Handed::of(&json!({"asked": "read the four panels", "unread": "the transcript /x.jsonl could not be read: gone", "session_id": null}).to_string());
+        assert_eq!(agy.whole(), format!("{UNREAD}the transcript /x.jsonl could not be read: gone\nasked: read the four panels"));
+        let opened = format!("{OPENED}: 0 lines\n{ASKED}read the four panels");
+        assert_eq!(agy.going_on(&opened), format!("{UNREAD}the transcript /x.jsonl could not be read: gone"));
+        let turn = |texts: &[&str]| json!({"messages": texts.iter().map(|t| json!({"text": t})).collect::<Vec<_>>()});
+        let why = Some("the transcript /x.jsonl could not be read: gone".to_string());
+        assert_eq!(unkept(&turn(&[&opened, &format!("{}\nwrote: plan n1", agy.going_on(&opened))])), why);
+        assert_eq!(unkept(&turn(&[&agy.whole()])), why);
+        // Claude Code's transcript that cannot be read, and no last_assistant_message: not read.
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("gone.jsonl");
+        let cc = Handed::of(&json!({"session_id": "s", "transcript_path": gone, "prompt": "where"}).to_string());
+        assert!(cc.unread.as_deref().is_some_and(|why| why.starts_with("the transcript ") && why.contains("could not be read")), "{:?}", cc.unread);
+        assert!(cc.whole().starts_with(UNREAD) && cc.whole().ends_with("\nasked: where"));
+        // ... with last_assistant_message, what was said is known: the turn is whole.
+        let known = Handed::of(&json!({"session_id": "s", "transcript_path": gone, "prompt": "where", "last_assistant_message": "north"}).to_string());
+        assert_eq!((known.unread.clone(), known.whole()), (None, "asked: where\ndone and said: north".to_string()));
+        // A transcript that was read and holds no answer is an empty answer, kept whole.
+        let empty = Handed::of(&json!({"asked": "where", "said": ""}).to_string());
+        assert_eq!((empty.unread.clone(), empty.whole()), (None, "asked: where\ndone and said: ".to_string()));
+        assert_eq!(unkept(&turn(&[&opened, "done and said: "])), None);
+        assert_eq!(unkept(&turn(&[&format!("{OPENED}: 0 lines\n{ASKED}{UNREAD}is a phrase in my ask")])), None);
     }
 
     #[test]

@@ -98,7 +98,11 @@ through a small adapter, which `tools/m2/attach.sh --harness antigravity` prints
 `SessionStart` hands `hook start` the session's prompt and gives the recall to the lead as a system message
 (`{"injectSteps": [{"systemMessage": {"systemMessage": <the recall>}}]}`); `Stop` hands `hook end` what was asked and what
 the lead said (the `PLANNER_RESPONSE` rows with `content` after the last `USER_INPUT` of the transcript) and answers
-`{"decision": "stop"}`. A turn of a company's lead is one session (`agy -p`), so the pair brackets the turn. A hook has
+`{"decision": "stop"}`. A transcript the adapter cannot read (none named, missing, a line that is no JSON) is no empty
+answer: it hands `hook end` the reason as `unread` and says it on the standard error; the turn is kept NOT Complete with
+a line `the end of this turn is not kept: <why>`, no later end goes on with it, and the lead's next start names it first
+(so does `hook end` with Claude Code's transcript that cannot be read and no `last_assistant_message`;
+tools/m2/stop_unread_transcript.sh). A turn of a company's lead is one session (`agy -p`), so the pair brackets the turn. A hook has
 30 seconds unless `timeout` says more.
 
 A company's loop that runs the hooks itself, with the same four variables set, around each turn:

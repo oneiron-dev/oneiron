@@ -46,7 +46,10 @@ M2_ANSWER='{"placing":{"room":"@ROOM@","thread":"TURN","head":"TURN","answers":"
 # start hands `hook start` the turn's words and the session (conversationId: each end closes only its own session's
 # turn) and gives its recall back as a system message of the session; end reads
 # what the lead said from Antigravity's transcript (JSON lines: USER_INPUT, then PLANNER_RESPONSE rows with content),
-# hands `hook end` what was asked and said, and lets the session stop. No single quote in it: it is quoted whole.
+# hands `hook end` what was asked and said, and lets the session stop. A transcript it cannot read (none named, missing,
+# not JSON lines) is no empty answer: it hands `hook end` the reason as `unread`, says it on the standard error, and the
+# turn is kept as not Complete (the next start tells the seat so; row hole-stop-unread-transcript). No single quote in
+# it: it is quoted whole.
 M2_ANTIGRAVITY_HOOK='import json, subprocess, sys
 event, run = sys.argv[1], sys.argv[2:] + ["hook", sys.argv[1]]
 hook = json.load(sys.stdin)
@@ -55,16 +58,23 @@ if event == "start":
     recall = subprocess.run(run, input=json.dumps({"prompt": asked, "session_id": session}), stdout=subprocess.PIPE, text=True).stdout
     print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recall}}]} if recall.strip() else {}))
 else:
+    path, unread = hook.get("transcriptPath") or "", None
     try:
-        for line in open(hook.get("transcriptPath") or ""):
+        for n, line in enumerate(open(path, encoding="utf-8"), 1):
+            if not line.strip():
+                continue
             row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError("line %d is no JSON object" % n)
             if row.get("type") == "USER_INPUT":
                 said = []
             elif row.get("type") == "PLANNER_RESPONSE" and row.get("content"):
                 said.append(row["content"])
-    except (OSError, ValueError):
-        pass
-    subprocess.run(run, input=json.dumps({"asked": asked, "said": "\n".join(said), "session_id": session}), stdout=sys.stderr, text=True)
+    except (OSError, ValueError) as e:
+        unread = "the transcript %s could not be read: %s" % (path or "(the Stop event names none)", e)
+        print("oneiron hook: hook.transcript_unread: " + unread + "; the turn is not marked Complete", file=sys.stderr)
+    end = {"asked": asked, "unread": unread} if unread else {"asked": asked, "said": "\n".join(said)}
+    subprocess.run(run, input=json.dumps(dict(end, session_id=session)), stdout=sys.stderr, text=True)
     print(json.dumps({"decision": "stop"}))'
 # what `hook start` and `hook end` write (hosts/node/src/hook.rs, OPENED and WROTE)
 M2_OPENED="turn started with the vault's recall"
