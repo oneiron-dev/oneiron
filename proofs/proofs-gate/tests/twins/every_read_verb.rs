@@ -83,7 +83,7 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
     } else if *name == core_pack_api::READ_ROSTER {
         // The garden's room the reader is in, the private thread of it and the cellar's room that only the woven twin
         // holds, and an id no roster has; each over the whole history and over a past stretch.
-        roster_ids(scene).into_iter().flat_map(|of| [Window::ALWAYS, Window { from: None, until: Some(core_pack_api::rows::scope::Moment(1)) }].map(|within| encode(&core_pack_api::ScopeRosterQuery { of, within }))).collect()
+        roster_ids(scene).into_iter().flat_map(|of| [Window::ALWAYS, Window { from: None, until: Some(core_pack_api::rows::scope::Moment(1)) }].map(|within| encode(&core_pack_api::ScopeRosterQuery { of, within, labels: false }))).collect()
     } else if *name == core_pack_api::AGENTS_BROUGHT {
         vec![proofs_test_client::declaration().encode()]
     } else {
@@ -280,7 +280,7 @@ fn h4_a_reader_reads_the_room_it_is_in_and_not_the_woven_thread_or_room() {
     for reader_of in [ReaderOf::OnePlace, ReaderOf::EveryWorld] {
         let scene = Scene::weave(reader_of);
         assert_eq!(scene.hidden_rosters.len(), 2, "both rosters were woven: {:?}", scene.not_woven);
-        let ask = |of, place| scene.twins.ask(&READ_ROSTER, encode(&ScopeRosterQuery { of, within: Window::ALWAYS }), place);
+        let ask = |of, place| scene.twins.ask(&READ_ROSTER, encode(&ScopeRosterQuery { of, within: Window::ALWAYS, labels: false }), place);
         let room = ask(scene.room, scene.garden);
         assert!(room.leak().is_none() && room.plain.applied, "{reader_of:?}: the room reads the same in every twin");
         let seen: Option<ScopeRoster> = proofs_gate::decode(&room.woven.answer[b"applied:".len()..]);

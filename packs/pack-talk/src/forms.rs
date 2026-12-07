@@ -64,7 +64,8 @@ pub struct OnceFor {
     pub scope: OnceScope,
 }
 
-/// One of the people a turn addresses: by id, or by a handle as it was typed (resolved under the room's roster).
+/// One of the people a turn addresses: by id, or by a handle as it was typed (resolved under the room's roster: the
+/// name People shows for a member; a handle that names no one member refuses the post `talk.not_in_room`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Addressed {
     Person(Id),

@@ -105,8 +105,8 @@ struct Read {
 /// Reads the room's conversation through the act's view: the view gives only the turns this reader is shown (the
 /// core's one read rule: a room's or private thread's roster now, and the Owner), so nothing here widens a read.
 /// `roster`: read the room's roster through the core's scoped read (for the people a post addresses, and for the
-/// writer of a stream's saved text).
-fn read_room(call: &Call<'_>, room: Id, roster: bool) -> Result<Read, Refusal> {
+/// writer of a stream's saved text), with the names its members carry when a typed handle is addressed.
+fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal> {
     let prefix = conversation_prefix(room);
     let mut by_turn: BTreeMap<Id, Vec<(u32, Id, End)>> = BTreeMap::new();
     let mut messages = BTreeMap::new();
@@ -162,18 +162,37 @@ fn read_room(call: &Call<'_>, room: Id, roster: bool) -> Result<Read, Refusal> {
         let row = Turn { room, session, author: *id, at: Moment(0), follows: None, thread: None, answers: None, addressed_to: Vec::new(), once_for: None, regenerates: None, asks_again: None, started_session: None, end: End::Complete };
         standing.turns.push(StandingTurn { id: *id, row, live: true, messages: Vec::new(), end: End::Complete, tail: None });
     }
-    if roster {
-        standing.roster = roster_now(call, room)?;
+    if roster != Roster::Unread {
+        standing.roster = roster_now(call, room, roster == Roster::WithHandles)?;
     }
     standing.unseen = unseen;
     Ok(Read { standing, messages })
 }
 
+/// What of the room's roster a read takes: none, its people, or its people with the names they carry (People's rows
+/// are read only for a post that addresses a typed handle, so no other act is shown them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Roster {
+    Unread,
+    People,
+    WithHandles,
+}
+
+impl Roster {
+    fn of(read: bool, handles: bool) -> Roster {
+        match (read, handles) {
+            (false, _) => Roster::Unread,
+            (true, false) => Roster::People,
+            (true, true) => Roster::WithHandles,
+        }
+    }
+}
+
 /// The people in the room now, through the core's scoped roster read at the act's place. A roster out of sight
-/// reads as an empty one: nobody addressed by id stands on it, and a stream's writer is not of the room.
-// NAMES-GAP[people]: a person's handles are People's; the roster gives none, so a typed handle names nobody yet.
-fn roster_now(call: &Call<'_>, room: Id) -> Result<Vec<RosterMember>, Refusal> {
-    let args = postcard::to_allocvec(&ScopeRosterQuery { of: room, within: Window::ALWAYS }).expect("plain data");
+/// reads as an empty one: nobody addressed by id stands on it, and a stream's writer is not of the room. A member's
+/// handle is the name People shows for them (the roster's `label`): a typed handle names the member who carries it.
+fn roster_now(call: &Call<'_>, room: Id, labels: bool) -> Result<Vec<RosterMember>, Refusal> {
+    let args = postcard::to_allocvec(&ScopeRosterQuery { of: room, within: Window::ALWAYS, labels }).expect("plain data");
     // The core's read takes the act's own place: its frame names none. The core counts what it read in the act's
     // band (the keeper's third run, BAND), so a turn this act writes is stamped no lower.
     call.view.inner_read();
@@ -182,7 +201,7 @@ fn roster_now(call: &Call<'_>, room: Id) -> Result<Vec<RosterMember>, Refusal> {
         InnerCall::Refused(refusal) => return Err(refusal),
         _ => None,
     };
-    Ok(seen.map(|roster| roster.members.into_iter().filter(|m| m.in_now).map(|m| RosterMember { person: m.who, handles: Vec::new() }).collect()).unwrap_or_default())
+    Ok(seen.map(|roster| roster.members.into_iter().filter(|m| m.in_now).map(|m| RosterMember { person: m.who, handles: m.label.into_iter().collect() }).collect()).unwrap_or_default())
 }
 
 fn limits(call: &Call<'_>) -> Result<Limits, Refusal> {
@@ -202,17 +221,18 @@ fn limits(call: &Call<'_>) -> Result<Limits, Refusal> {
 pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
     match ask {
         Ask::Post { ask, stream, stated } => {
-            let read = read_room(call, ask.placing.room, !ask.placing.addressed.is_empty() || ask.from_stream.is_some())?;
+            let handles = ask.placing.addressed.iter().any(|one| matches!(one, crate::forms::Addressed::Handle(_)));
+            let read = read_room(call, ask.placing.room, Roster::of(!ask.placing.addressed.is_empty() || ask.from_stream.is_some(), handles))?;
             write_post(call, &read, &ask, stream, stated)
         }
         Ask::AskAgain(args) => {
-            let read = read_room(call, args.room, true)?;
+            let read = read_room(call, args.room, Roster::People)?;
             let cx = call.cx;
             let ask = turn_plan::ask_again(&read.standing, cx.actor.id, cx.at, cx.act, args.room, args.ask).map_err(refused)?;
             write_post(call, &read, &ask, None, None)
         }
         Ask::HeadMove(args) => {
-            let read = read_room(call, args.room, false)?;
+            let read = read_room(call, args.room, Roster::Unread)?;
             let plan = turn_plan::plan_head_move(&read.standing, args.from, args.to).map_err(|(word, why)| refuse(word, why.into()))?;
             let mut batch = Batch::new().expect(turn_plan::head_key(args.room), plan.head_version_read.map_or(Expected::Absent, Expected::Version));
             batch = batch.put(head_row(call.cx.place, args.room, plan.head)?);
@@ -224,7 +244,7 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
         Ask::SessionClose(args) => {
             // The room's open session (`turn_plan::open_session`) ends: one row under its key, born once. The next turn
             // opens a new session; nothing brings the closed one back.
-            let read = read_room(call, args.room, false)?;
+            let read = read_room(call, args.room, Roster::Unread)?;
             let session = turn_plan::open_session(&read.standing, call.cx.at, limits(call)?.session_idle_after_ms);
             let batch = match session {
                 Some(session) => {
@@ -246,7 +266,7 @@ pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 ReadAsk::Thread(_) => u64::try_from(call.body.int(call.cx, &keys::THREAD_FRESH_FOR)?).unwrap_or(0).saturating_mul(1_000),
                 _ => 0,
             };
-            answer_read(&read_room(call, read_ask.room(), false)?, read_ask, rows, Freshness { now: call.cx.at, fresh_for_ms })
+            answer_read(&read_room(call, read_ask.room(), Roster::Unread)?, read_ask, rows, Freshness { now: call.cx.at, fresh_for_ms })
         }
     }
 }

@@ -42,7 +42,7 @@ fn h4_an_owner_moves_a_threads_people_with_either_key_inside_the_thread_and_outs
     act(Who::Owner, "outside the thread, with the Owner's key: the other person in again", &ADD_TO_THREAD, add(base.other_person));
     // Closed and opened again (the copy opens from the folders the close left), the fold runs over the log again.
     let mut reopened = vault.copy();
-    let asked = encode(&ScopeRosterQuery { of: thread, within: Window::ALWAYS });
+    let asked = encode(&ScopeRosterQuery { of: thread, within: Window::ALWAYS, labels: false });
     for vault in [&mut vault, &mut reopened] {
         let read = landed("the reader reads the thread", vault.act(&devices, Who::Device(base.reader), &READ_ROSTER, asked.clone(), at));
         let roster: ScopeRoster = decode::<Option<ScopeRoster>>(&read).expect("the reader is in the thread");

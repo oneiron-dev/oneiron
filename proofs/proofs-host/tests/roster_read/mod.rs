@@ -29,7 +29,7 @@ fn thread_place() -> Place {
 
 /// The output bytes of a read by `reader`: the Gate's answer must be done, whatever the roster.
 fn read_bytes(vault: &mut Vault, reader: &LetIn, of: Id, within: Window, place: Place) -> Vec<u8> {
-    done(vault.call_signed(&reader.key, READ_ROSTER, &ScopeRosterQuery { of, within }, place), &READ_ROSTER).0
+    done(vault.call_signed(&reader.key, READ_ROSTER, &ScopeRosterQuery { of, within, labels: false }, place), &READ_ROSTER).0
 }
 
 fn read(vault: &mut Vault, reader: &LetIn, of: Id, within: Window, place: Place) -> Option<ScopeRoster> {
@@ -159,7 +159,7 @@ fn a_private_threads_people_are_read_only_from_inside_it() {
     let nothing = read_bytes(&mut vault, &r.dreamer, id("no such thread"), Window::ALWAYS, thread_place());
     assert_eq!(read_bytes(&mut vault, &r.dreamer, thread, Window::ALWAYS, thread_place()), nothing, "a member of the room outside the thread");
     assert_eq!(read_bytes(&mut vault, &r.eve, thread, Window::ALWAYS, thread_place()), nothing, "a non-member");
-    let by_owner = vault.owner_answer(READ_ROSTER, &ScopeRosterQuery { of: thread, within: Window::ALWAYS }, thread_place());
+    let by_owner = vault.owner_answer(READ_ROSTER, &ScopeRosterQuery { of: thread, within: Window::ALWAYS, labels: false }, thread_place());
     assert_eq!(done(by_owner, &READ_ROSTER).0, nothing, "the vault's Owner outside the thread");
     assert!(read(&mut vault, &r.cat, r.room, Window::ALWAYS, room_place()).is_some_and(|room| room.member(&owner.0).is_some()), "the room is still read");
 }

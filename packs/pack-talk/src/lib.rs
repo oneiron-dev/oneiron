@@ -182,7 +182,8 @@ pub mod words {
     /// A turn posted with `once_for` already has its one answer. The refusal's text names the first answer: the
     /// hex id of that turn is the text after the last space.
     pub const ALREADY_ANSWERED: Name = Name::new("talk.already_answered");
-    /// A person addressed by id is not on the roster of the room (or of the private thread); or a stream is begun by
+    /// A person addressed by id is not on the roster of the room (or of the private thread); or a typed handle names
+    /// nobody on it, or more than one person (the text ends in the handle); or a stream is begun by
     /// a machine's or a pack's own act, which is no person and no agent; or the writer of a stream's saved text is no
     /// longer of the room when its end would post it. Whether the WRITER of a post by hand may post is the Gate's.
     pub const NOT_IN_ROOM: Name = Name::new("talk.not_in_room");

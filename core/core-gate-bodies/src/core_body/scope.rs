@@ -573,6 +573,7 @@ fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &
             ScopeRosterMember {
                 who: m.who,
                 agent: people.kind(&person) == Some(core_people::PersonKind::Agent),
+                label: query.labels.then(|| core_people::person::read_person(view, &person)).flatten().map(|row| row.label).filter(|label| !label.is_empty()),
                 in_now: m.in_now && in_vault,
                 role: m.role.filter(|_| in_vault),
                 stretches: m.stretches,

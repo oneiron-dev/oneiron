@@ -30,6 +30,9 @@ pub struct ScopeRosterQuery {
     /// The stretch of history the caller asks about: [`Window::ALWAYS`] for all it may see; a window from the act's
     /// moment on for "who is in now".
     pub within: Window,
+    /// True: each member's `label` is read from People's row of them, and that row counts among the rows the act was
+    /// shown (a post that addresses a typed handle). False: no label is read (`label` is `None`).
+    pub labels: bool,
 }
 
 /// The answer of [`READ_ROSTER`]: the people of one room or one private thread, ordered by id.
@@ -49,6 +52,10 @@ pub struct ScopeRosterMember {
     pub who: Id,
     /// True for an agent, false for a human (People's answer for the person now).
     pub agent: bool,
+    /// The name People shows for the person now (their row's label, as they were made or invited under it), when the
+    /// query asked for labels; `None` when it did not, or People's row is out of the caller's sight, or the label is
+    /// empty. A typed handle in a room names the member who carries it.
+    pub label: Option<String>,
     /// True while the person is in now.
     pub in_now: bool,
     /// The role in the room now (`None` in a private thread, which has no roles, and for one who is out).

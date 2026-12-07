@@ -411,8 +411,8 @@ impl Stored {
     }
 }
 
-// Sentence 5, the half the pack holds: a person addressed by id is on the roster, and a typed handle names its
-// member or nobody. The plan judges no permission: whether the WRITER may post is the Gate's judgement of the
+// Sentence 5, the half the pack holds: a person addressed by id is on the roster, and a typed handle names its one
+// member or the post is refused by name. The plan judges no permission: whether the WRITER may post is the Gate's judgement of the
 // power at the room's place, and who reads a turn is Scope's (TALK-I4): the plan hands in no reader.
 #[test]
 fn the_plan_judges_no_writer_and_the_people_addressed_are_resolved_under_the_roster() {
@@ -421,9 +421,16 @@ fn the_plan_judges_no_writer_and_the_people_addressed_are_resolved_under_the_ros
     assert_eq!(unlisted.new_turn.map(|turn| turn.author), Some(id(9)));
     let to_a_stranger = plan_post(&standing, &ask(1, 0, 1, TurnPlacing { addressed: vec![Addressed::Person(id(9))], ..placing(None) }, "hello"), LIMITS);
     assert_eq!(to_a_stranger.map_err(|refused| refused.word()), Err(words::NOT_IN_ROOM));
-    let addressed = vec![Addressed::Handle("@person2".into()), Addressed::Person(id(3)), Addressed::Handle("person2".into()), Addressed::Handle("@nobody".into())];
-    assert_eq!(resolve_addressed(&standing.roster, &addressed), Ok(vec![id(2), id(3)]), "each person once, in the order named; a handle nobody carries addresses nobody");
+    let addressed = vec![Addressed::Handle("@person2".into()), Addressed::Person(id(3)), Addressed::Handle("person2".into())];
+    assert_eq!(resolve_addressed(&standing.roster, &addressed), Ok(vec![id(2), id(3)]), "each person once, in the order named");
     assert_eq!(resolve_addressed(&standing.roster, &[Addressed::Person(id(9))]), Err(PlanRefused::NotInRoom(id(9))));
+    let nobody = resolve_addressed(&standing.roster, &[Addressed::Handle("person2".into()), Addressed::Handle("@nobody".into())]);
+    assert_eq!(nobody, Err(PlanRefused::HandleNamesNobody("nobody".into())), "a handle nobody carries is refused, never an ask to nobody");
+    assert_eq!(nobody.map_err(|refused| (refused.word(), refused.reason().ends_with(": nobody"))), Err((words::NOT_IN_ROOM, true)), "refused by name");
+    assert_eq!(resolve_addressed(&standing.roster, &[Addressed::Handle("@".into())]), Err(PlanRefused::HandleNamesNobody(String::new())));
+    let mut twice = standing.roster.clone();
+    twice.push(RosterMember { person: id(4), handles: vec!["person2".into()] });
+    assert_eq!(resolve_addressed(&twice, &[Addressed::Handle("person2".into())]), Err(PlanRefused::HandleNamesMany("person2".into())), "a handle two members carry names no one person");
     let plan = plan_post(&standing, &ask(1, 0, 1, TurnPlacing { addressed, ..placing(None) }, "hello"), LIMITS).expect("the post passes");
     assert_eq!(plan.new_turn.map(|turn| turn.addressed_to), Some(vec![id(2), id(3)]));
 }

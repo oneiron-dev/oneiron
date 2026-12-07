@@ -345,6 +345,10 @@ pub enum PlanRefused {
     /// This machine's head is a turn the act is not shown while it is shown a trunk turn: mended by a head move.
     HeadHidden,
     NotInRoom(Id),
+    /// A typed handle names nobody on the roster of the room (the handle as typed, its leading `@` taken off).
+    HandleNamesNobody(String),
+    /// A typed handle is carried by more than one member of the room: it names no one person.
+    HandleNamesMany(String),
     /// The writer of a stream's saved text is no longer of the room when the stream's end or flush would post it.
     WriterLeftRoom(Id),
     AlreadyAnswered { first: Id },
@@ -363,7 +367,7 @@ impl PlanRefused {
         match self {
             PlanRefused::NothingToPost => words::NOTHING_TO_POST,
             PlanRefused::Link(_) | PlanRefused::HeadHidden | PlanRefused::Message(_) | PlanRefused::AnsweredOutOfSight => words::LINK_REFUSED,
-            PlanRefused::NotInRoom(_) | PlanRefused::WriterLeftRoom(_) => words::NOT_IN_ROOM,
+            PlanRefused::NotInRoom(_) | PlanRefused::HandleNamesNobody(_) | PlanRefused::HandleNamesMany(_) | PlanRefused::WriterLeftRoom(_) => words::NOT_IN_ROOM,
             PlanRefused::AlreadyAnswered { .. } => words::ALREADY_ANSWERED,
             PlanRefused::Shape(_) => words::SHAPE_REFUSED,
             PlanRefused::Quote(_) => words::QUOTE_REFUSED,
@@ -378,6 +382,8 @@ impl PlanRefused {
             PlanRefused::HeadHidden => HEAD_HIDDEN.into(),
             PlanRefused::TooMany { key, most, what } => format!("{what} at most {most}: the Setting {key} holds that number"),
             PlanRefused::NotInRoom(person) => format!("a person addressed by id is not on the roster of the room: {}", person.to_hex()),
+            PlanRefused::HandleNamesNobody(handle) => format!("a handle addressed names nobody on the roster of the room; address the person by id, or by the name they carry: {handle}"),
+            PlanRefused::HandleNamesMany(handle) => format!("a handle addressed is carried by more than one person on the roster of the room; address the person by id: {handle}"),
             PlanRefused::WriterLeftRoom(person) => format!("the writer of a stream's saved text is no longer on the roster of the room, so the text is not posted; it stays saved under its writer, who drops it with talk.stream.cancel: {}", person.to_hex()),
             PlanRefused::AlreadyAnswered { first } => format!("the turn already has its one answer: {}", first.to_hex()),
             PlanRefused::AnsweredOutOfSight => "the turn already has its one answer, one this act is not shown".into(),
@@ -412,19 +418,25 @@ pub fn check_ask(placing: &TurnPlacing, parts: &[PartArgs], may_be_empty: bool, 
 }
 
 /// The people a turn addresses, resolved under the roster: a person named by id is on it or the post is refused;
-/// a typed handle names the member who carries it (a leading `@` is not part of it), and nobody when none does.
+/// a typed handle names the one member who carries it (a leading `@` is not part of it), or the post is refused by
+/// name: a handle nobody carries, or one more than one member carries, addresses nobody silently.
 /// Each person once, in the order first named.
 pub fn resolve_addressed(roster: &[RosterMember], addressed: &[Addressed]) -> Result<Vec<Id>, PlanRefused> {
     let mut people = Vec::new();
     for one in addressed {
         let person = match one {
-            Addressed::Person(person) => Some(roster.iter().find(|member| member.person == *person).map(|member| member.person).ok_or(PlanRefused::NotInRoom(*person))?),
+            Addressed::Person(person) => roster.iter().find(|member| member.person == *person).map(|member| member.person).ok_or(PlanRefused::NotInRoom(*person))?,
             Addressed::Handle(typed) => {
                 let handle = typed.strip_prefix('@').unwrap_or(typed);
-                roster.iter().find(|member| member.handles.iter().any(|held| held == handle)).map(|member| member.person)
+                let mut carriers = roster.iter().filter(|member| !handle.is_empty() && member.handles.iter().any(|held| held == handle)).map(|member| member.person);
+                match (carriers.next(), carriers.next()) {
+                    (Some(person), None) => person,
+                    (None, _) => return Err(PlanRefused::HandleNamesNobody(handle.to_string())),
+                    (Some(_), Some(_)) => return Err(PlanRefused::HandleNamesMany(handle.to_string())),
+                }
             }
         };
-        if let Some(person) = person.filter(|person| !people.contains(person)) {
+        if !people.contains(&person) {
             people.push(person);
         }
     }

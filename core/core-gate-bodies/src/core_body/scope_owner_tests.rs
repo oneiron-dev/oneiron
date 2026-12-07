@@ -30,7 +30,7 @@ fn owner_on_a_device_key() -> (Bench, Holder, Id) {
 #[test]
 fn the_owner_reads_a_rooms_roster_from_outside_it_with_a_device_key() {
     let (mut b, owner, room) = owner_on_a_device_key();
-    let seen: Option<ScopeRoster> = output(&b.call(&core_pack_api::roster::READ_ROSTER, owner, world(), &ScopeRosterQuery { of: room, within: Window::ALWAYS }).expect("a read"));
+    let seen: Option<ScopeRoster> = output(&b.call(&core_pack_api::roster::READ_ROSTER, owner, world(), &ScopeRosterQuery { of: room, within: Window::ALWAYS, labels: false }).expect("a read"));
     let seen = seen.expect("the Owner reads the room from outside it");
     assert_eq!(seen.members.len(), 1, "ana alone is in it: {seen:?}");
 }
