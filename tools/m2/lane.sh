@@ -274,8 +274,13 @@ elif how_now == "held":
 elif how_now == "held_assign":
     limits = ["assigned in the lane's table to " + claimer + ": held until it is attached"]
 # the attempts the export counted (TEAM-12): those before the restore are carried in the brief, and the export counts
-# them with the tries made here; a row done or taken here continues its last attempt with that take
-carried = max(0, (r.get("attempts") if isinstance(r.get("attempts"), int) else 0) - (1 if how_now in ("done", "take") else 0))
+# them with the tries made here. THE VAULT'S OWN TRIES ARE NOT CARRIED (row import-carries-vault-tries): carried = the
+# table's attempts less the tries the vault holds for the task (tasks.tries, read by the second pass: its revise sets a
+# row's brief once its move stands), never below 0; a row the seats claimed twice inside (2 attempts on the table, two
+# tries here) carries none. At a create no try of a new task stands yet: a row done or taken here continues its last
+# attempt with the import's take
+held_here = sys.argv[8] if len(sys.argv) > 8 else ""
+carried = max(0, (r.get("attempts") if isinstance(r.get("attempts"), int) else 0) - (int(held_here) if held_here.isdigit() else 1 if how_now in ("done", "take") else 0))
 if carried and kind == "build":
     limits = limits + ["%d attempt(s) of this row before the table was restored" % carried]
 # A HAND-IN WITH NO HEAD KEEPS ITS BRANCH (row t2-03-switch-keeps-history; TEAM2-03): the board names a handed-in row's
@@ -483,9 +488,20 @@ for r in json.load(open(sys.argv[1])):
   # second pass: each row's order and wiring, where the record does not hold them as they are now. The record of a revise
   # names the call whole (the first 12 of its sha256 last), so a later import whose brief says more of a row (TEAM3-04:
   # the attempts before, the branch of a hand-in with no head) revises it again, and one that says the same does not
+  # THE TRIES THE VAULT HOLDS (row import-carries-vault-tries): a row moved here (done, taken or assigned) has its tries
+  # read (tasks.tries), and its brief carries the table's attempts less them; a Done row's count no longer changes, so the
+  # record keeps it ("tries <id> <n>") and a later import reads it there
+  local tried
   while read -r order id; do
     task=$(sed -n "s/^row $id \([^ ]*\) .*/\1/p" "$rec" | tail -1)
-    args revise "$id" "$order" "$task" > "$T/args" 2> "$T/want" || { WHY="the row $id is not read from $rows: $(first "$T/want")"; return 1; }
+    tried=$(sed -n "s/^tries $id \([0-9]*\)$/\1/p" "$rec" | tail -1)
+    if [ -n "$task" ] && [ -z "$tried" ] && grep -qE "^moved $id (Done|Taken|Assigned)$" "$rec"; then
+      ask "tasks.tries of the row $id at the table's place on A" "$T/tries" oa call tasks.tries --place "$at" "{\"task\":\"$task\"}" || return 1
+      read -r tried state < <(unwrap < "$T/tries" | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(len(d["tries"] or []), d.get("state") or "-")' 2> /dev/null) \
+        && [ -n "$tried" ] || { WHY="tasks.tries of the row $id answered no tries: $(first "$T/tries")"; return 1; }
+      [ "$state" != Done ] || printf 'tries %s %s\n' "$id" "$tried" >> "$rec"
+    fi
+    args revise "$id" "$order" "$task" "$tried" > "$T/args" 2> "$T/want" || { WHY="the row $id is not read from $rows: $(first "$T/want")"; return 1; }
     want=$(cat "$T/want")
     [ -n "$want" ] || continue
     want="$want $(sha256sum < "$T/args" | cut -c1-12)"
