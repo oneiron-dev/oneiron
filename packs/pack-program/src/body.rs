@@ -274,9 +274,11 @@ impl ProgramBody {
         let kept = view.get(&landing_key(&asked.work)).ok_or_else(not_in)?;
         let mut landing = landing_of_row(&kept).ok_or_else(not_in)?;
         // The same landing asked again (as after a lost reply): the hand-in stands landed onto that target and remote,
-        // so the landed commit stands and is answered again; nothing is merged or pushed a second time. A new hand-in
-        // reads handed-in again and lands anew.
-        if Self::landed_already(&landing, &asked) {
+        // so the landed commit stands and is answered again; or it is still in flight onto them, and it is answered as
+        // it reads (TEAM2-08: a second program behind the first found the branch on the target and handed it back over
+        // the landed record). Nothing is merged or pushed a second time. A new hand-in reads handed-in again and lands
+        // anew.
+        if Self::landed_already(&landing, &asked) || Self::in_flight_already(&landing, &asked) {
             landing.machine = landing.machine.or(Some(kept.stamp.machine));
             landing.reads = reads_of(landing.state).to_string();
             return Ok(Answer { output: out(&landing), ..Answer::default() });
@@ -366,6 +368,11 @@ impl ProgramBody {
             && landing.commit.as_deref().is_some_and(|commit| !commit.is_empty())
             && landing.target.as_deref() == Some(asked.target.as_str())
             && landing.remote.as_deref() == Some(asked.remote.as_str())
+    }
+
+    /// The kept landing is in flight onto the target and the remote asked now: its program runs and tells its outcome.
+    fn in_flight_already(landing: &LandingSeen, asked: &LandArgs) -> bool {
+        landing.state == LandState::Landing && landing.target.as_deref() == Some(asked.target.as_str()) && landing.remote.as_deref() == Some(asked.remote.as_str())
     }
 
     /// The receipt a landing takes: the newest passed run (exit 0 with the expected output) under the row's work id
@@ -605,6 +612,13 @@ mod tests {
         let mut handed_in = landed.clone();
         handed_in.state = LandState::HandedIn;
         assert!(!ProgramBody::landed_already(&handed_in, &asked("main", "origin")), "a new hand-in lands anew");
+        let mut in_flight = handed_in.clone();
+        in_flight.state = LandState::Landing;
+        in_flight.commit = None;
+        assert!(ProgramBody::in_flight_already(&in_flight, &asked("main", "origin")), "a landing in flight is not started twice");
+        assert!(!ProgramBody::in_flight_already(&in_flight, &asked("next", "origin")), "another target is a landing of its own");
+        assert!(!ProgramBody::in_flight_already(&in_flight, &asked("main", "elsewhere")), "another remote is a landing of its own");
+        assert!(!ProgramBody::in_flight_already(&landed, &asked("main", "origin")) && !ProgramBody::in_flight_already(&handed_in, &asked("main", "origin")));
     }
 
     /// TEAM2-05: a landing kept at a restore reads landed at the copy's commit from its branch; asked again it stands.
