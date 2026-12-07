@@ -13,7 +13,7 @@
 # kit here is named in the line; at least one standing vault must have one.
 # One line: "standing_kits: green (...)" or "standing_kits: red (<the first answer not expected>)". Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
-[ $# -eq 0 ] || { sed -n '2,14p' "$0"; exit 2; }
+[ $# -eq 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 KITS=${M2_KITS:-$HOME/.config/oneiron/recovery-kits}
 STANDING=${M2_STANDING:-lane ja-ocr-trial}

@@ -13,7 +13,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-[ $# -eq 0 ] || { sed -n '2,12p' "$0"; exit 2; }
+[ $# -eq 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 OUT=$(mktemp); trap 'rm -f "$OUT"' EXIT
 red() { echo "table_restore_true: red: $*"; exit 1; }

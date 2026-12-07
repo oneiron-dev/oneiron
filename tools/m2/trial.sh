@@ -66,7 +66,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
-case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,58p' "$0"; exit 2 ;; esac
+case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
 # No input of its own: each ssh to B would read the caller's standard input.
 exec < /dev/null
 m1_config

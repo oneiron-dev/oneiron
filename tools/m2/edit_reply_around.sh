@@ -26,7 +26,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
-    *) sed -n '2,18p' "$0"; exit 2 ;;
+    *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;;
   esac
 done
 # No input of its own: each ssh to B would read the caller's standard input.

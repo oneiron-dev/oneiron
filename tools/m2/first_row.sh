@@ -16,7 +16,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-[ $# -eq 0 ] || { sed -n '2,15p' "$0"; exit 2; }
+[ $# -eq 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 export M2_VAULT=lane
 # shellcheck source=lane.sh
 . "$HERE/lane.sh"

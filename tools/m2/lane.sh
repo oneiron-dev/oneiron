@@ -565,7 +565,7 @@ lane_land() {
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 export M2_VAULT=lane M2_VAULT_SAYS="The Engine lane's own vault"
 HERE=$M2_LANE_HERE
-usage() { sed -n '2,60p' "$0"; exit 2; }
+usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 VERB=${1:-}; [ $# -gt 0 ] && shift
 case "$VERB" in
   start|upgrade|status)

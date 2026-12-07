@@ -31,7 +31,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=attach.sh
 . "$HERE/attach.sh"
-[ $# = 0 ] || { sed -n '2,28p' "$0"; exit 2; }
+[ $# = 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 m1_config
 export M2_VAULT=upgrade-old-vault-taken M2_VAULT_SAYS="The upgrade-old-vault-taken check's own vault"

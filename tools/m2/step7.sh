@@ -15,7 +15,7 @@
 # Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[ $# -eq 0 ] || { sed -n '2,15p' "$0"; exit 2; }
+[ $# -eq 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 # shellcheck source=attach.sh
 . "$HERE/attach.sh"
 # THE VAULT IS ja-ocr's TRIAL VAULT and no other: an M2_VAULT inherited from the caller's environment (another standing vault,

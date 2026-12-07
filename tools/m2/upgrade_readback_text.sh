@@ -26,7 +26,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
 KEEP=no
-case "$#:${1:-}" in 0:) ;; 1:--keep) KEEP=yes ;; *) sed -n '2,23p' "$0"; exit 2 ;; esac
+case "$#:${1:-}" in 0:) ;; 1:--keep) KEEP=yes ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
 exec < /dev/null
 m1_config
 export M2_VAULT=upgrade-readback-text M2_VAULT_SAYS="The vault of the check upgrade_readback_text"

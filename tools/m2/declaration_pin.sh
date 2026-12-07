@@ -11,7 +11,7 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-[ $# = 0 ] || { sed -n '2,10p' "$0"; exit 2; }
+[ $# = 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 export PATH=$HOME/.cargo/bin:$PATH
 T=$(mktemp -d /tmp/m2-declaration-pin.XXXXXX)

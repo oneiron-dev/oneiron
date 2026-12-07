@@ -26,7 +26,7 @@ KEEP=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; KEEP=--keep; shift ;;
-    *) sed -n '2,19p' "$0"; exit 2 ;;
+    *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;;
   esac
 done
 exec < /dev/null

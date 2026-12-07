@@ -21,7 +21,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
-[ $# -eq 0 ] || { sed -n '2,18p' "$0"; exit 2; }
+[ $# -eq 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 m1_config
 M1_PROGRAM=${M1_PROGRAM:-}; M1_NODE=${M1_NODE:-}

@@ -363,13 +363,13 @@ turn_kept() {
 NAME=""; HARNESS=claude-code
 while [ $# -gt 0 ]; do
   case "$1" in
-    --harness) [ $# -ge 2 ] || { sed -n '2,27p' "$0"; exit 2; }; HARNESS=$2; shift 2 ;;
-    -*) sed -n '2,27p' "$0"; exit 2 ;;
-    *) [ -z "$NAME" ] || { sed -n '2,27p' "$0"; exit 2; }; NAME=$1; shift ;;
+    --harness) [ $# -ge 2 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; HARNESS=$2; shift 2 ;;
+    -*) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;;
+    *) [ -z "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; NAME=$1; shift ;;
   esac
 done
-case "$HARNESS" in claude-code) KEPT="" ;; antigravity) KEPT=.antigravity ;; *) sed -n '2,27p' "$0"; exit 2 ;; esac
-[ -n "$NAME" ] || { sed -n '2,27p' "$0"; exit 2; }
+case "$HARNESS" in claude-code) KEPT="" ;; antigravity) KEPT=.antigravity ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
+[ -n "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 m1_config
 T=$(mktemp -d /tmp/m2-attach.XXXXXX)

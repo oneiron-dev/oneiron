@@ -23,7 +23,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
-    *) sed -n '2,17p' "$0"; exit 2 ;;
+    *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;;
   esac
 done
 # No input of its own: the MCP servers it starts read their standard input from the client, not the caller's.

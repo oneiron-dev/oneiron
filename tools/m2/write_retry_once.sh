@@ -27,7 +27,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
-    *) sed -n '2,19p' "$0"; exit 2 ;;
+    *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;;
   esac
 done
 # No input of its own: the MCP server it starts reads its standard input from the client, not the caller's.

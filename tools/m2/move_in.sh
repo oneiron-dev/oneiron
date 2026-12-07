@@ -20,7 +20,7 @@ STEPS=1,2,3,4,5,6,7
 while [ $# -gt 0 ]; do
   case "$1" in
     --steps) STEPS=${2:-}; shift 2 ;;
-    *) sed -n '2,12p' "$0"; exit 2 ;;
+    *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;;
   esac
 done
 [ -n "$STEPS" ] || { echo "--steps takes 1 to 7" >&2; exit 2; }

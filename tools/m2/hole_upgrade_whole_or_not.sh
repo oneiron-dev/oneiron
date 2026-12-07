@@ -32,7 +32,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
-[ $# = 0 ] || { sed -n '2,29p' "$0"; exit 2; }
+[ $# = 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 m1_config
 export M2_VAULT=hole-upgrade-whole-or-not M2_VAULT_SAYS="The hole-upgrade-whole-or-not check's own vault"
