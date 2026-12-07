@@ -68,6 +68,9 @@ const F_ROSTER_SEEN: Name = Name::new("scope.roster_seen");
 #[cfg(test)]
 #[path = "scope_owner_tests.rs"]
 mod scope_owner_tests;
+#[cfg(test)]
+#[path = "scope_one_room_tests.rs"]
+mod scope_one_room_tests;
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
@@ -386,6 +389,9 @@ fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
 /// A room at the act's place, with the shipped room roles; its maker is its first member. The
 /// room's id is the fingerprint of its making (`RoomRoster::make_at`), which the fold of
 /// `scope.room.made` judges it by; the same act run again makes the same room.
+/// A place holds one room (q43): a room at a place where another room stands is refused by name, with the place, the room
+/// that stands there and the way out. The Gate finds a post's audience as the roster of the room at the act's place
+/// (`core-gate-read`, `destination_roster`), so a second room there would read the first room's people as its own.
 // TRIAL[scope-1]: the room's place is the act's, handed in when it is made; no axis of a place names a room.
 fn make_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let Nothing = args(&make_room_decl(), cx, input)?;
@@ -394,8 +400,33 @@ fn make_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
     if view.get(&room_key(room)).is_some() {
         return Ok(answer(&room, Batch::new()));
     }
+    if let Some(standing) = room_at(view, &cx.place) {
+        let place = place_text(&cx.place);
+        return Err(Refusal::new(
+            core_scope::words::PLACE_HAS_A_ROOM,
+            format!(
+                "the place {place} holds the room {} already, and a place holds one room: draw a place for the new room (`id` prints one) and make it there, as tools/m2/attach.sh does for a company",
+                standing.to_hex()
+            ),
+        ));
+    }
     let (batch, acts) = change_of(facts, made.as_act(), room_row(None, &made.roster));
     Ok(CoreAnswer { acts, ..answer(&room, batch) })
+}
+
+/// The room that stands at exactly this place, if any (the place `destination_roster` binds a post's readers by).
+fn room_at(view: &dyn View, place: &core_rows::scope::Place) -> Option<Id> {
+    view.scan(&TABLE_ROOM, b"").into_iter().find_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok().filter(|r| r.place() == place).map(|r| r.room()))
+}
+
+/// A place as the door's `--place` takes it and `id` prints it (the place's JSON).
+fn place_text(place: &core_rows::scope::Place) -> String {
+    use core_rows::scope::Axis;
+    let axis = |a: &Axis| match a {
+        Axis::Whole => "\"Whole\"".to_string(),
+        Axis::One(id) => format!("{{\"One\":\"{}\"}}", id.to_hex()),
+    };
+    format!("{{\"world\":\"{}\",\"facet\":{},\"relationship\":{},\"project\":{}}}", place.world.to_hex(), axis(&place.facet), axis(&place.relationship), axis(&place.project))
 }
 
 /// What an add of someone else to a room or a thread reaches beyond its verb's declaration (card T15, Check-in's
@@ -699,8 +730,9 @@ mod tests {
         let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
         assert_eq!(kinds().len(), 3);
         assert!(kinds().iter().all(|k| k.travels()), "Scope's rows travel: their logs merge");
-        // A different act makes a different room.
-        let other: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        // A different act makes a different room: at another place, as a place holds one room (q43).
+        assert_eq!(b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap_err().word, core_scope::words::PLACE_HAS_A_ROOM);
+        let other: Id = output(&b.call(&MAKE_ROOM, ana, world(), &Nothing).unwrap());
         assert_ne!(room, other);
     }
 

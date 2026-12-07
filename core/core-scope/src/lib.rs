@@ -217,6 +217,8 @@ pub mod words {
     pub const LINE_KNEW_OTHERWISE: Name = Name::new("scope.line_knew_otherwise");
     /// A private thread's place is inside its room's, so being in the room would show the thread.
     pub const THREAD_PLACE_IN_ROOM: Name = Name::new("scope.thread_place_in_room");
+    /// A room is made at a place where another room stands: a place holds one room (q43).
+    pub const PLACE_HAS_A_ROOM: Name = Name::new("scope.place_has_a_room");
     /// A text handed in as a mail address is none.
     pub const ADDRESS_NOT_MAIL: Name = Name::new("scope.address.not_mail");
     /// Neither the producing act nor the kind's declaration says where a new row sits.
@@ -254,6 +256,7 @@ pub fn words() -> Vec<Name> {
         ERASURE_UNPROVED,
         LINE_KNEW_OTHERWISE,
         THREAD_PLACE_IN_ROOM,
+        PLACE_HAS_A_ROOM,
         ADDRESS_NOT_MAIL,
         PLACEMENT_UNPROVED,
         PLACEMENT_CHANGED_IN_PASSING,
