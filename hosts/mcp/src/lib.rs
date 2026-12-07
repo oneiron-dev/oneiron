@@ -455,7 +455,7 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
             text("output"),
         );
         let mut args = verb.get("input").and_then(Value::as_str).and_then(|form| host_node::forms::form_name(form)).and_then(|form| forms.schema(&form)).unwrap_or_else(|| json!({}));
-        let description = description + &fields_named(&args) + &fields_said(&args);
+        let description = description + &fields_named(&args) + &fields_said(&args) + reply_says(name);
         if let Some(fields) = args.as_object_mut() {
             let own = fields.get("description").and_then(Value::as_str).map(|says| format!(": {says}")).unwrap_or_default();
             fields.insert("description".into(), json!(format!("the input of {name}: the JSON of the form {}{own}", text("input"))));
@@ -477,6 +477,15 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
         }));
     }
     tools
+}
+
+/// What a verb's reply says that saves a seat a call, for the tool's description (row hole-edit-reply-around: ja-ocr's
+/// lead read its whole plan back after every edit to see that it took).
+fn reply_says(verb: &str) -> &'static str {
+    match verb {
+        "memory.edit_document" => " Its reply says that the edit took: pin (the version written), chars and bytes (the length of the whole new text), around (the new head's text around the edit: from and to, the edited span in characters, and up to 200 characters before and after it; for a whole replace its first and last 200), base (the pin the edit was made on) and stale (true when that base was not the head: the edit was carried to the head by its characters and what was written since stands). A seat need not read the whole document back after an edit.",
+        _ => "",
+    }
 }
 
 /// The input form's fields by name, and which of them a call needs, for the tool's description: a harness (or an agent
@@ -582,6 +591,16 @@ mod tests {
         assert_eq!(tools["notes_create"]["annotations"]["readOnlyHint"], false);
         assert!(tools.contains_key("a.b_c") && tools.contains_key("a_b.c"), "verbs whose names would meet keep their own: {:?}", tools.keys());
         assert_eq!(names_of(&verbs)["notes_create"], "notes.create");
+    }
+
+    /// Row hole-edit-reply-around: the edit's tool says what its reply tells, and that the document need not be read back.
+    #[test]
+    fn the_edit_tool_says_its_reply_spares_a_read_back() {
+        let verbs = vec![json!({"name": "memory.edit_document", "owner": "core", "input": "memory.document_edit", "output": "memory.document_edited", "writes": true, "power": "memory.write"})];
+        let said = tools_of(&verbs, &Forms::walked(&[]))["memory_edit_document"]["description"].as_str().unwrap().to_string();
+        for word in ["around", "base", "stale", "need not read the whole document back"] {
+            assert!(said.contains(word), "{word}: {said}");
+        }
     }
 
     /// The list is the verbs the Gate marked granted, each with the fields of its form and the required ones; a verb

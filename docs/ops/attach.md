@@ -119,7 +119,10 @@ and the same for `decision` and `result`. The lead, through MCP:
   your own edit made, read it first (or name the pin your edit answered as `at`). The note's text is one document of the core, which keeps every version. A PIN is one id, a string:
   `notes_create` answers `"pin"`, the pin of the text it wrote, and `memory_edit_document` answers the `"pin"` of the text
   as it stands with the edit, with `"chars"` and `"bytes"`, the length of that whole text: equal to the new text's own,
-  the edit wrote what was meant, with no read back.
+  the edit wrote what was meant, with no read back. The edit's reply also gives `"around"` (`from` and `to`, the edited
+  span in characters of the new text, with up to 200 characters of it `before` and `after`; for a whole replace its
+  first and last 200), `"base"` (the pin the edit was made on) and `"stale"` (true when that base was not the head: the
+  edit was carried to the head and what was written since stands). Check those; do not read the whole plan back.
   `memory_read_document_at` `{"document": {"entity": <id>, "fork": null}, "at": <pin>}` reads the text as it stood at
   that pin, on either machine, and answers that same `"pin"` (`"at": null`: the text as it stands, with its pin), with
   `"chars"` and `"bytes"` of the whole text at it. A

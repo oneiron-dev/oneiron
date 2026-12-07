@@ -350,6 +350,10 @@ pub struct DocumentSeen {
 /// written (`None`: its line does not read), as ONE pin where it has one head, with the length of the whole text at
 /// that version in characters and in bytes of UTF-8 (`None` with the version). The row's key comes first, so the
 /// answer still reads as a `RowKey`.
+/// Row hole-edit-reply-around (ja-ocr read its whole plan back after every edit to see that it took): `around`, the
+/// new head's text around the edit (`None` with the version); `base`, the pin the edit was made on (the caller's `at`,
+/// else the text it last read, else the head as it stood); `stale`, true when that base was not the head when the edit
+/// arrived (the edit was carried to the head by its characters, and what was written since its base stands).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentEdited {
     pub key: RowKey,
@@ -357,6 +361,20 @@ pub struct DocumentEdited {
     pub version: Option<core_rows::document::Version>,
     pub chars: Option<u64>,
     pub bytes: Option<u64>,
+    pub around: Option<Around>,
+    pub base: Option<core_rows::document::OpId>,
+    pub stale: bool,
+}
+
+/// The new head's text around an edit: the edited span `from..to` in characters of the new head, and up to 200
+/// characters of the head before it (`before`) and after it (`after`); for a whole replace the span is the whole text,
+/// `before` its first 200 characters and `after` its last 200.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Around {
+    pub from: u64,
+    pub to: u64,
+    pub before: String,
+    pub after: String,
 }
 
 /// The length of a text: its characters and its bytes of UTF-8.
@@ -621,11 +639,18 @@ fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     hangs_on_shown(view, cx, None, &a.written_from)?;
     let entity: EntityBody =
         row.read().ok_or_else(|| Refusal::new(core_memory::words::WRONG_SHAPE, "the row named is not an entity"))?;
-    let batch = super::memory_edit::edit_written(cx, view, facts, &entity, a)?;
+    // The head as the edit found it: what `stale` and `around` are told against (row hole-edit-reply-around).
+    let was = core_memory::read_document_at(view, &cx.scope, core_rows::document::DocumentId::head(id), None);
+    let whole = matches!(a.change, EditChange::Replace { .. });
+    let (batch, base) = super::memory_edit::edit_written(cx, view, facts, &entity, a)?;
+    let head = was.as_ref().map(|was| &was.version);
+    let stale = base.as_ref().is_some_and(|base| Some(base) != head);
+    let base = base.as_ref().or(head).and_then(|base| base.pin());
     let read = core_memory::text_ops::read_written(view, &batch, id);
     let (chars, bytes) = read.as_ref().map(|read| lengths(&read.text)).unzip();
+    let around = read.as_ref().map(|read| super::memory_edit::around(was.as_ref().map_or("", |was| was.text.as_str()), &read.text, whole));
     let version = read.map(|read| read.version);
-    Ok(answer(&DocumentEdited { key, pin: version.as_ref().and_then(|version| version.pin()), version, chars, bytes }, batch))
+    Ok(answer(&DocumentEdited { key, pin: version.as_ref().and_then(|version| version.pin()), version, chars, bytes, around, base, stale }, batch))
 }
 
 fn state_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -1093,6 +1118,55 @@ mod tests {
         let last: DocumentEdited = output(&b.call(&EDIT_DOCUMENT, ana, world(), &whole).unwrap());
         assert_eq!(read(&mut b, None).text, "as it stands");
         assert_eq!(last.chars, Some(12));
+    }
+
+    /// Row hole-edit-reply-around: an edit's reply gives the new head's text around the edit, cut by characters, the
+    /// pin it was made on and whether that pin was the head; a whole replace gives its first and last 200.
+    #[test]
+    fn an_edit_says_the_text_around_it_its_base_and_whether_the_base_was_stale() {
+        use core_rows::document::DocumentId;
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.owner(ana);
+        let new = PutEntityInput { kind: KIND_NOTE, origin: b"origin-around".to_vec(), label: "plan".into(), fields: BTreeMap::new(), level: 0, written_from: Vec::new() };
+        b.call(&PUT_ENTITY, ana, world(), &new).unwrap();
+        let entity = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-around"]);
+        let first: String = (0..700).map(|i| ['\u{53d7}', 'a', '\u{9818}', ' ', '\u{66f8}', 'b'][i % 6]).collect();
+        let edit = |b: &mut Bench, change: EditChange, at: Option<core_rows::document::Version>| -> DocumentEdited {
+            output(&b.call(&EDIT_DOCUMENT, ana, world(), &DocumentEditForm { entity, change, at, source: Source::UserStated, written_from: Vec::new() }).unwrap())
+        };
+        let head = |b: &mut Bench| -> Vec<char> {
+            output::<Option<DocumentSeen>>(&b.call(&READ_DOCUMENT_AT, ana, world(), &DocumentAt { document: DocumentId::head(entity), at: None }).unwrap()).expect("the document reads").text.chars().collect()
+        };
+        let one = edit(&mut b, EditChange::Splice { offset: 0, remove: 0, insert: first.clone() }, None);
+        assert!(!one.stale);
+        let cut = |c: &[char], from: usize, to: usize| c[from..to].iter().collect::<String>();
+        // A splice in the middle on the head: around is the head's text there, 200 characters each side.
+        let mid = edit(&mut b, EditChange::Splice { offset: 350, remove: 10, insert: "[read twice]".into() }, one.version.clone());
+        let now = head(&mut b);
+        let around = mid.around.clone().expect("an edit says the text around it");
+        let (from, to) = (around.from as usize, around.to as usize);
+        assert_eq!((from, cut(&now, from, to)), (350, "[read twice]".to_string()));
+        assert_eq!((around.before, around.after), (cut(&now, 150, 350), cut(&now, to, to + 200)));
+        assert_eq!((mid.stale, mid.base), (false, one.pin), "an edit on the head is not stale and names its base");
+        // Another edit at the head, then one on the older pin: stale, both stand, and around is the head's there.
+        let front = edit(&mut b, EditChange::Splice { offset: 0, remove: 0, insert: "P: ".into() }, mid.version.clone());
+        assert!(!front.stale);
+        let late = edit(&mut b, EditChange::Splice { offset: 600, remove: 0, insert: "{late}".into() }, mid.version.clone());
+        assert!(late.stale && late.base == mid.pin, "an edit on an older pin says so and names it: {late:?}");
+        let now = head(&mut b);
+        let text: String = now.iter().collect();
+        assert!(text.starts_with("P: ") && text.contains("[read twice]") && text.contains("{late}"), "both edits stand at the head");
+        let around = late.around.expect("around");
+        assert_eq!(cut(&now, around.from as usize, around.to as usize), "{late}");
+        assert_eq!(around.before, cut(&now, around.from as usize - 200, around.from as usize));
+        // A whole replace: its first and its last 200.
+        let whole: String = first.chars().rev().collect();
+        let replaced = edit(&mut b, EditChange::Replace { text: whole.clone() }, late.version.clone());
+        let chars: Vec<char> = whole.chars().collect();
+        let around = replaced.around.expect("around");
+        assert_eq!((around.from, around.to, around.before, around.after), (0, 700, cut(&chars, 0, 200), cut(&chars, 500, 700)));
+        assert_eq!((replaced.stale, replaced.base), (false, late.pin));
     }
 
     #[test]

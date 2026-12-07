@@ -295,8 +295,9 @@ fn carried(base: &core_rows::document::DocumentRead, now: &core_rows::document::
 }
 
 /// The batch of the edit `a` on the entity of `row`, judged as the old door judges it (the caller's row inside the
-/// act's place and shown, every source shown) before this is called.
-pub(crate) fn edit_written(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, entity: &EntityBody, mut a: DocumentEditForm) -> Result<Batch, Refusal> {
+/// act's place and shown, every source shown) before this is called, and the version it was made on (`None`: the text
+/// as it stands; row hole-edit-reply-around: the reply says that base and whether it was the head).
+pub(crate) fn edit_written(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, entity: &EntityBody, mut a: DocumentEditForm) -> Result<(Batch, Option<Version>), Refusal> {
     let kind = kind_decl(facts, &entity.kind)?;
     let wcx = write_context(cx, facts)?;
     let head = DocumentId::head(a.entity);
@@ -313,7 +314,7 @@ pub(crate) fn edit_written(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'
             && let Some(changes) = carried(&read, &now, *offset, *remove, insert)
         {
             match core_memory::edit_text(view, kind, &wcx, head, &now.version, changes, a.source, &a.written_from) {
-                Ok((_, batch)) => return Ok(batch),
+                Ok((_, batch)) => return Ok((batch, Some(read.version))),
                 Err(refused) if refused.word == core_memory::words::NOT_SHOWN => {}
                 Err(refused) => return Err(refused),
             }
@@ -323,7 +324,7 @@ pub(crate) fn edit_written(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'
             EditChange::Replace { text } => (read.cursor(0), read.cursor(read.places.len()), text.clone()),
         };
         match core_memory::edit_text(view, kind, &wcx, head, &read.version, vec![TextChange { from, to, insert }], a.source, &a.written_from) {
-            Ok((_, batch)) => return Ok(batch),
+            Ok((_, batch)) => return Ok((batch, Some(read.version))),
             // A version of another line than the head's: made on the text as it stands.
             Err(refused) if refused.word == core_memory::words::NOT_SHOWN => {}
             Err(refused) => return Err(refused),
@@ -333,7 +334,30 @@ pub(crate) fn edit_written(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'
         EditChange::Splice { offset, remove, insert } => (offset, remove, insert),
         EditChange::Replace { text } => (0, core_memory::document_text(view, a.entity).chars().count(), text),
     };
-    core_memory::edit_document(view, kind, &wcx, a.entity, DocumentChange { offset, remove, insert, source: a.source, written_from: a.written_from })
+    core_memory::edit_document(view, kind, &wcx, a.entity, DocumentChange { offset, remove, insert, source: a.source, written_from: a.written_from }).map(|batch| (batch, None))
+}
+
+/// How many characters of the new head an edit's reply gives before and after the edited span (row
+/// hole-edit-reply-around).
+pub const AROUND: usize = 200;
+
+/// The text around an edit as the new head `new` reads it, the head having read `old` before it: the edited span is
+/// what lies between the characters the two share at the front and at the back (a whole replace: the whole text), and
+/// `before` and `after` are up to [`AROUND`] characters of the head on each side of it (a whole replace: its first and
+/// its last [`AROUND`]). Cut by characters, never inside one.
+pub fn around(old: &str, new: &str, whole: bool) -> super::memory::Around {
+    let now: Vec<char> = new.chars().collect();
+    let n = now.len();
+    let text = |from: usize, to: usize| now[from..to].iter().collect::<String>();
+    if whole {
+        return super::memory::Around { from: 0, to: n as u64, before: text(0, n.min(AROUND)), after: text(n.saturating_sub(AROUND), n) };
+    }
+    let was: Vec<char> = old.chars().collect();
+    let front = was.iter().zip(&now).take_while(|(a, b)| a == b).count();
+    let room = n.min(was.len()) - front;
+    let back = was.iter().rev().zip(now.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
+    let (from, to) = (front, n - back);
+    super::memory::Around { from: from as u64, to: to as u64, before: text(from.saturating_sub(AROUND), from), after: text(to, to.saturating_add(AROUND).min(n)) }
 }
 
 #[cfg(test)]
