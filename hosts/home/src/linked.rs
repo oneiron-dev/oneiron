@@ -9,6 +9,8 @@ use pack_model_wire::Wire;
 /// agent loop, our own seat (one try at the door: `loop.try`). And tasks: the lane's table in the vault, a row of work as a task.
 /// And `program`: a builder's program run in its worktree and the run kept (`program.run`, `program.read`). And `git`, the
 /// git bridge: a seat's worktree of a repository on the machine (`git.worktree`), made by stock git through `program`'s port.
+/// Of M3 (the build moves in): `workspace`, a folder is a row (`workspace.folder.fill`, `.save`, `.read`), and `code`,
+/// whose verbs `workspace` names.
 pub fn linked() -> Linked {
     Linked::default()
         .pack(pack_talk::declaration(), pack_talk::body(), pack_talk::forms)
@@ -24,4 +26,10 @@ pub fn linked() -> Linked {
         .pack(pack_tasks::declaration(), pack_tasks::body(), pack_tasks::forms)
         .pack(pack_program::declaration(), pack_program::body(), pack_program::forms)
         .pack(pack_git_bridge::declaration(), pack_git_bridge::body(), pack_git_bridge::forms)
+        .pack(pack_code_history::declaration(), pack_code_history::body(), code_forms)
+        .pack(pack_code_workspace::declaration(), pack_code_workspace::body(), pack_code_workspace::forms)
 }
+
+/// `code` is linked for the names `workspace` declares against it (the undo of a save is `code.change.withdraw`); its
+/// verbs are not read as JSON at the door yet: it walks no form.
+fn code_forms(_: &mut host_node::forms::Forms) {}

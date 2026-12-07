@@ -164,6 +164,71 @@ pub struct Salvaged {
     pub kept: u32,
 }
 
+// ---- A folder is a row (`workspace.folder.*`): the filler of plain files keeps a folder's files in one row. ----
+
+/// One file of a folder: its path inside the folder (`/` between parts) and its text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderFile {
+    pub path: String,
+    pub text: String,
+}
+
+/// `workspace.folder.fill`: a folder's files, as the seat read them from its disk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderFill {
+    pub files: Vec<FolderFile>,
+}
+
+/// The answer of `workspace.folder.fill`: the new area and what its filler laid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderFilled {
+    pub area: Id,
+    pub laid: Laid,
+}
+
+/// `workspace.folder.save`: the area, and the folder's files as they stand now on the holder's disk.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderSave {
+    pub area: Id,
+    pub files: Vec<FolderFile>,
+}
+
+/// The answer of `workspace.folder.save`: the paths this save changed in the row, and how many saves the row took.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderSaved {
+    pub area: Id,
+    pub changed: Vec<ChangedPath>,
+    pub saves: u32,
+}
+
+/// `workspace.folder.read`: one file of a folder area.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderFileRef {
+    pub area: Id,
+    pub path: String,
+}
+
+/// The answer of `workspace.folder.read`: the file as the row holds it, and whether a save changed it since the fill.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderFileRead {
+    pub area: Id,
+    pub file: FolderFile,
+    pub changed_since_fill: bool,
+}
+
+/// A folder area: a row of the table `workspace.folder`, key: the area's stored id. Its files as laid by the fill
+/// and as the last save left them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderRow {
+    pub area: Id,
+    /// The seat that filled it: the one that saves it.
+    pub holder: Id,
+    pub laid: Vec<FolderFile>,
+    pub files: Vec<FolderFile>,
+    pub saves: u32,
+    pub filled_at: Moment,
+}
+
 // ---- The row. ----
 
 /// Where an area stands. CHOICE[CWS-1]: no lease state here: who holds it is the open try of its task (`tasks`).
@@ -208,4 +273,48 @@ pub struct AreaRow {
     pub opened_at: Moment,
     /// The machine whose Store laid the folder: `None` until G38 (a folder the Store knows) and G13.
     pub machine: Option<Id>,
+}
+
+/// The names of the verbs' forms of the folder path, as the declaration names them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const FOLDER_FILL: Name = Name::new("workspace.verb_form.folder_fill");
+    pub const FOLDER_FILLED: Name = Name::new("workspace.verb_form.folder_filled");
+    pub const FOLDER_SAVE: Name = Name::new("workspace.verb_form.folder_save");
+    pub const FOLDER_SAVED: Name = Name::new("workspace.verb_form.folder_saved");
+    pub const FOLDER_FILE_REF: Name = Name::new("workspace.verb_form.folder_file_ref");
+    pub const FOLDER_FILE: Name = Name::new("workspace.verb_form.folder_file");
+}
+
+/// Every form the declaration names, with its Rust type: the verbs' (`workspace.verb_form.<last>`), the port's, and
+/// the folder path's.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    use core_pack_api::base::register::Name;
+    let verb_form = |last: &str| Name::parse(&format!("workspace.verb_form.{last}")).expect("a form's name");
+    w.form::<ListArgs>(verb_form("list"));
+    w.form::<Vec<AreaRow>>(verb_form("areas"));
+    w.form::<AreaRef>(verb_form("area_ref"));
+    w.form::<AreaRead>(verb_form("area_read"));
+    w.form::<OpenArgs>(verb_form("open"));
+    w.form::<AreaNamed>(verb_form("area_named"));
+    w.form::<AdoptArgs>(verb_form("adopt"));
+    w.form::<HeldAreaRef>(verb_form("held_area_ref"));
+    w.form::<Saved>(verb_form("saved"));
+    w.form::<Dropped>(verb_form("dropped"));
+    w.form::<()>(verb_form("salvage"));
+    w.form::<Salvaged>(verb_form("salvaged"));
+    w.bytes(verb_form("work_try"));
+    w.form::<Laid>(verb_form("laid"));
+    w.form::<LayRequest>(crate::port::FORM_LAY);
+    w.form::<Laid>(crate::port::FORM_LAID);
+    w.form::<ChangedRequest>(crate::port::FORM_CHANGED);
+    w.form::<ChangedSince>(crate::port::FORM_CHANGED_SINCE);
+    w.form::<ReadBackRequest>(crate::port::FORM_READ_BACK);
+    w.form::<ReadBackAnswer>(crate::port::FORM_READ_BACKS);
+    w.form::<FolderFill>(names::FOLDER_FILL);
+    w.form::<FolderFilled>(names::FOLDER_FILLED);
+    w.form::<FolderSave>(names::FOLDER_SAVE);
+    w.form::<FolderSaved>(names::FOLDER_SAVED);
+    w.form::<FolderFileRef>(names::FOLDER_FILE_REF);
+    w.form::<FolderFileRead>(names::FOLDER_FILE);
 }

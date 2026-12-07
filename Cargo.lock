@@ -2021,6 +2021,8 @@ dependencies = [
  "pack-agent-definitions",
  "pack-agent-loop",
  "pack-claim-extraction",
+ "pack-code-history",
+ "pack-code-workspace",
  "pack-dreamer",
  "pack-git-bridge",
  "pack-memory-consolidation",

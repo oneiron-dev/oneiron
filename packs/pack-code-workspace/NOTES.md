@@ -126,6 +126,21 @@ pack switched off). The Gate keeps the answers of `workspace.open`, `adopt`, `sa
 - The close's undo is the brief's `workspace.open`: it gives back a NEW area at the same commit, never the closed row;
   a close of an area whose save could not be done does not close it: it is kept with the reason, so a close loses nothing.
 
+## A folder is a row (0.2.0, row m3-code-workspace-fill-and-save; check: `bash tools/m3/code_workspace.sh`)
+Read first, on rebuild (this tree; no cw/ branch was needed): PACK.md, this page, PORTED.md, CORE-CHANGE-REQUESTS.md.
+The filler of plain files (`files`, this pack's own) is `src/folder.rs`, pure: `lay` (each path once, inside the folder
+by the one containment grammar of `blueprint_values.rs`), `changed` (certain: a row's files are known whole) and
+`read_back`. Its row is `workspace.folder` (no reader rule: only the pack's verbs read it, each by the caller's Grant,
+and no Grant of a pack skips the holders term). Three verbs: `workspace.folder.fill` (a new area, its holder the caller),
+`workspace.folder.save` (the holder only; the row expected unchanged since the act read it) and `workspace.folder.read`
+(one file, for whoever holds its power; the member's preset does). The program of hosts/home links the pack.
+LEFT, one line a piece:
+- `workspace.open`'s path (a commit of `code`, a task's try) still calls the port with no filler: the fill of an area
+  from a commit is the same `lay` over `code.read`'s files once `code` is linked and a file is readable alone.
+- The save's forks under ONE change of `code` (G37): a folder area's save writes its row, not forks.
+- A folder area has no close, drop, salvage or adopt; the holder is the seat that filled it, not a task's try (CWS-N2).
+- Bytes that are not UTF-8 text: a file is text in this form; large bytes staged in the act are the next form.
+
 ## Names other packs lean on
 The port `workspace.form` and its three members, the verbs and the row: NAMES.md of this run (the job folder), the
 same as `src/forms.rs` and `src/lib.rs`. `git-bridge` fills `workspace.form` for the form `git` as the pack `git`.

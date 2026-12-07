@@ -13,9 +13,10 @@ use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Decla
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::forms::{FolderFileRead, FolderFileRef, FolderFill, FolderFilled, FolderRow, FolderSave, FolderSaved};
 use crate::forms::{AdoptArgs, AreaNamed, AreaRead, AreaRef, AreaRow, AreaState, ChangedRequest, ChangedSince, Dropped, HeldAreaRef, LayRequest, Laid, ListArgs, Lost, OpenArgs, ReadBackAnswer, ReadBackRequest, Saved, Salvaged};
 use crate::leaned::{CODE_CHANGE_OPEN, CODE_READ, ChangeNamed, ChangeOpenArgs, CodeAt, CodeReadArgs, CodeReadWhat, TASKS_GET, TaskHeld, TaskRef};
-use crate::{PACK, declaration, keys, kinds, port, save_plan, verbs, words};
+use crate::{PACK, declaration, folder, keys, kinds, port, save_plan, verbs, words};
 
 /// The purpose of an area's id: made from the act that opened it.
 pub const AREA_ID: Purpose = Purpose::new("workspace.area.id");
@@ -50,6 +51,9 @@ impl CompiledBody for WorkspaceBody {
             _ if name == &verbs::SAVE => act.save_or_close(read(&args)?, false),
             _ if name == &verbs::CLOSE => act.save_or_close(read(&args)?, true),
             _ if name == &verbs::DROP => act.drop_area(read(&args)?),
+            _ if name == &verbs::FOLDER_FILL => act.folder_fill(read(&args)?),
+            _ if name == &verbs::FOLDER_SAVE => act.folder_save(read(&args)?),
+            _ if name == &verbs::FOLDER_READ => act.folder_read(read(&args)?),
             _ => act.salvage(),
         }
     }
@@ -332,6 +336,47 @@ impl Act<'_> {
         // under a change: G37"), so `documents.fork` has no entity to fork: the save stops here, half done, under
         // its change; a repeat goes on under the same change.
         SaveEnd::Stopped { why: words::SAVE_FAILED, unsaved: Some(plan.unsaved()) }
+    }
+
+    /// A folder area's row and its stored body, shown inside the call's place.
+    fn folder_row(&self, area: Id) -> Result<(Row, FolderRow), Refusal> {
+        let row = self.view.get(&RowKey::by_id(kinds::FOLDER, area)).filter(|row| row.kind == kinds::FOLDER && row.place.is_inside(&self.cx.place)).ok_or_else(not_there)?;
+        let body = row.read_in_form::<FolderRow>().map_err(|_| invalid("the folder area's row does not read as its form"))?;
+        Ok((row, body))
+    }
+
+    fn folder_draft(row: &FolderRow, place: Place) -> Result<Draft, Refusal> {
+        Draft::in_form(RowKey::by_id(kinds::FOLDER, row.area), kinds::FOLDER, place, row).map_err(|_| invalid("the folder area's row"))
+    }
+
+    /// A folder is a row: the filler of plain files lays the seat's folder into a new area's row, at the call's place;
+    /// the caller holds it.
+    fn folder_fill(&self, a: FolderFill) -> Result<Answer, Refusal> {
+        let (files, laid) = folder::lay(a.files)?;
+        let area = Id::of(AREA_ID, &[&self.cx.act.to_stored()]);
+        let row = FolderRow { area, holder: self.cx.actor.id, laid: files.clone(), files, saves: 0, filled_at: self.cx.at };
+        answer(&FolderFilled { area, laid }, Batch::new().put(Self::folder_draft(&row, self.cx.place)?), Some(words::FILLED))
+    }
+
+    /// The holder's save: the folder as it stands now on the holder's disk; the paths that differ from the row are
+    /// named and the row takes the folder whole. The row is expected unchanged since this act read it.
+    fn folder_save(&self, a: FolderSave) -> Result<Answer, Refusal> {
+        let (read, mut row) = self.folder_row(a.area)?;
+        folder::holder_saves(row.holder, self.cx.actor.id)?;
+        let (files, _) = folder::lay(a.files)?;
+        let changed = folder::changed(&row.files, &files).paths;
+        row.files = files;
+        row.saves += 1;
+        let batch = Batch::new().put(Self::folder_draft(&row, read.place)?).expect(RowKey::by_id(kinds::FOLDER, row.area), Expected::Version(read.version()));
+        answer(&FolderSaved { area: row.area, changed, saves: row.saves }, batch, Some(words::SAVED))
+    }
+
+    /// One file of a folder area, as its row holds it, for whoever holds the power of this verb.
+    fn folder_read(&self, a: FolderFileRef) -> Result<Answer, Refusal> {
+        let (_, row) = self.folder_row(a.area)?;
+        let file = folder::read_back(&row.files, &a.path).cloned().ok_or_else(|| Refusal::new(words::NOT_THERE, "no file of that path in the folder area"))?;
+        let changed_since_fill = folder::read_back(&row.laid, &a.path) != Some(&file);
+        answer(&FolderFileRead { area: row.area, file, changed_since_fill }, Batch::new(), None)
     }
 
     fn drop_area(&self, a: AreaRef) -> Result<Answer, Refusal> {

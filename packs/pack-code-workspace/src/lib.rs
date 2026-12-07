@@ -8,6 +8,7 @@ pub mod blueprint;
 pub mod blueprint_values;
 pub mod body;
 pub mod declaration;
+pub mod folder;
 pub mod forms;
 pub mod leaned;
 pub mod save_plan;
@@ -18,6 +19,11 @@ mod tests;
 
 pub use body::{WorkspaceBody, body};
 pub use declaration::declaration;
+
+/// Every form a door reads as JSON, with its Rust type.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
 
 use core_pack_api::base::register::Name;
 
@@ -34,6 +40,9 @@ pub mod kinds {
     /// An area: a row of the table `workspace.area`, keyed by the area's stored id, written FROM the repository's row
     /// (so a reader who is not shown the repository is not shown the area, and the repository's erase takes it).
     pub const AREA: Name = Name::new("workspace.area");
+    /// A folder area: a folder's files in one row (a folder is a row), keyed by the area's stored id, at the place of
+    /// the fill. It declares no reader rule: only this pack's verbs read it, each by the caller's Grant.
+    pub const FOLDER: Name = Name::new("workspace.folder");
 }
 
 pub mod verbs {
@@ -49,6 +58,12 @@ pub mod verbs {
     pub const SALVAGE: Name = Name::new("workspace.salvage");
     /// The entry of the work `workspace.fill` (only the core calls it): asks the area's filler to lay the version.
     pub const FILL: Name = Name::new("workspace.fill");
+    /// A folder is a row: a seat's folder laid into a new folder area by the filler of plain files.
+    pub const FOLDER_FILL: Name = Name::new("workspace.folder.fill");
+    /// The holder hands the folder in again: the changed files are written into the row.
+    pub const FOLDER_SAVE: Name = Name::new("workspace.folder.save");
+    /// One file of a folder area, as its row holds it.
+    pub const FOLDER_READ: Name = Name::new("workspace.folder.read");
 }
 
 /// The port `workspace.form` this pack offers: how an area's folder is laid, compared and read back. `git-bridge`

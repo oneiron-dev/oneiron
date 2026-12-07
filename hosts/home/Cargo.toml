@@ -19,6 +19,8 @@ host-mcp = { path = "../mcp" }
 host-node = { workspace = true }
 pack-agent-definitions = { path = "../../packs/pack-agent-definitions" }
 pack-agent-loop = { path = "../../packs/pack-agent-loop" }
+pack-code-history = { path = "../../packs/pack-code-history" }
+pack-code-workspace = { path = "../../packs/pack-code-workspace" }
 pack-claim-extraction = { path = "../../packs/pack-claim-extraction" }
 pack-dreamer = { path = "../../packs/pack-dreamer" }
 pack-git-bridge = { path = "../../packs/pack-git-bridge" }

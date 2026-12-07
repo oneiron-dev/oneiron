@@ -1,6 +1,7 @@
 //! The declaration of the pack `workspace`: everything the core carries it by. Data only.
 
 use crate::{EFFECT_ROWS, EFFECT_UNSAVED_DELETED, PACK, keys, kinds, leaned, port, verbs, words};
+use crate::forms::names as folder;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{powers, roles};
@@ -9,7 +10,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, WorkDecl, Words};
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The name of a verb's input or output form: `workspace.form.<last>`.
 fn form(last: &str) -> Name {
@@ -36,6 +37,11 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl { answer_not_kept: true, losses: vec![Loss::DataWithNoCopy], ..at_input(VerbDecl::write(verbs::DROP, form("area_ref"), form("dropped"), DELETE_ITEMS, Undo::OneWay, &[EFFECT_UNSAVED_DELETED])) },
         filler_calls(VerbDecl::write(verbs::SALVAGE, form("salvage"), form("salvaged"), REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_ROWS])),
         filler_calls(VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::FILL, form("work_try"), form("laid"), STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_ROWS]) }),
+        // A folder is a row: the fill and the save write the pack's own row at the call's place; the read gives one
+        // file of it to whoever holds its power.
+        VerbDecl::write(verbs::FOLDER_FILL, folder::FOLDER_FILL, folder::FOLDER_FILLED, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]),
+        VerbDecl::write(verbs::FOLDER_SAVE, folder::FOLDER_SAVE, folder::FOLDER_SAVED, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]),
+        VerbDecl::read(verbs::FOLDER_READ, folder::FOLDER_FILE_REF, folder::FOLDER_FILE),
     ]
 }
 
@@ -54,7 +60,8 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     // The area is written FROM its repository's row: a reader not shown the repository is not shown the area, and
     // the repository's erase takes the row.
-    d.kinds = vec![KindDecl::new(kinds::AREA, kinds::AREA, Shape::Table).read_by(ReaderRule::ReadersOfSources)];
+    // A folder area's row declares no reader rule: no read of another pack is given it, only this pack's verbs.
+    d.kinds = vec![KindDecl::new(kinds::AREA, kinds::AREA, Shape::Table).read_by(ReaderRule::ReadersOfSources), KindDecl::new(kinds::FOLDER, kinds::FOLDER, Shape::Table)];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }, EffectDecl { name: EFFECT_UNSAVED_DELETED, guarded: false }];
     d.verbs = declared_verbs();
     // Ruling (a) of the brief: every key is NORMAL; no value of a key deletes unsaved work. `workspace.disk.share`
@@ -82,7 +89,7 @@ pub fn declaration() -> Declaration {
         purposes: vec![Name::new(crate::body::AREA_ID.as_str())],
         receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
-        role_presets: vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::LIST, verbs::READ, verbs::OPEN, verbs::ADOPT, verbs::SAVE, verbs::CLOSE] }],
+        role_presets: vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::LIST, verbs::READ, verbs::OPEN, verbs::ADOPT, verbs::SAVE, verbs::CLOSE, verbs::FOLDER_FILL, verbs::FOLDER_SAVE, verbs::FOLDER_READ] }],
     };
     d
 }

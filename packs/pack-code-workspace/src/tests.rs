@@ -138,7 +138,7 @@ fn a_filler_that_names_a_path_outside_the_repository_is_refused() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 3f46fc85601b14adf5389baf2ca18a1b48f75f04c4866c877075d268e8caf518");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 e98660c3b515d1fc61aba0583a4194ec9c86d245535f03a4a566c8d79c7e9e54");
 }
 
 #[path = "../../declaration_pin.rs"]

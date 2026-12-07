@@ -8,3 +8,9 @@ holder of the try that holds an area saves it (`workspace.save`: the changed fil
 or keeps it with the reason; a kept area is taken by a new try of its task with `workspace.adopt`, or deleted with
 `workspace.drop`, which loses its unsaved changes and is given by name. `workspace.list` and `workspace.read` show
 the areas of a repository you may read.
+
+A FOLDER IS A ROW (0.2.0): a seat hands in a folder of its own disk with `workspace.folder.fill` (each file's path and
+text); the filler of plain files lays it into ONE row of `workspace.folder` and the seat holds that area. It changes a
+file and hands the folder in again with `workspace.folder.save`: the row takes the folder whole and the answer names
+the paths that changed. Whoever holds the power `workspace.folder.read` (a member does) reads one file of the row; a
+caller without it is refused by the Gate. Only the seat that filled an area saves it (`workspace.held_by_another`).
