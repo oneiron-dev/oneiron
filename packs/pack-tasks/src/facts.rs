@@ -34,6 +34,13 @@ pub enum Fact {
     /// its proved writer as an owner's Assigned does, in the first slot. (Added at the end of the form after its first
     /// publication.)
     Given { to: Id, by: Id },
+    /// The task is closed by `by` with the result `result` (`tasks.steer`, row m3-steer-table-inside): written by
+    /// that verb alone, whose power the Gate judged at the act, so the result it names closes the task as an
+    /// owner's result with no try does. (Added at the end of the form after its first publication.)
+    Closed { by: Id, result: Id },
+    /// The task is opened again by `by`: the result `sets_aside` closes it no more (`tasks.steer`'s reopen).
+    /// (Added at the end of the form after its first publication.)
+    Reopened { by: Id, sets_aside: Id },
 }
 
 /// A fact as it is stored: its row's own id, who the Gate stamped as its writer, and when.
@@ -86,6 +93,9 @@ pub struct Standing {
     pub acked: Option<Moment>,
     /// The parties of a consult, when its facts name the same ones; `None` when none or when they differ.
     pub consult: Option<(Id, Option<Id>)>,
+    /// The results a steering close names, each with the one who wrote the close (a Closed fact from its proved
+    /// writer): such a result closes the task as an owner's result with no try does.
+    pub closed_by_steering: BTreeSet<(Id, Id)>,
 }
 
 impl Standing {
@@ -129,6 +139,10 @@ pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, given_back: &BTreeS
             }
             // An acknowledgement counts from the owner or the lead; the newest stands.
             Fact::Acked { by } if *by == seen.written_by && manages(*by) => standing.acked = standing.acked.max(Some(seen.at)),
+            // A steering close counts from its proved writer: the Gate judged the steering power at the act.
+            Fact::Closed { by, result } if *by == seen.written_by => {
+                standing.closed_by_steering.insert((*result, *by));
+            }
             _ => {}
         }
     }

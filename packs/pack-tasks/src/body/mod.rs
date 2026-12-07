@@ -124,6 +124,7 @@ impl TasksBody {
             v if v == &verbs::ASSIGN => act.assign(v, args!()),
             v if v == &verbs::REASSIGN => act.reassign(v, args!()),
             v if v == &verbs::DISPATCH => act.dispatch(v, args!()),
+            v if v == &verbs::STEER => act.steer(v, args!()),
             v if v == &verbs::ACCEPT => act.accept(v, args!(), false),
             v if v == &verbs::TAKE => act.accept(v, args!(), true),
             v if v == &verbs::DECLINE => act.decline(v, args!()),

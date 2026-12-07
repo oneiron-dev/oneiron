@@ -230,8 +230,16 @@ pub struct Walked {
 }
 
 /// The results a later Assigned fact set aside (a redo).
-fn set_aside(facts: &[FactSeen]) -> BTreeSet<Id> {
-    facts.iter().filter_map(|seen| if let Fact::Assigned { sets_aside, .. } = &seen.fact { *sets_aside } else { None }).collect()
+pub(super) fn set_aside(facts: &[FactSeen]) -> BTreeSet<Id> {
+    facts
+        .iter()
+        .filter_map(|seen| match &seen.fact {
+            Fact::Assigned { sets_aside, .. } => *sets_aside,
+            // A steering reopen (row m3-steer-table-inside), from its proved writer.
+            Fact::Reopened { by, sets_aside } if *by == seen.written_by => Some(*sets_aside),
+            _ => None,
+        })
+        .collect()
 }
 
 impl Act<'_> {

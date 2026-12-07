@@ -88,6 +88,11 @@ pub mod verbs {
     /// act, by one who need not own them. It is in NO role preset: the vault's Owner holds it, and whoever he gives it
     /// to by name (`grant.give` of this power at the table's place); anyone else is refused `grant.missing_power`.
     pub const DISPATCH: Name = Name::new("tasks.dispatch");
+    /// THE STEERING OF A TABLE (row m3-steer-table-inside): one act on the rows at the call's place by one who need
+    /// not own them: add a row, change its line, piece, done command or wiring, put it first, last, before or after
+    /// another, close it with a reason, reopen it with what is left. Its power is `tasks.dispatch`, the ONE grant of
+    /// the table's steering (no second): whoever does not hold it is refused `grant.missing_power` by the Gate.
+    pub const STEER: Name = Name::new("tasks.steer");
     pub const ASK: Name = Name::new("tasks.ask");
     pub const CONSULT: Name = Name::new("tasks.consult");
     pub const ASK_WITHDRAW: Name = Name::new("tasks.ask.withdraw");

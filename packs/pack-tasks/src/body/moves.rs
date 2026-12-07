@@ -5,10 +5,10 @@
 // highway_redo.rs, highway_report.rs, highway_status.rs, lifecycle_facade.rs, cancel_settlement.rs and
 // watch_task.rs @ fc850abbb26 (the rules; the queue, the lease and the receipts around them are the core's)
 
-use super::rows::{Loaded, Meta, act_row_id, ceilings, fact_id, id_key, streak_key, task_key, task_of_key};
+use super::rows::{Loaded, Meta, act_row_id, ceilings, fact_id, id_key, set_aside, streak_key, task_key, task_of_key};
 use super::{Act, done, refuse};
 use crate::facts::{self, Fact, FactSeen, Holder};
-use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, DispatchArgs, Dispatched, FinishArgs, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
+use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, DispatchArgs, Dispatched, FinishArgs, Placing, SteerArgs, Steered, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
 use crate::state::{self, Outcome, ReportKind, TaskState};
 use crate::tree::{self, Role};
@@ -80,8 +80,15 @@ impl Act<'_> {
     // CHOICE[TASK-G5]: the task's owner alone, until a power over one's own rows exists (the project's lead with
     // him when the roster can be read: TASK-ROSTER).
     pub fn revise(&self, args: ReviseArgs) -> Result<Answer, Refusal> {
+        let (revised, batch) = self.revised(args, false)?;
+        done(&revised, batch)
+    }
+
+    /// The revise's writing. `steering`: by the one who steers the table (`tasks.steer`, whose power the Gate judged
+    /// at the act), who need not own the task.
+    fn revised(&self, args: ReviseArgs, steering: bool) -> Result<(Revised, Batch), Refusal> {
         let task = self.load(args.task)?;
-        let by_the_tracker = self.owner_or_tracker(&task)?;
+        let by_the_tracker = if steering { false } else { self.owner_or_tracker(&task)? };
         // The old inbound edit was refused when the task had moved since the tracker read it (old
         // `task_verb/linear_store.rs`, `Conflict { expected_revision, found }`): the tracker names what it read.
         if (by_the_tracker || args.expected.is_some()) && args.expected != Some(task.meta.edits) {
@@ -122,7 +129,7 @@ impl Act<'_> {
         let wired = waits_on != task.meta.waits_on || open_to_take != task.meta.open_to_take;
         let revised = brief != held || before.is_empty();
         if !revised && !wired && line == task.line && priority == task.meta.priority {
-            return done(&Revised { task: task.id, revision: task.meta.revision, edits: task.meta.edits }, Batch::new());
+            return Ok((Revised { task: task.id, revision: task.meta.revision, edits: task.meta.edits }, Batch::new()));
         }
         self.fits("the revisions of a brief", before.len() + usize::from(revised), ceilings::REVISIONS)?;
         let number = task.meta.revision + u32::from(revised);
@@ -130,7 +137,7 @@ impl Act<'_> {
         let document = revised.then(|| before.iter().zip(1u32..).map(|(brief, number)| revisions::block(number, brief)).chain([revisions::block(number, &brief)]).collect::<String>());
         let meta = Meta { revision: number, priority, waits_on, open_to_take, edits: task.meta.edits + 1, ..task.meta.clone() };
         let (_, batch) = self.write_entity(task.meta.made_as.clone(), task.place, line, &meta, document, Vec::new())?;
-        done(&Revised { task: task.id, revision: number, edits: meta.edits }, batch)
+        Ok((Revised { task: task.id, revision: number, edits: meta.edits }, batch))
     }
 
     /// `tasks.brief`: one revision of a task's brief, by its number (0: the newest).
@@ -251,6 +258,18 @@ impl Act<'_> {
     }
 
     pub fn create(&self, args: CreateArgs) -> Result<Answer, Refusal> {
+        let (watch, due) = (args.watch, args.due);
+        let (created, batch) = self.made(args)?;
+        let task = created.task;
+        let answer = done(&created, batch)?;
+        Ok(match (watch, due) {
+            (true, Some(due)) if !created.already_stood => answer.arming(jobs::WATCH, task_key(task), due),
+            _ => answer,
+        })
+    }
+
+    /// The create's writing: the task made, or the one of the caller's key that stands (nothing written).
+    fn made(&self, args: CreateArgs) -> Result<(Created, Batch), Refusal> {
         self.not_blank("a task's line", &args.line)?;
         self.fits("the line", args.line.len(), ceilings::LINE_BYTES)?;
         if args.due.is_some_and(|due| due <= self.cx.at) {
@@ -285,18 +304,14 @@ impl Act<'_> {
         if args.caller_key.is_some()
             && let Some(standing) = self.try_load(task)
         {
-            return done(&Created { task, state: standing.state, already_stood: true }, Batch::new());
+            return Ok((Created { task, state: standing.state, already_stood: true }, Batch::new()));
         }
         batch = batch.put(self.fact(task, self.cx.place, Fact::Owner { owner: self.me() })?);
         if let Some(to) = args.assignee {
             // NEED[roster]: "only someone on the project's roster can be named" is not checked: the roster is no value a body can read.
             batch = batch.put(self.fact(task, self.cx.place, Fact::Assigned { to, by: self.me(), replaces: None, sets_aside: None })?);
         }
-        let answer = done(&Created { task, state: if args.assignee.is_some() { TaskState::Assigned } else { TaskState::Open }, already_stood: false }, batch)?;
-        Ok(match (args.watch, args.due) {
-            (true, Some(due)) => answer.arming(jobs::WATCH, task_key(task), due),
-            _ => answer,
-        })
+        Ok((Created { task, state: if args.assignee.is_some() { TaskState::Assigned } else { TaskState::Open }, already_stood: false }, batch))
     }
 
     /// The owner's word on a FORK: an Assigned that stands in place of the forked ones. Every open try of anyone
@@ -393,6 +408,100 @@ impl Act<'_> {
             moved.push(Moved { task: task.id, state: TaskState::Assigned, attempt: None });
         }
         done(&Dispatched { moved }, batch)
+    }
+
+    /// `tasks.steer` (row m3-steer-table-inside): THE STEERING OF A TABLE, one act on the rows at the call's place by
+    /// one who need not own them. The caller need not own a row: the Gate admitted it to the verb's power,
+    /// `tasks.dispatch`, which only the vault's Owner holds and gives by name. An add makes a task as `tasks.create`
+    /// does (its maker the steering one); a change revises as `tasks.revise` does; an order puts the row first, last,
+    /// before or after another among the place's rows that have not ended and writes their order numbers (the
+    /// priority `tasks.list` reads, 1 first) where they changed; a close writes the reason as a result with no try
+    /// and the Closed fact that makes it close the task; a reopen sets the closing result aside (the Reopened fact)
+    /// and keeps what is left as a report. Each act's receipt and rows stand under the steering one's name.
+    pub fn steer(&self, verb: &Name, args: SteerArgs) -> Result<Answer, Refusal> {
+        let steered = |task: Id, state: TaskState, ordered: Vec<(Id, Option<u8>)>, batch: Batch| done(&Steered { task, state, ordered }, batch);
+        match args {
+            SteerArgs::Add(row) => {
+                let create = CreateArgs { brief: row.brief, waits_on: row.waits_on, open_to_take: Some(row.open_to_take), ..CreateArgs::line(&row.line) };
+                let (created, batch) = self.made(create)?;
+                steered(created.task, created.state, Vec::new(), batch)
+            }
+            SteerArgs::Change(change) => {
+                let task = self.load(change.task)?;
+                let revise = ReviseArgs { line: change.line, objective: change.objective, done_means: change.done_means, waits_on: change.waits_on, open_to_take: change.open_to_take, ..ReviseArgs::of(task.id) };
+                let (_, batch) = self.revised(revise, true)?;
+                steered(task.id, task.state, Vec::new(), batch)
+            }
+            SteerArgs::Order { task, to } => {
+                let target = self.load(task)?;
+                if target.state.is_end() || matches!(target.meta.role, Role::Ask | Role::Checkin) {
+                    return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}: only a row that has not ended has a place in the order", target.state.word())));
+                }
+                let mut rows = self.rows_in_order(|row| row.id != target.id);
+                let at = |other: Id| rows.iter().position(|row| row.id == other).ok_or_else(|| refuse(words::INPUT_UNREADABLE, format!("the task {} is no row of this place that has not ended", other.to_hex())));
+                let at = match to {
+                    Placing::First => 0,
+                    Placing::Last => rows.len(),
+                    Placing::Before(other) => at(other)?,
+                    Placing::After(other) => at(other)? + 1,
+                };
+                rows.insert(at, target);
+                let (mut batch, mut ordered) = (Batch::new(), Vec::new());
+                for (number, row) in rows.iter().enumerate() {
+                    let priority = u8::try_from(number + 1).ok();
+                    if row.meta.priority != priority {
+                        let meta = Meta { priority, edits: row.meta.edits + 1, ..row.meta.clone() };
+                        let (_, write) = self.write_entity(row.meta.made_as.clone(), row.place, row.line.clone(), &meta, None, Vec::new())?;
+                        batch = batch.and(write);
+                        ordered.push((row.id, priority));
+                    }
+                }
+                steered(task, rows[at].state, ordered, batch)
+            }
+            SteerArgs::Close { task, reason } => {
+                self.not_blank("the reason of a close", &reason)?;
+                let task = self.load(task)?;
+                self.no_watcher(&task, verb)?;
+                if matches!(task.meta.role, Role::Ask | Role::Checkin) {
+                    return Err(refuse(words::NOT_IN_THAT_STATE, "an ask settles and a check-in is done at once: neither is a row to close"));
+                }
+                self.in_state(&task, verb, &[TaskState::Open, TaskState::Assigned, TaskState::Taken, TaskState::Blocked, TaskState::Unconfirmed])?;
+                let (own, draft) = self.result(task.id, task.place, None, Outcome::Done, reason, None)?;
+                let batch = Batch::new().put(draft).put(self.fact(task.id, task.place, Fact::Closed { by: self.me(), result: own })?);
+                steered(task.id, TaskState::Done, Vec::new(), batch)
+            }
+            SteerArgs::Reopen { task, left } => {
+                self.not_blank("what is left", &left)?;
+                let task = self.load(task)?;
+                self.in_state(&task, verb, &[TaskState::Done, TaskState::Failed])?;
+                let Some((closing, _)) = task.closing() else { return Err(refuse(words::NOT_IN_THAT_STATE, "the task has no result to set aside")) };
+                let closing = closing.id;
+                let batch = Batch::new().put(self.fact(task.id, task.place, Fact::Reopened { by: self.me(), sets_aside: closing })?).put(self.report(&task, None, ReportKind::Progress, left, Vec::new())?);
+                // The state it then reads as: the same reading with that result set aside.
+                let results: Vec<state::ResultSeen> = task.results.iter().map(|(seen, _)| seen.clone()).collect();
+                let reports: Vec<state::ReportSeen> = task.reports.iter().map(|(seen, _)| seen.clone()).collect();
+                let mut aside = set_aside(&task.facts);
+                aside.insert(closing);
+                let state = state::state_of(task.meta.role, &task.standing, &results, &reports, &aside, task.settled.is_some());
+                steered(task.id, state, Vec::new(), batch)
+            }
+        }
+    }
+
+    /// The rows at the call's place that have not ended (no ask, no check-in, no watcher), in the order
+    /// `tasks.list` gives them (the order number, 1 first, none last; then the id), except those `keep` leaves out.
+    fn rows_in_order(&self, keep: impl Fn(&Loaded) -> bool) -> Vec<Loaded> {
+        let (mut rows, mut from) = (Vec::new(), None);
+        loop {
+            let walked = self.walk(from, ceilings::TASKS_READ, |row| !row.state.is_end() && !row.meta.watch && !matches!(row.meta.role, Role::Ask | Role::Checkin) && keep(row));
+            rows.extend(walked.tasks);
+            match walked.next {
+                Some(next) => from = Some(next),
+                None => break,
+            }
+        }
+        rows.sort_by_key(|row| (row.meta.priority.filter(|priority| *priority != 0).map_or(u16::MAX, u16::from), row.id));
+        rows
     }
 
     /// `tasks.accept` (the assignee) and `tasks.take` (anyone, for a task open to take): the Accepted fact with its

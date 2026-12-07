@@ -507,6 +507,52 @@ fn a_dispatch_gives_several_tasks_to_several_people_in_one_act_and_a_member_with
     assert_eq!(tasks.refused(None, verbs::DISPATCH, &again).word, words::ASSIGNMENT_FORK, "a task given to another is a fork, refused by name");
 }
 
+/// Row m3-steer-table-inside: THE STEERING OF A TABLE. `tasks.steer` goes under the giving power `tasks.dispatch`
+/// (in no role preset): a member is refused it by the Gate on every act; the vault's Owner, who made none of Bea's
+/// rows, adds a row, puts it first, changes the done command of a row he did not make, closes it with a reason and
+/// reopens it with what is left; the ready list follows the new order; the close's reason is the result under his
+/// name; Bea's own revise of a row she does not own stays refused.
+#[test]
+fn a_steering_act_adds_orders_changes_closes_and_reopens_rows_and_a_member_without_the_giving_power_is_refused() {
+    use pack_tasks::forms::{Brief, ListArgs, Placing, ReviseArgs, SteerArgs, SteerChange, SteerRow, Steered, TasksSeen};
+    let mut tasks = Tasks::open();
+    let (bea, cal) = (tasks.member("Bea", Some(super::harness::project())), tasks.member("Cal", Some(super::harness::project())));
+    let open = |line: &str| CreateArgs { open_to_take: Some(true), ..CreateArgs::line(line) };
+    let (one, two) = (tasks.create(Some(&bea), &open("dig the beds")), tasks.create(Some(&bea), &open("mend the gate")));
+    let ready = |tasks: &mut Tasks| tasks.done::<_, TasksSeen>(Some(&cal), verbs::LIST, &ListArgs { ready_only: true, ..ListArgs::default() }).tasks.iter().map(|(_, seen)| seen.task).collect::<Vec<_>>();
+    let add = SteerArgs::Add(SteerRow { line: "plant the leeks".into(), brief: Brief { done_means: vec!["true".into()], ..Brief::default() }, waits_on: Vec::new(), open_to_take: true });
+    let refused = tasks.refused(Some(&cal), verbs::STEER, &add);
+    assert_eq!(refused.word, core_grant::words::MISSING_POWER, "no role holds the steering: {}", refused.why);
+    for act in [SteerArgs::Order { task: two, to: Placing::First }, SteerArgs::Close { task: one, reason: "not needed".into() }] {
+        assert_eq!(tasks.refused(Some(&bea), verbs::STEER, &act).word, core_grant::words::MISSING_POWER, "the maker of the rows does not steer them either");
+    }
+    let added: Steered = tasks.done(None, verbs::STEER, &add);
+    let seen = tasks.get(None, added.task);
+    assert_eq!((seen.state, seen.owner.is_some(), seen.open_to_take), (TaskState::Open, true, true), "the added row stands open to take");
+    let first: Steered = tasks.done(None, verbs::STEER, &SteerArgs::Order { task: added.task, to: Placing::First });
+    assert_eq!(first.ordered.first(), Some(&(added.task, Some(1))), "the added row is put first: {:?}", first.ordered);
+    let _: Steered = tasks.done(None, verbs::STEER, &SteerArgs::Order { task: one, to: Placing::After(two) });
+    assert_eq!(ready(&mut tasks), [added.task, two, one], "the ready list follows the steered order");
+    let changed: Steered = tasks.done(None, verbs::STEER, &SteerArgs::Change(SteerChange { task: one, line: None, objective: None, done_means: Some(vec!["bash dig.sh".into()]), waits_on: None, open_to_take: None }));
+    assert_eq!(changed.task, one);
+    assert_eq!(tasks.get(None, one).brief.map(|brief| brief.done_means), Some(vec!["bash dig.sh".to_string()]), "a row Bea made has the Owner's done command");
+    let mut own = ReviseArgs::of(two);
+    own.objective = Some("not hers to change".into());
+    assert_eq!(tasks.refused(Some(&cal), verbs::REVISE, &own).word, words::NOT_OWNER, "tasks.revise stands as it was");
+    let closed: Steered = tasks.done(None, verbs::STEER, &SteerArgs::Close { task: two, reason: "the gate was mended by hand".into() });
+    assert_eq!(closed.state, TaskState::Done);
+    let seen = tasks.get(Some(&cal), two);
+    let result = seen.result.expect("a closed row reads its reason");
+    assert_eq!((seen.state, result.text.as_str(), result.attempt), (TaskState::Done, "the gate was mended by hand", None));
+    assert_eq!(ready(&mut tasks), [added.task, one]);
+    assert_eq!(tasks.refused(None, verbs::STEER, &SteerArgs::Close { task: two, reason: "again".into() }).word, words::NOT_IN_THAT_STATE);
+    let reopened: Steered = tasks.done(None, verbs::STEER, &SteerArgs::Reopen { task: two, left: "the hinge is left".into() });
+    assert_eq!(reopened.state, TaskState::Open, "a reopened row reads open again");
+    assert_eq!(tasks.get(Some(&cal), two).state, TaskState::Open);
+    assert_eq!(ready(&mut tasks), [added.task, two, one], "the reopened row keeps its place in the order");
+    assert_eq!(tasks.moved(Some(&cal), verbs::TAKE, &TaskRef { task: two }).state, TaskState::Taken, "a builder takes the reopened row as it stands");
+}
+
 /// Sentence 9, by what the pack's OWN READS answer: `tasks.get` and the ask's read on the restored vault give the
 /// state, the settlement, how it settled and both words with their writers and which of them counted, the same as
 /// before the archive. (What a read answers is made from the rows' stamps too, so this fails where a restore

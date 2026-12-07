@@ -12,7 +12,7 @@ use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Sh
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The text for models: what a task, a brief and an ask are.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -112,6 +112,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         // The giving of a table's rows: several assigns in one act. Its power is the verb's own name and sits in no
         // role preset; a gift is taken back as an assignment is, by naming someone else.
         write(verbs::DISPATCH, form::DISPATCH_ARGS, form::DISPATCHED, by(verbs::REASSIGN)),
+        // The steering of a table's rows (row m3-steer-table-inside): its power is the giving's, `tasks.dispatch`, the
+        // ONE grant of the table's steering, in no role preset. An act is set aside by the next one (an order by an
+        // order, a close by a reopen).
+        VerbDecl { power: verbs::DISPATCH, ..write(verbs::STEER, form::STEER_ARGS, form::STEERED, by(verbs::STEER)) },
         asks(verbs::ASK, form::ASK_ARGS),
         asks(verbs::CONSULT, form::CONSULT_ARGS),
         // A later word is evidence, not a change: these four name no way back.

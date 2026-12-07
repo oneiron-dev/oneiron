@@ -124,7 +124,7 @@ pub fn given_back_tries(reports: &[ReportSeen]) -> BTreeSet<Id> {
 pub fn closing_result<'a>(standing: &Standing, results: &'a [ResultSeen], set_aside: &BTreeSet<Id>) -> Option<&'a ResultSeen> {
     let closes = |result: &&ResultSeen| match result.attempt {
         Some(attempt) => result.outcome == Outcome::Done && standing.tries.iter().any(|holder| holder.attempt == attempt && holder.by == result.by),
-        None => Some(result.by) == standing.owner,
+        None => Some(result.by) == standing.owner || standing.closed_by_steering.contains(&(result.id, result.by)),
     };
     results.iter().filter(|result| !set_aside.contains(&result.id)).filter(closes).max_by_key(|result| (result.at, result.id))
 }

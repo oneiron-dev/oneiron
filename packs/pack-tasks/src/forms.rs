@@ -33,6 +33,8 @@ pub mod names {
     pub const MOVED: Name = Name::new("tasks.form.moved");
     pub const DISPATCH_ARGS: Name = Name::new("tasks.form.dispatch_args");
     pub const DISPATCHED: Name = Name::new("tasks.form.dispatched");
+    pub const STEER_ARGS: Name = Name::new("tasks.form.steer_args");
+    pub const STEERED: Name = Name::new("tasks.form.steered");
     pub const ASK_ARGS: Name = Name::new("tasks.form.ask_args");
     pub const CONSULT_ARGS: Name = Name::new("tasks.form.consult_args");
     pub const ASKED: Name = Name::new("tasks.form.asked");
@@ -284,6 +286,61 @@ pub struct DispatchArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dispatched {
     pub moved: Vec<Moved>,
+}
+
+/// `tasks.steer` (row m3-steer-table-inside): ONE act on a table's rows by the one who steers it, the holder of the
+/// giving power `tasks.dispatch` (the Owner, or his gift by name). The rows are the tasks at the call's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SteerArgs {
+    /// A new row, made as `tasks.create` makes a task, its maker the steering one.
+    Add(SteerRow),
+    /// A change of a row one need not own: its line, its piece (the brief's objective), its done command and what
+    /// is expected (the brief's done means) or its wiring; `None` leaves a part as it is.
+    Change(SteerChange),
+    /// The row put first, last, before or after another, in the order of the place's rows that have not ended.
+    Order { task: Id, to: Placing },
+    /// The row closed with its reason: it reads as done, the reason its result under the steering one's name.
+    Close { task: Id, reason: String },
+    /// A closed row opened again with what is left: its closing result set aside, what is left a report of it.
+    Reopen { task: Id, left: String },
+}
+
+/// A row `tasks.steer` adds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteerRow {
+    pub line: String,
+    pub brief: Brief,
+    pub waits_on: Vec<Id>,
+    pub open_to_take: bool,
+}
+
+/// What `tasks.steer` changes of a row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteerChange {
+    pub task: Id,
+    pub line: Option<String>,
+    pub objective: Option<String>,
+    pub done_means: Option<Vec<String>>,
+    pub waits_on: Option<Vec<Id>>,
+    pub open_to_take: Option<bool>,
+}
+
+/// Where `tasks.steer` puts a row in the order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Placing {
+    First,
+    Last,
+    Before(Id),
+    After(Id),
+}
+
+/// What `tasks.steer` answers: the row, the state it reads as after the act, and every row whose place in the order
+/// the act wrote (an order), each with its number.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Steered {
+    pub task: Id,
+    pub state: TaskState,
+    pub ordered: Vec<(Id, Option<u8>)>,
 }
 
 /// `tasks.decline`, `tasks.give_back`, `tasks.refuse`, `tasks.redo`, `tasks.fail`, `tasks.cancel`: the task and one
@@ -778,6 +835,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Moved>(names::MOVED);
     w.form::<DispatchArgs>(names::DISPATCH_ARGS);
     w.form::<Dispatched>(names::DISPATCHED);
+    w.form::<SteerArgs>(names::STEER_ARGS);
+    w.form::<Steered>(names::STEERED);
     w.form::<AskArgs>(names::ASK_ARGS);
     w.form::<ConsultArgs>(names::CONSULT_ARGS);
     w.form::<KeyedAsked>(names::ASKED);
