@@ -215,7 +215,7 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
         let b = row.body::<EntityBody>()?;
         let id = EntityId(Id::from_stored(&key.key)?);
         doc.level = b.level;
-        doc.edited = crate::moves::document_edited(view, id);
+        doc.edited = crate::moves::document_edited(view, id).map(|(at, _)| at);
         doc.facets = crate::index::facets_of(&b);
         doc.text = Some(entity_text(view, id, &b, None));
         doc.sources = entity_sources(view, id, b.level, &lineage, None);
