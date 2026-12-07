@@ -519,6 +519,7 @@ fn call_by(by: Option<By<'_>>, verb: &str, rest: &[&str]) -> ExitCode {
     }
     // The arguments travel as the text they were written in, so the order of their fields is kept.
     let mut request = Value::Object(params).to_string();
+    let written = args.clone();
     if let Some(args) = args {
         request.pop();
         request.push_str(",\"args\":");
@@ -547,6 +548,11 @@ fn call_by(by: Option<By<'_>>, verb: &str, rest: &[&str]) -> ExitCode {
                 Ok((answer, signed)) => {
                     if signed > 0 {
                         eprintln!("host.door: signed {signed} act(s) the Gate asked of this key first, and told the call again");
+                    }
+                    // In a harness session, the note the call wrote is noted as that session's (`hook end` books it
+                    // to that session's turn alone).
+                    if let By::Folder(folder) = by {
+                        crate::hook::note_session_write(std::path::Path::new(folder), verb, written.as_deref(), &answer);
                     }
                     printed(&answer)
                 }

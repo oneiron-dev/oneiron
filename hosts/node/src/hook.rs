@@ -33,7 +33,9 @@
 //!   Claude Code's `Stop` JSON, whose `transcript_path` gives what was asked and what was said) is kept as a turn of
 //!   the person in the room (`talk.turn.post`): it goes on with the open turn its OWN session's last start opened
 //!   and completes it, with one line `wrote: <kind> <note>, ...` for each note the person wrote, or revised in place,
-//!   since that start.
+//!   since that start, and never a note another session of the key wrote: `call` with a session (`ONEIRON_SESSION`)
+//!   and a key folder notes, in that folder ([`SESSIONS`]), each note its `notes.create` made and each document its
+//!   `memory.*` call edited; a note so noted under another session alone is that session's, not this turn's.
 //!   Several sessions of one key may overlap; each end closes only its own session's turn. With no open turn of its
 //!   own session the end closes none and the turn is a turn of its own, after the room's head; when another
 //!   session's turn stands open it says so by its session's name (one line on the standard error). A turn left open
@@ -79,6 +81,11 @@ pub const SESSION: &str = "session: ";
 const SESSION_FIELDS: [&str; 3] = ["session_id", "conversationId", "session"];
 /// The line of an end that names the notes the person wrote since the turn's start.
 pub const WROTE: &str = "wrote: ";
+/// The folder, in a key folder, where `call` notes which notes each harness session of the key wrote: one file a
+/// session (its name in hex), one note a line.
+pub const SESSIONS: &str = "sessions";
+/// The verb whose answer names the note it wrote (`output.note`).
+const NOTE_WRITE: &str = "notes.create";
 
 /// How many of the turn's words are looked up.
 const WORDS: usize = 16;
@@ -105,6 +112,8 @@ const SMALL_WORDS: &[&str] = &[
 struct Hook {
     door: PathBuf,
     key: Option<OwnKey>,
+    /// The key folder, where `call` noted the notes each session of the key wrote.
+    folder: Option<PathBuf>,
     place: Option<String>,
     room: Option<String>,
 }
@@ -135,12 +144,12 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     }
     let Some(at) = door::found_door() else { return said(&format!("no door: set {} to the door's socket", door::DOOR_VAR)) };
     let folder = as_folder.map(str::to_string).or_else(|| std::env::var(AS_VAR).ok().filter(|f| !f.is_empty()));
-    let key = match folder.map(|f| OwnKey::open(std::path::Path::new(&f))) {
+    let key = match folder.as_ref().map(|f| OwnKey::open(std::path::Path::new(f))) {
         None => None,
         Some(Ok(key)) => Some(key),
         Some(Err(e)) => return said(&e),
     };
-    let hook = Hook { door: at, key, place, room };
+    let hook = Hook { door: at, key, folder: folder.map(PathBuf::from), place, room };
     // The session: the flag, else the hook's JSON (read below), else the variable.
     let env_session = || std::env::var(SESSION_VAR).ok();
     match event {
@@ -166,6 +175,50 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!("usage: [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn");
     ExitCode::from(1)
+}
+
+/// The file of a key folder that holds the notes a session of the key wrote.
+fn session_file(folder: &std::path::Path, session: &str) -> PathBuf {
+    folder.join(SESSIONS).join(core_base::hex::encode(session.as_bytes()))
+}
+
+/// After a call at the door made with a key folder in a harness session (`ONEIRON_SESSION`): the note it wrote
+/// (`notes.create`'s `output.note`) or the document it edited (a `memory.*` call's `document.entity`), when it was
+/// done, is noted in the folder under that session, so that an end of another session of the key does not book it.
+/// Nothing is said when it cannot be noted: the call stands as the door answered it.
+pub fn note_session_write(folder: &std::path::Path, verb: &str, args: Option<&str>, answer: &Value) {
+    let Some(session) = session_named(std::env::var(SESSION_VAR).ok()) else { return };
+    if answer.pointer("/result/answer").and_then(Value::as_str) != Some("done") {
+        return;
+    }
+    let note = match verb {
+        NOTE_WRITE => answer.pointer("/result/output/note").and_then(Value::as_str).map(str::to_string),
+        v if v.starts_with("memory.") => args.and_then(|a| serde_json::from_str::<Value>(a).ok()).and_then(|a| a.pointer("/document/entity").and_then(Value::as_str).map(str::to_string)),
+        _ => None,
+    };
+    let Some(note) = note.filter(|n| !n.is_empty() && !n.contains('\n')) else { return };
+    use std::io::Write;
+    let _ = std::fs::create_dir_all(folder.join(SESSIONS));
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(session_file(folder, &session)) {
+        let _ = file.write_all(format!("{note}\n").as_bytes());
+    }
+}
+
+/// The notes another session of the key wrote, as `call` noted them in the key folder, and the end's own session
+/// did not: those an end never books. With no session, every noted session is another.
+fn others_notes(folder: Option<&std::path::Path>, session: Option<&str>) -> BTreeSet<String> {
+    let Some(folder) = folder else { return BTreeSet::new() };
+    let Ok(files) = std::fs::read_dir(folder.join(SESSIONS)) else { return BTreeSet::new() };
+    let own = session.map(|s| session_file(folder, s));
+    let (mut mine, mut others) = (BTreeSet::new(), BTreeSet::new());
+    for file in files.flatten() {
+        let path = file.path();
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let into = if own.as_ref() == Some(&path) { &mut mine } else { &mut others };
+        into.extend(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string));
+    }
+    others.retain(|n| !mine.contains(n));
+    others
 }
 
 /// A session as a turn names it: one line, none when empty.
@@ -726,9 +779,11 @@ impl Hook {
     /// <note>, ...`; nothing when there is none (or the notes are not read). A note written before `at` whose text
     /// the person revised in place since (row turn-names-plan: its newest version is theirs, from `at` on) is one of
     /// them, at the moment of that version.
-    fn wrote_since(&self, person: &Value, at: &Value) -> String {
+    fn wrote_since(&self, person: &Value, at: &Value, session: Option<&str>) -> String {
         let Ok(listed) = self.call("notes.list", "{\"kind\":null,\"tag\":null,\"about\":null,\"count\":null}") else { return String::new() };
         let since = |moment: &Value| moment.as_u64() >= at.as_u64();
+        // A note another session of the key wrote is that session's, however near in time.
+        let others = others_notes(self.folder.as_deref(), session);
         let mut wrote: Vec<(u64, String)> = listed["output"]
             .as_array()
             .into_iter()
@@ -741,6 +796,9 @@ impl Hook {
                 } else {
                     return None;
                 };
+                if others.contains(&text_of(&n["note"])) {
+                    return None;
+                }
                 Some((moment.as_u64().unwrap_or(0), format!("{} {}", text_of(&n["kind"]), text_of(&n["note"]))))
             })
             .collect();
@@ -795,7 +853,7 @@ impl Hook {
         let mut posted = Err(String::new());
         if let Some(open) = open {
             let going_on = handed.going_on(&whole_of(open));
-            posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"])), end);
+            posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"], session)), end);
             if let Err(e) = &posted {
                 eprintln!("oneiron hook: the open turn is not gone on with, the turn is kept as one of its own: {e}");
             }
