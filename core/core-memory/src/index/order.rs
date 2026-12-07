@@ -24,6 +24,22 @@ pub const TABLE_ORDER_ROW: Name = Name::new("memory.index.order.row");
 /// The field of an entity body that is its second facet.
 pub const ORDER_FACET_FIELD: &str = "kind";
 
+/// Whether this program keeps the order (row hole-list-edited-index): always, but in a program made to stand for one
+/// from before the order ([`keep_no_order`]).
+static KEPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Makes this program one from before the order (the example `oneiron_before_order` of hosts/home, the OLD program
+/// of tools/m2/list_edited_index.sh): no entry is filed, an open writes nothing of it, and Memory answers no order (a
+/// list reads every note, as it did then). Never called by a shipped program.
+pub fn keep_no_order() {
+    KEPT.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether this program keeps the order ([`keep_no_order`]).
+pub fn order_kept() -> bool {
+    KEPT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The facets an entity is filed under beside "": its field `kind` (a note's kind), and its row's kind as
 /// [`facet_of_row_kind`] spells it (a held kind's rows, read by their holders, are paged by it).
 pub fn facets_of(body: &crate::EntityBody) -> Vec<String> {
@@ -68,7 +84,7 @@ fn places_holding(place: &Place) -> Vec<Place> {
 
 /// The keys of a row's entries, when it is a row the order keeps (an entity's).
 pub(super) fn order_keys(doc: &IndexDoc) -> Vec<Vec<u8>> {
-    if doc.row.table != TABLE_ENTITY {
+    if doc.row.table != TABLE_ENTITY || !order_kept() {
         return Vec::new();
     }
     let encoded = encode_row_key(&doc.row);
@@ -140,16 +156,20 @@ pub fn order_built_key() -> RowKey {
 }
 
 /// Once per machine, at an open (the Gate's upkeep): a vault that holds entity rows from before the order was
-/// kept owes their entries ([`super::WORK_INDEX_OWED`], which the tick drains with the kinds in force), and the
-/// row that says so is written. Nothing is trimmed. Over a vault that has the row: nothing.
+/// kept gets their entries in this same batch (row hole-list-edited-index: so its first list after the upgrade is
+/// answered from the whole order, as it was by a read of every note; the entries are those the upkeep files for
+/// each row as it stands, held rows included), and the row that says so is written. Nothing is trimmed. Over a
+/// vault that has the row, or in a program that keeps no order: nothing.
 pub fn order_owed(view: &dyn View, world: core_base::fingerprint::Id) -> core_rows::store::Batch {
-    let mut batch = core_rows::store::Batch::new();
-    if view.get(&order_built_key()).is_some() {
+    let batch = core_rows::store::Batch::new();
+    if !order_kept() || view.get(&order_built_key()).is_some() {
         return batch;
     }
-    batch = batch.put(crate::stored::draft(order_built_key(), TABLE_ORDER_ROW, Place::whole_world(world), &true));
+    let mut ix = super::Upkeep::new(view);
     for (key, _) in view.scan(&TABLE_ENTITY, b"") {
-        batch = batch.owe(super::WORK_INDEX_OWED, encode_row_key(&RowKey::new(TABLE_ENTITY, key)));
+        if let Some((_, doc)) = crate::indexing::stored_doc(view, &RowKey::new(TABLE_ENTITY, key)) {
+            ix.order(&doc);
+        }
     }
-    batch
+    batch.and(ix.finish()).put(crate::stored::draft(order_built_key(), TABLE_ORDER_ROW, Place::whole_world(world), &true))
 }

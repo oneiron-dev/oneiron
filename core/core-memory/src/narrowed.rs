@@ -519,7 +519,7 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         scoped::plain_search(view, &self.reader, query)
     }
     fn newest(&self, view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
-        let scope = opened(&self.reader)?;
+        let scope = opened(&self.reader).filter(|_| index::order_kept())?;
         Some(newest(view, at, after, limit, &|of| of.admitted(scope), &|key| scoped::read_row(view, &self.reader, key)))
     }
 }
@@ -597,6 +597,6 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
         search_each(view, query, each)
     }
     fn newest(&self, view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u8]>, limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
-        Some(newest(view, at, after, limit, &|_| true, &|key| read_row(view, key)))
+        index::order_kept().then(|| newest(view, at, after, limit, &|_| true, &|key| read_row(view, key)))
     }
 }

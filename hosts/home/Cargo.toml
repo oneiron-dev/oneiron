@@ -32,6 +32,7 @@ pack-tasks = { path = "../../packs/pack-tasks" }
 
 [dev-dependencies]
 core-gate = { workspace = true }
+core-memory = { workspace = true }
 core-pack-api = { workspace = true }
 postcard = { workspace = true }
 proofs-host = { workspace = true }

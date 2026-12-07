@@ -2014,6 +2014,7 @@ name = "host-home"
 version = "0.0.1"
 dependencies = [
  "core-gate",
+ "core-memory",
  "core-pack-api",
  "host-mcp",
  "host-node",
