@@ -6,7 +6,7 @@
 use super::hostile::{REQUEST, python};
 use super::landlock::{not_proved_here, proved};
 use super::{ended, organ};
-use host_node::child::{ChildBudget, ChildPolicy, ChildSpec, Fence, LANDLOCK_FENCE, PROCESS_FENCE, PinnedBuild, Supervisor};
+use host_node::child::{ChildBudget, ChildPolicy, ChildSpec, Fence, LANDLOCK_FENCE, LANDLOCK_RUN_FENCE, PROCESS_FENCE, PinnedBuild, Supervisor};
 use std::time::Duration;
 
 /// What `tries` answers to one request behind the process fence and behind the Landlock fence.
@@ -169,4 +169,32 @@ fn a_guest_behind_the_landlock_fence_names_no_process_but_itself() {
     let [organ, guest] = behind_both(fence, &tries, |b| b);
     assert!(organ.starts_with("YYYYYYYYYY Y "), "behind the process fence the script names the host and itself: {organ}");
     assert_eq!(guest, "NNNNNNNNNN Y 1 0", "behind the Landlock fence it names no process but itself, by 0");
+}
+
+/// The door of a run's folder (the sandbox runner, `host_node::sandbox_run`): behind the Landlock fence with a run's
+/// folder a guest writes a file beneath that folder, and a write beside it (in the folder's parent) is refused and
+/// leaves nothing; behind the Landlock fence without one, the write beneath the folder is refused too.
+#[test]
+fn a_guest_behind_the_run_fence_writes_beneath_its_run_folder_and_nowhere_else() {
+    let Some(plain) = proved() else { return not_proved_here() };
+    let run = std::env::temp_dir().join(format!("host-node-run-{}", std::process::id()));
+    std::fs::create_dir_all(&run).expect("a run's folder");
+    let (inside, outside) = (run.join("inside"), run.with_extension("outside"));
+    let tries = python(&format!(
+        "tag = ask(); r = b''\nfor p in ({i:?}, {o:?}):\n    try:\n        open(p, 'w').write('x'); r += b'Y'\n    except OSError:\n        r += b'N'\nanswer(tag, r)\n",
+        i = inside.display().to_string(),
+        o = outside.display().to_string(),
+    ));
+    let fence = Fence::landlock_run(&tries, vec![std::path::PathBuf::from("/usr")], run.clone()).expect("proved where the plain fence is");
+    let answers = [(fence, LANDLOCK_RUN_FENCE), (plain, LANDLOCK_FENCE)].map(|(fence, name)| {
+        let supervisor = Supervisor::new(vec![tries.clone()], vec![fence]);
+        let spec = ChildSpec { policy: ChildPolicy::Guest, fence: name, ..organ(&tries, "a", 10_000, 1 << 20) };
+        let mut lease = supervisor.start(&spec).expect("the pinned build starts");
+        let answer = String::from_utf8(lease.step(REQUEST).expect("the script answers")).expect("letters");
+        let _ = std::fs::remove_file(&inside);
+        answer
+    });
+    assert_eq!(answers, ["YN".to_string(), "NN".to_string()], "only behind the run's fence, and only beneath its folder");
+    assert!(!outside.exists(), "nothing was written beside the run's folder");
+    std::fs::remove_dir_all(&run).expect("the test's folder is removed");
 }

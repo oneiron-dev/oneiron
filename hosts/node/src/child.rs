@@ -69,6 +69,8 @@ pub const CHILD_REVOKED: Name = Name::new("host.child_revoked");
 pub const PROCESS_FENCE: Name = Name::new("host.fence.process");
 /// The name of the Landlock fence of Linux ([`Fence::landlock`]).
 pub const LANDLOCK_FENCE: Name = Name::new("host.fence.linux_landlock");
+/// The name of the Landlock fence of Linux with a run's own folder to write in ([`Fence::landlock_run`]).
+pub const LANDLOCK_RUN_FENCE: Name = Name::new("host.fence.linux_landlock_run");
 
 /// The bytes of the tag before each request and its answer.
 const TAG: usize = 16;
@@ -98,7 +100,7 @@ mod elsewhere {
     }
     pub(super) struct Confinement;
     impl Confinement {
-        pub(super) fn new(_: &[PathBuf], _: i32, _: Vec<CString>, _: u64, _: u32) -> io::Result<(Confinement, File)> {
+        pub(super) fn new(_: &[PathBuf], _: &[PathBuf], _: i32, _: Vec<CString>, _: u64, _: u32, _: u32) -> io::Result<(Confinement, File)> {
             unsupported()
         }
     }
@@ -139,6 +141,9 @@ pub struct Fence {
     /// The folders a child may read and run programs from, for a fence that confines it; `None` for one that does
     /// not. Only a fence that confines a child may hold a guest.
     readable: Option<Vec<PathBuf>>,
+    /// The one folder a child behind it may write beneath (a run's own folder, [`Fence::landlock_run`]); none for
+    /// every other fence.
+    writable: Vec<PathBuf>,
 }
 
 impl Fence {
@@ -146,7 +151,7 @@ impl Fence {
     /// folder `/`, standard error to nowhere, and none of the host's handles. It confines nothing (the module's
     /// doc says what it does not do), so it holds an organ and never a guest.
     pub fn process() -> Fence {
-        Fence { name: PROCESS_FENCE, readable: None }
+        Fence { name: PROCESS_FENCE, readable: None, writable: Vec::new() }
     }
 
     /// The Landlock fence of Linux, when it is proved on this machine: the process fence, and the child sees, reads
@@ -163,11 +168,23 @@ impl Fence {
     /// privileges and under the system-call filter. `None` where any of it fails: Landlock older than version 6 or
     /// absent, no user namespace, another system or processor.
     pub fn landlock(probe: &PinnedBuild, readable: Vec<PathBuf>) -> Option<Fence> {
-        let fence = Fence { name: LANDLOCK_FENCE, readable: Some(readable) };
+        Fence::proved(probe, Fence { name: LANDLOCK_FENCE, readable: Some(readable), writable: Vec::new() })
+    }
+
+    /// The Landlock fence with one run's own folder (the sandbox runner's, `crate::sandbox_run`): all of
+    /// [`Fence::landlock`], and the child may also read, run and write files beneath `run` (and nowhere else: a
+    /// write outside it is refused by Landlock, a socket by the filter). Proved as [`Fence::landlock`] is, with
+    /// the folder in place; `None` where that fails.
+    pub fn landlock_run(probe: &PinnedBuild, readable: Vec<PathBuf>, run: PathBuf) -> Option<Fence> {
+        Fence::proved(probe, Fence { name: LANDLOCK_RUN_FENCE, readable: Some(readable), writable: vec![run] })
+    }
+
+    fn proved(probe: &PinnedBuild, fence: Fence) -> Option<Fence> {
+        let name = fence.name.clone();
         let supervisor = Supervisor::new(vec![probe.clone()], vec![fence.clone()]);
         let budget = ChildBudget { step: Duration::from_secs(5), answer_bytes: 0, frame_bytes: 1, memory_bytes: 1 << 30, processes: 1, descriptors: 64, setting: LANDLOCK_FENCE };
         let grant = Id::of(core_base::fingerprint::Purpose::new("host.fence_proof"), &[]);
-        let spec = ChildSpec { policy: ChildPolicy::Guest, build: probe.hash, fence: LANDLOCK_FENCE, grant, budget };
+        let spec = ChildSpec { policy: ChildPolicy::Guest, build: probe.hash, fence: name, grant, budget };
         let lease = supervisor.start(&spec).ok()?;
         let read = |pid: &str, what: &str| std::fs::read_link(format!("/proc/{pid}/ns/{what}")).ok();
         let pid = lease.guest_id()?.to_string();
@@ -212,7 +229,7 @@ fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &Ch
         Some(readable) => {
             let args = std::iter::once(name.as_bytes()).chain(build.args.iter().map(|a| a.as_bytes()));
             let args = args.map(|a| std::ffi::CString::new(a).map_err(std::io::Error::other)).collect::<std::io::Result<_>>()?;
-            let (confinement, gate) = Confinement::new(readable, copy.as_raw_fd(), args, budget.memory_bytes, budget.processes, budget.descriptors)?;
+            let (confinement, gate) = Confinement::new(readable, &fence.writable, copy.as_raw_fd(), args, budget.memory_bytes, budget.processes, budget.descriptors)?;
             (Some(confinement), Some(gate))
         }
         None => (None, None),

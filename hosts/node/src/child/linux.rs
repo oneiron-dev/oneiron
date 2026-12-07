@@ -306,7 +306,7 @@ pub(super) fn landlock_version() -> Option<u32> {
 /// The ruleset of one start: read and run beneath each of `readable`, nothing else of the file system (the program is
 /// a sealed copy in memory, which Landlock does not hold back), signals and abstract sockets scoped. Refused where
 /// Landlock is older than version 6 or absent.
-fn ruleset(readable: &[PathBuf]) -> io::Result<OwnedFd> {
+fn ruleset(readable: &[PathBuf], writable: &[PathBuf]) -> io::Result<OwnedFd> {
     let version = landlock_version().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "no Landlock"))?;
     if version < SCOPED_VERSION {
         return Err(io::Error::new(io::ErrorKind::Unsupported, format!("Landlock {version} scopes no signal")));
@@ -318,6 +318,11 @@ fn ruleset(readable: &[PathBuf]) -> io::Result<OwnedFd> {
     let ruleset = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
     for folder in readable {
         add(&ruleset, &File::options().read(true).custom_flags(O_PATH).open(folder)?, EXECUTE | READ_FILE | READ_DIR)?;
+    }
+    // A run's own folder: every right of the file system beneath it, and beneath it alone (the system-call filter
+    // still lets no file be removed, renamed or made a folder: a guest writes files there with `openat`).
+    for folder in writable {
+        add(&ruleset, &File::options().read(true).custom_flags(O_PATH).open(folder)?, EVERY_FILE_RIGHT)?;
     }
     Ok(ruleset)
 }
@@ -359,8 +364,10 @@ impl Confinement {
     /// returns) with `args` (the first is its name), beneath `readable`, with at most `memory_bytes` of address space
     /// in each process and `processes` at once; and the write end of its gate, which the host keeps: one byte written
     /// into it runs the guest's program, and the gate closed without one ends the guest before its program runs.
-    pub(super) fn new(readable: &[PathBuf], program: RawFd, args: Vec<CString>, memory_bytes: u64, processes: u32, descriptors: u32) -> io::Result<(Confinement, File)> {
-        let mut roots: Vec<PathBuf> = readable.iter().map(std::fs::canonicalize).collect::<io::Result<_>>()?;
+    /// A folder of `writable` (a run's own folder) is bound into the private root as a readable one is, and the
+    /// child may also write beneath it.
+    pub(super) fn new(readable: &[PathBuf], writable: &[PathBuf], program: RawFd, args: Vec<CString>, memory_bytes: u64, processes: u32, descriptors: u32) -> io::Result<(Confinement, File)> {
+        let mut roots: Vec<PathBuf> = readable.iter().chain(writable).map(std::fs::canonicalize).collect::<io::Result<_>>()?;
         roots.sort();
         let mut folders = Vec::new();
         for root in &roots {
@@ -391,7 +398,7 @@ impl Confinement {
         #[allow(unsafe_code)] // the two descriptors the kernel just made, owned here alone
         // SAFETY: both are new descriptors that nothing else holds.
         let (gate, opener) = unsafe { (OwnedFd::from_raw_fd(ends[0]), File::from(OwnedFd::from_raw_fd(ends[1]))) };
-        let confinement = Confinement { ruleset: ruleset(readable)?, gate, maps, folders, binds, links, limits, program, _args: args, argv };
+        let confinement = Confinement { ruleset: ruleset(readable, writable)?, gate, maps, folders, binds, links, limits, program, _args: args, argv };
         Ok((confinement, opener))
     }
 
