@@ -947,6 +947,33 @@ fn a_room_written_before_the_index_reads_the_same_pages_in_both_orders_and_its_n
     assert_eq!(pages(&mut room), vec![s(&["turn 0", "turn 1"]), s(&["turn 3", "turn 4"]), s(&["turn 5", "turn 4"]), s(&["turn 1", "turn 0"])], "the index's read: the same pages in both orders");
 }
 
+// Row hole-room-newest-door: headers alone, newest first, name the turn each follows, so the room is walked back from
+// the page's head; rows 0 stays refused in its own words and names the headers' argument after them.
+#[test]
+fn headers_newest_first_name_the_turn_each_follows_and_rows_zero_names_the_headers_read() {
+    use pack_talk::forms::{BodyLimit, TurnHeader};
+    let mut room = a_room();
+    let mut turns = Vec::new();
+    for i in 0..4 {
+        let head = turns.last().copied();
+        turns.push(room.posted(None, room.placing(head), &format!("turn {i}\nits second line")).turn);
+    }
+    let args = ReadRoomArgs { room: room.room, after: None, rows: Some(3), order: Some(RoomOrder::NewestFirst), limit: Some(BodyLimit(0)) };
+    let page: RoomPage = room.read(None, verbs::READ_ROOM, &args);
+    let headers: &[TurnHeader] = &page.turn_headers;
+    assert!(page.turns.is_empty());
+    assert_eq!(headers.iter().map(|h| h.turn).collect::<Vec<_>>(), [turns[3], turns[2], turns[1]], "the newest first");
+    assert_eq!(headers.iter().map(|h| h.follows).collect::<Vec<_>>(), [Some(turns[2]), Some(turns[1]), Some(turns[0])], "each names the turn it follows");
+    assert_eq!(page.head, Some(turns[3]), "the head is the newest turn, where the walk back starts");
+    assert_eq!(headers[0].messages[0].text.as_deref(), Some("turn 3"));
+    let older: RoomPage = room.read(None, verbs::READ_ROOM, &ReadRoomArgs { after: page.next_after.map(RoomFrom::Read), ..args });
+    assert_eq!(older.turn_headers.iter().map(|h| (h.turn, h.follows)).collect::<Vec<_>>(), [(turns[0], None)], "next_after pages toward the older turns");
+    let frame = ActInput { args: postcard::to_allocvec(&ReadRoomArgs { rows: Some(0), ..args }).expect("plain data"), ..ActInput::default() };
+    let refusal = refused(room.vault.call(None, verbs::READ_ROOM, frame, room.place));
+    assert_eq!(refusal.word, words::PAGE_REFUSED);
+    assert!(refusal.why.starts_with("page limit must be positive") && refusal.why.contains("`limit` 0"), "{}", refusal.why);
+}
+
 /// A page of the room as `who` reads it on `vault` (either machine of the room's vault).
 fn page_on(vault: &mut Vault, who: &LetIn, (room, place): (Id, Place)) -> RoomPage {
     let args = ReadRoomArgs { room, after: None, rows: None, order: None, limit: None };

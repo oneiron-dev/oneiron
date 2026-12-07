@@ -407,12 +407,19 @@ pub struct ReadRoomArgs {
 pub struct BodyLimit(pub u64);
 
 const BODY_LIMIT_SAYS: &str = "a whole number: the most bytes of each message's body the read gives (absent: every turn \
-    whole, every body in full). With it the turns come as headers (`turn_headers`): per turn `room` and `turn` (its id, \
-    the two fields talk_read_turn takes), `at`, `seat` (who wrote it) and `end`, and per message `order`, `bytes` (its \
-    body's whole length) and `text`, which shows `shown` of those bytes: with 0 its first line, above 0 its body cut to \
-    at most that many bytes. FOR A LONG ROOM read headers first (limit 0, order NewestFirst; `after`, the value to hand \
-    in as after to read on, and `more` stand first in the answer, before the rows), then one turn in full with \
-    talk_read_turn, args {\"room\": <the header's room>, \"turn\": <the header's turn>}, both fields required";
+    whole, every body in full). With it the turns come as headers (`turn_headers`), no body: per turn `room` and `turn` \
+    (its id, the two fields talk_read_turn takes), `at`, `seat` (who wrote it: the speaker), `follows` (the id of the \
+    turn it follows) and `end`, and per message `order`, `bytes` (its body's whole length) and `text`, which shows \
+    `shown` of those bytes: with 0 (HEADERS ALONE) its first line, at most its first 60 characters, above 0 its body \
+    cut to at most that many bytes. The field `order` gives the read's order: OldestFirst (absent: the default) or \
+    NewestFirst (the newest turn first; `after` then pages toward older turns). FOR A LONG ROOM read headers first \
+    (limit 0, order NewestFirst; `after`, the value to hand in as after to read on toward older turns, and `more` \
+    stand first in the answer, before the rows), then one turn in full with talk_read_turn, \
+    args {\"room\": <the header's room>, \"turn\": <the header's turn>}, both fields required. The answer's \
+    `output.head` is the room's head on this machine (its newest turn, the one a new post follows): talk_read_turn \
+    {\"room\": <the room>, \"turn\": <head>} gives it whole, and its `row.follows` names the turn before it, so the room \
+    is walked back one turn at a time by talk_read_turn and follows. rows 0 reads nothing and is refused: for headers \
+    alone give limit 0";
 
 impl Serialize for BodyLimit {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
@@ -455,7 +462,14 @@ pub struct TurnHeader {
     /// The end on its last message.
     pub end: End,
     pub messages: Vec<MessageHeader>,
+    /// The turn it follows (`None`: the room's first turn, or one the reader is not shown): read it with
+    /// `talk.read.turn` to walk the room back one turn at a time.
+    pub follows: Option<Id>,
 }
+
+/// The most characters of a message's first line a header with `limit` 0 shows: a header stays small whatever the
+/// line (a body of one long line is its first line).
+pub const HEADER_CHARS: usize = 60;
 
 /// A message as a header gives it: its place in the turn, its body's whole length, and as much of the body as asked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -465,7 +479,8 @@ pub struct MessageHeader {
     pub bytes: Option<u64>,
     /// How many of those bytes `text` shows; fewer than `bytes`: the body is cut.
     pub shown: Option<u64>,
-    /// With `limit` 0 the body's first line; above 0 the body up to `limit` bytes, cut between characters.
+    /// With `limit` 0 the body's first line, at most [`HEADER_CHARS`] characters of it; above 0 the body up to
+    /// `limit` bytes, cut between characters.
     pub text: Option<String>,
 }
 
@@ -473,16 +488,21 @@ impl TurnHeader {
     /// The header of `turn` as a read with `limit` serves it.
     pub fn of(turn: &TurnSeen, limit: BodyLimit) -> TurnHeader {
         let message = |m: &MessageSeen| {
-            let text = m.text.as_deref().map(|body| if limit.0 == 0 { first_line(body) } else { cut_to(body, limit.0) });
+            let text = m.text.as_deref().map(|body| if limit.0 == 0 { first_chars(first_line(body), HEADER_CHARS) } else { cut_to(body, limit.0) });
             MessageHeader { order: m.row.order, bytes: m.text.as_ref().map(|t| t.len() as u64), shown: text.map(|t| t.len() as u64), text: text.map(str::to_string) }
         };
-        TurnHeader { room: turn.row.room, turn: turn.turn, at: turn.row.at, seat: turn.row.author, end: turn.end, messages: turn.messages.iter().map(message).collect() }
+        TurnHeader { room: turn.row.room, turn: turn.turn, at: turn.row.at, seat: turn.row.author, end: turn.end, messages: turn.messages.iter().map(message).collect(), follows: turn.row.follows }
     }
 }
 
 /// The text up to its first line's end (no `\n`, no `\r` before it).
 fn first_line(text: &str) -> &str {
     text.split('\n').next().unwrap_or_default().trim_end_matches('\r')
+}
+
+/// The text's first `chars` characters at most.
+fn first_chars(text: &str, chars: usize) -> &str {
+    text.char_indices().nth(chars).map_or(text, |(end, _)| &text[..end])
 }
 
 /// The text's first `limit` bytes at most, cut between characters.
@@ -751,6 +771,23 @@ mod headers {
         assert_eq!((h.messages[1].text.as_deref(), h.messages[1].shown, h.messages[1].bytes), (Some("éé"), Some(4), Some(120)));
         let h = TurnHeader::of(&seen, BodyLimit(1000));
         assert_eq!(h.messages[0].text.as_deref(), Some("asked: the plan\r\nand more"), "a body under the limit comes whole");
+    }
+
+    /// Headers alone (limit 0) give at most the first 60 characters of a long first line, the body's whole length,
+    /// and the turn the header's turn follows, to walk back by.
+    #[test]
+    fn headers_alone_give_sixty_characters_and_the_turn_followed() {
+        let line = "日本語の本文、".repeat(40);
+        let mut seen = turn(&[format!("{line}\nthe second line").as_str()]);
+        seen.row.follows = Some(id(49));
+        let h = TurnHeader::of(&seen, BodyLimit(0));
+        let shown = h.messages[0].text.as_deref().expect("text");
+        assert_eq!((shown.chars().count(), shown, h.messages[0].shown, h.messages[0].bytes), (HEADER_CHARS, &line[..180], Some(180), Some(line.len() as u64 + 16)));
+        assert_eq!(h.follows, Some(id(49)));
+        assert_eq!(TurnHeader::of(&turn(&["x"]), BodyLimit(0)).follows, None, "the first turn follows none");
+        assert_eq!(TurnHeader::of(&seen, BodyLimit(100)).messages[0].shown, Some(99), "a limit above 0 cuts by bytes between characters, as before");
+        let text = serde_json::to_string(&h).expect("json");
+        assert!(text.contains(&format!("\"follows\":\"{}\"", id(49).to_hex())), "{text}");
     }
 
     /// In JSON where to read on stands before the rows; the bytes keep the order of the fields as written, and a

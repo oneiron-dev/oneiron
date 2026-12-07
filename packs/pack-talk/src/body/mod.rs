@@ -126,6 +126,9 @@ impl View for Served<'_> {
 }
 
 /// A refusal with one of the pack's words.
+/// What a read of a room with rows 0 is told after the refusal's own words: the read that gives headers alone.
+pub(crate) const ROWS_ZERO_SAYS: &str = ": rows 0 reads no turn; for each turn's header alone (no body), give `limit` 0 with rows 1 or more (and `order` NewestFirst for the newest first)";
+
 pub(crate) fn refuse(word: Name, why: String) -> Refusal {
     Refusal::new(word, why)
 }
@@ -173,7 +176,8 @@ impl CompiledBody for TalkBody {
             Err(refuse(words::NOT_BUILT, format!("{name} writes nothing in this build: its row is not built")))
         } else if is(&verbs::READ_ROOM) {
             let args: ReadRoomArgs = self.args(name, cx, input)?;
-            let rows = self.page_rows(cx, args.rows, &keys::READ_ROOM_PAGE_MAX)?;
+            // rows 0 stays refused in its own words; after them it names the read that gives headers alone.
+            let rows = self.page_rows(cx, args.rows, &keys::READ_ROOM_PAGE_MAX).map_err(|refused| if args.rows == Some(0) { Refusal { why: format!("{}{ROWS_ZERO_SAYS}", refused.why), ..refused } } else { refused })?;
             kept::keep(&call, Ask::Read(ReadAsk::Room(args), rows))
         } else if is(&verbs::READ_THREAD) {
             let args: ReadThreadArgs = self.args(name, cx, input)?;

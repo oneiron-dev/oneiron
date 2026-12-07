@@ -170,6 +170,16 @@ of their letters (`after`, `head`, `more`, `next_after`, `read_on`, `turn_header
 object's fields sorted. The MCP tool's description names its form's fields and the required ones (hosts/mcp
 `fields_named`), and the field `limit` says how to read a long room: headers first, then one turn with `talk_read_turn`.
 
+`bash tools/m2/room_newest_door.sh` (row hole-room-newest-door): a seat reads a room newest first and by headers alone at
+its door. Alone, in its own vault on A only, as `room_headers.sh`, the seat's MCP server with `ONEIRON_REPLY_BUDGET=8000`;
+it prints `room_newest_door: green (...)` or `room_newest_door: red (...)`. Over MCP (`room_newest_door_client.py`) the
+seat posts 12 turns of 8 KiB of Japanese text: ONE call with `order: "NewestFirst", limit: 0, rows: 10` comes whole in
+one part (no `reply_more`) with the 10 newest turns newest to oldest, each header with `at`, `seat`, `follows`, each
+message's `bytes` and its first line cut to 60 characters (`HEADER_CHARS`); its `next_after` gives the 2 older; `head`
+and `talk_read_turn` with `row.follows` walk back; `rows: 0` is refused in its own words (`talk.page_refused`: page
+limit must be positive) and then names `limit` 0; the read with neither argument is as before. tools/list's description
+of `talk_read_room` (the field `limit`'s text) names `order`, `limit`, `output.head` and the walk back by follows.
+
 `bash tools/m2/reply_budget.sh` (row hole-reply-budget): no reply of the seat's MCP server is longer than the seat can read
 inline. Alone, in its own vault on A only (the seats' side of the door; the pack notes), with a seat of the role member;
 the seat's MCP config is the one the kit of `attach.sh` prints (its `ONEIRON_REPLY_BUDGET`, 12000). It prints
