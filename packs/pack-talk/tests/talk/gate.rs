@@ -341,7 +341,7 @@ fn the_gate_judges_an_append_and_both_ends_at_the_room_their_frame_names_and_bin
     let cancel = vault.call(None, verbs::STREAM_CANCEL, ActInput { audience: audience.clone(), ..at_the_room(&ends, home()) }, home());
     let (output, receipt) = done(cancel, &verbs::STREAM_CANCEL);
     assert_eq!((decode::<StreamEnded>(&output), receipt.word), (StreamEnded { posted: None }, Some(receipts::DROPPED)), "the answer's word says the text was dropped");
-    let read = ActInput { audience, ..frame(&ReadRoomArgs { room: placing().room, after: None, rows: None, order: None }) };
+    let read = ActInput { audience, ..frame(&ReadRoomArgs { room: placing().room, after: None, rows: None, order: None, limit: None }) };
     assert_eq!(refused(vault.call(None, verbs::READ_ROOM, read, home())).word.as_str(), "pack.input_frame", "a read shows only to its caller");
     assert!(rows_of_the_pack(&mut vault).is_empty(), "the cancel dropped every row of the stream");
 }

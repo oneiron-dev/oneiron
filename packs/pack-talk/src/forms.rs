@@ -385,7 +385,9 @@ impl<'de> Deserialize<'de> for RoomFrom {
 }
 
 /// `talk.read.room`: the room's turns by time then id, in `order` (`None`: oldest first). `rows`: at most 256;
-/// `None`: 256. `after`: go on from that turn (the value a read gave, or a turn's id).
+/// `None`: 256. `after`: go on from that turn (the value a read gave, or a turn's id). `limit`: the turns as
+/// headers ([`TurnHeader`]), each message's body cut to that many bytes, 0 its first line alone; `None`: the turns
+/// whole, every body in full, as every read had before it could choose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRoomArgs {
     pub room: Id,
@@ -393,9 +395,111 @@ pub struct ReadRoomArgs {
     pub rows: Option<u32>,
     #[serde(default)]
     pub order: Option<RoomOrder>,
+    #[serde(default)]
+    pub limit: Option<BodyLimit>,
 }
 
+/// The most bytes of each message's body a read of a room gives; 0: headers alone (each message's first line).
+/// In the bytes a plain number; in JSON a whole number, and what it does is said where the field is (its schema's
+/// description, which the seat's tool carries).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BodyLimit(pub u64);
+
+const BODY_LIMIT_SAYS: &str = "a whole number: the most bytes of each message's body the read gives (absent: every turn \
+    whole, every body in full). With it the turns come as headers (`turn_headers`): per turn `room` and `turn` (its id, \
+    the two fields talk_read_turn takes), `at`, `seat` (who wrote it) and `end`, and per message `order`, `bytes` (its \
+    body's whole length) and `text`, which shows `shown` of those bytes: with 0 its first line, above 0 its body cut to \
+    at most that many bytes. FOR A LONG ROOM read headers first (limit 0, order NewestFirst; `after`, the value to hand \
+    in as after to read on, and `more` stand first in the answer, before the rows), then one turn in full with \
+    talk_read_turn, args {\"room\": <the header's room>, \"turn\": <the header's turn>}, both fields required";
+
+impl Serialize for BodyLimit {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for BodyLimit {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<BodyLimit, D::Error> {
+        use serde::de::{Unexpected, Visitor};
+        struct Whole;
+        impl Visitor<'_> for Whole {
+            type Value = BodyLimit;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(BODY_LIMIT_SAYS)
+            }
+            fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<BodyLimit, E> {
+                Ok(BodyLimit(n))
+            }
+            fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<BodyLimit, E> {
+                u64::try_from(n).map(BodyLimit).map_err(|_| E::invalid_value(Unexpected::Signed(n), &self))
+            }
+        }
+        if from.is_human_readable() {
+            return from.deserialize_any(Whole);
+        }
+        u64::deserialize(from).map(BodyLimit)
+    }
+}
+
+/// A turn as a read of a room with `limit` gives it: where it stands and what it holds, its bodies cut.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnHeader {
+    /// The room and the turn, as `talk.read.turn` takes them: hand both to it to read the turn whole.
+    pub room: Id,
+    pub turn: Id,
+    pub at: Moment,
+    /// Who wrote it: the turn's author.
+    pub seat: Id,
+    /// The end on its last message.
+    pub end: End,
+    pub messages: Vec<MessageHeader>,
+}
+
+/// A message as a header gives it: its place in the turn, its body's whole length, and as much of the body as asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageHeader {
+    pub order: u32,
+    /// The body's whole length in bytes. `None` (here and below): the reader's view does not give the text.
+    pub bytes: Option<u64>,
+    /// How many of those bytes `text` shows; fewer than `bytes`: the body is cut.
+    pub shown: Option<u64>,
+    /// With `limit` 0 the body's first line; above 0 the body up to `limit` bytes, cut between characters.
+    pub text: Option<String>,
+}
+
+impl TurnHeader {
+    /// The header of `turn` as a read with `limit` serves it.
+    pub fn of(turn: &TurnSeen, limit: BodyLimit) -> TurnHeader {
+        let message = |m: &MessageSeen| {
+            let text = m.text.as_deref().map(|body| if limit.0 == 0 { first_line(body) } else { cut_to(body, limit.0) });
+            MessageHeader { order: m.row.order, bytes: m.text.as_ref().map(|t| t.len() as u64), shown: text.map(|t| t.len() as u64), text: text.map(str::to_string) }
+        };
+        TurnHeader { room: turn.row.room, turn: turn.turn, at: turn.row.at, seat: turn.row.author, end: turn.end, messages: turn.messages.iter().map(message).collect() }
+    }
+}
+
+/// The text up to its first line's end (no `\n`, no `\r` before it).
+fn first_line(text: &str) -> &str {
+    text.split('\n').next().unwrap_or_default().trim_end_matches('\r')
+}
+
+/// The text's first `limit` bytes at most, cut between characters.
+fn cut_to(text: &str, limit: u64) -> &str {
+    let mut end = usize::try_from(limit).unwrap_or(usize::MAX).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// A page of a room. In the bytes its fields stand in the order written here. In JSON (the door's text, what a seat's
+/// tool shows) where to read on stands FIRST, before the rows, so a result a harness cuts still shows it: `after` (the
+/// value to hand in as `after` to read on: `read_on` again), `more` (whether more follows: `next_after` is there),
+/// `head`, `next_after`, `read_on`, then the rows: `turn_headers` (a read with `limit`; left out when there are none)
+/// and `turns`. The names are in the order of their letters, so a writer that sorts the fields of an object (the door
+/// does) keeps that order.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RoomPage {
     pub turns: Vec<TurnSeen>,
     /// `Some`: more follows; hand it in as `after`.
@@ -407,6 +511,38 @@ pub struct RoomPage {
     /// named (read again with no `after`).
     #[serde(default)]
     pub read_on: Option<RoomAfter>,
+    /// The page's turns as headers, when the read named a `limit` (`turns` is then empty).
+    #[serde(default)]
+    pub turn_headers: Vec<TurnHeader>,
+}
+
+impl Serialize for RoomPage {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        if !to.is_human_readable() {
+            let mut page = to.serialize_struct("RoomPage", 5)?;
+            page.serialize_field("turns", &self.turns)?;
+            page.serialize_field("next_after", &self.next_after)?;
+            page.serialize_field("head", &self.head)?;
+            page.serialize_field("read_on", &self.read_on)?;
+            page.serialize_field("turn_headers", &self.turn_headers)?;
+            return page.end();
+        }
+        let headers = !self.turn_headers.is_empty();
+        let mut page = to.serialize_struct("RoomPage", 6 + usize::from(headers))?;
+        page.serialize_field("after", &self.read_on)?;
+        page.serialize_field("head", &self.head)?;
+        page.serialize_field("more", &self.next_after.is_some())?;
+        page.serialize_field("next_after", &self.next_after)?;
+        page.serialize_field("read_on", &self.read_on)?;
+        if headers {
+            page.serialize_field("turn_headers", &self.turn_headers)?;
+        } else {
+            page.skip_field("turn_headers")?;
+        }
+        page.serialize_field("turns", &self.turns)?;
+        page.end()
+    }
 }
 
 /// `talk.read.thread`: the thread of the trunk turn `thread`, root first, with no forks.
@@ -587,5 +723,60 @@ mod walked {
         crate::forms(&mut walked);
         let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
         println!("forms walked: {count}");
+    }
+}
+
+#[cfg(test)]
+mod headers {
+    use super::*;
+    use crate::tests::id;
+
+    fn turn(texts: &[&str]) -> TurnSeen {
+        let row = Turn { room: id(100), session: id(101), author: id(1), at: Moment(7), follows: None, thread: None, answers: None, addressed_to: Vec::new(), once_for: None, regenerates: None, asks_again: None, started_session: None, end: End::Complete };
+        let message = |(order, text): (usize, &&str)| MessageSeen { message: id(200 + order as u64), row: Message { turn: id(50), order: order as u32, parent: None, answers: None, quote: None, end: None }, text: Some(text.to_string()) };
+        TurnSeen { turn: id(50), row, messages: texts.iter().enumerate().map(message).collect(), end: End::Complete }
+    }
+
+    /// Limit 0 gives each message's first line and its whole length; a limit above 0 cuts between characters and
+    /// says how many bytes of how many it shows; the header names the room and the turn as `talk.read.turn` takes them.
+    #[test]
+    fn a_header_gives_the_first_line_or_the_cut_body_and_the_whole_length() {
+        let seen = turn(&["asked: the plan\r\nand more", "é".repeat(60).as_str()]);
+        let h = TurnHeader::of(&seen, BodyLimit(0));
+        assert_eq!((h.room, h.turn, h.seat, h.at), (id(100), id(50), id(1), Moment(7)));
+        assert_eq!((h.messages[0].text.as_deref(), h.messages[0].shown, h.messages[0].bytes), (Some("asked: the plan"), Some(15), Some(25)));
+        assert_eq!((h.messages[1].shown, h.messages[1].bytes), (Some(120), Some(120)), "one line: the whole body");
+        let h = TurnHeader::of(&seen, BodyLimit(5));
+        assert_eq!((h.messages[1].text.as_deref(), h.messages[1].shown, h.messages[1].bytes), (Some("éé"), Some(4), Some(120)));
+        let h = TurnHeader::of(&seen, BodyLimit(1000));
+        assert_eq!(h.messages[0].text.as_deref(), Some("asked: the plan\r\nand more"), "a body under the limit comes whole");
+    }
+
+    /// In JSON where to read on stands before the rows; the bytes keep the order of the fields as written, and a
+    /// read's arguments without `limit` read as before.
+    #[test]
+    fn where_to_read_on_stands_first_in_json_and_the_bytes_keep_their_order() {
+        let after = RoomAfter { at: Moment(7), turn: id(50) };
+        let page = RoomPage { turns: vec![turn(&["x"])], next_after: Some(after), head: Some(id(9)), read_on: Some(after), turn_headers: Vec::new() };
+        let text = serde_json::to_string(&page).expect("json");
+        let at = |field: &str| text.find(&format!("\"{field}\":")).unwrap_or_else(|| panic!("{field} in {text}"));
+        let order = ["after", "head", "more", "next_after", "read_on", "turns"];
+        assert!(order.windows(2).all(|w| w[0] < w[1] && at(w[0]) < at(w[1])), "in the order of their letters, the rows last: {text}");
+        assert!(text.starts_with(&format!("{{\"after\":{}", serde_json::to_string(&after).expect("json"))), "{text}");
+        assert!(!text.contains("\"turn_headers\""), "no headers when none were asked: {text}");
+        assert!(text.contains("\"more\":true"), "{text}");
+        let bytes = postcard::to_allocvec(&page).expect("bytes");
+        assert_eq!(postcard::from_bytes::<RoomPage>(&bytes).expect("reads back"), page);
+        assert_eq!(serde_json::from_str::<RoomPage>(&text).expect("json reads back"), page);
+        let headed = RoomPage { turns: Vec::new(), turn_headers: vec![TurnHeader::of(&turn(&["x"]), BodyLimit(0))], ..page };
+        assert_eq!(postcard::from_bytes::<RoomPage>(&postcard::to_allocvec(&headed).expect("bytes")).expect("reads back"), headed);
+        let text = serde_json::to_string(&headed).expect("json");
+        assert!(text.find("\"read_on\"").expect("read_on") < text.find("\"turn_headers\"").expect("headers"), "{text}");
+        let args: ReadRoomArgs = serde_json::from_str(&format!("{{\"room\":\"{}\",\"after\":null,\"rows\":3}}", id(100).to_hex())).expect("as before");
+        assert_eq!(args.limit, None);
+        let args: ReadRoomArgs = serde_json::from_str(&format!("{{\"room\":\"{}\",\"after\":null,\"rows\":3,\"limit\":0}}", id(100).to_hex())).expect("limit 0");
+        assert_eq!(args.limit, Some(BodyLimit(0)));
+        assert_eq!(postcard::from_bytes::<ReadRoomArgs>(&postcard::to_allocvec(&args).expect("bytes")).expect("reads back"), args);
+        assert!(serde_json::from_str::<ReadRoomArgs>(&format!("{{\"room\":\"{}\",\"after\":null,\"rows\":3,\"limit\":-1}}", id(100).to_hex())).is_err());
     }
 }

@@ -4,7 +4,7 @@
 //! row is born once in the batch of the act that writes it.
 
 use super::{Call, done, refuse};
-use crate::forms::{OpenAsk, OpenAsks, SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, RoomFrom, RoomOrder, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnModel, TurnModels, TurnRead, TurnSeen};
+use crate::forms::{OpenAsk, OpenAsks, SessionCloseArgs, SessionClosed, AskAgainArgs, End, Message, Turn, HeadMoveArgs, HeadMoved, MessageSeen, Posted, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, QuoteStrip, RepliesPage, RoomAfter, RoomFrom, RoomOrder, StripState, RoomPage, SpanRead, StreamEnded, ThreadPage, TurnHeader, TurnModel, TurnModels, TurnRead, TurnSeen};
 use crate::kept_forms::{conversation_of, conversation_prefix, conversation_row_key, message_body, message_of, message_row_key, own_id, stamped_level, turn_body, turn_of, turn_row_key};
 use crate::turn_plan::{self, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, TailRead};
 use crate::{keys, kinds, receipts, verbs, words};
@@ -423,7 +423,12 @@ fn answer_read(read: &Read, ask: ReadAsk, rows: usize, fresh: Freshness) -> Resu
             // The head's id only when its turn is shown to this act: a reader not shown it posts and moves the head
             // with none (the plan takes this machine's head), and learns no id and no turn's standing.
             let head = read.standing.head_shown();
-            done(&RoomPage { turns, next_after, head, read_on }, Batch::new())
+            // With a limit the page's turns come as headers, each body cut to it; none: the turns whole, as always.
+            let (turns, turn_headers) = match args.limit {
+                Some(limit) => (Vec::new(), turns.iter().map(|t| TurnHeader::of(t, limit)).collect()),
+                None => (turns, Vec::new()),
+            };
+            done(&RoomPage { turns, next_after, head, read_on, turn_headers }, Batch::new())
         }
         ReadAsk::Thread(args) => {
             let list: Vec<&StandingTurn> = by_time.iter().copied().filter(|t| shown(args.thread) && t.row.thread == Some(args.thread)).collect();

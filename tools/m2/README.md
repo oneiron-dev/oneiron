@@ -127,3 +127,16 @@ beside `next_after` (whose meaning, "more follows", the hook's paging keeps). Th
 field of its form says of itself (hosts/mcp `fields_said`).
 
 `bash tools/m2/lane.sh start|upgrade|status|attach|rows|import` (row m2-first-row): the lane's own vault, units oneiron-lane on A and on B, made and upgraded as trial.sh makes the trial vault (`M2_VAULT=lane`); `attach <builder>` attaches a builder with the packs tasks and program in force, `rows` prints the open rows of the lane's sqlite table and `import` opens them in the vault with the lane's page and direction as notes, again and again; `M1_HOST_B=<host> bash tools/m2/first_row.sh` reads that a row was taken, run, handed in and landed from inside, on A and on B (tools/m2/BUILDER.md: the commands, in order).
+
+`bash tools/m2/room_headers.sh` (row hole-room-headers): a room's read gives headers alone when asked, and where to read
+on comes first. Alone, in its own vault on A only, with a seat of the role member in a room (as `room_newest.sh`); it
+prints `room_headers: green (...)` or `room_headers: red (...)`. Over MCP (`room_headers_client.py`) the seat posts three
+turns, the second of two messages, one of 40,000 bytes: `talk_read_room` with `limit: 0, rows: 3` gives three headers
+in under 4,000 bytes of result with the big message's true length; `limit: 100` cuts the big body and says so (`shown`
+of `bytes`); a header's `room` and `turn` handed to `talk_read_turn` give the turn whole; a read without `limit` gives
+the turns whole as before; and in every read `after` and `more` stand whole in the result's first 300 bytes. The piece
+is the talk pack's form (packs/pack-talk/src/forms.rs): `ReadRoomArgs.limit` (a `BodyLimit`; absent: as before),
+`RoomPage.turn_headers` (`TurnHeader`, `MessageHeader`), and the JSON of `RoomPage`, whose fields are named in the order
+of their letters (`after`, `head`, `more`, `next_after`, `read_on`, `turn_headers`, `turns`) because the door writes an
+object's fields sorted. The MCP tool's description names its form's fields and the required ones (hosts/mcp
+`fields_named`), and the field `limit` says how to read a long room: headers first, then one turn with `talk_read_turn`.

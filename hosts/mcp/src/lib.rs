@@ -267,7 +267,7 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
             text("output"),
         );
         let mut args = verb.get("input").and_then(Value::as_str).and_then(|form| host_node::forms::form_name(form)).and_then(|form| forms.schema(&form)).unwrap_or_else(|| json!({}));
-        let description = description + &fields_said(&args);
+        let description = description + &fields_named(&args) + &fields_said(&args);
         if let Some(fields) = args.as_object_mut() {
             let own = fields.get("description").and_then(Value::as_str).map(|says| format!(": {says}")).unwrap_or_default();
             fields.insert("description".into(), json!(format!("the input of {name}: the JSON of the form {}{own}", text("input"))));
@@ -288,6 +288,20 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
         }));
     }
     tools
+}
+
+/// The input form's fields by name, and which of them a call needs, for the tool's description: a harness (or an agent
+/// that reads the description alone) knows every field to send, e.g. that a turn is read by its room AND its id.
+fn fields_named(args: &Value) -> String {
+    let Some(fields) = args.get("properties").and_then(Value::as_object).filter(|f| !f.is_empty()) else { return String::new() };
+    let names: Vec<&str> = fields.keys().map(String::as_str).collect();
+    let required: Vec<&str> = args.get("required").and_then(Value::as_array).map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let needed = match (required.len(), names.len()) {
+        (0, _) => "none of them required".to_string(),
+        (r, n) if r == n => format!("every one required ({})", required.join(", ")),
+        _ => format!("required: {}", required.join(", ")),
+    };
+    format!(" Its args are an object of the fields {}; {needed}.", names.join(", "))
 }
 
 /// What the input form's own fields say of themselves (a field that takes more than one kind of value says which, and
