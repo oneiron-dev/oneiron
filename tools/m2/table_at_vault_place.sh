@@ -125,7 +125,7 @@ check() {
   local held; held=$(held_now)
   TABLE=""; lane_builder builder-1 2>> "$T/attach.1.err" && lane_builder builder-2 2>> "$T/attach.2.err" || { WHY="attaching again: $WHY"; return 1; }
   TABLE=""; table_place && lane_import builder-1 "$T/rows.json" || { WHY="the import again: $WHY"; return 1; }
-  [[ "$WHY" == *": 0 row(s) opened now, 0 found standing by their row id, 3 opened before, 0 done or taken now, 0 ordered or wired now;"* ]] \
+  [[ "$WHY" == *": 0 row(s) opened now, 0 found standing by their row id, 3 opened before, 0 done or taken now, 0 ordered or wired now, 0 reported blocked again now;"* ]] \
     || { WHY="the import again did something: $WHY"; return 1; }
   [ "$(held_now)" = "$held" ] || { WHY="attaching and importing again changed the records beside the vault"; return 1; }
   SAID="the booked check of TEAM-01 passes; a vault of before the switch (builder-1's rows at its own place, no record table) gets the table at the vault's place (world $(jget <(echo "$TABLE") world | cut -c1-12)), the place of no builder; builder-1 keeps its own place (world $(jget <(echo "$own1") world | cut -c1-12)) and is a member at the table's; the three rows stand there one a row, r01 Done, read by both builders with their own keys; builder-2 reads no task at builder-1's place ($(first "$T/cross.err" "$T/cross" | cut -c1-80)); builder-1's place keeps its rows; again, nothing changes; B ${M1_HOST_B:-on this machine}"

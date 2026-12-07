@@ -112,7 +112,7 @@ table_import() {
   local second=$WHY
   [[ "$second" == *" 1 found standing by their row id"* ]] || { WHY="the import run again did not find row 17's task by its row id: $second"; return 1; }
   WHY=""; lane_import engine "$T/rows.json" || { WHY="the third import said red: $WHY"; return 1; }
-  [[ "$WHY" == *": 0 row(s) opened now, 0 found standing by their row id, 40 opened before, 0 done or taken now, 0 ordered or wired now;"* ]] \
+  [[ "$WHY" == *": 0 row(s) opened now, 0 found standing by their row id, 40 opened before, 0 done or taken now, 0 ordered or wired now, 0 reported blocked again now;"* ]] \
     || { WHY="the third import of the same table did something: $WHY"; return 1; }
   # 40 tasks inside, one a row
   every_task || return 1

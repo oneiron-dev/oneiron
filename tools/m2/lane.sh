@@ -191,10 +191,11 @@ lane_builder_one() {
 lane_import() {
   local name=$1 rows=$2; shift 2
   { [ -n "${PA:-}" ] || trial_vault; } && attached "$name" || return 1
-  # AT: the table's place, TABLE as table_place set it (the verb import, lane_builder); a caller that set none has it
-  # set here: never a builder's own place
-  [ -n "$TABLE" ] || table_place || return 1
-  local at=$TABLE
+  # AT: the table's place, TABLE as its caller set it (the verb import and lane_builder call table_place first: on a
+  # vault the rows stay at the vault's place). THE IMPORT RUNS ALONE (row lane-import-runs-alone; M2-24, M2-25, M2-30):
+  # it calls no function of this file but trial_vault, attached and oa, so a caller that set no TABLE imports at the
+  # place it did before the table had a place of its own: the builder's, as attached set it
+  local at=${TABLE:-$COMPANY}
   local rec=$FA/imported opened=0 found=0 kept=0 wired=0 moved=0 notes=0 f id task order want pending=""
   touch "$rec"
   # the rows, in their order: "<order> <id>" a line (a row's own order when the list gives one: an export of the table)
