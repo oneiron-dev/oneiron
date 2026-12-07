@@ -4,7 +4,7 @@
 # the person whose key the kit makes. THE COMPANY IS HANDED ONLY ITS OWN KEYED DOOR: the seats' side of the vault's door
 # (`run --seats <path>`, a socket outside the keys folder), where a call is proved by the caller's own key or not carried;
 # nothing it is handed names the Owner's side, <keys>/door. Host A is the machine this runs on; host B is reached by ssh.
-#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity] <company>
+#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity|codex|grok] <company>
 # The vault is the trial vault of tools/m2/trial.sh (tools/m2/rehearse.sh sources this file and attaches to a throwaway
 # vault). With the Owner's key at A's door it:
 #   installs the packs notes and talk when their verbs are not in force (and waits for them on B);
@@ -25,6 +25,11 @@
 # lead's workspace, and keeps them in attach-<company>.antigravity.txt: the plugin with the MCP server
 # (.agents/plugins/oneiron-vault/plugin.json and mcp_config.json) and .agents/hooks.json with the two hook lines
 # (SessionStart and Stop), for a harness on A and for one on another machine. tools/m2/attach_antigravity.sh checks them.
+# --harness codex and --harness grok print them as Codex and Grok read them (row seat-kit-codex-and-grok), kept in
+# attach-<company>.codex.txt and .grok.txt: the MCP entry, one TOML line for <workspace>/.codex/config.toml or
+# <workspace>/.grok/config.toml, and ONE wrapper script (<workspace>/.codex/oneiron-seat, .grok/oneiron-seat) around the
+# harness's command that runs hook start before it (the recall in front of the task; with the lane's table, ONEIRON_TABLE
+# too, so the rows given to the seat by name are in it) and hook end after it. tools/m3/seat_kits.sh checks them.
 # The last line is "attach green: ..." or "attach red: <the first answer that was not the expected one>". Exit 0, 1, 2.
 set -uo pipefail
 M2_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -229,6 +234,29 @@ kit() {
 import json, shlex, sys
 name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table = sys.argv[1:]
 q = shlex.quote
+# the wrapper of the codex and grok kits (below): its task on the standard input; ONE session id for its start and end
+WRAPPER = """#!/usr/bin/env python3
+# oneiron-seat: the wrapper of a seat's @KIND@ kit (tools/m2/attach.sh --harness @KIND@) around the harness's command. The
+# task comes on the standard input. Before the command, hook start with the seat's key at the seats' side of the door
+# gives the vault's recall (the rows given to the seat by name at the table among it) and opens the turn in the seat's
+# room; the recall goes in front of the task on the command's standard input. After it, hook end keeps the turn in the
+# room: what was asked and what the command said (its standard output, passed on whole). The command is the words after
+# the wrapper's name, else the harness's own. What a hook says goes to the standard error and never stops the command.
+import json, os, subprocess, sys, uuid
+SEAT = @SEAT@
+run = sys.argv[1:] or SEAT["harness"]
+hook_env = dict(os.environ, **SEAT["env"])
+session = os.environ.get("ONEIRON_SESSION") or "seat-" + uuid.uuid4().hex
+task = sys.stdin.read()
+recall = subprocess.run([SEAT["program"], "hook", "start"], input=json.dumps({"prompt": task, "session_id": session}),
+                        stdout=subprocess.PIPE, env=hook_env, text=True).stdout
+brief = recall.rstrip("\\n") + "\\n\\n" + task if recall.strip() else task
+done = subprocess.run(run, input=brief, stdout=subprocess.PIPE, env=dict(os.environ, ONEIRON_SESSION=session), text=True)
+sys.stdout.write(done.stdout)
+sys.stdout.flush()
+subprocess.run([SEAT["program"], "hook", "end"], input=json.dumps({"asked": task, "said": done.stdout, "session_id": session}),
+               stdout=sys.stderr, env=hook_env, text=True)
+sys.exit(done.returncode)"""
 # ONEIRON_REPLY_BUDGET: the bytes of a tool reply the harness shows inline (the server's default; 0 turns it off): a
 # longer reply comes in parts, read on by the server's own tool reply_more (hosts/mcp, row hole-reply-budget)
 budget = "8000"
@@ -289,6 +317,30 @@ if harness == "antigravity":
         company[6],
         f"{at}/hooks.json, for a harness on another machine (the two hook lines run on A, through ssh):",
         hooks(there),
+    ] + company[-2 - len(table_export):]
+elif harness in ("codex", "grok"):
+    # THE SEAT KITS OF CODEX AND GROK (row seat-kit-codex-and-grok; checked by tools/m3/seat_kits.sh). Each harness reads
+    # its MCP servers from a TOML file of its own, [mcp_servers.<name>] with command, args and env (Codex:
+    # <project>/.codex/config.toml or $CODEX_HOME/config.toml; Grok: <project>/.grok/config.toml or ~/.grok/config.toml).
+    # Neither gives a session the words of a hook before it starts (Codex has no such hook; Grok's SessionStart output is
+    # not read, its docs on hooks), so ONE wrapper script around the harness's command carries hook start and hook end.
+    toml = lambda v: json.dumps(v) if isinstance(v, str) else "[" + ", ".join(map(toml, v)) + "]" if isinstance(v, list) else \
+        "{ " + ", ".join(f"{k} = {toml(x)}" for k, x in v.items()) + " }"
+    at = f"<workspace>/.{harness}"
+    own = {"codex": ["codex", "exec", "-"], "grok": ["grok", "--prompt-file", "/dev/stdin"]}[harness]
+    hook_env = {"ONEIRON_DOOR": seat, "ONEIRON_AS": key, "ONEIRON_PLACE": place, "ONEIRON_ROOM": room}
+    if table:
+        hook_env["ONEIRON_TABLE"] = table
+    entry = "mcp_servers.oneiron = " + toml({"command": program, "args": ["--as", key, "mcp"], "env": env})
+    script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", json.dumps({"program": program, "env": hook_env, "harness": own}))
+    company = company[:3] + [
+        f"{harness.capitalize()}: two files in the seat's workspace, each after its path line, for a harness on A. The MCP entry, {at}/config.toml ({harness}'s own TOML; the server is named oneiron, it speaks with the seat's key at the seats' side of the door; " + ("Codex reads a project's file in a trusted project" if harness == "codex" else "Grok reads a project's file once the folder is trusted: /hooks-trust, or ~/.grok/trusted_folders.toml") + "), one line:",
+        entry,
+        f"the wrapper around {harness}'s command, {at}/oneiron-seat (mode 700): hook start before the command (the vault's recall, with the rows given to the seat by name at the table, in front of the task; the turn opened in the seat's room), hook end after it (the turn kept in the room); its lines up to the line '# end of oneiron-seat':",
+    ] + script.splitlines() + [
+        "# end of oneiron-seat",
+        f"the harness's command through it, in the workspace, the task on its standard input (any other command after the wrapper's name takes the place of {harness}'s own):",
+        f"{at}/oneiron-seat {' '.join(map(q, own))}",
     ] + company[-2 - len(table_export):]
 owners = [
     f"for the holder of the vault's Owner key alone, on A (no line of the company's; the Owner's side of the door): the open asks of the room of {name}, each with its turn, its messages and its text:",
@@ -390,7 +442,7 @@ while [ $# -gt 0 ]; do
     *) [ -z "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; NAME=$1; shift ;;
   esac
 done
-case "$HARNESS" in claude-code) KEPT="" ;; antigravity) KEPT=.antigravity ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
+case "$HARNESS" in claude-code) KEPT="" ;; antigravity|codex|grok) KEPT=.$HARNESS ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
 [ -n "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 m1_config
