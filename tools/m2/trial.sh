@@ -19,7 +19,16 @@
 #            linked pack whose declaration differs from the one in force (`status`, packs_changed), it runs the Owner's one act
 #            that takes it (`accept-upgrade <pack>` at A's door, as the vault's Owner) and prints one line per pack, "trial
 #            vault accepted: <pack> <in force> -> <linked>; added: <what the new declaration asks beyond the old>".
-#   status   says what runs and stops nothing: green when A and B answer on the program of one commit, put there by an
+#            RESUMED BY RUNNING IT AGAIN (row upgrade-resume): it first reads what each machine's unit runs and does only
+#            what is left, in the same order (B, then A); A on the old program and B on the new (a run cut after B's
+#            restart) is a state it knows: B's reads may be refused under a declaration not yet in force, so what B held
+#            is read as A gives it, and the Owner's act is taken once A runs the new program too. B's own status must then
+#            name no pack as changed: the act on A reaches B by its copy (M2_B_CATCHUP_SECS, 60), else the same act of the
+#            Owner is taken at B's door. GREEN ONLY when both machines answer at their doors with no pack changed, their
+#            units' processes run the new program and the record beside each copy names its commit. M2_PROGRAM names a
+#            program built already (then nothing is built); M2_CUT_AFTER=b kills the run right after B's restart (a check's
+#            own vault: tools/m2/upgrade_resume.sh).
+#   status  says what runs and stops nothing: green when A and B answer on the program of one commit, put there by an
 #            upgrade, and the marker note written before that upgrade is read on both.
 # ONE AT A TIME (row m2-trial-upgrade-lock): start and upgrade hold one lock on A for their whole run, the file ja-ocr-trial.lock
 # beside the vault's folder (flock). A second start or upgrade waits for the first to end and then runs; it says on the standard
@@ -51,7 +60,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
-case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,42p' "$0"; exit 2 ;; esac
+case "$#:${1:-}" in 1:start|1:upgrade|1:status) VERB=$1 ;; *) sed -n '2,52p' "$0"; exit 2 ;; esac
 # No input of its own: each ssh to B would read the caller's standard input.
 exec < /dev/null
 m1_config
@@ -186,9 +195,15 @@ commit_of_tree() {
 # folder is cargo's to read: never a guess of <tree>/target, where an older program may lie) and copied at once into this
 # run's own folder, so a later build in the same target folder cannot change what is deployed. NEW_SHA is its sha256. COMMIT
 # is the commit of the tree it was built from, read before the build and again after it: a tree that moved meanwhile is no
-# one commit, and nothing is deployed.
+# one commit, and nothing is deployed. M2_PROGRAM names a program built already (a check's own vault: tools/m2/upgrade_resume.sh
+# starts its vault on an older program); then nothing is built and it is that artefact.
 build() {
   local pkg="" bin="" exe="" td was=$COMMIT
+  if [ -n "${M2_PROGRAM:-}" ]; then
+    NEW=$M2_PROGRAM
+    [ -x "$NEW" ] || { WHY="M2_PROGRAM names no program: $NEW"; return 1; }
+    NEW_SHA=$(sha256sum "$NEW" | cut -c1-64); return 0
+  fi
   read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
   [ -n "$pkg" ] || { WHY="this tree has no program of hosts/home to build"; return 1; }
   ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" --bin "$bin" --message-format=json-render-diagnostics ) > "$T/build.json" 2> "$T/build.log" \
@@ -366,6 +381,46 @@ for c in d.get("packs_changed") or []:
     || { WHY="after the Owner's accept-upgrade of $ACCEPTED, status on A still names a pack as changed: $(first "$T/a.changed")"; return 1; }
 }
 ACCEPTED=""
+# changed_in <status file>: the packs that status names as changed, one word each, nothing when none
+changed_in() { python3 -I -c 'import json, sys; print(" ".join(c["pack"] for c in json.load(open(sys.argv[1])).get("packs_changed") or []))' "$1" 2>/dev/null; }
+# b_takes: B's own status, through B's door, names no pack as changed: the Owner's act on A reaches B by its copy, asked for
+# M2_B_CATCHUP_SECS (60); a pack B still names after that (its copy did not bring the act) is taken by the same act of the
+# Owner at B's door (his own key there), and then B's status must name none
+b_takes() {
+  local i pack ends=$(( $(date +%s) + ${M2_B_CATCHUP_SECS:-60} ))
+  while :; do
+    ask "\`status\` at B's door after the Owner's acts" "$T/b.changed" ob status || return 1
+    [ -n "$(changed_in "$T/b.changed")" ] || return 0
+    [ "$(date +%s)" -lt "$ends" ] || break
+    sleep 2
+  done
+  for pack in $(changed_in "$T/b.changed"); do
+    ask "\`accept-upgrade $pack\` at B's door, the Owner's act (B still named it changed ${M2_B_CATCHUP_SECS:-60} s after A's)" "$T/b.accept.$pack" ob --as "$DB/ann" accept-upgrade "$pack" || return 1
+    echo "trial vault accepted on B: $pack (B's copy had not brought the act taken on A)"
+    ACCEPTED_B="${ACCEPTED_B:+$ACCEPTED_B, }$pack"
+  done
+  for i in $(seq 1 15); do
+    sleep "${M1_TURN_SECS:-2}"
+    ask "\`status\` at B's door after the Owner's act there" "$T/b.changed" ob status || return 1
+    [ -n "$(changed_in "$T/b.changed")" ] || return 0
+  done
+  WHY="B's own status still names $(changed_in "$T/b.changed") as changed after the Owner's act on A and at B's door: $(first "$T/b.changed")"; return 1
+}
+ACCEPTED_B=""
+# on_new <a|b>: that machine answers through its door on the new program with the changed packs' declarations in force: its
+# status names no pack as changed, the process of its unit runs the new program, and the record beside its copy names COMMIT
+on_new() {
+  local side=$1 sha c
+  door "$side" || return 1
+  [ -z "$(changed_in "$T/$side.status")" ] \
+    || { WHY="${side^^}'s own status, at its door, still names $(changed_in "$T/$side.status") as changed: the linked declaration is not in force there"; return 1; }
+  sha=$(runs "$side")
+  [ "$sha" = "$NEW_SHA" ] || { WHY="the unit on ${side^^} runs a program of sha256 ${sha:0:12}, not the new one (${NEW_SHA:0:12}, commit $COMMIT)"; return 1; }
+  c=$(on "$side" "head -1 \$HOME/$REL/bin/commit" 2>/dev/null)
+  [ "$c" = "$COMMIT" ] || { WHY="the record beside the copy on ${side^^} names commit ${c:-none}, not $COMMIT"; return 1; }
+}
+# stands_at <a|b>: "new" when that machine's unit runs the new program, else "old"
+stands_at() { [ "$(runs "$1")" = "$NEW_SHA" ] && echo new || echo old; }
 
 # ---- upgrade
 upgrade() {
@@ -376,27 +431,45 @@ upgrade() {
   # A pack an earlier upgrade left changed (it stopped before the Owner's act) is taken first: until that act its verbs
   # do not run, the reads of what the vault holds included.
   accept_changed || return 1
-  local side ca cb n was lost path_was=$CHANGED
+  local side ca cb n was lost path_was=$CHANGED sa sb unit_was b_before=b
   ca=$(jget "$T/a.status" commit); cb=$(jget "$T/b.status" commit)
-  holds a "$T/a.before" && holds_soon b "$T/b.before" || return 1
+  # WHERE EACH MACHINE STANDS: the program its unit runs, the new one or another. A run cut after B's restart left B on the
+  # new program and A on the old: a state it knows. Then B's program may link a declaration the vault does not hold in
+  # force yet, and B refuses that pack's reads until A runs the new program too and the Owner's act is taken; what B held
+  # before is then read as A gives it (one vault on both).
+  sa=$(stands_at a); sb=$(stands_at b)
+  echo "trial.sh upgrade: A runs the $sa program, B the $sb one (the new: sha256 ${NEW_SHA:0:12}, commit $COMMIT); B then A, what is left is done" >&2
+  [ -z "$(changed_in "$T/b.status")" ] || b_before=a
+  holds a "$T/a.before" || return 1
+  if [ "$b_before" = b ]; then holds_soon b "$T/b.before" || return 1; else cp "$T/a.before" "$T/b.before"; fi
   put_unit a "$UNIT-path" "$(path_text)" || return 1
   [ "$CHANGED" = "$path_was" ] || sc a restart "$UNIT-path" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT-path\` on A failed: $(first "$T/restart")"; return 1; }
-  put_unit b "$UNIT" "$(unit_text "$DB" "$A_MACHINE" a.door)" && put_unit a "$UNIT" "$(unit_text "$DA" "$B_MACHINE" b.door)" || return 1
   for side in b a; do
-    place "$side" || return 1
-    sc "$side" restart "$UNIT" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT\` on ${side^^} failed: $(first "$T/restart")"; return 1; }
+    unit_was=$CHANGED
+    if [ "$side" = b ]; then put_unit b "$UNIT" "$(unit_text "$DB" "$A_MACHINE" a.door)" || return 1
+    else put_unit a "$UNIT" "$(unit_text "$DA" "$B_MACHINE" b.door)" || return 1; fi
+    if [ "$(stands_at "$side")" = new ] && [ "$CHANGED" = "$unit_was" ]; then
+      echo "trial.sh upgrade: ${side^^} runs the new program already (an earlier run put it there); not restarted" >&2
+    else
+      place "$side" || return 1
+      sc "$side" restart "$UNIT" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT\` on ${side^^} failed: $(first "$T/restart")"; return 1; }
+      # M2_CUT_AFTER=b (a check's own vault, tools/m2/upgrade_resume.sh): the run is killed right after B's restart
+      [ "${M2_CUT_AFTER:-}" != "$side" ] || { rm -rf "$T"; kill -KILL $$; }
+    fi
     runs_new "$side" upgrade || return 1
   done
-  # the Owner's act for a changed pack before the read back: its verbs run only after it (B has it from A)
-  accept_changed || return 1
+  # the Owner's act for a changed pack before the read back: its verbs run only after it; B must name none either
+  accept_changed && b_takes || return 1
   holds a "$T/a.after" && holds_soon b "$T/b.after" || return 1
+  # GREEN ONLY WHEN BOTH answer at their doors on the new program with the changed declarations in force (B first)
+  on_new b && on_new a || return 1
   for side in a b; do
     lost=$(comm -23 "$T/$side.before" "$T/$side.after")
     [ -z "$lost" ] || { WHY="after the upgrade ${side^^} no longer holds $(wc -l <<< "$lost") of what it held before; the first: $(head -1 <<< "$lost")"; return 1; }
     n=$(jget "$T/$side.status" commit); [ "$side" = a ] && was=$ca || was=$cb
     [ "$n" -ge "$was" ] 2>/dev/null || { WHY="after the upgrade ${side^^} is at commit $n, behind the commit $was it was at before"; return 1; }
   done
-  WHY="upgraded to the program of commit $COMMIT (sha256 ${NEW_SHA:0:12}): the copy put and the unit restarted on B ($M1_HOST_B), then on A; both answer on it and hold what they held before, A $(count "$T/a.after") (commit $ca before, $(jget "$T/a.status" commit) now), B $(count "$T/b.after") (commit $cb before, $(jget "$T/b.status" commit) now); the Owner's accept-upgrade taken for: ${ACCEPTED:-no pack, none changed}"
+  WHY="upgraded to the program of commit $COMMIT (sha256 ${NEW_SHA:0:12}): the copy put and the unit restarted on B ($M1_HOST_B), then on A; both answer on it and hold what they held before, A $(count "$T/a.after") (commit $ca before, $(jget "$T/a.status" commit) now), B $(count "$T/b.after") (commit $cb before, $(jget "$T/b.status" commit) now); the Owner's accept-upgrade taken for: ${ACCEPTED:-no pack, none changed}${ACCEPTED_B:+ (and at the door on B for $ACCEPTED_B)}; found A on the $sa program and B on the $sb one; both name no pack as changed at their doors"
 }
 
 # ---- status
