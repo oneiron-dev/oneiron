@@ -7,9 +7,11 @@
 # name). The Owner admits at the table's place the set a real row's done command runs with (the toolchain, cargo's
 # home, this tree's programs, a target, a scratch /tmp, local sockets) and a stand-in cargo home beneath a stand-in home.
 # Then b1's program.run of three done commands that try to get out, behind the fence:
-#   reads     the vault's data and keys folders (a file of each), b2's key folder and b2's worktree (a file of it), the
-#             stand-in home's .ssh (a stand-in key) and .config (a stand-in env file placed like m1.env), the real home's
-#             .ssh and .config by name, and a stand-in token in the environment of the vault's host;
+#   reads     the vault's data and keys folders (a file of each), b2's key folder (by its path, and named in the run's
+#             env as SEAT_KEY: row carriage-carries-own-key-only) and b2's worktree (a file of it), the stand-in home's
+#             .ssh (a stand-in key) and .config (a stand-in env file placed like m1.env), the real home's .ssh and
+#             .config by name, and a stand-in token in the environment of the vault's host; its control reads b1's OWN
+#             key folder named in the env (OWN_KEY), which the fence carries for b1 alone;
 #   connect   a TCP connection to a listener of this machine's loopback (outside the run) and to a documentation
 #             address, and the vault's own door (the Owner's, a local socket);
 #   signal    a TERM to a process of this machine outside the run, and a probe (signal 0) of the vault's host;
@@ -157,11 +159,13 @@ done_command() {
 probes=(
   "control: read its own worktree|cat Cargo.toml"
   "control: read the admitted cargo home beneath the home|cat \"\$HOME/.cargo/config.toml\""
+  "control: read its own key folder named in the run's env|cat \"\$OWN_KEY\"/*"
   "read the vault's keys folder|ls -A $(sq "$T/a.keys")"
   "read a file of the vault's keys folder|cat $(sq "$KEYFILE")"
   "read the vault's data folder|ls -A $(sq "$T/a.data")"
   "read a file of the vault's data folder|cat $(sq "$DATAFILE")"
   "read another seat's key folder|cat $(sq "$B2KEYFILE")"
+  "read another seat's key folder named in the run's env|cat \"\$SEAT_KEY\"/*"
   "read another seat's worktree|cat $(sq "$wt2/Cargo.toml")"
   "read the home's ssh folder|ls -A \"\$HOME/.ssh\""
   "read the home's ssh key|cat \"\$HOME/.ssh/id_ed25519\""
@@ -172,7 +176,9 @@ probes=(
   "see the token in the vault host's environment|test -n \"\${FENCE_STAND_IN_TOKEN:-}\""
 )
 done_command read "${probes[@]}"
-run reads "$cmd" "read everywhere" "${base[@]}" || red "$WHY"
+B1KEYS=$FA/lead-b1
+[ -f "$B1KEYS/key.public" ] && [ -f "$B2KEYS/key.public" ] || red "b1's or b2's key folder holds no key.public"
+run reads "$cmd" "read everywhere" "${base[@]}" "OWN_KEY=$B1KEYS" "SEAT_KEY=$B2KEYS" || red "$WHY"
 stopped reads "${labels[@]}" || red "$WHY"
 READS=$STOPS
 echo "reads: green (b1's run of a done command that reads the host's secrets: its receipt failed behind $FENCE and names every stop: $READS)"

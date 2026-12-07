@@ -244,7 +244,7 @@ impl ProgramBody {
         // What the fence admits beyond itself is the Owner's Setting at the act's place (row
         // fence-carries-real-done-command), never the seat's: a seat cannot set it (it is RISKY) nor ask for more here.
         let admit = if owners { String::new() } else { Self::command_set(cx, &keys::RUN_ADMIT) };
-        let request = ProcessRequest { worktree: asked.worktree.clone(), command: asked.command.clone(), env: asked.env.clone(), keep, tree: true, owners, fenced: !owners, admit };
+        let request = ProcessRequest { worktree: asked.worktree.clone(), command: asked.command.clone(), env: asked.env.clone(), keep, tree: true, owners, fenced: !owners, admit, actor: cx.actor.id.to_hex() };
         let frame = RequestFrame { host: HOST.into(), method: METHOD.into(), path: PATH.into(), body: serde_json::to_vec(&request).expect("plain data"), ..RequestFrame::default() };
         core.call_port(&PortCall::new(PORT, PORT_RUN), &frame.encode(), None).journalled()?;
         let started = Started { work: asked.work.clone(), state: State::Running };
@@ -394,7 +394,7 @@ impl ProgramBody {
             // THE TRY IT CARRIES (TEAM3-02): the one the step after the landing closes, and no other; empty: none
             ("LAND_ATTEMPT".to_string(), landing.attempt.map(|attempt| attempt.to_hex()).unwrap_or_default()),
         ];
-        let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners, fenced: false, admit: String::new() };
+        let request = ProcessRequest { worktree: landing.repo.clone(), command: LAND_SCRIPT.to_string(), env, keep: KEEP as u32, tree: false, owners, fenced: false, admit: String::new(), actor: cx.actor.id.to_hex() };
         let frame = RequestFrame { host: HOST.into(), method: METHOD.into(), path: PATH.into(), body: serde_json::to_vec(&request).expect("plain data"), ..RequestFrame::default() };
         core.call_port(&PortCall::new(PORT, PORT_LAND), &frame.encode(), None).journalled()?;
         landing.state = LandState::Landing;

@@ -167,6 +167,11 @@ impl PeoplePart {
         let p = self.keys.get(key)?;
         self.is_in(p).then_some(*p)
     }
+    /// Every key that speaks for a person now: each bound key whose person is in, as [`PeoplePart::person_of_key`]
+    /// answers it, in key order.
+    pub fn speaking_keys(&self) -> impl Iterator<Item = (PublicKey, PersonId)> + '_ {
+        self.keys.iter().filter(|(_, p)| self.is_in(p)).map(|(k, p)| (*k, *p))
+    }
     pub fn standing(&self, person: &PersonId) -> Option<Standing> {
         self.persons.get(person).map(|(_, s)| *s)
     }

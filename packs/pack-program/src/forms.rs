@@ -194,6 +194,11 @@ pub struct ProcessRequest {
     /// at the act's place, for a seat's run; empty: nothing (and always for the Owner's own, which is not fenced).
     #[serde(default)]
     pub admit: String,
+    /// Who asked the run: the act's proved actor, as hex (row carriage-carries-own-key-only). The host carries into
+    /// a seat's fenced run a key folder its env names only when that folder's key speaks for this person; none or
+    /// empty: no key folder is carried.
+    #[serde(default)]
+    pub actor: String,
 }
 
 /// The host's answer (the body of the far answer, as JSON).

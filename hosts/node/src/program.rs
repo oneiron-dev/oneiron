@@ -187,8 +187,10 @@ impl Program {
         let network = network_of(&compiled, &[], DEADLINE, LARGEST_ANSWER);
         let mut opening = Opening { compiled, bodies, forms, network, ..Opening::on_this_machine(data.into(), keys.into()) };
         // A program may run for minutes and may ask this machine's own door: its port sends beside the host's loop.
-        // A seat's program reaches neither of the vault's folders (`ProcessPort`, row seat-sandbox).
-        opening.ports.outside.insert(Name::new("program.process"), Arc::new(ProcessPort::of_vault(data, keys, &[], &[])));
+        // A seat's program reaches neither of the vault's folders (`ProcessPort`, row seat-sandbox), and is carried
+        // no key folder but its own (the host keeps `speakers` current: row carriage-carries-own-key-only).
+        let port = ProcessPort::of_vault(data, keys, &[], &[]).with_speakers(opening.speakers.clone());
+        opening.ports.outside.insert(Name::new("program.process"), Arc::new(port));
         opening.beside.push(Name::new("program.process"));
         opening
     }
@@ -275,7 +277,8 @@ impl Program {
         }
         println!("code runner: {}", if opening.ports.runner.is_some() { "python3 behind host.fence.linux_landlock_run" } else { "none (every start is refused)" });
         let kept: Vec<&str> = seats.into_iter().collect();
-        opening.ports.outside.insert(Name::new("program.process"), Arc::new(ProcessPort::of_vault(data, keys, &hidden, &kept)));
+        let port = ProcessPort::of_vault(data, keys, &hidden, &kept).with_speakers(opening.speakers.clone());
+        opening.ports.outside.insert(Name::new("program.process"), Arc::new(port));
         let network = network_of(&opening.compiled, &reach, deadline, largest_answer);
         for (name, reached) in &network.leads_to {
             match reached.address {

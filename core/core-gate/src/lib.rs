@@ -297,6 +297,13 @@ impl Gate {
         self.folded.people.first_person()
     }
 
+    /// Every key that speaks for a person now (bound to them, and they are in), with that person, as People's part
+    /// stands: what the host's process port reads to carry a key folder into a seat's fenced run only for the person
+    /// the key speaks for. A read of who holds which key, never a proof.
+    pub fn speaking_keys(&self) -> Vec<(core_secret::PublicKey, core_people::PersonId)> {
+        self.folded.people.speaking_keys().collect()
+    }
+
     /// The authority key of the first person's recovery root, as People's part stands: the public key that names
     /// the kit which is their way back in. `None` while they have none.
     pub fn first_recovery_root(&self) -> Option<core_secret::PublicKey> {

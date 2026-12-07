@@ -26,12 +26,38 @@ use super::confine::{BWRAP, Confine};
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_pack_api::FarAnswer;
+use core_secret::PublicKey;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Instant;
+
+/// WHO EACH KEY SPEAKS FOR (row carriage-carries-own-key-only): every key bound to a person who is in, with that
+/// person, as the vault's People's part stood at one commit (`core_gate::Gate::speaking_keys`). The host writes it
+/// before each tick and each call when its commit moved; the process port reads it, on whatever thread it sends, to
+/// carry a key folder into a seat's fenced run only for the person who asked the run. Never written: no key speaks.
+#[derive(Clone, Debug, Default)]
+pub struct Speakers(Arc<RwLock<(Option<u64>, BTreeMap<PublicKey, Id>)>>);
+
+impl Speakers {
+    /// True when what is kept was not read at the commit `seq`.
+    pub fn stale_at(&self, seq: u64) -> bool {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).0 != Some(seq)
+    }
+    /// Keeps `keys` as read at the commit `seq`, in place of what was kept.
+    pub fn set(&self, seq: u64, keys: impl IntoIterator<Item = (PublicKey, core_people::PersonId)>) {
+        let keys = keys.into_iter().map(|(key, person)| (key, person.0)).collect();
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = (Some(seq), keys);
+    }
+    /// The person `key` speaks for, as last kept; none: it speaks for nobody.
+    pub fn person_of(&self, key: &PublicKey) -> Option<Id> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner).1.get(key).copied()
+    }
+}
 
 /// Runs a program on this machine, as this file says; a program that is not the Owner's own runs confined so.
 #[derive(Clone, Debug, Default)]
@@ -40,6 +66,8 @@ pub struct ProcessPort {
     /// The seats' side of the door (the socket the host serves seats at): the fence of a seat's run carries it (row
     /// seat-sandbox-green-behind-fence).
     pub doors: Vec<std::path::PathBuf>,
+    /// Who each key speaks for: a key folder is carried into a seat's run only for the person its key speaks for.
+    pub speakers: Speakers,
 }
 
 impl ProcessPort {
@@ -48,22 +76,30 @@ impl ProcessPort {
     pub fn of_vault(data: &str, keys: &str, hidden: &[String], kept: &[&str]) -> ProcessPort {
         let mut folders = vec![data.to_string(), keys.to_string()];
         folders.extend(hidden.iter().cloned());
-        ProcessPort { confine: Confine::new(&folders, kept), doors: kept.iter().map(std::path::PathBuf::from).collect() }
+        ProcessPort { confine: Confine::new(&folders, kept), doors: kept.iter().map(std::path::PathBuf::from).collect(), speakers: Speakers::default() }
+    }
+
+    /// This port, reading who each key speaks for in `speakers` (the host's own, [`crate::Host`] keeps it current).
+    pub fn with_speakers(self, speakers: Speakers) -> ProcessPort {
+        ProcessPort { speakers, ..self }
     }
 
     /// THE SEAT'S CARRIAGE (row seat-sandbox-green-behind-fence; q69, direction 4): the words the sandbox runner's
     /// `--carry` takes for every seat's run, a fixed set this program gives and never the seat's request: the git folder
     /// its worktree commits into (`git`), the seats' side of the door (`door:`), and the seat's own key folder
-    /// (`key:`): a folder the run's environment names that opens as a key of its own (`key new` made it) and is no
-    /// folder of the vault's nor holds one (the data, the keys and each folder hidden from a seat).
-    fn carriage(&self, env: &[(String, String)]) -> String {
+    /// (`key:`): a folder the run's environment names that opens as a key of its own (`key new` made it), is no
+    /// folder of the vault's nor holds one (the data, the keys and each folder hidden from a seat), AND whose key
+    /// speaks for `actor`, the person who asked the run (row carriage-carries-own-key-only): another seat's key
+    /// folder named in the env, or a key bound to nobody, is not carried, and the fence keeps the run out of it.
+    fn carriage(&self, env: &[(String, String)], actor: &str) -> String {
         let hidden = self.confine.hidden_now();
         let doors = self.doors.iter().filter_map(|d| std::fs::canonicalize(d).ok()).map(|d| format!("door:{}", d.display()));
         let mut keys: Vec<String> = Vec::new();
         for (_, value) in env {
             let Ok(folder) = std::fs::canonicalize(value) else { continue };
             let theirs = hidden.iter().any(|h| folder.starts_with(h) || h.starts_with(&folder));
-            if folder.is_dir() && !theirs && crate::door::OwnKey::open(&folder).is_ok() {
+            let speaks = |key: crate::door::OwnKey| self.speakers.person_of(&key.public()).is_some_and(|person| !actor.is_empty() && person.to_hex() == actor);
+            if folder.is_dir() && !theirs && crate::door::OwnKey::open(&folder).is_ok_and(speaks) {
                 let word = format!("key:{}", folder.display());
                 if !keys.contains(&word) && !word.contains(char::is_whitespace) {
                     keys.push(word);
@@ -96,6 +132,9 @@ struct Asked {
     /// `program.run.admit` at the act's place, as the pack read it; empty: nothing.
     #[serde(default)]
     admit: String,
+    /// Who asked the run, as hex (the act's proved actor): a key folder is carried for this person's own key alone.
+    #[serde(default)]
+    actor: String,
 }
 
 /// The commit the worktree stands at and whether its tracked files differ from it; none when it is no git tree.
@@ -177,7 +216,7 @@ impl OutsidePort for ProcessPort {
             (Some(this), false, true) => {
                 let mut command = Command::new(this);
                 let pairs: Vec<String> = asked.env.iter().map(|(name, value)| format!("{name}={value}")).collect();
-                command.args(["sandbox-run", "--sh", "--keep", &asked.keep.to_string(), "--carry", &self.carriage(&asked.env)]);
+                command.args(["sandbox-run", "--sh", "--keep", &asked.keep.to_string(), "--carry", &self.carriage(&asked.env, &asked.actor)]);
                 if !asked.admit.trim().is_empty() {
                     command.args(["--admit", asked.admit.trim()]);
                 }
@@ -316,6 +355,30 @@ mod tests {
         assert!(matches!(ProcessPort::default().send(act(), &request), SendOutcome::Failed { .. }), "no folder, no run");
         assert!(matches!(ProcessPort::default().look_up(act(), &request), LookUp::CannotTell));
         assert_eq!(body["tree"], Value::Null, "no tree was asked for");
+    }
+
+    /// Row carriage-carries-own-key-only: a key folder named in a seat's env is carried only when its key speaks for
+    /// the person who asked the run; another person's, a key that speaks for nobody, and a run with no actor carry none.
+    #[test]
+    fn the_carriage_carries_a_key_folder_only_for_the_person_its_key_speaks_for() {
+        let dir = tempfile::tempdir().expect("a folder for two keys");
+        let (own, other, nobody) = (dir.path().join("own"), dir.path().join("other"), dir.path().join("nobody"));
+        let key = |at: &Path| crate::door::OwnKey::make(at).expect("a key is made").public();
+        let (own_key, other_key) = (key(&own), key(&other));
+        key(&nobody);
+        let (me, them) = (core_people::PersonId::of(&[b"me".as_slice()]), core_people::PersonId::of(&[b"them".as_slice()]));
+        let port = ProcessPort::default();
+        port.speakers.set(1, [(own_key, me), (other_key, them)]);
+        assert!(!port.speakers.stale_at(1) && port.speakers.stale_at(2), "what is kept is read at one commit");
+        let env: Vec<(String, String)> = [("OWN_KEY", &own), ("SEAT_KEY", &other), ("NOBODY_KEY", &nobody)].iter().map(|(n, at)| (n.to_string(), at.to_string_lossy().into_owned())).collect();
+        let word = |at: &Path| format!("key:{}", std::fs::canonicalize(at).expect("the folder is there").display());
+        let mine = port.carriage(&env, &me.id().to_hex());
+        assert!(mine.split(' ').any(|w| w == word(&own)), "the asker's own key folder is carried: {mine}");
+        assert!(!mine.contains(&word(&other)) && !mine.contains(&word(&nobody)), "no other key folder is carried: {mine}");
+        let theirs = port.carriage(&env, &them.id().to_hex());
+        assert!(theirs.split(' ').any(|w| w == word(&other)) && !theirs.contains(&word(&own)), "each person is carried their own: {theirs}");
+        assert_eq!(port.carriage(&env, ""), "git", "a run that names no actor is carried no key folder");
+        assert_eq!(ProcessPort::default().carriage(&env, &me.id().to_hex()), "git", "a key that speaks for nobody is not carried");
     }
 
     #[test]

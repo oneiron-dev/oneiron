@@ -99,6 +99,9 @@ pub struct Opening {
     /// The outside ports handed in under `ports` whose sends run beside the host's loop once it serves
     /// ([`outside::Beside`]): a port whose far side takes minutes (a program that runs on this machine).
     pub beside: Vec<Name>,
+    /// Who each key speaks for, kept current by the host for the ports that read it (the process port carries a
+    /// key folder into a seat's run only for the person its key speaks for: row carriage-carries-own-key-only).
+    pub speakers: outside::Speakers,
 }
 
 /// The first line of a recovery kit's text. The second line is the kit's seed, 64 hex characters: the seed alone
@@ -243,6 +246,7 @@ impl Opening {
             carriage: Carriage::default(),
             recovery_kit: Vec::new(),
             beside: Vec::new(),
+            speakers: outside::Speakers::default(),
         }
     }
 }
@@ -301,6 +305,9 @@ pub struct Host {
     /// Set once the host's loop serves ([`Host::serve_with_seats`]): from then on the ports with an awaited send run
     /// their sends beside it ([`outside::Beside`]).
     serving: Arc<AtomicBool>,
+    /// Who each key speaks for, as the Gate's People's part stands: written when the commit moved, before each tick
+    /// and each call ([`Host::speakers_now`]).
+    speakers: outside::Speakers,
 }
 
 /// What the loop knows of its hand-overs to one machine. Its progress with that machine is `applied`, and that moves
@@ -350,7 +357,7 @@ pub struct Turn {
 impl Host {
     /// Opens the vault in the folders given; on an empty folder, makes it.
     pub fn open(opening: Opening) -> Result<Host, Refusal> {
-        let Opening { data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network, mut ports, line_raise_allowed, carriage, recovery_kit, beside } = opening;
+        let Opening { data, keys, start, first_person, compiled, bodies, forms, clock, random, path, network, mut ports, line_raise_allowed, carriage, recovery_kit, beside, speakers } = opening;
         let mut keystore = Keystore::open(&keys)?;
         // The first recovery root of a vault this open makes (start A) is a kit's. Its seed is drawn here; its two
         // keys are held in memory for the rooting's proof of possession and are in no file of the keystore; its text
@@ -399,7 +406,7 @@ impl Host {
         files.keep = kit_key.is_some() && gate.first_recovery_root() == kit_key;
         let kit = kit.filter(|_| files.keep).map(|seed| kit_text(&seed));
         let (met, handed, owed, pieces, waiting) = Default::default();
-        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None, keys_stated: false, keys_tried_at: None, kit, serving })
+        Ok(Host { gate, clock, path, asked: BTreeMap::new(), place_from_input, linked, forms, carriage, met, handed, owed, pieces, waiting, next: 0, given: None, keys_stated: false, keys_tried_at: None, kit, serving, speakers })
     }
 
     /// The text of the recovery kit of the vault this open made, once: the kit's seed is in no file this program
@@ -425,6 +432,7 @@ impl Host {
         let times = self.clock.now();
         let asked = self.asked.remove(&req.call).unwrap_or(times);
         let verb = req.verb.clone();
+        self.speakers_now();
         let answer = self.gate.call_asked_at(req, asked, times);
         self.meet_paired(&verb, &answer);
         answer
@@ -444,6 +452,7 @@ impl Host {
     pub fn call_with_this_machines_key(&mut self, call: CallId, verb: Name, input: Vec<u8>, place: Place) -> Option<CallAnswer> {
         let times = self.clock.now();
         let presented = self.gate.present_signing_key(call, times)?;
+        self.speakers_now();
         let answer = self.gate.call(CallReq { call, verb: verb.clone(), input, presented, for_whom: None, place }, times);
         self.meet_paired(&verb, &answer);
         Some(answer)
@@ -470,7 +479,17 @@ impl Host {
 
     /// One tick at the time the host reads.
     pub fn tick(&mut self, budget: TickBudget) -> TickReport {
+        self.speakers_now();
         self.gate.tick(self.clock.now(), budget)
+    }
+
+    /// Who each key speaks for, read again from the Gate when its commit moved since the last read (row
+    /// carriage-carries-own-key-only): a port that sends in this tick or call reads the vault as it stands.
+    fn speakers_now(&self) {
+        let seq = self.gate.seq();
+        if self.speakers.stale_at(seq) {
+            self.speakers.set(seq, self.gate.speaking_keys());
+        }
     }
 
     /// Hands what has arrived for this machine to the Gate: one `receive` for each run of units of one sender, in the
