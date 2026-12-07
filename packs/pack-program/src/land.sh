@@ -9,6 +9,13 @@
 # failed by name, holding nothing). The locks are the kernel's (flock): a landing that is killed frees its turn. When
 # its turn comes the target is fetched from the remote and the branch is squashed onto the target AS IT STANDS THEN.
 # A push still refused because the remote moved from outside: fetch, merge, scan and push again, at most 3 times.
+# THE STEP AFTER THE LANDING (TEAM2-13): what the caller of program.land does once its landing has landed (the row's
+# finish, the table's copy outside) is not lost when that caller is gone. A caller may leave it, while this landing
+# runs, as a bash program in the repository's git folder: oneiron-land/after/<the work id in hex>. It is run once the
+# target has moved, BEFORE this program says landed (whoever reads the landing landed reads what that step did), with
+# LAND_COMMIT (the landed commit) and LAND_SCAN (the scan's line said below) beside the inputs; its output is its own
+# (nothing of it is said here) and its exit does not change the landing, which stands pushed. Every end of the landing
+# takes the file away (and the lock <file>.caller beside it, its caller's: tools/m2/lane.sh), run or not.
 # In (the environment): LAND_WORK, LAND_BRANCH, LAND_HEAD, LAND_TARGET, LAND_REMOTE, and LAND_PRIVATE: a file of this
 # machine's own patterns (host names, account names, private paths; one extended regular expression a line), never
 # in a repository; empty: none.
@@ -18,9 +25,9 @@
 #   LAND handed-back <why> | <the files of the conflict, a tab between two>
 #   LAND failed <why>
 set -u
-wt=""; mine=""
+wt=""; mine=""; after=""
 cleanup() { [ -n "$wt" ] && { git worktree remove --force "$wt" > /dev/null 2>&1; rm -rf "$wt"; git worktree prune > /dev/null 2>&1; }; wt=""; }
-release() { cleanup; [ -n "$mine" ] && rm -f "$mine"; mine=""; }
+release() { cleanup; [ -n "$mine" ] && rm -f "$mine"; mine=""; [ -n "$after" ] && rm -f "$after" "$after.caller"; after=""; }
 trap release EXIT
 trap 'exit 143' TERM INT HUP
 say() { printf 'LAND %s\n' "$*"; exit 0; }
@@ -35,6 +42,7 @@ command -v flock > /dev/null 2>&1 || say "failed this machine has no flock (util
 # number's file waited for. A file whose lock is free is a landing that ended (or was killed): its worktree goes.
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd) || say "failed the git folder of $PWD is not found"
 q="$common/oneiron-land/$(printf '%s' "$LAND_TARGET" | od -An -tx1 | tr -d ' \n')"
+after="$(cd "$common" && pwd -P)/oneiron-land/after/$(printf '%s' "$LAND_WORK" | od -An -tx1 | tr -d ' \n')"
 mkdir -p "$q" || say "failed no folder for the turn in $q"
 secs=${LAND_TURN_SECS:-900}; until=$(( $(date +%s) + secs ))
 exec 8>> "$q/draw"
@@ -141,4 +149,9 @@ if [ -z "$local_now" ] || git merge-base --is-ancestor "$local_now" "$tip" 2> /d
   else git update-ref "refs/heads/$LAND_TARGET" "$tip" ${local_now:+"$local_now"}; fi || say "failed $LAND_TARGET moved during the landing; the remote holds $tip"
 else moved="; the repository's own $LAND_TARGET holds commits the remote does not and was left at $(git rev-parse --short "$local_now")"; fi
 [ "$tries" -eq 1 ] || moved="$moved; pushed at try $tries (the remote moved from outside)"
-say "landed $tip | ran before the push: $line, 0 hits$moved"
+scan="ran before the push: $line, 0 hits$moved"
+# the step after the landing, left by its caller: run before the landing is said landed
+if [ -f "$after" ]; then
+  LAND_COMMIT=$tip LAND_SCAN=$scan bash "$after" < /dev/null > /dev/null 2>&1 9>&- 8>&- || :
+fi
+say "landed $tip | $scan"

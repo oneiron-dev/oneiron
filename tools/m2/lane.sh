@@ -736,16 +736,28 @@ seat_inputs() {
 }
 
 lane_land() {
-  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" i commit branch scan line undone="" state holder
+  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" i
   if [ -n "$SEAT_ONLY" ]; then :; else attached "$name" && table_place || return 1; fi
   ask "program.land of $work as $name on A" "$T/land" lead_a call program.land --place "$TABLE" \
     "$(python3 -I -c 'import json, sys; print(json.dumps(dict(zip(("work", "target", "remote", "private"), sys.argv[1:]))))' "$work" "$target" "$remote" "$private")" || return 1
+  lane_land_leave "$name" "$work"
   for i in $(seq 1 "${M2_LAND_SECS:-900}"); do
     lead_a call program.landing --place "$TABLE" "\"$work\"" > "$T/landing" 2> "$T/landing.err"
     reads=$(jget "$T/landing" reads 2> /dev/null); [ -n "$reads" ] && [ "$reads" != landing ] && break; sleep 1
   done
+  # this caller waits no longer: its hold ends (a landing still landing runs the close it left); a landing that ended
+  # and did not run that close (it did not land, or never started) has it taken away
+  lane_land_hold_off
+  [ -z "$LAND_LEFT" ] || [ -z "$reads" ] || [ "$reads" = landing ] || rm -f "$LAND_LEFT" "$LAND_LEFT.caller"
   [ "$reads" = landed ] || { WHY="the landing of $work reads ${reads:-nothing}: $(first "$T/landing.err" "$T/landing")"; return 1; }
-  commit=$(jget "$T/landing" commit); branch=$(jget "$T/landing" branch); scan=$(jget "$T/landing" scan)
+  lane_land_close "$name" "$work" "$(jget "$T/landing" commit)" "$(jget "$T/landing" branch)" "$(jget "$T/landing" scan)"
+}
+
+# lane_land_close <builder> <work> <commit> <branch> <scan>: what lane_land does once the landing landed: the row's
+# finish and the table's export, with its answer (WHY, and green or red); run by the caller, or by the landing itself
+# in the step the caller left (lane_land_leave)
+lane_land_close() {
+  local name=$1 work=$2 commit=$3 branch=$4 scan=$5 line undone="" state holder
   line="$work landed at $commit from $branch ($scan)"
   # the landing stands from here on: a refusal of the row's read or of its finish is said, and the table is exported
   # all the same (TEAM-15); the answer is then red, the row not done. GREEN ONLY WITH THE ROW CLOSED (TEAM-16): finished
@@ -780,6 +792,60 @@ lane_land() {
   # stands and `lane.sh export` writes it again
   [ -z "$undone" ] || return 1
   return 0
+}
+
+# THE CLOSE OUTLIVES ITS CALLER (TEAM2-13): a caller that ends once the door accepted program.land (a builder that
+# disconnects) would leave the landing landed, its row taken and no copy of the table outside. So lane_land leaves its
+# own close with the landing: lane_land_leave writes, while the landing runs, a bash program in the repository's git
+# folder (oneiron-land/after/<the work id in hex>, packs/pack-program/src/land.sh) that the landing runs once it landed
+# and before it reads landed: the kit (this file, sourced anew), this shell's variables (of its exported environment
+# only M1_*, M2_*, ONEIRON_*, P and TABLE), then lane_land_after. THE CALLER HOLDS IT while it waits: a lock (flock) on
+# <that file>.caller, taken before the file is written and let go when its wait ends. A landing whose caller still holds
+# it leaves the close to that caller, as before; a landing whose caller is gone (or gave up waiting) closes the row and
+# exports the table itself, so whoever reads it landed reads the row closed and the copy outside.
+# LAND_LEFT: the file left, or none (no repository at hand, no flock: the caller closes alone, as before); LAND_HOLD:
+# the caller's descriptor of the lock.
+LAND_LEFT=""; LAND_HOLD=""
+lane_land_leave() {
+  local name=$1 work=$2 repo common
+  LAND_LEFT=""; lane_land_hold_off
+  [ "$(jget "$T/land" reads 2> /dev/null)" = landing ] || return 0
+  command -v flock > /dev/null 2>&1 || return 0
+  repo=$(jget "$T/land" repo 2> /dev/null) && [ -n "$repo" ] && [ -d "$repo" ] || return 0
+  common=$(cd "$repo" 2> /dev/null && cd "$(git rev-parse --git-common-dir 2> /dev/null)" 2> /dev/null && pwd -P) || return 0
+  LAND_LEFT="$common/oneiron-land/after/$(printf '%s' "$work" | od -An -tx1 | tr -d ' \n')"
+  ( umask 077; mkdir -p "${LAND_LEFT%/*}" && : >> "$LAND_LEFT.caller" ) 2> /dev/null && exec {LAND_HOLD}>> "$LAND_LEFT.caller" \
+    && flock -n "$LAND_HOLD" && ( umask 077; lane_land_step "$name" "$work" > "$LAND_LEFT.part" && mv -f "$LAND_LEFT.part" "$LAND_LEFT" ) 2> /dev/null \
+    || { rm -f "$LAND_LEFT.part" 2> /dev/null; lane_land_hold_off; LAND_LEFT=""; }
+  return 0
+}
+lane_land_hold_off() { [ -z "$LAND_HOLD" ] || exec {LAND_HOLD}>&-; LAND_HOLD=""; }
+lane_land_step() {
+  local v said flags
+  printf '%s\n' '#!/usr/bin/env bash' "# the close of the landing of $2 as $1, left by tools/m2/lane.sh (lane_land_leave)" 'set -uo pipefail'
+  printf '. %q\n' "$M2_LANE_HERE/lane.sh"
+  for v in $(compgen -v); do
+    case "$v" in BASH*|FUNCNAME|GROUPS|DIRSTACK|PIPESTATUS|LINENO|RANDOM|SRANDOM|SECONDS|HISTCMD|EPOCH*|PPID|UID|EUID|SHELLOPTS|PWD|OLDPWD|SHLVL|IFS|OPT*|PS[0-9]|_|COLUMNS|LINES|COPROC*|LAND_HOLD|v|said|flags) continue ;; esac
+    said=$(declare -p "$v" 2> /dev/null) || continue
+    flags=${said#declare -}; flags=${flags%% *}
+    case "$flags" in *r*|*n*) continue ;; esac
+    case "$flags" in *x*) case "$v" in M1_*|M2_*|ONEIRON_*|P|TABLE) ;; *) continue ;; esac ;; esac
+    printf '%s\n' "$said"
+  done
+  printf 'lane_land_after %q %q\n' "$1" "$2"
+}
+# lane_land_after <builder> <work>: in the landing, once it landed (LAND_COMMIT, LAND_BRANCH, LAND_SCAN): nothing while the
+# caller holds its wait; else lane_land_close, in a scratch of its own. A landing a seat asked for runs confined
+# (hosts/node/src/outside/process.rs): it reaches the seats' side of the door and no Owner's door, so every call of this
+# close is the builder's own, with its key, at the table's place (SEAT_ONLY).
+lane_land_after() {
+  local rc
+  flock -n "$LAND_LEFT.caller" true 2> /dev/null || return 0
+  T=$(mktemp -d) || return 1
+  SEAT_ONLY=1; [ -n "${SEAT_WHO:-}" ] || SEAT_WHO="$LEAD=$1"
+  WHY=""; lane_land_close "$1" "$2" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN"; rc=$?
+  rm -rf "$T"
+  return "$rc"
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
