@@ -4,9 +4,11 @@
 //! on a thread beside the host's loop, and the door answers while the program runs. It has no deadline, no cap and no
 //! sandbox. The program leads its own process group, and a host that goes while it runs takes that group with it.
 //!
-//! The request's body is JSON: `{"worktree","command","env","keep"}`. The answer's body is JSON too:
-//! `{"exit","millis","out","err"}`, where `out` and `err` are the last `keep` lines of the two outputs and
-//! `exit` is null when the program was ended by a signal.
+//! The request's body is JSON: `{"worktree","command","env","keep","tree"}`. The answer's body is JSON too:
+//! `{"exit","millis","out","err","tree"}`, where `out` and `err` are the last `keep` lines of the two outputs and
+//! `exit` is null when the program was ended by a signal. With `"tree": true` the port reads, BEFORE the program
+//! starts, the commit the worktree stands at and whether its tracked files differ from it (`git`), and answers it as
+//! `{"commit","changed"}`: the tree the run is a receipt of. Null: the worktree is no git tree.
 
 use core_base::fingerprint::Id;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
@@ -31,6 +33,16 @@ struct Asked {
     command: String,
     env: Vec<(String, String)>,
     keep: usize,
+    #[serde(default)]
+    tree: bool,
+}
+
+/// The commit the worktree stands at and whether its tracked files differ from it; none when it is no git tree.
+fn tree_of(worktree: &str) -> Option<serde_json::Value> {
+    let git = |args: &[&str]| Command::new("git").args(args).current_dir(worktree).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success());
+    let commit = String::from_utf8(git(&["rev-parse", "--verify", "HEAD^{commit}"])?.stdout).ok()?.trim().to_string();
+    let status = git(&["status", "--porcelain", "--untracked-files=no"])?;
+    Some(serde_json::json!({ "commit": commit, "changed": !status.stdout.is_empty() }))
 }
 
 /// The last `keep` lines of the file at `path`; bytes that are no text are read as if they were text, with a
@@ -57,6 +69,7 @@ impl OutsidePort for ProcessPort {
         if !Path::new(&asked.worktree).is_dir() {
             return SendOutcome::Failed { why: format!("the worktree {} is no folder", asked.worktree) };
         }
+        let tree = if asked.tree { tree_of(&asked.worktree) } else { None };
         let stamp = act.to_hex();
         let out_path = std::env::temp_dir().join(format!("host-node-program-{stamp}.out"));
         let err_path = std::env::temp_dir().join(format!("host-node-program-{stamp}.err"));
@@ -116,6 +129,7 @@ impl OutsidePort for ProcessPort {
             "millis": millis,
             "out": last_lines(&out_path, asked.keep),
             "err": last_lines(&err_path, asked.keep),
+            "tree": tree,
         });
         let _ = std::fs::remove_file(&out_path);
         let _ = std::fs::remove_file(&err_path);
@@ -179,5 +193,26 @@ mod tests {
         let request = wire(json!({ "worktree": missing, "command": "true", "env": [], "keep": 20 }));
         assert!(matches!(ProcessPort.send(act(), &request), SendOutcome::Failed { .. }), "no folder, no run");
         assert!(matches!(ProcessPort.look_up(act(), &request), LookUp::CannotTell));
+        assert_eq!(body["tree"], Value::Null, "no tree was asked for");
+    }
+
+    #[test]
+    fn a_run_asked_for_its_tree_answers_the_commit_it_started_on_and_whether_it_was_changed() {
+        let dir = tempfile::tempdir().expect("a folder for the run");
+        let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(dir.path()).output().expect("git runs").status.success(), "git {args:?}");
+        git(&["init", "-q"]);
+        std::fs::write(dir.path().join("a"), "one\n").expect("a file");
+        git(&["add", "a"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "one"]);
+        let head = String::from_utf8(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(dir.path()).output().expect("git runs").stdout).expect("text");
+        let worktree = dir.path().to_string_lossy().into_owned();
+        let body = |command: &str| {
+            let request = wire(json!({ "worktree": worktree, "command": command, "env": [], "keep": 20, "tree": true }));
+            let SendOutcome::Sent { answer } = ProcessPort.send(act(), &request) else { panic!("the run is sent") };
+            serde_json::from_slice::<Value>(&FarAnswer::read(&answer).expect("the answer reads").body).expect("JSON")
+        };
+        // the tree is read before the program starts: a program that changes a tracked file does not change it
+        assert_eq!(body("echo two > a")["tree"], json!({ "commit": head.trim(), "changed": false }));
+        assert_eq!(body("true")["tree"], json!({ "commit": head.trim(), "changed": true }));
     }
 }

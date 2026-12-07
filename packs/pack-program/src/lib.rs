@@ -1,11 +1,15 @@
 //! The pack `program` (M2, row m2-run): the Engine runs a builder's program in its worktree and keeps the run.
 //!
-//! [`verbs::RUN`] keeps the run under the caller's plain work id (who asked, what, where; `Running`) and journals one
-//! request to the host's port [`PORT`]: the host starts `sh -c <command>` in the worktree at its next turn, as its own
-//! user process beside its loop (the door answers while the program runs), and its answer (exit code, milliseconds, last lines) reaches [`verbs::OUTCOME`], which only the
-//! core calls. A run whose host stopped while the program ran is told "not confirmed" (the operation is never sent
-//! again) and is kept as `Cut`.
-//! [`verbs::READ`] reads a kept run and says how it reads against the expected output.
+//! [`verbs::RUN`] keeps the run as its own receipt under the caller's plain work id and its number there (who asked,
+//! what, where; `Running`); a work id takes any number of runs. It journals one request to the host's port [`PORT`]:
+//! the host reads the worktree's commit, starts `sh -c <command>` there at its next turn, as its own user process
+//! beside its loop (the door answers while the program runs), and its answer (the commit, exit code, milliseconds,
+//! last lines) reaches [`verbs::OUTCOME`], which only the core calls. A run whose host stopped while the program ran is
+//! told "not confirmed" (the operation is never sent again) and is kept as `Cut`.
+//! [`verbs::READ`] reads the newest run under a work id and says how it reads; [`verbs::RECEIPTS`] reads every run. A
+//! run PASSED only when it ended with exit 0 AND printed the expected lines last.
+//! [`verbs::LAND`] takes only a passed run of exactly the handed-in head, from a tree with no change beside that
+//! commit, under the row's work id; the landing names that receipt. Else it is refused, as [`words::NO_PASSED_RUN`].
 
 mod body;
 pub mod forms;
@@ -25,8 +29,10 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
 
-/// The kept runs, by work id; and which work a sent request belongs to, by the act it was sent under.
+/// The runs kept before receipts, by work id; and which work a sent request belongs to, by the act it was sent under.
 pub const RUN_ROW: Name = Name::new("program.run_kept");
+/// The receipts, one a run: by work id, a zero byte, and the run's number under it (four bytes, big end first).
+pub const RECEIPT_ROW: Name = Name::new("program.receipt");
 pub const SENT_ROW: Name = Name::new("program.sent");
 /// The landings, by the row's work id; and which landing a sent request belongs to, by the act it was sent under.
 pub const LANDING_ROW: Name = Name::new("program.landing_kept");
@@ -45,8 +51,10 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Write: keep the run and ask the host to start the program.
     pub const RUN: Name = Name::new("program.run");
-    /// Read: the kept run under a work id.
+    /// Read: the newest run under a work id.
     pub const READ: Name = Name::new("program.read");
+    /// Read: every run under a work id, each its own receipt, the first first.
+    pub const RECEIPTS: Name = Name::new("program.receipts");
     /// The entry only the core calls: what became of the run.
     pub const OUTCOME: Name = Name::new("program.outcome");
     /// Write: the row holds its branch and head commit and reads handed-in.
@@ -61,12 +69,13 @@ pub mod words {
     use core_pack_api::base::register::Name;
     pub const INPUT_UNREADABLE: Name = Name::new("program.input_unreadable");
     pub const NO_SUCH_RUN: Name = Name::new("program.no_such_run");
-    /// The work id is already kept: a run is told once under its id.
-    pub const WORK_KEPT: Name = Name::new("program.work_kept");
     pub const NO_SUCH_ENTRY: Name = Name::new("program.no_such_entry");
     /// Nothing is handed in under the work id: there is no branch to land.
     pub const NOT_HANDED_IN: Name = Name::new("program.not_handed_in");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, WORK_KEPT, NO_SUCH_ENTRY, NOT_HANDED_IN];
+    /// The landing found no passed run (exit 0 with the expected output) of exactly the handed-in head under the
+    /// row's work id: nothing was merged or pushed.
+    pub const NO_PASSED_RUN: Name = Name::new("program.no_passed_run");
+    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, NOT_HANDED_IN, NO_PASSED_RUN];
 }
 
 pub fn declaration() -> Declaration {
@@ -78,6 +87,7 @@ pub fn declaration() -> Declaration {
         KindDecl::new(SENT_ROW, SENT_ROW, Shape::Table),
         KindDecl::new(LANDING_ROW, LANDING_ROW, Shape::Table),
         KindDecl::new(LAND_SENT_ROW, LAND_SENT_ROW, Shape::Table),
+        KindDecl::new(RECEIPT_ROW, RECEIPT_ROW, Shape::Table),
     ];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
@@ -92,10 +102,18 @@ pub fn declaration() -> Declaration {
     // The landing is a program of the pack's own (land.sh) started through the same port.
     let mut land = VerbDecl::write(verbs::LAND, form::LAND_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_RUN);
     land.on_outcome = Some(verbs::OUTCOME);
-    d.verbs = vec![run, VerbDecl::read(verbs::READ, form::WORK, form::RUN_SEEN), outcome, hand_in, land, VerbDecl::read(verbs::LANDING, form::WORK, form::LANDING_SEEN)];
+    d.verbs = vec![
+        run,
+        VerbDecl::read(verbs::READ, form::WORK, form::RUN_SEEN),
+        VerbDecl::read(verbs::RECEIPTS, form::WORK, form::RUNS_SEEN),
+        outcome,
+        hand_in,
+        land,
+        VerbDecl::read(verbs::LANDING, form::WORK, form::LANDING_SEEN),
+    ];
     d.grant_asked.powers.insert(verbs::OUTCOME);
     d.requests.shapes = vec![RequestShape { host: HOST.into(), method: METHOD.into(), path: PATH.into(), class: RequestClass::Send }];
-    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: vec![RolePreset { role: MEMBER, powers: vec![verbs::RUN, verbs::READ, verbs::HAND_IN, verbs::LAND, verbs::LANDING] }] };
+    d.words = Words { purposes: Vec::new(), receipt_words: Vec::new(), error_words: words::ERRORS.to_vec(), role_presets: vec![RolePreset { role: MEMBER, powers: vec![verbs::RUN, verbs::READ, verbs::RECEIPTS, verbs::HAND_IN, verbs::LAND, verbs::LANDING] }] };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

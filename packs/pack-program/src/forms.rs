@@ -16,6 +16,7 @@ pub mod names {
     pub const HAND_IN_ARGS: Name = Name::new("program.form.hand_in_args");
     pub const LAND_ARGS: Name = Name::new("program.form.land_args");
     pub const LANDING_SEEN: Name = Name::new("program.form.landing_seen");
+    pub const RUNS_SEEN: Name = Name::new("program.form.runs_seen");
 }
 
 /// `program.run`: the caller's plain work id, the worktree (a folder on the machine whose door is asked), the command
@@ -61,6 +62,25 @@ pub struct RunRow {
     pub not_started: Option<String>,
 }
 
+/// The tree a run started on, as the host read it before it started the program: the commit checked out in the
+/// worktree, and whether the tracked files differed from that commit (a run of a changed tree is no run of the commit).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tree {
+    pub commit: String,
+    pub changed: bool,
+}
+
+/// One run's receipt, kept under its work id and its number there: each `program.run` is its own, named by the act
+/// it was asked under. The run's row is as a run was kept before receipts; the tree is the host's (none: the
+/// worktree is no git tree, or the host did not read it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptRow {
+    pub receipt: String,
+    pub number: u32,
+    pub run: RunRow,
+    pub tree: Option<Tree>,
+}
+
 /// The first line that differs: its number among the expected lines (1 first), what was expected, what was printed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Differs {
@@ -84,10 +104,21 @@ pub struct RunSeen {
     pub millis: u64,
     pub last_lines: Vec<String>,
     pub last_error_lines: Vec<String>,
-    /// `done command passed`, `did not print what it should`, `cut` or `running`.
+    /// `done command passed` (exit 0 WITH the expected lines printed last), `did not print what it should` (exit 0),
+    /// `exited <code>`, `ended by a signal`, `not started`, `cut` or `running`.
     pub reads: String,
     pub differs: Option<Differs>,
     pub not_started: Option<String>,
+    /// The receipt of this run (the act it was asked under) and its number under the work id, 1 first; none for a
+    /// run kept before receipts.
+    pub receipt: Option<String>,
+    pub number: u32,
+    /// The commit the worktree stood at when the program started, and whether its tracked files differed from it.
+    pub commit: Option<String>,
+    pub changed: bool,
+    /// The expected lines were the last lines printed; and it passed: ended with exit 0 and printed them.
+    pub printed: bool,
+    pub passed: bool,
 }
 
 /// The request to the host's process port (the body of the request frame, as JSON).
@@ -98,6 +129,9 @@ pub struct ProcessRequest {
     pub env: Vec<(String, String)>,
     /// How many last lines of each output the host keeps.
     pub keep: u32,
+    /// Read the worktree's commit, and whether its tracked files differ from it, before the program starts.
+    #[serde(default)]
+    pub tree: bool,
 }
 
 /// The host's answer (the body of the far answer, as JSON).
@@ -107,6 +141,9 @@ pub struct ProcessAnswer {
     pub millis: u64,
     pub out: Vec<String>,
     pub err: Vec<String>,
+    /// The tree the program started on, when it was asked for and the worktree is a git tree.
+    #[serde(default)]
+    pub tree: Option<Tree>,
 }
 
 /// `program.hand_in`: the row's plain work id, the folder of the repository on the machine whose door is asked, the
@@ -165,6 +202,40 @@ pub struct LandingSeen {
     pub hits: Vec<String>,
     pub files: Vec<String>,
     pub why: Option<String>,
+    /// The receipt the landing took: a passed run (exit 0 with the expected output) of exactly the handed-in head,
+    /// under the row's work id. None before a landing, and on a landing kept before receipts.
+    pub receipt: Option<String>,
+}
+
+/// A landing as it was kept before receipts: read in that form when the row does not read as [`LandingSeen`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LandingBefore {
+    pub work: String,
+    pub repo: String,
+    pub branch: String,
+    pub head: String,
+    pub handed_in_by: Id,
+    pub state: LandState,
+    pub reads: String,
+    pub target: Option<String>,
+    pub remote: Option<String>,
+    pub landed_by: Option<Id>,
+    pub machine: Option<Id>,
+    pub commit: Option<String>,
+    pub scan: Option<String>,
+    pub hits: Vec<String>,
+    pub files: Vec<String>,
+    pub why: Option<String>,
+}
+
+impl From<LandingBefore> for LandingSeen {
+    fn from(b: LandingBefore) -> LandingSeen {
+        LandingSeen {
+            work: b.work, repo: b.repo, branch: b.branch, head: b.head, handed_in_by: b.handed_in_by, state: b.state, reads: b.reads,
+            target: b.target, remote: b.remote, landed_by: b.landed_by, machine: b.machine, commit: b.commit, scan: b.scan,
+            hits: b.hits, files: b.files, why: b.why, receipt: None,
+        }
+    }
 }
 
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
@@ -179,4 +250,5 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<HandInArgs>(names::HAND_IN_ARGS);
     w.form::<LandArgs>(names::LAND_ARGS);
     w.form::<LandingSeen>(names::LANDING_SEEN);
+    w.form::<Vec<RunSeen>>(names::RUNS_SEEN);
 }

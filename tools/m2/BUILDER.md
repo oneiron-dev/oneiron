@@ -21,10 +21,13 @@ DIRECTION.md are called with tcall; notes.create of a plan or a result with call
 6. Work in your worktree on A (a git worktree of the lane's repository there, on branch row/<id>); commit.
 7. Run the done command through the Engine: `tcall program.run '{"work":"<task>","worktree":"<worktree>","command":"<done>",
    "expect":"<expected>","env":[["CARGO_BUILD_JOBS","4"],["RUST_TEST_THREADS","4"]]}'`, then `tcall program.read '"<task>"'`
-   until state is Ended: reads "done command passed", or the line that differs.
+   until state is Ended: reads "done command passed" (exit 0 WITH the expected output), or why not. Commit first: the run's
+   receipt holds the commit the worktree stood at. A failed run is mended and run again under the same task.
 8. Hand in: `tcall program.hand_in '{"work":"<task>","repo":"<repository>","branch":"row/<id>","head":"<commit>"}'`.
 9. Land: `tcall program.land '{"work":"<task>","target":"<the lane's branch>","remote":"<the lane's inside remote>",
-   "private":"<this machine's own patterns>"}'`, then `tcall program.landing '"<task>"'` until it is no longer landing:
+   "private":"<this machine's own patterns>"}'` (it takes only a passed run of exactly the handed-in head, else it is
+   refused as program.no_passed_run, and the landing names the receipt it took), then `tcall program.landing '"<task>"'`
+   until it is no longer landing:
    landed with its commit; stopped by the scan (the file named); handed back (the files of the conflict named: merge, again).
 10. Close the row: `call notes.create` with kind result (naming the commit); `tcall tasks.finish '{"task":"<task>",
     "attempt":null,"result":"landed <commit>","behind":null,"judged":null}'`.

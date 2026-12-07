@@ -9,8 +9,9 @@
 # machines named for it, its own key enrolled and copied to B); a member holds program.hand_in, program.land and
 # program.landing. The check makes a small git repository of its own on A and a bare remote of its own beside it (never
 # a public remote), with three branches: row/land-ok-<n> (merges), row/land-key-<n> (adds a file with a key shape, put
-# together at run time) and row/land-clash-<n> (changes the line row/land-ok-<n> changes). As the builder on A it hands
-# each in (the row holds its branch and head commit and reads handed-in) and lands it (program.land: the Engine merges
+# together at run time) and row/land-clash-<n> (changes the line row/land-ok-<n> changes). As the builder on A it runs
+# each branch's head through the Engine first (program.run in a worktree of its own, read passed: a landing takes only a
+# passed run of exactly the handed-in head, row row-run-receipt), then hands each in (the row holds its branch and head commit and reads handed-in) and lands it (program.land: the Engine merges
 # the branch into main in the repository, runs the scan before any push, pushes to the check's remote, and keeps the
 # commit and the scan's line on the row); the row is read as landed with that commit on A and on B, the remote holds
 # it, the key's branch is stopped before the push and named on its row, and the clashing branch is handed back with its
@@ -126,6 +127,20 @@ make_repo() {
   cd "$T" || return 1
 }
 
+# ran_at <work> <branch>: the branch's head run through the Engine as the builder on A, in a worktree of its own at that
+# head (`true`, no expected output), under the row's work id, and read passed
+ran_at() {
+  local work=$1 branch=$2 wt=$T/land/wt-$1 out=$T/$1.run r=$T/$1.read i
+  git -C "$REPO" worktree add -q --detach "$wt" "$branch" > "$out.wt" 2>&1 || { WHY="no worktree of $branch for its run: $(first "$out.wt")"; return 1; }
+  as_a call program.run "{\"work\":\"$work\",\"worktree\":\"$wt\",\"command\":\"true\",\"expect\":\"\",\"env\":[]}" > "$out" 2> "$out.err" \
+    || { WHY="program.run of $branch on A was refused: $(first "$out.err" "$out")"; return 1; }
+  for i in $(seq 1 60); do
+    as_a call program.read "\"$work\"" > "$r" 2> "$r.err"
+    [ "$(field "$r" passed)" = true ] && return 0
+    [ "$(field "$r" state)" = Ended ] && break; sleep 1
+  done
+  WHY="the run of $branch's head on A does not read passed: $(first "$r.err" "$r")"; return 1
+}
 # hand_in <work> <branch>: program.hand_in as the builder on A; the row holds that branch and head and reads handed-in
 hand_in() {
   local work=$1 branch=$2 out=$T/$1.hand head who
@@ -164,6 +179,7 @@ land_check() {
   need_a && need_pack notes && need_pack program && need_b || return 1
   make_builder || return 1; make_repo || return 1
   local ok="land-ok-$STAMP" key="land-key-$STAMP" clash="land-clash-$STAMP" commit scan at hits files
+  ran_at "$ok" "row/$ok" && ran_at "$key" "row/$key" && ran_at "$clash" "row/$clash" || return 1
   hand_in "$ok" "row/$ok" && hand_in "$key" "row/$key" && hand_in "$clash" "row/$clash" || return 1
   # the branch that merges: landed, its commit on main in the repository and on the check's remote, the scan's line
   land "$ok" || return 1

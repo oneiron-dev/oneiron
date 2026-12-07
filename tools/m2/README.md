@@ -106,6 +106,11 @@ its own at the host's next turn, and its end (exit code, milliseconds, last line
 told to `program.outcome` as every outcome. A caller waits for the end by asking `program.read "<work id>"` until `state` is
 `Ended` or `Cut`. Several programs run at once, and a program may ask the door of its own machine. A host that goes while a
 program runs takes the program with it; after the reopen that run reads `cut`.
+`bash tools/m2/run_receipt.sh` (row row-run-receipt): a landing inside takes only a passed run of the very head that is
+handed in. Each `program.run` is its own receipt under the work id (`program.receipts "<work id>"` reads them all; `program.read`
+the newest): the commit the host read in the worktree before the program started, whether tracked files differed from it, the
+exit code, and `passed` only at exit 0 WITH the expected lines printed last. `program.land` refuses by `program.no_passed_run` a
+hand-in with no passed run of exactly its head, and the landing names the receipt it took. Alone, in its own vault on A.
 `M1_HOST_B=<host> bash tools/m2/vault_outlives.sh` (row vault-upgrade): a vault outlives the code that wrote it. Alone, in its
 own vault on A and on B: the program of an older commit of rebuild (`M2_OLD_REV`, default b9daead012; built once from
 `git archive` of a clone, `M2_OLD_CLONE` or this tree's, into `~/.cache/oneiron-m2/old-host/<commit>`, whose STAMP names the

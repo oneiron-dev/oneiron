@@ -78,8 +78,10 @@ the_row() {
     [ "$i" -lt 90 ] || { WHY="B does not read the row $LINE Done and landed at ${COMMIT:0:12} in 90 s: $(first "$T/b.get.err" "$T/b.get") $(first "$T/b.landing.err" "$T/b.landing")"; return 1; }
     sleep 1
   done
-  # what landed inside reached this tree: the row's done command, run here, prints its expected output
-  ( cd "$ROOT" && timeout 600 bash -c "$done" ) > "$T/here" 2> "$T/here.err"
+  # what landed inside reached this tree: the row's done command, run here, ends with exit 0 AND prints its expected output
+  local code=0
+  ( cd "$ROOT" && timeout 600 bash -c "$done" ) > "$T/here" 2> "$T/here.err" || code=$?
+  [ "$code" -eq 0 ] || { WHY="the row $LINE's done command, run in this tree, ended with exit $code: $(first "$T/here" "$T/here.err")"; return 1; }
   [ -z "$expect" ] || grep -qxF -- "$expect" "$T/here" \
     || { WHY="the row $LINE's done command, run in this tree, does not print '$expect': $(first "$T/here" "$T/here.err")"; return 1; }
 }

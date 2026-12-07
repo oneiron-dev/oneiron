@@ -6,13 +6,20 @@ The Engine runs a builder's program in its worktree and keeps the run.
   is asked), the command (one line for `sh -c`), the expected output and the environment pairs to pass through. The run
   is kept at once as `Running` with who asked, what and where; the program is started by the host at its next turn,
   through the port `program.process`, as the host's own user process in that folder. No review, confirm, cap or sandbox.
-- `program.read` (the verb that reads a run): the kept run under a work id: who, the machine, the worktree, the command,
-  the exit code, the seconds, the output's last lines, and how it reads: `done command passed`, `did not print what it
-  should` with the first line that differs, `cut` (the host stopped while the program ran), or `running`.
+  A work id takes any number of runs; each is its own receipt (named by the act it was asked under, numbered under the
+  work id), and holds the commit the host read in the worktree before the program started and whether its tracked files
+  differed from that commit.
+- `program.read` (the verb that reads a run): the newest run under a work id: who, the machine, the worktree, the command,
+  the commit, the exit code, the seconds, the output's last lines, and how it reads: `done command passed` (exit 0 WITH
+  the expected output; only then `passed`), `did not print what it should` with the first line that differs, `exited
+  <code>`, `ended by a signal`, `not started`, `cut` (the host stopped while the program ran), or `running`.
+- `program.receipts`: every run under a work id, the first first.
 - `program.hand_in` (a builder hands in from inside): the row's work id, the folder of the repository on the machine,
   the branch and its head commit. The row holds them and reads `handed-in`. A hand-in again replaces the last one.
 - `program.land` (the landing): the target branch, the remote, and a file of the machine's own patterns for the scan
-  (host names, account names, private paths; never in a repository). The Engine starts the pack's own landing program
+  (host names, account names, private paths; never in a repository). It takes the newest passed run under the row's
+  work id whose tree was exactly the handed-in head with no change beside it, and the landing names that receipt; with
+  none it is refused as `program.no_passed_run` and nothing is merged or pushed. The Engine starts the pack's own landing program
   (`src/land.sh`) through the same port in the repository's folder: the branch, still at the handed-in head, is
   squashed onto the target branch in a worktree of its own; the scan of `land_row.sh` (key shapes, private paths, the
   machine's own patterns, and gitleaks when the machine has it) runs on the added lines and the message BEFORE any
