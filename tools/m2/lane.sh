@@ -215,6 +215,12 @@ elif how_now == "held_assign":
 carried = max(0, (r.get("attempts") if isinstance(r.get("attempts"), int) else 0) - (1 if how_now in ("done", "take") else 0))
 if carried and kind == "build":
     limits = limits + ["%d attempt(s) of this row before the table was restored" % carried]
+# A HAND-IN WITH NO HEAD KEEPS ITS BRANCH (row t2-03-switch-keeps-history; TEAM2-03): the board names a handed-in row's
+# branch but no head and no run receipt, so no program.hand_in is made for it (none is made up from the branch); its
+# claimer and branch are kept in the brief, and the export reads the row handed in on that branch while its claimer holds
+# the take of the switch (or it is held for that claimer) and nothing is handed in at the door
+if kind == "build" and state == "handed_in" and r.get("branch") and not r.get("head") and claimer:
+    limits = limits + ["handed in outside the vault by %s on the branch %s: no head or run receipt came with it" % (claimer, r["branch"])]
 if how == "create":
     objective = r.get("question") or r.get("piece") or rid if kind == "question" else r.get("piece") or rid
     done_means = [r.get("default") or "", r.get("answer") or ""] if kind == "question" else [r.get("done") or "", r.get("expect") or ""]
@@ -523,6 +529,7 @@ HELD = re.compile(r"^claimed outside the vault by (.*): held until it is handed 
 ASSIGNED_HELD = re.compile(r"^assigned in the lane's table to (.*): held until it is attached$")
 HANDIN = re.compile(r"^handed in outside the vault on the branch (\S+) at (\S+) from (.*): handed in again when its claimer is attached$")
 CARRIED = re.compile(r"^([0-9]+) attempt\(s\) of this row before the table was restored$")
+HANDED = re.compile(r"^handed in outside the vault by (\S+) on the branch (\S+): no head or run receipt came with it$")
 rows = []
 for t in tasks:
     brief = output(d + "/brief." + t["task"]) or {}
@@ -534,6 +541,7 @@ for t in tasks:
     held_for = next((m.group(1) for m in map(ASSIGNED_HELD.match, limits) if m), None)
     handin = next((m.groups() for m in map(HANDIN.match, limits) if m), None)
     carried = sum(int(m.group(1)) for m in map(CARRIED.match, limits) if m)
+    handed = next((m.groups() for m in map(HANDED.match, limits) if m), None)
     result = (t.get("result") or {}).get("text") or ""
     landing = output(d + "/landing." + t["task"]) or {}
     tries = output(d + "/tries." + t["task"]) or {}
@@ -556,6 +564,13 @@ for t in tasks:
         if handin:
             state, pending = "handed_in", {"branch": handin[0], "head": handin[1], "repo": handin[2]}
             branch = branch or pending["branch"]
+    # A HAND-IN KEPT FROM OUTSIDE WITH NO HEAD (row t2-03-switch-keeps-history; TEAM2-03): handed in on its branch while
+    # nothing is handed in at the door and its claimer holds the take of the switch (its only try here; a holder whose
+    # name is not known here is not known to be another), or the row is held for that claimer
+    if kind == "build" and state == "claimed" and handed and not landing and (
+            (taken and who.get(holder, handed[0]) == handed[0] and len(tries.get("tries") or []) <= 1)
+            or (not taken and held == handed[0])):
+        state, branch = "handed_in", branch or handed[1]
     # A ROW THAT ENDED OR WAS GIVEN TO ONE (TEAM2-02): cancelled, failed (with its cause) and assigned (to its assignee,
     # or held for one not attached here) are states of their own, never open; a Blocked row names what it waits on
     assignee = ""
@@ -708,8 +723,14 @@ case "$VERB" in
 import json, sqlite3, sys
 c = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
 cols = ("id", "kind", "state", "piece", "done", "expect", "steps", "depends_on", "claimed_by", "landed_commit", "question", "about", "default", "answer")
-rows = [dict(zip(cols, r)) for r in c.execute("select id, kind, state, piece, done_cmd, done_expect, steps, depends_on, claimed_by, landed_commit, "
-        "question, about, default_meanwhile, answer from rows where kind in ('build', 'question') order by position")]
+# THE SWITCH KEEPS A ROW'S HISTORY (row t2-03-switch-keeps-history; TEAM2-03): the board's attempts and branch go with
+# each row, where the board has them (engine_rows.py's producer writes both; an older board has neither: 0 and "")
+have = {x[1] for x in c.execute("pragma table_info(rows)")}
+more = [k for k in ("attempts", "branch") if k in have]
+rows = [dict(zip(cols + tuple(more), r)) for r in c.execute("select id, kind, state, piece, done_cmd, done_expect, steps, depends_on, claimed_by, landed_commit, "
+        "question, about, default_meanwhile, answer" + "".join(", " + k for k in more) + " from rows where kind in ('build', 'question') order by position")]
+for r in rows:
+    r["attempts"], r["branch"] = r.get("attempts") or 0, r.get("branch") or ""
 ids = {r["id"] for r in rows}
 for r in rows:  # the whole table in its order; a dependency the table does not hold is named: the row is not open to take
     r["waits_outside"] = [d for d in (r["depends_on"] or "").split(",") if d and d not in ids]

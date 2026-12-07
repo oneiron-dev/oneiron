@@ -400,6 +400,9 @@ found_on() {
 }
 
 m1_cleanup() {
+  # the cleanup runs to its end in a check that set errexit too (row t2-03-switch-keeps-history): a kill of a host that
+  # ended at its stop is no failure, and it must neither leave B running and the folders behind nor turn a green exit red
+  set +e
   stop_a; stop_b
   [ -n "$FWD_PID" ] && kill "$FWD_PID" 2>/dev/null
   if [ "${M1_KEEP:-0}" = 1 ]; then echo "kept: A in $T, B in ${M1_HOST_B:-this machine}:$TB" >&2; return; fi
