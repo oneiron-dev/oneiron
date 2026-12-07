@@ -696,9 +696,16 @@ lane_land() {
     if { [ "$state" = Taken ] || [ "$state" = Blocked ]; } && [ "$holder" = "$LEAD" ]; then
       # the finish names the try this read saw (TEAM2-07): when the Owner reassigned the row since and a new session
       # accepted the next try, even under the same person, the Gate refuses this finish and the new try stands open
-      ask "tasks.finish of $work as $name" "$T/land.finish" lead_a call tasks.finish --place "$TABLE" \
-        "$(python3 -I -c 'import json, sys; t = json.load(open(sys.argv[3])); t = t.get("output", t); print(json.dumps({"task": sys.argv[1], "attempt": t.get("attempt"), "result": sys.argv[2], "behind": None, "judged": None}))' "$work" "landed at $commit from $branch" "$T/land.task")" \
-        && line="$line; its row is done"
+      if ask "tasks.finish of $work as $name" "$T/land.finish" lead_a call tasks.finish --place "$TABLE" \
+        "$(python3 -I -c 'import json, sys; t = json.load(open(sys.argv[3])); t = t.get("output", t); print(json.dumps({"task": sys.argv[1], "attempt": t.get("attempt"), "result": sys.argv[2], "behind": None, "judged": None}))' "$work" "landed at $commit from $branch" "$T/land.task")"; then
+        # THE ROW IS DONE ONLY WHEN THE GATE SAYS DONE (TEAM2-15): a finish the Gate held (answer held: it waits on a
+        # decision) is a call that went through and a row that is still taken; it is said pending, by name, and red
+        case "$(jget "$T/land.finish" answer 2> /dev/null)" in
+          done) line="$line; its row is done" ;;
+          held) WHY="the finish of $work is PENDING, not done (the Gate held it: $(first "$T/land.finish")): the row stays taken until that is answered" ;;
+          *) WHY="the finish of $work answered no done: $(first "$T/land.finish" "$T/land.finish.err")" ;;
+        esac
+      fi
     elif [ "$state" = Done ]; then
       line="$line; its row was done already"
     else
