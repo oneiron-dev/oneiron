@@ -115,9 +115,9 @@ Tue 1 Dec 2026. Builder: Claude Opus 5.5. Brief 12, third run. Before this run: 
   the heads it signs on and Setting's `allows_removing_last_full_copy`) and for a signed end that arrives
   (`machine.removed` and `machine.job_ended` ask it in the fold, with `Handed::full_copies` and
   `Handed::last_copy_allowed`). An end the Gate already proved and held is not judged again (card T2).
-- **The level guard still reads the raw pick** (`TRIAL[machine-32]`): reading the effective home there turns the walk's
-  item 8 red (it lowers the level of the machine that made the vault before any pick). The removal guard reads the
-  effective home.
+- **The level guard reads the effective home** (finding F32; `TRIAL[machine-32]` is closed): with no pick, the machine
+  that made the vault keeps everything, so its level is not lowered before a pick either. The walk's item 8 sets that
+  slot to a full copy, the level the home accepts. The removal guard reads the effective home too.
 - **The device class is inside the joining machine's proof of possession.** `pairing_message` signs the class too;
   `answer_pin_as` gives the answer of a host that declares a class (`answer_pin` stays, a computer). A class changed
   after the joining machine signed is refused by the redeem and by the fold of `machine.paired`.
@@ -296,7 +296,7 @@ code as wave 0 cut it (3,174 lines, 31 tests). The two passes of the trial are b
   and `PairingLink::from_row`. No signed bytes changed: the payloads of the eleven kinds and the three possession statements
   are as they were.
 - **The two Settings**: `machine.home_pick` is the one that guards a loss that cannot be undone (the home keeps everything);
-  `machine.residence` is normal. `residence_draft` refuses a lower level for the picked home (`machine.home_keeps_everything`;
+  `machine.residence` is normal. `residence_draft` refuses a lower level for the home, picked or not (`machine.home_keeps_everything`;
   the way through is to move the home).
 
 ### Points of this run, in the fixed form

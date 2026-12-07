@@ -169,11 +169,16 @@ fn the_two_rows_are_written_in_the_stored_form_and_read_by_their_one_reader() {
     assert!(MachineRow::from_row(&link_row).is_err());
 }
 
+/// The home keeps everything (RP-8; CROSS-ARCH-0024 `#my-network`), and the home is the effective one: with no
+/// pick, the machine that made the vault (card T26), so its level is not lowered before any pick either (F32).
 #[test]
-fn the_picked_home_keeps_everything_until_the_home_is_moved() {
+fn the_home_keeps_everything_until_the_home_is_moved() {
     let mut w = World::start_a();
     let setting = core_setting::SettingPart::default();
-    residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::Shallow, Moment(1)).unwrap();
+    assert_eq!(w.part.home_pick(), None, "no pick yet");
+    let initial = residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::Shallow, Moment(1));
+    assert_eq!(word(initial), words::HOME_KEEPS_EVERYTHING, "the machine that made the vault is the home with no pick");
+    residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::FullCopy, Moment(1)).unwrap();
     let pick = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_HOME_PICKED, &HomePick { machine: w.home }));
     w.fold(&pick, PLAIN).unwrap();
     let lower = residence_draft(&w.part, &setting, &w.grants, w.home, ResidenceLevel::Shallow, Moment(1));

@@ -60,6 +60,10 @@ fn item_8_every_setting_is_changed() {
         // revision, and Secret's supplied check refuses every other (the encryption switch's join line C1).
         let value = if v.key == core_secret::policy::KEY_CRYPTO_POLICY {
             super::crypto_policy::next_revision(&core_secret::policy::Policy::default_of_the_build()).to_value()
+        } else if v.key == core_machine::KEY_RESIDENCE {
+            // The home keeps everything (RP-8): the slot is A's, the machine that made the vault and the home with no
+            // pick, so the level it accepts is a full copy; a lower one is refused below.
+            core_machine::ResidenceLevel::FullCopy.value()
         } else if decl.strictest != v.value {
             decl.strictest.clone()
         } else {
@@ -76,6 +80,10 @@ fn item_8_every_setting_is_changed() {
         }
     }
     assert!(refused_keys.is_empty(), "every key changes: {refused_keys:?}");
+    // The initial home is the home: with no pick, a lower level at A's slot is refused as at a picked home.
+    let lower = SlotValue { key: core_machine::KEY_RESIDENCE, place: SettingPlace::Machine(gate.machine), value: core_machine::ResidenceLevel::Thin.value() };
+    let word = refused(call(&mut gate, me, "lower the home", "setting.set", &lower, vault_place(), at(7_000))).0.word;
+    assert_eq!(word, core_machine::words::HOME_KEEPS_EVERYTHING);
 }
 
 /// 8.4 Keep what is due, 8.5 fire it once: an ask (a machine's write held, as in item 6) arms the
