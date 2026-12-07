@@ -187,8 +187,18 @@ pub fn sealed_row_opened_by_its_writer(reader: &ScopeValue, written_by: Id, aske
 /// powers), nothing to a scope of no sight, nothing whose sources are unproved, and no row to a pack or a machine
 /// that acts for a holder.
 pub fn held_row_readable(reader: &ScopeValue, holders: &core_rows::memory::Holders, asked: &Asked<()>) -> bool {
-    let named = holders.names_person(reader.reader);
-    let the_owner = !named && owner_access(reader, &asked.row.place, asked.row.written);
+    held_row_readable_as(reader, reader, holders, asked)
+}
+
+/// [`held_row_readable`] for a reader on the way of an act its CALLER started (a pack's own Grant in a port call or
+/// a filler act): the holders term is judged against `caller`, the value of the act's first caller, who keeps its
+/// name through every pack on the way (a named holder, or the Owner by [`owner_access`]); the reader rule at the
+/// row's place and sources is judged against `reader`'s own value. With `caller` the reader itself it is
+/// [`held_row_readable`]. It can NOT give a held row to an act whose caller is neither a holder nor the Owner, nor
+/// skip the holders term for any reader.
+pub fn held_row_readable_as(reader: &ScopeValue, caller: &ScopeValue, holders: &core_rows::memory::Holders, asked: &Asked<()>) -> bool {
+    let named = holders.names_person(caller.reader);
+    let the_owner = !named && owner_access(caller, &asked.row.place, asked.row.written);
     let at_its_place = Asked { row: Shown { level: level::PUBLIC, ..asked.row }, sources: asked.sources.clone(), body: () };
     (named || the_owner) && !readable(reader, [at_its_place]).is_empty()
 }

@@ -50,6 +50,29 @@ pub fn field_admits(reader: &ScopeValue, person: Option<Id>, field: Option<&Read
     field.is_none_or(|readers| row_readers_admit(reader, person, readers, at, on_roster))
 }
 
+/// [`field_admits`] for a reader on the way of an act its CALLER started (a pack's own Grant in a port call or a
+/// filler act): the terms that name people (named, roster, and the empty named set of `owner_alone`) are judged
+/// against `caller`, the value of the act's first caller, who keeps its name through every pack on the way (or who
+/// is the Owner by [`crate::reader::owner_access`]); the band against `reader`'s own value. With `caller` the reader
+/// itself it is [`field_admits`] with the reader's own person. It can NOT skip a term for any reader.
+pub fn field_admits_as(reader: &ScopeValue, caller: &ScopeValue, field: Option<&Readers>, at: HeldAt, on_roster: &dyn Fn(Id, Id, Moment) -> bool) -> bool {
+    field.is_none_or(|readers| {
+        if crate::reader::owner_access(reader, &at.place, at.written) {
+            return true;
+        }
+        let callers_owner = crate::reader::owner_access(caller, &at.place, at.written);
+        if reader.sights.is_empty() || (readers.owner_alone() && !callers_owner) {
+            return false;
+        }
+        readers.terms().iter().all(|term| match term {
+            Term::Named(persons) => callers_owner || persons.contains(&caller.reader),
+            Term::Roster(of) => callers_owner || on_roster(*of, caller.reader, at.written),
+            Term::Level(band) => reader.admits(&at.place, at.written, *band),
+            Term::Later { .. } => false,
+        })
+    })
+}
+
 /// [`field_admits`] for a PACK's own Grant on an act's way, which acts for the people on that way (each of them is
 /// judged by the whole field beside it), or reads a row of its own pack's kind in its own act: every term but those
 /// that name people (named, roster, and the empty named set of `owner_alone`), which name people and never a pack.

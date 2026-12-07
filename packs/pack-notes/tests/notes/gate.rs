@@ -162,8 +162,22 @@ fn a_pad_takes_a_keep_a_scratch_and_an_unmarked_line_and_the_filler_of_board_sec
     assert!(title < shown.iter().position(|line| line.contains(SCRATCH)).expect("shown above"), "the title stands before the whole lines, oldest first: {shown:?}");
     assert_eq!(section.total, 3);
 
+    // Row read-held-through-port: a member's pad is a held row (F02). Through the board's port the WRITER is given
+    // her own pad: the board's act and the notes filler's act keep her name, and the holders term is judged against
+    // her. A second member at the place, peeking the same run, is not given a line of it.
+    let (bea, cal) = (vault.let_in("Bea", Some(home())), vault.let_in("Cal", Some(home())));
+    let her_run = an_id("her run");
+    let her_pad: PadState = done_as(&mut vault, &bea, verbs::PAD_OPEN, &PadOpenArgs { run: her_run }, home());
+    const HERS: &str = "her own line about the seedlings";
+    let _: PadState = done_as(&mut vault, &bea, verbs::PAD_LINE, &PadLineArgs { pad: her_pad.pad, text: HERS.into(), mark: None, pin: false }, home());
+    let her_build = BuildArgs { run: her_run, step: an_id("step one"), turn: None, part: Part::State, message: None, budget_tokens: None, base: None, filler: Some(pack_notes::PACK) };
+    let pad_lines = |frame: &Frame| -> Vec<String> { frame.sections.iter().filter(|section| section.key == "notes").flat_map(|section| section.lines.iter().map(|line| line.text.clone())).collect() };
+    let hers: Frame = done_as(&mut vault, &bea, pack_context_board::verbs::FRAME_PEEK, &her_build, home());
+    assert!(pad_lines(&hers).iter().any(|line| line.contains(HERS)), "the writer reads her own pad through the board's port: {hers:?}");
+    let his: Frame = done_as(&mut vault, &cal, pack_context_board::verbs::FRAME_PEEK, &her_build, home());
+    assert!(pad_lines(&his).iter().all(|line| !line.contains(HERS)), "a second member at the place is given no line of her pad: {his:?}");
+
     // Another person's call does not reach the pad: it is its writer's alone.
-    let bea = vault.let_in("Bea", Some(home()));
     let not_hers = refused(vault.call_as(&bea.key, verbs::PAD_RECALL, &PadRecallArgs { pad: pad.pad, query: "fence".into() }, home()));
     assert_eq!(not_hers.word, words::NO_SUCH_NOTE, "{not_hers}");
 
@@ -558,8 +572,10 @@ fn through_the_port_artifacts_kind_a_writer_reads_her_own_diary_as_an_artifact_a
     let asked = ArtifactAsked { artifact: crate::set_up::note_key(diary.note) };
     let hers: Vec<VersionSeen> = done_as(&mut vault, &bea, pack_artifacts::verbs::VERSIONS, &asked, home());
     assert_eq!(hers.iter().map(|version| version.name.as_str()).collect::<Vec<_>>(), vec!["Tuesday.md"], "the writer reads her own diary through the port");
-    // Another member's view does not hold her diary at all (a held row, F02): the artifacts pack is shown no such
-    // artifact before any filler is asked. The Owner's view holds it (his access), and the notes filler cuts it.
+    // Row read-held-through-port: the artifacts act and the notes filler's act keep the writer's name, and the
+    // holders term of her diary (a held row, F02) is judged against her, so she is given it above. A second member
+    // at the place is not: his view does not hold her diary at all, so the artifacts pack is shown no such artifact
+    // before any filler is asked. The Owner's view holds it (his access), and the notes filler cuts it.
     let cals = refused(vault.call_as(&cal.key, pack_artifacts::verbs::VERSIONS, &asked, home()));
     assert_eq!(cals.word.as_str(), "artifacts.no_such_artifact", "{cals}");
     let no_note = refused(vault.owner_answer(pack_artifacts::verbs::VERSIONS, &asked, home()));

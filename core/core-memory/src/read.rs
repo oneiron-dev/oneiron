@@ -49,8 +49,22 @@ pub fn readers_field_admits(view: &dyn View, own: &ScopeValue, row: &Row) -> boo
     core_scope::row_readers::field_admits(own, Some(own.reader), row.readers.as_ref(), at, &on_roster)
 }
 
-/// [`readers_field_admits`] for a PACK's own Grant that acts for the people on an act's way, each judged by the whole
-/// field beside it (or reads a row of its own pack's kind in its own act): every term but those that name people
+/// [`readers_field_admits`] for a reader on the way of an act its CALLER started (a pack's own Grant in a port call
+/// or a filler act): the terms that name people are judged against `caller`, the act's first caller, who keeps its
+/// name through every pack on the way; the band against `own` (`core_scope::row_readers::field_admits_as`). With
+/// `caller` the reader itself it is [`readers_field_admits`]. It skips no term.
+pub fn readers_field_admits_as(view: &dyn View, own: &ScopeValue, caller: &ScopeValue, row: &Row) -> bool {
+    let on_roster = |of: Id, person: Id, written: Moment| {
+        let body = |table| view.get(&RowKey::by_id(table, of)).map(|r| r.body);
+        let (room, thread) = (body(core_scope::TABLE_ROOM), body(core_scope::TABLE_THREAD));
+        core_scope::row_readers::member_now_or_at(of, room.as_deref(), thread.as_deref(), person, written)
+    };
+    let at = core_scope::row_readers::HeldAt { place: row.place, written: row.stamp.when };
+    core_scope::row_readers::field_admits_as(own, caller, row.readers.as_ref(), at, &on_roster)
+}
+
+/// [`readers_field_admits`] for a PACK's own Grant in its OWN act (a job under its own Grant, nobody on its way) over
+/// a row of its own pack's kind: every term but those that name people
 /// (`core_scope::row_readers::field_admits_acting_for_its_holder`). The Gate asks it only so (`NarrowedView`).
 pub fn readers_field_admits_acting_for_its_holder(own: &ScopeValue, row: &Row) -> bool {
     let at = core_scope::row_readers::HeldAt { place: row.place, written: row.stamp.when };
@@ -93,20 +107,48 @@ pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row
 /// sources does not admit the reader; a row written by a pack or a machine that acted for the person; an archived,
 /// deleted or erased row; an edit of a document; an index entry (a search does not find the row).
 pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
-    one_reader(view, own, key, true)
+    one_reader(view, own, key, HoldersOf::Itself)
 }
 
-/// [`read_row_by_one_reader`] for a PACK's own Grant on an act's way that acts for a person or machine judged beside
-/// it by the whole rule (or in its own act over a row of its own kind): every term but the holders lists, which name
-/// people and never a pack. The Gate asks it only so (`NarrowedView`); it can NOT give a row that the person the pack
-/// acts for is not given, since every reader of the act must admit a row.
+/// [`read_row_by_one_reader`] for a reader on the way of an act its CALLER started (a pack's own Grant in a port
+/// call or a filler act): the holders lists and the readers field's terms that name people are judged against
+/// `caller`, the value of the act's first caller, who keeps its name through every pack on the way; every other
+/// term against `own`. So the writer of a held row is given it through any pack on her act's way and another member
+/// is not. The Gate asks it only so (`NarrowedView`); it skips no term.
+pub fn read_row_for_its_caller(view: &dyn View, own: &ScopeValue, caller: &ScopeValue, key: &RowKey) -> Option<Row> {
+    one_reader(view, own, key, HoldersOf::Caller(caller))
+}
+
+/// [`read_row_by_one_reader`] for a PACK's own Grant in its OWN act (a job under its own Grant, with nobody on its
+/// way) over a row of its own pack's kind: every term but the holders lists, which name people and never a pack.
+/// The Gate asks it only so (`NarrowedView`).
 pub fn read_row_acting_for_its_holder(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
-    one_reader(view, own, key, false)
+    one_reader(view, own, key, HoldersOf::OwnJob)
 }
 
-fn one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey, holders_judged: bool) -> Option<Row> {
+/// Against whom one reader's holders term is judged.
+#[derive(Clone, Copy)]
+enum HoldersOf<'a> {
+    /// The reader itself.
+    Itself,
+    /// The act's first caller (a pack's Grant on the way of a person's act).
+    Caller(&'a ScopeValue),
+    /// Nobody: a pack's own job over a row of its own kind.
+    OwnJob,
+}
+
+fn one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey, of: HoldersOf<'_>) -> Option<Row> {
     let row = view.get(key)?;
-    shows_by(view, key, &row, false, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && (!holders_judged || held_admits(own, &row, level, lineage, holders)) && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage) && (if holders_judged { readers_field_admits(view, own, &row) } else { readers_field_admits_acting_for_its_holder(own, &row) })).then_some(row)
+    shows_by(view, key, &row, false, &|level, lineage, holders| {
+        crate::lineage::admits_one_reader(own, &row, level, lineage)
+            && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage)
+            && match of {
+                HoldersOf::Itself => held_admits(own, &row, level, lineage, holders) && readers_field_admits(view, own, &row),
+                HoldersOf::Caller(caller) => crate::holders::held_admits_as(own, caller, &row, level, lineage, holders) && readers_field_admits_as(view, own, caller, &row),
+                HoldersOf::OwnJob => readers_field_admits_acting_for_its_holder(own, &row),
+            }
+    })
+    .then_some(row)
 }
 
 /// THE read of a write's target (piece 0 of the row only named holders read: a row a caller is not shown is a row
@@ -352,16 +394,21 @@ pub fn read_document_ignoring_archive(view: &dyn View, scope: &ScopeValue, entit
 /// It can NOT reach more than that read: an edit of a sealed entity that ANOTHER person wrote withholds the
 /// document whole, also from the entity's writer.
 pub fn read_document_by_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId) -> Option<String> {
-    document_by_one_reader(view, own, entity, true)
+    document_by_one_reader(view, own, entity, HoldersOf::Itself)
+}
+
+/// [`read_document_by_one_reader`] as [`read_row_for_its_caller`] is to [`read_row_by_one_reader`].
+pub fn read_document_for_its_caller(view: &dyn View, own: &ScopeValue, caller: &ScopeValue, entity: EntityId) -> Option<String> {
+    document_by_one_reader(view, own, entity, HoldersOf::Caller(caller))
 }
 
 /// [`read_document_by_one_reader`] as [`read_row_acting_for_its_holder`] is to [`read_row_by_one_reader`].
 pub fn read_document_acting_for_its_holder(view: &dyn View, own: &ScopeValue, entity: EntityId) -> Option<String> {
-    document_by_one_reader(view, own, entity, false)
+    document_by_one_reader(view, own, entity, HoldersOf::OwnJob)
 }
 
-fn document_by_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId, holders_judged: bool) -> Option<String> {
-    let given = one_reader(view, own, &crate::entity_key(entity), holders_judged);
+fn document_by_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId, of: HoldersOf<'_>) -> Option<String> {
+    let given = one_reader(view, own, &crate::entity_key(entity), of);
     document_where(view, entity, given, &|edit, level, lineage| crate::lineage::admits_one_reader(own, edit, level, lineage) && sources_admit(&Rosters::of(view, own.reader), own, edit, lineage))
 }
 

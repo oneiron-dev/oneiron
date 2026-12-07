@@ -64,6 +64,18 @@ pub enum BodyOf {
     Pack(Name),
 }
 
+/// Against whom one reader of a pack's body is asked the terms of a row that name people
+/// ([`NarrowedView::held_for`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeldFor {
+    /// The reader itself.
+    Itself,
+    /// The act's caller, its first reader: a pack's own Grant on the way of a person's act keeps the caller's name.
+    Caller,
+    /// Nobody: a pack's own act with nobody on its way, over a row of its own pack's kind (its own job).
+    OwnJob,
+}
+
 /// One reader the view is narrowed to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reader {
@@ -332,10 +344,12 @@ impl NarrowedView {
     /// leaves out a pack's own Grant (the reading of Sun 6 Dec 2026, MED 1: an agent acting for B writes only what
     /// the agent AND B are shown). The caller always judges. It can NOT widen what any reader is shown.
     /// The view that knows which of its readers are a pack's own Grant on the act's way (in the order of the readers,
-    /// the caller first; a reader past its end is none). A holders list names people, never a pack: such a reader is
-    /// judged by every term but the holders lists where a person or machine on the way is judged by the whole rule, or
-    /// where it reads a row of its own pack's kind in an act with nobody else on its way (its own job). Every reader
-    /// must still admit a row, so it can NOT give a held row to an act whose person is not its holder or the Owner.
+    /// the caller first; a reader past its end is none). A holders list names people, never a pack: such a reader on
+    /// the way of an act its caller (the first reader, no pack) started keeps that caller's name, and the holders
+    /// lists and the readers field's terms that name people are judged against the caller; where it reads a row of
+    /// its own pack's kind in an act with nobody else on its way (its own job), those terms are not asked. Every
+    /// reader must still admit a row, so it can NOT give a held row to an act whose caller is not its holder or the
+    /// Owner.
     pub fn with_packs_on_the_way(mut self, packs: &[bool]) -> NarrowedView {
         self.packs = (0..self.readers.len()).map(|at| packs.get(at).copied().unwrap_or(false)).collect();
         self
@@ -568,8 +582,9 @@ impl NarrowedView {
             BodyOf::Pack(pack) if !self.field_admits(pack, key, row) => false,
             BodyOf::Pack(pack) => {
                 if key.table.is_under(&MEMORY) {
-                    // A pack's own Grant acts for the people on the way, who are asked the holders lists (see `packs`).
-                    !self.readers.is_empty() && self.readers.iter().enumerate().all(|(at, r)| self.memory_admits(r, self.acts_for_its_holder(at, pack, key, row), key, row))
+                    // A pack's own Grant on the way of a person's act is asked the holders lists against that caller
+                    // (see `packs` and `held_for`): it keeps the caller's name, it skips no term.
+                    !self.readers.is_empty() && self.readers.iter().enumerate().all(|(at, r)| self.memory_admits(r, self.held_for(at, pack, key, row), key, row))
                 } else if self.tables.kinds.owner_of(&row.kind) == Some(pack) {
                     // A row of the pack's own plain table. A kind that declares who reads its rows (need G95) is
                     // given only where EVERY reader may read the row by that rule, as Memory judges it; a kind
@@ -592,33 +607,46 @@ impl NarrowedView {
     }
 
     /// The row's own readers field (decision D1), for EVERY reader of the act, each with its own value
-    /// (`core_memory::readers_field_admits`): true for a row that names none. A pack's own Grant that acts for the
-    /// people on the way ([`NarrowedView::acts_for_its_holder`]) is judged by every term but those that name people;
-    /// the people on the way are judged by them all, so a held row is given only where its holder or the Owner is.
+    /// (`core_memory::readers_field_admits`): true for a row that names none. A pack's own Grant on the way of an act
+    /// a person started ([`HeldFor::Caller`]) is judged by every term, those that name people against that caller
+    /// (the act's first reader, whose value is `values[0]`), so a held row is given only where its holder or the
+    /// Owner started the act.
     fn field_admits(&self, pack: &Name, key: &RowKey, row: &Row) -> bool {
         row.readers.is_none() || {
             let values = self.values_for_row(key, row);
             !values.is_empty()
-                && values.iter().enumerate().all(|(at, value)| match self.acts_for_its_holder(at, pack, key, row) {
-                    true => core_memory::readers_field_admits_acting_for_its_holder(value, row),
-                    false => core_memory::readers_field_admits(&*self.base.borrow(), value, row),
+                && values.iter().enumerate().all(|(at, value)| match self.held_for(at, pack, key, row) {
+                    HeldFor::Itself => core_memory::readers_field_admits(&*self.base.borrow(), value, row),
+                    HeldFor::Caller => core_memory::readers_field_admits_as(&*self.base.borrow(), value, &values[0], row),
+                    HeldFor::OwnJob => core_memory::readers_field_admits_acting_for_its_holder(value, row),
                 })
         }
     }
 
-    /// True when the reader at `at` is a PACK's own Grant judged by every term but those that name people (a holders
-    /// list, a readers field's named and roster terms name people, never a pack): where a person or machine is on the
-    /// act's way beside it (the pack acts for them, and each of them is judged by the whole rule), or where it reads
-    /// a row of `pack`'s own kind (its own job). It can NOT make a reader that is no pack's Grant pass less.
-    fn acts_for_its_holder(&self, at: usize, pack: &Name, key: &RowKey, row: &Row) -> bool {
+    /// Against whom the reader at `at` is asked the terms that name people (a holders list, a readers field's named
+    /// and roster terms). A PACK's own Grant on the way of an act whose first reader, its caller, is no pack (a port
+    /// call, a filler act, a verb a body called for a person): against that caller, who keeps its name through every
+    /// pack on the way ([`HeldFor::Caller`]); a pack's own act with nobody on its way, over a row of `pack`'s own kind
+    /// (its own job): [`HeldFor::OwnJob`]; every other reader: itself. It can NOT make a reader that is no pack's
+    /// Grant pass less, nor give a held row to an act whose caller is neither its holder nor the Owner.
+    fn held_for(&self, at: usize, pack: &Name, key: &RowKey, row: &Row) -> HeldFor {
         if !self.is_pack(at) {
-            return false;
+            return HeldFor::Itself;
         }
-        let someone_else = (0..self.readers.len()).any(|at| !self.is_pack(at));
-        someone_else || {
-            let kind = if key.table.is_under(&MEMORY) { self.base.borrow().get(&core_memory::holders::row_named_by(key)).map(|about| about.kind) } else { Some(row.kind.clone()) };
-            kind.is_some_and(|kind| self.tables.kinds.owner_of(&kind) == Some(pack))
+        if at > 0 && !self.is_pack(0) {
+            return HeldFor::Caller;
         }
+        let alone = (0..self.readers.len()).all(|at| self.is_pack(at));
+        let kind = if key.table.is_under(&MEMORY) { self.base.borrow().get(&core_memory::holders::row_named_by(key)).map(|about| about.kind) } else { Some(row.kind.clone()) };
+        match alone && kind.is_some_and(|kind| self.tables.kinds.owner_of(&kind) == Some(pack)) {
+            true => HeldFor::OwnJob,
+            false => HeldFor::Itself,
+        }
+    }
+
+    /// The act's caller (its first reader) valued over `worlds`: whom a pack's Grant on its way is judged against.
+    fn caller_over(&self, worlds: impl Fn(&Reader) -> BTreeSet<Id>) -> Option<ScopeValue> {
+        self.readers.first().map(|caller| caller.value_over(&worlds(caller)))
     }
 
     /// Memory's rule for a row of a plain table whose kind declares its readers (`core_memory::plain_row_shown_to`),
@@ -648,12 +676,13 @@ impl NarrowedView {
 
     /// A row of a document (an old-door edit, a text operation, or the key of one an erase purged) is given where
     /// the reader is given the entity's document whole (`core_memory::read_document_by_one_reader`).
-    fn document_admits(&self, reader: &Reader, for_its_holder: bool, key: &RowKey) -> bool {
+    fn document_admits(&self, reader: &Reader, held: HeldFor, key: &RowKey) -> bool {
         let Some(entity) = core_memory::keys::entity_of_document_key(key) else { return false };
         let scope = reader.value_over(&self.worlds_of_document(reader, entity));
-        match for_its_holder {
-            true => core_memory::read_document_acting_for_its_holder(&*self.base.borrow(), &scope, entity).is_some(),
-            false => core_memory::read_document_by_one_reader(&*self.base.borrow(), &scope, entity).is_some(),
+        match held {
+            HeldFor::Itself => core_memory::read_document_by_one_reader(&*self.base.borrow(), &scope, entity).is_some(),
+            HeldFor::Caller => self.caller_over(|caller| self.worlds_of_document(caller, entity)).is_some_and(|caller| core_memory::read_document_for_its_caller(&*self.base.borrow(), &scope, &caller, entity).is_some()),
+            HeldFor::OwnJob => core_memory::read_document_acting_for_its_holder(&*self.base.borrow(), &scope, entity).is_some(),
         }
     }
 
@@ -668,18 +697,20 @@ impl NarrowedView {
     /// will write over (notes-19, notes-21).
     // TRIAL[gate-j7c-1]: a count is withheld from a writer who sees its partition only through a window (Memory's rule), so that writer's upkeep expects it absent and every later put in the partition is refused `gate.stale`, which also tells him a hidden count exists; who keeps a shared count for such a writer is open.
     // TRIAL[gate-g3-29]: Memory's moves, run by a pack's body over this view, cannot see the erase mark of a row the caller may not see (ME-4: an erased id never comes back); the commit must check a body's Memory batch against the whole view.
-    fn memory_admits(&self, reader: &Reader, for_its_holder: bool, key: &RowKey, row: &Row) -> bool {
+    fn memory_admits(&self, reader: &Reader, held: HeldFor, key: &RowKey, row: &Row) -> bool {
         let t = &key.table;
         if content(t) {
             let scope = reader.value_over(&self.worlds_of_row(reader, key, row));
-            // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it.
-            return match for_its_holder {
-                true => core_memory::read_row_acting_for_its_holder(&*self.base.borrow(), &scope, key).is_some(),
-                false => core_memory::read_row_by_one_reader(&*self.base.borrow(), &scope, key).is_some(),
+            // Each reader is judged alone, with that reader's own value: so the writer of a sealed row opens it. A
+            // pack's Grant on a person's way is asked the holders term against that caller, never skipped.
+            return match held {
+                HeldFor::Itself => core_memory::read_row_by_one_reader(&*self.base.borrow(), &scope, key).is_some(),
+                HeldFor::Caller => self.caller_over(|caller| self.worlds_of_row(caller, key, row)).is_some_and(|caller| core_memory::read_row_for_its_caller(&*self.base.borrow(), &scope, &caller, key).is_some()),
+                HeldFor::OwnJob => core_memory::read_row_acting_for_its_holder(&*self.base.borrow(), &scope, key).is_some(),
             };
         }
         if *t == core_memory::shapes::TABLE_DOCUMENT {
-            return self.document_admits(reader, for_its_holder, key);
+            return self.document_admits(reader, held, key);
         }
         if *t == core_memory::shapes::TABLE_LINEAGE || *t == core_memory::shapes::TABLE_MARK || *t == core_memory::shapes::TABLE_ARCHIVED {
             let Some(about) = core_memory::keys::row_of_side_key(key) else { return false };
@@ -688,11 +719,11 @@ impl NarrowedView {
             }
             let stands = self.base.borrow().get(&about);
             return match stands {
-                Some(about_row) => self.memory_admits(reader, for_its_holder, &about, &about_row),
+                Some(about_row) => self.memory_admits(reader, held, &about, &about_row),
                 // The text line's pass 5 (HIGH): the mark of a document row an erase PURGED is given where the
                 // document is, so the text layer reads the erase of an old-door edit and keeps the operations hung
                 // on it (`core_memory::text_ops`). A mark tells that a key was erased, never a word of its row.
-                None => *t == core_memory::shapes::TABLE_MARK && about.table == core_memory::shapes::TABLE_DOCUMENT && self.document_admits(reader, for_its_holder, &about),
+                None => *t == core_memory::shapes::TABLE_MARK && about.table == core_memory::shapes::TABLE_DOCUMENT && self.document_admits(reader, held, &about),
             };
         }
         if t.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(t) {

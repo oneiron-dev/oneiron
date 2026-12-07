@@ -61,9 +61,16 @@ pub(crate) fn on_the_way(view: &dyn View, key: &RowKey, lineage: &Held) -> Vec<H
 /// row's place, moment and sources; true for a row no list reaches. It narrows what the band admits; it never
 /// widens it.
 pub(crate) fn held_admits(scope: &ScopeValue, row: &Row, level: u8, lineage: &Held, on_the_way: &[Holders]) -> bool {
+    held_admits_as(scope, scope, row, level, lineage, on_the_way)
+}
+
+/// [`held_admits`] with each holders list judged against `caller`, the act's first caller, and the reader rule at
+/// the row's place against `scope` (`core_scope::reader::held_row_readable_as`): a pack's own Grant on the way of a
+/// person's act. With `caller` the reader itself it is [`held_admits`].
+pub(crate) fn held_admits_as(scope: &ScopeValue, caller: &ScopeValue, row: &Row, level: u8, lineage: &Held, on_the_way: &[Holders]) -> bool {
     let (level, sources) = band_and_sources(level, lineage);
     let asked = Asked { row: shown(row.place, row.stamp.when, level), sources, body: () };
-    on_the_way.iter().all(|holders| core_scope::reader::held_row_readable(scope, holders, &asked))
+    on_the_way.iter().all(|holders| core_scope::reader::held_row_readable_as(scope, caller, holders, &asked))
 }
 
 /// The erase of a person: every holders list that names them, written again without them, in the erase's commit.
