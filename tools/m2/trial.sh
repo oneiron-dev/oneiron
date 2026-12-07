@@ -10,8 +10,10 @@
 #            oneiron-ja-ocr-trial on A and on B, and the path between the two doors (OpenSSH's forward) is the unit
 #            oneiron-ja-ocr-trial-path on A; all three are enabled, so they come back after a reboot. A second start changes
 #            nothing (a unit that is not running is started).
-#   upgrade  builds the program of the tree it is run from as M1's grader builds it (run it after merging rebuild), puts the
-#            copy in place on B and then on A, restarts one unit at a time (stopped through its door), writes the commit beside
+#   upgrade  builds the program of the tree it is run from as M1's grader builds it (run it after merging rebuild): ONE
+#            artefact, taken where cargo puts it and copied once; it is put beside the copy on B and on A and its sha256 read
+#            on each machine before any unit restarts (a mismatch stops the upgrade there, by name: "digest mismatch on B"),
+#            then put in place on B and then on A, restarts one unit at a time (stopped through its door), writes the commit beside
 #            each copy, and is green only when both machines answer on the new program and hold every note and turn they held
 #            before. It writes the three unit files as this tree states them. Only this verb restarts the units. Then, for each
 #            linked pack whose declaration differs from the one in force (`status`, packs_changed), it runs the Owner's one act
@@ -179,24 +181,58 @@ commit_of_tree() {
   fi
   [ -n "$COMMIT" ] || { WHY="no commit is named for this tree: it has no history here, and M1_COMMIT is not set"; return 1; }
 }
-# build: NEW, the program of this tree built as M1's grader builds it (host-node, then the program of hosts/home)
+# build: NEW, ONE artefact (row upgrade-one-binary; M2-10): the program of this tree built as M1's grader builds it (host-node,
+# then the program of hosts/home), taken from the path cargo itself names for it (a CARGO_TARGET_DIR or a configured target
+# folder is cargo's to read: never a guess of <tree>/target, where an older program may lie) and copied at once into this
+# run's own folder, so a later build in the same target folder cannot change what is deployed. NEW_SHA is its sha256. COMMIT
+# is the commit of the tree it was built from, read before the build and again after it: a tree that moved meanwhile is no
+# one commit, and nothing is deployed.
 build() {
-  local pkg="" bin=""
+  local pkg="" bin="" exe="" td was=$COMMIT
   read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
   [ -n "$pkg" ] || { WHY="this tree has no program of hosts/home to build"; return 1; }
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$T/build.log" 2>&1 \
+  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" --bin "$bin" --message-format=json-render-diagnostics ) > "$T/build.json" 2> "$T/build.log" \
     || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  NEW=$ROOT/target/debug/$bin
-  [ -x "$NEW" ] || { WHY="the build left no program target/debug/$bin"; return 1; }
-  NEW_SHA=$(sha256sum "$NEW" | cut -c1-64)
+  exe=$(python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    try: m = json.loads(line)
+    except ValueError: continue
+    t = m.get("target") or {}
+    if m.get("reason") == "compiler-artifact" and t.get("name") == sys.argv[1] and "bin" in (t.get("kind") or []) and m.get("executable"):
+        print(m["executable"])' "$bin" < "$T/build.json" 2>/dev/null | tail -1)
+  if [ -z "$exe" ]; then   # a cargo that names no artefact: its target folder as the environment sets it
+    td=${CARGO_TARGET_DIR:-${CARGO_BUILD_TARGET_DIR:-target}}; case "$td" in /*) ;; *) td=$ROOT/$td ;; esac
+    exe=$td/debug/$bin
+  fi
+  [ -x "$exe" ] || { WHY="the build left no program at $exe, where cargo puts it"; return 1; }
+  NEW=$T/$bin.built
+  cp "$exe" "$NEW" 2> "$T/built.err" && NEW_SHA=$(sha256sum "$NEW" | cut -c1-64) && [ ${#NEW_SHA} = 64 ] \
+    || { WHY="the program built at $exe was not copied for this run: $(first "$T/built.err")"; return 1; }
+  commit_of_tree || return 1
+  [ -z "$was" ] || [ "$COMMIT" = "$was" ] \
+    || { WHY="the tree moved during the build: it was commit $was when the build began and is $COMMIT after it, so the program is of no one commit; nothing was deployed"; return 1; }
 }
-# put <a|b>: the new program becomes that machine's copy: written beside it, then moved over it (a running host keeps the file
-# it was started from until its restart)
+# put <a|b>: the built program is written beside that machine's copy (bin/oneiron.new) and its sha256 is read ON that machine;
+# a copy that is not the built program stops the run by name. An upgrade puts it on both machines before any unit restarts.
 put() {
   if [ "$1" = a ]; then mkdir -p "$DA/bin" && chmod 700 "$DA" && cp "$NEW" "$DA/bin/oneiron.new" 2> "$T/put.err"
   else on_b "mkdir -p $DB/bin && chmod 700 $DB" 2> "$T/put.err" && scp -q -o BatchMode=yes "$NEW" "$M1_HOST_B:$DB/bin/oneiron.new" 2> "$T/put.err"; fi \
-    && on "$1" "cd \$HOME/$REL/bin && mv oneiron.new oneiron" 2> "$T/put.err" \
     || { WHY="the program does not get to its place on ${1^^}: $(first "$T/put.err")"; return 1; }
+  digest "$1" oneiron.new
+}
+# digest <a|b> <file of bin>: that file, its sha256 read on that machine, is the built program (NEW_SHA)
+digest() {
+  local sha; sha=$(on "$1" "sha256sum \$HOME/$REL/bin/$2 | cut -c1-64" 2> "$T/digest.err")
+  [ -n "$sha" ] && [ "$sha" = "$NEW_SHA" ] \
+    || { WHY="digest mismatch on ${1^^}: ~/$REL/bin/$2 there has sha256 ${sha:-none}, and the program built from commit $COMMIT has sha256 $NEW_SHA ($(first "$T/digest.err")); the upgrade stops before that machine's unit restarts"; return 1; }
+}
+# place <a|b>: the checked copy is moved over that machine's program (a running host keeps the file it was started from until
+# its restart) and its sha256 read there again
+place() {
+  on "$1" "cd \$HOME/$REL/bin && mv oneiron.new oneiron" 2> "$T/put.err" \
+    || { WHY="the program does not get to its place on ${1^^}: $(first "$T/put.err")"; return 1; }
+  digest "$1" oneiron
 }
 # runs_new <a|b> <verb>: both sides of that machine's door answer and its unit's process runs the new program; the commit is written beside the copy
 runs_new() {
@@ -243,7 +279,7 @@ count() { echo "$(grep -c '^note ' "$1") notes and $(grep -c '^turn ' "$1") turn
 
 # ---- start
 make_vault() {
-  b_there && commit_of_tree && build && put b && put a || return 1
+  b_there && commit_of_tree && build && put b && put a && place b && place a || return 1
   # the new vault's recovery kit goes to KIT, in the folder kit beside its keys at 0700, where no file is yet; else no vault
   local kd=$DA/kit; KIT=$kd/recovery-kit
   mkdir -p "$kd" 2> "$T/kit.err" && chmod 700 "$kd" 2>> "$T/kit.err" && [ "$(stat -c %a "$kd" 2>> "$T/kit.err")" = 700 ] \
@@ -334,6 +370,8 @@ ACCEPTED=""
 # ---- upgrade
 upgrade() {
   stands && commit_of_tree && build || return 1
+  # ONE program on both machines: put beside each copy and its digest checked there before any unit (the path's too) restarts
+  put b && put a || return 1
   door a && door b || return 1
   # A pack an earlier upgrade left changed (it stopped before the Owner's act) is taken first: until that act its verbs
   # do not run, the reads of what the vault holds included.
@@ -345,7 +383,7 @@ upgrade() {
   [ "$CHANGED" = "$path_was" ] || sc a restart "$UNIT-path" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT-path\` on A failed: $(first "$T/restart")"; return 1; }
   put_unit b "$UNIT" "$(unit_text "$DB" "$A_MACHINE" a.door)" && put_unit a "$UNIT" "$(unit_text "$DA" "$B_MACHINE" b.door)" || return 1
   for side in b a; do
-    put "$side" || return 1
+    place "$side" || return 1
     sc "$side" restart "$UNIT" > "$T/restart" 2>&1 || { WHY="\`systemctl --user restart $UNIT\` on ${side^^} failed: $(first "$T/restart")"; return 1; }
     runs_new "$side" upgrade || return 1
   done
