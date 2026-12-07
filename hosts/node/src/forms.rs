@@ -37,12 +37,20 @@ pub fn form_name(text: &str) -> Option<Name> {
 }
 
 /// The steps of one typed form.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Typed {
     to_bytes: fn(Value) -> Result<Vec<u8>, String>,
     to_text: fn(&[u8]) -> Result<Value, String>,
     /// The form's fields as a JSON Schema, read off its type ([`crate::shape::schema`]).
     schema: fn() -> Value,
+    /// That schema, read once: a refused call and the check for fields the form does not have read it.
+    read: std::sync::Arc<std::sync::OnceLock<Value>>,
+}
+
+impl Typed {
+    fn fields(&self) -> &Value {
+        self.read.get_or_init(self.schema)
+    }
 }
 
 /// Every form this host reads, by name, and the input and output form of every verb it knows.
@@ -90,7 +98,7 @@ fn bytes_to_text<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<Value,
 
 impl FormWalker for Forms {
     fn form<T: Serialize + DeserializeOwned + 'static>(&mut self, name: Name) {
-        self.typed.insert(name, Typed { to_bytes: text_to_bytes::<T>, to_text: bytes_to_text::<T>, schema: crate::shape::schema::<T> });
+        self.typed.insert(name, Typed { to_bytes: text_to_bytes::<T>, to_text: bytes_to_text::<T>, schema: crate::shape::schema::<T>, read: Default::default() });
     }
     fn bytes(&mut self, name: Name) {
         self.bytes.insert(name);
@@ -103,11 +111,19 @@ pub struct NotTheForm {
     pub verb: Name,
     pub form: Name,
     pub why: String,
+    /// The place that failed (the path of fields to it; empty: the form itself) and what the form wants there: the
+    /// JSON Schema of the place ([`crate::wants`]), the rendering tools/list shows. `None`: the form is bytes.
+    pub wants: Option<(String, Value)>,
 }
 
 impl std::fmt::Display for NotTheForm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{DOOR_FRAME}: the arguments of {} are not its form {}: {}", self.verb, self.form, self.why)
+        write!(f, "{DOOR_FRAME}: the arguments of {} are not its form {}: {}", self.verb, self.form, self.why)?;
+        if let Some((at, wants)) = &self.wants {
+            let at = if at.is_empty() { String::new() } else { format!(" at {at}") };
+            write!(f, "; the form wants{at} (each field with its kind; a field not named in required may be left out): {wants}")?;
+        }
+        Ok(())
     }
 }
 
@@ -145,7 +161,7 @@ impl Forms {
         if self.bytes.contains(form) {
             return Some(serde_json::json!({"anyOf": [{"type": "string", "description": "the bytes as hex text"}, {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}}]}));
         }
-        self.typed.get(form).map(|typed| (typed.schema)())
+        self.typed.get(form).map(|typed| typed.fields().clone())
     }
 
     /// A row's body as the JSON of its kind's open form; `None` when the kind declares none here or the body does not
@@ -190,25 +206,38 @@ impl Forms {
     /// form line for the verb, and the text is read by its shape alone.
     pub fn args(&self, verb: &Name, text: &str, from_input: Option<&str>) -> Option<Result<Vec<u8>, NotTheForm>> {
         let (form, _) = self.verbs.get(verb)?;
-        let refused = |why: String| NotTheForm { verb: verb.clone(), form: form.clone(), why };
         if self.bytes.contains(form) {
-            return Some(raw_bytes(text).map_err(refused));
+            return Some(raw_bytes(text).map_err(|why| NotTheForm { verb: verb.clone(), form: form.clone(), why, wants: None }));
         }
         let typed = self.typed.get(form)?;
+        let refused = |why: String, at: (String, Value)| NotTheForm { verb: verb.clone(), form: form.clone(), why, wants: Some(at) };
         let value: Value = match serde_json::from_str(text) {
             Ok(value) => value,
-            Err(e) => return Some(Err(refused(e.to_string()))),
+            Err(e) => return Some(Err(refused(e.to_string(), (String::new(), typed.fields().clone())))),
         };
-        Some(match (typed.to_bytes)(value.clone()) {
+        let taken = match (typed.to_bytes)(value.clone()) {
             Ok(bytes) => Ok(bytes),
             Err(first) => {
-                let first = refused(unquoted(&first, &value));
-                match as_bytes_field(value, from_input) {
+                let said = unquoted(&first, &value);
+                let at = crate::wants::place(&first, &said, &value, typed.fields());
+                let first = refused(said, at);
+                match as_bytes_field(value.clone(), from_input) {
                     Some(value) => (typed.to_bytes)(value).map_err(|_| first),
                     None => Err(first),
                 }
             }
-        })
+        };
+        // A field the form does not have would be dropped unread: the call is refused by its name, with the fields
+        // the form takes there.
+        Some(taken.and_then(|bytes| match crate::wants::stray(&value, typed.fields()) {
+            None => Ok(bytes),
+            Some((at, name, fields)) => {
+                let within = if at.is_empty() { String::new() } else { format!(" in {at}") };
+                let expected = fields.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(", ");
+                let shown = crate::wants::place(&format!("unknown field `{name}`"), "", &value, typed.fields());
+                Err(refused(format!("unknown field `{name}`{within}, expected one of {expected}"), shown))
+            }
+        }))
     }
 
     /// A done call's output as the JSON of `verb`'s output form, when this host reads that form; each row it holds

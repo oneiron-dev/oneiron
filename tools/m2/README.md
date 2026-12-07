@@ -86,6 +86,18 @@ field is listed, renamed or marked required that the form does not make so); the
 schema is read off the form's own type (`hosts/node/src/shape.rs`); a map whose key no stand-in fits (an id) still names
 the type of its values.
 
+`bash tools/m2/form_refusal.sh` (row hole-form-refusal): a refused call names the fields its form wants. Alone, in its own
+vault on A only (the packs notes and talk; with no M1_PROGRAM it builds the tree's oneiron), with a seat given a narrow
+Grant by hand (the powers of `pack.list_verbs` and `notes.create`); it prints `form_refusal: green (...)` or
+`form_refusal: red (...)`. Over MCP as the seat (`form_refusal_client.py`): `notes_create` with a text at `overrides` (a
+nested form) is refused `host.door_frame` and the text names every field of that form to the leaf and no word of the text
+given; with a field the form does not have it is refused `host.door_frame`, naming that field and every field of the form;
+the call made again from what the two refusals named is taken (the Gate answers it as the seat: done, or held for the
+Owner by its own rule). After serde's sentence the refusal writes `; the form wants at <place> (...): <schema>`, the schema
+of the place that failed in the rendering tools/list shows (`hosts/node/src/wants.rs`, over `hosts/node/src/shape.rs`);
+the door's error data carries it as `at` and `wants`. A field the form does not have, which serde dropped unread, is
+refused by name.
+
 `bash tools/m2/run_beside.sh` (row m2-run-beside): a builder's program runs beside the host's loop and the door answers while it
 runs. Alone, in its own vault on A and on B; it prints `beside green: ...` or `beside red: ...`. The port `program.process` is
 wrapped in the same piece as the model call (`hosts/node/src/outside/beside.rs`; the opener names it in `Opening::beside`,

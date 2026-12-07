@@ -499,7 +499,12 @@ fn not_the_owners_side(why: &str) -> (i64, String, Option<Value>) {
 
 /// The carriage's refusal of arguments that are not the verb's form: nothing reaches the Gate.
 fn not_the_form(not: &crate::forms::NotTheForm) -> (i64, String, Option<Value>) {
-    (-32602, not.to_string(), Some(json!({"word": crate::forms::DOOR_FRAME, "verb": not.verb.as_str(), "form": not.form.as_str(), "why": not.why})))
+    let mut data = json!({"word": crate::forms::DOOR_FRAME, "verb": not.verb.as_str(), "form": not.form.as_str(), "why": not.why});
+    if let Some((at, wants)) = &not.wants {
+        data["at"] = json!(at);
+        data["wants"] = wants.clone();
+    }
+    (-32602, not.to_string(), Some(data))
 }
 
 /// Binds the socket at `at`. Only a socket that no host answers is a stale door, and it is taken over; a socket a
