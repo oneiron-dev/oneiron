@@ -21,11 +21,11 @@ fn log_of(vault: &mut Vault) -> Vec<Vec<u8>> {
 
 /// Two Owners, an Admin, two machines. The Admin calls `people.put_out` (a removal) and `people.remove_key` on the
 /// second Owner with his own key. The put-out is refused with People's word for it; the key's removal is held for
-/// the Owner and refused when his yes lets it run. No act of either call is in the log of the machine he called at,
+/// the Owner and not applied when he says yes (it waits for his own device, q58). No act of either call is in the log of the machine he called at,
 /// and after an exchange none is in the log of the second machine: on both the Owner is in the roster, and her own
 /// key still proves her call.
 /// What this walk does NOT prove: it passed before the fold's mend of the audit's H4 too (an Admin's key was already
-/// refused by its grade), and the key's removal ends with the word of a held act no device signs, not with the
+/// refused by its grade), and the key's removal ends held for a device that never signs it, not with the
 /// log's rule. The fold's own tests hold the rule; a walk with a former Owner's owner key waits for a kit that
 /// gives a person one.
 #[test]
@@ -50,12 +50,13 @@ fn an_admins_put_out_and_key_removal_of_an_owner_are_refused_and_nothing_lands_o
     assert!(matches!(&put_out, CallAnswer::Refused { refusal, .. } if refusal.word == core_people::words::NOT_AN_OWNER_KEY), "the put-out of an Owner by an Admin: {put_out:?}");
     let key = first.public_key_of(&owner.key);
     let remove_key = first.call_signed(&admin.key, people_verbs::REMOVE_KEY, &people_verbs::RemoveKeyArgs { person: owner.person, key }, vault_place());
-    // A change of keys asks the Owner first. His yes does not make it land: the act ends refused. (Its word today
-    // is the Gate's for a held act that a person's device would have to sign at a tick; the log's own rule for a
-    // key's removal is proved in the fold's tests, in every arrival order.)
+    // A change of keys asks the Owner first. His yes does not make it land: since q58 (row held-write-yes-lands) an
+    // act a person's own device must sign stays held with its yes for that person's next telling of the call, and
+    // nothing of it is applied at the tick. (The log's own rule for a key's removal is proved in the fold's tests, in
+    // every arrival order.)
     assert!(matches!(remove_key, CallAnswer::Held { .. }), "an Admin's change of another person's keys is held for the Owner: {remove_key:?}");
     let (receipts, refusals) = first.confirm_every_open_ask();
-    assert!(!refusals.is_empty() && receipts.iter().all(|receipt| receipt.verb != people_verbs::REMOVE_KEY || receipt.end != ReceiptEnd::Applied), "after the Owner's yes the removal is refused and not applied: {receipts:?} {refusals:?}");
+    assert!(receipts.iter().all(|receipt| receipt.verb != people_verbs::REMOVE_KEY || receipt.end != ReceiptEnd::Applied), "after the Owner's yes the removal is not applied: {receipts:?} {refusals:?}");
 
     first.ticks_and_refusals(4);
     first.exchange_with(&mut second);

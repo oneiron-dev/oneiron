@@ -122,7 +122,9 @@ fn the_declaration_reaches_no_effect_of_its_own_it_holds_nothing_and_deletes_not
     vault.install(&declaration());
     vault.tick_reports(4);
     let after: Vec<RowKey> = scan(&mut vault).into_iter().map(|(key, _)| key).collect();
-    let gone: Vec<&RowKey> = before.iter().filter(|key| !after.contains(key)).collect();
+    // The log's head is no row of anyone's: in a rooted vault the install is the installer's own signed act (PK-7,
+    // F17, row read-catalogue), so the head moves to it and the head it replaces is the one row of the log that goes.
+    let gone: Vec<&RowKey> = before.iter().filter(|key| !after.contains(key) && key.table != core_vault::log::TABLE_HEAD).collect();
     assert_eq!(gone, Vec::<&RowKey>::new(), "the install deleted no row");
     let of_the_pack = pack_holder(&PACK);
     let grants: Vec<GrantRow> = vault.rows_of(&TABLE_GRANT);

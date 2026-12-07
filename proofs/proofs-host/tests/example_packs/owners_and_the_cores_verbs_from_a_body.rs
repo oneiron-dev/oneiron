@@ -100,17 +100,20 @@ fn a_body_admits_an_agent_by_the_cores_own_verbs_with_the_forms_the_contract_nam
     assert_eq!(answered, Some(let_in[0].0), "the body was answered the id of the agent it admitted");
 }
 
-/// Why the test above cannot run to its end, proved by a run: in a rooted vault the body's nested `people.invite`
-/// is read by the form the contract names and ends in `gate.no_key_here`, because the invite ends in a signed act
-/// and a nested call's act is given no acting key (`TRIAL[gate-g6-15]`). Nobody is let in.
+/// Why the test above cannot run to its end, proved by a run. Since gate-j1-4's mend (q57, row invite-number-at-accept)
+/// the invite signs nothing and the accept signs the admission with the inviter's key kept here, so the body's nested
+/// `people.invite` and `people.accept` land and the agent is in the roster; its nested `grant.give` ends in
+/// `gate.no_key_here`, because a nested call's signed act is given no acting key (`TRIAL[gate-g6-15]`): the agent
+/// is in with no Grant of the body's giving, and the body's act ends refused.
 #[test]
-fn a_bodys_nested_invite_in_a_rooted_vault_ends_today_in_no_key_here_and_lets_nobody_in() {
+fn a_bodys_nested_admit_in_a_rooted_vault_lets_the_agent_in_and_its_give_ends_today_in_no_key_here() {
     let mut vault = vault();
     let roster = |vault: &mut Vault| -> WhoIsIn { vault.owner(Name::new("people.read"), &(), vault_place()) };
     let before = roster(&mut vault).people;
     let refusal = refused(vault.owner_answer(ADMIT_AGENT, &("scout".to_string(), home()), vault_place()));
     assert_eq!(refusal.word, Name::new("gate.no_key_here"), "{refusal:?}");
-    assert_eq!(roster(&mut vault).people, before);
+    let let_in: Vec<(PersonId, PersonKind)> = roster(&mut vault).people.into_iter().filter(|person| !before.contains(person)).collect();
+    assert!(matches!(let_in.as_slice(), [(_, PersonKind::Agent)]), "the nested invite and accept let one agent in: {let_in:?}");
 }
 
 /// The door of `by_link` for a body: an invitation by a link hands the link's secret beside the answer, to the

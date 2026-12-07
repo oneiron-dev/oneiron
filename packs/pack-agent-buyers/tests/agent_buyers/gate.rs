@@ -31,7 +31,7 @@ const DESCRIPTION: &str = "For agents: Quillmoor Ledger keeps a small studio's i
 /// The tables of the core's own bookkeeping that the Owner's act of install writes beside the catalogue's row of
 /// the pack, each with why: what every act of the Gate leaves, none of it a row of this pack or a word of its files.
 /// Any other table in the install's writes fails sentence 1.
-const BOOKKEEPING_OF_AN_ACT: [(Name, &str); 8] = [
+const BOOKKEEPING_OF_AN_ACT: [(Name, &str); 12] = [
     (TABLE_RECEIPT, "the receipt every act leaves: verb, actor, place, end and the keys it changed"),
     (TABLE_RECEIPT_LINE, "one line of that receipt for each row the act's commit put, at that row's place"),
     (TABLE_RECEIPT_LINE_HERE, "the lines of that receipt that stay on this machine"),
@@ -40,6 +40,12 @@ const BOOKKEEPING_OF_AN_ACT: [(Name, &str); 8] = [
     (TABLE_CALL, "the key of the call already made, so a repeat of it is answered and not run again"),
     (TABLE_MEASUREMENT, "what was observed of the act and is no part of what replays"),
     (core_grant::replay::TABLE_NONCE, "the nonce of the Owner's signed act, so the same signed call is not taken twice"),
+    // PK-7 (F17, row read-catalogue): in a rooted vault the install is signed by its installer as Pack's install act,
+    // naming the pin of the declaration, and appended to the vault's log like every signed act.
+    (core_vault::log::TABLE_ACT, "the install's own signed act in the vault's log, naming the declaration's pin (PK-7)"),
+    (core_vault::log::TABLE_HEAD, "the log's head, moved to that act"),
+    (core_vault::log::TABLE_SIGNER_SEQ, "the installer's last sequence number, taken by that act"),
+    (core_vault::log::TABLE_VERDICT, "the fold's verdict on that act on this machine"),
 ];
 
 /// The vault's own place, where the core's install and listing verbs are called.

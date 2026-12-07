@@ -88,15 +88,17 @@ fn serving() -> Vault {
     vault
 }
 
-/// Clips kept by the Owner at `at` until one falls in `split`: that clip.
+/// Clips kept by the Owner at `at` until one falls in `split`: that clip. A clip's id is made from its keeper and
+/// its act, so which split the first clips fall in is not the same in every run: for a split of one in ten, 64 tries
+/// miss it about once in 800 runs (seen in the suite after t29-turn-end-notes-since-start), 256 about once in 5e11.
 fn a_clip_in(vault: &mut Vault, at: Place, split: Split, tag: &str) -> Id {
-    for n in 0..64 {
+    for n in 0..256 {
         let kept: ClipKept = vault.owner(verbs::CLIP_KEEP, &super::clip(&format!("{tag}-{n}")), at);
         if kept.split == split {
             return kept.clip;
         }
     }
-    panic!("each split holds one clip in ten or more: none in 64")
+    panic!("each split holds one clip in ten or more: none in 256")
 }
 
 /// A clip of `split` kept by the Owner at `at`, its label corrected by him to what he said.

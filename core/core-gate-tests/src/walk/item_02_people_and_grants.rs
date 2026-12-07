@@ -77,8 +77,10 @@ fn item_2_one_verb_invites_a_human_or_an_agent_in_a_vault_with_no_root() {
     }
 }
 
-/// 2.2 in start A: the same verb in the rooted vault; the inviter's admission is signed and kept
-/// in the invitation's row, not appended (the Gate's step, J1).
+/// 2.2 in start A: the same verb in the rooted vault. Since gate-j1-4's mend (q57, row
+/// invite-number-at-accept) nothing is signed at the invite: the invitation's row carries no
+/// admission and takes no number of the inviter's sequence; the admission is signed and appended
+/// at the accept.
 #[test]
 fn item_2_one_verb_invites_a_human_or_an_agent_in_a_rooted_vault() {
     let f = Folders::new();
@@ -88,7 +90,7 @@ fn item_2_one_verb_invites_a_human_or_an_agent_in_a_rooted_vault() {
         let invited: Invited = done_as(invite(&mut gate, me, &format!("invite {n}"), kind, n));
         invitation_waits(&gate, &invited, kind);
         let (inv, _) = core_people::invitation::read_invitation(&gate.store.snapshot(), &invited.invitation).expect("the row");
-        assert!(inv.admission.is_some(), "the inviter's admission travels in the row");
+        assert!(inv.admission.is_none(), "the invite signs nothing: the admission is signed at the accept (gate-j1-4, q57)");
     }
 }
 

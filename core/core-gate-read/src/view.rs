@@ -741,10 +741,11 @@ impl NarrowedView {
             // The entry's body is read once for every rule below. A row that does not read as an entry of one row (a
             // shared count, a node of the vector graph, a body that does not decode) is given to no one.
             let Some(of) = core_memory::index::entry_of(key, row) else { return false };
-            // Row hole-list-index: Memory's order by time files a held row too. Its entries of a held row are given
-            // where the row is given, as a side row is (so the holder's move that edits or takes the row out reads
-            // the entries it replaces), and to no one else.
-            if (*t == core_memory::index::TABLE_ORDER || *t == core_memory::index::TABLE_ORDER_ROW) && core_memory::is_held(&*self.base.borrow(), &of.row) {
+            // Row hole-list-index: Memory's order by time files every entity row, a held row and a sealed one too. Its
+            // entries are given where the row is given, as a side row is (so the move that edits or takes the row out
+            // reads the entries it replaces: the writer of a sealed row opens it, and so its entries), and to no one
+            // else. Memory's own read of the order reads each row an entry names back through this view.
+            if *t == core_memory::index::TABLE_ORDER || *t == core_memory::index::TABLE_ORDER_ROW {
                 let stands = self.base.borrow().get(&of.row);
                 return stands.is_some_and(|about_row| self.memory_admits(reader, held, &of.row, &about_row));
             }
