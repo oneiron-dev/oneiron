@@ -86,6 +86,25 @@ pub struct ReceiptRow {
     /// Owner's own, or a receipt kept before runs were fenced: [`ReceiptBefore`]). A landing of a seat takes only a
     /// receipt that names one.
     pub fence: Option<String>,
+    /// The set the Owner admitted beyond the fence for the run (row fence-carries-real-done-command: the Setting
+    /// `program.run.admit` at the act's place, as the host's runner named it); none: nothing beyond the fence.
+    pub admitted: Option<String>,
+}
+
+/// A receipt as it was kept before the Owner's admitted set: it reads on, with none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptFenced {
+    pub receipt: String,
+    pub number: u32,
+    pub run: RunRow,
+    pub tree: Option<Tree>,
+    pub fence: Option<String>,
+}
+
+impl From<ReceiptFenced> for ReceiptRow {
+    fn from(b: ReceiptFenced) -> ReceiptRow {
+        ReceiptRow { receipt: b.receipt, number: b.number, run: b.run, tree: b.tree, fence: b.fence, admitted: None }
+    }
 }
 
 /// A receipt as it was kept before runs were fenced: it reads on, with no fence.
@@ -99,7 +118,7 @@ pub struct ReceiptBefore {
 
 impl From<ReceiptBefore> for ReceiptRow {
     fn from(b: ReceiptBefore) -> ReceiptRow {
-        ReceiptRow { receipt: b.receipt, number: b.number, run: b.run, tree: b.tree, fence: None }
+        ReceiptRow { receipt: b.receipt, number: b.number, run: b.run, tree: b.tree, fence: None, admitted: None }
     }
 }
 
@@ -144,6 +163,9 @@ pub struct RunSeen {
     /// The fence the run went behind (`host.fence.linux_landlock_run`); none: it ran outside the fence (row
     /// program-run-fenced).
     pub fence: Option<String>,
+    /// What the Owner admitted beyond the fence for it, as words (`read:<folder>`, `write:<folder>`,
+    /// `sockets:local`); none: nothing (row fence-carries-real-done-command).
+    pub admitted: Option<String>,
     /// The last line it printed (its output's, else its error output's); none while it runs.
     pub last: Option<String>,
 }
@@ -168,6 +190,10 @@ pub struct ProcessRequest {
     /// runs its done command through that runner itself).
     #[serde(default)]
     pub fenced: bool,
+    /// What the Owner admitted beyond the fence (row fence-carries-real-done-command): the Setting `program.run.admit`
+    /// at the act's place, for a seat's run; empty: nothing (and always for the Owner's own, which is not fenced).
+    #[serde(default)]
+    pub admit: String,
 }
 
 /// The host's answer (the body of the far answer, as JSON).
@@ -186,6 +212,9 @@ pub struct ProcessAnswer {
     /// The fence's refusal by name when nothing ran (the fence is not proved on that machine): never run bare.
     #[serde(default)]
     pub refused: Option<String>,
+    /// The set the runner widened the fence by, as words; empty or none: nothing.
+    #[serde(default)]
+    pub admitted: Option<String>,
 }
 
 /// `program.hand_in`: the row's plain work id, the folder of the repository on the machine whose door is asked, the

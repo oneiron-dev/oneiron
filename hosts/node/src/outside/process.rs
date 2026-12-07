@@ -15,7 +15,8 @@
 //!
 //! The request's body is JSON: `{"worktree","command","env","keep","tree","owners","fenced"}` (`fenced`: a seat's run
 //! that goes behind the fence; a request that does not say it, as the git bridge's, runs confined as before). The answer's body is JSON too:
-//! `{"exit","millis","out","err","tree","fence","refused"}`, where `out` and `err` are the last `keep` lines of the two
+//! `{"exit","millis","out","err","tree","fence","admitted","refused"}` (`admitted`: the set the Owner admitted beyond
+//! the fence, row fence-carries-real-done-command; the request's `admit` names it), where `out` and `err` are the last `keep` lines of the two
 //! outputs, `exit` is null when the program was ended by a signal or did not run, `fence` the name of the fence it ran
 //! behind (none: the Owner's own) and `refused` the fence's refusal when nothing ran. With `"tree": true` the port reads, BEFORE the program
 //! starts, the commit the worktree stands at and whether its tracked files differ from it (`git`), and answers it as
@@ -66,6 +67,10 @@ struct Asked {
     /// Run behind the fence (a seat's `program.run`): the sandbox runner, not bwrap. Not said: as before.
     #[serde(default)]
     fenced: bool,
+    /// What the Owner admitted beyond the fence (row fence-carries-real-done-command): the Setting
+    /// `program.run.admit` at the act's place, as the pack read it; empty: nothing.
+    #[serde(default)]
+    admit: String,
 }
 
 /// The commit the worktree stands at and whether its tracked files differ from it; none when it is no git tree.
@@ -96,7 +101,7 @@ fn fenced_answer(out_path: &Path, err_path: &Path, runner_exit: Option<i32>, mil
             "tree": tree, "refused": format!("{}: {}", r["refused"].as_str().unwrap_or_default(), r["why"].as_str().unwrap_or_default()),
         }),
         Some(r) => serde_json::json!({
-            "exit": r["exit"].as_i64(), "millis": millis, "out": r["out"], "err": r["err"], "tree": tree, "fence": r["fence"],
+            "exit": r["exit"].as_i64(), "millis": millis, "out": r["out"], "err": r["err"], "tree": tree, "fence": r["fence"], "admitted": r["admitted"],
         }),
         None => {
             let why = last_lines(err_path, 1).pop().unwrap_or_else(|| format!("the sandbox runner exited {runner_exit:?} with no receipt"));
@@ -147,7 +152,11 @@ impl OutsidePort for ProcessPort {
             (Some(this), false, true) => {
                 let mut command = Command::new(this);
                 let pairs: Vec<String> = asked.env.iter().map(|(name, value)| format!("{name}={value}")).collect();
-                command.args(["sandbox-run", "--sh", "--keep", &asked.keep.to_string(), &asked.worktree, &asked.command]).args(&pairs);
+                command.args(["sandbox-run", "--sh", "--keep", &asked.keep.to_string()]);
+                if !asked.admit.trim().is_empty() {
+                    command.args(["--admit", asked.admit.trim()]);
+                }
+                command.args([&asked.worktree, &asked.command]).args(&pairs);
                 command
             }
             (None, false, true) => {

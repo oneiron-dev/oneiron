@@ -77,6 +77,27 @@ mod numbers {
         128, 130, 131, 140, 157, 158, 186, 200, 202, 204, 217, 218, 219, 221, 228, 229, 230, 231, 232, 233, 234, 247, 257, 262, 267,
         269, 270, 271, 273, 281, 291, 292, 293, 302, 318, 322, 324, 332, 334, 435, 436, 437, 439,
     ];
+    /// THE ADMITTED SET (row fence-carries-real-done-command): the calls a guest of a run whose fence the Owner widened
+    /// may make beside [`ALLOWED_CALLS`], so that a real done command (a build, a test, a vault of its own) runs: make,
+    /// link, rename and remove files and folders, change a mode and times (Landlock still holds every write beneath the
+    /// writable folders alone), size, sync and copy files, the stat of a file system, fifos, eventfd and timerfd, a
+    /// process group or session of its own (it stays in its own process-id namespace), and sockets of the local
+    /// family alone ([`SOCKET`]: another family answers EPERM; its network namespace has only a loopback that is down):
+    /// pwrite64 msync fsync fdatasync truncate ftruncate getdents rename mkdir rmdir link unlink symlink chmod fchmod
+    /// setpgid setsid utimes mknod statfs fstatfs getxattr lgetxattr fgetxattr mkdirat mknodat unlinkat renameat linkat
+    /// symlinkat fchmodat utimensat fallocate timerfd_create timerfd_settime timerfd_gettime eventfd2 preadv pwritev
+    /// syncfs renameat2 copy_file_range sendfile memfd_create, socketpair (a pair with no address, which the standard
+    /// library makes at every start of a process) and the calls on a socket it already holds: sendto recvfrom sendmsg
+    /// recvmsg shutdown setsockopt getsockopt recvmmsg sendmmsg. With `sockets:local`, [`SOCKET_CALLS`]: socket (the
+    /// local family alone) connect accept bind listen getsockname getpeername accept4.
+    pub const WIDE_CALLS: &[u32] = &[
+        18, 26, 74, 75, 76, 77, 78, 82, 83, 84, 86, 87, 88, 90, 91, 109, 112, 235, 133, 137, 138, 191, 192, 193, 258, 259, 263, 264,
+        265, 266, 268, 280, 285, 283, 286, 287, 290, 295, 296, 306, 316, 326, 40, 319, 53, 44, 45, 46, 47, 48, 54, 55, 299, 307,
+    ];
+    /// The local socket's calls, admitted apart (`sockets:local`).
+    pub const SOCKET_CALLS: &[u32] = &[41, 42, 43, 49, 50, 51, 52, 288];
+    /// `socket`: its first argument, the family, must be the local one (1).
+    pub const SOCKET: u32 = 41;
 }
 #[cfg(target_arch = "aarch64")]
 mod numbers {
@@ -113,9 +134,18 @@ mod numbers {
         163, 165, 166, 167, 169, 172, 173, 174, 175, 176, 177, 178, 179, 214, 215, 216, 220, 221, 222, 223, 226, 233, 260, 261, 278, 281,
         283, 291, 293, 435, 436, 437, 439,
     ];
+    /// As on x86_64, in this table's numbers (the calls this table lacks are absent).
+    pub const WIDE_CALLS: &[u32] = &[
+        68, 227, 82, 83, 45, 46, 33, 34, 35, 36, 37, 38, 276, 52, 53, 88, 154, 157, 43, 44, 8, 9, 10, 47, 85, 86, 87, 19, 69, 70, 267, 285,
+        71, 279, 199, 206, 207, 208, 209, 210, 211, 212, 243, 269,
+    ];
+    /// As on x86_64.
+    pub const SOCKET_CALLS: &[u32] = &[198, 200, 201, 202, 203, 204, 205, 242];
+    /// `socket`, as on x86_64.
+    pub const SOCKET: u32 = 198;
 }
 use numbers::{
-    ALLOWED_CALLS, AUDIT_ARCH, CHDIR, CLONE, CLOSE, EXECVEAT, EXIT_GROUP, FCNTL, IOCTL, KILL_PROCESS, MEMFD_CREATE, MKDIRAT, MOUNT, OPENAT, OWN_ONLY,
+    ALLOWED_CALLS, AUDIT_ARCH, SOCKET, SOCKET_CALLS, WIDE_CALLS, CHDIR, CLONE, CLOSE, EXECVEAT, EXIT_GROUP, FCNTL, IOCTL, KILL_PROCESS, MEMFD_CREATE, MKDIRAT, MOUNT, OPENAT, OWN_ONLY,
     PIPE2, PIVOT_ROOT, PRCTL, PRLIMIT, READ, SYMLINKAT, UMOUNT, UNSHARE, WAIT4, WAITID, WRITE,
 };
 /// The `ioctl` requests that change a file's flags or attributes: FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR,
@@ -142,7 +172,9 @@ const O_CLOEXEC: usize = 0o2_000_000;
 const AT_FDCWD: usize = -100isize as usize;
 const AT_EMPTY_PATH: usize = 0x1000;
 const O_WRONLY_CLOEXEC: usize = 1 | 0o2_000_000;
+const O_CREAT_CLOEXEC: usize = 0o100 | 0o2_000_000;
 const MS_NOSUID_NODEV: usize = 2 | 4;
+const MS_NOEXEC: usize = 8;
 const MS_BIND_REC: usize = 4096 | 16384;
 const MS_REC_PRIVATE: usize = 16384 | (1 << 18);
 const MNT_DETACH: usize = 2;
@@ -162,6 +194,10 @@ const SEALED: usize = 1 | 2 | 4 | 8;
 const EXECUTE: u64 = 1;
 const READ_FILE: u64 = 1 << 2;
 const READ_DIR: u64 = 1 << 3;
+const WRITE_FILE: u64 = 1 << 1;
+/// The devices a widened run reads and writes (row fence-carries-real-done-command): a done command's shell sends
+/// output to the null device and reads zeros and random bytes; each is bound into its private root alone.
+const DEVICES: [&str; 4] = ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom"];
 /// Every right on the file system that Landlock version 5 knows (run, write, read, list, remove, make each kind of
 /// file, link across folders, truncate, device control): each is refused but where a rule allows it.
 const EVERY_FILE_RIGHT: u64 = (1 << 16) - 1;
@@ -203,25 +239,40 @@ const fn op(code: u16, jt: u8, jf: u8, k: u32) -> Filter {
 const OWN_AT: usize = 9 + REFUSED_IOCTLS.len();
 /// Each call of [`OWN_ONLY`] takes five entries: its number, the two halves of its argument, a jump on each.
 const OWN_LEN: usize = 5;
-const LIST_AT: usize = OWN_AT + OWN_LEN * OWN_ONLY.len();
-const NOT_HERE_AT: usize = LIST_AT + ALLOWED_CALLS.len();
-const ALLOW_AT: usize = NOT_HERE_AT + 1;
-const REFUSE_AT: usize = NOT_HERE_AT + 2;
-const NOT_OWN_AT: usize = NOT_HERE_AT + 3;
-const FILTER_LEN: usize = NOT_HERE_AT + 4;
+/// The check of `socket`'s family in the wide filter: its number, its first argument, a jump.
+const SOCKET_LEN: usize = 3;
+const fn filter_len(extra: usize, socket: bool) -> usize {
+    OWN_AT + if socket { SOCKET_LEN } else { 0 } + OWN_LEN * OWN_ONLY.len() + ALLOWED_CALLS.len() + extra + 4
+}
+const FILTER_LEN: usize = filter_len(0, false);
+const WIDE_LEN: usize = filter_len(WIDE_CALLS.len(), false);
+const SOCKETS_LEN: usize = filter_len(WIDE_CALLS.len() + SOCKET_CALLS.len(), true);
 
 /// The system-call filter, an allow-list: another processor's or table's call ends the child; `ioctl` is let through
 /// but for a request of [`REFUSED_IOCTLS`]; a call of [`OWN_ONLY`] is let through only when the argument that names a
 /// process is 0 (the caller), and answers EPERM for any other; a call of [`ALLOWED_CALLS`] is let through; every other
 /// call answers ENOSYS. It reads `struct seccomp_data`: the call's number at 0, the processor at 4, argument `i` at
 /// 16 + 8i (its low half; the high half 4 later). A jump skips the number of entries it names.
-static FILTER: [Filter; FILTER_LEN] = filter();
+static FILTER: [Filter; FILTER_LEN] = filter::<FILTER_LEN>(&[], &[], None);
+/// The filter of a run whose fence the Owner widened (row fence-carries-real-done-command): [`FILTER`] and the calls
+/// of [`WIDE_CALLS`].
+static WIDE_FILTER: [Filter; WIDE_LEN] = filter::<WIDE_LEN>(WIDE_CALLS, &[], None);
+/// The same, with the local sockets admitted too: the calls of [`SOCKET_CALLS`], `socket` only for the local family
+/// (any other answers EPERM).
+static SOCKETS_FILTER: [Filter; SOCKETS_LEN] = filter::<SOCKETS_LEN>(WIDE_CALLS, SOCKET_CALLS, Some(SOCKET));
 
-const fn filter() -> [Filter; FILTER_LEN] {
+const fn filter<const N: usize>(extra: &[u32], more: &[u32], socket: Option<u32>) -> [Filter; N] {
     const fn to(from: usize, target: usize) -> u8 {
+        assert!(target - from - 1 < 256, "a jump of the filter is longer than 255 entries");
         (target - from - 1) as u8
     }
-    let mut f = [op(RETURN, 0, 0, NOT_HERE); FILTER_LEN];
+    let socket_len = if socket.is_some() { SOCKET_LEN } else { 0 };
+    let own_at = OWN_AT + socket_len;
+    let list_at = own_at + OWN_LEN * OWN_ONLY.len();
+    let not_here_at = list_at + ALLOWED_CALLS.len() + extra.len() + more.len();
+    let (allow_at, refuse_at, not_own_at) = (not_here_at + 1, not_here_at + 2, not_here_at + 3);
+    assert!(not_here_at + 4 == N, "the filter's length");
+    let mut f = [op(RETURN, 0, 0, NOT_HERE); N];
     f[0] = op(LOAD, 0, 0, 4);
     f[1] = op(JUMP_IF_EQUAL, 1, 0, AUDIT_ARCH);
     f[2] = op(RETURN, 0, 0, KILL);
@@ -232,31 +283,39 @@ const fn filter() -> [Filter; FILTER_LEN] {
     f[7] = op(LOAD, 0, 0, 24);
     let mut j = 0;
     while j < REFUSED_IOCTLS.len() {
-        f[8 + j] = op(JUMP_IF_EQUAL, to(8 + j, REFUSE_AT), 0, REFUSED_IOCTLS[j]);
+        f[8 + j] = op(JUMP_IF_EQUAL, to(8 + j, refuse_at), 0, REFUSED_IOCTLS[j]);
         j += 1;
     }
     f[8 + REFUSED_IOCTLS.len()] = op(RETURN, 0, 0, ALLOW);
+    if let Some(number) = socket {
+        // Not `socket`: past its check, with the call's number still loaded; else its family, the local one alone.
+        f[OWN_AT] = op(JUMP_IF_EQUAL, 0, 2, number);
+        f[OWN_AT + 1] = op(LOAD, 0, 0, 16);
+        f[OWN_AT + 2] = op(JUMP_IF_EQUAL, to(OWN_AT + 2, allow_at), to(OWN_AT + 2, not_own_at), 1);
+    }
     let mut c = 0;
     while c < OWN_ONLY.len() {
         let (number, argument) = OWN_ONLY[c];
-        let at = OWN_AT + OWN_LEN * c;
+        let at = own_at + OWN_LEN * c;
         // Not this call: on to the next, with the call's number still loaded.
         f[at] = op(JUMP_IF_EQUAL, 0, (OWN_LEN - 1) as u8, number);
         f[at + 1] = op(LOAD, 0, 0, 16 + 8 * argument);
-        f[at + 2] = op(JUMP_IF_EQUAL, 0, to(at + 2, NOT_OWN_AT), 0);
+        f[at + 2] = op(JUMP_IF_EQUAL, 0, to(at + 2, not_own_at), 0);
         f[at + 3] = op(LOAD, 0, 0, 20 + 8 * argument);
-        f[at + 4] = op(JUMP_IF_EQUAL, to(at + 4, ALLOW_AT), to(at + 4, NOT_OWN_AT), 0);
+        f[at + 4] = op(JUMP_IF_EQUAL, to(at + 4, allow_at), to(at + 4, not_own_at), 0);
         c += 1;
     }
     let mut i = 0;
-    while i < ALLOWED_CALLS.len() {
-        f[LIST_AT + i] = op(JUMP_IF_EQUAL, to(LIST_AT + i, ALLOW_AT), 0, ALLOWED_CALLS[i]);
+    while i < ALLOWED_CALLS.len() + extra.len() + more.len() {
+        let (a, e) = (ALLOWED_CALLS.len(), extra.len());
+        let number = if i < a { ALLOWED_CALLS[i] } else if i < a + e { extra[i - a] } else { more[i - a - e] };
+        f[list_at + i] = op(JUMP_IF_EQUAL, to(list_at + i, allow_at), 0, number);
         i += 1;
     }
-    f[NOT_HERE_AT] = op(RETURN, 0, 0, NOT_HERE);
-    f[ALLOW_AT] = op(RETURN, 0, 0, ALLOW);
-    f[REFUSE_AT] = op(RETURN, 0, 0, REFUSE);
-    f[NOT_OWN_AT] = op(RETURN, 0, 0, NOT_OWN);
+    f[not_here_at] = op(RETURN, 0, 0, NOT_HERE);
+    f[allow_at] = op(RETURN, 0, 0, ALLOW);
+    f[refuse_at] = op(RETURN, 0, 0, REFUSE);
+    f[not_own_at] = op(RETURN, 0, 0, NOT_OWN);
     f
 }
 
@@ -306,7 +365,7 @@ pub(super) fn landlock_version() -> Option<u32> {
 /// The ruleset of one start: read and run beneath each of `readable`, nothing else of the file system (the program is
 /// a sealed copy in memory, which Landlock does not hold back), signals and abstract sockets scoped. Refused where
 /// Landlock is older than version 6 or absent.
-fn ruleset(readable: &[PathBuf], writable: &[PathBuf]) -> io::Result<OwnedFd> {
+fn ruleset(readable: &[PathBuf], writable: &[PathBuf], devices: &[&Path]) -> io::Result<OwnedFd> {
     let version = landlock_version().ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "no Landlock"))?;
     if version < SCOPED_VERSION {
         return Err(io::Error::new(io::ErrorKind::Unsupported, format!("Landlock {version} scopes no signal")));
@@ -323,6 +382,10 @@ fn ruleset(readable: &[PathBuf], writable: &[PathBuf]) -> io::Result<OwnedFd> {
     // still lets no file be removed, renamed or made a folder: a guest writes files there with `openat`).
     for folder in writable {
         add(&ruleset, &File::options().read(true).custom_flags(O_PATH).open(folder)?, EVERY_FILE_RIGHT)?;
+    }
+    // A widened run's devices (row fence-carries-real-done-command): read and written, each the one file.
+    for device in devices {
+        add(&ruleset, &File::options().read(true).custom_flags(O_PATH).open(device)?, READ_FILE | WRITE_FILE)?;
     }
     Ok(ruleset)
 }
@@ -345,6 +408,16 @@ pub(super) struct Confinement {
     binds: Vec<(CString, CString)>,
     links: Vec<(CString, CString)>,
     limits: [(usize, u64); 3],
+    /// The devices bound into the private root (a widened run's), each made there as an empty file first.
+    devices: Vec<(CString, CString)>,
+    /// The system-call filter: [`FILTER`], or [`WIDE_FILTER`] for a run the Owner widened.
+    filter: &'static [Filter],
+    /// The scratch folder bound at the run's own /tmp before every other folder (a widened run's).
+    tmp: Option<(CString, CString)>,
+    /// A widened run's own `/proc`: the process file system of its own process-id namespace (it names no process of
+    /// the host), where a program finds its own path (`/proc/self/exe`: the dynamic loader's `$ORIGIN`, a linker's
+    /// wrapper). Landlock still refuses reading its files; a link is read.
+    proc: bool,
     program: RawFd,
     _args: Vec<CString>,
     /// The addresses of `_args`, then 0: the exec's argument list.
@@ -366,7 +439,10 @@ impl Confinement {
     /// into it runs the guest's program, and the gate closed without one ends the guest before its program runs.
     /// A folder of `writable` (a run's own folder) is bound into the private root as a readable one is, and the
     /// child may also write beneath it.
-    pub(super) fn new(readable: &[PathBuf], writable: &[PathBuf], program: RawFd, args: Vec<CString>, memory_bytes: u64, processes: u32, descriptors: u32) -> io::Result<(Confinement, File)> {
+    /// Widened (`wide`, row fence-carries-real-done-command): the filter is [`WIDE_FILTER`] ([`SOCKETS_FILTER`] with
+    /// `sockets`) and the null, zero and random devices are bound into its root, read and written.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new(readable: &[PathBuf], writable: &[PathBuf], wide: bool, sockets: bool, tmp: Option<&Path>, program: RawFd, args: Vec<CString>, memory_bytes: u64, processes: u32, descriptors: u32) -> io::Result<(Confinement, File)> {
         let mut roots: Vec<PathBuf> = readable.iter().chain(writable).map(std::fs::canonicalize).collect::<io::Result<_>>()?;
         roots.sort();
         let mut folders = Vec::new();
@@ -376,6 +452,22 @@ impl Confinement {
             }
         }
         let binds = roots.iter().map(|root| Ok((under("/old", root)?, under("/new", root)?))).collect::<io::Result<_>>()?;
+        let devices: Vec<&Path> = if wide { DEVICES.iter().map(Path::new).filter(|d| d.exists()).collect() } else { Vec::new() };
+        if !devices.is_empty() {
+            folders.push(c_text(b"/new/dev")?);
+        }
+        if wide {
+            folders.push(c_text(b"/new/proc")?);
+        }
+        // A widened run's own /tmp (row fence-carries-real-done-command): the scratch folder the Owner admitted, one of
+        // the writable ones, bound at /tmp FIRST, so a command that makes its folders in /tmp writes there and nowhere
+        // else, and a folder of the run that lies beneath the host's /tmp is bound on top of it (its mount point made
+        // in the scratch folder); without one, it has no /tmp.
+        let tmp = match tmp {
+            Some(tmp) => Some((under("/old", &std::fs::canonicalize(tmp)?)?, c_text(b"/new/tmp")?)),
+            None => None,
+        };
+        let device_binds = devices.iter().map(|d| Ok((under("/old", d)?, under("/new", d)?))).collect::<io::Result<_>>()?;
         let mut links = Vec::new();
         for entry in std::fs::read_dir("/")? {
             let path = entry?.path();
@@ -398,7 +490,12 @@ impl Confinement {
         #[allow(unsafe_code)] // the two descriptors the kernel just made, owned here alone
         // SAFETY: both are new descriptors that nothing else holds.
         let (gate, opener) = unsafe { (OwnedFd::from_raw_fd(ends[0]), File::from(OwnedFd::from_raw_fd(ends[1]))) };
-        let confinement = Confinement { ruleset: ruleset(readable, writable)?, gate, maps, folders, binds, links, limits, program, _args: args, argv };
+        let filter: &'static [Filter] = match (wide, sockets) {
+            (true, true) => &SOCKETS_FILTER,
+            (true, false) => &WIDE_FILTER,
+            (false, _) => &FILTER,
+        };
+        let confinement = Confinement { ruleset: ruleset(readable, writable, &devices)?, gate, maps, folders, binds, links, limits, devices: device_binds, filter, proc: wide, tmp, program, _args: args, argv };
         Ok((confinement, opener))
     }
 
@@ -430,6 +527,10 @@ impl Confinement {
         call(MOUNT, [tmpfs, new, tmpfs, MS_NOSUID_NODEV, 0])?;
         call(CHDIR, [tmp, 0, 0, 0, 0])?;
         call(PIVOT_ROOT, [c".".as_ptr() as usize, c"old".as_ptr() as usize, 0, 0, 0])?;
+        if let Some((from, to)) = &self.tmp {
+            call(MKDIRAT, [AT_FDCWD, text(to), 0o755, 0, 0])?;
+            call(MOUNT, [text(from), text(to), 0, MS_BIND_REC, 0])?;
+        }
         for folder in &self.folders {
             match call(MKDIRAT, [AT_FDCWD, text(folder), 0o755, 0, 0]) {
                 Err(e) if e.raw_os_error() == Some(EXISTS) => {}
@@ -438,6 +539,16 @@ impl Confinement {
         }
         for (from, to) in &self.binds {
             call(MOUNT, [text(from), text(to), 0, MS_BIND_REC, 0])?;
+        }
+        for (from, to) in &self.devices {
+            let fd = call(OPENAT, [AT_FDCWD, text(to), O_CREAT_CLOEXEC, 0o600, 0])?;
+            call(CLOSE, [fd, 0, 0, 0, 0])?;
+            call(MOUNT, [text(from), text(to), 0, MS_BIND_REC, 0])?;
+        }
+        if self.proc {
+            // the guest is the first process of its own process-id namespace, and the host's /proc is still seen
+            // beneath /old: a fresh one of its own namespace is let mounted
+            call(MOUNT, [c"proc".as_ptr() as usize, c"/new/proc".as_ptr() as usize, c"proc".as_ptr() as usize, MS_NOSUID_NODEV | MS_NOEXEC, 0])?;
         }
         for (target, link) in &self.links {
             match call(SYMLINKAT, [text(target), AT_FDCWD, text(link), 0, 0]) {
@@ -454,7 +565,7 @@ impl Confinement {
             let both = [bound, bound];
             call(PRLIMIT, [0, resource, both.as_ptr() as usize, 0, 0])?;
         }
-        let program = FilterProgram { len: FILTER.len() as u16, filter: FILTER.as_ptr() };
+        let program = FilterProgram { len: self.filter.len() as u16, filter: self.filter.as_ptr() };
         call(PRCTL, [PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &raw const program as usize, 0, 0])?;
         // Every descriptor above the pipe but the program and the gate is closed now, the one that reports the start
         // to the host among them: the host's start returns while the guest waits at its gate, its program not run.

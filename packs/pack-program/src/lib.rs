@@ -61,7 +61,7 @@ pub const PACK: Name = Name::new("program");
 /// 0.1.5: the second reading (M3 piece 7): the verbs `program.second_reading` and `program.reading`, the rows
 /// `program.reading_kept` and `program.finding`, the Setting `program.reading.route`, the hand-in's route, three words and
 /// a Grant of model-routing's four calls.
-pub const VERSION: Version = Version::new(0, 1, 7);
+pub const VERSION: Version = Version::new(0, 1, 8);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
@@ -104,6 +104,13 @@ pub mod keys {
     pub const LAND_AFTER: Name = Name::new("program.land.after");
     /// The grade command the landing runs after the after command, the same way. Empty by default. RISKY, as the scan.
     pub const LAND_GRADE: Name = Name::new("program.land.grade");
+    /// THE ADMITTED SET (row fence-carries-real-done-command): what the fence of a seat's `program.run` admits beyond
+    /// itself, so that a real done command runs (a build, a test, a vault of its own): words apart by blanks,
+    /// `read:<folder>` (the toolchain, cargo's home), `write:<folder>` (a target), `tmp:<folder>` (a scratch folder, the
+    /// run's own /tmp) and `sockets:local`.
+    /// Read at the act's place; the receipt names it. Empty by default: the fence alone. RISKY, as the scan: only the
+    /// Owner's own act sets it, so a seat's own request for more is refused.
+    pub const RUN_ADMIT: Name = Name::new("program.run.admit");
     /// The second route (M3 piece 7): the role in `model.roles` a second reading is dispatched on when the ask names
     /// none. Empty by default: no second route is set. Which model sits on it is set in `model.roles`.
     pub const READING_ROUTE: Name = Name::new("program.reading.route");
@@ -208,6 +215,7 @@ pub fn declaration() -> Declaration {
         command(keys::LAND_GUARD),
         command(keys::LAND_AFTER),
         command(keys::LAND_GRADE),
+        command(keys::RUN_ADMIT),
         KeyDecl::new(keys::READING_ROUTE, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
     ];
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.

@@ -50,7 +50,8 @@
 # machine's own patterns (host names, account names, private paths; one extended regular expression a line), never
 # in a repository; empty: none. LAND_CHECK, the done command (one line for `sh -c`), LAND_EXPECT, its expected
 # output, and LAND_CHECK_ENV, its environment pairs as shell words ('NAME=value' each); LAND_FENCE, the fence its
-# receipt ran behind (empty: none), with ONEIRON_PROGRAM, the host's program. LAND_SCAN_CMD, the Owner's scan;
+# receipt ran behind (empty: none), with ONEIRON_PROGRAM, the host's program; LAND_ADMIT, the set the Owner admitted
+# beyond the fence for that run (empty: none). LAND_SCAN_CMD, the Owner's scan;
 # LAND_GUARD_CMD, his guard; LAND_AFTER_CMD and LAND_GRADE_CMD, his after and grade.
 # Out: the last line, one of
 #   LAND landed <commit> | <the scan's line> | after: <line> | grade: <line> | <land.after_failed: ...; land.grade_red: ...>
@@ -201,7 +202,9 @@ merged_check() {
     [ -n "${ONEIRON_PROGRAM:-}" ] && [ -x "$ONEIRON_PROGRAM" ] \
       || say "handed-back the done command's receipt ran behind $LAND_FENCE and this host named no program of its sandbox runner (ONEIRON_PROGRAM); nothing was pushed |"
     keep=$(( n > 20 ? n : 20 ))
-    "$ONEIRON_PROGRAM" sandbox-run --sh --plain --keep "$keep" "$wt" "${LAND_CHECK:-}" "$@" < /dev/null > "$cout" 2> "$cerr" 8>&- 9>&-; crc=$?
+    # with the set the Owner admitted for that run (row fence-carries-real-done-command; LAND_ADMIT, empty: none)
+    admit=""; [ -n "${LAND_ADMIT:-}" ] && admit="--admit"
+    "$ONEIRON_PROGRAM" sandbox-run --sh --plain --keep "$keep" ${admit:+"$admit" "$LAND_ADMIT"} "$wt" "${LAND_CHECK:-}" "$@" < /dev/null > "$cout" 2> "$cerr" 8>&- 9>&-; crc=$?
     fenced=" behind $LAND_FENCE"
   else
     ( cd "$wt" && exec env "$@" sh -c "${LAND_CHECK:-}" ) < /dev/null > "$cout" 2> "$cerr"; crc=$?

@@ -100,7 +100,8 @@ mod elsewhere {
     }
     pub(super) struct Confinement;
     impl Confinement {
-        pub(super) fn new(_: &[PathBuf], _: &[PathBuf], _: i32, _: Vec<CString>, _: u64, _: u32, _: u32) -> io::Result<(Confinement, File)> {
+        #[allow(clippy::too_many_arguments)]
+        pub(super) fn new(_: &[PathBuf], _: &[PathBuf], _: bool, _: bool, _: Option<&Path>, _: i32, _: Vec<CString>, _: u64, _: u32, _: u32) -> io::Result<(Confinement, File)> {
             unsupported()
         }
     }
@@ -144,6 +145,13 @@ pub struct Fence {
     /// The one folder a child behind it may write beneath (a run's own folder, [`Fence::landlock_run`]); none for
     /// every other fence.
     writable: Vec<PathBuf>,
+    /// Widened by the Owner's admitted set (row fence-carries-real-done-command): the wide system-call filter (files
+    /// made, renamed and removed beneath the writable folders, sockets of the local family) and the null devices.
+    wide: bool,
+    /// The Owner admitted sockets of the local family too.
+    sockets: bool,
+    /// The scratch folder the Owner admitted as the run's own /tmp (one of `writable`).
+    tmp: Option<PathBuf>,
 }
 
 impl Fence {
@@ -151,7 +159,7 @@ impl Fence {
     /// folder `/`, standard error to nowhere, and none of the host's handles. It confines nothing (the module's
     /// doc says what it does not do), so it holds an organ and never a guest.
     pub fn process() -> Fence {
-        Fence { name: PROCESS_FENCE, readable: None, writable: Vec::new() }
+        Fence { name: PROCESS_FENCE, readable: None, writable: Vec::new(), wide: false, sockets: false, tmp: None }
     }
 
     /// The Landlock fence of Linux, when it is proved on this machine: the process fence, and the child sees, reads
@@ -168,7 +176,7 @@ impl Fence {
     /// privileges and under the system-call filter. `None` where any of it fails: Landlock older than version 6 or
     /// absent, no user namespace, another system or processor.
     pub fn landlock(probe: &PinnedBuild, readable: Vec<PathBuf>) -> Option<Fence> {
-        Fence::proved(probe, Fence { name: LANDLOCK_FENCE, readable: Some(readable), writable: Vec::new() })
+        Fence::proved(probe, Fence { name: LANDLOCK_FENCE, readable: Some(readable), writable: Vec::new(), wide: false, sockets: false, tmp: None })
     }
 
     /// The Landlock fence with one run's own folder (the sandbox runner's, `crate::sandbox_run`): all of
@@ -176,7 +184,18 @@ impl Fence {
     /// write outside it is refused by Landlock, a socket by the filter). Proved as [`Fence::landlock`] is, with
     /// the folder in place; `None` where that fails.
     pub fn landlock_run(probe: &PinnedBuild, readable: Vec<PathBuf>, run: PathBuf) -> Option<Fence> {
-        Fence::proved(probe, Fence { name: LANDLOCK_RUN_FENCE, readable: Some(readable), writable: vec![run] })
+        Fence::proved(probe, Fence { name: LANDLOCK_RUN_FENCE, readable: Some(readable), writable: vec![run], wide: false, sockets: false, tmp: None })
+    }
+
+    /// The Landlock run fence widened by the Owner's admitted set (row fence-carries-real-done-command): all of
+    /// [`Fence::landlock_run`], and the child also reads beneath `reads`, writes beneath `writes`, makes, renames and
+    /// removes files and folders beneath the writable ones (Landlock still refuses a write anywhere else), reads and
+    /// writes the null, zero and random devices, and, with `sockets`, makes sockets of the local family alone (its
+    /// network namespace is its own, with a loopback that is down). Proved as [`Fence::landlock`] is; `None` where that fails.
+    /// With `tmp`, that folder (writable too) is also the child's own `/tmp`.
+    pub fn landlock_run_admitting(probe: &PinnedBuild, readable: Vec<PathBuf>, run: PathBuf, writes: Vec<PathBuf>, sockets: bool, tmp: Option<PathBuf>) -> Option<Fence> {
+        let writable = std::iter::once(run).chain(writes).chain(tmp.clone()).collect();
+        Fence::proved(probe, Fence { name: LANDLOCK_RUN_FENCE, readable: Some(readable), writable, wide: true, sockets, tmp })
     }
 
     fn proved(probe: &PinnedBuild, fence: Fence) -> Option<Fence> {
@@ -229,7 +248,7 @@ fn command(build: &PinnedBuild, copy: &std::fs::File, fence: &Fence, budget: &Ch
         Some(readable) => {
             let args = std::iter::once(name.as_bytes()).chain(build.args.iter().map(|a| a.as_bytes()));
             let args = args.map(|a| std::ffi::CString::new(a).map_err(std::io::Error::other)).collect::<std::io::Result<_>>()?;
-            let (confinement, gate) = Confinement::new(readable, &fence.writable, copy.as_raw_fd(), args, budget.memory_bytes, budget.processes, budget.descriptors)?;
+            let (confinement, gate) = Confinement::new(readable, &fence.writable, fence.wide, fence.sockets, fence.tmp.as_deref(), copy.as_raw_fd(), args, budget.memory_bytes, budget.processes, budget.descriptors)?;
             (Some(confinement), Some(gate))
         }
         None => (None, None),
