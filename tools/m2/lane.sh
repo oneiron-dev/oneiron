@@ -151,6 +151,26 @@ print(json.dumps({"kind": "observation", "title": sys.argv[1], "text": "The buil
   printf 'roster=%s\n' "$note" >> "$f"
 }
 
+# seat_roster_note <builder>: A BUILDER NAMES ITSELF AT THE TABLE (row t2-18-restore-at-day-size; TEAM2-01 at a day's
+# size). With its two inputs (seat_inputs), the builder's own note at the table's place, tagged lane-builder and titled
+# "lane builder <builder> is the person <its person>", written once: the next call finds it. A read of the table by any
+# seat or by the Owner then names this builder's claims by its name, also when the Owner never attached it under that
+# name here, so the latest export, whoever wrote it, gives each claim back to its claimer's seat in a fresh vault. Such a
+# note counts only for the person who wrote it (a seat names itself, never another; lane_read_table).
+seat_roster_note() {
+  local title="lane builder $1 is the person $LEAD" note
+  ask "notes.list of the builders named at the table's place as $1" "$T/roster" lead_a call notes.list --place "$TABLE" "$M2_ROSTER_LIST" || return 1
+  note=$(unwrap < "$T/roster" | python3 -I -c 'import json, sys; print(next((json.dumps(n["note"]) for n in json.load(sys.stdin) if n.get("title") == sys.argv[1] and n.get("writer") == sys.argv[2]), ""))' "$title" "$LEAD") \
+    || { WHY="notes.list of the builders named at the table's place answered no list: $(first "$T/roster")"; return 1; }
+  [ -z "$note" ] || return 0
+  python3 -I -c '
+import json, sys
+print(json.dumps({"kind": "observation", "title": sys.argv[1], "text": "The builder %s of the lane'"'"'s table is the person %s, by its own key: a read of the table names its claims %s." % (sys.argv[2], sys.argv[3], sys.argv[2]),
+  "tags": ["lane-builder"], "about": [], "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None},
+  "source": "Observed", "written_from": [], "origin": None}))' "$title" "$1" "$LEAD" > "$T/roster.note" || { WHY="the note naming the builder $1 was not made"; return 1; }
+  ask "notes.create of the note naming the builder $1 at the table's place as $1" "$T/roster.nc" lead_a call notes.create --place "$TABLE" "$(cat "$T/roster.note")"
+}
+
 # lane_builder <builder>: the Owner's acts that attach one builder to the vault named by FA, PA, DOOR_A, ... (the lane's
 # vault after trial_vault; a check's own vault: tools/m2/lane_attach.sh): the packs tasks and program in force; its own
 # place and room (attach.sh's attach) and the role member at the table's place; its kit in attach-<builder>.txt beside
@@ -481,7 +501,7 @@ print(json.dumps({"kind": "observation", "title": sys.argv[1], "text": open(sys.
 
 # at_table <args...>: a call at the table's place: with a builder's two inputs (seat_inputs) the builder's own at the seats'
 # side, else the Owner's at A's door
-SEAT_ONLY=""; SEAT_WHO=""
+SEAT_ONLY=""; SEAT_WHO=""; SEAT_NAMED=""
 at_table() { if [ -n "$SEAT_ONLY" ]; then lead_a "$@"; else oa "$@"; fi; }
 
 # lane_read_table <out>: THE DOOR'S READ OF THE TABLE, as the Owner at A's door at the table's place (TABLE): every task
@@ -582,10 +602,22 @@ tasks = [t for f in sorted((f for f in glob.glob(d + "/list/list.*") if f.rsplit
 # every other holder by the Owner's notes naming the builders at the table's place (TEAM2-01): a note counts only when
 # the owner of the table's rows wrote it and nobody else edited it
 owners, ROSTER = {t.get("owner") for t in tasks if t.get("owner")}, re.compile(r"^lane builder (\S+) is the person (\S+)$")
-for n in (output(d + "/roster") if isinstance(output(d + "/roster"), list) else []):
-    m = ROSTER.match(n.get("title") or "")
-    if m and "lane-builder" in (n.get("tags") or []) and n.get("writer") in owners and n.get("editor", n.get("writer")) == n.get("writer"):
+roster = [(m, n) for n in (output(d + "/roster") if isinstance(output(d + "/roster"), list) else [])
+          for m in [ROSTER.match(n.get("title") or "")] if m and "lane-builder" in (n.get("tags") or []) and n.get("editor", n.get("writer")) == n.get("writer")]
+for m, n in roster:
+    if n.get("writer") in owners:
         who.setdefault(m.group(2), m.group(1))
+# a builder that named itself (seat_roster_note; row t2-18-restore-at-day-size): its own note names its own person, never
+# another; it names a person no attachment and no note of the Owner names, by a name nobody else is known by, and a name
+# two persons gave themselves names neither
+selfnamed = {}
+for m, n in roster:
+    if n.get("writer") not in owners and n.get("writer") == m.group(2):
+        selfnamed.setdefault(m.group(1), set()).add(m.group(2))
+known = set(who.values())
+for name, persons in selfnamed.items():
+    if len(persons) == 1 and name not in known:
+        who.setdefault(next(iter(persons)), name)
 line = {t["task"]: t["line"] for t in tasks}
 QUESTION = re.compile(r"^a question of the lane's table about (.*): answered by the Owner, never taken$")
 OUTSIDE = re.compile(r"^waits on the row (.*) of the lane's table, not in this import$")
@@ -733,6 +765,9 @@ seat_inputs() {
   ask "people.read at the table's place as $name" "$T/seat.who" lead_a call people.read --place "$TABLE" null || return 1
   LEAD=$(actor "$T/seat.who") || { WHY="people.read at the table's place with the key $KA answered no person: $(first "$T/seat.who")"; return 1; }
   SEAT_WHO="$LEAD=$name"
+  # the builder names itself at the table (row t2-18-restore-at-day-size): a note not written is said on the line, and
+  # the call goes on
+  SEAT_NAMED=""; seat_roster_note "$name" || SEAT_NAMED="; THE BUILDER $name WAS NOT NAMED AT THE TABLE: $WHY"; WHY=""
 }
 
 lane_land() {
@@ -786,8 +821,8 @@ lane_land_close() {
     fi
   fi
   [ -z "$WHY" ] || { undone=$WHY; line="$line; ITS ROW IS NOT DONE: $undone"; }
-  if lane_export; then WHY="$line; the table exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}"
-  else WHY="$line; THE TABLE'S EXPORT FAILED: $WHY (the landing stands)"; undone=${undone:-export}; fi
+  if lane_export; then WHY="$line; the table exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}${SEAT_NAMED:-}"
+  else WHY="$line; THE TABLE'S EXPORT FAILED: $WHY (the landing stands)${SEAT_NAMED:-}"; undone=${undone:-export}; fi
   # A LANDING WHOSE EXPORT FAILED IS NEVER GREEN (TEAM2-14): the only copy outside the vault was not written; the landing
   # stands and `lane.sh export` writes it again
   [ -z "$undone" ] || return 1
