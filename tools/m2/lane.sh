@@ -193,6 +193,11 @@ if kind == "question":  # a question is marked as one whether it is open or answ
     limits = ["a question of the lane's table about " + (r.get("about") or "-") + ": answered by the Owner, never taken"]
 elif how_now == "held":
     limits = ["claimed outside the vault by " + claimer + ": held until it is handed back"]
+    # A HELD ROW KEEPS ITS PENDING HAND-IN (TEAM2-04): a row handed in on a branch at a head, its claimer not attached
+    # here, carries both (and its repository) in its brief, so that the export of this vault says handed_in with them
+    # and an import of that copy with the claimer attached hands it in again
+    if state == "handed_in" and r.get("branch") and r.get("head"):
+        limits.append("handed in outside the vault on the branch %s at %s from %s: handed in again when its claimer is attached" % (r["branch"], r["head"], r.get("repo") or ""))
 # the attempts the export counted (TEAM-12): those before the restore are carried in the brief, and the export counts
 # them with the tries made here; a row done or taken here continues its last attempt with that take
 carried = max(0, (r.get("attempts") if isinstance(r.get("attempts"), int) else 0) - (1 if how_now in ("done", "take") else 0))
@@ -415,6 +420,7 @@ line = {t["task"]: t["line"] for t in tasks}
 QUESTION = re.compile(r"^a question of the lane's table about (.*): answered by the Owner, never taken$")
 OUTSIDE = re.compile(r"^waits on the row (.*) of the lane's table, not in this import$")
 HELD = re.compile(r"^claimed outside the vault by (.*): held until it is handed back$")
+HANDIN = re.compile(r"^handed in outside the vault on the branch (\S+) at (\S+) from (.*): handed in again when its claimer is attached$")
 CARRIED = re.compile(r"^([0-9]+) attempt\(s\) of this row before the table was restored$")
 rows = []
 for t in tasks:
@@ -424,6 +430,7 @@ for t in tasks:
     about = next((m.group(1) for m in map(QUESTION.match, limits) if m), None)
     outside = [m.group(1) for m in map(OUTSIDE.match, limits) if m]
     held = next((m.group(1) for m in map(HELD.match, limits) if m), None)
+    handin = next((m.groups() for m in map(HANDIN.match, limits) if m), None)
     carried = sum(int(m.group(1)) for m in map(CARRIED.match, limits) if m)
     result = (t.get("result") or {}).get("text") or ""
     landing = output(d + "/landing." + t["task"]) or {}
@@ -439,9 +446,14 @@ for t in tasks:
         kind = "build"
         state = ("landed" if m else "closed") if done else ("handed_in" if landing.get("reads") == "handed-in" else "claimed") if taken else "open"
     holder = t.get("holder") or ""
-    # a row held for a claimer not attached here stays claimed by that claimer (TEAM-10)
+    # a row held for a claimer not attached here stays claimed by that claimer (TEAM-10); one handed in before it was
+    # held stays handed in, with the branch, head and repository its brief carries (TEAM2-04)
+    pending = {}
     if kind == "build" and state == "open" and held:
         state = "claimed"
+        if handin:
+            state, pending = "handed_in", {"branch": handin[0], "head": handin[1], "repo": handin[2]}
+            branch = branch or pending["branch"]
     steps = b.get("intent", "")[len("unblocks step "):] if b.get("intent", "").startswith("unblocks step ") else ""
     steps = "" if steps == "-" else steps
     deps = [line.get(w, w) for w in t.get("waits_on") or []] + outside
@@ -449,8 +461,9 @@ for t in tasks:
         "piece": b.get("objective", "") if kind == "build" else "", "steps": steps,
         "done": means[0] if kind == "build" else "", "expect": means[1] if kind == "build" else "",
         "depends_on": ",".join(deps), "attempts": carried + len(tries.get("tries") or []),
-        "claimed_by": who.get(holder, holder) if taken else (held or "") if state == "claimed" else "", "branch": branch,
-        "repo": landing.get("repo") or "" if state == "handed_in" else "", "head": landing.get("head") or "" if state == "handed_in" else "",
+        "claimed_by": who.get(holder, holder) if taken else (held or "") if state in ("claimed", "handed_in") else "", "branch": branch,
+        "repo": landing.get("repo") or pending.get("repo") or "" if state == "handed_in" else "",
+        "head": landing.get("head") or pending.get("head") or "" if state == "handed_in" else "",
         "landed_commit": commit if kind == "build" else "",
         "question": b.get("objective", "") if kind == "question" else "", "about": about or "",
         "default": means[0] if kind == "question" else "", "answer": means[1] if kind == "question" else "",
