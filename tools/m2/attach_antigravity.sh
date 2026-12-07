@@ -153,7 +153,7 @@ open(sys.argv[1], "w").write("".join(json.dumps({"step_index": i, "status": "DON
   # the turn, read back with the lead's key at the seats' side
   room_of a "$T/a.room" && notes_of a "$T/a.notes" || return 1
   local got; got=$(real_turn "$T/a.room" "$T/a.notes" "$kept")
-  [ "$got" = "$kept result $result" ] && grep -q -F -- "$SAID" "$T/a.room" \
+  [ "${got%%$'\n'*}" = "$kept result $result" ] && grep -q -F -- "$SAID" "$T/a.room" \
     || { WHY="the turn ${kept:0:12} the hook Stop kept is not read back in the room, with the lead's key, as the turn the start opened, complete, with what the lead said and the result ${result:0:12}: real_turn gives '${got:0:120}' ($(python3 -I -c 'import json, sys; print(json.dumps([[t["turn"][:12], t["end"], [m["text"] for m in t["messages"]]] for t in json.load(open(sys.argv[1]))])[:700])' "$T/a.room"))"; return 1; }
   echo "passed: the hook Stop as printed answered with JSON that lets the session stop and kept the turn ${kept:0:12}, read back with the lead's key: opened by the start, complete, with what the lead said and the result ${result:0:12}"
   WHY="both files parse as JSON (.agents/hooks.json and .agents/plugins/$PLUGIN/mcp_config.json with its plugin.json, as \`attach.sh --harness antigravity\` prints them for a harness on A and for one on another machine; no line names the Owner's side of the door), hook start and hook end answer through the keyed door (SessionStart recalled the plan ${plan:0:12} as a system message; Stop kept the turn ${kept:0:12} with the result ${result:0:12}), the MCP command lists the seat's tools ($(jget "$T/mcp" tools) tools; lead ${LEAD:0:12}, room ${ROOM:0:12}; B is ${M1_HOST_B:-on this machine})"

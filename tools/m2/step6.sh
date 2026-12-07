@@ -20,7 +20,8 @@
 #     program is one work of the loop's, carried through the Gate as the agent's own act; then it rests
 #   6 the checks: notes.find finds the note titled $TITLE stamped with the agent as its writer, memory.read_row reads it
 #     as a notes.note and memory.read_document reads its words,
-#     talk.read.thread shows the agent's turn in the room after the task; the try's answer gives the model calls;
+#     talk.read.thread shows the agent's own turn in the task's thread, and a message of it, by the agent, says done
+#     (not the task's words, nor the read's answer: M2-36); the try's answer gives the model calls;
 #     the note is found on B too.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -29,7 +30,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
-    *) sed -n '2,24p' "$0"; exit 2 ;;
+    *) sed -n '2,25p' "$0"; exit 2 ;;
   esac
 done
 exec < /dev/null   # an ssh to B would read the caller's input (lib.sh's rule)
@@ -172,7 +173,7 @@ print(json.dumps(ks[0]))' "$T/tk" 2>/dev/null) || { WHY="talk.turn.post's receip
   local turned=no found=no
   while [ "$(date +%s)" -lt "$ends" ]; do
     oa call talk.read.thread --place "$PLACE" "$(fill "$M1_THREAD" ROOM "$room" TURN "$turn")" > "$T/th" 2>&1
-    [ "$(grep -o "$agent" "$T/th" | head -1)" = "$agent" ] && grep -qi done "$T/th" && turned=yes
+    python3 -I -c 'import json, re, sys; d = json.load(open(sys.argv[1])); d = d["output"] if isinstance(d, dict) and "output" in d else d; ts = (d.get("turns") or []) if isinstance(d, dict) else d; a = sys.argv[2].lower(); sys.exit(0 if any(isinstance(m, dict) and str(m.get("author") or (m.get("row") or {}).get("author") or (t.get("row") or {}).get("author") or "").lower() == a and re.search(r"\bdone\b", m.get("text") or "", re.I) for t in ts if isinstance(t, dict) for m in (t.get("messages") or [])) else 1)' "$T/th" "$agent" 2> /dev/null && turned=yes
     oa call notes.find --place "$PLACE" "$(fill "$M1_FIND" WORDS "$TITLE")" > "$T/nf" 2>&1
     grep -q "$TITLE" "$T/nf" && found=yes
     [ "$turned" = yes ] && [ "$found" = yes ] && break
@@ -199,7 +200,7 @@ for n in json.load(sys.stdin):
   # -- the note travels to B
   need_b || return 1
   found_on b "$TITLE" "\"$note\"" 90 || return 1
-  WHY="an agent (${agent:0:12}) made from a saved builder definition (agentdef ${def:0:12} v$ver) was woken with a task (its own loop.try at the door); the loop asked $M1_MODEL_ID at $M1_MODEL_SERVER through model-routing ($calls model calls, the model's answer $asked_s s after the wake, served by $model), ran the reply's calls through the Gate as the agent: the program ($prog) carried as the agent's own acts in $took s: the note $TITLE (${note:0:14}) exists with the agent as its writer (its stamp, notes.find; its text by memory.read_document), its turn is in the room (talk.read.thread), and B ($M1_HOST_B) finds the note; deadline in force $deadline, inside it [$M1_ENROL]"
+  WHY="an agent (${agent:0:12}) made from a saved builder definition (agentdef ${def:0:12} v$ver) was woken with a task (its own loop.try at the door); the loop asked $M1_MODEL_ID at $M1_MODEL_SERVER through model-routing ($calls model calls, the model's answer $asked_s s after the wake, served by $model), ran the reply's calls through the Gate as the agent: the program ($prog) carried as the agent's own acts in $took s: the note $TITLE (${note:0:14}) exists with the agent as its writer (its stamp, notes.find; its text by memory.read_document), its own turn in the task's thread says done (talk.read.thread: a message by the agent, not the task's words), and B ($M1_HOST_B) finds the note; deadline in force $deadline, inside it [$M1_ENROL]"
 }
 
 WHY=""; PROG=""

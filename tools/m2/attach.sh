@@ -295,9 +295,12 @@ notes_of() {
   "lead_$1" call notes.list --place "$COMPANY" "$M2_NOTES" > "$T/listed" 2> "$T/listed.err" && unwrap < "$T/listed" > "$2" \
     || { WHY="notes.list on ${1^^} with the lead's key does not give the notes of the company's place: $(first "$T/listed.err" "$T/listed")"; return 1; }
 }
-# real_turn <room file> <notes file> [<turn>]: the newest real turn of the lead (or that one): "<turn> <kind> <note>, ..."
+# real_turn <room file> <notes file> [<turn>]: the newest real turn of the lead (or that one), on two lines: "<turn> <kind>
+# <note>, ..." and "said <sha256>", the hash of what the turn holds: the words of each of its messages, as the reader is
+# given them, and each note it names with its title and the version its text stands at (its heads: hashes of the content,
+# so one text reads as one version on every machine). Two reads are of the same turn only when both lines agree (M2-34).
 real_turn() { python3 -I -c '
-import json, sys
+import hashlib, json, sys
 room, notes, lead, opened, wrote = json.load(open(sys.argv[1])), {n["note"]: n for n in json.load(open(sys.argv[2]))}, *sys.argv[3:6]
 for t in reversed(room):
     said = [m.get("text") or "" for m in t["messages"]]
@@ -311,14 +314,19 @@ for t in reversed(room):
         if n and kind in ("plan", "decision", "result") and n["kind"] == kind and n["writer"] == lead and n["written"] >= t["row"]["at"]:
             held.append(pair)
     if held:
-        print(t["turn"], ", ".join(held)); sys.exit(0)
+        holds = {"said": [m.get("text") for m in t["messages"]],
+                 "notes": [[p, notes[p.partition(" ")[2]].get("title"), notes[p.partition(" ")[2]].get("version"), notes[p.partition(" ")[2]].get("pin")] for p in held]}
+        print(t["turn"], ", ".join(held))
+        print("said", hashlib.sha256(json.dumps(holds, sort_keys=True, ensure_ascii=False).encode()).hexdigest()); sys.exit(0)
 sys.exit(1)' "$1" "$2" "$LEAD" "$M2_OPENED" "$M2_WROTE" "${@:3}" 2>/dev/null; }
 # turn_kept: the vault answers at the seats' side of the door on A and on B, which carries no call without a key, and the
 # lead's key speaks on both; TURN is the newest real turn of the lead read on A ("" when there is none yet) and WROTE the
-# notes it names; with a turn, B gives the same within 90 s
-TURN=""; WROTE=""
+# notes it names; with a turn, B gives the same within 90 s: the same turn naming the same notes, the same words in each of
+# its messages and the same title and version of each note it names (real_turn's two lines). A note it names may be
+# edited on A meanwhile, so after a read of B that differs A is read again, the same turn, and B is held to that.
+TURN=""; WROTE=""; HOLDS=""
 turn_kept() {
-  local s got i
+  local s got b i
   for s in a b; do
     seat_status "$s" \
       || { WHY="the seats' side of the door on ${s^^} (the company's door: \`run --seats\`; in the trial vault, put by \`tools/m2/trial.sh upgrade\`) does not answer status: $(first "$T/$s.status.err" "$T/$s.status")"; return 1; }
@@ -327,13 +335,18 @@ turn_kept() {
   done
   room_of a "$T/a.room" && notes_of a "$T/a.notes" || return 1
   got=$(real_turn "$T/a.room" "$T/a.notes") || { TURN=""; return 0; }
-  TURN=${got%% *}; WROTE=${got#* }
+  TURN=${got%% *}; WROTE=${got%%$'\n'*}; WROTE=${WROTE#* }; HOLDS=${got##*$'\n'said }
   for i in $(seq 1 90); do
     room_of b "$T/b.room" && notes_of b "$T/b.notes" || return 1
-    [ "$(real_turn "$T/b.room" "$T/b.notes" "$TURN")" = "$got" ] && return 0
+    b=$(real_turn "$T/b.room" "$T/b.notes" "$TURN")
+    [ "$b" = "$got" ] && return 0
     sleep 1
+    room_of a "$T/a.room" && notes_of a "$T/a.notes" || return 1
+    got=$(real_turn "$T/a.room" "$T/a.notes" "$TURN") \
+      || { WHY="the turn ${TURN:0:12} of the lead, kept on A, is no longer read on A as a real turn of the lead naming its notes"; return 1; }
+    WROTE=${got%%$'\n'*}; WROTE=${WROTE#* }; HOLDS=${got##*$'\n'said }
   done
-  WHY="the turn ${TURN:0:12} of the lead, kept on A with the notes it names ($WROTE), is not read the same on B in 90 s"; return 1
+  WHY="the turn ${TURN:0:12} of the lead, kept on A with the notes it names ($WROTE; what it holds hashes to ${HOLDS:0:16}), is not read the same on B in 90 s: B reads $( [ -n "$b" ] && echo "'${b%%$'\n'*}', what it holds hashing to ${b##*said }" | cut -c1-200 || echo "no such real turn")"; return 1
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
