@@ -18,8 +18,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 [ $# -eq 0 ] || { sed -n '2,15p' "$0"; exit 2; }
 export M2_VAULT=lane
-# shellcheck source=attach.sh
-. "$HERE/attach.sh"
+# shellcheck source=lane.sh
+. "$HERE/lane.sh"
 exec < /dev/null
 m1_config
 T=$(mktemp -d /tmp/m2-first-row.XXXXXX)
@@ -34,8 +34,9 @@ import json, sys
 d = json.load(open(sys.argv[1])); d = d["output"] if isinstance(d, dict) and "output" in d else d
 r = eval(sys.argv[2], {"d": d})
 print(r if isinstance(r, str) else json.dumps(r))' "$1" "$2" 2>/dev/null; }
-# as_builder <a|b> <out> <verb> <json>: one call at the lane's place with the builder's key at the seats' side
-as_builder() { local side=$1 out=$2 verb=$3; M1_CALL_SECS=30 "lead_$side" call "$verb" --place "$COMPANY" "$4" > "$out" 2> "$out.err"; }
+# as_builder <a|b> <out> <verb> <json>: one call at the TABLE'S place (TABLE, where the lane's rows stay; never the
+# builder's own place: row t03-04-first-row-grader-true, TEAM-03) with the builder's key at the seats' side
+as_builder() { local side=$1 out=$2 verb=$3; M1_CALL_SECS=30 "lead_$side" call "$verb" --place "$TABLE" "$4" > "$out" 2> "$out.err"; }
 
 units_run() {
   local s st
@@ -49,10 +50,19 @@ on_b_or_a() { if [ "$1" = a ]; then bash -c "$2"; else on_b "$2"; fi; }
 # the_row: the task at the lane's place that the builder took, ran, handed in and landed (TASK, LINE, COMMIT). In a shared
 # lane other builders' rows are Done and landed beside it, in any order: a landing handed in or landed by another builder
 # is passed by, and the search goes on to the builder's own row.
+# EVERY PAGE of the list is read, following `next` (TEAM-04): the builder's row may stand past the first page.
 the_row() {
-  as_builder a "$T/list" tasks.list "$M2_LIST_TASKS" || { WHY="tasks.list at the lane's place on A with the builder's key was refused: $(first "$T/list.err" "$T/list")"; return 1; }
-  local t got="" others=0
-  for t in $(fld "$T/list" '" ".join(t["task"] for (_, t) in d["tasks"] if t["state"] == "Done")'); do
+  local t got="" others=0 n=0 nx="" all=0 done_ids=""
+  while :; do
+    as_builder a "$T/list" tasks.list "$(python3 -I -c 'import json, sys; d = json.loads(sys.argv[1]); d["after"] = sys.argv[2] or None; print(json.dumps(d, separators=(",", ":")))' "$M2_LIST_TASKS" "$nx")" \
+      || { WHY="tasks.list at the table's place on A with the builder's key was refused: $(first "$T/list.err" "$T/list")"; return 1; }
+    done_ids="$done_ids $(fld "$T/list" '" ".join(t["task"] for (_, t) in d["tasks"] if t["state"] == "Done")')"
+    all=$((all + $(fld "$T/list" 'len(d["tasks"])')))
+    nx=$(fld "$T/list" 'd.get("next") or ""')
+    [ -n "$nx" ] || break
+    n=$((n + 1)); [ "$n" -lt 400 ] || { WHY="tasks.list at the table's place did not end in 400 pages"; return 1; }
+  done
+  for t in $done_ids; do
     as_builder a "$T/landing" program.landing "\"$t\"" || continue
     [ "$(fld "$T/landing" 'd["reads"]')" = landed ] || continue
     if [ "$(fld "$T/landing" 'd["handed_in_by"]')" != "$LEAD" ] && [ "$(fld "$T/landing" 'd["landed_by"]')" != "$LEAD" ]; then
@@ -60,7 +70,7 @@ the_row() {
     fi
     got=$t; break
   done
-  [ -n "$got" ] || { WHY="no task at the lane's place reads Done with a landing that reads landed and was handed in or landed by the builder ${LEAD:0:12} ($(fld "$T/list" 'len(d["tasks"])') task(s) there, $others landed by other builders): no row of the builder's was landed from inside yet"; return 1; }
+  [ -n "$got" ] || { WHY="no task at the lane's place reads Done with a landing that reads landed and was handed in or landed by the builder ${LEAD:0:12} ($all task(s) there, on $((n + 1)) page(s), $others landed by other builders): no row of the builder's was landed from inside yet"; return 1; }
   TASK=$got
   as_builder a "$T/get" tasks.get "{\"task\":\"$TASK\"}" || { WHY="tasks.get of ${TASK:0:12} on A was refused: $(first "$T/get.err" "$T/get")"; return 1; }
   LINE=$(fld "$T/get" 'd["line"]')
@@ -94,6 +104,9 @@ the_row() {
 
 first_row() {
   trial_vault && attached "$BUILDER" && units_run && turn_kept || return 1
+  # the table's place, as the record `table` beside the lane's vault names it (read only: nothing is drawn here)
+  TABLE=$(head -1 "$FA/table" 2> /dev/null)
+  [ -n "$TABLE" ] || { WHY="no record \`table\` beside the lane's vault names the table's place"; return 1; }
   [ -n "$TURN" ] || { WHY="the lane's vault answers on A and on B and the builder $BUILDER is attached with its own key; no turn of the builder is kept in the lane's room yet"; return 1; }
   the_row
 }
