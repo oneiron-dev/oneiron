@@ -18,11 +18,13 @@
 //!
 //! THE REPLY BUDGET (row hole-reply-budget): a harness shows a tool reply inline only up to a size (Antigravity with
 //! the sandbox on writes a longer one to a file the seat may not read), so the server holds a budget in bytes
-//! (`--reply-budget`, else `ONEIRON_REPLY_BUDGET`, else 12000; 0 turns it off). A tool reply whose text is over it
-//! comes back as its first part, FIRST in it one line that says how many bytes are left and names the cursor; the
+//! (`--reply-budget`, else `ONEIRON_REPLY_BUDGET`, else 8000; 0 turns it off). The budget counts EVERY byte of the
+//! reply as the harness receives it (row hole-doc-read-inline): the whole JSON-RPC line, its text as escaped there and
+//! the structured copy of the answer beside it (`structuredContent`, the same answer once more). A reply whose line is
+//! over it comes back as its first part, FIRST in it one line that says how many bytes are left and names the cursor; the
 //! server's own tool `reply_more` (its one field: the cursor) gives the next part the same way until none is left.
 //! Nothing is dropped, summarized or reordered: the parts joined, each without its first line, are the reply's text
-//! byte for byte (a part ends on a character's edge). The cursors are this process's own and name the eight newest
+//! byte for byte (a part ends on a character's edge), and the line of each part is within the budget. The cursors are this process's own and name the eight newest
 //! long replies; an older cursor is refused with the word to call the tool again. A reply within the budget is unchanged.
 
 use host_node::door::{self, OwnKey};
@@ -47,8 +49,9 @@ pub const LIST_VERBS: &str = "pack.list_verbs";
 /// The variable that sets the reply budget in bytes (`--reply-budget` names it on the command line); 0 turns it off.
 pub const BUDGET_VAR: &str = "ONEIRON_REPLY_BUDGET";
 
-/// The reply budget when nothing sets it: bytes of a tool reply's text that a harness shows inline.
-pub const DEFAULT_BUDGET: usize = 12_000;
+/// The reply budget when nothing sets it: bytes of a tool reply, as its line is sent, that a harness shows inline
+/// (row hole-doc-read-inline: ja-ocr's lead read a plan of 8,251 characters inline and one of 9,296 not).
+pub const DEFAULT_BUDGET: usize = 8_000;
 
 /// How many long replies the server holds for `reply_more`: the newest ones.
 pub const HELD_REPLIES: usize = 8;
@@ -146,27 +149,35 @@ impl Replies {
         Replies { budget, stamp, held: RefCell::new((0, VecDeque::new())) }
     }
 
-    /// A tool's result as the harness gets it: unchanged when its text is within the budget; else its first part,
-    /// the whole text held for `reply_more`.
-    pub fn budgeted(&self, result: Value) -> Value {
+    /// A tool's result as the harness gets it in the answer to the request `asked`: unchanged when its whole line is
+    /// within the budget; else its first part (one text, no structured copy, its line within the budget), the whole
+    /// text held for `reply_more`.
+    pub fn budgeted(&self, asked: &Value, result: Value) -> Value {
         let long = match result.get("content").and_then(Value::as_array).map(Vec::as_slice) {
-            Some([only]) => only.get("text").and_then(Value::as_str).filter(|text| self.budget > 0 && text.len() > self.budget).map(str::to_string),
+            Some([only]) if self.budget > 0 && line_of(asked, &result).len() > self.budget => only.get("text").and_then(Value::as_str).map(str::to_string),
             _ => None,
         };
         let Some(text) = long else { return result };
+        let failed = result.get("isError").cloned().unwrap_or(json!(false));
         let mut held = self.held.borrow_mut();
         held.0 += 1;
         let id = format!("r{}-{}", held.0, self.stamp);
-        let first = part(&id, &text, 0, self.budget);
+        let first = part(&id, &text, 0, self.room(asked, &failed));
         held.1.push_back((id, text));
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
-        json!({"content": [{"type": "text", "text": first}], "isError": result.get("isError").cloned().unwrap_or(json!(false))})
+        json!({"content": [{"type": "text", "text": first}], "isError": failed})
     }
 
-    /// What `reply_more` answers for a cursor: the next part, or a refusal that says why and what to do.
-    pub fn more(&self, cursor: &str) -> Value {
+    /// The bytes a part's text may take, escaped as it is sent, in the line of the answer to `asked`.
+    fn room(&self, asked: &Value, failed: &Value) -> usize {
+        self.budget.saturating_sub(line_of(asked, &json!({"content": [{"type": "text", "text": ""}], "isError": failed})).len())
+    }
+
+    /// What `reply_more` answers for a cursor in the request `asked`: the next part, or a refusal that says why and
+    /// what to do.
+    pub fn more(&self, asked: &Value, cursor: &str) -> Value {
         let refused = |why: String| refused_result(&why, json!({"word": "reply_more.refused", "message": why}));
         let Some((id, at)) = cursor.rsplit_once('@').and_then(|(id, at)| Some((id, at.parse::<usize>().ok()?))) else {
             return refused(format!("reply_more.refused: {cursor:?} is no cursor: a cursor is what the first line of a part names (as r1-{}@12000)", self.stamp));
@@ -177,18 +188,44 @@ impl Replies {
                 "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
             )),
             Some((_, text)) if at > text.len() || !text.is_char_boundary(at) => refused(format!("reply_more.refused: the cursor {cursor} names no part of its reply")),
-            Some((id, text)) => json!({"content": [{"type": "text", "text": part(id, text, at, self.budget)}], "isError": false}),
+            Some((id, text)) => json!({"content": [{"type": "text", "text": part(id, text, at, self.room(asked, &json!(false)))}], "isError": false}),
         }
     }
 }
 
-/// The part of `text` from the byte `at` that fits `budget` with its first line, the line first: how many bytes are
-/// left after it and the cursor of the next part. A part ends on a character's edge and holds one character at least.
-pub fn part(id: &str, text: &str, at: usize, budget: usize) -> String {
-    let widest = more_line(text.len() - at, Some(format!("{id}@{}", text.len()).as_str())).len().max(more_line(0, None).len());
-    let mut end = at + budget.saturating_sub(widest + 1).min(text.len() - at);
-    while !text.is_char_boundary(end) {
-        end -= 1;
+/// The line the harness receives for `result`, the answer to the request `asked`, as [`Server::answer`] writes it.
+pub fn line_of(asked: &Value, result: &Value) -> String {
+    json!({"jsonrpc": "2.0", "id": asked, "result": result}).to_string()
+}
+
+/// The bytes `c` takes in a JSON text as it is sent: a quote, a backslash and a control character are escaped.
+fn sent_width(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if (c as u32) < 0x20 => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// The bytes `text` takes in a JSON text as it is sent.
+fn sent_len(text: &str) -> usize {
+    text.chars().map(sent_width).sum()
+}
+
+/// The part of `text` from the byte `at` whose text, with its first line and escaped as it is sent, takes at most
+/// `room` bytes, the line first: how many bytes are left after it and the cursor of the next part. A part ends on a
+/// character's edge and holds one character at least.
+pub fn part(id: &str, text: &str, at: usize, room: usize) -> String {
+    let widest = sent_len(&more_line(text.len() - at, Some(format!("{id}@{}", text.len()).as_str()))).max(sent_len(&more_line(0, None)));
+    let mut left = room.saturating_sub(widest + sent_width('\n'));
+    let mut end = at;
+    for c in text[at..].chars() {
+        let width = sent_width(c);
+        if width > left {
+            break;
+        }
+        left -= width;
+        end += c.len_utf8();
     }
     if end == at && at < text.len() {
         end = (at + 1..=text.len()).find(|e| text.is_char_boundary(*e)).unwrap_or(text.len());
@@ -210,7 +247,7 @@ fn more_line(left: usize, cursor: Option<&str>) -> String {
 fn more_tool(budget: usize) -> Value {
     json!({
         "name": MORE_TOOL,
-        "description": format!("The server's own tool, no verb of the vault: a tool reply longer than {budget} bytes comes back as its first part, and the first line of each part says how many bytes are left and names the cursor of the next part; {MORE_TOOL} with that cursor gives the next part the same way, until 0 bytes are left. The parts joined, each without its first line, are the reply byte for byte. The server holds the {HELD_REPLIES} newest long replies while it runs; for an older cursor, call the tool again."),
+        "description": format!("The server's own tool, no verb of the vault: a tool reply longer than {budget} bytes as it is sent (the whole JSON-RPC line: its text as escaped there and its structured copy) comes back as its first part, its line within that, and the first line of each part says how many bytes are left and names the cursor of the next part; {MORE_TOOL} with that cursor gives the next part the same way, until 0 bytes are left. The parts joined, each without its first line, are the reply byte for byte. The server holds the {HELD_REPLIES} newest long replies while it runs; for an older cursor, call the tool again."),
         "inputSchema": {
             "type": "object",
             "properties": {"cursor": {"type": "string", "description": "the cursor the first line of the part before names"}},
@@ -318,8 +355,8 @@ impl Server {
                 json!({"tools": tools.into_values().collect::<Vec<_>>()})
             }),
             Some("tools/call") => match call_shape(params).and_then(|()| serde_json::from_str::<CallParams>(params).map_err(|e| format!("the params of tools/call do not read: {e}"))) {
-                Ok(call) if call.name == MORE_TOOL => Ok(replies.more(&cursor_of(call.arguments.as_deref()))),
-                Ok(call) => self.call_tool(&call).map(|result| replies.budgeted(result)),
+                Ok(call) if call.name == MORE_TOOL => Ok(replies.more(&id, &cursor_of(call.arguments.as_deref()))),
+                Ok(call) => self.call_tool(&call).map(|result| replies.budgeted(&id, result)),
                 Err(why) => Err((-32602, why)),
             },
             Some("resources/list") => Ok(json!({"resources": []})),
@@ -512,7 +549,7 @@ fn initialized(asked: Option<&str>, budget: usize) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "oneiron", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": format!("The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>}}; a write sent again under the same call name with the same args makes no second write and answers with the first answer. Every refusal is the Gate's, in its own words.{}", if budget > 0 { format!(" A reply longer than {budget} bytes comes back in parts: the first line of each says how many bytes are left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the next part.") } else { String::new() }),
+        "instructions": format!("The vault's door. Each tool is a verb of the vault, called as the person whose key this server holds; its arguments are {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>, \"call\": <your own name for the call>}}; a write sent again under the same call name with the same args makes no second write and answers with the first answer. Every refusal is the Gate's, in its own words.{}", if budget > 0 { format!(" A reply longer than {budget} bytes as it is sent (its structured copy counted) comes back in parts: the first line of each says how many bytes are left and names a cursor, and the tool {MORE_TOOL} with that cursor gives the next part.") } else { String::new() }),
     })
 }
 
@@ -737,6 +774,9 @@ mod tests {
     /// the budget and ends on a character's edge; the first line of each says the bytes left and names the cursor.
     fn read_all(replies: &Replies, first: &Value) -> (String, Vec<String>) {
         let (mut joined, mut parts, mut text) = (String::new(), Vec::new(), first["content"][0]["text"].as_str().unwrap().to_string());
+        let mut asked = 1;
+        let first_line = line_of(&json!(asked), first).len();
+        assert!(first_line <= replies.budget, "a first part's line of {first_line} bytes over the budget {}", replies.budget);
         loop {
             assert!(text.len() <= replies.budget, "a part of {} bytes over the budget {}", text.len(), replies.budget);
             let (line, body) = text.split_once('\n').unwrap();
@@ -748,8 +788,11 @@ mod tests {
                 assert_eq!(left, 0);
                 return (joined, parts);
             }
-            let next = replies.more(&cursor);
+            asked += 1;
+            let next = replies.more(&json!(asked), &cursor);
             assert_eq!(next["isError"], false, "{next}");
+            let sent = line_of(&json!(asked), &next).len();
+            assert!(sent <= replies.budget, "a part's line of {sent} bytes over the budget {}", replies.budget);
             text = next["content"][0]["text"].as_str().unwrap().to_string();
         }
     }
@@ -763,7 +806,7 @@ mod tests {
         let text: String = (0..4000).map(|i| format!("{i}: ページの行 {}\n", "x".repeat(i % 7))).collect();
         for budget in [300, 1000, 12_000] {
             let replies = Replies::new(budget);
-            let first = replies.budgeted(reply(&text));
+            let first = replies.budgeted(&json!(1), reply(&text));
             assert!(first.get("structuredContent").is_none(), "the whole reply is not carried beside its part");
             let (joined, parts) = read_all(&replies, &first);
             assert_eq!(joined, text, "budget {budget}");
@@ -771,26 +814,49 @@ mod tests {
             assert!(parts.len() > 1 && parts.last().unwrap().contains("cursor none"), "{parts:?}");
         }
         let small = reply("short and sweet");
-        assert_eq!(Replies::new(12_000).budgeted(small.clone()), small, "a reply within the budget is unchanged");
-        assert_eq!(Replies::new(0).budgeted(reply(&text)), reply(&text), "budget 0 turns it off");
+        assert_eq!(Replies::new(12_000).budgeted(&json!(1), small.clone()), small, "a reply within the budget is unchanged");
+        assert_eq!(Replies::new(0).budgeted(&json!(1), reply(&text)), reply(&text), "budget 0 turns it off");
         assert!(part("r1-x", "あい", 0, 1).ends_with("\nあ"), "a part holds one character at least: {}", part("r1-x", "あい", 0, 1));
         assert!(part("r1-x", "あい", 3, 1).ends_with("cursor none: this part ends the reply]\nい"));
     }
 
+    /// Row hole-doc-read-inline: the budget counts the reply as it is sent: a text within the budget whose line, with
+    /// its escapes and the structured copy beside it, is over it comes in parts; each part's whole line is within it.
+    #[test]
+    fn the_budget_counts_the_whole_line_with_its_structured_copy() {
+        let text: String = (0..250).map(|i| format!("{i}: \"quoted\" \u{8a2d}\u{8a08}\n")).collect();
+        let result = tool_result(json!({"result": {"answer": "done", "output": {"text": text}, "receipt": {"actor": "a"}}}));
+        let content = result["content"][0]["text"].as_str().unwrap().len();
+        let sent = line_of(&json!(7), &result).len();
+        assert!(content < DEFAULT_BUDGET && sent > DEFAULT_BUDGET, "the text alone {content} bytes, its line {sent}");
+        let replies = Replies::new(DEFAULT_BUDGET);
+        let first = replies.budgeted(&json!(7), result.clone());
+        assert!(first.get("structuredContent").is_none());
+        let (joined, parts) = read_all(&replies, &first);
+        assert_eq!(joined, content_text(&result), "the parts joined are the text");
+        assert!(!parts.is_empty() && parts.last().unwrap().contains("cursor none"), "{parts:?}");
+        let short = tool_result(json!({"result": {"answer": "done", "output": {"text": "a short plan"}}}));
+        assert_eq!(replies.budgeted(&json!(8), short.clone()), short, "a short reply keeps its structured copy");
+    }
+
+    fn content_text(result: &Value) -> String {
+        result["content"][0]["text"].as_str().unwrap().to_string()
+    }
+
     #[test]
     fn the_eight_newest_long_replies_are_held_and_an_older_cursor_is_refused() {
-        let replies = Replies::new(200);
-        let long = "y".repeat(1000);
-        let firsts: Vec<Value> = (0..9).map(|_| replies.budgeted(reply(&long))).collect();
+        let replies = Replies::new(600);
+        let long = "y".repeat(3000);
+        let firsts: Vec<Value> = (0..9).map(|_| replies.budgeted(&json!(1), reply(&long))).collect();
         let cursor_of_part = |v: &Value| v["content"][0]["text"].as_str().unwrap().split(", cursor ").nth(1).unwrap().split(':').next().unwrap().to_string();
-        let gone = replies.more(&cursor_of_part(&firsts[0]));
+        let gone = replies.more(&json!(2), &cursor_of_part(&firsts[0]));
         assert_eq!(gone["isError"], true);
         assert!(gone["content"][0]["text"].as_str().unwrap().contains("Call the tool again"), "{gone}");
         assert_eq!(read_all(&replies, &firsts[1]).0, long, "the eighth newest is held");
-        let again = replies.more(&cursor_of_part(&firsts[1]));
-        assert_eq!(again, replies.more(&cursor_of_part(&firsts[1])), "a cursor read twice gives the same part");
-        assert_eq!(replies.more("nonsense")["isError"], true);
-        assert_eq!(replies.more(&format!("{}@{}", cursor_of_part(&firsts[1]).split('@').next().unwrap(), 5000))["isError"], true);
+        let again = replies.more(&json!(2), &cursor_of_part(&firsts[1]));
+        assert_eq!(again, replies.more(&json!(2), &cursor_of_part(&firsts[1])), "a cursor read twice gives the same part");
+        assert_eq!(replies.more(&json!(2), "nonsense")["isError"], true);
+        assert_eq!(replies.more(&json!(2), &format!("{}@{}", cursor_of_part(&firsts[1]).split('@').next().unwrap(), 5000))["isError"], true);
     }
 
     #[test]

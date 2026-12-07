@@ -22,6 +22,7 @@ use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub use super::memory_edit::{DocumentEditForm, EditChange};
+pub use super::memory_read::{DocumentReadForm, Slice};
 
 /// The effect every write of Memory reaches: the vault's remembered content changes.
 pub const EFFECT_CONTENT: Name = Name::new("memory.content");
@@ -335,6 +336,8 @@ pub struct DocumentAt {
 /// `pin`: the version read as ONE id to cite and to read at again, where it has one head (`None`: several heads, or
 /// none; `version` holds them). `chars` and `bytes`: the length of the whole text at that version, in characters and
 /// in bytes of UTF-8 (row hole-doc-replace: a seat checks an edit without reading the text back).
+/// `offset`: the character `text` starts at (0 for the whole text); `next_offset`: the character after it, while text
+/// is left after it, `None` at the end (row hole-doc-read-inline: a read takes a slice, [`DocumentReadForm`]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentSeen {
     pub text: String,
@@ -344,6 +347,8 @@ pub struct DocumentSeen {
     pub pin: Option<core_rows::document::OpId>,
     pub chars: u64,
     pub bytes: u64,
+    pub offset: u64,
+    pub next_offset: Option<u64>,
 }
 
 /// What `memory.edit_document` answers: the entity's row, and the version its document stands at with the edit
@@ -717,15 +722,19 @@ fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFa
 /// Need G37, the String door's limit: Memory's `read_document_at` through the reader's scope, with what the text
 /// leaves out named (`None`: the one answer of `MemoryCalls::read_at`).
 fn read_document_at(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let a: DocumentAt = args(&read_document_at_decl(), cx, input)?;
+    let a: DocumentReadForm = args(&read_document_at_decl(), cx, input)?;
     let read = core_memory::read_document_at(view, &cx.scope, a.document, a.at.as_ref());
     // The version read is the base of the caller's next splice that names no pin (row hole-plan-pin-base).
     if let Some(read) = &read {
         super::memory_edit::read_seen(cx, facts, a.document, &read.version);
     }
     Ok(read_answer(&read.map(|read| {
+        // The length is the whole text's; the text given is the slice asked for (row hole-doc-read-inline).
         let (chars, bytes) = lengths(&read.text);
-        DocumentSeen { text: read.text, pin: read.version.pin(), version: read.version, waiting: read.waiting, skipped: read.skipped, chars, bytes }
+        let (offset, end) = a.slice.range(chars);
+        let text = if a.slice.whole() { read.text } else { super::memory_read::sliced(&read.text, offset, end).to_string() };
+        let next_offset = (end < chars).then_some(end);
+        DocumentSeen { text, pin: read.version.pin(), version: read.version, waiting: read.waiting, skipped: read.skipped, chars, bytes, offset, next_offset }
     })))
 }
 
@@ -1169,6 +1178,44 @@ mod tests {
         assert_eq!((replaced.stale, replaced.base), (false, late.pin));
     }
 
+    /// Row hole-doc-read-inline: a read takes the whole text as before, or a slice of it by offset and count or by
+    /// tail, in characters, at a pin or at the head; each says the length of the whole, where it starts and where the
+    /// next slice starts while text is left.
+    #[test]
+    fn a_document_reads_in_slices_of_characters() {
+        use core_rows::document::DocumentId;
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.owner(ana);
+        let new = PutEntityInput { kind: KIND_NOTE, origin: b"origin-slices".to_vec(), label: "plan".into(), fields: BTreeMap::new(), level: 0, written_from: Vec::new() };
+        b.call(&PUT_ENTITY, ana, world(), &new).unwrap();
+        let entity = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-slices"]);
+        let text: String = (0..1200).map(|i| if i % 3 == 0 { "\u{8a2d}\u{8a08}-line\n".to_string() } else { format!("{i:04} plan ") }).collect::<String>().chars().take(9000).collect();
+        let first = EditDocumentInput { entity, offset: 0, remove: 0, insert: text.clone(), source: Source::UserStated, written_from: Vec::new() };
+        let one: DocumentEdited = output(&b.call(&EDIT_DOCUMENT, ana, world(), &first).unwrap());
+        let more = EditDocumentInput { entity, offset: 0, remove: 0, insert: "new head. ".into(), source: Source::UserStated, written_from: Vec::new() };
+        b.call(&EDIT_DOCUMENT, ana, world(), &more).unwrap();
+        let read = |b: &mut Bench, at: Option<core_rows::document::Version>, slice: Slice| -> DocumentSeen {
+            output::<Option<DocumentSeen>>(&b.call(&READ_DOCUMENT_AT, ana, world(), &DocumentReadForm { document: DocumentId::head(entity), at, slice }).unwrap()).expect("the document reads")
+        };
+        let whole = read(&mut b, one.version.clone(), Slice::default());
+        assert_eq!((whole.text.as_str(), whole.offset, whole.next_offset), (text.as_str(), 0, None), "no slice: the whole text, as before");
+        let mut joined = String::new();
+        let mut at = Some(0);
+        while let Some(offset) = at {
+            let part = read(&mut b, one.version.clone(), Slice { offset: Some(offset), count: Some(3000), tail: None });
+            assert_eq!((part.offset, part.chars, part.bytes), (offset, 9000, text.len() as u64));
+            joined.push_str(&part.text);
+            at = part.next_offset;
+        }
+        assert_eq!(joined, text, "slices of 3000 at the pin, joined, are the text at the pin");
+        let tail = read(&mut b, one.version.clone(), Slice { offset: None, count: None, tail: Some(500) });
+        assert_eq!(tail.text, text.chars().skip(8500).collect::<String>());
+        assert_eq!((tail.offset, tail.next_offset), (8500, None));
+        let head = read(&mut b, None, Slice { offset: None, count: Some(10), tail: None });
+        assert_eq!((head.text.as_str(), head.next_offset, head.chars), ("new head. ", Some(10), 9010), "at the head");
+    }
+
     #[test]
     fn a_newer_claim_stands_beside_the_old_one_which_is_closed() {
         let mut b = Bench::new();
@@ -1420,7 +1467,8 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<TimeSelection>(F_TIME_SELECTION);
     w.form::<EntityId>(F_ENTITY_ID);
     w.form::<Option<String>>(F_DOCUMENT_TEXT);
-    w.form::<DocumentAt>(F_DOCUMENT_AT);
+    // The old form or a slice of the text: its bytes read the old form's as the whole text.
+    w.form::<DocumentReadForm>(F_DOCUMENT_AT);
     w.form::<Option<DocumentSeen>>(F_DOCUMENT_SEEN);
     w.form::<SearchQuery>(F_SEARCH_QUERY);
     w.form::<Vec<SearchHit>>(F_SEARCH_HITS);

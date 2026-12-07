@@ -398,6 +398,37 @@ mod tests {
         assert_eq!(postcard::from_bytes::<DocumentEditForm>(&quiet.expect("an empty splice beside a replace")).unwrap(), DocumentEditForm::replace(entity, "whole".into(), None, Source::Observed, Vec::new()));
     }
 
+    /// Row hole-doc-read-inline: `memory.read_document_at` takes `offset` and `count`, or `tail`, beside `document` and
+    /// `at`, none of them required but `document`, each saying what it does; with none the bytes are the old form's.
+    #[test]
+    fn the_read_of_a_document_takes_a_slice() {
+        use core_gate_bodies::core_body::part_a::memory::DocumentAt;
+        use core_gate_bodies::core_body::part_a::memory_read::{DocumentReadForm, Slice};
+        use core_rows::document::{DocumentId, OpId, Version};
+        use core_rows::memory::EntityId;
+        use serde_json::json;
+        let forms = forms();
+        let schema = forms.schema(&Name::new("memory.document_at")).expect("the form of memory.read_document_at");
+        let fields: Vec<&String> = schema["properties"].as_object().expect("its fields").keys().collect();
+        for field in ["document", "at", "offset", "count", "tail"] {
+            assert!(fields.iter().any(|f| *f == field), "{field} in {fields:?}");
+        }
+        assert_eq!(schema["required"], json!(["document"]), "{schema}");
+        assert_eq!(schema["properties"]["offset"]["anyOf"][0]["type"], "integer", "{schema}");
+        assert!(schema["properties"]["tail"].to_string().contains("the last"), "{schema}");
+        let verb = Name::new("memory.read_document_at");
+        let document = DocumentId::head(EntityId::of(&[b"note".as_slice(), b"read-form"]));
+        let pin = OpId::of(&[b"op".as_slice()]);
+        let d = serde_json::to_value(document).unwrap();
+        let bytes = |v: Value| forms.args(&verb, &v.to_string(), None).expect("a verb of the core").map_err(|e| e.to_string());
+        let whole = bytes(json!({"document": d, "at": pin})).expect("the old form");
+        assert_eq!(whole, postcard::to_allocvec(&DocumentAt { document, at: Some(Version::of([pin])) }).unwrap(), "no slice: the old form's bytes");
+        let slice = bytes(json!({"document": d, "at": null, "offset": 3000, "count": 3000})).expect("a slice");
+        assert_eq!(postcard::from_bytes::<DocumentReadForm>(&slice).unwrap().slice, Slice { offset: Some(3000), count: Some(3000), tail: None });
+        let tail = bytes(json!({"document": d, "tail": 500})).expect("a tail");
+        assert_eq!(postcard::from_bytes::<DocumentReadForm>(&tail).unwrap().slice, Slice { offset: None, count: None, tail: Some(500) });
+    }
+
     /// Every form of the core has its schema, read off its type; the form of a note's source in Memory's write has its
     /// fields, and all of them are read in well under a second.
     #[test]

@@ -182,7 +182,7 @@ of `talk_read_room` (the field `limit`'s text) names `order`, `limit`, `output.h
 
 `bash tools/m2/reply_budget.sh` (row hole-reply-budget): no reply of the seat's MCP server is longer than the seat can read
 inline. Alone, in its own vault on A only (the seats' side of the door; the pack notes), with a seat of the role member;
-the seat's MCP config is the one the kit of `attach.sh` prints (its `ONEIRON_REPLY_BUDGET`, 12000). It prints
+the seat's MCP config is the one the kit of `attach.sh` prints (its `ONEIRON_REPLY_BUDGET`, 8000). It prints
 `reply_budget: green (...)` or `reply_budget: red (...)`. Over MCP (`reply_budget_client.py`) the seat writes a note of
 200,000 bytes and one of 500; read with the budget, the long note's reply comes in parts, each within the budget, the
 first line of each naming the bytes left and the cursor, read on by `reply_more`, and joined they are the reply that
@@ -198,6 +198,16 @@ of 1100 characters is replaced by 260 and by 2400 on A and by 180 and by 1900 on
 both machines, `chars` and `bytes` of the whole text in every edit's and read's reply; the old forms give what they gave.
 The form is `core/core-gate-bodies/src/core_body/memory_edit.rs` (its bytes are the old form's and a tail, so a pack's
 splice reads as it always did); the length of an output's `text` is added by the MCP server for any other verb.
+
+`bash tools/m2/doc_read_inline.sh` (row hole-doc-read-inline): a long document reads back inline through the seat's server.
+Its own vault on A and on B, the lead at the seats' side of the door, its MCP server with the default config (no budget
+set: 8000 bytes of the whole line, its structured copy counted); it prints `doc_read_inline: green (...)` or
+`doc_read_inline: red (...)`. Over MCP (`doc_read_inline_client.py`) the cause is measured first with the budget off
+(plans of 8,251 and 9,296 characters: the reply's text, its structured copy, its whole line); then a document of 12,000
+characters with multi-byte text, read whole, comes in parts whose lines are each within 8000 bytes and join to it;
+`memory_read_document_at` slices of 3,000 by `offset`, read on by `next_offset`, join to it; `tail` 500 is its last 500
+characters; after an edit a slice at the older pin reads that revision; the same on B. The form is
+`core/core-gate-bodies/src/core_body/memory_read.rs` (its bytes are the old form's and a slice when one is asked).
 
 `bash tools/m2/write_retry_once.sh` (row hole-write-retry-once; M2-12 of the batch read of M2): a write the caller names and
 sends twice makes one note. Alone, in its own vault on A only (the seats' side of the door; the pack notes), with a seat of
