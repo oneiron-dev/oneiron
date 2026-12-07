@@ -33,8 +33,10 @@
 #                                             file table-<time>.json, whole and then renamed, in the destination: a local
 #                                             folder or an ssh target <host>:<folder>; with none named, the setting
 #                                             M2_TABLE_EXPORT, else the record `table-export` beside the vault. table.json
-#                                             there links the newest; every export before it stands under its time. The
-#                                             file is a rows list: `import` takes it into a fresh vault as it is.
+#                                             there links the export of the read that began last; every export stands
+#                                             under the time its read began. A read with a row the door could not read
+#                                             publishes nothing. The file is a rows list: `import` takes it into a fresh
+#                                             vault as it is.
 #   bash tools/m2/lane.sh land <builder> <work> <target> <remote> <private>
 #                                             THE LANDING AT THE DOOR: program.land of the handed-in work as the builder,
 #                                             waited for; landed, its row's task is done ("landed at <commit> from
@@ -290,17 +292,21 @@ print(json.dumps({"kind": "observation", "title": sys.argv[1], "text": open(sys.
 # written to <out> as one JSON list in the form `rows` prints (so `import` takes it as it is), each row with its order,
 # attempts and branch beside: id, kind, state, order, piece, steps, done, expect, depends_on, attempts, claimed_by,
 # branch, landed_commit, question, about, default, answer, waits_outside. The rows with an order first, by it; then the
-# rest by id.
+# rest by id. A ROW THE DOOR COULD NOT READ (a page's `unreadable`, row t19-22-export-true; TEAM-22): the read is not the
+# whole table, and it fails by name, so that no export is published from it (a missing row and an empty table would read
+# alike at the restore).
 lane_read_table() {
-  local out=$1 after=null n=0 nx task d=$T/door
+  local out=$1 after=null n=0 nx un unread=0 task d=$T/door
   rm -rf "$d"; mkdir -p "$d"
   while :; do
     ask "tasks.list at the table's place on A" "$d/list.$n" oa call tasks.list --place "$TABLE" "{\"asked\":null,\"origin\":null,\"role\":null,\"live_only\":false,\"count\":0,\"after\":$after,\"ready_only\":false}" || return 1
-    nx=$(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d = d.get("output", d); print(d.get("next") or "")' "$d/list.$n") \
-      || { WHY="tasks.list at the table's place answered no list: $(first "$d/list.$n")"; return 1; }
+    read -r un nx < <(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d = d.get("output", d); print(int(d.get("unreadable") or 0), d.get("next") or "")' "$d/list.$n") \
+      && [ -n "$un" ] || { WHY="tasks.list at the table's place answered no list: $(first "$d/list.$n")"; return 1; }
+    unread=$((unread + un))
     [ -n "$nx" ] || break
     after="\"$nx\""; n=$((n + 1)); [ "$n" -lt 400 ] || { WHY="tasks.list at the table's place did not end in 400 pages"; return 1; }
   done
+  [ "$unread" = 0 ] || { WHY="the door reports $unread row(s) at the table's place that it could not read (tasks.list: unreadable $unread): the read is not the whole table, and nothing is published from it"; return 1; }
   python3 -I -c '
 import glob, json, sys
 for f in sorted((f for f in glob.glob(sys.argv[1] + "/list.*") if f.rsplit(".", 1)[1].isdigit()), key=lambda f: int(f.rsplit(".", 1)[1])):
@@ -384,24 +390,37 @@ lane_export_to() { printf '%s' "${M2_TABLE_EXPORT:-$(head -1 "$FA/table-export" 
 # lane_export [<destination>]: THE TABLE WRITTEN WHOLE OUTSIDE THE VAULT. The door's read of the table (lane_read_table)
 # is written as one file table-<its time>.json in the destination: written whole under a hidden name, then linked to its
 # own name (never over a file that stands), and table.json, a link, turned to it by a rename. Every export before it is
-# kept under its time. EXPORTED: where it stands; WHY: the reason when it failed.
+# kept under its time. THE NEWEST READ WINS (row t19-22-export-true; TEAM-19): the time in the name is the time the read
+# BEGAN, and table.json is turned to a file only when that file's read began later than the read of the file it links,
+# under the lock .table.lock in the destination; so an older read that ends late is kept under its time and never
+# replaces a newer one (a read that began after a landing holds it). EXPORTED: where it stands; EXPORT_KEPT: the newer
+# export table.json links instead, when there is one; WHY: the reason when it failed.
 lane_export() {
-  local to=${1:-$(lane_export_to)} file sum back host dir
-  EXPORTED=""
+  local to=${1:-$(lane_export_to)} file sum back host dir linked
+  EXPORTED=""; EXPORT_KEPT=""
   [ -n "$to" ] || { WHY="no destination is set (M2_TABLE_EXPORT, or the record table-export beside the vault)"; return 1; }
+  file="table-$(date -u +%Y%m%dT%H%M%S.%NZ).json"
   lane_read_table "$T/export.json" || return 1
-  file="table-$(date -u +%Y%m%dT%H%M%S.%NZ).json"; sum=$(sha256sum < "$T/export.json" | cut -c1-64)
-  # put <folder> <file>: the export on standard input, written whole, linked to its name, table.json turned to it; then
-  # the sha256 of what stands under the name
+  sum=$(sha256sum < "$T/export.json" | cut -c1-64)
+  # put <folder> <file>: the export on standard input, written whole, linked to its name; under the lock, table.json
+  # turned to it when what it links is no export of a later read; then the sha256 of what stands under the name, and the
+  # name table.json links
   local put='set -e; umask 077; mkdir -p -- "$1"; cd -- "$1"; cat > ".$2.part"; ln ".$2.part" "$2"; rm -f ".$2.part"
-ln -sfn "$2" ".table.json.next"; mv -T ".table.json.next" table.json; sha256sum < "$2" | cut -c1-64'
+exec 9>> .table.lock; if command -v flock > /dev/null; then flock 9; fi
+now=$(readlink table.json || :); case "$now" in table-*.json) ;; *) now="" ;; esac
+if [ -z "$now" ] || [ "$(printf "%s\n" "$now" "$2" | LC_ALL=C sort | tail -1)" = "$2" ]; then
+  ln -sfn "$2" ".table.json.next"; mv -T ".table.json.next" table.json
+fi
+sha256sum < "$2" | cut -c1-64; readlink table.json'
   if [[ "$to" =~ ^[^/]+: ]]; then
     host=${to%%:*}; dir=${to#*:}
     back=$("${M1_SSH[@]}" "$host" "bash -c $(printf %q "$put") put $(printf %q "$dir") $file" < "$T/export.json" 2> "$T/export.err")
   else
     back=$(bash -c "$put" put "$to" "$file" < "$T/export.json" 2> "$T/export.err")
   fi || { WHY="the export to $to was not written: $(first "$T/export.err")"; return 1; }
+  linked=${back#*$'\n'}; back=${back%%$'\n'*}
   [ "$back" = "$sum" ] || { WHY="the export written to $to/$file reads back ${back:0:12}, not the ${sum:0:12} that was sent"; return 1; }
+  [ "$linked" = "$file" ] || EXPORT_KEPT=$linked
   EXPORTED="$to/$file"; EXPORT_ROWS=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$T/export.json")
 }
 
@@ -442,7 +461,7 @@ lane_land() {
     fi
   fi
   [ -z "$WHY" ] || { undone=$WHY; line="$line; ITS ROW IS NOT DONE: $undone"; }
-  if lane_export; then WHY="$line; the table exported whole to $EXPORTED ($EXPORT_ROWS rows)"
+  if lane_export; then WHY="$line; the table exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}"
   else WHY="$line; THE TABLE'S EXPORT FAILED: $WHY (the landing stands)"; fi
   [ -z "$undone" ] || return 1
   return 0
@@ -451,7 +470,7 @@ lane_land() {
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 export M2_VAULT=lane M2_VAULT_SAYS="The Engine lane's own vault"
 HERE=$M2_LANE_HERE
-usage() { sed -n '2,47p' "$0"; exit 2; }
+usage() { sed -n '2,49p' "$0"; exit 2; }
 VERB=${1:-}; [ $# -gt 0 ] && shift
 case "$VERB" in
   start|upgrade|status)
@@ -491,7 +510,7 @@ lane_attach() {
 case "$VERB" in
   attach) [ $# -eq 1 ] || usage; lane_attach "$1" ;;
   import) [ $# -ge 2 ] || usage; trial_vault && attached "$1" && table_place && lane_import "$@" ;;
-  export) [ $# -le 1 ] || usage; trial_vault && table_place && lane_export "$@" && WHY="the table of the vault ${A_VAULT:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows)" ;;
+  export) [ $# -le 1 ] || usage; trial_vault && table_place && lane_export "$@" && WHY="the table of the vault ${A_VAULT:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows)${EXPORT_KEPT:+; table.json links $EXPORT_KEPT, of a read that began later}" ;;
   land) [ $# -eq 5 ] || usage; trial_vault && lane_land "$@" ;;
 esac
 rc=$?
