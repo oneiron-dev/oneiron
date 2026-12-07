@@ -137,6 +137,11 @@ const NEAR_RANK: f64 = 0.25;
 /// (row t2-17-start-transfers-what-it-shows): each message's first line and its length, no body; it reads whole only
 /// the turns it may show.
 const ROOM_TURNS: usize = 64;
+/// How many bytes of each message of a turn the start may show a start reads to score the turn by the words (row
+/// t3-09-recall-no-match): the turns are scored on a page cut to this many bytes a message, and a turn is read whole
+/// only when its cut text holds one of the words (a turn shorter than this is scored whole on the page). A start whose
+/// words no turn holds moves no turn's body past these bytes, however long the room's turns are.
+const SCORE_BYTES: usize = 4096;
 
 const SMALL_WORDS: &[&str] = &[
     "a", "i", "am", "an", "as", "at", "be", "by", "do", "go", "he", "if", "in", "is", "it", "me", "my", "no", "of", "on", "or", "so", "to", "up", "us", "we",
@@ -570,7 +575,24 @@ fn newest_room_args(room: &str, after: &Value, rows: Option<usize>) -> String {
 /// of it, and its whole length; no body): what a start reads of the room in its one request (row
 /// t2-17-start-transfers-what-it-shows). Every page names the head.
 fn newest_headers_args(room: &str, rows: usize) -> String {
-    format!("{{\"room\":{},\"after\":null,\"rows\":{rows},\"order\":\"NewestFirst\",\"limit\":0}}", json!(room))
+    newest_cut_args(room, rows, 0)
+}
+
+/// A page of the room's `rows` newest turns, each message's body cut to `limit` bytes (0: its first line alone).
+fn newest_cut_args(room: &str, rows: usize, limit: usize) -> String {
+    format!("{{\"room\":{},\"after\":null,\"rows\":{rows},\"order\":\"NewestFirst\",\"limit\":{limit}}}", json!(room))
+}
+
+/// Whether a turn as a cut page gives it is whole: each message shows all of its bytes (a page that gives its turns
+/// whole names no `bytes`, and a message whose text the reader is not given has neither).
+fn shown_whole(turn: &Value) -> bool {
+    turn["messages"].as_array().into_iter().flatten().all(|m| m["bytes"].is_null() || m["shown"] == m["bytes"])
+}
+
+/// The text of a turn the words are looked up in: its messages but the one that opened it at a start.
+fn scored_text(t: &Value) -> String {
+    let text: Vec<&str> = t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).filter(|m| !m.starts_with(OPENED)).collect();
+    text.join(" ")
 }
 
 /// A room's page read as headers in the shape of a page read whole: its `turn_headers` as its `turns`, each with
@@ -809,6 +831,31 @@ impl Hook {
         Ok(whole)
     }
 
+    /// The turns of `may_show` (headers of the room's newest page) scored by `terms` on ONE page of the room's newest
+    /// turns cut to [`SCORE_BYTES`] a message (row t3-09-recall-no-match): those the page gives whole, as it gives them
+    /// (they are scored as they stand), and the ids of the others to read whole: a cut turn whose cut text holds one of
+    /// the terms, and a turn the page does not hold (a turn posted since pushed it off). A cut turn whose cut text holds
+    /// none is not read. When the page is refused, every turn is to be read whole.
+    fn scored_on_a_cut_page(&self, room: &str, may_show: &[&Value], terms: &BTreeSet<String>) -> (Vec<Value>, Vec<Value>) {
+        if may_show.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let page = match self.call("talk.read.room", &newest_cut_args(room, ROOM_TURNS, SCORE_BYTES)) {
+            Ok(page) => headed(page.get("output").cloned().unwrap_or(Value::Null)),
+            Err(_) => return (Vec::new(), may_show.iter().map(|t| t["turn"].clone()).collect()),
+        };
+        let cut = page["turns"].as_array().cloned().unwrap_or_default();
+        let (mut whole, mut to_read) = (Vec::new(), Vec::new());
+        for t in may_show {
+            match cut.iter().find(|c| c["turn"] == t["turn"]) {
+                Some(c) if shown_whole(c) => whole.push(c.clone()),
+                Some(c) if held_of(terms, &scored_text(c)) == 0 => {}
+                _ => to_read.push(t["turn"].clone()),
+            }
+        }
+        (whole, to_read)
+    }
+
     /// One post in the room: a turn after `head`, or further messages of the person's own open turn `continues`.
     fn post(&self, room: &str, head: &Value, continues: &Value, text: &str, end: &str) -> Result<Value, String> {
         posted_done(self.call(POST, &post_args(room, head, continues, text, end)))
@@ -978,7 +1025,11 @@ impl Hook {
                         .filter(|t| t["end"] != "Incomplete")
                         .filter(|t| !found_any || !headed_kept_by_hooks(t))
                         .collect();
-                    let ids: Vec<Value> = not_kept.iter().chain(&may_show).map(|t| t["turn"].clone()).collect();
+                    // They are scored on a page of them cut to SCORE_BYTES a message (row t3-09-recall-no-match): a turn
+                    // the page gives whole is scored there; a cut turn is read whole only when its cut text holds one
+                    // of the words. A page that could not be read leaves every one of them to be read whole, as before.
+                    let (cut_whole, to_read) = self.scored_on_a_cut_page(room, &may_show, &terms);
+                    let ids: Vec<Value> = not_kept.iter().map(|t| t["turn"].clone()).chain(to_read).collect();
                     let whole = match self.whole_turns(room, &ids) {
                         Ok(whole) => whole,
                         Err(e) => {
@@ -986,7 +1037,7 @@ impl Hook {
                             Vec::new()
                         }
                     };
-                    let whole_of = |t: &Value| whole.iter().find(|w| w["turn"] == t["turn"]);
+                    let whole_of = |t: &Value| whole.iter().chain(&cut_whole).find(|w| w["turn"] == t["turn"]);
                     // Its why from the turn read whole; when that read failed, from the header (its first line, cut).
                     for t in not_kept {
                         let t = whole_of(t).unwrap_or(t);
@@ -1006,8 +1057,7 @@ impl Hook {
                         .filter(|t| t["end"] != "Incomplete")
                         .filter(|t| !found_any || !kept_by_hooks(t))
                         .filter_map(|t| {
-                            let text: Vec<&str> = t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).filter(|m| !m.starts_with(OPENED)).collect();
-                            let text = text.join(" ");
+                            let text = scored_text(t);
                             let n = held_of(&terms, &text);
                             (n > 0).then(|| (n, t["row"]["at"].clone(), t.clone(), text))
                         })
@@ -1481,6 +1531,23 @@ mod tests {
         let whole = json!({"turns": [{"turn": "t1"}]});
         assert_eq!(headed(whole.clone()), whole, "a page that gives its turns whole stands as it came");
         assert_eq!(turn_args("r", &json!("t1")), "{\"room\":\"r\",\"turn\":\"t1\"}");
+    }
+
+    #[test]
+    fn a_turn_is_scored_on_its_cut_text_and_read_whole_only_when_that_holds_a_word() {
+        let turn = |bytes: u64, text: &str| json!({"turn": "t", "messages": [
+            {"order": 0, "bytes": 60, "shown": 60, "text": "turn started with the vault's recall: 0 lines\nasked: walnut"},
+            {"order": 1, "bytes": bytes, "shown": text.len(), "text": text},
+        ]});
+        assert!(shown_whole(&turn(13, "done: walnuts")), "a turn the page gives whole is scored as it stands");
+        assert!(!shown_whole(&turn(70_000, "done: walnuts")), "a cut turn is not whole");
+        assert!(shown_whole(&json!({"turn": "t", "messages": [{"text": "a turn read whole names no bytes"}]})));
+        assert_eq!(scored_text(&turn(13, "done: walnuts")), "done: walnuts", "the message that opened the turn is not scored");
+        let terms = terms_of("walnut");
+        assert!(held_of(&terms, &scored_text(&turn(70_000, "done: the walnuts"))) > 0);
+        assert_eq!(held_of(&terms_of("qzxvbn"), &scored_text(&turn(70_000, "done: the walnuts"))), 0);
+        assert_eq!(newest_cut_args("r", 64, SCORE_BYTES), "{\"room\":\"r\",\"after\":null,\"rows\":64,\"order\":\"NewestFirst\",\"limit\":4096}");
+        assert_eq!(newest_headers_args("r", 64), "{\"room\":\"r\",\"after\":null,\"rows\":64,\"order\":\"NewestFirst\",\"limit\":0}");
     }
 
     fn turns_args_of(page: &Value) -> Vec<&str> {

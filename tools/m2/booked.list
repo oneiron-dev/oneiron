@@ -105,3 +105,4 @@ TEAM3-05 bash tools/m2/team3_restore_blocked_held.sh
 TEAM3-06 bash tools/m2/team3_disconnect_at_accept.sh
 TEAM3-07 bash tools/m2/team3_landing_record.sh build
 TEAM3-08 bash tools/m2/team3_landing_record.sh after
+TEAM3-09 bash tools/m2/sessions_recall_no_match.sh
