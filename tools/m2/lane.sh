@@ -179,9 +179,10 @@ if how_now == "done" and kind == "build":  # a done row keeps its dependencies t
     waits = [have[d] for d in inside if d in have and moved.get(d) == "Done"]
 open_to_take = how_now in ("done", "take") or (how_now == "open" and not outside and len(waits) == len(inside))
 limits = ["waits on the row " + d + " of the lane's table, not in this import" for d in outside] if how_now == "open" else []
-if how_now == "held":
-    limits = ["a question of the lane's table about " + (r.get("about") or "-") + ": answered by the Owner, never taken"] if kind == "question" \
-        else ["claimed outside the vault by " + claimer + ": held until it is handed back"]
+if kind == "question":  # a question is marked as one whether it is open or answered: the export reads it back as a question
+    limits = ["a question of the lane's table about " + (r.get("about") or "-") + ": answered by the Owner, never taken"]
+elif how_now == "held":
+    limits = ["claimed outside the vault by " + claimer + ": held until it is handed back"]
 if how == "create":
     objective = r.get("question") or r.get("piece") or rid if kind == "question" else r.get("piece") or rid
     done_means = [r.get("default") or "", r.get("answer") or ""] if kind == "question" else [r.get("done") or "", r.get("expect") or ""]
