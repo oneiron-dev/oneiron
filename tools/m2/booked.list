@@ -1,0 +1,96 @@
+# tools/m2/booked.list: EVERY BOOKED CHECK OF THE THREE BATCH READS OF 7 DEC 2026 (row booked-checks-one-command), read by
+# tools/m2/booked.sh. One line a finding: its id, then the command after the word booked in its section of the read's
+# FINDINGS.md, copied as written; "none" where its section books no command. A finding whose section books two commands has
+# one line each, its id with .1 and .2. The reads: m2 (M2-01 to M2-38), team (TEAM-01 to TEAM-29) and team-2 (TEAM2-01 to
+# TEAM2-17), each in the order of its FINDINGS.md. "fixture X.sh" is the m2 read's own word for its booked shell checks:
+# bash tools/m2/X.sh in the reads' environment (booked.sh says which). A line starting with # is a comment.
+M2-01 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_standing_vault_keeps_a_route_to_the_first_recovery_kit
+M2-02 python3 -IB tools/review/test_m2_builder.py Builder.test_complete_turn_keeps_the_tail_of_a_long_task
+M2-03 python3 -IB tools/review/test_m2_boundary_wiring.py Boundary.test_scoped_seat_launch_has_a_scoped_os_principal
+M2-04 python3 -IB tools/review/test_m2_boundary_wiring.py Boundary.test_pending_signatures_use_the_seat_identity_for_readout
+M2-05 fixture turn_sessions.sh
+M2-06 python3 -IB tools/review/test_m2_builder.py Builder.test_two_company_places_can_each_register_the_plan_kind
+M2-07 fixture review_eight_agent_turns.sh
+M2-08 cargo test --locked -p host-node --test host door::caller_key::m2_read_each_signing_prompt_while_both_seats_are_waiting -- --exact
+M2-09 env -u CARGO_TARGET_DIR bash tools/m2/upgrade_stub.sh
+M2-10 env -u CARGO_TARGET_DIR bash tools/m2/upgrade_stub.sh
+M2-11 env -u CARGO_TARGET_DIR bash tools/m2/upgrade_stub.sh
+M2-12 python3 -IB tools/review/test_m2_builder.py Builder.test_mcp_retry_names_the_same_write_after_reconnect
+M2-13 cargo test --locked -p host-home --test m2_batch_pins a_revision_computed_on_an_older_pin_does_not_delete_the_text_written_after_it -- --exact
+M2-14 python3 -IB tools/review/test_m2_builder.py Builder.test_turn_names_an_existing_plan_revised_inside_it
+M2-15 python3 -IB tools/review/test_m2_builder.py Builder.test_start_recalls_recent_work_when_filename_only_matches_old_work
+M2-16 cargo test --locked -p host-home --test m2_batch_talk_recall
+M2-17 fixture hook_end_room_reads.sh
+M2-18 cargo test --locked -p host-home --test m2_batch_talk_asks the_kit_answer_to_a_room_ask_leaves_a_new_open_ask_of_the_asker -- --exact
+M2-19 cargo test --locked -p host-home --test m2_batch_talk_asks an_ask_addressed_by_the_handle_a_person_is_named_by_is_that_persons_open_ask -- --exact
+M2-20 cargo test --locked -p host-node --test host door::caller_key::m2_member_can_renounce_its_own_grant -- --exact
+M2-21 python3 -IB tools/review/test_m2_builder.py Builder.test_next_try_can_test_the_same_task_after_fix
+M2-22.1 python3 -IB tools/review/test_m2_builder.py Builder.test_done_command_requires_success
+M2-22.2 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_first_row_requires_command_to_exit_successfully_in_landed_tree
+M2-23 python3 -IB tools/review/test_m2_boundary_wiring.py Boundary.test_landing_binds_a_run_receipt_to_the_hand_in
+M2-24 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_import_keeps_dependency_when_prerequisite_is_later_in_board_order
+M2-25 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_reimport_after_interrupted_priority_write_does_not_duplicate_task
+M2-26 python3 -IB tools/review/test_m2_builder.py Builder.test_ready_board_returns_a_cursor_for_other_ready_work
+M2-27 python3 -IB tools/review/test_m2_builder.py Builder.test_anti_stop_does_not_silently_certify_an_unreadable_transcript
+M2-28 cargo test --locked -p host-home --test m2_read_cursors
+M2-29 fixture hook_start_time.sh
+M2-30 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_first_rows_only_import_reports_success
+M2-31 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_builder_rehearsals_use_same_keyed_door_as_the_documented_builder
+M2-32 fixture upgrade_rollback.sh
+M2-33 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_upgrade_compares_saved_text_not_just_row_ids
+M2-34 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_step7_distinguishes_changed_turn_content_between_machines
+M2-35 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_step7_uses_the_company_trial_not_an_inherited_lane_vault
+M2-36 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_step6_requires_agent_message_not_just_its_id_and_envelope
+M2-37 cargo test --locked -p host-mcp --test m2_batch_mcp_door a_json_value_that_is_no_request_is_32600_not_a_parse_error -- --exact
+M2-38 python3 -IB tools/review/test_m2_kit_evidence.py Kit.test_first_row_finds_this_builders_row_beside_another_landing
+TEAM-17 bash tools/m2/team_switch_handed_in.sh
+TEAM-10 bash tools/m2/team_restore.sh
+TEAM-18 python3 -IB tools/review/test_team_landing_retry.py Retry.test_repeat_command_preserves_the_first_landed_commit
+TEAM-11 bash tools/m2/team_restore.sh
+TEAM-05 bash tools/m2/team_reassigned_attempt.sh
+TEAM-01 python3 -IB tools/review/test_team_table_read.py Table.test_legacy_builder_still_has_a_place_of_its_own
+TEAM-20 bash tools/m2/team_claim_dep.sh
+TEAM-12 bash tools/m2/team_restore.sh
+TEAM-13 bash tools/m2/team_restore.sh
+TEAM-19 python3 -IB tools/review/test_team_export_order.py
+TEAM-15 python3 -IB tools/review/test_team_landing.py AfterLanding.test_the_table_is_exported_after_a_landing_even_when_the_finish_is_refused
+TEAM-06 bash tools/m2/team_hook_writes.sh
+TEAM-07 python3 -IB tools/review/test_team_kit_day.py Team.test_a_session_start_without_prompt_opens_a_turn
+TEAM-21 python3 -IB tools/review/test_team_handoff_scope.py
+TEAM-22 python3 -IB tools/review/test_team_export_unreadable.py
+TEAM-23 python3 -IB tools/review/test_team_import_pending.py
+TEAM-02 python3 -IB tools/review/test_team_table_read.py Table.test_concurrent_first_attachments_receive_one_table
+TEAM-14 python3 -IB tools/review/test_team_landing.py AfterLanding.test_the_landing_wrapper_runs_from_the_owners_side_not_the_builders_two_inputs
+TEAM-16 python3 -IB tools/review/test_team_landing.py AfterLanding.test_a_landing_whose_task_was_not_taken_does_not_read_green
+TEAM-25 python3 -IB tools/review/test_team_landing.py Landing.test_a_conflict_file_name_with_a_space_is_kept_whole
+TEAM-26 python3 -IB tools/review/test_team_landing.py Landing.test_a_nonconflicting_diverged_target_is_not_a_false_conflict_without_a_repo_identity Landing.test_a_nonconflicting_diverged_target_is_decided_by_the_push_not_a_conflict
+TEAM-27.1 bash tools/m2/seat_key_recovery.sh
+TEAM-27.2 cargo test --locked -p core-people --lib the_next_key_of_an_agent_proves_the_same_person_after_the_first_is_retired
+TEAM-28 bash tools/m2/team_late_attach_import.sh
+TEAM-03 python3 -IB tools/review/test_team_table_read.py Table.test_first_row_reads_shared_table_not_turn_place
+TEAM-04 python3 -IB tools/review/test_team_table_read.py Table.test_first_row_follows_next
+TEAM-08 python3 -IB tools/review/test_team_kit_day.py Team.test_read_the_page_using_the_builder_kit
+TEAM-09 bash tools/m2/team_cli_env.sh
+TEAM-24 python3 -IB tools/review/test_team_plan_bytes.py
+TEAM-29 python3 -IB tools/review/test_team_end_bytes.py
+TEAM2-01.1 bash tools/m2/team2_seat_export_holders.sh
+TEAM2-01.2 bash tools/m2/team2_restore_loaded_export.sh
+TEAM2-02.1 bash tools/m2/team2_restore_states.sh
+TEAM2-02.2 bash tools/m2/team2_restore_readback.sh
+TEAM2-03 bash tools/m2/team2_switch_history.sh
+TEAM2-04 bash tools/m2/team2_restore_held_handin.sh
+TEAM2-05 bash tools/m2/team2_restore_landing.sh
+TEAM2-06 bash tools/m2/team2_torn_export.sh
+TEAM2-07 bash tools/m2/team2_finish_try.sh
+TEAM2-08 python3 -IB tools/review/test_team_landing_inflight_retry.py Inflight.test_a_retry_while_the_landing_is_in_flight_keeps_the_landed_record
+TEAM2-09 bash tools/m2/team2_pending_revise.sh
+TEAM2-10 bash tools/m2/team2_restore_outside_dep.sh
+TEAM2-11.1 bash tools/m2/seat_note_own_edit_missed.sh
+TEAM2-11.2 bash tools/m2/seat_note_read_not_write.sh
+TEAM2-12 bash tools/m2/team2_merged_check.sh
+TEAM2-13 bash tools/m2/team2_lander_disconnect.sh
+TEAM2-14.1 bash tools/m2/landing_two_inputs_export.sh
+TEAM2-14.2 bash tools/m2/landing_failed_export_green.sh
+TEAM2-15 bash tools/m2/landing_held_finish.sh
+TEAM2-16 python3 -IB tools/review/team2_first_row_tail.py
+TEAM2-17 bash tools/m2/team2_recall_bytes.sh
