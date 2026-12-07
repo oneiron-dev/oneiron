@@ -186,6 +186,11 @@ if kind == "question":  # a question is marked as one whether it is open or answ
     limits = ["a question of the lane's table about " + (r.get("about") or "-") + ": answered by the Owner, never taken"]
 elif how_now == "held":
     limits = ["claimed outside the vault by " + claimer + ": held until it is handed back"]
+# the attempts the export counted (TEAM-12): those before the restore are carried in the brief, and the export counts
+# them with the tries made here; a row done or taken here continues its last attempt with that take
+carried = max(0, (r.get("attempts") if isinstance(r.get("attempts"), int) else 0) - (1 if how_now in ("done", "take") else 0))
+if carried and kind == "build":
+    limits = limits + ["%d attempt(s) of this row before the table was restored" % carried]
 if how == "create":
     objective = r.get("question") or r.get("piece") or rid if kind == "question" else r.get("piece") or rid
     done_means = [r.get("default") or "", r.get("answer") or ""] if kind == "question" else [r.get("done") or "", r.get("expect") or ""]
@@ -213,6 +218,8 @@ PY
   local move claimer result state
   # claimers_take <claimer> <task>: tasks.take with the claimer's own key at the seats' side of A's door
   claimers_take() { local KA=$FA/lead-$1; lead_a call tasks.take --place "$at" "{\"task\":\"$2\"}"; }
+  # claimers_hand_in <claimer> <args>: program.hand_in with the claimer's own key (TEAM-11: a handed-in head stays one)
+  claimers_hand_in() { local KA=$FA/lead-$1; lead_a call program.hand_in --place "$at" "$2"; }
   while read -r order id; do
     if grep -q "^moved $id " "$rec"; then kept=$((kept + 1)); continue; fi
     args create "$id" "$order" > "$T/args" 2> "$T/args.err" || { WHY="the row $id is not read from $rows: $(first "$T/args.err")"; return 1; }
@@ -237,6 +244,12 @@ PY
     elif [ "$move" = take ] && [ "$state" != Taken ]; then
       ask "tasks.take of the claimed row $id by its claimer $claimer on A" "$T/take" claimers_take "$claimer" "$task" || return 1
       state=Taken
+    fi
+    if [ "$move" = take ]; then
+      local handin; handin=$(python3 -I -c 'import json, sys; r = next(x for x in json.load(open(sys.argv[1])) if x["id"] == sys.argv[2]); print(json.dumps({"work": sys.argv[3], "repo": r.get("repo") or "", "branch": r.get("branch") or "", "head": r.get("head") or ""}) if r.get("state") == "handed_in" and r.get("branch") and r.get("head") else "")' "$rows" "$id" "$task")
+      if [ -n "$handin" ]; then
+        ask "program.hand_in of the handed-in row $id by its claimer $claimer on A" "$T/handin" claimers_hand_in "$claimer" "$handin" || return 1
+      fi
     fi
     printf 'moved %s %s\n' "$id" "${state:-moved}" >> "$rec"; moved=$((moved + 1))
   done < "$T/ids"
@@ -317,6 +330,8 @@ tasks = [t for f in sorted((f for f in glob.glob(d + "/list.*") if f.rsplit(".",
 line = {t["task"]: t["line"] for t in tasks}
 QUESTION = re.compile(r"^a question of the lane's table about (.*): answered by the Owner, never taken$")
 OUTSIDE = re.compile(r"^waits on the row (.*) of the lane's table, not in this import$")
+HELD = re.compile(r"^claimed outside the vault by (.*): held until it is handed back$")
+CARRIED = re.compile(r"^([0-9]+) attempt\(s\) of this row before the table was restored$")
 rows = []
 for t in tasks:
     brief = output(d + "/brief." + t["task"]) or {}
@@ -324,10 +339,13 @@ for t in tasks:
     limits, means = b.get("limits") or [], (b.get("done_means") or []) + ["", ""]
     about = next((m.group(1) for m in map(QUESTION.match, limits) if m), None)
     outside = [m.group(1) for m in map(OUTSIDE.match, limits) if m]
+    held = next((m.group(1) for m in map(HELD.match, limits) if m), None)
+    carried = sum(int(m.group(1)) for m in map(CARRIED.match, limits) if m)
     result = (t.get("result") or {}).get("text") or ""
     landing = output(d + "/landing." + t["task"]) or {}
     tries = output(d + "/tries." + t["task"]) or {}
-    done, taken = t["state"] == "Done", t["state"] == "Taken"
+    # a Blocked row is held by its builder as a Taken one is (TEAM-10)
+    done, taken = t["state"] == "Done", t["state"] in ("Taken", "Blocked")
     m = re.match(r"^landed at (\S+)(?: from (\S+))?$", result)
     commit = landing.get("commit") or (m.group(1) if m and m.group(1) != "-" else "")
     branch = landing.get("branch") or (m.group(2) if m and m.group(2) else "")
@@ -337,14 +355,19 @@ for t in tasks:
         kind = "build"
         state = ("landed" if m else "closed") if done else ("handed_in" if landing.get("reads") == "handed-in" else "claimed") if taken else "open"
     holder = t.get("holder") or ""
+    # a row held for a claimer not attached here stays claimed by that claimer (TEAM-10)
+    if kind == "build" and state == "open" and held:
+        state = "claimed"
     steps = b.get("intent", "")[len("unblocks step "):] if b.get("intent", "").startswith("unblocks step ") else ""
     steps = "" if steps == "-" else steps
     deps = [line.get(w, w) for w in t.get("waits_on") or []] + outside
     rows.append({"id": t["line"], "kind": kind, "state": state, "order": brief.get("priority") or None,
         "piece": b.get("objective", "") if kind == "build" else "", "steps": steps,
         "done": means[0] if kind == "build" else "", "expect": means[1] if kind == "build" else "",
-        "depends_on": ",".join(deps), "attempts": len(tries.get("tries") or []),
-        "claimed_by": who.get(holder, holder) if taken else "", "branch": branch, "landed_commit": commit if kind == "build" else "",
+        "depends_on": ",".join(deps), "attempts": carried + len(tries.get("tries") or []),
+        "claimed_by": who.get(holder, holder) if taken else (held or "") if state == "claimed" else "", "branch": branch,
+        "repo": landing.get("repo") or "" if state == "handed_in" else "", "head": landing.get("head") or "" if state == "handed_in" else "",
+        "landed_commit": commit if kind == "build" else "",
         "question": b.get("objective", "") if kind == "question" else "", "about": about or "",
         "default": means[0] if kind == "question" else "", "answer": means[1] if kind == "question" else "",
         "waits_outside": outside})
