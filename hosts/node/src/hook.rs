@@ -409,7 +409,7 @@ impl Hook {
 
     /// The room's head as it stands now: its newest page of one turn.
     fn head_now(&self, room: &str) -> Result<Value, String> {
-        let page = self.call("talk.read.room", &newest_room_args(room, 1))?;
+        let page = self.call("talk.read.room", &newest_room_args(room, &Value::Null, Some(1)))?;
         Ok(page.pointer("/output/head").cloned().unwrap_or(Value::Null))
     }
 
