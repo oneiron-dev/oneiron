@@ -640,7 +640,14 @@ pub(super) fn run(gate: &mut Gate, route: &HandRoute, body: CoreVerbFn, read: &R
         // Each verb says whether the caller's Grant gives its power here, by the judgement every call gets.
         Step::ListVerbs => {
             let granted = |verb: &core_pack_api::VerbDecl| crate::judge::judge_power(read, verb, &judged.actor, None, &f.place).is_ok();
-            Ok(plain(part_b::output(&pack_verbs::verbs_here(&gate.verbs, granted)), Batch::new(), &view))
+            // A verb whose body is not here is listed with why (row hole-verbs-listed-when-passed-on): a pack this program
+            // links under another declaration than the one in force waits on the Owner's pack.accept_upgrade.
+            let changed = gate.changed_packs();
+            let not_here = |pack: &Name| match changed.iter().find(|c| &c.pack == pack) {
+                Some(c) => pack_verbs::NotHereListed::waits_for_upgrade(c.in_force, c.linked),
+                None => pack_verbs::NotHereListed::no_body(),
+            };
+            Ok(plain(part_b::output(&pack_verbs::verbs_here(&gate.verbs, granted, not_here)), Batch::new(), &view))
         }
         Step::ListCatalogue => {
             let bodies: Vec<core_pack::BodyHere> = gate.bodies.iter().map(|b| b.pin()).map(|p| core_pack::BodyHere { name: p.name, version: p.version, hash: p.hash }).collect();

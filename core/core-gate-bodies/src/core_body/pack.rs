@@ -251,6 +251,35 @@ pub struct VerbListed {
     /// judgement of that power (`judge::judge_power`, the same that judges the call). A list of tools for the
     /// caller is the granted verbs; every call is still judged when it is made. On a bench with no Gate: true.
     pub granted: bool,
+    /// `None`: the verb runs here. Else its pack's body that matches the declaration in force is not on this machine,
+    /// and a call is refused `gate.not_available_here` until it is (row hole-verbs-listed-when-passed-on: such a verb
+    /// is listed, not hidden, so a seat can tell a pack that waits from a pack that is missing).
+    pub not_here: Option<NotHereListed>,
+}
+
+/// Why a listed verb does not run here ([`VerbListed::not_here`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotHereListed {
+    /// The version of the pack's declaration in force in the vault, when this program links the pack under another.
+    pub in_force: Option<core_pack_api::Version>,
+    /// The version of the pack this program links, under another declaration than the one in force.
+    pub linked: Option<core_pack_api::Version>,
+    /// The act that brings the verb here: the Owner's `pack.accept_upgrade` of the linked declaration, when this program
+    /// links the pack under another declaration than the one in force; `None` when no body of the pack is here.
+    pub waits_on: Option<Name>,
+}
+
+impl NotHereListed {
+    /// A verb whose pack this program links under another declaration than the one in force: it waits on the Owner's
+    /// one act that takes the linked declaration.
+    pub fn waits_for_upgrade(in_force: core_pack_api::Version, linked: core_pack_api::Version) -> NotHereListed {
+        NotHereListed { in_force: Some(in_force), linked: Some(linked), waits_on: Some(pv::ACCEPT_UPGRADE) }
+    }
+
+    /// A verb whose pack has no body on this machine at all.
+    pub fn no_body() -> NotHereListed {
+        NotHereListed { in_force: None, linked: None, waits_on: None }
+    }
 }
 
 /// The catalogue as an agent is told it. With the bodies this machine has, each pack says whether
@@ -647,14 +676,15 @@ pub fn listing_here(view: &dyn View, verbs: &crate::verbs::VerbTable, bodies: &[
     out
 }
 
-/// Every verb that can be called on this machine: the table of verbs, without a verb whose body is
-/// not here (DESIGN.md 4.3 item 12: such a verb would be passed on, which is not built).
+/// Every verb in force on this machine: the table of verbs. A verb whose body is not here (DESIGN.md 4.3 item 12:
+/// such a verb would be passed on, which is not built, so it is reported as not available here) is listed with
+/// `not_here`, what `not_here` says of its pack (row hole-verbs-listed-when-passed-on); every other with none.
 /// `granted` says of each verb whether the caller's Grant gives its power where the list is asked.
-pub fn verbs_here(verbs: &crate::verbs::VerbTable, granted: impl Fn(&VerbDecl) -> bool) -> Vec<VerbListed> {
+pub fn verbs_here(verbs: &crate::verbs::VerbTable, granted: impl Fn(&VerbDecl) -> bool, not_here: impl Fn(&Name) -> NotHereListed) -> Vec<VerbListed> {
     verbs
         .iter()
-        .filter(|row| !matches!(row.body, crate::verbs::VerbBody::NotHere))
         .map(|row| VerbListed {
+            not_here: matches!(row.body, crate::verbs::VerbBody::NotHere).then(|| not_here(&row.owner)),
             granted: granted(&row.entry.decl),
             name: row.entry.decl.name.clone(),
             owner: row.owner.clone(),
@@ -690,6 +720,7 @@ fn list_verbs(cx: &ActContext, _view: &dyn View, input: &[u8], facts: &CoreFacts
             power: d.what.decl.power.clone(),
             effects: d.what.decl.effects.clone(),
             holds_on_silence: d.what.holds_on_silence,
+            not_here: None,
         })
         .collect();
     Ok(read_answer(&verbs))

@@ -7,7 +7,10 @@
 //! The tools are the door's own verbs: `tools/list` is the door's `pack.list_verbs`, asked as that person, so a verb
 //! linked or installed later is a tool with no change here. The list holds the verbs that person's Grant can call:
 //! the Gate says of each listed verb whether the caller's Grant gives its power (`granted`), and the Owner's key
-//! lists them all. Nothing is refused here for it: a call of a verb that is not listed, by its name, goes to the
+//! lists them all. A verb in force whose body is not here (its pack stands under another declaration than the program
+//! links, and waits on the Owner's `pack.accept_upgrade`) is listed too, its description starting with one sentence
+//! that says so; its call is refused by the Gate, `gate.not_available_here` (row hole-verbs-listed-when-passed-on).
+//! Nothing is refused here for it: a call of a verb that is not listed, by its name, goes to the
 //! door as any other and the Gate judges it. A tool's name is its verb's with each `.` written `_` (harnesses take
 //! no dot in a tool's name); its arguments are `{"args": <the verb's input form as JSON>, "place": <a place as
 //! JSON>}`, and the schema of `args` is the fields of that form with their types and which are required, read off
@@ -619,7 +622,8 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
         let text = |field: &str| verb.get(field).and_then(Value::as_str).unwrap_or("-").to_string();
         let writes = verb.get("writes").and_then(Value::as_bool).unwrap_or(false);
         let description = format!(
-            "The verb {name} of {} ({}; power {}): args is the JSON of its input form {}; a done call gives its output form {} and the receipt.",
+            "{}The verb {name} of {} ({}; power {}): args is the JSON of its input form {}; a done call gives its output form {} and the receipt.",
+            not_here_says(verb),
             text("owner"),
             if writes { "writes" } else { "reads" },
             text("power"),
@@ -656,6 +660,27 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
         }));
     }
     tools
+}
+
+/// The first sentence of the description of a listed verb that does not run here (the listing's `not_here`; row
+/// hole-verbs-listed-when-passed-on: ja-ocr's lead saw every talk_ tool vanish while talk stood under another
+/// declaration, and could not tell a pack that waits from one that is missing). Empty for a verb that runs here.
+fn not_here_says(verb: &Value) -> String {
+    let Some(not_here) = verb.get("not_here").filter(|v| v.is_object()) else { return String::new() };
+    let owner = verb.get("owner").and_then(Value::as_str).unwrap_or("-");
+    let version = |field: &str| {
+        let v = not_here.get(field)?;
+        let part = |p: &str| v.get(p).and_then(Value::as_u64);
+        Some(format!(" ({}.{}.{})", part("major")?, part("minor")?, part("patch")?))
+    };
+    match not_here.get("waits_on").and_then(Value::as_str) {
+        Some(act) => format!(
+            "NOT AVAILABLE HERE YET: the pack {owner} is in force under another declaration{} than the one this program links{}, and waits on the Owner's {act}; until the Owner takes it, a call is refused gate.not_available_here. ",
+            version("in_force").unwrap_or_default(),
+            version("linked").unwrap_or_default(),
+        ),
+        None => format!("NOT AVAILABLE HERE: no body of the pack {owner} that matches its declaration in force is on this machine; a call is refused gate.not_available_here. "),
+    }
 }
 
 /// What the description of a verb that takes nothing says of its args.
@@ -783,6 +808,28 @@ mod tests {
         for word in ["around", "base", "stale", "need not read the whole document back"] {
             assert!(said.contains(word), "{word}: {said}");
         }
+    }
+
+    /// Row hole-verbs-listed-when-passed-on: a verb whose pack stands under another declaration is listed, its
+    /// description starting with the one sentence that it waits on the Owner's pack.accept_upgrade; a verb that runs
+    /// here says nothing of it.
+    #[test]
+    fn a_verb_whose_pack_waits_on_the_owner_is_listed_and_says_so_first() {
+        let v = |major, minor, patch| json!({"major": major, "minor": minor, "patch": patch});
+        let verbs = vec![
+            json!({"name": "talk.read.room", "owner": "talk", "input": "talk.read_room", "output": "talk.room_page", "writes": false, "power": "talk.read", "granted": true, "not_here": {"in_force": v(0, 3, 0), "linked": v(0, 4, 0), "waits_on": "pack.accept_upgrade"}}),
+            json!({"name": "mail.send", "owner": "mail", "input": "mail.send", "output": "mail.sent", "writes": true, "power": "mail.send", "granted": true, "not_here": {"in_force": null, "linked": null, "waits_on": null}}),
+            json!({"name": "notes.create", "owner": "notes", "input": "notes.create", "output": "notes.created", "writes": true, "power": "notes.write", "granted": true, "not_here": null}),
+        ];
+        let tools = tools_of(&granted(&verbs), &Forms::walked(&[]));
+        let said = |tool: &str| tools[tool]["description"].as_str().unwrap().to_string();
+        let first = said("talk_read_room");
+        let sentence = first.split(". ").next().unwrap();
+        assert!(sentence.starts_with("NOT AVAILABLE HERE YET: the pack talk is in force under another declaration (0.3.0)"), "{first}");
+        assert!(sentence.contains("(0.4.0)") && sentence.contains("waits on the Owner's pack.accept_upgrade"), "{first}");
+        assert!(first.contains("gate.not_available_here") && first.contains("The verb talk.read.room of talk"), "{first}");
+        assert!(said("mail_send").starts_with("NOT AVAILABLE HERE: no body of the pack mail"), "{}", said("mail_send"));
+        assert!(said("notes_create").starts_with("The verb notes.create of notes"), "{}", said("notes_create"));
     }
 
     /// The list is the verbs the Gate marked granted, each with the fields of its form and the required ones; a verb
