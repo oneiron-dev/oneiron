@@ -18,6 +18,7 @@
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/landing_parity.sh [--keep]
 # The last line: "landing parity: green (...)" or "landing parity: red, <first unexpected answer>"; exit 0, 1, 2 (an
 # argument other than --keep: this usage).
+# M3 piece: 6
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
 eval "$(sed -e '/^team_claim_dep() {/,$d' -e "s|^HERE=.*|HERE=$m2|" "$m2/team_claim_dep.sh")"
