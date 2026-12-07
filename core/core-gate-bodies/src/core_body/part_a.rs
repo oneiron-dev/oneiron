@@ -27,6 +27,8 @@
 use core_grant::HolderPerson;
 #[path = "memory.rs"]
 pub mod memory;
+#[path = "memory_edit.rs"]
+pub mod memory_edit;
 #[path = "pack.rs"]
 pub mod pack;
 #[path = "project.rs"]

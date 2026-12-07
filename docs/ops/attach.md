@@ -95,12 +95,17 @@ and the same for `decision` and `result`. The lead, through MCP:
   artefact is (a path and a commit: the file stays where it is).
 - lists with `notes_list` `{"kind": "plan", "tag": null, "about": null, "count": null}` (a kind, or `null` for all: the
   newest first) and reads one with `notes_brief_view` `{"note": <id>}`.
-- revises the plan in place with `memory_edit_document` `{"entity": <the plan's id>, "offset": 0, "remove": <characters
-  taken out>, "insert": <the new text>, "source": "Observed", "written_from": []}`: the note's text is one document of the
-  core, which keeps every version. A PIN is one id, a string: `notes_create` answers `"pin"`, the pin of the text it
-  wrote, and `memory_edit_document` answers the `"pin"` of the text as it stands with the edit.
+- revises the plan in place, whole, with `memory_edit_document` `{"entity": <the plan's id>, "replace": <the whole new
+  text>, "at": <the pin it was read at>, "source": "Observed", "written_from": []}`: the document then reads exactly the
+  new text (where another edit came after that pin, it stays, merged by the document's rule). The splice stays as it was:
+  `{"entity", "offset", "remove": <characters taken out>, "insert", "source", "written_from"}`, made on the text as it
+  stands. The note's text is one document of the core, which keeps every version. A PIN is one id, a string:
+  `notes_create` answers `"pin"`, the pin of the text it wrote, and `memory_edit_document` answers the `"pin"` of the text
+  as it stands with the edit, with `"chars"` and `"bytes"`, the length of that whole text: equal to the new text's own,
+  the edit wrote what was meant, with no read back.
   `memory_read_document_at` `{"document": {"entity": <id>, "fork": null}, "at": <pin>}` reads the text as it stood at
-  that pin, on either machine, and answers that same `"pin"` (`"at": null`: the text as it stands, with its pin). A
+  that pin, on either machine, and answers that same `"pin"` (`"at": null`: the text as it stands, with its pin), with
+  `"chars"` and `"bytes"` of the whole text at it. A
   document edited by two writers can stand on several heads: then `"pin"` is `null` and `"version"` (`{"heads": [...]}`)
   beside it is what `at` takes. No verb lists a document's pins: the lead keeps the pin `notes_create` answered in the
   decision that made the revision, as its last line, `the plan as it stood: <pin>`.

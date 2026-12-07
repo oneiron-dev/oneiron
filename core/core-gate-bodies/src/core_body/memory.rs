@@ -13,7 +13,7 @@ use core_checkin::{classes, effects as guarded};
 use core_decls::grant::powers;
 use core_rows::memory::Query;
 use core_rows::memory::{EntityBody, EntityId, NewRecord, Source, record_key};
-use core_memory::{ClaimId, DocumentChange, NewClaim, Stake, claim_key, entity_key};
+use core_memory::{ClaimId, NewClaim, Stake, claim_key, entity_key};
 use core_pack_api::{ActContext, PlaceFrom, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Window;
@@ -21,6 +21,7 @@ use core_decls::setting::Loss;
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+pub use super::memory_edit::{DocumentEditForm, EditChange};
 
 /// The effect every write of Memory reaches: the vault's remembered content changes.
 pub const EFFECT_CONTENT: Name = Name::new("memory.content");
@@ -332,7 +333,8 @@ pub struct DocumentAt {
 /// operations the text leaves out: those that wait for a cause not here or not given (`waiting`) and those it could
 /// not place (`skipped`). Never a place, a writer or a source of an operation.
 /// `pin`: the version read as ONE id to cite and to read at again, where it has one head (`None`: several heads, or
-/// none; `version` holds them).
+/// none; `version` holds them). `chars` and `bytes`: the length of the whole text at that version, in characters and
+/// in bytes of UTF-8 (row hole-doc-replace: a seat checks an edit without reading the text back).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentSeen {
     pub text: String,
@@ -340,16 +342,26 @@ pub struct DocumentSeen {
     pub waiting: Vec<core_rows::document::OpId>,
     pub skipped: Vec<core_rows::document::OpId>,
     pub pin: Option<core_rows::document::OpId>,
+    pub chars: u64,
+    pub bytes: u64,
 }
 
 /// What `memory.edit_document` answers: the entity's row, and the version its document stands at with the edit
-/// written (`None`: its line does not read), as ONE pin where it has one head. The row's key comes first, so the
+/// written (`None`: its line does not read), as ONE pin where it has one head, with the length of the whole text at
+/// that version in characters and in bytes of UTF-8 (`None` with the version). The row's key comes first, so the
 /// answer still reads as a `RowKey`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentEdited {
     pub key: RowKey,
     pub pin: Option<core_rows::document::OpId>,
     pub version: Option<core_rows::document::Version>,
+    pub chars: Option<u64>,
+    pub bytes: Option<u64>,
+}
+
+/// The length of a text: its characters and its bytes of UTF-8.
+fn lengths(text: &str) -> (u64, u64) {
+    (text.chars().count() as u64, text.len() as u64)
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SearchQuery {
@@ -599,19 +611,21 @@ fn put_entity(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
     Ok(answer(&entity_key(id), batch))
 }
 
+/// The splice of the old form, or the whole text replaced at a pin (`super::memory_edit`): its bytes are the old
+/// form's, so a pack's [`EditDocumentInput`] reads as the splice it always was.
 fn edit_document(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let a: EditDocumentInput = args(&edit_document_decl(), cx, input)?;
-    let key = entity_key(a.entity);
+    let a: DocumentEditForm = args(&edit_document_decl(), cx, input)?;
+    let id = a.entity;
+    let key = entity_key(id);
     let row = row_inside(view, cx, &key)?;
     hangs_on_shown(view, cx, None, &a.written_from)?;
     let entity: EntityBody =
         row.read().ok_or_else(|| Refusal::new(core_memory::words::WRONG_SHAPE, "the row named is not an entity"))?;
-    let kind = kind_decl(facts, &entity.kind)?;
-    let wcx = write_context(cx, facts)?;
-    let change = DocumentChange { offset: a.offset, remove: a.remove, insert: a.insert, source: a.source, written_from: a.written_from };
-    let batch = core_memory::edit_document(view, kind, &wcx, a.entity, change)?;
-    let version = core_memory::text_ops::version_written(view, &batch, a.entity);
-    Ok(answer(&DocumentEdited { key, pin: version.as_ref().and_then(|version| version.pin()), version }, batch))
+    let batch = super::memory_edit::edit_written(cx, view, facts, &entity, a)?;
+    let read = core_memory::text_ops::read_written(view, &batch, id);
+    let (chars, bytes) = read.as_ref().map(|read| lengths(&read.text)).unzip();
+    let version = read.map(|read| read.version);
+    Ok(answer(&DocumentEdited { key, pin: version.as_ref().and_then(|version| version.pin()), version, chars, bytes }, batch))
 }
 
 fn state_claim(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -680,7 +694,10 @@ fn read_document(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFa
 fn read_document_at(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: DocumentAt = args(&read_document_at_decl(), cx, input)?;
     let read = core_memory::read_document_at(view, &cx.scope, a.document, a.at.as_ref());
-    Ok(read_answer(&read.map(|read| DocumentSeen { text: read.text, pin: read.version.pin(), version: read.version, waiting: read.waiting, skipped: read.skipped })))
+    Ok(read_answer(&read.map(|read| {
+        let (chars, bytes) = lengths(&read.text);
+        DocumentSeen { text: read.text, pin: read.version.pin(), version: read.version, waiting: read.waiting, skipped: read.skipped, chars, bytes }
+    })))
 }
 
 fn search(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -1030,6 +1047,50 @@ mod tests {
         assert_eq!(text.as_deref(), Some("sow beans"));
     }
 
+    /// Row hole-doc-replace: the whole text replaced in one call at the pin read, shorter and then longer, reads
+    /// exactly the new text, and the edit's answer and the read say the length of the whole text; the bytes of the old
+    /// form are the splice they were; a replace at an older pin keeps what was written after it.
+    #[test]
+    fn a_document_is_replaced_whole_at_its_pin_and_says_its_length() {
+        use core_rows::document::DocumentId;
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.owner(ana);
+        let new = PutEntityInput { kind: KIND_NOTE, origin: b"origin-replace".to_vec(), label: "plan".into(), fields: BTreeMap::new(), level: 0, written_from: Vec::new() };
+        b.call(&PUT_ENTITY, ana, world(), &new).unwrap();
+        let entity = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-replace"]);
+        let first = "the first plan: read each receipt, keep every line, ask when a page is unclear";
+        let splice = EditDocumentInput { entity, offset: 0, remove: 0, insert: first.into(), source: Source::UserStated, written_from: Vec::new() };
+        let one: DocumentEdited = output(&b.call(&EDIT_DOCUMENT, ana, world(), &splice).unwrap());
+        assert_eq!((one.chars, one.bytes), (Some(first.chars().count() as u64), Some(first.len() as u64)), "the old form's answer says the length");
+        let read = |b: &mut Bench, at: Option<core_rows::document::Version>| -> DocumentSeen {
+            output::<Option<DocumentSeen>>(&b.call(&READ_DOCUMENT_AT, ana, world(), &DocumentAt { document: DocumentId::head(entity), at }).unwrap()).expect("the document reads")
+        };
+        let mut pin = one.version.clone();
+        for text in ["shorter", "\u{8a2d}\u{8a08}: the plan, longer than the first by a good many words, and with two kanji in it"] {
+            let replace = DocumentEditForm::replace(entity, text.into(), pin.clone(), Source::UserStated, Vec::new());
+            let edited: DocumentEdited = output(&b.call(&EDIT_DOCUMENT, ana, world(), &replace).unwrap());
+            assert!(edited.pin.is_some() && edited.version != pin, "a replace answers a pin of its own");
+            let seen = read(&mut b, edited.version.clone());
+            assert_eq!(seen.text, text, "the read at the replace's pin is the new text");
+            assert_eq!((seen.chars, seen.bytes), (text.chars().count() as u64, text.len() as u64));
+            assert_eq!((edited.chars, edited.bytes), (Some(seen.chars), Some(seen.bytes)));
+            pin = edited.version;
+        }
+        // An edit after the pin, then a replace at that pin: what was written after it stays, by the document's rule.
+        let now = read(&mut b, None);
+        let tail = EditDocumentInput { entity, offset: now.chars as usize, remove: 0, insert: " (kept)".into(), source: Source::UserStated, written_from: Vec::new() };
+        b.call(&EDIT_DOCUMENT, ana, world(), &tail).unwrap();
+        let late = DocumentEditForm::replace(entity, "renewed".into(), pin, Source::UserStated, Vec::new());
+        let merged: DocumentEdited = output(&b.call(&EDIT_DOCUMENT, ana, world(), &late).unwrap());
+        assert_eq!(read(&mut b, merged.version).text, "renewed (kept)");
+        // At no pin, the text as it stands is replaced.
+        let whole = DocumentEditForm::replace(entity, "as it stands".into(), None, Source::UserStated, Vec::new());
+        let last: DocumentEdited = output(&b.call(&EDIT_DOCUMENT, ana, world(), &whole).unwrap());
+        assert_eq!(read(&mut b, None).text, "as it stands");
+        assert_eq!(last.chars, Some(12));
+    }
+
     #[test]
     fn a_newer_claim_stands_beside_the_old_one_which_is_closed() {
         let mut b = Bench::new();
@@ -1265,7 +1326,8 @@ mod tests {
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<PutRecordInput>(F_NEW_RECORD);
     w.form::<PutEntityInput>(F_NEW_ENTITY);
-    w.form::<EditDocumentInput>(F_DOCUMENT_EDIT);
+    // The splice of the old form or the whole text replaced: its bytes read the old form's as that splice.
+    w.form::<DocumentEditForm>(F_DOCUMENT_EDIT);
     w.form::<DocumentEdited>(F_DOCUMENT_EDITED);
     w.form::<StateClaimInput>(F_NEW_CLAIM);
     w.form::<SupersedeClaimInput>(F_NEWER_CLAIM);

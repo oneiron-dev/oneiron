@@ -361,6 +361,43 @@ mod tests {
         assert!(unread.is_empty(), "forms of core verbs the door does not read: {unread:?}");
     }
 
+    /// Row hole-doc-replace: `memory.edit_document` takes the splice as it always did or the whole text replaced at a
+    /// pin; its schema shows both forms' fields, the replace and the pin with what they do, and requires what both
+    /// share; a splice short of a field is refused by that field's name; JSON goes to bytes and back as it came.
+    #[test]
+    fn the_edit_of_a_document_takes_a_splice_or_a_whole_replace() {
+        use core_gate_bodies::core_body::part_a::memory_edit::DocumentEditForm;
+        use core_rows::document::{OpId, Version};
+        use core_rows::memory::{EntityId, Source};
+        use serde_json::json;
+        let forms = forms();
+        let schema = forms.schema(&Name::new("memory.document_edit")).expect("the form of memory.edit_document");
+        let fields: Vec<&String> = schema["properties"].as_object().expect("its fields").keys().collect();
+        for field in ["entity", "offset", "remove", "insert", "replace", "at", "source", "written_from"] {
+            assert!(fields.iter().any(|f| *f == field), "{field} in {fields:?}");
+        }
+        assert_eq!(schema["required"], json!(["entity", "source", "written_from"]), "{schema}");
+        assert!(schema["properties"]["replace"].to_string().contains("the whole new text"), "{schema}");
+        assert!(schema["properties"]["at"].to_string().contains("the pin"), "{schema}");
+        let verb = Name::new("memory.edit_document");
+        let entity = EntityId::of(&[b"note".as_slice(), b"edit-form"]);
+        let pin = OpId::of(&[b"op".as_slice()]);
+        let e = serde_json::to_value(entity).unwrap();
+        let bytes = |v: Value| forms.args(&verb, &v.to_string(), None).expect("a verb of the core").map_err(|e| e.to_string());
+        let replace = bytes(json!({"entity": e, "replace": "whole", "at": pin, "source": "Observed", "written_from": []})).expect("the replace form");
+        assert_eq!(postcard::from_bytes::<DocumentEditForm>(&replace).unwrap(), DocumentEditForm::replace(entity, "whole".into(), Some(Version::of([pin])), Source::Observed, Vec::new()));
+        let splice = bytes(json!({"entity": e, "offset": 0, "remove": 4, "insert": "x", "source": "Observed", "written_from": []})).expect("the splice form");
+        assert_eq!(postcard::from_bytes::<DocumentEditForm>(&splice).unwrap(), DocumentEditForm::splice(entity, 0, 4, "x".into(), Source::Observed, Vec::new()));
+        let short = bytes(json!({"entity": e, "offset": 0, "insert": "x", "source": "Observed", "written_from": []}));
+        assert!(short.as_ref().is_err_and(|e| e.contains("missing field `remove`")), "{short:?}");
+        let neither = bytes(json!({"entity": e, "source": "Observed", "written_from": []}));
+        assert!(neither.as_ref().is_err_and(|e| e.contains("neither a splice")), "{neither:?}");
+        let both = bytes(json!({"entity": e, "replace": "whole", "offset": 2, "remove": 1, "insert": "", "source": "Observed", "written_from": []}));
+        assert!(both.as_ref().is_err_and(|e| e.contains("leave out offset")), "{both:?}");
+        let quiet = bytes(json!({"entity": e, "replace": "whole", "offset": 0, "remove": 0, "insert": "", "at": null, "source": "Observed", "written_from": []}));
+        assert_eq!(postcard::from_bytes::<DocumentEditForm>(&quiet.expect("an empty splice beside a replace")).unwrap(), DocumentEditForm::replace(entity, "whole".into(), None, Source::Observed, Vec::new()));
+    }
+
     /// Every form of the core has its schema, read off its type; the form of a note's source in Memory's write has its
     /// fields, and all of them are read in well under a second.
     #[test]

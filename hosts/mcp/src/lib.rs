@@ -479,11 +479,22 @@ fn tool_result(answer: Value) -> Value {
         {
             fields.remove("output_raw");
         }
+        with_lengths(&mut result);
         return json!({"content": [{"type": "text", "text": result.to_string()}], "structuredContent": result, "isError": false});
     }
     let error = answer.get("error").cloned().unwrap_or(Value::Null);
     let message = error.get("message").and_then(Value::as_str).unwrap_or("the door gave no answer").to_string();
     refused_result(&message, error)
+}
+
+/// An output that gives a document's text (its field `text`) gives the length of that whole text beside it, `chars`
+/// and `bytes` (UTF-8), where its own form does not already (row hole-doc-replace: a seat checks what it wrote without
+/// reading it back; a reply cut into parts still says the length of the whole).
+fn with_lengths(result: &mut Value) {
+    let Some(output) = result.get_mut("output").and_then(Value::as_object_mut) else { return };
+    let Some((chars, bytes)) = output.get("text").and_then(Value::as_str).map(|text| (text.chars().count(), text.len())) else { return };
+    output.entry("chars").or_insert(json!(chars));
+    output.entry("bytes").or_insert(json!(bytes));
 }
 
 fn refused_result(message: &str, error: Value) -> Value {
@@ -544,6 +555,19 @@ mod tests {
         assert_eq!(fields, ["holder", "reach", "role"]);
         assert_eq!(args["required"], json!(["holder", "role", "reach"]));
         assert_eq!(whole["grant_give_role"]["inputSchema"]["required"], json!(["args"]));
+    }
+
+    /// Row hole-doc-replace: an output with a document's text says the length of the whole text; one that says it
+    /// already keeps its own.
+    #[test]
+    fn an_output_with_a_text_says_its_length() {
+        let done = tool_result(json!({"result": {"answer": "done", "output": {"text": "\u{8a2d}\u{8a08} plan", "pin": "ab"}}}));
+        assert_eq!(done["structuredContent"]["output"]["chars"], 7);
+        assert_eq!(done["structuredContent"]["output"]["bytes"], 11);
+        let own = tool_result(json!({"result": {"answer": "done", "output": {"text": "abc", "chars": 3, "bytes": 3}}}));
+        assert_eq!(own["structuredContent"]["output"], json!({"text": "abc", "chars": 3, "bytes": 3}));
+        let none = tool_result(json!({"result": {"answer": "done", "output": "a text alone"}}));
+        assert_eq!(none["structuredContent"]["output"], "a text alone");
     }
 
     /// The parts of a long reply joined, each without its first line, are the text byte for byte; each part is within

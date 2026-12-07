@@ -164,3 +164,12 @@ first line of each naming the bytes left and the cursor, read on by `reply_more`
 budget 0 gives byte for byte (each call's own receipt set aside); the short note's reply is the same with and without
 the budget; after eight more long replies the first one's cursor is refused with the word to call the tool again. The
 piece is hosts/mcp (`Replies`): the budget, the parts, the eight held replies and the tool `reply_more`.
+
+`bash tools/m2/doc_replace.sh` (row hole-doc-replace): a seat replaces a document whole in one call and reads its length in
+every reply. Its own vault on A and on B, the lead at the seats' side of the door; it prints `doc_replace: green (...)` or
+`doc_replace: red (...)`. Over MCP (`doc_replace_client.py`) tools/list shows `memory_edit_document`'s replace form
+(`replace`, the whole new text, and `at`, the pin it was read at; `offset`, `remove` and `insert` stay the splice); a plan
+of 1100 characters is replaced by 260 and by 2400 on A and by 180 and by 1900 on B, each read at its pin byte for byte on
+both machines, `chars` and `bytes` of the whole text in every edit's and read's reply; the old forms give what they gave.
+The form is `core/core-gate-bodies/src/core_body/memory_edit.rs` (its bytes are the old form's and a tail, so a pack's
+splice reads as it always did); the length of an output's `text` is added by the MCP server for any other verb.
