@@ -155,7 +155,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
-        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
+        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
         ExitCode::from(2)
     }
 

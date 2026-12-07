@@ -16,17 +16,27 @@
 //!   them; only when no note holds them are the best `count` of the room's newest turns that do recalled. Then the
 //!   person's open asks (`checkin.open_asks`), each with its identifier and its effect, which `checkin.answer`
 //!   takes. No word is left out for its length. The lines are printed. With a room, the start also opens the turn
-//!   there: one message of an incomplete turn of the person (`talk.turn.post`) that names what was recalled and
-//!   what was asked, so the vault holds that the turn began with its recall.
+//!   there: one message of an incomplete turn of the person (`talk.turn.post`) that names what was recalled, the
+//!   harness's session (a line `session: <id>`, when the harness gives one) and what was asked, so the vault holds
+//!   that the turn began with its recall and which session it belongs to.
 //!   A start is three requests at the door, however much the vault holds: the key's proofs for its calls, the
 //!   recall (the door's `calls`: the search, the plans, one page of the room, the asks), and the plan's text read
 //!   with the post that opens the turn (`calls` again).
-//! - `[--as <folder>] hook end [--place <json>] [--room <id>]`: the turn from the standard input (plain text, or
+//! - `[--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>]`: the turn from the standard input (plain text, or
 //!   Claude Code's `Stop` JSON, whose `transcript_path` gives what was asked and what was said) is kept as a turn of
-//!   the person in the room (`talk.turn.post`): it goes on with the turn the person's last start opened and
-//!   completes it, with one line `wrote: <kind> <note>, ...` for each note the person wrote since that start; with
-//!   no open turn it is a turn of its own, after the room's head. What was asked stands in a turn once: an end that
-//!   goes on with a turn whose start wrote the same asks carries only what was done and said.
+//!   the person in the room (`talk.turn.post`): it goes on with the open turn its OWN session's last start opened
+//!   and completes it, with one line `wrote: <kind> <note>, ...` for each note the person wrote since that start.
+//!   Several sessions of one key may overlap; each end closes only its own session's turn. With no open turn of its
+//!   own session the end closes none and the turn is a turn of its own, after the room's head; when another
+//!   session's turn stands open it says so by its session's name (one line on the standard error). A turn left open
+//!   by a session that never ended stays open. What
+//!   was asked stands in a turn once: an end that goes on with a turn whose start wrote the same asks carries only
+//!   what was done and said.
+//!
+//! THE SESSION of a start or an end: `--session <id>`, else the session id of the hook's JSON (Claude Code's
+//! `session_id`, Antigravity's `conversationId`), else `ONEIRON_SESSION`. A harness that gives none (a company's loop
+//! with `--query` and `asked: ...`) is told apart by what was asked: its end goes on with the newest open turn,
+//! opened with no session, whose start wrote the same asks.
 //!
 //! The place and the room may also come from `ONEIRON_PLACE` and `ONEIRON_ROOM`, the key folder from `ONEIRON_AS`.
 //! A hook never blocks its harness: what cannot reach the door, or is refused, is one line on the standard error and
@@ -43,10 +53,16 @@ use std::process::ExitCode;
 pub const PLACE_VAR: &str = "ONEIRON_PLACE";
 pub const ROOM_VAR: &str = "ONEIRON_ROOM";
 pub const AS_VAR: &str = "ONEIRON_AS";
+pub const SESSION_VAR: &str = "ONEIRON_SESSION";
 
 /// The first words of the message a start opens the turn with. An end goes on with the person's newest turn that
-/// begins so and is not complete; a start recalls neither that message nor a turn that is still open.
+/// begins so, is not complete and is of the end's own session; a start recalls neither that message nor a turn that
+/// is still open.
 pub const OPENED: &str = "turn started with the vault's recall";
+/// The line of the message a start opens the turn with that names the harness's session the turn is bound to.
+pub const SESSION: &str = "session: ";
+/// The fields of a hook's JSON that carry the harness's session: Claude Code's, Antigravity's, any other's.
+const SESSION_FIELDS: [&str; 3] = ["session_id", "conversationId", "session"];
 /// The line of an end that names the notes the person wrote since the turn's start.
 pub const WROTE: &str = "wrote: ";
 
@@ -82,11 +98,13 @@ struct Hook {
 /// `hook <event> ...`, with the key folder `--as` named before it (or `ONEIRON_AS`).
 pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     let (mut query, mut place, mut room, mut count) = (None, std::env::var(PLACE_VAR).ok(), std::env::var(ROOM_VAR).ok(), 3usize);
+    let mut session = None;
     for pair in rest.chunks(2) {
         match pair {
             ["--query", words] => query = Some(words.to_string()),
             ["--place", at] => place = Some(at.to_string()),
             ["--room", id] => room = Some(id.to_string()),
+            ["--session", id] => session = Some(id.to_string()),
             ["--count", n] => match n.parse() {
                 Ok(n) => count = n,
                 Err(_) => return usage(),
@@ -109,22 +127,71 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         Some(Err(e)) => return said(&e),
     };
     let hook = Hook { door: at, key, place, room };
+    // The session: the flag, else the hook's JSON (read below), else the variable.
+    let env_session = || std::env::var(SESSION_VAR).ok();
     match event {
         "start" => {
-            let words = match query {
-                Some(words) => words,
-                None => words_of_input(&stdin()),
+            let (words, given) = match query {
+                Some(words) => (words, None),
+                None => {
+                    let input = stdin();
+                    (words_of_input(&input), session_of_input(&input))
+                }
             };
-            hook.start(&words, count)
+            hook.start(&words, count, session_named(session.or(given).or_else(env_session)).as_deref())
         }
-        "end" => hook.end(&stdin()),
+        "end" => {
+            let handed = Handed::of(&stdin());
+            let session = session_named(session.or_else(|| handed.session.clone()).or_else(env_session));
+            hook.end(&handed, session.as_deref())
+        }
         _ => usage(),
     }
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>] | [--as <folder>] hook end [--place <json>] [--room <id>] < turn");
+    eprintln!("usage: [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn");
     ExitCode::from(1)
+}
+
+/// A session as a turn names it: one line, none when empty.
+fn session_named(session: Option<String>) -> Option<String> {
+    session.map(|s| one_line(&s, 200)).filter(|s| !s.is_empty())
+}
+
+/// The harness's session in a hook's JSON (Claude Code's `session_id`, Antigravity's `conversationId`), if any.
+fn session_of_input(text: &str) -> Option<String> {
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(Value::Object(o)) => session_of(&o),
+        _ => None,
+    }
+}
+
+fn session_of(o: &serde_json::Map<String, Value>) -> Option<String> {
+    SESSION_FIELDS.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).map(str::to_string)
+}
+
+/// Whether a turn opened with the message `opened` (its whole text) is of the end's own session: the same session id,
+/// or, for an end and a start that name none, the same asks (`asked` whole, its words joined by one space).
+fn own_turn(session: Option<&str>, asked: Option<&str>, opened: &str) -> bool {
+    if !opened.starts_with(OPENED) {
+        return false;
+    }
+    match (session, opened_of(opened)) {
+        (Some(mine), (Some(theirs), _)) => mine == theirs,
+        (None, (None, Some(theirs))) => asked == Some(theirs.as_str()),
+        _ => false,
+    }
+}
+
+/// What the message a start opened a turn with says of its turn: the session it names (none for a start given no
+/// session) and what was asked (whole, after the line that begins `asked: `), its words joined by one space.
+fn opened_of(opened: &str) -> (Option<String>, Option<String>) {
+    let (head, asked) = match opened.split_once(&format!("\n{ASKED}")) {
+        Some((head, asked)) => (head, Some(flat(asked))),
+        None => (opened, None),
+    };
+    (head.lines().find_map(|l| l.strip_prefix(SESSION)).map(|s| s.trim().to_string()), asked)
 }
 
 /// One line on the standard error, and exit 0: a hook never blocks its harness.
@@ -331,7 +398,7 @@ impl Hook {
         posted_done(self.call(POST, &post_args(room, head, continues, text, end)))
     }
 
-    fn start(&self, asked: &str, count: usize) -> ExitCode {
+    fn start(&self, asked: &str, count: usize, session: Option<&str>) -> ExitCode {
         let words: Vec<String> = words_of(asked).into_iter().take(WORDS).collect();
         if !words.is_empty() && self.place.is_none() {
             return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
@@ -476,7 +543,9 @@ impl Hook {
             (Some(room), Some(head)) => {
                 let of = if recalled.is_empty() { String::new() } else { format!(" ({})", recalled.join(", ")) };
                 // What was asked stands whole, every byte as given: an end that finds it here carries it no second time.
-                Some(post_args(room, &head, &Value::Null, &format!("{OPENED}: {total} lines{of}\n{ASKED}{asked}"), "Incomplete"))
+                // The turn is bound to the harness's session when it names one; else what was asked tells it apart.
+                let bound = session.map(|s| format!("{SESSION}{s}\n")).unwrap_or_default();
+                Some(post_args(room, &head, &Value::Null, &format!("{OPENED}: {total} lines{of}\n{bound}{ASKED}{asked}"), "Incomplete"))
             }
             _ => None,
         };
@@ -535,12 +604,11 @@ impl Hook {
         }
     }
 
-    fn end(&self, input: &str) -> ExitCode {
+    fn end(&self, handed: &Handed, session: Option<&str>) -> ExitCode {
         let Some(room) = &self.room else { return said(&format!("no room: give --room <id> or set {ROOM_VAR}")) };
         if self.place.is_none() {
             return said(&format!("no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"));
         }
-        let handed = Handed::of(input);
         let text = handed.whole();
         if text.trim().is_empty() {
             return said("the turn is empty: nothing kept");
@@ -549,13 +617,26 @@ impl Hook {
             Ok(read) => read,
             Err(e) => return said(&e),
         };
-        // The turn the person's last start opened, when it is still open: the end goes on with it and completes it.
-        let open = turns.iter().rev().find(|t| t["end"] == "Incomplete" && t["row"]["author"] == person && t["messages"][0]["text"].as_str().is_some_and(|m| m.starts_with(OPENED)));
+        // The turn the last start of the end's OWN session opened, when it is still open: the end goes on with it and
+        // completes it. A session is its harness's id; with none, what was asked, of a turn opened with no session.
+        // The open turn's whole text: a long start is kept in several messages, each the next piece of it.
+        let whole_of = |t: &Value| -> String { t["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).collect() };
+        let asked = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty());
+        let open = turns.iter().rev().find(|t| t["end"] == "Incomplete" && t["row"]["author"] == person && own_turn(session, asked.as_deref(), &whole_of(t)));
+        // An open turn of another session is left as it is; the end says so by its own session's name. With no open
+        // turn at all the end is a turn of its own, as ever, and says nothing.
+        let left_open = turns.iter().any(|t| t["end"] == "Incomplete" && t["row"]["author"] == person && whole_of(t).starts_with(OPENED));
+        if open.is_none() && left_open {
+            let whose = match (session, &asked) {
+                (Some(mine), _) => format!("the session {mine}"),
+                (None, Some(asked)) => format!("the session that asked \"{}\" (it names no session id)", one_line(asked, 120)),
+                (None, None) => "this end (it names no session id and no asks)".to_string(),
+            };
+            eprintln!("oneiron hook: {whose} has no open turn of its own in room {room}: it closes none, and the turn is kept as one of its own");
+        }
         let mut posted = Err(String::new());
         if let Some(open) = open {
-            // The open turn's whole text: a long start is kept in several messages, each the next piece of it.
-            let opened: String = open["messages"].as_array().into_iter().flatten().filter_map(|m| m["text"].as_str()).collect();
-            let going_on = handed.going_on(&opened);
+            let going_on = handed.going_on(&whole_of(open));
             posted = self.post(room, &head, &open["turn"], &format!("{going_on}{}", self.wrote_since(&person, &open["row"]["at"])), "Complete");
             if let Err(e) = &posted {
                 eprintln!("oneiron hook: the open turn is not gone on with, the turn is kept as one of its own: {e}");
@@ -584,6 +665,8 @@ struct Handed {
     asked: Option<String>,
     said: Option<String>,
     plain: String,
+    /// The harness's session, when its JSON names one.
+    session: Option<String>,
 }
 
 impl Handed {
@@ -596,10 +679,11 @@ impl Handed {
         let Ok(Value::Object(o)) = serde_json::from_str::<Value>(input.trim()) else {
             let parts = plain.strip_prefix(ASKED.trim_end()).and_then(|rest| rest.split_once(&format!("\n{}", DONE.trim_end())));
             return match parts {
-                Some((asked, said)) => Handed { asked: Some(asked.trim().to_string()), said: Some(said.trim().to_string()), plain },
-                None => Handed { asked: None, said: None, plain },
+                Some((asked, said)) => Handed { asked: Some(asked.trim().to_string()), said: Some(said.trim().to_string()), plain, session: None },
+                None => Handed { asked: None, said: None, plain, session: None },
             };
         };
+        let session = session_of(&o);
         let field = |keys: &[&str]| keys.iter().find_map(|k| o.get(*k).and_then(Value::as_str)).map(str::to_string);
         let (mut asked, mut said) = (field(&["asked", "prompt"]), field(&["said", "response", "last_assistant_message"]));
         if let Some(path) = field(&["transcript_path"])
@@ -611,7 +695,7 @@ impl Handed {
                 said = s;
             }
         }
-        Handed { asked, said, plain }
+        Handed { asked, said, plain, session }
     }
 
     /// The turn's text, as a turn of its own keeps it.
@@ -719,6 +803,29 @@ mod tests {
         std::fs::write(&log, lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n")).unwrap();
         let stop = json!({"session_id": "s", "transcript_path": log, "hook_event_name": "Stop"}).to_string();
         assert_eq!(turn_of(&stop), "asked: where do the walnuts go\ndone and said: north, by the quince hedge");
+    }
+
+    #[test]
+    fn an_end_goes_on_only_with_a_turn_of_its_own_session() {
+        let one = format!("{OPENED}: 2 lines (note a, note b)\n{SESSION}s-1\n{ASKED}read page 3");
+        let two = format!("{OPENED}: 0 lines\n{SESSION}s-2\n{ASKED}read page 3");
+        let none = format!("{OPENED}: 0 lines\n{ASKED}read page 3 say which kanji were missed");
+        assert_eq!(opened_of(&one), (Some("s-1".to_string()), Some("read page 3".to_string())));
+        assert_eq!(opened_of(&none), (None, Some("read page 3 say which kanji were missed".to_string())));
+        // The same asks, two sessions: each end takes its own session's turn and no other.
+        assert!(own_turn(Some("s-1"), Some("read page 3"), &one) && !own_turn(Some("s-1"), Some("read page 3"), &two));
+        assert!(own_turn(Some("s-2"), None, &two) && !own_turn(Some("s-2"), None, &one));
+        // No session named: the asks tell the turn apart, and only of a turn opened with no session.
+        assert!(own_turn(None, Some("read page 3 say which kanji were missed"), &none));
+        assert!(!own_turn(None, Some("read page 3"), &none) && !own_turn(None, Some("read page 3"), &one) && !own_turn(None, None, &none));
+        assert!(!own_turn(Some("s-1"), Some("read page 3 say which kanji were missed"), &none));
+        assert!(!own_turn(None, Some("read page 3"), "read page 3"));
+        // The session comes from the harness's JSON: Claude Code's and Antigravity's fields.
+        assert_eq!(session_of_input("{\"session_id\":\"cc-1\",\"prompt\":\"x\"}"), Some("cc-1".to_string()));
+        assert_eq!(session_of_input("{\"conversationId\":\"agy-1\",\"lastUserInput\":\"x\"}"), Some("agy-1".to_string()));
+        assert_eq!((session_of_input("read page 3"), Handed::of("{\"session_id\":\"s\",\"asked\":\"a\",\"said\":\"b\"}").session), (None, Some("s".to_string())));
+        assert_eq!(session_named(Some(" s\n1 ".to_string())), Some("s 1".to_string()));
+        assert_eq!(session_named(Some("  ".to_string())), None);
     }
 
     #[test]

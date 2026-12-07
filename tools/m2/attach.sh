@@ -43,15 +43,16 @@ M2_ANSWER='{"placing":{"room":"@ROOM@","thread":"TURN","head":"TURN","answers":"
 # Antigravity's hook contract (antigravity.google/docs/hooks): a hook reads one JSON object on its standard input
 # (camelCase: lastUserInput, transcriptPath) and answers with one on its standard output. This is the command of both
 # hook lines in hooks.json: `python3 -c <this> start|end <the words that run the program with the four variables>`.
-# start hands `hook start` the turn's words and gives its recall back as a system message of the session; end reads
+# start hands `hook start` the turn's words and the session (conversationId: each end closes only its own session's
+# turn) and gives its recall back as a system message of the session; end reads
 # what the lead said from Antigravity's transcript (JSON lines: USER_INPUT, then PLANNER_RESPONSE rows with content),
 # hands `hook end` what was asked and said, and lets the session stop. No single quote in it: it is quoted whole.
 M2_ANTIGRAVITY_HOOK='import json, subprocess, sys
 event, run = sys.argv[1], sys.argv[2:] + ["hook", sys.argv[1]]
 hook = json.load(sys.stdin)
-asked, said = hook.get("lastUserInput") or "", []
+asked, said, session = hook.get("lastUserInput") or "", [], hook.get("conversationId")
 if event == "start":
-    recall = subprocess.run(run, input=json.dumps({"prompt": asked}), stdout=subprocess.PIPE, text=True).stdout
+    recall = subprocess.run(run, input=json.dumps({"prompt": asked, "session_id": session}), stdout=subprocess.PIPE, text=True).stdout
     print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recall}}]} if recall.strip() else {}))
 else:
     try:
@@ -63,7 +64,7 @@ else:
                 said.append(row["content"])
     except (OSError, ValueError):
         pass
-    subprocess.run(run, input=json.dumps({"asked": asked, "said": "\n".join(said)}), stdout=sys.stderr, text=True)
+    subprocess.run(run, input=json.dumps({"asked": asked, "said": "\n".join(said), "session_id": session}), stdout=sys.stderr, text=True)
     print(json.dumps({"decision": "stop"}))'
 # what `hook start` and `hook end` write (hosts/node/src/hook.rs, OPENED and WROTE)
 M2_OPENED="turn started with the vault's recall"

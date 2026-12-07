@@ -48,11 +48,18 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
   JSON with `prompt`) recall the notes the vault finds for them and the kept turns of the room that hold them, the few
   best, each with its id and writer, then the person's open asks. Printed on the standard output. With a room, the
   start also opens the turn there: the first message of an incomplete turn of the person, which names what was recalled
-  (ids, no text) and what was asked. An open turn is recalled by no later start.
+  (ids, no text), the harness's session (a line `session: <id>`) and what was asked. An open turn is recalled by no
+  later start.
 - `oneiron hook end`: the turn from the standard input (plain text, `{"asked": ..., "said": ...}`, or Claude Code's
   `Stop` JSON, whose transcript gives what was asked and what was said) is kept as a turn of the person in the room: it
-  goes on with the turn the person's last start opened and completes it, and adds one line `wrote: <kind> <note>, ...`
-  for the notes the person wrote at the place since that start. With no open turn it is a turn of its own.
+  goes on with the open turn its own session's last start opened and completes it, and adds one line `wrote: <kind>
+  <note>, ...` for the notes the person wrote at the place since that start. With no open turn of its own session it
+  closes none and the turn is a turn of its own; when another session's turn stands open it says so by the session's
+  name on the standard error. A turn left open by a session that never ended stays open.
+- The session: `--session <id>`, else the hook JSON's `session_id` (Claude Code) or `conversationId` (Antigravity,
+  which the adapter below hands on), else `ONEIRON_SESSION`. Several sessions under one key may overlap: each end
+  closes only its own session's turn (`tools/m2/turn_session.sh`). A company's loop that names no session is told
+  apart by its asks: the end's `asked:` is the start's `--query`, word for word.
 
 Neither asks a model. Both also read `ONEIRON_ROOM` (the person's room), or `--place` and `--room`. A hook that cannot
 reach the door, or is refused, says one line on the standard error and exits 0: it never blocks the harness.
