@@ -326,7 +326,45 @@ pub struct TaskHead {
     pub attempt: Option<Id>,
 }
 
-/// `program.land`: the handed-in row's work id, the target branch of the repository, the remote it is pushed to, and
+/// `tasks.get`'s answer (`tasks`' `TaskSeen`) read as far as the brief (TEAM4-06: the landing reads the task's required
+/// test there); what follows the brief is not read. The head's fields as [`TaskHead`] reads them, then the rest in the
+/// pack's order. The tests compare it with the pack's own answer, byte for byte.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskBriefed {
+    pub task: Id,
+    pub line: String,
+    pub role: u32,
+    pub state: u32,
+    pub ready: bool,
+    pub parent: Option<Id>,
+    pub waits_on: Vec<Id>,
+    pub due: Option<core_pack_api::rows::scope::Moment>,
+    pub type_ref: Option<Id>,
+    pub owner: Option<Id>,
+    pub assignee: Option<Id>,
+    pub holder: Option<Id>,
+    pub attempt: Option<Id>,
+    pub partner: Option<Id>,
+    pub open_to_take: bool,
+    pub watch: bool,
+    pub blocked_on: Vec<Id>,
+    pub fork: Option<(Id, Id)>,
+    pub brief: Option<BriefRead>,
+}
+
+/// A task's brief (`tasks`' `Brief`), spelled here: `done_means` names the required test, its command first and its
+/// expected output second.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BriefRead {
+    pub objective: String,
+    pub intent: String,
+    pub limits: Vec<String>,
+    pub read_first: Vec<String>,
+    pub done_means: Vec<String>,
+    pub ask_when: Vec<String>,
+}
+
+/// `program.land`:the handed-in row's work id, the target branch of the repository, the remote it is pushed to, and
 /// the file of this machine's own patterns for the scan (host names, account names, private paths; empty: none).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LandArgs {

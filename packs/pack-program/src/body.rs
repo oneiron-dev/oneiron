@@ -1,6 +1,6 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
-use crate::forms::{Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore, LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptBefore, ReceiptFenced, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
+use crate::forms::{Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore, LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptBefore, ReceiptFenced, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskBriefed, TaskHead, TaskRef};
 use crate::{AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_LAND, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::base::fingerprint::Id;
@@ -210,6 +210,29 @@ fn lines_of(text: &str) -> Vec<&str> {
     text.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect()
 }
 
+/// THE REQUIRED TEST of a task (TEAM4-06): the command its brief's `done_means` names first, and the expected output
+/// it names second.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Required {
+    command: String,
+    expect: String,
+}
+
+impl Required {
+    /// The required test a brief's `done_means` names; none when it names no command.
+    fn of(done_means: &[String]) -> Option<Required> {
+        let command = done_means.first().map(|command| command.trim()).filter(|command| !command.is_empty())?;
+        Some(Required { command: command.to_string(), expect: done_means.get(1).cloned().unwrap_or_default() })
+    }
+
+    /// A run is of the required test: the same command (spaces around it aside), and an expected output that is the
+    /// brief's or ends with the brief's lines (a run that passed printed them last, so it held the brief's too; the
+    /// brief's empty output asks for no line).
+    fn is_run_of(&self, run: &RunRow) -> bool {
+        run.asked.command.trim() == self.command && lines_of(&run.asked.expect).ends_with(&lines_of(&self.expect))
+    }
+}
+
 /// The output held against the expected output: the expected lines must be the last lines printed. None: it passed.
 pub fn held_against(expect: &str, printed: &[String]) -> Option<Differs> {
     let expected = lines_of(expect);
@@ -362,7 +385,10 @@ impl ProgramBody {
             return Ok(Answer { output: out(&landing), ..Answer::default() });
         }
         let owners = Self::owners_own(cx, core)?;
-        let taken = Self::passed_receipt(view, &landing, owners)?;
+        // THE REQUIRED TEST (TEAM4-06): a pass of the handed-in head counts only when it is the test the task's brief
+        // requires now; a work id that names no task, or a brief that names no command, takes any pass as before
+        let required = Self::required_test(core, &landing.work)?;
+        let taken = Self::passed_receipt(view, &landing, owners, required.as_ref())?;
         let receipt = taken.receipt.clone();
         // THE MERGED TREE (TEAM2-12): the done command of the receipt taken, its expected output and its environment
         // pairs go with the landing, which runs that command on the merged tree before each push (land.sh)
@@ -492,20 +518,55 @@ impl ProgramBody {
         landing.state == LandState::Landing && landing.target.as_deref() == Some(asked.target.as_str()) && landing.remote.as_deref() == Some(asked.remote.as_str())
     }
 
+    /// THE REQUIRED TEST (TEAM4-06) of the task a work id names: its brief's `done_means`, the command first and the
+    /// expected output second (none: empty), read through `tasks.get` inside the lander's act. None: the work id names
+    /// no task (not a task's id, no task of it the lander sees here, or no `tasks` in this vault), or the brief names
+    /// no command; the landing then takes any passed run of the head, as before. A `tasks.get` that answers otherwise
+    /// is refused [`words::REQUIRED_TEST_UNREAD`]: the landing does not guess.
+    fn required_test(core: &dyn CoreCalls, work: &str) -> Result<Option<Required>, Refusal> {
+        let Some(task) = Self::task_named(work) else { return Ok(None) };
+        let unread = |why: String| Refusal::new(words::REQUIRED_TEST_UNREAD, format!("the required test of the task {work} was not read: {why}; nothing was merged or pushed"));
+        let frame = ActInput { args: out(&TaskRef { task }), ..ActInput::default() };
+        let seen: TaskBriefed = match core.call_verb(&tasks::GET, &frame.encode()) {
+            InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| unread("the answer of tasks.get does not read".to_string()))?,
+            InnerCall::Refused(refusal) if [tasks::NO_SUCH_TASK, tasks::NO_SUCH_VERB, tasks::PACK_NOT_INSTALLED].contains(&refusal.word) => return Ok(None),
+            InnerCall::Refused(refusal) => return Err(unread(format!("tasks.get was refused, {}: {}", refusal.word, refusal.why))),
+            InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => return Err(unread("tasks.get gave no answer at hand".to_string())),
+        };
+        Ok(seen.brief.and_then(|brief| Required::of(&brief.done_means)))
+    }
+
     /// The receipt a landing takes: the newest passed run (exit 0 with the expected output) under the row's work id
-    /// whose tree was exactly the handed-in head, and that ran behind a fence (row program-run-fenced). None is refused
-    /// by name, saying what the runs of that head were; a passed run that names no fence (the Owner's own, or one kept
-    /// before runs were fenced: it is kept, not deleted) is refused [`words::RUN_NOT_FENCED`]: the seat runs again. The
-    /// Owner's own landing takes his own run's receipt as before.
-    fn passed_receipt(view: &dyn View, landing: &LandingSeen, owners: bool) -> Result<ReceiptRow, Refusal> {
+    /// whose tree was exactly the handed-in head, of the task's required test when its brief names one (TEAM4-06), and
+    /// that ran behind a fence (row program-run-fenced). None is refused by name, saying what the runs of that head
+    /// were; passed runs of that head that are all of another command or expectation are refused
+    /// [`words::NOT_THE_REQUIRED_TEST`], naming the required test and what each ran; a passed run of it that names no
+    /// fence (the Owner's own, or one kept before runs were fenced: it is kept, not deleted) is refused
+    /// [`words::RUN_NOT_FENCED`]: the seat runs again. The Owner's own landing takes his own run's receipt as before.
+    fn passed_receipt(view: &dyn View, landing: &LandingSeen, owners: bool, required: Option<&Required>) -> Result<ReceiptRow, Refusal> {
         let head = landing.head.trim().to_ascii_lowercase();
         let all = receipts(view, &landing.work);
         let of_head: Vec<&ReceiptRow> = all.iter().map(|(_, _, r)| r).filter(|r| r.tree.as_ref().is_some_and(|t| t.commit == head)).collect();
         let passing: Vec<&&ReceiptRow> = of_head.iter().filter(|r| !r.tree.as_ref().is_some_and(|t| t.changed) && passed(&r.run)).collect();
-        if let Some(taken) = passing.iter().rev().find(|r| owners || r.fence.is_some()) {
-            return Ok((**taken).clone());
+        let of_test: Vec<&&&ReceiptRow> = passing.iter().filter(|r| required.is_none_or(|test| test.is_run_of(&r.run))).collect();
+        if let Some(taken) = of_test.iter().rev().find(|r| owners || r.fence.is_some()) {
+            return Ok((***taken).clone());
         }
-        if let Some(bare) = passing.last() {
+        if let (Some(test), true, false) = (required, of_test.is_empty(), passing.is_empty()) {
+            let ran: Vec<String> = passing.iter().map(|r| format!("run {} ran {:?} expecting {:?}", r.number, r.run.asked.command, r.run.asked.expect)).collect();
+            return Err(Refusal::new(
+                words::NOT_THE_REQUIRED_TEST,
+                format!(
+                    "no passed run of the handed-in head {} under the work id {} is of the task's required test, {:?} expecting {:?} (its brief's done_means): {}; run the required test (program.run with that command and expected output), then land; nothing was merged or pushed",
+                    landing.head,
+                    landing.work,
+                    test.command,
+                    test.expect,
+                    ran.join(", ")
+                ),
+            ));
+        }
+        if let Some(bare) = of_test.last() {
             return Err(Refusal::new(
                 words::RUN_NOT_FENCED,
                 format!(
@@ -750,7 +811,7 @@ impl CompiledBody for ProgramBody {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProgramBody, held_against, landing_told, shell_pairs, verdict};
+    use super::{ProgramBody, Required, held_against, landing_told, shell_pairs, verdict};
     use crate::forms::{LandArgs, LandState, LandingSeen, ProcessAnswer, RunArgs, RunRow, State};
     use core_pack_api::base::fingerprint::{Id, Purpose};
 
@@ -926,6 +987,52 @@ mod tests {
             assert_eq!((head.task, head.holder, head.assignee, head.owner, head.role, head.state), (task, holder, Some(id(b"assignee")), Some(id(b"owner")), Role::Ask as u32, state as u32));
             assert_eq!(head.attempt, Some(id(b"try")), "the hand-in reads the open try it carries (TEAM3-02)");
         }
+    }
+
+    /// TEAM4-06: the landing reads the task's required test from `tasks.get`'s own answer; its copy of the answer as far
+    /// as the brief reads the pack's real form, byte for byte, `done_means` among it; a brief left out reads as none.
+    #[test]
+    fn the_required_test_is_read_from_the_brief_of_tasks_get_as_tasks_writes_it() {
+        use crate::forms::TaskBriefed;
+        use pack_tasks::forms::{Brief, Role, TaskSeen, TaskState};
+        let id = |what: &[u8]| Id::of(Purpose::new("test.task"), &[what]);
+        let task = id(b"task");
+        let done_means = vec!["bash tools/m2/check.sh".to_string(), "check: green".to_string()];
+        for brief in [Some(Brief { objective: "the piece".into(), intent: "unblocks step 7".into(), limits: vec!["no more".into()], read_first: vec!["h".into()], done_means: done_means.clone(), ask_when: vec!["stuck".into()] }), None] {
+            let seen = TaskSeen {
+                task, line: "row".into(), role: Role::Task, state: TaskState::Taken, ready: true, parent: None, waits_on: vec![id(b"dep")],
+                due: Some(core_pack_api::rows::scope::Moment(7)), type_ref: Some(id(b"type")), owner: Some(id(b"owner")), assignee: None,
+                holder: Some(id(b"holder")), attempt: Some(id(b"try")), partner: Some(id(b"partner")), open_to_take: true, watch: true,
+                blocked_on: vec![id(b"b")], fork: Some((id(b"x"), id(b"y"))), brief: brief.clone(), result: None, ask: None,
+            };
+            let read: TaskBriefed = postcard::from_bytes(&postcard::to_allocvec(&seen).expect("plain data")).expect("the answer reads to its brief");
+            assert_eq!((read.task, read.holder, read.attempt, read.fork), (task, Some(id(b"holder")), Some(id(b"try")), Some((id(b"x"), id(b"y")))));
+            assert_eq!(read.brief.map(|b| b.done_means), brief.map(|b| b.done_means));
+        }
+    }
+
+    /// TEAM4-06: a run counts for the landing only as a run of the required test: its command, and the brief's expected
+    /// output (or one that ends with it); a brief that names no command names no required test.
+    #[test]
+    fn a_run_is_of_the_required_test_only_by_its_command_and_its_expected_output() {
+        let means = |list: &[&str]| list.iter().map(|m| (*m).to_string()).collect::<Vec<_>>();
+        assert_eq!(Required::of(&means(&[])), None);
+        assert_eq!(Required::of(&means(&["  ", "green"])), None);
+        let test = Required::of(&means(&[" sh test.sh ", "test: ok"])).expect("a required test");
+        assert_eq!((test.command.as_str(), test.expect.as_str()), ("sh test.sh", "test: ok"));
+        let ran = |command: &str, expect: &str| RunRow {
+            asked: RunArgs { work: "w".into(), worktree: "/w".into(), command: command.into(), expect: expect.into(), env: Vec::new() },
+            who: Id::of(Purpose::new("test.person"), &[b"a"]), machine: None, state: State::Ended, exit: Some(0), millis: 1,
+            last_lines: vec![expect.into()], last_error_lines: Vec::new(), not_started: None,
+        };
+        assert!(test.is_run_of(&ran("sh test.sh", "test: ok")));
+        assert!(test.is_run_of(&ran("sh test.sh  ", "3 passed\ntest: ok\n")), "an expectation that ends with the brief's holds it");
+        assert!(!test.is_run_of(&ran("echo test: ok", "test: ok")), "another command");
+        assert!(!test.is_run_of(&ran("sh test.sh", "")), "an expectation the brief's is not part of");
+        assert!(!test.is_run_of(&ran("sh test.sh", "test: ok\nmore")), "the brief's lines are not the last");
+        let any = Required::of(&means(&["sh test.sh"])).expect("a command alone");
+        assert!(any.is_run_of(&ran("sh test.sh", "")) && any.is_run_of(&ran("sh test.sh", "test: ok, 1 passed")), "no expected output: any");
+        assert!(!any.is_run_of(&ran("true", "")));
     }
 
     #[test]

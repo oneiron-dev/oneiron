@@ -16,6 +16,11 @@
 //! name); its receipt names the fence, and `program.read` shows it with the last line. A seat's landing takes only a
 //! receipt that names a fence ([`words::RUN_NOT_FENCED`] for a passed one that names none) and runs the done command
 //! on the merged tree behind that fence too. The Owner's own run and landing are his, as the host's user.
+//! THE REQUIRED TEST (TEAM4-06): when the work id names a task whose brief names a required test (`done_means`: the
+//! command, then its expected output), the landing takes only a passed run of THAT command whose expected output is the
+//! brief's (or ends with the brief's lines; the brief's empty output: any); a pass of another command is refused
+//! [`words::NOT_THE_REQUIRED_TEST`] and nothing moves. A work id that names no task, and a task whose brief names no
+//! command, land on any passed run of the head, as before.
 //! [`verbs::HAND_IN`] checks the claim (TEAM-21): a work id that names a task of `tasks` is handed in by the person who
 //! holds that task's open try (its `tasks.take`), or by the Owner's own act; anyone else is refused
 //! [`words::NOT_THE_HOLDER`]. A work id that names no task is plain work and is handed in as before.
@@ -62,9 +67,11 @@ pub const PACK: Name = Name::new("program");
 /// 0.1.5: the second reading (M3 piece 7): the verbs `program.second_reading` and `program.reading`, the rows
 /// `program.reading_kept` and `program.finding`, the Setting `program.reading.route`, the hand-in's route, three words and
 /// a Grant of model-routing's four calls.
+/// 0.1.11: the landing takes only a receipt of the task's required test (TEAM4-06): the words
+/// `program.not_the_required_test` and `program.required_test_unread`.
 /// 0.1.10: a landing cut by its host's stop is sent again at the start (row m3-landing-survives-restart): the
 /// operation `program.process.land`, declared safe to repeat; the landing program finds what it published before.
-pub const VERSION: Version = Version::new(0, 1, 10);
+pub const VERSION: Version = Version::new(0, 1, 11);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
@@ -200,7 +207,27 @@ pub mod words {
     /// runner: the Owner's own, or kept before runs were fenced) and none that names one: nothing was merged or
     /// pushed; the seat runs the done command again (row program-run-fenced).
     pub const RUN_NOT_FENCED: Name = Name::new("program.run_not_fenced");
-    pub const ERRORS: &[Name] = &[INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, NOT_HANDED_IN, NO_PASSED_RUN, NOT_THE_HOLDER, CLAIM_UNREAD, NO_SECOND_ROUTE, SAME_ROUTE, READING_UNUSABLE, RUN_NOT_FENCED];
+    /// The work id names a task whose brief names a required test (`done_means`: its command, then its expected output),
+    /// and every passed run of the handed-in head ran another command, or held another expected output (TEAM4-06):
+    /// nothing was merged or pushed; the seat runs the required test, then lands.
+    pub const NOT_THE_REQUIRED_TEST: Name = Name::new("program.not_the_required_test");
+    /// The work id names a task whose brief `tasks.get` did not give the landing: nothing was merged or pushed.
+    pub const REQUIRED_TEST_UNREAD: Name = Name::new("program.required_test_unread");
+    pub const ERRORS: &[Name] = &[
+        INPUT_UNREADABLE,
+        NO_SUCH_RUN,
+        NO_SUCH_ENTRY,
+        NOT_HANDED_IN,
+        NO_PASSED_RUN,
+        NOT_THE_HOLDER,
+        CLAIM_UNREAD,
+        NO_SECOND_ROUTE,
+        SAME_ROUTE,
+        READING_UNUSABLE,
+        RUN_NOT_FENCED,
+        NOT_THE_REQUIRED_TEST,
+        REQUIRED_TEST_UNREAD,
+    ];
 }
 
 pub fn declaration() -> Declaration {

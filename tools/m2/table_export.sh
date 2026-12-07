@@ -60,8 +60,8 @@ c = sqlite3.connect(sys.argv[1])
 c.execute("create table rows (id text primary key, kind text, position real, steps text, piece text, done_cmd text, done_expect text, "
           "take_first text, depends_on text, state text, claimed_by text, attempts integer, branch text, landed_commit text, question text, "
           "about text, default_meanwhile text, answer text)")
-c.execute("insert into rows values ('r01','build',1,'5','the piece of r01: the first change','tools/m2/r01.sh','r01: green','','','open','',0,'','','','','','')")
-c.execute("insert into rows values ('r02','build',2,'5,7','the piece of r02: the change after it','tools/m2/r02.sh','r02: green','','r01','open','',0,'','','','','','')")
+c.execute("insert into rows values ('r01','build',1,'5','the piece of r01: the first change','sh r01.sh','r01: green','','','open','',0,'','','','','','')")
+c.execute("insert into rows values ('r02','build',2,'5,7','the piece of r02: the change after it','sh r02.sh','r02: green','','r01','open','',0,'','','','','','')")
 c.execute("insert into rows values ('q01','question',3,'','','','','','','open','',0,'','','does r02 wait on the owner''s word?','r02','r02 goes on','')")
 c.commit()
 PY
@@ -76,7 +76,7 @@ make_repo() {
     mkdir -p "$T/git"; git init -q --bare "$REMOTE"; git init -q -b main "$REPO"; cd "$REPO"
     git config user.name builder; git config user.email builder@example.invalid; git config commit.gpgsign false
     printf '%s\n' "the first line" > README; git add README; git commit -q -m "the base"; git push -q "$REMOTE" main
-    for r in r01 r02; do git checkout -q -b "row/$r" main; printf 'the change of %s\n' "$r" > "$r.txt"; git add "$r.txt"; git commit -q -m "$r"; done
+    for r in r01 r02; do git checkout -q -b "row/$r" main; printf 'the change of %s\n' "$r" > "$r.txt"; printf 'echo "%s: green"\n' "$r" > "$r.sh"; git add "$r.txt" "$r.sh"; git commit -q -m "$r"; done
     git checkout -q main
     printf '%s\n' '# this machine'"'"'s own names, never in a repository' '\bquillmoor\b' > "$PRIVATE"
   ) > "$T/repo.log" 2>&1 || { WHY="the check's small git repository on A was not made: $(first "$T/repo.log")"; return 1; }
@@ -155,11 +155,12 @@ land_row() {
   local r=$1 task head
   task=$(task_of "$r"); head=$(git -C "$REPO" rev-parse "row/$r")
   ask "tasks.take of $r as engine on A" "$T/take.$r" lead_a call tasks.take --place "$TABLE" "{\"task\":\"$task\"}" || return 1
-  # the head run through the Engine first (a landing takes only a passed run of exactly the handed-in head: row-run-receipt)
+  # the head run through the Engine first (a landing takes only a passed run of exactly the handed-in head: row-run-receipt),
+  # of the row's own done command and expected output (a landing takes only a run of the task's required test: TEAM4-06)
   local wt=$T/git/wt-$r i
   git -C "$REPO" worktree add -q --detach "$wt" "row/$r" > "$T/wt.$r" 2>&1 || { WHY="no worktree of row/$r for its run: $(first "$T/wt.$r")"; return 1; }
   ask "program.run of row/$r's head as engine on A" "$T/run.$r" lead_a call program.run --place "$TABLE" \
-    "{\"work\":\"$task\",\"worktree\":\"$wt\",\"command\":\"true\",\"expect\":\"\",\"env\":[]}" || return 1
+    "{\"work\":\"$task\",\"worktree\":\"$wt\",\"command\":\"sh $r.sh\",\"expect\":\"$r: green\",\"env\":[]}" || return 1
   for i in $(seq 1 120); do
     lead_a call program.read --place "$TABLE" "\"$task\"" > "$T/read.$r" 2> "$T/read.$r.err"
     [ "$(jget "$T/read.$r" passed 2> /dev/null)" = true ] && break
