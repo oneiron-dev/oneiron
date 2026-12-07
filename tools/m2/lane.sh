@@ -55,7 +55,10 @@
 #   bash tools/m2/lane.sh land <builder> <work> <target> <remote> <private>
 #                                             THE LANDING AT THE DOOR: program.land of the handed-in work as the builder,
 #                                             waited for; landed, its row's task is done ("landed at <commit> from
-#                                             <branch>") and the table is exported as `export` does. A failed export is
+#                                             <branch>") and the table is exported as `export` does. Only the hand-in
+#                                             it published is closed (TEAM4-01): one handed in since under the same try
+#                                             stays handed in, its own branch and head and no commit, for its next
+#                                             landing; the answer is then red, after the export. A failed export is
 #                                             said by name on the landing's line ("THE TABLE'S EXPORT FAILED: ...") and
 #                                             does not undo the landing; the answer is then red (TEAM2-14). Once landed,
 #                                             the table is exported in every case;
@@ -801,8 +804,15 @@ for t in tasks:
     # a Blocked row is held by its builder as a Taken one is (TEAM-10)
     done, taken = t["state"] == "Done", t["state"] in ("Taken", "Blocked")
     m = re.match(r"^landed at (\S+)(?: from (\S+))?$", result)
-    commit = landing.get("commit") or (m.group(1) if m and m.group(1) != "-" else "")
-    branch = landing.get("branch") or (m.group(2) if m and m.group(2) else "")
+    # THE COMMIT AND ITS BRANCH ARE ONE PAIR (row close-only-the-published-hand-in; TEAM4-01): a landing that names its
+    # commit gives both; else the row's result ("landed at <commit> from <branch>") gives both; never the branch of a
+    # hand-in that stands since (handed in, no commit) beside the commit of the one that landed before it
+    if landing.get("commit"):
+        commit, branch = landing["commit"], landing.get("branch") or ""
+    elif m:
+        commit, branch = (m.group(1) if m.group(1) != "-" else ""), m.group(2) or landing.get("branch") or ""
+    else:
+        commit, branch = "", landing.get("branch") or ""
     # A HAND-IN UNDER THE TRY THAT STANDS (row vault-takes-second-hand-in): a landing handed in under an earlier try (the
     # row given back since, as the lane's table reopens it, and taken again) is no hand-in of this try: the row reads
     # claimed until its holder hands it in again, as the lane's table says. A landing that names no try (plain work, the
@@ -987,15 +997,59 @@ lane_land() {
   [ -z "$LAND_LEFT" ] || [ -z "$reads" ] || [ "$reads" = landing ] || rm -f "$LAND_LEFT" "$LAND_LEFT.caller"
   [ "$reads" = landed ] || { WHY="the landing of $work reads ${reads:-nothing}: $(first "$T/landing.err" "$T/landing")"; return 1; }
   lane_land_close "$name" "$work" "$(jget "$T/landing" commit)" "$(jget "$T/landing" branch)" "$(jget "$T/landing" scan)" \
-    "$(jget "$T/landing" attempt 2> /dev/null)"
+    "$(jget "$T/landing" attempt 2> /dev/null)" "$(jget "$T/landing" head 2> /dev/null)" "$(jget "$T/landing" repo 2> /dev/null)" \
+    "$(jget "$T/landing" handed_in_by 2> /dev/null)"
 }
 
-# lane_land_close <builder> <work> <commit> <branch> <scan> [<try>]: what lane_land does once the landing landed: the
-# row's finish and the table's export, with its answer (WHY, and green or red); run by the caller, or by the landing
-# itself in the step the caller left (lane_land_leave). <try>: the try the landing carries (its hand-in's, TEAM3-02);
-# the finish closes that try and no other; none: the try the read sees, as a landing kept before tries
+# lane_land_published <work> <commit> <branch> <try> <head> <repo> <by>: THE HAND-IN THE ROW HOLDS NOW IS THE ONE PUBLISHED
+# (row close-only-the-published-hand-in; TEAM4-01). The landing kept under the work id (program.landing) is read again:
+# it is the published hand-in when it reads landing or landed (landed: at <commit>) with the same head, branch and try,
+# from the same repository and by the same hand (each where both name one). A hand-in made since under the same try (the
+# holder handed in a second head while the first was in flight) reads handed-in with its own head and branch: it is not
+# what this landing published. 0: the published one stands, or no landing is kept (one kept before records); 1: another
+# stands, WHY names it; 2: the read was refused, WHY says so.
+lane_land_published() {
+  local work=$1 commit=$2 branch=$3 try=$4 head=$5 repo=$6 by=$7 now
+  lane_read_landing "$work" "$T/land.now" || return 2
+  [ -s "$T/land.now" ] || return 0
+  now=$(python3 -I - "$T/land.now" "$commit" "$branch" "$try" "$head" <<'PY'
+import json, sys
+f, commit, branch, try_, head = sys.argv[1:6]
+x = json.load(open(f)); x = x.get("output", x)
+same = x.get("reads") in ("landing", "landed") and x.get("head") == head and x.get("branch") == branch \
+    and not (try_ and x.get("attempt") and x.get("attempt") != try_) \
+    and not (x.get("reads") == "landed" and commit and x.get("commit") and x.get("commit") != commit)
+print("same" if same else "other")
+print(x.get("reads") or "", x.get("head") or "-", x.get("branch") or "-", x.get("attempt") or "-")
+print(x.get("repo") or "")
+print(x.get("handed_in_by") or "")
+PY
+) || { WHY="the landing of $work read again could not be compared: $(first "$T/land.now")"; return 2; }
+  local verdict now_line now_repo now_by
+  verdict=$(sed -n 1p <<< "$now"); now_line=$(sed -n 2p <<< "$now"); now_repo=$(sed -n 3p <<< "$now"); now_by=$(sed -n 4p <<< "$now")
+  if [ "$verdict" = same ] && [ -n "$repo" ] && [ -n "$now_repo" ] && ! lane_same_repo "$repo" "$now_repo"; then verdict=other; fi
+  if [ "$verdict" = same ] && [ -n "$by" ] && [ -n "$now_by" ] && [ "$by" != "$now_by" ]; then verdict=other; fi
+  [ "$verdict" = same ] && return 0
+  local r h b a; read -r r h b a <<< "$now_line"
+  WHY="the row $work now holds another hand-in, which reads $r: the head ${h:0:12} on the branch $b${now_repo:+ in $now_repo} under the try ${a:0:12}, not the head ${head:0:12} on the branch $branch this landing published at ${commit:0:12}: a landing closes only the hand-in it published; nothing finished the row, which stays handed in for its next landing"
+  return 1
+}
+# lane_same_repo <a> <b>: the two folders are of one repository (the same git folder), else the same path as written
+lane_same_repo() {
+  local a b
+  a=$(cd "$1" 2> /dev/null && cd "$(git rev-parse --git-common-dir 2> /dev/null)" 2> /dev/null && pwd -P) || a=$1
+  b=$(cd "$2" 2> /dev/null && cd "$(git rev-parse --git-common-dir 2> /dev/null)" 2> /dev/null && pwd -P) || b=$2
+  [ "$a" = "$b" ]
+}
+
+# lane_land_close <builder> <work> <commit> <branch> <scan> [<try>] [<head>] [<repo>] [<by>]: what lane_land does once
+# the landing landed: the row's finish and the table's export, with its answer (WHY, and green or red); run by the caller,
+# or by the landing itself in the step the caller left (lane_land_leave). <try>: the try the landing carries (its
+# hand-in's, TEAM3-02); the finish closes that try and no other; none: the try the read sees, as a landing kept before
+# tries. <head>, <repo>, <by>: the hand-in the landing published (TEAM4-01): the finish closes the row only while that
+# hand-in is the one it holds (lane_land_published); none: as before, the try alone
 lane_land_close() {
-  local name=$1 work=$2 commit=$3 branch=$4 scan=$5 try=${6:-} line undone="" state holder seen
+  local name=$1 work=$2 commit=$3 branch=$4 scan=$5 try=${6:-} head=${7:-} repo=${8:-} by=${9:-} line undone="" state holder seen
   line="$work landed at $commit from $branch ($scan)"
   # the landing stands from here on: a refusal of the row's read or of its finish is said, and the table is exported
   # all the same (TEAM-15); the answer is then red, the row not done. GREEN ONLY WITH THE ROW CLOSED (TEAM-16): finished
@@ -1010,6 +1064,12 @@ lane_land_close() {
       # open try is another (the Owner reassigned it and a new session accepted, even under the same person): that
       # try is not this landing's to finish, and it stands open
       WHY="the row $work is held under the try ${seen:-none}, not the try $try this landing was handed in under: a landing closes its own try only; nothing finished it"
+    elif { [ "$state" = Taken ] || [ "$state" = Blocked ]; } && [ "$holder" = "$LEAD" ] && [ -n "$head" ] \
+      && ! lane_land_published "$work" "$commit" "$branch" "$try" "$head" "$repo" "$by"; then
+      # A LANDING CLOSES ONLY THE HAND-IN IT PUBLISHED (TEAM4-01): under the same try the holder handed in another head
+      # while this one was in flight; that hand-in stands with its own branch and head and no commit, and its own
+      # landing closes the row (WHY says which, or that the read was refused)
+      :
     elif { [ "$state" = Taken ] || [ "$state" = Blocked ]; } && [ "$holder" = "$LEAD" ]; then
       # the finish names the try this read saw (TEAM2-07): when the Owner reassigned the row since and a new session
       # accepted the next try, even under the same person, the Gate refuses this finish and the new try stands open
@@ -1096,7 +1156,7 @@ lane_land_after() {
   flock -n "$LAND_LEFT.caller" true 2> /dev/null || return 0
   T=$(mktemp -d) || return 1
   SEAT_ONLY=1; [ -n "${SEAT_WHO:-}" ] || SEAT_WHO="$LEAD=$1"
-  WHY=""; lane_land_close "$1" "$2" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN" "${LAND_ATTEMPT:-}"; rc=$?
+  WHY=""; lane_land_close "$1" "$2" "$LAND_COMMIT" "$LAND_BRANCH" "$LAND_SCAN" "${LAND_ATTEMPT:-}" "${LAND_HEAD:-}" "$PWD"; rc=$?
   rm -rf "$T"
   return "$rc"
 }

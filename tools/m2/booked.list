@@ -106,3 +106,5 @@ TEAM3-06 bash tools/m2/team3_disconnect_at_accept.sh
 TEAM3-07 bash tools/m2/team3_landing_record.sh build
 TEAM3-08 bash tools/m2/team3_landing_record.sh after
 TEAM3-09 bash tools/m2/sessions_recall_no_match.sh
+# the fourth team read (TEAM4-01 to TEAM4-07), each line added by the row that lands its finding
+TEAM4-01 bash tools/m2/team4_cross_disconnect_replace.sh
