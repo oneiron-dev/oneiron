@@ -24,13 +24,15 @@ DIRECTION.md are called with tcall; notes.create of a plan or a result with call
    until state is Ended: reads "done command passed" (exit 0 WITH the expected output), or why not. Commit first: the run's
    receipt holds the commit the worktree stood at. A failed run is mended and run again under the same task.
 8. Hand in: `tcall program.hand_in '{"work":"<task>","repo":"<repository>","branch":"row/<id>","head":"<commit>"}'`.
-9. Land: `tcall program.land '{"work":"<task>","target":"<the lane's branch>","remote":"<the lane's inside remote>",
-   "private":"<this machine's own patterns>"}'` (it takes only a passed run of exactly the handed-in head, else it is
-   refused as program.no_passed_run, and the landing names the receipt it took), then `tcall program.landing '"<task>"'`
-   until it is no longer landing:
-   landed with its commit; stopped by the scan (the file named); handed back (the files of the conflict named: merge, again).
-10. Close the row: `call notes.create` with kind result (naming the commit); `tcall tasks.finish '{"task":"<task>",
-    "attempt":null,"result":"landed <commit>","behind":null,"judged":null}'`.
+9. Land: `bash tools/m2/lane.sh land <builder> <task> "<the lane's branch>" "<the lane's inside remote>" "<this machine's own
+   patterns>"` (the landing at the door: program.land as the builder, waited for; it takes only a passed run of exactly
+   the handed-in head, else it is refused as program.no_passed_run, and the landing names the receipt it took): landed
+   with its commit, and the row's task done ("landed at <commit> from <branch>"); stopped by the scan (the file named);
+   handed back (the files of the conflict named: merge, again). Landed, THE TABLE IS EXPORTED whole outside the vault (row
+   lane-table-export: table-<time>.json at the setting M2_TABLE_EXPORT, else the record table-export beside the vault;
+   table.json links the newest, every one before stands under its time). A failed export is said on the landing's line
+   ("THE TABLE'S EXPORT FAILED: ...") and the landing stands: `lane.sh export` writes it again.
+10. Close the row: `call notes.create` with kind result (naming the commit).
 11. Keep the turn: `printf 'asked: %s\ndone and said: %s\n' "$TASK" "$RESULT" | $P hook end` (it names the notes written).
 `M1_HOST_B=<B> bash tools/m2/first_row.sh` reads all of it back on A and on B.
 WHAT THE SWITCH STILL NEEDS (the Orchestrator's): the sqlite table stays the lane's record until then.

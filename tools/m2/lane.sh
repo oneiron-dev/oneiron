@@ -21,13 +21,27 @@
 #                                             its dependencies and is ready only when each has a result; a landed, closed or
 #                                             answered row is Done; a claimed row is taken by its claimer's seat when the
 #                                             claimer is attached, else held; a question is held. A second pass (tasks.revise)
-#                                             sets each open row's order as the priority and its wiring. Each note file
+#                                             sets each row's order as the priority (at most 255), and an open row's wiring. Each note file
 #                                             becomes a note titled "<file name> <sha256's first 12>" when none of that title
 #                                             is there. Run again, whole or after a cut at any row, it makes nothing new and
 #                                             ends green; what is done is recorded in `imported` beside the vault.
+#   bash tools/m2/lane.sh export [<destination>]  THE TABLE'S EXPORT (row lane-table-export): the door's read of the table
+#                                             at its place (every row: id, state, order, piece, steps, done and expect,
+#                                             depends, attempts, claim, branch, commit, questions and answers) written as one
+#                                             file table-<time>.json, whole and then renamed, in the destination: a local
+#                                             folder or an ssh target <host>:<folder>; with none named, the setting
+#                                             M2_TABLE_EXPORT, else the record `table-export` beside the vault. table.json
+#                                             there links the newest; every export before it stands under its time. The
+#                                             file is a rows list: `import` takes it into a fresh vault as it is.
+#   bash tools/m2/lane.sh land <builder> <work> <target> <remote> <private>
+#                                             THE LANDING AT THE DOOR: program.land of the handed-in work as the builder,
+#                                             waited for; landed, its row's task is done ("landed at <commit> from
+#                                             <branch>") and the table is exported as `export` does. A failed export is
+#                                             said by name on the landing's line ("THE TABLE'S EXPORT FAILED: ...") and
+#                                             does not undo the landing.
 # Each verb's last line is "lane <verb> green: ..." or "lane <verb> red: ..."; exit 0, 1, 2.
-# Sourced (tools/m2/lane_attach.sh, tools/m2/table_import.sh), it defines lane_builder, table_place and lane_import and
-# does nothing else.
+# Sourced (tools/m2/lane_attach.sh, tools/m2/table_import.sh, tools/m2/table_export.sh), it defines lane_builder,
+# table_place, lane_import, lane_read_table, lane_export and lane_land and does nothing else.
 set -uo pipefail
 M2_LANE_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=attach.sh
@@ -75,8 +89,8 @@ lane_import() {
   local at=${TABLE:-$COMPANY}
   local rec=$FA/imported opened=0 found=0 kept=0 wired=0 moved=0 notes=0 f id task order want
   touch "$rec"
-  # the rows, in their order: "<order> <id>" a line
-  python3 -I -c 'import json, sys; [print(n, r["id"]) for n, r in enumerate(json.load(open(sys.argv[1])), 1)]' "$rows" > "$T/ids" 2> "$T/ids.err" \
+  # the rows, in their order: "<order> <id>" a line (a row's own order when the list gives one: an export of the table)
+  python3 -I -c 'import json, sys; [print(r["order"] if isinstance(r.get("order"), int) and r["order"] > 0 else n, r["id"]) for n, r in enumerate(json.load(open(sys.argv[1])), 1)]' "$rows" > "$T/ids" 2> "$T/ids.err" \
     || { WHY="the rows file $rows is not a JSON list of rows: $(first "$T/ids.err")"; return 1; }
   # args <create|revise> <id> <order> [<task>]: a row's call, from the rows file and what the record holds. A row's
   # task is found by its row id: tasks.create names the caller's key "lane row <id>", so a create made again (its
@@ -92,6 +106,7 @@ import json, os, sys
 rows, rec, fa, how, rid, order = sys.argv[1:7]
 listed = json.load(open(rows)); r = next(x for x in listed if x["id"] == rid); ids = {x["id"] for x in listed}
 have = dict(l.split()[1:3] for l in open(rec) if l.startswith("row "))
+moved = dict(l.split()[1:3] for l in open(rec) if l.startswith("moved ") and len(l.split()) > 2)
 state, kind = r.get("state") or "open", r.get("kind") or "build"
 claimer = r.get("claimed_by") or ""
 seat = bool(claimer) and os.path.isfile(os.path.join(fa, "lead-" + claimer + ".made"))
@@ -107,6 +122,8 @@ deps = [d for d in (r.get("depends_on") or "").split(",") if d]
 inside = [d for d in deps if d in ids]
 outside = list(r.get("waits_outside") or []) + [d for d in deps if d not in ids and d not in (r.get("waits_outside") or [])]
 waits = [have[d] for d in inside if d in have] if how_now == "open" else []
+if how_now == "done" and kind == "build":  # a done row keeps its dependencies that are done before it (they never hold a take)
+    waits = [have[d] for d in inside if d in have and moved.get(d) == "Done"]
 open_to_take = how_now in ("done", "take") or (how_now == "open" and not outside and len(waits) == len(inside))
 limits = ["waits on the row " + d + " of the lane's table, not in this import" for d in outside] if how_now == "open" else []
 if how_now == "held":
@@ -120,13 +137,18 @@ if how == "create":
                 "limits": limits, "read_first": [], "done_means": done_means, "ask_when": []},
       "parent": None, "waits_on": waits, "due": None, "type_ref": None, "assignee": None, "open_to_take": open_to_take,
       "watch": False, "origin": None, "written_from": [], "caller_key": list(("lane row " + rid).encode())}))
-    result = {"landed": "landed at " + (r.get("landed_commit") or "-"), "closed": "closed in the lane's table", "answered": "answered: " + (r.get("answer") or "")}.get(state, "")
+    result = {"landed": "landed at " + (r.get("landed_commit") or "-") + (" from " + r["branch"] if r.get("branch") else ""), "closed": "closed in the lane's table", "answered": "answered: " + (r.get("answer") or "")}.get(state, "")
     print("move %s %s %s" % (how_now if how_now in ("done", "take") else "-", claimer or "-", result), file=sys.stderr)
 elif how_now == "open":
     print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None, "limits": None, "read_first": None,
       "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": waits,
       "open_to_take": open_to_take}))
     print("set %s %s %s %s" % (rid, order, "open" if open_to_take else "held", ",".join(waits) or "-"), file=sys.stderr)
+else:  # a row done, taken or held keeps the table's order too (its priority), its wiring as it was made
+    print(json.dumps({"task": sys.argv[7], "line": None, "objective": None, "intent": None, "limits": None, "read_first": None,
+      "done_means": None, "ask_when": None, "priority": min(int(order), 255), "expected": None, "waits_on": None,
+      "open_to_take": None}))
+    print("set %s %s %s -" % (rid, order, how_now), file=sys.stderr)
 PY
   }
   # first pass: each row not opened yet is opened, in the order of the list; a row to be done or taken is moved
@@ -166,7 +188,7 @@ PY
     task=$(sed -n "s/^row $id \([^ ]*\) .*/\1/p" "$rec" | tail -1)
     args revise "$id" "$order" "$task" > "$T/args" 2> "$T/want" || { WHY="the row $id is not read from $rows: $(first "$T/want")"; return 1; }
     want=$(cat "$T/want")
-    [ -n "$want" ] || continue   # a row done, taken or held: no order, no wiring
+    [ -n "$want" ] || continue
     if [ "$(grep "^set $id " "$rec" | tail -1)" = "$want" ]; then continue; fi
     ask "tasks.revise of the row $id to its order $order and its wiring" "$T/order" oa call tasks.revise --place "$at" "$(cat "$T/args")" || return 1
     printf '%s\n' "$want" >> "$rec"
@@ -193,10 +215,148 @@ print(json.dumps({"kind": "observation", "title": sys.argv[1], "text": open(sys.
   return 0
 }
 
+# lane_read_table <out>: THE DOOR'S READ OF THE TABLE, as the Owner at A's door at the table's place (TABLE): every task
+# there, page after page, with its brief's priority, its tries and the landing kept under its work id (program.landing),
+# written to <out> as one JSON list in the form `rows` prints (so `import` takes it as it is), each row with its order,
+# attempts and branch beside: id, kind, state, order, piece, steps, done, expect, depends_on, attempts, claimed_by,
+# branch, landed_commit, question, about, default, answer, waits_outside. The rows with an order first, by it; then the
+# rest by id.
+lane_read_table() {
+  local out=$1 after=null n=0 nx task d=$T/door
+  rm -rf "$d"; mkdir -p "$d"
+  while :; do
+    ask "tasks.list at the table's place on A" "$d/list.$n" oa call tasks.list --place "$TABLE" "{\"asked\":null,\"origin\":null,\"role\":null,\"live_only\":false,\"count\":0,\"after\":$after,\"ready_only\":false}" || return 1
+    nx=$(python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d = d.get("output", d); print(d.get("next") or "")' "$d/list.$n") \
+      || { WHY="tasks.list at the table's place answered no list: $(first "$d/list.$n")"; return 1; }
+    [ -n "$nx" ] || break
+    after="\"$nx\""; n=$((n + 1)); [ "$n" -lt 400 ] || { WHY="tasks.list at the table's place did not end in 400 pages"; return 1; }
+  done
+  python3 -I -c '
+import glob, json, sys
+for f in sorted((f for f in glob.glob(sys.argv[1] + "/list.*") if f.rsplit(".", 1)[1].isdigit()), key=lambda f: int(f.rsplit(".", 1)[1])):
+    d = json.load(open(f)); d = d.get("output", d)
+    for (_, t) in d["tasks"]: print(t["task"])' "$d" > "$d/ids" || { WHY="the tasks at the table's place do not read"; return 1; }
+  while read -r task; do
+    ask "tasks.brief of $task at the table's place on A" "$d/brief.$task" oa call tasks.brief --place "$TABLE" "{\"task\":\"$task\",\"revision\":0}" || return 1
+    ask "tasks.tries of $task at the table's place on A" "$d/tries.$task" oa call tasks.tries --place "$TABLE" "{\"task\":\"$task\"}" || return 1
+    if ! oa call program.landing --place "$TABLE" "\"$task\"" > "$d/landing.$task" 2> "$d/landing.$task.err"; then
+      grep -q 'program.not_handed_in' "$d/landing.$task.err" "$d/landing.$task" \
+        || { WHY="program.landing of $task at the table's place on A was refused: $(first "$d/landing.$task.err" "$d/landing.$task")"; return 1; }
+      : > "$d/landing.$task"
+    fi
+  done < "$d/ids"
+  python3 -I - "$d" "$FA" "$out" 2> "$T/door.err" <<'PY' || { WHY="the door's read of the table was not written: $(first "$T/door.err")"; return 1; }
+import glob, json, os, re, sys
+d, fa, out = sys.argv[1:4]
+def output(f):
+    try: x = json.load(open(f))
+    except Exception: return None
+    return x.get("output", x) if isinstance(x, dict) else x
+who = {}  # person id -> builder name, from the attachments beside the vault
+for f in glob.glob(os.path.join(fa, "lead-*.made")):
+    p = [l.split("=", 1)[1].strip() for l in open(f) if l.startswith("person=")]
+    if p: who[p[0]] = os.path.basename(f)[len("lead-"):-len(".made")]
+tasks = [t for f in sorted((f for f in glob.glob(d + "/list.*") if f.rsplit(".", 1)[1].isdigit()), key=lambda f: int(f.rsplit(".", 1)[1])) for (_, t) in output(f)["tasks"]]
+line = {t["task"]: t["line"] for t in tasks}
+QUESTION = re.compile(r"^a question of the lane's table about (.*): answered by the Owner, never taken$")
+OUTSIDE = re.compile(r"^waits on the row (.*) of the lane's table, not in this import$")
+rows = []
+for t in tasks:
+    brief = output(d + "/brief." + t["task"]) or {}
+    b = brief.get("brief") or t.get("brief") or {}
+    limits, means = b.get("limits") or [], (b.get("done_means") or []) + ["", ""]
+    about = next((m.group(1) for m in map(QUESTION.match, limits) if m), None)
+    outside = [m.group(1) for m in map(OUTSIDE.match, limits) if m]
+    result = (t.get("result") or {}).get("text") or ""
+    landing = output(d + "/landing." + t["task"]) or {}
+    tries = output(d + "/tries." + t["task"]) or {}
+    done, taken = t["state"] == "Done", t["state"] == "Taken"
+    m = re.match(r"^landed at (\S+)(?: from (\S+))?$", result)
+    commit = landing.get("commit") or (m.group(1) if m and m.group(1) != "-" else "")
+    branch = landing.get("branch") or (m.group(2) if m and m.group(2) else "")
+    if about is not None:
+        kind, state = "question", "answered" if done else "open"
+    else:
+        kind = "build"
+        state = ("landed" if m else "closed") if done else ("handed_in" if landing.get("reads") == "handed-in" else "claimed") if taken else "open"
+    holder = t.get("holder") or ""
+    steps = b.get("intent", "")[len("unblocks step "):] if b.get("intent", "").startswith("unblocks step ") else ""
+    steps = "" if steps == "-" else steps
+    deps = [line.get(w, w) for w in t.get("waits_on") or []] + outside
+    rows.append({"id": t["line"], "kind": kind, "state": state, "order": brief.get("priority") or None,
+        "piece": b.get("objective", "") if kind == "build" else "", "steps": steps,
+        "done": means[0] if kind == "build" else "", "expect": means[1] if kind == "build" else "",
+        "depends_on": ",".join(deps), "attempts": len(tries.get("tries") or []),
+        "claimed_by": who.get(holder, holder) if taken else "", "branch": branch, "landed_commit": commit if kind == "build" else "",
+        "question": b.get("objective", "") if kind == "question" else "", "about": about or "",
+        "default": means[0] if kind == "question" else "", "answer": means[1] if kind == "question" else "",
+        "waits_outside": outside})
+rows.sort(key=lambda r: (r["order"] is None, r["order"] or 0, r["id"]))
+json.dump(rows, open(out, "w"), indent=1, sort_keys=True)
+open(out, "a").write("\n")
+PY
+}
+
+# lane_export_to: the destination of the table's export, a setting: M2_TABLE_EXPORT, else the first line of the record
+# `table-export` beside the vault (the Orchestrator writes it at the switch): a local folder, or an ssh target <host>:<folder>
+lane_export_to() { printf '%s' "${M2_TABLE_EXPORT:-$(head -1 "$FA/table-export" 2>/dev/null)}"; }
+
+# lane_export [<destination>]: THE TABLE WRITTEN WHOLE OUTSIDE THE VAULT. The door's read of the table (lane_read_table)
+# is written as one file table-<its time>.json in the destination: written whole under a hidden name, then linked to its
+# own name (never over a file that stands), and table.json, a link, turned to it by a rename. Every export before it is
+# kept under its time. EXPORTED: where it stands; WHY: the reason when it failed.
+lane_export() {
+  local to=${1:-$(lane_export_to)} file sum back host dir
+  EXPORTED=""
+  [ -n "$to" ] || { WHY="no destination is set (M2_TABLE_EXPORT, or the record table-export beside the vault)"; return 1; }
+  lane_read_table "$T/export.json" || return 1
+  file="table-$(date -u +%Y%m%dT%H%M%S.%NZ).json"; sum=$(sha256sum < "$T/export.json" | cut -c1-64)
+  # put <folder> <file>: the export on standard input, written whole, linked to its name, table.json turned to it; then
+  # the sha256 of what stands under the name
+  local put='set -e; umask 077; mkdir -p -- "$1"; cd -- "$1"; cat > ".$2.part"; ln ".$2.part" "$2"; rm -f ".$2.part"
+ln -sfn "$2" ".table.json.next"; mv -T ".table.json.next" table.json; sha256sum < "$2" | cut -c1-64'
+  if [[ "$to" =~ ^[^/]+: ]]; then
+    host=${to%%:*}; dir=${to#*:}
+    back=$("${M1_SSH[@]}" "$host" "bash -c $(printf %q "$put") put $(printf %q "$dir") $file" < "$T/export.json" 2> "$T/export.err")
+  else
+    back=$(bash -c "$put" put "$to" "$file" < "$T/export.json" 2> "$T/export.err")
+  fi || { WHY="the export to $to was not written: $(first "$T/export.err")"; return 1; }
+  [ "$back" = "$sum" ] || { WHY="the export written to $to/$file reads back ${back:0:12}, not the ${sum:0:12} that was sent"; return 1; }
+  EXPORTED="$to/$file"; EXPORT_ROWS=$(python3 -I -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$T/export.json")
+}
+
+# lane_land <builder> <work> <target> <remote> <private>: THE LANDING AT THE DOOR, with the table's export after it. As
+# the builder at A's door at the table's place: program.land of the handed-in work, program.landing until it is no longer
+# landing (M2_LAND_SECS, 900 s); landed: the row's task, held by the builder, is finished with "landed at <commit> from
+# <branch>"; then the table is exported (lane_export). A failed export is said by name on the landing's line and does not
+# undo the landing. Green when it landed.
+lane_land() {
+  local name=$1 work=$2 target=$3 remote=$4 private=$5 reads="" i commit branch scan line
+  attached "$name" && table_place || return 1
+  ask "program.land of $work as $name on A" "$T/land" lead_a call program.land --place "$TABLE" \
+    "$(python3 -I -c 'import json, sys; print(json.dumps(dict(zip(("work", "target", "remote", "private"), sys.argv[1:]))))' "$work" "$target" "$remote" "$private")" || return 1
+  for i in $(seq 1 "${M2_LAND_SECS:-900}"); do
+    lead_a call program.landing --place "$TABLE" "\"$work\"" > "$T/landing" 2> "$T/landing.err"
+    reads=$(jget "$T/landing" reads 2> /dev/null); [ -n "$reads" ] && [ "$reads" != landing ] && break; sleep 1
+  done
+  [ "$reads" = landed ] || { WHY="the landing of $work reads ${reads:-nothing}: $(first "$T/landing.err" "$T/landing")"; return 1; }
+  commit=$(jget "$T/landing" commit); branch=$(jget "$T/landing" branch); scan=$(jget "$T/landing" scan)
+  line="$work landed at $commit from $branch ($scan)"
+  ask "tasks.get of $work at the table's place" "$T/land.task" oa call tasks.get --place "$TABLE" "{\"task\":\"$work\"}" || return 1
+  if [ "$(jget "$T/land.task" state)" = Taken ] && [ "$(jget "$T/land.task" holder)" = "$LEAD" ]; then
+    ask "tasks.finish of $work as $name" "$T/land.finish" lead_a call tasks.finish --place "$TABLE" \
+      "$(python3 -I -c 'import json, sys; print(json.dumps({"task": sys.argv[1], "attempt": None, "result": sys.argv[2], "behind": None, "judged": None}))' "$work" "landed at $commit from $branch")" || return 1
+    line="$line; its row is done"
+  fi
+  if lane_export; then WHY="$line; the table exported whole to $EXPORTED ($EXPORT_ROWS rows)"
+  else WHY="$line; THE TABLE'S EXPORT FAILED: $WHY (the landing stands)"; fi
+  return 0
+}
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 export M2_VAULT=lane M2_VAULT_SAYS="The Engine lane's own vault"
 HERE=$M2_LANE_HERE
-usage() { sed -n '2,31p' "$0"; exit 2; }
+usage() { sed -n '2,45p' "$0"; exit 2; }
 VERB=${1:-}; [ $# -gt 0 ] && shift
 case "$VERB" in
   start|upgrade|status)
@@ -217,7 +377,7 @@ for r in rows:  # the whole table in its order; a dependency the table does not 
 print(json.dumps(rows))
 PY
     exit $? ;;
-  attach|import) ;;
+  attach|import|export|land) ;;
   *) usage ;;
 esac
 exec < /dev/null
@@ -236,6 +396,8 @@ lane_attach() {
 case "$VERB" in
   attach) [ $# -eq 1 ] || usage; lane_attach "$1" ;;
   import) [ $# -ge 2 ] || usage; trial_vault && attached "$1" && table_place && lane_import "$@" ;;
+  export) [ $# -le 1 ] || usage; trial_vault && table_place && lane_export "$@" && WHY="the table of the vault ${A_VAULT:0:12} exported whole to $EXPORTED ($EXPORT_ROWS rows)" ;;
+  land) [ $# -eq 5 ] || usage; trial_vault && lane_land "$@" ;;
 esac
 rc=$?
 if [ "$rc" = 0 ]; then echo "lane $VERB green: $WHY"; exit 0; else echo "lane $VERB red: ${WHY:-no answer}"; exit 1; fi
