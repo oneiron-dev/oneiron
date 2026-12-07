@@ -468,6 +468,50 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
     judge_power_under(read, verb, &verb.power, Reach::At(*place), actor, for_whom, place)
 }
 
+/// [`judge_power`] for one call, its input read. The one call it judges otherwise is a holder giving up its own
+/// Grant (DEC-0006 invariant 9, P-GATE-010; M2-20): the core's `grant.take_back` of a Grant whose holder is the
+/// person calling, for itself alone, stands on the holder itself (Grant's `Basis::Itself`, no Grant cited) and asks
+/// no power over anyone else's. [`judge_again`] asks the same at the write, and Grant's fold judges the act again
+/// (`may_restrict`: the holder restricts its own); the act is signed and recorded as every take-back is. Any other
+/// take-back, a call through a pack or for someone else, and every other verb are judged by [`judge_power`].
+pub fn judge_power_of_call(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, input: &InputRead) -> Result<Power, Refusal> {
+    match renounced_by_its_holder(read, verb, actor, for_whom, &input.args) {
+        Some(holder) => own_grant_given_up(read, verb, holder, &input.place),
+        None => judge_power(read, verb, actor, for_whom, &input.place),
+    }
+}
+
+/// The holder of the Grant a call takes back (`args`: its arguments), when that holder is the person calling for
+/// itself alone, the Grant is the holder's in `read`, and the verb is the core's take-back.
+fn renounced_by_its_holder(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, args: &[u8]) -> Option<Holder> {
+    let core_take_back = verb.name == powers::TAKE_BACK && verb.power == powers::TAKE_BACK && read.verbs.get(&verb.name).is_some_and(|row| row.owner == core_pack::CORE);
+    if !core_take_back || matches!(actor, ProvedActor::Invitee { .. }) {
+        return None;
+    }
+    let holder = actor.holder();
+    holder.as_person()?;
+    if holders_of(actor, for_whom) != [holder] {
+        return None;
+    }
+    let taken: core_grant::fold::TakeBack = postcard::from_bytes(args).ok()?;
+    read.folded.grant.grant(&taken.grant).filter(|(g, _)| g.holder == holder).map(|_| holder)
+}
+
+/// A yes that stands on its one holder itself and on no Grant: a holder's own give-up ([`judge_power_of_call`]).
+fn stands_on_its_holder(power: &Power) -> bool {
+    power.on_the_way.is_none() && matches!(power.allowed.under.as_slice(), [core_grant::Under { basis: core_grant::Basis::Itself, .. }])
+}
+
+/// The judgement of a holder's own give-up: the act runs under the holder alone, on the holder itself.
+fn own_grant_given_up(read: &ReadState, verb: &VerbDecl, holder: Holder, place: &Place) -> Result<Power, Refusal> {
+    let chain = parent_chain_of(read, place)?;
+    let role_table = role_table_in_force(read, &chain)?;
+    let holders = vec![holder];
+    let allowed = Allowed { under: vec![core_grant::Under { holder, basis: core_grant::Basis::Itself }], line_maxima: BTreeMap::new() };
+    let agent = agent_reach_of(read, &holders);
+    Ok(Power { power: verb.power.clone(), asked: holders.clone(), holders, on_the_way: None, place: *place, reach: Reach::At(*place), chain, role_table, allowed, agent })
+}
+
 /// What a pack's firing is judged under (card T17): the power its JOB declares, from the pack's own
 /// Grant, in place of the power of the verb of the same name; and the level its job is declared at:
 /// the vault's own for a job about nothing, the act's place for a subject's job.
@@ -1674,7 +1718,7 @@ pub(crate) fn judge_call(
     copy_may_act(read, &verb)?;
     let actor = prove_actor(read, req, origin, challenge)?;
     let input = read_input(&verb, req)?;
-    let power = judge_power(read, &verb, &actor, req.for_whom, &input.place)?;
+    let power = judge_power_of_call(read, &verb, &actor, req.for_whom, &input)?;
     let for_whom = req.for_whom.unwrap_or_else(|| actor.holder());
     let person = Some(for_whom).filter(|h| h.kind == HolderKind::Person).map(|h| h.id);
     let settings = settings_in_force(read, &row.owner, &power.chain, person)?;
@@ -1744,24 +1788,31 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     }
     let chain = parent_chain_of(read, &judged.power.place)?;
     let role_table = role_table_in_force(read, &chain)?;
-    let verdict = judge_all(
-        &judged.power.asked,
-        &judged.power.power,
-        &judged.power.reach,
-        &read.folded.grant,
-        &role_table,
-        people,
-        &chain,
-        read.times.authority,
-    );
-    let allowed = match verdict {
-        Verdict::Yes(a) => a,
-        Verdict::No(r) => return Err(ended(format!("the power was not live at the write ({}): {}", r.word, r.why))),
+    // A holder's own give-up stands on the holder at the write too: the Grant is still the caller's.
+    let allowed = if stands_on_its_holder(&judged.power) {
+        renounced_by_its_holder(read, &judged.verb, &judged.actor, Some(judged.for_whom), &judged.input.args)
+            .map(|_| judged.power.allowed.clone())
+            .ok_or_else(|| ended("the Grant given up is no longer the caller's own at the write".into()))?
+    } else {
+        let verdict = judge_all(
+            &judged.power.asked,
+            &judged.power.power,
+            &judged.power.reach,
+            &read.folded.grant,
+            &role_table,
+            people,
+            &chain,
+            read.times.authority,
+        );
+        let allowed = match verdict {
+            Verdict::Yes(a) => a,
+            Verdict::No(r) => return Err(ended(format!("the power was not live at the write ({}): {}", r.word, r.why))),
+        };
+        // Card T13 at the write as at the call: a pack's Grant counts only for the content hash in force NOW, so the commit
+        // never cites a Grant the first judgement would have set aside.
+        packs_grants_count(read, &judged.actor, &judged.power.asked, &judged.power.power, &judged.power.reach, &role_table, &chain, allowed)
+            .map_err(|r| ended(format!("the power was not live at the write ({}): {}", r.word, r.why)))?
     };
-    // Card T13 at the write as at the call: a pack's Grant counts only for the content hash in force NOW, so the commit
-    // never cites a Grant the first judgement would have set aside.
-    let allowed = packs_grants_count(read, &judged.actor, &judged.power.asked, &judged.power.power, &judged.power.reach, &role_table, &chain, allowed)
-        .map_err(|r| ended(format!("the power was not live at the write ({}): {}", r.word, r.why)))?;
     if judged.power.agent == AgentReach::Acts && judged.verb.is_write() && agent_reach_of(read, &judged.power.holders) == AgentReach::Proposes {
         return Err(ended("the machine is no longer named for the agent".into()));
     }

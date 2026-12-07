@@ -988,7 +988,7 @@ pub(crate) fn judge_flight(gate: &Gate, read: &ReadState, f: &Flight, decide_wai
         (Some(fp), _) => judge::judge_power_under(read, &verb, &fp.power, fp.reach.clone(), &f.actor, f.for_whom, &input.place)?,
         // Need G1: the port line lets the holders on the way reach this one entry; its power is the filler's to hold.
         (None, Origin::Nested { fills: Some(fill), .. }) => judge::judge_fill_power(read, &verb, judge::pack_holder(&f.row.owner), &fill.on_the_way, &f.actor, f.for_whom, &input.place)?,
-        (None, _) => judge::judge_power(read, &verb, &f.actor, f.for_whom, &input.place)?,
+        (None, _) => judge::judge_power_of_call(read, &verb, &f.actor, f.for_whom, &input)?,
     };
     let for_whom = f.for_whom.unwrap_or_else(|| f.actor.holder());
     let person = Some(for_whom).filter(|h| h.kind == HolderKind::Person).map(|h| h.id);

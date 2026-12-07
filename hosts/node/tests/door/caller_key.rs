@@ -373,3 +373,66 @@ fn an_ask_is_kept_from_a_second_person_by_the_gates_judgement_not_by_a_secret_id
         stop(&f, host);
     }
 }
+
+// M2-20 of the batch read of M2, its booked check copied unchanged: the holder of a Grant gives it up with no power
+// over anyone else's (DEC-0006 invariant 9, P-GATE-010).
+#[test]
+fn m2_member_can_renounce_its_own_grant() {
+    use core_gate::core_body::part_b::grant::{Shown, SHOW, TAKE_BACK};
+    let f = Folders::new(); f.make(); let host = f.run_with_seats();
+    let folder = f.dir.path().join("mia");
+    let mia = let_in_with_own_key(&f, PersonKind::Human, "Mia", &folder);
+    done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(mia), Some(roles::MEMBER), Default::default(), Reach::Vault, GrantKind::Ordinary)));
+    never_ask_for_reversible_work(&f);
+    let shown = seat(&f, &["--as", folder.to_str().unwrap(), "call", SHOW.as_str(), "null"]);
+    let grants: Shown = done(&j!({"result": json(&shown)}));
+    let grant = grants.grants.iter().find(|(g,_)| g.holder == Holder::person(mia)).unwrap().0.id;
+    let res = seat(&f, &["--as", folder.to_str().unwrap(), "call", TAKE_BACK.as_str(), "--args-raw", &hex(&core_grant::fold::TakeBack {grant})]);
+    let word = json(&res).pointer("/data/word").cloned();
+    stop(&f, host);
+    assert!(res.status.success(), "a grantee renounces its own member grant: {word:?}");
+}
+
+/// M2-20, what the take-back of one's own reaches: a member gives up its OWN Grant and nobody else's. Mia's take-back
+/// of Jules's Grant is refused for the power she does not hold, and his Grant stands; her take-back of her own is
+/// done, its receipt names her as the actor, the Owner's `grant.show` shows her Grant ended and his standing, and she
+/// holds nothing after it (her next read is refused).
+#[test]
+fn a_member_gives_up_its_own_grant_and_nobody_elses() {
+    use core_gate::core_body::part_b::grant::{SHOW, Shown, TAKE_BACK};
+    use core_grant::GrantState;
+    let f = Folders::new();
+    f.make();
+    let host = f.run_with_seats();
+    let mut members = Vec::new();
+    for name in ["Mia", "Jules"] {
+        let folder = f.dir.path().join(name);
+        let person = let_in_with_own_key(&f, PersonKind::Human, name, &folder);
+        done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(person), Some(roles::MEMBER), Default::default(), Reach::Vault, GrantKind::Ordinary)));
+        members.push((folder, person));
+    }
+    never_ask_for_reversible_work(&f);
+    let [(folder, mia), (_, jules)] = members.as_slice() else { panic!("two members") };
+    let folder = folder.to_str().expect("a path");
+    let shown = || -> Shown { done(&owner(&f, SHOW, &())) };
+    let grant_of = |who: PersonId| shown().grants.iter().find(|(g, _)| g.holder == Holder::person(who)).map(|(g, s)| (g.id, *s)).expect("a Grant of the member");
+    let state_of = |who: PersonId| shown().grants.iter().find(|(g, _)| g.holder == Holder::person(who)).map(|(_, s)| *s).expect("a Grant of the member");
+    let ((hers, _), (his, _)) = (grant_of(*mia), grant_of(*jules));
+    let take_back = |grant| seat(&f, &["--as", folder, "call", TAKE_BACK.as_str(), "--args-raw", &hex(&core_grant::fold::TakeBack { grant })]);
+
+    let refused = take_back(his);
+    assert!(!refused.status.success(), "a member does not take back another member's Grant: {}", text(&refused.stdout));
+    assert_eq!(json(&refused).pointer("/data/word").and_then(Value::as_str), Some("grant.missing_power"), "{}", text(&refused.stdout));
+    assert_eq!(state_of(*jules), GrantState::Standing, "his Grant stands");
+
+    let given_up = take_back(hers);
+    assert!(given_up.status.success(), "she gives up her own: {} {}", text(&given_up.stdout), text(&given_up.stderr));
+    let answer = json(&given_up);
+    assert_eq!(answer["answer"], "done", "{answer}");
+    assert!(acted_as(&answer, *mia), "the act is recorded as hers: {answer}");
+    assert_eq!(state_of(*mia), GrantState::Ended, "her Grant is ended");
+    assert_eq!(state_of(*jules), GrantState::Standing, "his Grant still stands");
+    let after = seat(&f, &["--as", folder, "call", SHOW.as_str(), "null"]);
+    assert!(!after.status.success(), "she holds nothing after it: {}", text(&after.stdout));
+    stop(&f, host);
+}
