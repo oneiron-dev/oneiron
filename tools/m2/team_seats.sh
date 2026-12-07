@@ -211,27 +211,20 @@ session() {
     [ "$(field "$L.read" '[d["passed"], d["commit"]]')" = "[true, \"$head\"]" ] \
       || { WHY="$S's run of its head ${head:0:12} does not read passed at that commit: $(first "$L.read.err" "$L.read")"; return 1; }
     receipt=$(field "$L.read" 'd["receipt"]')
-    # a landing refused only because the remote moved under it (another seat landed first: the landing of the program
-    # pack takes no turn a repository: q51) is handed in and landed again, as a builder does
-    # after a refused landing; each such re-land is counted and named in the line
-    local tries=0
-    while :; do
-      tries=$((tries + 1))
-      lead_a call program.hand_in --place "$TABLE" "{\"work\":\"$task\",\"repo\":\"$REPO\",\"branch\":\"row/seat-$n\",\"head\":\"$head\"}" > "$L.hand" 2> "$L.hand.err" \
-        && [ "$(field "$L.hand" 'd["reads"]')" = handed-in ] || { WHY="$S's program.hand_in of row/seat-$n (try $tries) did not read handed-in: $(first "$L.hand.err" "$L.hand")"; return 1; }
-      lead_a call program.land --place "$TABLE" "{\"work\":\"$task\",\"target\":\"main\",\"remote\":\"$REMOTE\",\"private\":\"\"}" > "$L.land" 2> "$L.land.err" \
-        || { WHY="$S's program.land of row/seat-$n (try $tries) was refused: $(first "$L.land.err" "$L.land")"; return 1; }
-      for i in $(seq 1 240); do
-        lead_a call program.landing --place "$TABLE" "\"$task\"" > "$L.landing" 2> "$L.landing.err"; st=$(field "$L.landing" 'd["reads"]')
-        [ -n "$st" ] && [ "$st" != landing ] && break; sleep 1
-      done
-      [ "$st" = failed ] && [ "$tries" -lt 12 ] || break
-      [[ "$(field "$L.landing" 'd["why"]')" == "the push of "*" was refused; the scan had 0 hits" ]] || break
-      echo "$S $(field "$L.landing" 'd["why"]')" >> "$T/relanded"; sleep "0.$(( RANDOM % 9 + 1 ))"
+    # landings into one repository take turns (row land-one-at-a-time): each seat lands at its FIRST call; a refused
+    # push is red, and nothing is handed in or landed again
+    local tries=1
+    lead_a call program.hand_in --place "$TABLE" "{\"work\":\"$task\",\"repo\":\"$REPO\",\"branch\":\"row/seat-$n\",\"head\":\"$head\"}" > "$L.hand" 2> "$L.hand.err" \
+      && [ "$(field "$L.hand" 'd["reads"]')" = handed-in ] || { WHY="$S's program.hand_in of row/seat-$n did not read handed-in: $(first "$L.hand.err" "$L.hand")"; return 1; }
+    lead_a call program.land --place "$TABLE" "{\"work\":\"$task\",\"target\":\"main\",\"remote\":\"$REMOTE\",\"private\":\"\"}" > "$L.land" 2> "$L.land.err" \
+      || { WHY="$S's program.land of row/seat-$n was refused: $(first "$L.land.err" "$L.land")"; return 1; }
+    for i in $(seq 1 900); do
+      lead_a call program.landing --place "$TABLE" "\"$task\"" > "$L.landing" 2> "$L.landing.err"; st=$(field "$L.landing" 'd["reads"]')
+      [ -n "$st" ] && [ "$st" != landing ] && break; sleep 1
     done
     commit=$(field "$L.landing" 'd["commit"]')
     [ "$st" = landed ] && [[ "$commit" =~ ^[0-9a-f]{40}$ ]] && [ "$(field "$L.landing" 'd["receipt"]')" = "$receipt" ] \
-      || { WHY="$S's landing of row/seat-$n (try $tries) does not read landed with a commit and its run's receipt ${receipt:0:12}: $(first "$L.landing.err" "$L.landing")"; return 1; }
+      || { WHY="$S's landing of row/seat-$n at its first call does not read landed with a commit and its run's receipt ${receipt:0:12}: $(first "$L.landing.err" "$L.landing")"; return 1; }
   fi
   # hook end with its session id: the long turn kept
   lead_a hook end --session "$sess" --place "$COMPANY" --room "$ROOM" < "$T/s.$S.loop" > "$L.end" 2> "$L.end.err"
@@ -294,7 +287,7 @@ check() {
     # shellcheck disable=SC1090
     . "$M2_TEAM_MORE" && team_more || { WHY="${WHY:-team_more of $M2_TEAM_MORE said red}"; return 1; }
   fi
-  WHY="$SEATS builder keys attached (a place and a room each) to the vault ${A_VAULT:0:12}; a table of $ROWS imported; at once $NSESS sessions ($SEATS keys, seat-8 two sessions under one key, the second started once the first's start returned): each seat took a different row (held by it alone, the next seat's take refused 'taken by'), wrote a plan, one named write sent twice (one note) and a result, no note lost or doubled; ran its head through the Engine (passed), handed in and landed through its keyed door with that receipt ($(cat "$T/relanded" 2>/dev/null | wc -l) landing(s) refused because another seat's landing moved the remote first, each handed in and landed again: the program pack's landing takes no turn a repository); each session kept a turn of $TURN_BYTES bytes and read it back whole on B ($M1_HOST_B), naming its three notes once each, seat-8's two sessions each their own; the remote's main carries the $SEATS seats' files"
+  WHY="$SEATS builder keys attached (a place and a room each) to the vault ${A_VAULT:0:12}; a table of $ROWS imported; at once $NSESS sessions ($SEATS keys, seat-8 two sessions under one key, the second started once the first's start returned): each seat took a different row (held by it alone, the next seat's take refused 'taken by'), wrote a plan, one named write sent twice (one note) and a result, no note lost or doubled; ran its head through the Engine (passed), handed in and landed through its keyed door with that receipt (each at its first call: landings into one repository take turns); each session kept a turn of $TURN_BYTES bytes and read it back whole on B ($M1_HOST_B), naming its three notes once each, seat-8's two sessions each their own; the remote's main carries the $SEATS seats' files"
 }
 
 if check; then echo "team_seats: green ($WHY)"; exit 0; else echo "team_seats: red: ${WHY:-no answer}"; exit 1; fi
