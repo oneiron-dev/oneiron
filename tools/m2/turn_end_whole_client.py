@@ -27,6 +27,7 @@ import mcp_client  # noqa: E402
 from mcp_client import Red, Session, opened  # noqa: E402
 
 mcp_client.NEEDED = ["talk_read_room", "talk_read_turn", "reply_more"]
+WROTE = "wrote: "
 PAGED = re.compile(r"^\[reply_more: (\d+) bytes left, cursor ([^\s:\]]+)")
 OPENED = "turn started with the vault's recall"
 
@@ -118,6 +119,17 @@ def check(reader, room, e):
         if sha(asked) != sha(task):
             raise Red(f"the turn of {e['name']}: its start's message holds {len(asked.encode())} bytes of the task, not the task's {len(task.encode())} byte for byte (its last 120: {asked[-120:]!r})")
         said = "".join(texts[1:])
+        if "wrote" in e:
+            # (tools/m2/team_seats.sh) the end adds hook end's line naming the notes the person wrote since the start:
+            # each note of e["wrote"] once, any other only from e["wrote_also"] (a second session under the same key)
+            said, _, line = said.rpartition("\n" + WROTE)
+            ids = [w.split(" ")[-1] for w in line.split(", ")] if said else []
+            for w in e["wrote"]:
+                if ids.count(w) != 1:
+                    raise Red(f"the turn of {e['name']}: hook end's line names its note {w[:12]} {ids.count(w)} times, not once: {WROTE}{line[:300]}")
+            other = [w for w in ids if w not in e["wrote"] and w not in e.get("wrote_also", [])]
+            if other or len(ids) != len(set(ids)):
+                raise Red(f"the turn of {e['name']}: hook end's line names notes not its own, or one twice: {WROTE}{line[:300]}")
         if sha(said) != sha("done and said: " + result):
             raise Red(f"the turn of {e['name']}: its end's messages hold {len(said.encode())} bytes, not 'done and said: ' and the result's {len(result.encode())} byte for byte (its last 120: {said[-120:]!r})")
         kept = "asked: " + asked + "\n" + said
