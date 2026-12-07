@@ -399,3 +399,13 @@ fn a_route_to_help_needs_the_row_the_text_comes_from_and_an_act_for_a_person() {
     let refusal = body().call(&verbs::JUDGE, &for_a_pack, &NoRows, &input(Some(about)), &NoCore).expect_err("no person concerned");
     assert_eq!(refusal.word, words::NO_PERSON_CONCERNED);
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 443a3eb9654c8cbb6a6fea3163dc9bed343c3409d6cc843d8f65074c900bdd3b");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

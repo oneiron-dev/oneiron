@@ -128,3 +128,13 @@ fn a_first_version_reads_all_it_reads_as_added() {
     let to = checked(0, &[read(1, 1), read(2, 2)], 3);
     assert_eq!(decide(None, (&[], &to)), Ok(Comparison::ReadsChanged { added: to.reads.clone(), removed: Vec::new() }));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 bb7f6fd79ab3fbaf0cbaa44c4bb62b4a589209917d67b81e5719868c2da60488");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

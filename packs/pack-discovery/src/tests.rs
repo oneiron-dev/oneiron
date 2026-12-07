@@ -81,3 +81,13 @@ fn every_power_the_packs_texts_name_is_a_published_verbs_own_name() {
     }
     assert!(PUBLISHED_VERBS.iter().any(|(verb, _)| *verb == jobs::CALLS.as_str()), "the watch calls a published verb");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 65b5c5e7815b90d38ca6ccffd1a536f9cf0c3bbdc75c6ae294cf60a302693c66");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

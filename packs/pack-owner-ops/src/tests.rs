@@ -31,3 +31,13 @@ fn each_skill_file_opens_with_its_folders_name_and_a_one_line_description_and_ha
         assert!(lines.any(|line| !line.trim().is_empty()), "{path}: words follow the fields");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 2a21e5a28d4efc3a5cfadc1e215317fe4a363cf6d86c2c1e1ae435c9c4625a48");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

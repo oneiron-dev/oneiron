@@ -434,3 +434,13 @@ fn the_stewardship_recipe_reads_a_follow_up_interval_below_1000_ms_as_the_defaul
     let stewardship = one_line(texts().into_iter().find(|(path, _)| *path == files::STEWARDSHIP).expect("the stewardship recipe").1);
     assert!(stewardship.contains("An interval below 1000 ms reads as the key's default") && !stewardship.contains("at least one second"));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.5.0 a05a1ace9f7a2f9f3215412767e9d3279a3161a4aa01c001373ba27ee26eea9e");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

@@ -365,3 +365,13 @@ mod binding {
         assert!(Binding::new(operation(), FROZEN, &[], signer()).is_err(), "no place at all");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 f6dc318533b2999cc022b778517a73a7b8cea5b12c4e8489809ca7032c10f47a");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

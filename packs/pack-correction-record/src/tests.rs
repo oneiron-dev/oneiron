@@ -291,3 +291,13 @@ fn the_tally_counts_outcomes_beside_the_mean_and_carries_a_weak_prior_from_the_l
     let other_weight = tally_of(&runs, None, 100);
     assert_eq!((other_weight.changed, other_weight.mean_size_per_mille, other_weight.left_out_of_mean), (3, None, 3), "no mean is absent, never 0, and the records left out are counted");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 4ef20fc164f51279c042798d58b298390c8c08e79dbfe2ed8a20c3654fb48eef");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

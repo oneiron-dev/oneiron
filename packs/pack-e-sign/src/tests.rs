@@ -257,3 +257,13 @@ fn the_expirys_job_is_tried_again_after_a_failed_try() {
     assert_eq!(d.jobs, [plain.clone().may_be_taken_again()]);
     assert_ne!(d.jobs, [plain], "a job that is not taken again would leave a deadline unserved after one failed firing");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 0749762a1dc34720c247266cff948604ddefe16af977540eba4ff5425079f032");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

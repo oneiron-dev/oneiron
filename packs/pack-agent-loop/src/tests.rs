@@ -261,3 +261,13 @@ fn the_opener_names_the_wakes_event_and_holds_no_clock_and_no_key() {
     let child = ChildStart { definition: id(b"definition"), version: 1, need: Name::new("loop.test_need"), prompt: RowKey::new(Name::new("talk.message"), vec![1]), narrowing: None, parent: None };
     assert_eq!(wake_line(&SeatRun { child: Some(child), ..woken("talk.message", MessageClass::FollowUp) }), None);
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 c8be0f26ffb165f6bbdf9bf1429bc3054f57a28a35a61911eb346a6f1d7d73a8");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

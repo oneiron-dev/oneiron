@@ -133,3 +133,13 @@ fn a_filler_that_names_a_path_outside_the_repository_is_refused() {
         assert!(plan(&changed, &[]).is_err(), "{bad:?} is refused");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 3f46fc85601b14adf5389baf2ca18a1b48f75f04c4866c877075d268e8caf518");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

@@ -264,3 +264,13 @@ fn a_mood_with_a_window_off_the_scale_gives_no_reading() {
     assert_eq!(Mood { whole: None, carried: false, parts: vec![part(0.5), part(f32::INFINITY)] }.reading(), None);
     assert_eq!(Mood { whole: None, carried: false, parts: vec![part(0.5), part(-0.5)] }.reading(), Some((Vad { valence: 0.0, arousal: 0.5, dominance: 0.5 }, false)));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 a28254e66c2a55d32c74b89fe07306a6c5963d02823274723f2fbdfd546ee7af");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

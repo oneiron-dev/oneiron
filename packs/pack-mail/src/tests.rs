@@ -194,3 +194,13 @@ fn the_copy_keys_the_one_fetch_job_reads_are_offered_at_the_vault_alone() {
         assert_eq!(key.places, [PlaceKind::Vault], "{name}");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 71b3e71f2d9849ae854ce71bed3dbc7a047dad6bcfbf360adab80cfe2cbf102d");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

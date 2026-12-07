@@ -205,3 +205,13 @@ mod whose_done_result_keeps {
         assert_eq!(read_by_the_pack(&resolved, done_by(ben)), (TaskState::Done, true), "with the fork resolved to Ben, his result keeps");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 fefba38c0cb5b0c98f4ccd8946faaf7fc9759e053e3cd715752ddf0a13a0ecd5");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

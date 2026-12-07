@@ -266,3 +266,13 @@ fn held_tags_sent_in_another_order_are_moved_onto_the_turns_messages_or_refused_
     let past = onto_shown(&shown, &sent, &answer(vec![span(2, 0, 3)])).expect("moved");
     assert_eq!(check_moved(&shown, &past, LABEL_MAX), Err(Fault::UnknownMessage));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 5bfc78a6489e3ba721ea6e3b2e701733d8f458ce8570e9fbe53e9fb98f7cd87a");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

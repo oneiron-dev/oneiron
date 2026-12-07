@@ -287,3 +287,13 @@ fn a_row_written_from_a_place_whose_sources_memory_does_not_answer_is_not_writte
     assert_eq!(kept_lineage(true, Some(SourcesOf { shown: vec![source.clone()], not_shown: 0 })), Ok(vec![source.clone()]));
     assert_eq!(kept_lineage(true, Some(SourcesOf { shown: Vec::new(), not_shown: 1 })), Ok(Vec::new()));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 3a26ff7e2d13bf18b91a47802098dc87ce0a6d6a32ff985b5c7055c3024253b8");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

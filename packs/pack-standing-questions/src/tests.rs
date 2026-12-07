@@ -224,3 +224,13 @@ fn a_frame_that_does_not_read_as_the_verbs_form_is_unreadable() {
     assert!(!body.reads_input(&verbs::CREATE, &frame(vec![0xff; 3])));
     assert!(!body.reads_input(&verbs::ASK, b"no frame"));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 754d84f668c9a193628eeed00934e0626165f28ef2f4effba57e2ed38cdf2513");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

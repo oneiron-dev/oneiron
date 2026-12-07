@@ -574,3 +574,13 @@ mod forms_sent {
         assert_eq!(transcription_answer(&json!({ "usage": {} })).unwrap_err().class, FailureClass::Empty);
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&crate::declarations(), "0.1.0 163d0ff4fb1c44c4a1fce16fa29271c130969db6ca814e3c344b9aa3f3fa249f");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

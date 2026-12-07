@@ -359,3 +359,13 @@ fn a_served_answer_names_the_catalogues_model_only_when_a_receipt_can_carry_it()
         assert_eq!(named(&unfit), None, "a model id a receipt cannot carry names nothing, and the answer stands");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 09621f6acb7dc9492d4e711a7c92c71b4d84af68fecbdc0b886d80abbff34eb4");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

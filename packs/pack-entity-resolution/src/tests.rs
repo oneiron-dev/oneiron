@@ -280,3 +280,13 @@ fn only_a_link_the_key_or_an_antecedent_made_and_no_person_answered_could_be_thr
     assert!(!rungs::could_be_through_the_row(&made(Rung::ExactKey, LinkState::Settled)), "a person's answer is not the lookup's");
     assert!(!rungs::could_be_through_the_row(&made(Rung::Role, LinkState::Suggested)), "another rung did not go through the row");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 3fa54441c7739aad458b79a8cef441409f23e95c84162be04a1341b1e5a23562");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

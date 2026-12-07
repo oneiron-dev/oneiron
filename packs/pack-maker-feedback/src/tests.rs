@@ -38,3 +38,13 @@ fn every_sending_verb_is_a_one_way_outbound_send() {
     // The gate's sentence 9, money leaving: no verb of the pack pays.
     assert!(decl.verbs.iter().all(|verb| verb.money.is_none()), "no verb pays");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 06c37c0cef33d7073f18038861daaf8986ec66b48db78bf86b703f81bc754d19");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

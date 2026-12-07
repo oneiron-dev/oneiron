@@ -158,3 +158,13 @@ fn a_marks_key_hangs_on_its_readers_id() {
     assert_eq!(key.key[..34], [id(7).to_stored().as_slice(), b"/"].concat()[..]);
     assert_ne!(key, mark_key(&id(8), &item));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 f44a55eb509fbdde342b33e358328abf0af14e49a001ecd910ba1f85c61f5b03");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

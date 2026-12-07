@@ -107,3 +107,13 @@ proptest! {
         prop_assert!(landed.split(|c: char| !is_word(c)).all(|word| resolve(word, shown).is_none()), "a label is left in {}", landed);
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 ca746846b7e1141c72a344d2aab55ec80f47493dbb523cdc053460ca546c606d");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

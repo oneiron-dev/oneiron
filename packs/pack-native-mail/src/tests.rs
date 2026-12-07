@@ -404,3 +404,13 @@ fn the_address_reads_as_the_old_driver_read_it() {
         assert_eq!(parts(unfit), Err(Fault::AddressUnfit), "{unfit}");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 eb51bf174b3fcdbf6cea698d96736c7e2018669eb36386ce610ab268e4ab1e52");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

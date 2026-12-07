@@ -652,3 +652,13 @@ mod with_the_core {
         assert_eq!((first.place, postcard::from_bytes::<RowKey>(&first.args).unwrap()), (Some(place), RowKey::new(TABLE_RECORD, b"p1".to_vec())));
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 17ef5532568614418827fc43de496e691bdbe77ae9349874258609ace16840ee");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

@@ -36,3 +36,13 @@ fn while_the_invitation_is_closed_the_grant_asks_none_of_its_powers_and_no_verb_
         assert!(matches!(verb(&nothing_undoes).access, Access::Write { undo: Undo::Unstated, .. }), "{nothing_undoes}");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 400172ec610c57bd058205032508dc04010deb7d1dcd055929032ba93e4d857b");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

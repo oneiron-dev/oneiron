@@ -98,3 +98,13 @@ fn the_bridge_hands_a_framed_import_as_args_when_a_body_asked_for_the_act() {
     assert_eq!(frame_of(&list, &bytes, &[], false), wrapped, "not framed: args");
     assert_eq!(frame_of(&list, &bytes, std::slice::from_ref(&list), false), bytes, "the door's own call: the frame whole");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 068b44ea894f6b980ad611ac57194f871c8a5bcbfbf6e3219df17098ae1b824f");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

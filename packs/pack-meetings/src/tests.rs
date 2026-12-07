@@ -282,3 +282,13 @@ fn a_heard_cancel_goes_over_silence_or_an_older_unknown_only() {
     }
     assert!(!ladder::lifecycle_may_state(&claim(Outcome::CancelledPreStart, Basis::Machine, 50), &cancel), "the same cancel is written once");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 2bc63f31db814ca4a9ff76c3cb50949b28f9d9ecb4f489e68b8ae51a2a6e1b53");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

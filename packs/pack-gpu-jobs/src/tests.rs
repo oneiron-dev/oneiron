@@ -136,3 +136,13 @@ fn the_label_of_a_key_is_its_32_bytes_in_base32_and_reads_back_as_the_key() {
     let bytes: Vec<u8> = bits.chunks_exact(8).map(|eight| eight.iter().fold(0, |byte, bit| byte << 1 | bit)).collect();
     assert_eq!(bytes, key.as_bytes().to_vec());
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 0e900c6409c336d4c4738692ad1a7fc5c9287577b9b9179d0efe0cc7e264b2f9");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

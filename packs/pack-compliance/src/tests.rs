@@ -403,3 +403,13 @@ fn the_hook_goes_on_with_no_note_when_no_receiver_is_governed_and_asks_naming_ea
         other => panic!("one ask: {other:?}"),
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 e185058df5b618b9646ba25da209cd4a9fc5aa00d193fd8249bc5fc18dc71558");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

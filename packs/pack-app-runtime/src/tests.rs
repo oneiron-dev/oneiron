@@ -292,3 +292,13 @@ fn a_connection_value_that_is_not_visible_ascii_nominates_nothing() {
     let guest = guest_request(&request_with(headers, String::new())).expect("bytes from 0x80 read in a value");
     assert!(guest.headers.iter().any(|h| h.name == "X-App"), "a value that is not visible ASCII nominated nothing");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 44f8079ba4ae202036958b260ed5806d63119a7d4969d8e5cd2eebff3f8d8ad3");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

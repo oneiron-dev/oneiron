@@ -434,3 +434,13 @@ fn a_row_whose_read_again_would_pass_the_ceiling_is_left_and_the_other_rows_are_
     let (again, left) = style::read_again_within(usize::MAX, &called, [("no overflow", Some(vec![id(9)]))]);
     assert_eq!((again.len(), left.len()), (1, 0));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 180169432b4ff9cd385583ebe21545a542ba2bc89a19ab06b396dcbebf47036c");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

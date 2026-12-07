@@ -530,3 +530,31 @@ fn a_streams_cancel_drops_a_text_whose_links_are_not_shown_and_its_finish_leaves
     }
     assert!(matches!(plan_post(&standing, &ask(1, 2, 9, answering, "by hand"), LIMITS), Err(PlanRefused::Link(_))));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.4.0 5d359dc80dc7551bcea955723f3edf0ef3ccc7435e4fc78763ddbb0623714450");
+}
+
+/// One kind more under the same VERSION is another digest, the one the Gate pins: the pin refuses it and says to raise
+/// VERSION (q56: hole-room-read-flat changed talk's kinds under 0.3.0 and a standing vault could not take it).
+#[test]
+fn declaration_pin_one_kind_more() {
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::store::{KindDecl, Shape};
+    let d = declaration();
+    let mut more = d.clone();
+    more.kinds.push(KindDecl::new(Name::new("talk.pin_probe"), Name::new("talk.pin_probe"), Shape::Table));
+    assert_eq!(more.version, d.version);
+    let (pinned, now) = (declaration_pin::line(&[d.clone()]), declaration_pin::line(&[more.clone()]));
+    assert_eq!(pinned, format!("{} {}", d.version, core_pack_api::base::hex::encode(&d.pin().hash.0)), "the digest is the Gate's pin");
+    assert_ne!(now, pinned, "one kind more is another digest");
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| declaration_pin::holds(&[more], &pinned))).expect_err("the pin refuses the changed declaration");
+    let why = refused.downcast::<String>().expect("the refusal says why");
+    assert!(why.contains("changed under version") && why.contains("Raise VERSION"), "{why}");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

@@ -315,3 +315,13 @@ fn the_packs_grant_names_of_mails_verbs_only_the_six_an_invitation_calls_and_no_
     let dispatch = include_str!("body/mod.rs");
     assert_eq!((dispatch.matches("invite::").count(), dispatch.contains("} else if name == &verbs::INVITE_SEND {\n            invite::send(")), (1, true), "only the invitation's verb reaches the invitation's module");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 321dadd0fa2dd26e008c77219e6acd10803c7794f6e08a898c9a85c6c9a2b240");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

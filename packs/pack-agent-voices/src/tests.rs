@@ -101,3 +101,13 @@ fn the_intake_defaults_are_todays_six_rows() {
     assert_eq!(in_force(Some(&default_rows())), [32, 16 * 1024 * 1024, 128, 16_384, 4_096, 4_096]);
     assert_eq!(ROWS.len(), 6);
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 32825a2b0fb58e84c2c6d68294171d42bc78207e01172110a5330c66e10a0625");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

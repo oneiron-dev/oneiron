@@ -269,3 +269,13 @@ fn a_kit_is_the_second_system_part_and_its_situation_is_the_names_of_the_try() {
     let shown = OffersShown { role: "seat_endpoint".to_string(), able: vec![able("here", Locality::OnDevice), able("ours", Locality::OwnServer), able("theirs", Locality::ThirdParty)], unable: Vec::new() };
     assert_eq!(["here", "ours", "theirs", "not shown"].map(|slug| leaves_to(&shown, slug)), [LeavesTo::Home, LeavesTo::OwnMachines, LeavesTo::Hosted, LeavesTo::Hosted]);
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 db008c750275ee7948cee8547b7c7478a99a14f73c896864cc398323a6463808");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

@@ -658,3 +658,13 @@ mod bench {
         assert!(limits.contains(&id(1).to_hex()) && limits.contains(&id(9).to_hex()) && limits.contains(&id(11).to_hex()), "{limits}");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 4710120811d739c1422c4defa3123413e271050527949adbc5924ec9416843a7");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

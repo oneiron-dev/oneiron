@@ -371,3 +371,13 @@ fn an_empty_or_unreadable_list_of_levels_still_tells_at_the_default_last_level()
     }
     assert_eq!(levels_in_force(Some(&levels_value(&default_levels()))), default_levels(), "a list that reads stands as it is");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 04d5fa4578f47088d7c5b9655f0c8f3f98c976cd64862ef38d68c1e15cbf241a");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

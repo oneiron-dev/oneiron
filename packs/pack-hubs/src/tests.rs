@@ -442,3 +442,13 @@ fn a_package_one_file_past_the_old_cap_of_4096_files_is_kept_under_the_default_b
     let lowered = PackageBounds { max_files: 4096, ..PackageBounds::DEFAULT };
     assert!(checked_package(files, &lowered).unwrap_err().to_string().contains("hubs.package.max_files"));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 e6f3e8700e20bc59ac4ac2f4ad5bfd105009b3ad905383fdeb88e0fa9a71a881");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

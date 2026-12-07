@@ -216,3 +216,13 @@ mod properties {
         assert_eq!((rank(at(19)), at(20), at(49), at(50)), (0, Standing::Constrained, Standing::Constrained, Standing::Degraded));
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 d9dda8720a7e7597c5c36a595ac6dc6b2ba9e74ad3e44b7099030f1810aa9b8d");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

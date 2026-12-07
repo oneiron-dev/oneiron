@@ -173,3 +173,13 @@ fn a_value_that_is_no_name_reads_as_the_callers_history_and_the_other_reaches_ar
     let force = reach::in_force(&CallReach::of(Some(&Value::Name(reach::WHOLE_VAULT))), &CallReach::of(None));
     assert_eq!(force, CallReach::of(None));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 54c4d0c71902923846fc960a18b5340680ef7eee456493a5a364aa6668453a75");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

@@ -207,3 +207,13 @@ fn a_read_with_the_servers_kept_login_sorts_as_a_read_at_its_destination_and_a_w
         assert_eq!(classify_for(&table, &asked(method, "tools.example"), Some(&bound)), Classified::Unlisted, "{method} has no row");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 68612cec795c8c88e43f69a274946f0d9bbd95f930598a3975488ac1bde75fce");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

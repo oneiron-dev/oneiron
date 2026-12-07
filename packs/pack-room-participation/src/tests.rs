@@ -491,3 +491,13 @@ fn a_read_longer_than_its_ceiling_is_refused_with_the_word_of_the_bound() {
     assert!(crate::body::within_ceiling(ROWS_READ_CEILING, "a full read").is_ok());
     assert_eq!(crate::body::within_ceiling(ROWS_READ_CEILING + 1, "over").unwrap_err().word, crate::words::OVER_BOUND);
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 68f05491cb7d71e29ccf1fc6729999a89c9ba9b72d92a80d3bfe40e1b199d3d3");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

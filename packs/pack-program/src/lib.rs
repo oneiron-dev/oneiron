@@ -152,3 +152,6 @@ pub fn body() -> ProgramBody {
 pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
     forms::walk(w)
 }
+
+#[cfg(test)]
+mod tests;

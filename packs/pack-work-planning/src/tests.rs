@@ -100,3 +100,13 @@ fn a_verb_names_an_undo_only_where_a_verb_brings_the_earlier_state_back() {
     // A cut that was not applied is closed by its withdraw.
     assert_eq!(undo_of(&verbs::CUT), core_pack_api::Undo::ByVerb { verb: verbs::WITHDRAW });
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 da916dd9a7800ab2152540f5bd3ef888ee63d1bc721ede1fd056e4782ab9d814");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

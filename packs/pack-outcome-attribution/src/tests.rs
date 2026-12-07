@@ -77,3 +77,13 @@ fn the_rank_request_of_skills_decodes_as_the_published_form() {
     let answer = postcard::to_allocvec(&RankAnswer { scores: vec![RankScore { skill, score: -3 }] }).unwrap();
     assert_eq!(postcard::from_bytes::<Vec<(Id, i64)>>(&answer).unwrap(), vec![(skill, -3)]);
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 ef8b3ed14df6a9bd3c14a14d61349ef432f266d6bb09c4659fe14abcdf2d38f3");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

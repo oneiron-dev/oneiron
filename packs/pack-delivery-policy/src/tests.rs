@@ -396,3 +396,13 @@ fn a_wait_about_another_person_is_given_as_a_band() {
     assert_eq!(band_of(Some(20 * 3_600)), WaitBand::WithinADay);
     assert_eq!(band_of(Some(3 * 86_400)), WaitBand::Longer);
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 0368ff57d32e0371124a03d333f72a0e5bbedc6eee8dfeaedad373a2381d046b");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

@@ -438,3 +438,13 @@ fn the_words_of_an_ask_that_ended_and_the_number_of_withdrawn_are_those_of_the_r
     assert_eq!(crate::forms::tasks::WITHDRAWN, pack_tasks::state::TaskState::Withdrawn as u32);
     assert_eq!(crate::outside::TASKS_GET, pack_tasks::verbs::GET);
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 f63d05a723ff7bfa5326cee7a4dfa169aca39c6f636db3aa631839aec2d04c06");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

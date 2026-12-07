@@ -382,3 +382,13 @@ fn what_a_caller_hands_in_is_bounded() {
     args.jurisdiction = Jurisdiction::Resolved { jurisdiction: "x".repeat(matching::MAX_REFERENCE_BYTES + 1), written_release_required: true };
     assert!(print::enrol(&args, id(1), Moment(1), id(50), 2, None).is_err_and(|e| matches!(e, VectorError::Invalid(why) if why.contains("MAX_REFERENCE_BYTES"))));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 259a1132e9693012e95972788e8f29ff50006be6051f2f6a01c67e8edb1418e6");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

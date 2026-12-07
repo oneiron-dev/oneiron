@@ -367,3 +367,13 @@ fn every_form_of_the_port_is_the_offerers_byte_for_byte() {
 fn listed_box(key: &Id) -> crate::rent_port::ReportedBox {
     crate::rent_port::ReportedBox { resource: "z/n".into(), key_label: wire::key_label(key), status: "RUNNING".into() }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 377a8ed8086e1b70b9f66b0910128339125dbc716d6a5016cc7b096a900f34e9");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

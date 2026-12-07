@@ -73,3 +73,13 @@ fn the_body_reads_its_own_forms_before_an_act_is_held() {
     assert!(body.reads_input(&verbs::SESSIONS, &frame(Vec::new())));
     assert!(!body.reads_input(&verbs::SESSIONS, &frame(vec![1])));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 23d4fb4c12c2ef130cd7073f10d1af359acb0759d6e514c104a1cd1050d60624");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

@@ -345,3 +345,13 @@ fn words_read_whole_only_when_both_hashes_worked_out_again_are_the_rows() {
         assert!(matches!(checked(&stored, other.clone()), Words::Broken), "broken: {other:?}");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 0bac05d600052eac3096ac08032d0a104b8ed3e23e3f4d703aa4e6fbc69a3cc1");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

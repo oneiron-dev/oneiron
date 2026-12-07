@@ -170,3 +170,13 @@ fn the_three_bools_that_permit_when_true_are_stricter_when_false_and_read_false_
         assert!(matches!(decl.default, Value::Absent | Value::Bool(false)), "{key}: off, or absent (read off) until set");
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 8269dff0e63467a93ad5db697009708fd561844369c5d4a54e691d9c705b4d4a");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

@@ -621,3 +621,13 @@ mod kit {
 }
 
 mod seat;
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 dd68dbebd1dc4b2e91aed28da4c9a58bf85ed979e01ed5682b3df714dffa858e");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

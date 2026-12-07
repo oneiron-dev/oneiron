@@ -205,3 +205,13 @@ fn the_fingerprint_moves_with_the_version_the_scope_and_the_evidence_it_reads_on
     assert_ne!(from_one_row, fingerprint(&d, &place, entity, &place, 0, &ev("Berlin"), &[row_at(1, 0, other_place)]), "a row whose place moved is new evidence");
     assert_ne!(base, fingerprint(&d, &place, entity, &place, 1, &ev("Berlin"), &[]), "an entity whose level moved is new evidence");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 2dab2e5a0feae3117c4dc774eeede1cd16d13a8e46093b426a7a1c704664159f");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

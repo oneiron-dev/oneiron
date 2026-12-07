@@ -182,3 +182,13 @@ fn a_job_whose_recipe_waits_for_another_packs_names_ships_switched_off() {
         assert!(!recipe.contains("// NAMES[") || waits, "{} waits for another pack's names and says it ships off", job.recipe);
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.1 198166f5217770f4a7420c368a5461ac17faf5d1968e6da46f1c16adf5fdf72a");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

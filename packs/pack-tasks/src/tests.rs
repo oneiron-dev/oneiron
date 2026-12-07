@@ -608,3 +608,13 @@ fn a_revise_that_wires_with_no_expected_reads_back_as_it_was_written() {
     let plain = postcard::to_allocvec(&ReviseArgs { priority: Some(3), ..ReviseArgs::of(task) }).expect("plain data");
     assert_eq!(plain.len(), postcard::to_allocvec(&task).expect("plain data").len() + 7 + 2, "no tail is written");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 b55271c0e37ad9adc1fc1ebf2d2cb0c18340ff78a5663623adbb8fac95f32df8");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

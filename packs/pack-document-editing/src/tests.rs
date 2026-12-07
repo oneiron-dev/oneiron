@@ -195,3 +195,13 @@ fn a_landed_proposal_row_reads_as_of_unknown_class_and_the_install_over_the_land
     let read: crate::forms::ProposalRow = core_pack_api::rows::form::decode(&core_pack_api::rows::form::encode(&landed).unwrap()).expect("a landed row reads");
     assert_eq!((read.opener, read.reason.as_deref(), read.opener_class), (opener, Some("a reason"), None));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 75a26bd98c173a02c2517584b227bdfee0ce0f5018ba59617cf55633e82b7e60");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

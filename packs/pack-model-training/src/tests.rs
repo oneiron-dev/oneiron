@@ -459,3 +459,13 @@ mod scoring {
         assert!(role_score(&training, &[1.0], Criterion::default(), false).expect("scored").calibration.is_none());
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 0f1c6f3068f15cb828f02464e10791e2bcf2aaebf55cb4daa524b06385189f20");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

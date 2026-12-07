@@ -144,3 +144,13 @@ fn only_the_forcing_push_declares_the_protected_ref_guarded_effect() {
     assert_eq!(effects_of("git.push.force").map(|effects| effects.contains(&protected)), Some(true));
     assert_eq!(effects_of("git.push").map(|effects| effects.contains(&protected)), Some(false));
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 26a7742ae3a8f26a80c0962d4a2a41f0954fa13c5fae683af57d25caef70674a");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

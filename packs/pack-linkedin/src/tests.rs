@@ -255,3 +255,13 @@ fn the_message_box_is_the_one_named_write_a_message_and_two_of_them_are_none() {
     observed.rows.push(textbox("Write a message...", "another"));
     assert_eq!(crate::conversation::composer(&observed).map(|row| row.target.as_str()), None);
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 a2eee71722999bad36324d3cfec2a9a5f819ae5dd136e2006cd6a0f48b23cd74");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

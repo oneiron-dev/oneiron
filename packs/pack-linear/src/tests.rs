@@ -498,3 +498,13 @@ mod wire_shapes {
         assert!(ambiguous.check().is_err());
     }
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 071850c6fe532f41056f307f8df9552a74965ac2cfdc1a3bf57bfa657f356e45");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

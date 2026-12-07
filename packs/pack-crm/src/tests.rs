@@ -172,3 +172,13 @@ fn the_way_out_line_is_in_the_language_of_the_receivers_latest_observed_place_wh
     assert_eq!(line(&[("JP", 1), ("EU/DE", 9)]), EmailOptOut::BodyLine(OptOutLanguage::German), "the latest observation");
     assert_eq!(line(&[("EU/FR", 2), ("EU/DE", 2)]), EmailOptOut::BodyLine(OptOutLanguage::German), "the first token among equal moments");
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 2e2417f01aee5990c711f85f19be952dc6a42bf8b38fe8dbc1a5526fabb08e06");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;

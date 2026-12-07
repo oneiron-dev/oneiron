@@ -289,3 +289,13 @@ fn the_findings_written_for_a_review_are_its_ids_only_rows_and_a_triage_shown_fe
     assert_eq!(check_whole(1, written).unwrap_err().word, words::TRIAGE_NOT_WHOLE, "a triage shown one of the two is not whole");
     assert!(check_whole(2, written).is_ok());
 }
+
+/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
+/// A changed declaration fails here: raise VERSION, then pin again.
+#[test]
+fn declaration_pin() {
+    declaration_pin::holds(&[crate::declaration()], "0.1.0 ec7f1ae92e350605246fd3b4f3ad81d021f626d93ecca628114b10f58c35fb0a");
+}
+
+#[path = "../../declaration_pin.rs"]
+mod declaration_pin;
