@@ -20,6 +20,16 @@
 # Any other exit is a hit: nothing is pushed, the row stays handed in, refused by name (land.scan_hit), and the record
 # names each hit the scan printed as <file>:<line> at the start of a line (a file of the merged tree or of the range),
 # never the rest of that line. No scan set: the landing lands as before and the record says "scan: not set".
+# THE BUILD AND THE GUARD OF THE MERGED TREE (TEAM3-07, row t3-07-08-inside-landing-parity): before each push, after the
+# done command, the merged tree is built as land_row.sh's gate builds it: every cargo workspace in it (each tracked
+# Cargo.toml with a [workspace] table) with `cargo build --workspace --all-targets`, in the done command's environment
+# pairs (its PATH finds cargo, its CARGO_TARGET_DIR keeps the build); then the guard the Owner set as the Setting
+# program.land.guard (LAND_GUARD_CMD; empty: none set) runs with `sh -c` in the merged tree, in the same pairs, its
+# arguments the merged tree ($1) and the range of the new commits ($2). A workspace that does not build (or a cargo that
+# is not found to build it) is refused by name, land.build_red, a guard that exits other than 0 by land.guard_red: the
+# landing is handed back with the compiler's or the guard's own last lines, and nothing is pushed. Both green: the record
+# says what was built ("build: cargo build --workspace --all-targets of <manifests>, passed"; no workspace: "build: no
+# cargo workspace") and the guard's last line ("guard: <line>"; none set: "guard: not set").
 # THE STEPS AFTER THE PUBLISH (row m3-landing-after-and-grade): once the commit is pushed and the target moved, the
 # landing lets go of its turn and runs the after command and then the grade command the Owner set as the Settings
 # program.land.after and program.land.grade (LAND_AFTER_CMD, LAND_GRADE_CMD; empty: none set), each with `sh -c` in the
@@ -37,9 +47,11 @@
 # machine's own patterns (host names, account names, private paths; one extended regular expression a line), never
 # in a repository; empty: none. LAND_CHECK, the done command (one line for `sh -c`), LAND_EXPECT, its expected
 # output, and LAND_CHECK_ENV, its environment pairs as shell words ('NAME=value' each). LAND_SCAN_CMD, the Owner's scan;
-# LAND_AFTER_CMD and LAND_GRADE_CMD, his after and grade.
+# LAND_GUARD_CMD, his guard; LAND_AFTER_CMD and LAND_GRADE_CMD, his after and grade.
 # Out: the last line, one of
 #   LAND landed <commit> | <the scan's line> | after: <line> | grade: <line> | <land.after_failed: ...; land.grade_red: ...>
+#   LAND build-red <why> | <the compiler's lines, a tab between two>
+#   LAND guard-red <why> | <the guard's last lines, a tab between two>
 #   LAND stopped <hits> | <file (what), ...>
 #   LAND scan-hit <why> | <file>:<line>, ...
 #   LAND handed-back <why> | <the files of the conflict, a tab between two>
@@ -189,13 +201,54 @@ merged_check() {
   say "handed-back the merged tree with $LAND_TARGET at $(git rev-parse --short "$base") fails the done command ($why; its last line: ${last:-none}); nothing was pushed |"
 }
 
-# THE PUSH. Refused while the remote moved from outside: fetched, merged, scanned, tested and pushed again, at most 3
-# times.
+# build_and_guard: THE BUILD AND THE GUARD OF THE MERGED TREE (TEAM3-07; the comment at the top), in the merge's worktree
+# at $tip with the done command's environment pairs; the turn's locks are not handed to what they start. Sets built and
+# guarded, the record's words; a red one is handed back by name and nothing is pushed.
+build_and_guard() {
+  eval "set -- ${LAND_CHECK_ENV:-}"
+  manifests=$(g ls-files -- 'Cargo.toml' '*/Cargo.toml' 2> /dev/null | while IFS= read -r f; do
+    grep -qs '^[[:space:]]*\[workspace\]' "$wt/$f" && printf '%s\n' "$f"; done)
+  built="build: no cargo workspace"; names=""
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    bout=$(mktemp)
+    ( cd "$wt" && exec env "$@" sh -c 'exec "${CARGO:-cargo}" build --workspace --all-targets --manifest-path "$1"' land-build "$m" ) \
+      < /dev/null > "$bout" 2>&1 8>&- 9>&-; brc=$?
+    if [ "$brc" != 0 ]; then
+      # the compiler's own lines: <file>:<line>:<column>: error..., at most five; else the last lines it printed
+      lines=$(awk '/^error/ { if (e != "") print e; e = $0; next }
+                   /^ *--> / && e != "" { sub(/^ *--> /, ""); print $0 ": " e; e = ""; next }
+                   END { if (e != "") print e }' "$bout" | grep -v '^error: could not compile' | head -n 5)
+      [ -n "$lines" ] || lines=$(sed 's/[[:space:]]*$//' "$bout" | grep -v '^$' | tail -n 3)
+      lines=$(printf '%s\n' "$lines" | tr '|\t' '/ ' | cut -c1-300 | paste -sd'\t' -)
+      rm -f "$bout"
+      say "build-red the merged tree with $LAND_TARGET at $(git rev-parse --short "$base") does not build ($m: cargo build --workspace --all-targets exited $brc); nothing was pushed | $lines"
+    fi
+    rm -f "$bout"; names="${names:+$names, }$m"
+  done <<EOF
+$manifests
+EOF
+  [ -z "$names" ] || built="build: cargo build --workspace --all-targets of $names, passed"
+  if [ -z "${LAND_GUARD_CMD:-}" ]; then guarded="guard: not set"; return 0; fi
+  gout=$(mktemp)
+  ( cd "$wt" && exec env "$@" sh -c "$LAND_GUARD_CMD" land-guard "$wt" "$base..$tip" ) < /dev/null > "$gout" 2>&1 8>&- 9>&-; grc=$?
+  if [ "$grc" = 0 ]; then
+    gl=$(sed 's/[[:space:]]*$//' "$gout" | grep -v '^$' | tail -n 1 | tr '|\t' '/ ' | head -c 300)
+    rm -f "$gout"; guarded="guard: ${gl:-exit 0, it printed no line}"; return 0
+  fi
+  lines=$(sed 's/[[:space:]]*$//' "$gout" | grep -v '^$' | tail -n 5 | tr '|\t' '/ ' | cut -c1-300 | paste -sd'\t' -)
+  rm -f "$gout"
+  say "guard-red the guard the Owner set exited $grc on the merged tree with $LAND_TARGET at $(git rev-parse --short "$base"); nothing was pushed | $lines"
+}
+
+# THE PUSH. Refused while the remote moved from outside: fetched, merged, scanned, tested, built, guarded and pushed
+# again, at most 3 times.
 tries=0
 while :; do
   merge_and_scan
   owner_scan
   merged_check
+  build_and_guard
   tries=$((tries + 1))
   git push -q "$LAND_REMOTE" "$tip:refs/heads/$LAND_TARGET" > /dev/null 2>&1 && break
   now=$(fetched)
@@ -216,7 +269,7 @@ if [ -z "$local_now" ] || git merge-base --is-ancestor "$local_now" "$tip" 2> /d
   else git update-ref "refs/heads/$LAND_TARGET" "$tip" ${local_now:+"$local_now"}; fi || say "failed $LAND_TARGET moved during the landing; the remote holds $tip"
 else moved="; the repository's own $LAND_TARGET holds commits the remote does not and was left at $(git rev-parse --short "$local_now")"; fi
 [ "$tries" -eq 1 ] || moved="$moved; pushed at try $tries (the remote moved from outside)"
-scan="ran before the push: the done command, passed on the merged tree; $oscan; $line, 0 hits$moved"
+scan="ran before the push: the done command, passed on the merged tree; $oscan; $built; $guarded; $line, 0 hits$moved"
 # THE STEPS AFTER THE PUBLISH: the turn is let go (the next landing merges onto what is published), then the after and
 # the grade, each with the published commit; neither changes what was published
 [ -n "$mine" ] && rm -f "$mine"; mine=""; exec 9>&-

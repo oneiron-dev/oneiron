@@ -33,6 +33,14 @@ The Engine runs a builder's program in its worktree and keeps the run.
   `scan: <the scan's last line>`. Any other exit is a hit, refused by name `land.scan_hit`: nothing is pushed, the row
   stays `handed-in`, and the record names each hit the scan printed as `<file>:<line>` at a line's start (never the rest
   of that line, where a scan prints what it matched). No scan set: the record says `scan: not set`.
+  THE BUILD AND THE GUARD OF THE MERGED TREE: before it publishes, after the done command passed there, the landing
+  builds every cargo workspace of the merged tree (each tracked `Cargo.toml` with a `[workspace]` table) with
+  `cargo build --workspace --all-targets`, in the done command's environment pairs, and then runs the guard command
+  the Owner set as the Setting `program.land.guard` (set as the scan is: only his own act) with `sh -c` in the merged
+  tree, its arguments the merged tree and the range of the new commits. A tree that does not build is refused by name
+  `land.build_red`, a guard that exits other than 0 by `land.guard_red`: nothing is pushed, the row reads `handed back`
+  and its `why` holds the compiler's or the guard's own lines. Green: the landed record says what was built (`build:
+  no cargo workspace` when there is none) and the guard's last line (`guard: not set` when none is set).
   THE STEPS AFTER THE PUBLISH: once the merge is pushed, the landing runs the after command and then the grade command
   the Owner set as the Settings `program.land.after` and `program.land.grade` (set as the scan is: only his own act),
   each with `sh -c` in the repository's folder, its argument the published commit (also `LAND_COMMIT`). The landed

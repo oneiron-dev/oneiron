@@ -1,7 +1,7 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
 use crate::forms::{Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore, LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskHead, TaskRef};
-use crate::{AFTER_FAILED, GRADE_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
+use crate::{AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW, METHOD, PATH, PORT, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks, verbs, words};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::Row;
@@ -171,6 +171,15 @@ pub fn landing_told(landing: &mut LandingSeen, ended: &ProcessAnswer) {
             landing.state = LandState::HandedBack;
             landing.why = Some(head.to_string());
             landing.files = list(tail, "\t");
+        }
+        // THE MERGED TREE DOES NOT BUILD, OR THE OWNER'S GUARD IS RED ON IT (TEAM3-07): refused by name, nothing
+        // published, the row handed back with the compiler's or the guard's own lines
+        "build-red" | "guard-red" => {
+            landing.state = LandState::HandedBack;
+            let name = if word == "build-red" { BUILD_RED } else { GUARD_RED };
+            let lines = list(tail, "\t");
+            let named = if lines.is_empty() { String::new() } else { format!("; its lines: {}", lines.join("; ")) };
+            landing.why = Some(format!("{name}: {head}{named}"));
         }
         _ => {
             landing.state = LandState::Failed;
@@ -353,6 +362,9 @@ impl ProgramBody {
             // THE OWNER'S SCAN: the command he set (program.land.scan), run on the merged tree before each push; empty:
             // none set, and the landed record says so
             ("LAND_SCAN_CMD".to_string(), Self::command_set(cx, &keys::LAND_SCAN)),
+            // THE BUILD AND THE GUARD OF THE MERGED TREE (TEAM3-07): the guard he set (program.land.guard), run on the
+            // merged tree after its workspace build, before each push; empty: none set
+            ("LAND_GUARD_CMD".to_string(), Self::command_set(cx, &keys::LAND_GUARD)),
             // THE STEPS AFTER THE PUBLISH: the after and the grade he set (program.land.after, program.land.grade), each
             // run with the published commit once the merge is pushed; empty: none set, and the landed record says so
             ("LAND_AFTER_CMD".to_string(), Self::command_set(cx, &keys::LAND_AFTER)),
@@ -723,6 +735,13 @@ mod tests {
         assert_eq!((failed.state, failed.why.as_deref()), (LandState::Landed, Some("land.after_failed: the after exited 2 on 0123abcd")));
         let older = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
         assert_eq!((older.after, older.grade, older.why), (None, None, None), "an older landing program said the scan's part alone");
+        let red_build = told("LAND build-red the merged tree with main at e4174e0 does not build (Cargo.toml: cargo build --workspace --all-targets exited 101); nothing was pushed | uses/src/lib.rs:1:35: error[E0425]: cannot find function `value` in crate `corex`");
+        assert_eq!((red_build.state, red_build.commit.clone()), (LandState::HandedBack, None));
+        let why = red_build.why.clone().unwrap_or_default();
+        assert!(why.starts_with("land.build_red: the merged tree with main at e4174e0 does not build") && why.ends_with("its lines: uses/src/lib.rs:1:35: error[E0425]: cannot find function `value` in crate `corex`"), "{why}");
+        let red_guard = told("LAND guard-red the guard the Owner set exited 1 on the merged tree with main at e4174e0; nothing was pushed | step 2 red: no answer\tguard: 4 of 5");
+        assert_eq!(red_guard.state, LandState::HandedBack);
+        assert_eq!(red_guard.why.as_deref(), Some("land.guard_red: the guard the Owner set exited 1 on the merged tree with main at e4174e0; nothing was pushed; its lines: step 2 red: no answer; guard: 4 of 5"));
         let moved = told("LAND handed-back the branch row/a is not in the repository |");
         assert_eq!((moved.state, moved.files.len()), (LandState::HandedBack, 0));
         assert_eq!(told("nothing").state, LandState::Failed);

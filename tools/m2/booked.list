@@ -103,3 +103,5 @@ TEAM3-03 bash tools/m2/team3_export_handins.sh
 TEAM3-04 env STAGE1_ROWS_PY=.read-stage1.py bash tools/m2/team3_stage1_switch.sh
 TEAM3-05 bash tools/m2/team3_restore_blocked_held.sh
 TEAM3-06 bash tools/m2/team3_disconnect_at_accept.sh
+TEAM3-07 bash tools/m2/team3_landing_record.sh build
+TEAM3-08 bash tools/m2/team3_landing_record.sh after

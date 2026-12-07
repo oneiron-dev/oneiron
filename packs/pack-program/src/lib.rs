@@ -22,6 +22,12 @@
 //! last line into the landed record. A hit is refused by name ([`SCAN_HIT`]): nothing is published, the row stays
 //! handed in, and the record names the file and line of each hit, never the matched text. No scan set: the landing
 //! lands as before and its record says `scan: not set`.
+//! THE BUILD AND THE GUARD OF THE MERGED TREE (TEAM3-07): before it publishes, the landing builds every cargo workspace
+//! of the merged tree (`cargo build --workspace --all-targets`, in the done command's environment pairs) and then runs
+//! the guard command the Owner set as the Setting [`keys::LAND_GUARD`] (set as the scan is) there. A tree that does not
+//! build, or a guard that exits other than 0, is refused by name ([`BUILD_RED`], [`GUARD_RED`]): nothing is published,
+//! the row is handed back with the compiler's or the guard's own lines. Green: the record says what was built and the
+//! guard's last line (`guard: not set` when none is).
 //! THE STEPS AFTER THE PUBLISH (row m3-landing-after-and-grade): once the merge is published, the landing runs the after
 //! command and then the grade command the Owner set as the Settings [`keys::LAND_AFTER`] and [`keys::LAND_GRADE`] (set
 //! as the scan is: RISKY, his own act, recorded), each given the published commit, and writes the last line of each
@@ -44,10 +50,11 @@ use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 
 pub const PACK: Name = Name::new("program");
+/// 0.1.6: the build and the guard of the merged tree (TEAM3-07): the Setting `program.land.guard`.
 /// 0.1.5: the second reading (M3 piece 7): the verbs `program.second_reading` and `program.reading`, the rows
 /// `program.reading_kept` and `program.finding`, the Setting `program.reading.route`, the hand-in's route, three words and
 /// a Grant of model-routing's four calls.
-pub const VERSION: Version = Version::new(0, 1, 5);
+pub const VERSION: Version = Version::new(0, 1, 6);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
@@ -81,6 +88,10 @@ pub mod keys {
     /// the merged tree and the range `<base>..<tip>` of the new commits). Empty by default: no scan set. RISKY: only the
     /// Owner's own act sets it, so no seat names a command the landing runs.
     pub const LAND_SCAN: Name = Name::new("program.land.scan");
+    /// The guard command the landing runs on the merged tree before it publishes, after the workspace build (one text
+    /// for `sh -c` in the merged tree, in the done command's environment pairs; its arguments the merged tree and the
+    /// range `<base>..<tip>`). Empty by default: no guard set. RISKY, as the scan (TEAM3-07).
+    pub const LAND_GUARD: Name = Name::new("program.land.guard");
     /// The after command the landing runs once the merge is published (one text for `sh -c` in the repository's folder;
     /// its argument the published commit, also `LAND_COMMIT`). Empty by default: none set. RISKY, as the scan.
     pub const LAND_AFTER: Name = Name::new("program.land.after");
@@ -93,6 +104,11 @@ pub mod keys {
 
 /// The name a landing is refused by when the Owner's scan hits: written at the head of the row's `why`.
 pub const SCAN_HIT: &str = "land.scan_hit";
+/// The names a landing is refused by when the merged tree does not build (`cargo build --workspace --all-targets` of a
+/// cargo workspace in it) and when the guard the Owner set exits other than 0 on it (TEAM3-07): written at the head of
+/// the row's `why`, the compiler's or the guard's own lines after it; nothing is published, the row is handed back.
+pub const BUILD_RED: &str = "land.build_red";
+pub const GUARD_RED: &str = "land.guard_red";
 /// The names a landed record's `why` gives an after command that exited other than 0, and a grade that did (red): the
 /// merge stays published and the row landed.
 pub const AFTER_FAILED: &str = "land.after_failed";
@@ -178,6 +194,7 @@ pub fn declaration() -> Declaration {
     let command = |key| KeyDecl::new(key, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky();
     d.keys = vec![
         command(keys::LAND_SCAN),
+        command(keys::LAND_GUARD),
         command(keys::LAND_AFTER),
         command(keys::LAND_GRADE),
         KeyDecl::new(keys::READING_ROUTE, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
