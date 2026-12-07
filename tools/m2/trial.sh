@@ -28,6 +28,10 @@
 #   bin/oneiron  the COPY of the program the unit runs (never a file of a worktree)
 #   bin/commit   four lines: the commit of that copy, its sha256, the time it was put (seconds), and the verb that put it
 #   data keys    the vault and its keys; the Owner's side of the door is keys/door (ONEIRON_DOOR)
+#   A: kit/recovery-kit  THE VAULT'S ONE-TIME RECOVERY KIT (row kit-kept), written by `make --recovery-kit` at 0600 in the
+#                folder kit at 0700, beside the keys and never anywhere else (not in the repo, a log, a journal or the
+#                terminal). `start` prints one line that says where it is: the operator moves it off this host. A start
+#                that cannot keep the kit there makes no vault. `oneiron --kit <file> call ...` is the way back in with it.
 #   BESIDE the folder, the socket ja-ocr-trial.seats: the seats' side of the door (the unit's `run --seats`), where a call
 #                is proved by the caller's own key or not carried. It is the only socket an attached company is handed
 #                (tools/m2/attach.sh); the Owner opens it to the lead's OS user as he would any file.
@@ -240,7 +244,15 @@ count() { echo "$(grep -c '^note ' "$1") notes and $(grep -c '^turn ' "$1") turn
 # ---- start
 make_vault() {
   b_there && commit_of_tree && build && put b && put a || return 1
-  ask "\`oneiron make <data> <keys> --first-person $M2_VAULT\` on A" "$T/a.make" oa make "$DA/data" "$DA/keys" --first-person "$M2_VAULT" || return 1
+  # the new vault's recovery kit goes to KIT, in the folder kit beside its keys at 0700, where no file is yet; else no vault
+  local kd=$DA/kit; KIT=$kd/recovery-kit
+  mkdir -p "$kd" 2> "$T/kit.err" && chmod 700 "$kd" 2>> "$T/kit.err" && [ "$(stat -c %a "$kd" 2>> "$T/kit.err")" = 700 ] \
+    || { WHY="the recovery kit cannot be kept: its folder $kd is not made at mode 0700 ($(first "$T/kit.err")); no vault was made"; return 1; }
+  [ ! -e "$KIT" ] || { WHY="the recovery kit cannot be kept: $KIT is there already (a kit of an earlier vault: move it off this host first); no vault was made"; return 1; }
+  ask "\`oneiron make <data> <keys> --first-person $M2_VAULT --recovery-kit <kit>\` on A" "$T/a.make" oa make "$DA/data" "$DA/keys" --first-person "$M2_VAULT" --recovery-kit "$KIT" || return 1
+  [ -f "$KIT" ] && [ "$(stat -c %a "$KIT" 2>/dev/null)" = 600 ] \
+    || { WHY="the recovery kit was not kept at $KIT (mode 0600): make on A said $(first "$T/a.make.err" "$T/a.make")"; return 1; }
+  echo "$M2_VAULT_SAYS: its one-time recovery kit is kept at A:$KIT (mode 0600, folder 0700); move it off this host now, to a place of the operator's own" >&2
   A_VAULT=$(sed -n 's/^made vault \([^ ,]*\).*/\1/p' "$T/a.make" | head -1)
   A_MACHINE=$(sed -n 's/.* on machine \([^ ,]*\).*/\1/p' "$T/a.make" | head -1)
   [ -n "$A_VAULT" ] && [ -n "$A_MACHINE" ] || { WHY="make on A printed no 'made vault <id> on machine <id>': $(first "$T/a.make")"; return 1; }

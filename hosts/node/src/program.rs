@@ -22,6 +22,8 @@
 //! - `<program> [--as <folder>] call <verb> [<arguments as JSON>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>]`:
 //!   one call through the door; the answer is printed as JSON. With `--as`, the call is proved by the key in that
 //!   folder: it signs the Gate's challenge, and each act the Gate asks it to sign first, and the call is told again.
+//!   With `--kit <file>` in its place, the call is proved by the vault's recovery kit that `make --recovery-kit` wrote
+//!   there (its two keys, made from the seed in memory): the way back in, e.g. `people.enrol_key` of a fresh key.
 //! - `<program> [--as <folder>] hook start|end ...`: a turn of an agent in its own harness starts with what the vault
 //!   recalls for it and ends kept in its room ([`crate::hook`]); never blocks the harness.
 //! - `<program> key new <folder> [--person <id>]`: makes a caller's own key in a sealed keystore in that folder and
@@ -126,6 +128,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
         ["pair", "answer"] => pair_answer(),
         ["call", verb, rest @ ..] => call(None, verb, rest),
         ["--as", folder, "call", verb, rest @ ..] => call(Some(folder), verb, rest),
+        ["--kit", file, "call", verb, rest @ ..] => call_by(Some(By::Kit(file)), verb, rest),
         ["hook", event, rest @ ..] => crate::hook::main(None, event, rest),
         ["--as", folder, "hook", event, rest @ ..] => crate::hook::main(Some(folder), event, rest),
         ["key", "new", folder] => key_new(folder, None),
@@ -152,7 +155,7 @@ pub fn main(name: &'static str, linked: fn() -> Linked) -> ExitCode {
 impl Program {
     fn usage(&self) -> ExitCode {
         let p = self.name;
-        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
+        eprintln!("usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json>] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | status | stop | id | <data folder> <keys folder> <turns>");
         ExitCode::from(2)
     }
 
@@ -426,7 +429,17 @@ fn open_sealed() -> ExitCode {
     }
 }
 
+/// Who proves a call made at the door: a caller's own key in a folder, or the vault's recovery kit in a file.
+enum By<'a> {
+    Folder(&'a str),
+    Kit(&'a str),
+}
+
 fn call(as_folder: Option<&str>, verb: &str, rest: &[&str]) -> ExitCode {
+    call_by(as_folder.map(By::Folder), verb, rest)
+}
+
+fn call_by(by: Option<By<'_>>, verb: &str, rest: &[&str]) -> ExitCode {
     let mut params = Map::new();
     params.insert("verb".into(), json!(verb));
     let mut args: Option<String> = None;
@@ -472,10 +485,14 @@ fn call(as_folder: Option<&str>, verb: &str, rest: &[&str]) -> ExitCode {
         request.push_str(&args);
         request.push('}');
     }
-    match as_folder {
+    match by {
         None => through_door_raw("call", &request),
-        Some(folder) => {
-            let key = match OwnKey::open(std::path::Path::new(folder)) {
+        Some(by) => {
+            let key = match by {
+                By::Folder(folder) => OwnKey::open(std::path::Path::new(folder)),
+                By::Kit(file) => OwnKey::of_kit(std::path::Path::new(file)),
+            };
+            let key = match key {
                 Ok(key) => key,
                 Err(e) => {
                     eprintln!("{e}");

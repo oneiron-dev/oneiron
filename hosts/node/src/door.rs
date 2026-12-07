@@ -383,7 +383,11 @@ impl Host {
             Some(Value::String(this)) if this == "this_machine" => None,
             Some(caller) => {
                 let caller: Caller = serde_json::from_value(caller.clone()).map_err(|e| bad(format!("`as` is neither \"this_machine\" nor a key and its signature: {}", unquoted(&e.to_string(), caller))))?;
-                Some(Presented::Key { key: caller.key, signature: caller.signature })
+                Some(match caller.second {
+                    // The recovery kit: its authority key and its second key both signed the challenge (People's proof).
+                    Some(second) => Presented::Kit { key: caller.key, signature: caller.signature, second },
+                    None => Presented::Key { key: caller.key, signature: caller.signature },
+                })
             }
         };
         if presented.is_none() && side == Side::Seats {
@@ -485,11 +489,14 @@ fn refused(refusal: core_base::register::Refusal) -> (i64, String, Option<Value>
     (1, refusal.to_string(), Some(json!({"word": refusal.word.as_str(), "why": refusal.why})))
 }
 
-/// A caller proved by its own key: the key, and its signature over the challenge of the call.
+/// A caller proved by its own key: the key, and its signature over the challenge of the call. With `second`, the caller
+/// is a recovery kit: `key` is its authority key, and `second` the kit's second key's signature over the same challenge.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Caller {
     key: PublicKey,
     signature: Signature,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    second: Option<Signature>,
 }
 
 /// The carriage's refusal of a call the seats' side does not take: nothing reaches the Gate.
@@ -665,6 +672,8 @@ pub struct OwnKey {
     keystore: Keystore,
     handle: KeyHandle,
     public: PublicKey,
+    /// The kit's second key, when this is a recovery kit's authority key ([`OwnKey::of_kit`]).
+    second: Option<KeyHandle>,
 }
 
 impl OwnKey {
@@ -694,7 +703,28 @@ impl OwnKey {
         if keystore.public(&handle) != Some(public) {
             return Err(format!("host.no_key: the keystore in {} does not keep the key it names", folder.display()));
         }
-        Ok(OwnKey { keystore, handle, public })
+        Ok(OwnKey { keystore, handle, public, second: None })
+    }
+
+    /// The recovery kit in the file `at`, as `make --recovery-kit` wrote it (its first line [`crate::RECOVERY_KIT_HEAD`],
+    /// its second the seed): the kit's two keys, made from the seed in memory alone and kept in no file. A call proved
+    /// by it presents the kit (both keys sign the challenge: People's `Presented::Kit`), and each act the Gate asks of it
+    /// carries the kit's second signature. The way back in when every key of the Owner's own is lost: the kit enrols a
+    /// fresh key (`people.enrol_key`). No word of the file's text is ever in an error.
+    pub fn of_kit(at: &Path) -> Result<OwnKey, String> {
+        let text = zeroize::Zeroizing::new(std::fs::read_to_string(at).map_err(|e| format!("host.no_kit: {} does not read: {}", at.display(), e.kind()))?);
+        let mut lines = text.lines();
+        if lines.next() != Some(crate::RECOVERY_KIT_HEAD) {
+            return Err(format!("host.no_kit: {} is no recovery kit (its first line is not \"{}\")", at.display(), crate::RECOVERY_KIT_HEAD));
+        }
+        let seed = zeroize::Zeroizing::new(lines.next().and_then(|hex| core_base::hex::decode_vec_any_case(hex.trim())).unwrap_or_default());
+        let Ok(seed) = <&[u8; 32]>::try_from(seed.as_slice()) else {
+            return Err(format!("host.no_kit: the second line of {} is no seed of 64 hex characters", at.display()));
+        };
+        let mut keystore = Keystore::in_memory();
+        let (handle, second) = keystore.hold_kit(seed);
+        let public = keystore.public(&handle).ok_or("host.no_kit: the kit's keys were not made")?;
+        Ok(OwnKey { keystore, handle, public, second: Some(second) })
     }
 
     pub fn public(&self) -> PublicKey {
@@ -714,8 +744,13 @@ impl OwnKey {
     /// bytes from the door.
     fn prove(&self, challenge: &Value) -> Result<Value, String> {
         let challenge: core_people::Challenge = serde_json::from_value(challenge.clone()).map_err(|e| format!("host.door: the challenge does not read: {e}"))?;
-        let signature = self.keystore.sign(&self.handle, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).ok_or("host.no_key: the keystore does not sign with the key")?;
-        serde_json::to_value(Caller { key: self.public, signature }).map_err(|e| e.to_string())
+        let message = challenge.message();
+        let signature = self.keystore.sign(&self.handle, core_people::proof::PURPOSE_CALLER_PROOF, &message).ok_or("host.no_key: the keystore does not sign with the key")?;
+        let second = match self.second {
+            None => None,
+            Some(second) => Some(self.keystore.sign(&second, core_people::proof::PURPOSE_KIT_CALLER, &message).ok_or("host.no_kit: the kit's second key does not sign")?),
+        };
+        serde_json::to_value(Caller { key: self.public, signature, second }).map_err(|e| e.to_string())
     }
 }
 
@@ -752,10 +787,16 @@ pub fn call_as(door: &Path, key: &OwnKey, params: &str) -> io::Result<(Value, us
         }
         let mut acts = Vec::new();
         for frame in frames {
-            let body: ActBody = core_base::hex::decode_vec_any_case(&frame).and_then(|bytes| postcard::from_bytes(&bytes).ok()).ok_or_else(|| invalid(format!("an act to sign does not read: {frame}")))?;
+            let mut body: ActBody = core_base::hex::decode_vec_any_case(&frame).and_then(|bytes| postcard::from_bytes(&bytes).ok()).ok_or_else(|| invalid(format!("an act to sign does not read: {frame}")))?;
             if body.signer != key.public {
                 // The act is another key's to sign: the Gate's answer stands as it came.
                 return Ok((answer, signed));
+            }
+            if let Some(second) = key.second {
+                // The kit's act: its second key signs the frame and payload, added after the payload, before the authority key signs.
+                let message = core_people::acts::kit_message(&body, &body.payload);
+                let by_kit = key.keystore.sign(&second, core_people::acts::PURPOSE_KIT_SECOND, &message).ok_or_else(|| invalid("the kit's second key does not sign".into()))?;
+                core_people::acts::kit_add_second(&mut body, &by_kit);
             }
             let act = SignedAct::sign(body, &key.keystore, &key.handle).ok_or_else(|| invalid("the keystore does not sign with the key".into()))?;
             acts.push(core_base::hex::encode(&postcard::to_allocvec(&act).expect("a signed act encodes")));
