@@ -546,7 +546,8 @@ at_table() { if [ -n "$SEAT_ONLY" ]; then lead_a "$@"; else oa "$@"; fi; }
 # written to <out> as one JSON list in the form `rows` prints (so `import` takes it as it is), each row with its order,
 # attempts and branch beside: id, kind, state, order, piece, steps, done, expect, depends_on, attempts, claimed_by,
 # branch, landed_commit, question, about, default, answer, waits_outside. The rows with an order first, by it; then the
-# rest by id. A ROW THE DOOR COULD NOT READ (a page's `unreadable`, row t19-22-export-true; TEAM-22): the read is not the
+# rest by id. A row with no landing and no result keeps the branch the newest given-back state names in its line
+# "branch: <branch> at <commit>" (row m3-handover-to-next-seat). A ROW THE DOOR COULD NOT READ (a page's `unreadable`, row t19-22-export-true; TEAM-22): the read is not the
 # whole table, and it fails by name, so that no export is published from it (a missing row and an empty table would read
 # alike at the restore).
 # ONE MOMENT OF THE TABLE (row t2-06-export-one-moment; TEAM2-06): the list, the briefs, the tries and the landings are
@@ -698,6 +699,14 @@ for t in tasks:
     m = re.match(r"^landed at (\S+)(?: from (\S+))?$", result)
     commit = landing.get("commit") or (m.group(1) if m and m.group(1) != "-" else "")
     branch = landing.get("branch") or (m.group(2) if m and m.group(2) else "")
+    # THE BRANCH A HANDOVER KEPT (row m3-handover-to-next-seat): a seat that ended mid-row gave it back with its state,
+    # one line of it "branch: <branch> at <commit>"; with no landing and no result naming one, the newest such try's
+    # branch is the row's, so a row open again keeps the branch the next seat goes on with
+    if not branch:
+        for tr in sorted(tries.get("tries") or [], key=lambda x: x.get("number") or 0, reverse=True):
+            kept = re.search(r"^branch: (\S+) at \S+$", ((tr.get("ended") or {}).get("text") or ""), re.M)
+            if kept:
+                branch = kept.group(1); break
     if about is not None:
         kind, state = "question", "answered" if done else "open"
     else:

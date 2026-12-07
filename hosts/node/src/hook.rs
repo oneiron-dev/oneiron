@@ -24,6 +24,10 @@
 //!   table (`--table <json>`, else `ONEIRON_TABLE`: the place where a lane's rows stand), the live tasks there given
 //!   to the person by name (`tasks.list` with `asked`, read in the start's last request, once the person is known),
 //!   each as `- task <id> given to you by name at the table, <state>: <line>`. No word is left out for its length.
+//!   THE STATE AN EARLIER TRY LEFT (row m3-handover-to-next-seat): under each such task, the words the newest earlier
+//!   try that ended left on it (`tasks.tries`: a seat that ended mid-row gave the row back with its state, what is
+//!   done, what runs, what to check next, the files, its branch and newest commit), whole, line by line; two more
+//!   requests, only when tasks are given.
 //!   The lines are printed. With a
 //!   room, the start also opens the turn there, when it has words or names its session (a harness's `SessionStart`
 //!   with no prompt opens its turn too): one message of an incomplete turn of the person (`talk.turn.post`)
@@ -115,6 +119,9 @@ pub const OPEN_TURNS: &str = "sessions-open";
 const NOTE_WRITE: &str = "notes.create";
 /// The verb a start reads the tasks given to the person with, at the table.
 const GIVEN_VERB: &str = "tasks.list";
+/// The verb a start reads, for each task given to the person, the state its earlier tries left (row
+/// m3-handover-to-next-seat).
+const TRIES_VERB: &str = "tasks.tries";
 /// The verb that revises a document in place; its input names the document at its top level (`entity`).
 const DOCUMENT_EDIT: &str = "memory.edit_document";
 
@@ -700,6 +707,36 @@ fn same_turn(own: &[Value], openings: &[u64]) -> Vec<Value> {
     }
 }
 
+/// The state the newest earlier try of a task left, from `tasks.tries`' answer: a line that names the try, how it
+/// ended and who held it, then every line of its words as they were written, none cut. Nothing when no try that
+/// ended left words.
+fn left_lines(seen: &Value) -> Vec<String> {
+    let tries = seen.pointer("/output/tries").and_then(Value::as_array).cloned().unwrap_or_default();
+    let newest = tries
+        .iter()
+        .filter(|t| t["ended"]["text"].as_str().is_some_and(|text| !text.trim().is_empty()))
+        .max_by_key(|t| t["number"].as_u64().unwrap_or(0));
+    let Some(newest) = newest else { return Vec::new() };
+    let how = match newest["ended"]["how"].as_str() {
+        Some("GivenBack") => "given back",
+        Some("Refused") => "refused",
+        Some("SetAside") => "set aside",
+        Some("Done") => "done",
+        Some("Failed") => "failed",
+        _ => "ended",
+    };
+    let text = newest["ended"]["text"].as_str().unwrap_or_default();
+    let mut lines = vec![format!(
+        "  the state its try {} left ({how} by {}), in full ({} lines, {} tries in all):",
+        text_of(&newest["number"]),
+        text_of(&newest["by"]),
+        text.lines().count(),
+        tries.len()
+    )];
+    lines.extend(text.lines().map(|line| format!("  | {line}")));
+    lines
+}
+
 /// The line of a note found or listed: its id, its title, its kind and its writer.
 fn note_line(note: &Value) -> String {
     format!("- note {}: \"{}\" (a note of kind {}, written by {})", text_of(&note["note"]), one_line(&text_of(&note["title"]), 200), text_of(&note["kind"]), text_of(&note["writer"]))
@@ -1143,18 +1180,26 @@ impl Hook {
             lines.insert(0, format!("{}; your newest plan{now}", line.strip_suffix(')').unwrap_or(&line)));
         }
         // The tasks given to the person by name at the table, each with its state and its line.
+        let mut given: Vec<(Value, String)> = Vec::new();
         match last_answers.remove(GIVEN_VERB).map(|listed| listed.and_then(|listed| result_of(GIVEN_VERB, &listed))) {
             Some(Ok(listed)) => {
                 for seen in listed.pointer("/output/tasks").and_then(Value::as_array).into_iter().flatten() {
                     // A page's item is the task as it is seen, or a pair of a number and it.
                     let task = seen.as_array().and_then(|pair| pair.last()).unwrap_or(seen);
                     if task["assignee"] == whom && task["role"] != "Ask" {
-                        lines.push(format!("- task {} given to you by name at the table, {}: {}", text_of(&task["task"]), text_of(&task["state"]).to_lowercase(), one_line(&text_of(&task["line"]), 200)));
+                        given.push((task["task"].clone(), format!("- task {} given to you by name at the table, {}: {}", text_of(&task["task"]), text_of(&task["state"]).to_lowercase(), one_line(&text_of(&task["line"]), 200))));
                     }
                 }
             }
             Some(Err(e)) => unread.push(Unread::of("the tasks given to you", &e)),
             None => {}
+        }
+        // THE STATE AN EARLIER TRY LEFT (row m3-handover-to-next-seat): a builder that ends mid-row writes its state on
+        // the row as it gives it back; the next seat that takes the row reads that state here, whole, under the task.
+        let left = if given.is_empty() { Vec::new() } else { self.left_by_earlier_tries(&given, &mut unread) };
+        for ((_, line), left) in given.into_iter().zip(left) {
+            lines.push(line);
+            lines.extend(left);
         }
         lines.splice(0..0, unkept_lines);
         // The ONE line that says the picture is partial comes first, before every part the vault gave.
@@ -1184,6 +1229,38 @@ impl Hook {
     /// the person revised in place since (row turn-names-plan: its newest version is theirs, from `at` on) is one of
     /// them, at the moment of that version. Row t29-turn-end-notes-since-start: the list asked for is bounded to the
     /// notes whose newest version is from `at` on (`since`), so the door gives those and not the place's history.
+    /// For each task given to the person (its id, in `given`'s order): the lines of the state the newest earlier try
+    /// left on it (row m3-handover-to-next-seat), none when no earlier try left words. An earlier try is one that
+    /// ended (given back, refused, set aside or with a result) while the task lives on; its words are the text its
+    /// holder left at that end (`tasks.tries`). The state is shown whole, line by line, as it was written: a seat that
+    /// ended mid-row wrote there what is done, what runs, what to check next, the files, its branch and newest commit.
+    /// Two requests at the door, only when tasks are given: the proofs for the reads and the reads of every try.
+    fn left_by_earlier_tries(&self, given: &[(Value, String)], unread: &mut Vec<Unread>) -> Vec<Vec<String>> {
+        let args: Vec<String> = given.iter().map(|(task, _)| json!({ "task": task }).to_string()).collect();
+        let read = self.told(args.len()).and_then(|told| {
+            let params: Vec<String> = args.iter().zip(&told).map(|(a, t)| self.params_at(self.table.as_deref(), TRIES_VERB, a, Some(t))).collect();
+            let answers = door::ask_calls(&self.door, &params).map_err(|e| format!("{TRIES_VERB}: {e}"))?;
+            Ok(args.iter().zip(&told).zip(answers).map(|((a, t), answer)| self.answered(TRIES_VERB, a, t, answer)).collect::<Vec<_>>())
+        });
+        let answers = match read {
+            Ok(answers) => answers,
+            Err(e) => {
+                unread.push(Unread::of("the state earlier tries left", &e));
+                return vec![Vec::new(); given.len()];
+            }
+        };
+        answers
+            .into_iter()
+            .map(|answer| match answer {
+                Ok(seen) => left_lines(&seen),
+                Err(e) => {
+                    unread.push(Unread::of("the state earlier tries left", &e));
+                    Vec::new()
+                }
+            })
+            .collect()
+    }
+
     fn wrote_since(&self, person: &Value, at: &Value, session: Option<&str>) -> String {
         let asked = json!({"kind": null, "tag": null, "about": null, "count": null, "order": "edited", "since": at.as_u64()});
         let Ok(listed) = self.call("notes.list", &asked.to_string()) else { return String::new() };
@@ -1454,6 +1531,23 @@ fn last_exchange(log: &str) -> (Option<String>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Row m3-handover-to-next-seat: the state the newest earlier try left is shown whole, every line as written; a
+    /// task whose tries left no words shows nothing under it.
+    #[test]
+    fn the_state_an_earlier_try_left_is_shown_whole() {
+        let state = format!("done: the first half\nrunning: nothing\nnext: {}\nfiles: carry.txt\nbranch: row/x at 0123abcd", "word ".repeat(120).trim_end());
+        let tries = json!({"output": {"tries": [
+            {"attempt": "t1", "number": 1, "by": "p-a", "ended": {"how": "GivenBack", "at": 5, "text": "an older state"}},
+            {"attempt": "t2", "number": 2, "by": "p-b", "ended": {"how": "GivenBack", "at": 9, "text": state}},
+            {"attempt": "t3", "number": 3, "by": "p-c", "ended": null}
+        ]}});
+        let lines = left_lines(&tries);
+        assert_eq!(lines[0], "  the state its try 2 left (given back by p-b), in full (5 lines, 3 tries in all):");
+        assert_eq!(lines[1..].to_vec(), state.lines().map(|l| format!("  | {l}")).collect::<Vec<_>>());
+        let none = json!({"output": {"tries": [{"attempt": "t1", "number": 1, "by": "p-a", "ended": null}]}});
+        assert!(left_lines(&none).is_empty());
+    }
 
     /// Row t2-11-session-edits-counted-true (TEAM2-11): an edit in place is a write of the session that made it (its
     /// `entity` is top level), and a read of a document (`document.entity`) is none; a call not done notes nothing.
