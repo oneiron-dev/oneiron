@@ -472,8 +472,11 @@ enum By<'a> {
     Kit(&'a str),
 }
 
+/// `call`, by the key folder `--as` names, else the one `ONEIRON_AS` names (docs/ops/attach.md: the two are
+/// alternatives, as for the hooks and the MCP server); with neither, the call is carried unproved.
 fn call(as_folder: Option<&str>, verb: &str, rest: &[&str]) -> ExitCode {
-    call_by(as_folder.map(By::Folder), verb, rest)
+    let folder = as_folder.map(str::to_string).or_else(|| std::env::var(crate::hook::AS_VAR).ok().filter(|f| !f.trim().is_empty()));
+    call_by(folder.as_deref().map(By::Folder), verb, rest)
 }
 
 fn call_by(by: Option<By<'_>>, verb: &str, rest: &[&str]) -> ExitCode {
