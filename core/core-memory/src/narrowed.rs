@@ -422,7 +422,7 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         opened(&self.reader).and_then(|scope| crate::read::read_document_at(view, scope, document, at))
     }
     /// Given only where this door's reader is given the head of the document whole.
-    fn document_edited(&self, view: &dyn View, entity: crate::EntityId) -> Option<Moment> {
+    fn document_edited(&self, view: &dyn View, entity: crate::EntityId) -> Option<(Moment, core_base::fingerprint::Id)> {
         self.read_at(view, DocumentId::head(entity), None)?;
         crate::moves::document_edited(view, entity)
     }
@@ -535,7 +535,7 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
         crate::text_ops::read_at(view, document, at)
     }
     /// As the trusted view gives the document, as [`Self::read_at`].
-    fn document_edited(&self, view: &dyn View, entity: crate::EntityId) -> Option<Moment> {
+    fn document_edited(&self, view: &dyn View, entity: crate::EntityId) -> Option<(Moment, core_base::fingerprint::Id)> {
         read_entity_seen(view, entity)?;
         crate::moves::document_edited(view, entity)
     }

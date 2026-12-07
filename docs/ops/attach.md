@@ -57,7 +57,7 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
 - `oneiron hook end`: the turn from the standard input (plain text, `{"asked": ..., "said": ...}`, or Claude Code's
   `Stop` JSON, whose transcript gives what was asked and what was said) is kept as a turn of the person in the room: it
   goes on with the open turn its own session's last start opened and completes it, and adds one line `wrote: <kind>
-  <note>, ...` for the notes the person wrote at the place since that start. With no open turn of its own session it
+  <note>, ...` for the notes the person wrote, or revised in place, at the place since that start. With no open turn of its own session it
   closes none and the turn is a turn of its own; when another session's turn stands open it says so by the session's
   name on the standard error. A turn left open by a session that never ended stays open.
 - The session: `--session <id>`, else the hook JSON's `session_id` (Claude Code) or `conversationId` (Antigravity,

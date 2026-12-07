@@ -766,11 +766,12 @@ pub trait MemoryCalls {
         None
     }
     /// Row hole-list-by-edit: the moment the newest row of `entity`'s document was stamped (an edit of the old door, a
-    /// text or a layout operation, of any line), by the recording clock: when its text last changed. `None` where
+    /// text or a layout operation, of any line), by the recording clock: when its text last changed; and (row
+    /// turn-names-plan) who that row's stamp names, the proved actor of that newest change. `None` where
     /// [`MemoryCalls::read_at`] gives no read of its head, and where the document has no row. It can NOT reach more
-    /// than that read: one moment, never a row, a writer, a source or a word. A Memory that reads no document answers
-    /// `None`.
-    fn document_edited(&self, _view: &dyn View, _entity: EntityId) -> Option<Moment> {
+    /// than that read: one moment and one actor, never a row, a source or a word. A Memory that reads no document
+    /// answers `None`.
+    fn document_edited(&self, _view: &dyn View, _entity: EntityId) -> Option<(Moment, Id)> {
         None
     }
     /// Need G37 (DOCED-CURSOR): the offset in the text of `document` at `at` (`None`: as it stands) where `cursor`

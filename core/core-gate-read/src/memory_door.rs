@@ -391,7 +391,7 @@ impl MemoryCalls for ActMemory<'_> {
     }
     /// Row hole-list-by-edit: over the act's own view, only where it gives the document whole, as [`Self::read_at`]
     /// is (no fold: a list asks it of every note).
-    fn document_edited(&self, _handed: &dyn View, entity: EntityId) -> Option<core_rows::scope::Moment> {
+    fn document_edited(&self, _handed: &dyn View, entity: EntityId) -> Option<(core_rows::scope::Moment, core_base::fingerprint::Id)> {
         self.document_given(entity).then(|| core_memory::moves::document_edited(self.0, entity)).flatten()
     }
     /// Over the act's own view: the ids of the operations it gives and of those `batch` puts.

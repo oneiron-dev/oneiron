@@ -98,7 +98,7 @@ impl Note {
 
     pub fn seen(&self, status: Status) -> NoteSeen {
         // The newest version and its pin are a read's to fill (`Act::edited_and_version`): here the row alone.
-        NoteSeen { note: self.id, kind: self.kind().to_owned(), title: self.body.label.clone(), tags: self.tags(), about: self.about(), status, written: self.row.stamp.when, writer: self.row.stamp.who, edited: self.row.stamp.when, version: None, pin: None }
+        NoteSeen { note: self.id, kind: self.kind().to_owned(), title: self.body.label.clone(), tags: self.tags(), about: self.about(), status, written: self.row.stamp.when, writer: self.row.stamp.who, edited: self.row.stamp.when, editor: self.row.stamp.who, version: None, pin: None }
     }
 }
 

@@ -29,7 +29,8 @@
 //! - `[--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>]`: the turn from the standard input (plain text, or
 //!   Claude Code's `Stop` JSON, whose `transcript_path` gives what was asked and what was said) is kept as a turn of
 //!   the person in the room (`talk.turn.post`): it goes on with the open turn its OWN session's last start opened
-//!   and completes it, with one line `wrote: <kind> <note>, ...` for each note the person wrote since that start.
+//!   and completes it, with one line `wrote: <kind> <note>, ...` for each note the person wrote, or revised in place,
+//!   since that start.
 //!   Several sessions of one key may overlap; each end closes only its own session's turn. With no open turn of its
 //!   own session the end closes none and the turn is a turn of its own, after the room's head; when another
 //!   session's turn stands open it says so by its session's name (one line on the standard error). A turn left open
@@ -637,15 +638,26 @@ impl Hook {
     }
 
     /// The notes the person wrote at the place since `at`, oldest first, as the line an end adds: `wrote: <kind>
-    /// <note>, ...`; nothing when there is none (or the notes are not read).
+    /// <note>, ...`; nothing when there is none (or the notes are not read). A note written before `at` whose text
+    /// the person revised in place since (row turn-names-plan: its newest version is theirs, from `at` on) is one of
+    /// them, at the moment of that version.
     fn wrote_since(&self, person: &Value, at: &Value) -> String {
         let Ok(listed) = self.call("notes.list", "{\"kind\":null,\"tag\":null,\"about\":null,\"count\":null}") else { return String::new() };
+        let since = |moment: &Value| moment.as_u64() >= at.as_u64();
         let mut wrote: Vec<(u64, String)> = listed["output"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|n| &n["writer"] == person && n["written"].as_u64() >= at.as_u64())
-            .map(|n| (n["written"].as_u64().unwrap_or(0), format!("{} {}", text_of(&n["kind"]), text_of(&n["note"]))))
+            .filter_map(|n| {
+                let moment = if &n["editor"] == person && since(&n["edited"]) {
+                    &n["edited"]
+                } else if &n["writer"] == person && since(&n["written"]) {
+                    &n["written"]
+                } else {
+                    return None;
+                };
+                Some((moment.as_u64().unwrap_or(0), format!("{} {}", text_of(&n["kind"]), text_of(&n["note"]))))
+            })
             .collect();
         wrote.sort();
         match wrote.is_empty() {

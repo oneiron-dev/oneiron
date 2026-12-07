@@ -151,6 +151,9 @@ pub struct NoteSeen {
     /// Row hole-list-by-edit: when its newest version was stamped (the recording clock): the newest row of its text
     /// (`memory.edit_document` edits it in place), else `written`. Never before `written`.
     pub edited: Moment,
+    /// Row turn-names-plan: who stamped its newest version (the actor of `edited`): the one who last edited its text
+    /// in place, else `writer`.
+    pub editor: Id,
     /// The version its text stands at now (`None`: no read of it is given), and that version as ONE pin where it has
     /// one head: what `memory.read_document_at` takes as `at`.
     pub version: Option<Version>,

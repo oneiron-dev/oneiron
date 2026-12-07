@@ -150,10 +150,12 @@ fn cut<T>(mut rows: Vec<T>, count: Option<u32>) -> Vec<T> {
 
 impl Act<'_> {
     /// Row hole-list-by-edit: `seen` with the moment of its newest version (the newest row of its text, never before
-    /// its own row's moment): one scan of the note's document rows, no fold.
+    /// its own row's moment) and (row turn-names-plan) who stamped it: one scan of the note's document rows, no fold.
     fn with_edited(&self, mut seen: NoteSeen) -> NoteSeen {
-        if let Some(at) = self.memory().document_edited(self.view, EntityId(seen.note)) {
-            seen.edited = seen.edited.max(at);
+        if let Some((at, who)) = self.memory().document_edited(self.view, EntityId(seen.note)) {
+            if at >= seen.edited {
+                (seen.edited, seen.editor) = (at, who);
+            }
         }
         seen
     }
